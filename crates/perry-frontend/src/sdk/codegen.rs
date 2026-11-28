@@ -361,7 +361,7 @@ fn emit_type_def(names: &TsNames<'_>, type_id: wit_parser::TypeId, out: &mut Str
         TypeDefKind::Resource => {
             let _ = write!(
                 out,
-                "export declare class {type_name} {{ private constructor(); readonly [__witResourceBrand]: true; private readonly __witResource: never; }}\n\n"
+                "export declare class {type_name} {{ private constructor(); [Symbol.dispose](): void; readonly [__witResourceBrand]: true; private readonly __witResource: never; }}\n\n"
             );
         }
         TypeDefKind::Record(_)

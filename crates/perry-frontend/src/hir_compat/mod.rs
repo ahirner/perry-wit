@@ -34,7 +34,6 @@ mod streams;
 mod timers;
 mod witnesses;
 pub(crate) use methods::Preservation;
-pub(crate) use methods::{Method, method};
 pub(crate) use streams::is_writable_to_web;
 pub(crate) use timers::is_timer_module;
 pub(crate) use witnesses::{
@@ -48,6 +47,35 @@ struct Prepare<'a> {
 }
 
 impl VisitMut for Prepare<'_> {
+    fn visit_mut_stmts(&mut self, stmts: &mut Vec<ast::Stmt>) {
+        stmts.visit_mut_children_with(self);
+        if !stmts
+            .iter()
+            .any(|stmt| matches!(stmt, ast::Stmt::Decl(ast::Decl::Using(u)) if u.decls.len() > 1))
+        {
+            return;
+        }
+        // Each successful acquisition owns the rest of the declaration, including later initializers.
+        for stmt in std::mem::take(stmts) {
+            match stmt {
+                ast::Stmt::Decl(ast::Decl::Using(mut using)) if using.decls.len() > 1 => {
+                    for (index, decl) in std::mem::take(&mut using.decls).into_iter().enumerate() {
+                        let span = if index == 0 { using.span } else { decl.span };
+                        stmts.push(
+                            ast::UsingDecl {
+                                span,
+                                is_await: using.is_await,
+                                decls: vec![decl],
+                            }
+                            .into(),
+                        );
+                    }
+                }
+                stmt => stmts.push(stmt),
+            }
+        }
+    }
+
     fn visit_mut_stmt(&mut self, statement: &mut ast::Stmt) {
         if let ast::Stmt::ForOf(iteration) = statement {
             match self.lower_for_of(iteration.take()) {

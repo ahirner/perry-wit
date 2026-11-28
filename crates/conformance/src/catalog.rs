@@ -359,7 +359,7 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
     ),
     cli(
         "ecma.command.dispose",
-        "Direct and aliased disposable class methods",
+        "Disposable class methods and synchronous scope cleanup",
     ),
     cli(
         "ecma.command.numbers",

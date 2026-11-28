@@ -49,28 +49,3 @@ pub(super) fn preserve_arguments(call: &mut ast::CallExpr, classes: &HashSet<ast
         **callee = callee.take().wrap_with_paren();
     }
 }
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Method<'a> {
-    UsingCheck,
-    Push,
-    Ordinary(&'a str),
-}
-
-pub(crate) fn method(name: &str) -> Method<'_> {
-    match name {
-        "__perry_using_check__" => Method::UsingCheck,
-        "push" => Method::Push,
-        name => Method::Ordinary(name),
-    }
-}
-
-impl<'a> Method<'a> {
-    pub(crate) fn name(self) -> &'a str {
-        match self {
-            Self::UsingCheck => "using",
-            Self::Push => "push",
-            Self::Ordinary(name) => name,
-        }
-    }
-}

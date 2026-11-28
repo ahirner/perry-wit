@@ -14,20 +14,13 @@ use crate::region::current;
 use core::ptr;
 
 pub(crate) use crate::layout::exception::{
-    ERROR, KIND, RANGE_ERROR, REFERENCE_ERROR, SYNTAX_ERROR, TAG, TAG_BIGINT, TAG_BOOLEAN,
-    TAG_JSON, TAG_NULL, TAG_NUMBER, TAG_STRING, TAG_UNDEFINED, TYPE_ERROR, VALUE,
+    ERROR, KIND, RANGE_ERROR, REFERENCE_ERROR, SUPPRESSED_ERROR, SYNTAX_ERROR, TAG, TAG_BIGINT,
+    TAG_BOOLEAN, TAG_JSON, TAG_NULL, TAG_NUMBER, TAG_STRING, TAG_UNDEFINED, TYPE_ERROR, VALUE,
 };
 
 pub(crate) const EXIT: u32 = 5;
 
-#[repr(C)]
-struct Exception {
-    kind: u32,
-    tag: u32,
-    value: u64,
-    cause: *mut u8,
-    owner: *mut u8,
-}
+use perry_abi::layout::exception::Exception;
 
 /// A new exception object in the current task.
 #[unsafe(no_mangle)]
@@ -97,7 +90,7 @@ pub unsafe extern "C" fn perry_exception_message(exception: *mut u8) -> *mut u8 
     let exception = unsafe { &*(exception as *mut Exception) };
     if matches!(
         exception.kind,
-        TYPE_ERROR..=ERROR | REFERENCE_ERROR | SYNTAX_ERROR
+        TYPE_ERROR..=ERROR | REFERENCE_ERROR | SYNTAX_ERROR | SUPPRESSED_ERROR
     ) && exception.tag == TAG_STRING
     {
         exception.value as usize as *mut u8

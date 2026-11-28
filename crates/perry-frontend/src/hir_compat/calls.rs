@@ -93,7 +93,7 @@ pub(crate) fn map_group_by(expr: &Expr) -> Result<Option<(&Expr, &Expr)>> {
         Expr::MapGroupBy { items, key_fn } => Ok(Some((items, key_fn))),
         Expr::Call { callee, args, .. }
             if let Some((class, MemberKey::Named(name, _))) = member(callee)
-                && method(name).name() == "groupBy"
+                && name == "groupBy"
                 && let Some((global, MemberKey::Named("Map", _))) = member(class)
                 && matches!(global, Expr::GlobalGet(_)) =>
         {

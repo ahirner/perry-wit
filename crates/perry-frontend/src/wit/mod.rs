@@ -269,7 +269,7 @@ impl<'h> BoundMember<'h> {
         decls: &crate::shapes::Declarations,
         is_dispose_key: impl FnOnce(&Expr) -> bool,
     ) -> Option<Self> {
-        use crate::hir_compat::{MemberKey, class_receiver, member, method};
+        use crate::hir_compat::{MemberKey, class_receiver, member};
         let world = decls.world;
         if world.imports.is_empty() {
             return None;
@@ -285,7 +285,6 @@ impl<'h> BoundMember<'h> {
                 let (object, property) = member(callee)?;
                 match property {
                     MemberKey::Named(name, _) => {
-                        let name = method(name).name();
                         if let Some(class) = class_receiver(object) {
                             (class, world.statics.get(name)?)
                         } else {

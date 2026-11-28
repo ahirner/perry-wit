@@ -103,6 +103,7 @@ pub(crate) fn validate_ast(module: &ast::Module, locations: &Locations<'_>) -> R
 
 #[derive(Default)]
 pub(crate) struct Analysis {
+    pub(crate) using_sites: HashSet<u32>,
     bindings: HashMap<u32, SourceBinding>,
     pub(crate) classes: HashSet<ast::Id>,
     arrays: HashSet<ast::Id>,
@@ -178,6 +179,14 @@ pub(crate) fn analyze(
     }
 
     impl VisitMut for AstScanner<'_, '_> {
+        fn visit_mut_using_decl(&mut self, decl: &mut ast::UsingDecl) {
+            self.analysis.using_sites.insert(decl.span.lo.0);
+            self.analysis
+                .using_sites
+                .extend(decl.decls.iter().map(|binding| binding.span.lo.0));
+            decl.visit_mut_children_with(self);
+        }
+
         fn visit_mut_class_decl(&mut self, decl: &mut ast::ClassDecl) {
             self.analysis.classes.insert(decl.ident.to_id());
             decl.visit_mut_children_with(self);

@@ -122,6 +122,7 @@ pub enum ErrorKind {
     RangeError,
     ReferenceError,
     SyntaxError,
+    SuppressedError,
     /// A thrown value that is not an `Error` object (`throw 90`).
     Value,
     /// `process.exit`: unwinds to the export without running `catch` or `finally`.

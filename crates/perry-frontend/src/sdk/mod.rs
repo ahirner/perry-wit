@@ -18,7 +18,7 @@ pub fn declarations(resolve: &Resolve, world: WorldId) -> Result<Vec<Declaration
     Ok(vec![
         Declaration {
             name: "world.d.ts".into(),
-            contents: format!("/// <reference path=\"./runtime.d.ts\" />\n/// <reference path=\"./imports.d.ts\" />\n{declarations}").into_bytes(),
+            contents: format!("/// <reference lib=\"esnext.disposable\" />\n/// <reference path=\"./runtime.d.ts\" />\n/// <reference path=\"./imports.d.ts\" />\n{declarations}").into_bytes(),
         },
         Declaration {
             name: "imports.d.ts".into(),

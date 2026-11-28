@@ -636,7 +636,13 @@ unsafe fn describe(text: &mut Bytes, status: u32, exception: *mut u8) {
         unsafe { crate::string::bytes(value as usize as *mut u8) }
     };
     match (kind, tag) {
-        (TYPE_ERROR..=ERROR | REFERENCE_ERROR | SYNTAX_ERROR, _) => {
+        (
+            TYPE_ERROR..=ERROR
+            | REFERENCE_ERROR
+            | SYNTAX_ERROR
+            | crate::exception::SUPPRESSED_ERROR,
+            _,
+        ) => {
             push_error_name(text, kind);
             let message = string(value);
             if !message.is_empty() {
@@ -692,6 +698,10 @@ unsafe fn describe(text: &mut Bytes, status: u32, exception: *mut u8) {
 
 /// The constructor name of an `Error` status.
 fn push_error_name(text: &mut Bytes, status: u32) {
+    if status == crate::exception::SUPPRESSED_ERROR {
+        text.push_str("SuppressedError");
+        return;
+    }
     const PREFIXES: &str = "TypeRangeReferenceSyntax";
     // Packed byte ranges keep the lookup free of relocations in small linked modules.
     const STARTS: u64 = 0x1209000000040000;

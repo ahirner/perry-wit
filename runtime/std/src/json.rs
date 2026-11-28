@@ -123,6 +123,8 @@ fn property(value: *mut u8, name: &[u8]) -> *mut u8 {
                 return match name {
                     b"name" => std_json_from_string(crate::exception::std_exception_name(error)),
                     b"message" => std_json_from_string(crate::runtime::exception_message(error)),
+                    b"error" => crate::exception::std_suppressed_error(error),
+                    b"suppressed" => crate::exception::std_suppressed_prior(error),
                     b"cause" => {
                         *(error.add(crate::runtime::layout::exception::CAUSE as usize)
                             as *const *mut u8)

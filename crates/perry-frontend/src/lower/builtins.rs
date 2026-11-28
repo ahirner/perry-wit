@@ -10,18 +10,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         object: &'s Expr,
-        property: Option<&str>,
+        method: Option<&str>,
         args: &'s [Expr],
         byte_offset: Option<u32>,
     ) -> Result<Option<Value>> {
-        let method = property.map(hir_compat::method);
         if let Some(method) = method
             && let Expr::ClassRef(class_name) = object
         {
             bail_diag!(
                 codes::TYPE_MISMATCH,
-                "static method {class_name}.{} not found",
-                method.name()
+                "static method {class_name}.{method} not found"
             );
         }
         let receiver = self.expression(ctx, object)?;
@@ -40,13 +38,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         let method = method.ok_or_else(|| {
             unsupported!("computed method or element calls are not supported yet")
         })?;
-        if method == hir_compat::Method::Push {
+        if method == "push" {
             ensure_unsupported!(
                 kind(ctx, receiver)? == Kind::Array,
                 "push requires a dense array receiver"
             );
         }
-        let method = method.name();
         if let Some(call) = Call::member(
             self.shapes.method_receiver(ctx, receiver)?,
             method,
@@ -157,6 +154,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             "RangeError" => (ErrorKind::RangeError, 2),
             "ReferenceError" => (ErrorKind::ReferenceError, 6),
             "SyntaxError" => (ErrorKind::SyntaxError, 7),
+            "SuppressedError" => (ErrorKind::SuppressedError, 8),
             other => bail_unsupported!("instanceof {other} is not supported yet"),
         };
         Ok(match kind(ctx, value)? {
