@@ -19,6 +19,16 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn contextual_branch(&mut self, expr: &Expr, inferred: Ty, other: Ty) -> Ty {
         let (present, _) = self.types.strip_nullish(other);
+        if inferred == present {
+            return inferred;
+        }
+        let wit_id = |name| self.decls.foreign_type(self.ctx, name)?.canonical_id();
+        if let (TyKind::Named(left), TyKind::Named(right)) =
+            (self.types.kind(inferred), self.types.kind(present))
+            && wit_id(left).is_some_and(|id| wit_id(right) == Some(id))
+        {
+            return present;
+        }
         if matches!(self.types.kind(inferred), TyKind::Object { .. })
             && self.types.kind(present).nominal().is_some()
             && crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)

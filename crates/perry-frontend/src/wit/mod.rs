@@ -22,6 +22,11 @@ pub(crate) struct WitValue<'r> {
 }
 
 impl<'r> WitValue<'r> {
+    pub(crate) fn canonical_id(self) -> Option<TypeId> {
+        let Type::Id(id) = self.ty else { return None };
+        Some(canonical_type(self.resolve, id))
+    }
+
     pub(crate) fn result(self) -> Option<&'r wit_parser::Result_> {
         perry_contract::result_type(self.resolve, self.ty)
     }
@@ -39,8 +44,7 @@ impl<'r> WitValue<'r> {
     }
 
     pub(crate) fn resource(self) -> Option<ResourceId> {
-        let Type::Id(id) = self.ty else { return None };
-        let id = canonical_type(self.resolve, id);
+        let id = self.canonical_id()?;
         let owner = match self.resolve.types[id].kind {
             TypeDefKind::Resource => id,
             TypeDefKind::Handle(Handle::Own(owner) | Handle::Borrow(owner)) => {
