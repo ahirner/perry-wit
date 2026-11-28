@@ -70,6 +70,7 @@ pub struct Wit {
 
 #[derive(Clone, Debug, Default)]
 pub struct Options {
+    pub language: crate::compiler::LanguageOptions,
     pub world: Option<String>,
     /// Emit the linked core Wasm module directly while preserving the selected WIT world's ABI.
     pub core_only: bool,
@@ -174,6 +175,7 @@ pub fn compile(
         world,
         crate::compiler::WorldOptions {
             componentize: !options.core_only,
+            language: options.language,
             ..Default::default()
         },
     )
@@ -182,8 +184,16 @@ pub fn compile(
 
 /// Compile raw TypeScript exports with core signatures from supplied in-memory sources.
 pub fn compile_core(input: &Program) -> Result<Vec<u8>, crate::CompileError> {
+    compile_core_with_options(input, Default::default())
+}
+
+pub fn compile_core_with_options(
+    input: &Program,
+    language: crate::compiler::LanguageOptions,
+) -> Result<Vec<u8>, crate::CompileError> {
     let (source, identity, modules) = program(input)?;
-    crate::compiler::compile_core_sources(source, identity, &modules, false).map_err(Into::into)
+    crate::compiler::compile_core_sources(source, identity, &modules, false, language)
+        .map_err(Into::into)
 }
 
 /// Generate declaration contents for the selected world.

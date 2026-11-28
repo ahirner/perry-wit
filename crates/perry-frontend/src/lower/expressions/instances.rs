@@ -116,6 +116,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         use SiteResolution::*;
         let plans = &self.shapes.specialization.instances;
         let result = match (site, expr) {
+            (AbsentStaticProperty, _) => self.absent_literal(ctx, false, expected)?,
             (Regex(literal), _) => {
                 let literal = literal.ok_or_else(|| {
                     unsupported!("RegExp construction is unsupported; use a bounded regex literal")

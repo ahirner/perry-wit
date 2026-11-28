@@ -40,6 +40,7 @@ impl<'h> Symbol<'h> {
 pub(crate) struct Declarations<'h> {
     symbols: HashMap<TypeName, Symbol<'h>>,
     pub(crate) world: &'h crate::wit::WorldTypes<'h>,
+    pub(crate) language: crate::LanguageOptions,
 }
 
 impl<'h> Declarations<'h> {
@@ -55,6 +56,7 @@ impl<'h> Declarations<'h> {
         let foreign = world.foreign();
         let mut declarations = Self {
             symbols: HashMap::new(),
+            language: Default::default(),
             world,
         };
         for interface in interfaces {
@@ -127,6 +129,93 @@ impl<'h> Declarations<'h> {
 
     pub(crate) fn symbol(&self, id: TypeName) -> Option<&Symbol<'h>> {
         self.symbols.get(&id)
+    }
+
+    pub(crate) fn absent_static_property(
+        &self,
+        ctx: &Context,
+        expr: &perry_hir::ir::Expr,
+        constant_module_init: bool,
+    ) -> bool {
+        use perry_hir::ir::Expr;
+        let (class, key) = match expr {
+            Expr::StaticFieldGet {
+                class_name,
+                field_name,
+            } => (class_name.as_str(), field_name.as_str()),
+            Expr::PropertyGet {
+                object, property, ..
+            } => {
+                let Some(class) = crate::hir_compat::class_receiver(object) else {
+                    return false;
+                };
+                (class, property.as_str())
+            }
+            _ => return false,
+        };
+        if matches!(
+            key,
+            "name"
+                | "length"
+                | "prototype"
+                | "constructor"
+                | "arguments"
+                | "caller"
+                | "apply"
+                | "bind"
+                | "call"
+                | "toString"
+                | "valueOf"
+                | "toLocaleString"
+                | "isPrototypeOf"
+                | "hasOwnProperty"
+                | "propertyIsEnumerable"
+                | "__proto__"
+                | "__defineGetter__"
+                | "__defineSetter__"
+                | "__lookupGetter__"
+                | "__lookupSetter__"
+        ) {
+            return false;
+        }
+        let name = TypeName::new(ctx, class.into());
+        let Some(symbol) = self.symbol(name) else {
+            return false;
+        };
+        if let Some(ClassShape::Source(c)) = symbol.class {
+            return constant_module_init
+                && c.decl_stmt.is_some()
+                && !c.is_nested
+                && c.extends.is_none()
+                && c.extends_name.is_none()
+                && c.extends_expr.is_none()
+                && c.native_extends.is_none()
+                && c.decorators.is_empty()
+                && !c.computed_members.iter().any(|m| m.is_static)
+                && !c.static_accessor_names.iter().any(|n| n == key)
+                && !c.static_methods.iter().any(|m| m.name == key)
+                && !c
+                    .static_fields
+                    .iter()
+                    .any(|f| f.key_expr.is_some() || f.name == key);
+        }
+        let Some(crate::wit::Foreign::Type(value)) = symbol.foreign else {
+            return false;
+        };
+        let Some(id) = value.canonical_id() else {
+            return false;
+        };
+        let resource = &value.resolve.types[id];
+        if !matches!(resource.kind, wit_parser::TypeDefKind::Resource) {
+            return false;
+        }
+        let wit_parser::TypeOwner::Interface(owner) = resource.owner else {
+            return false;
+        };
+        use wit_parser::FunctionKind::{AsyncStatic, Static, StaticGetter, StaticSetter};
+        !value.resolve.interfaces[owner].functions.values().any(|f|
+            matches!(f.kind, Static(r) | AsyncStatic(r) | StaticGetter(r) | StaticSetter(r) if r == id)
+                && perry_contract::names::to_camel_case(f.item_name()) == key)
     }
 
     pub(crate) fn integer_spec(&self, ctx: &Context, mut id: TypeName) -> Option<Integer> {

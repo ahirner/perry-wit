@@ -38,6 +38,36 @@ test("compileCore exports raw TypeScript functions", async () => {
   assert.equal((exports.seven as () => number)(), 7);
 });
 
+test("missing static property reads require opt-in and lower to WIT none", async () => {
+  const local = `class Local { static present = 7; }
+    export function check() {
+      return Local.missing === undefined && Local.missing !== null ? Local.present : 0;
+    }`;
+  const compiler = await Compiler.load();
+  const allowMissingStaticProperties = true;
+  const raw = compiler.compileCore({ source: local, allowMissingStaticProperties });
+  const rawInstance = new WebAssembly.Instance(new WebAssembly.Module(raw));
+  assert.equal((rawInstance.exports.check as () => number)(), 7);
+  assert.throws(() => compiler.compileCore({ source: local }), CompileError);
+  for (const source of [
+    "class Local {} export function check() { return Local.bind === undefined; }",
+    "function early() { return Local.missing; } const result = early(); class Local {} export function check() { return result; }",
+  ]) {
+    assert.throws(() => compiler.compileCore({ source, allowMissingStaticProperties }), CompileError);
+  }
+
+  const source = "import { Marker, inspect } from 'test:members/catalog'; export function check() { return inspect({label: Marker.undeclared}); }";
+  const wit = `package test:members; interface catalog {
+    resource marker; record entry { label: option<string> } inspect: func(value: entry) -> bool;
+  } world app { import catalog; export check: func() -> bool; }`;
+  assert.throws(() => compiler.compile({ source, wit }), CompileError);
+  const { core } = compiler.compile({ source, wit, coreOnly: true, allowMissingStaticProperties });
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(core), {
+    "test:members/catalog": { inspect: (tag: number) => Number(tag === 0) },
+  });
+  assert.equal((instance.exports.check as () => number)(), 1);
+});
+
 test("resolves supplied modules and WIT dependencies", async () => {
   const { component } = await compile({
     source: { path: "src/main.ts", contents: "import { twice } from './math.js'; export function run(n: number): number { return twice(n); }" },

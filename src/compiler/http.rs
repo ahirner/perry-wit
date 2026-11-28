@@ -109,7 +109,7 @@ pub(crate) fn compile(
         file_name,
         modules,
         &perry_frontend::wit::WorldTypes::new(types, Some(types_world)),
-        options.limits,
+        options,
     )?;
     let (resolve, package) =
         component::wit::resolve_embedded_source("perry-http-handler.wit", NATIVE)?;

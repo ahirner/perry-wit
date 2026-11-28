@@ -265,7 +265,12 @@ impl Shapes<'_, Preparing<'_>> {
                 perry_wit_diagnostics::bail_internal!("missing function value layout")
             }
         };
-        let carrier = if self.types.wit_input && carrier.deref(ctx).is::<perry_mir::BytesType>() {
+        let carrier = if self.types.wit_input
+            && self.decls.language.allow_missing_static_properties
+            && perry_mir::absence(ctx, carrier).is_some_and(|states| states.admits_null())
+        {
+            super::super::coerce::admitting(ctx, carrier, perry_mir::Absence::Undefined)
+        } else if self.types.wit_input && carrier.deref(ctx).is::<perry_mir::BytesType>() {
             perry_mir::ByteInputType::get(ctx).into()
         } else {
             carrier

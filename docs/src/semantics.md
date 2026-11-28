@@ -14,6 +14,7 @@ A narrowed read of a property or global that another reference or call has since
 - Records keep their declared fields, and prototype mutation is rejected. `Record<string, V>` dictionaries accept new keys, and `delete` removes dictionary keys and optional properties.
 - An empty object, including `const object: any = {}`, becomes a dictionary when every write stores the same value type. Writes through local aliases, branches and loops count. An object that escapes, or whose writes store different types, needs a type annotation.
 - Unions of literals, records and WIT variants narrow through `typeof`, equality and discriminant properties.
+- With `--allow-missing-static-properties` (npm option `allowMissingStaticProperties`), reading a provably absent named property on a class constructor yields `undefined`. This applies to local classes and imported WIT resources. Optional fields in WIT import arguments can then receive `undefined` as `none`. The default reports a compile error for the missing property.
 - Classes exported inside a WIT interface object adapt directly to exported WIT resources, keeping each instance alive until the host drops its canonical handle and running `[Symbol.dispose]()` on drop when defined.
 
 Synchronous `using` declarations release owned WIT resources and call local classes’ `[Symbol.dispose]()` methods in reverse declaration order when control leaves the scope, including on return and throw.
