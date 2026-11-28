@@ -208,7 +208,7 @@ async fn instantiate(check_memory: bool) -> Result<(Store<Host>, Instance)> {
 #[tokio::test(flavor = "current_thread")]
 async fn async_witness_observes_suspension_and_error_channel() -> Result<()> {
     let body = "await setTimeout(1); if (fail) throw 'failed'; return 'done';";
-    let world = |signature, interface| {
+    let world = |signature: &str, interface: bool| {
         if !interface {
             return format!(
                 "package test:effects; world api {{ import wasi:clocks/monotonic-clock@0.3.0; export run: {signature}; }}"
