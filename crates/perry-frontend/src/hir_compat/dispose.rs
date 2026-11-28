@@ -20,25 +20,33 @@ pub(crate) fn take_dispose_aliases(module: &mut Module) -> Vec<LocalId> {
         return aliases;
     }
     aliases.sort_unstable();
-    // The walk visits parents before children, so it lists a call's key before reaching it.
-    let mut keys = Vec::new();
-    let mut read = Vec::new();
+    // Every read counts one and every computed call key subtracts one, so zero means the
+    // alias is read only as a call key.
+    let mut other_reads = vec![0_i32; aliases.len()];
     perry_hir::tdz_check::for_each_module_expr(module, &mut |expr| {
-        if let Some(SourceCall {
+        let (id, delta) = if let Expr::LocalGet(id) = expr {
+            (id, 1)
+        } else if let Some(SourceCall {
             callee: Callee::Value(callee),
             ..
         }) = SourceCall::of(expr)
-            && let Some((_, MemberKey::Computed(key @ Expr::LocalGet(_), _))) = member(callee)
+            && let Some((_, MemberKey::Computed(Expr::LocalGet(id), _))) = member(callee)
         {
-            keys.push(std::ptr::from_ref(key));
-        } else if let Expr::LocalGet(id) = expr
-            && aliases.binary_search(id).is_ok()
-            && !keys.contains(&std::ptr::from_ref(expr))
+            (id, -1)
+        } else {
+            return;
+        };
+        if let Ok(slot) = aliases.binary_search(id)
+            && let Some(count) = other_reads.get_mut(slot)
         {
-            read.push(*id);
+            *count += delta;
         }
     });
-    aliases.retain(|id| !read.contains(id));
+    let aliases: Vec<_> = aliases
+        .into_iter()
+        .zip(other_reads)
+        .filter_map(|(id, reads)| (reads == 0).then_some(id))
+        .collect();
     module
         .init
         .retain(|stmt| !matches!(stmt, Stmt::Let {id,..} if aliases.binary_search(id).is_ok()));
