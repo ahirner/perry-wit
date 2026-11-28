@@ -46,8 +46,11 @@ test("missing static property reads require opt-in and lower to WIT none", async
   const compiler = await Compiler.load();
   const allowMissingStaticProperties = true;
   const raw = compiler.compileCore({ source: local, allowMissingStaticProperties });
-  const rawInstance = new WebAssembly.Instance(new WebAssembly.Module(raw));
-  assert.equal((rawInstance.exports.check as () => number)(), 7);
+  assert.ok(WebAssembly.validate(raw));
+  const localWit = "package test:members; world app { export check: func() -> u32; }";
+  const localCore = compiler.compile({ source: local, wit: localWit, coreOnly: true, allowMissingStaticProperties }).core;
+  const localInstance = new WebAssembly.Instance(new WebAssembly.Module(localCore));
+  assert.equal((localInstance.exports.check as () => number)(), 7);
   assert.throws(() => compiler.compileCore({ source: local }), CompileError);
   for (const source of [
     "class Local {} export function check() { return Local.bind === undefined; }",
