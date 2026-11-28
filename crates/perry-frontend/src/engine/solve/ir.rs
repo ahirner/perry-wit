@@ -62,7 +62,6 @@ impl Receiver {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Invocation {
     Function,
-    Inline,
     Lexical,
 }
 

@@ -237,3 +237,8 @@ function alphabet(keys: string[]) {
   return result.join(",");
 }
 console.log("mapped-entries", alphabet(["b", "a"]));
+
+function factorial(n: number): number {
+  return n <= 1 ? 1 : n * factorial(n - 1);
+}
+console.log("named-recursive-callback", [1, 2, 3, 4].map(factorial).join(","));
