@@ -1,65 +1,68 @@
 use super::{Expr, LocalId, MemberKey, Stmt, member};
+use crate::source::{Callee, SourceCall};
 use perry_hir::ir::{ClassComputedMember, ClassComputedMemberKind, LogicalOp, Module};
-use std::collections::HashMap;
+
+/// The well-known `Symbol.dispose` key.
+pub(crate) fn is_dispose_symbol(expr: &Expr) -> bool {
+    matches!(expr, Expr::WellKnownSymbol("dispose"))
+}
 
 pub(crate) fn dispose_method(member: &ClassComputedMember) -> bool {
     !member.is_static
         && member.kind == ClassComputedMemberKind::Method
-        && matches!(member.key_expr, Expr::WellKnownSymbol("dispose"))
+        && is_dispose_symbol(&member.key_expr)
 }
 
-/// Erase a constant symbol binding only when every read is a computed call key.
+/// Erase a constant module binding of `Symbol.dispose` only when every read is a computed call key.
 pub(crate) fn take_dispose_aliases(module: &mut Module) -> Vec<LocalId> {
-    let mut aliases: HashMap<_, isize> = module
-        .init
-        .iter()
-        .filter_map(|stmt| {
-            let Stmt::Let {
-                id,
-                mutable: false,
-                init: Some(init),
-                ..
-            } = stmt
-            else {
-                return None;
-            };
-            let left = match init {
-                Expr::Logical {
-                    op: LogicalOp::Or,
-                    left,
-                    ..
-                } => left.as_ref(),
-                expr => expr,
-            };
-            matches!(left, Expr::WellKnownSymbol("dispose")).then_some((*id, 0))
-        })
-        .collect();
+    let mut aliases: Vec<_> = module.init.iter().filter_map(dispose_alias).collect();
     if aliases.is_empty() {
-        return Vec::new();
+        return aliases;
     }
+    aliases.sort_unstable();
+    // The walk visits parents before children, so it lists a call's key before reaching it.
+    let mut keys = Vec::new();
+    let mut read = Vec::new();
     perry_hir::tdz_check::for_each_module_expr(module, &mut |expr| {
-        if let Expr::LocalGet(id) = expr
-            && let Some(reads) = aliases.get_mut(id)
-        {
-            *reads += 1;
-        }
-        if let Some(crate::source::SourceCall {
-            callee: crate::source::Callee::Value(callee),
+        if let Some(SourceCall {
+            callee: Callee::Value(callee),
             ..
-        }) = crate::source::SourceCall::of(expr)
-            && let Some((_, MemberKey::Computed(Expr::LocalGet(id), _))) = member(callee)
-            && let Some(reads) = aliases.get_mut(id)
+        }) = SourceCall::of(expr)
+            && let Some((_, MemberKey::Computed(key @ Expr::LocalGet(_), _))) = member(callee)
         {
-            *reads -= 1;
+            keys.push(std::ptr::from_ref(key));
+        } else if let Expr::LocalGet(id) = expr
+            && aliases.binary_search(id).is_ok()
+            && !keys.contains(&std::ptr::from_ref(expr))
+        {
+            read.push(*id);
         }
     });
-    let mut keys: Vec<_> = aliases
-        .into_iter()
-        .filter_map(|(id, other_reads)| (other_reads == 0).then_some(id))
-        .collect();
-    keys.sort_unstable();
+    aliases.retain(|id| !read.contains(id));
     module
         .init
-        .retain(|stmt| !matches!(stmt, Stmt::Let {id,..} if keys.binary_search(id).is_ok()));
-    keys
+        .retain(|stmt| !matches!(stmt, Stmt::Let {id,..} if aliases.binary_search(id).is_ok()));
+    aliases
+}
+
+/// `const alias = Symbol.dispose`, or `Symbol.dispose || fallback`, which never evaluates the fallback.
+fn dispose_alias(stmt: &Stmt) -> Option<LocalId> {
+    let Stmt::Let {
+        id,
+        mutable: false,
+        init: Some(init),
+        ..
+    } = stmt
+    else {
+        return None;
+    };
+    let first = match init {
+        Expr::Logical {
+            op: LogicalOp::Or,
+            left,
+            ..
+        } => left.as_ref(),
+        expr => expr,
+    };
+    is_dispose_symbol(first).then_some(*id)
 }

@@ -73,7 +73,7 @@ pub(crate) struct Expressions<'h> {
 
 impl<'h> Expressions<'h> {
     pub(crate) fn is_dispose_key(&self, index: &Expr) -> bool {
-        matches!(index, Expr::WellKnownSymbol("dispose"))
+        crate::hir_compat::is_dispose_symbol(index)
             || matches!(index, Expr::LocalGet(id) if self.dispose_aliases.binary_search(id).is_ok())
     }
 
