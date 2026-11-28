@@ -459,8 +459,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         });
         let inline = (constructed.is_none()
             && (inst.invocation == Invocation::Lexical
-                || (!self.is_env_template(inst.template)
-                    && (inst.invocation == Invocation::Inline || captures_frame))))
+                || (!self.is_env_template(inst.template) && captures_frame)))
             .then_some(inst.invocation);
         self.plans.targets.instances[inst_id] = Some(inst.emitted_func_id);
         Ok(InstanceFunction {

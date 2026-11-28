@@ -16,6 +16,7 @@ macro_rules! boundary {
     };
 }
 mod flags;
+mod witness;
 
 #[test]
 fn interface_object_witness_resolves_its_member_lexically() -> Result<()> {

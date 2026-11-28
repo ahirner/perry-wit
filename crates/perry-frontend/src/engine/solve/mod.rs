@@ -130,11 +130,9 @@ impl<'a> InstanceReq<'a> {
         self
     }
     fn callback(mut self, lexical: bool) -> Self {
-        self.invocation = if lexical {
-            Invocation::Lexical
-        } else {
-            Invocation::Inline
-        };
+        if lexical {
+            self.invocation = Invocation::Lexical;
+        }
         self
     }
 }
