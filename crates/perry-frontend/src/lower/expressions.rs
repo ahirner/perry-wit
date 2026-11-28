@@ -419,6 +419,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             {
                 self.web_new(ctx, class_name, args)?
             }
+            Expr::NativeMethodCall { args, .. } if hir_compat::is_response_json(expr) => {
+                self.response_json(ctx, args)?
+            }
             Expr::NativeMethodCall { args, .. } if hir_compat::is_writable_to_web(expr) => {
                 self.writable_to_web(ctx, args)?
             }

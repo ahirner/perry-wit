@@ -291,6 +291,16 @@ pub(crate) extern "C" fn std_bytes_set(bytes: *mut u8, position: f64, value: f64
     }
 }
 
+/// Validate the typed-array receiver before capturing its iteration length.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_bytes_checked_length(bytes: *mut u8) -> f64 {
+    if attached(bytes) {
+        std_bytes_length(bytes)
+    } else {
+        0.0
+    }
+}
+
 /// `bytes.length` and `bytes.byteLength`.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_bytes_length(bytes: *mut u8) -> f64 {

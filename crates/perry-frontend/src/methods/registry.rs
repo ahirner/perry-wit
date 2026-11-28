@@ -89,6 +89,7 @@ macro_rules! method_catalog {
                 BufferLength "byteLength" Upstream Property [] => intrinsic(BufferLength), "takes no arguments";
             }
             Receiver::Value(Kind::Bytes), "Bytes" {
+                BytesEvery "every" -> [Bool] Options Method callback(AllIndices) [callback] => value(bytes_every(callback)), "requires one static callback";
                 BytesLength "length"|"byteLength" Upstream Property [] => intrinsic(BytesLength), "takes no arguments";
                 BytesOffset "byteOffset" Upstream Property [] => intrinsic(BytesOffset), "takes no arguments";
                 BytesBuffer "buffer" Upstream Property [] => intrinsic(BytesBuffer), "takes no arguments";

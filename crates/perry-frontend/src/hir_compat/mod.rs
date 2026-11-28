@@ -24,7 +24,7 @@ pub(crate) use calls::{
 pub(crate) use classes::{direct_constructor, private_field};
 pub(crate) use dispose::{dispose_method, is_dispose_symbol, take_dispose_aliases};
 mod locations;
-pub(crate) use calls::{is_array_insertion, is_source_extern};
+pub(crate) use calls::{is_array_insertion, is_response_json, is_source_extern};
 pub(crate) use locations::{Locations, non_null_assertion};
 pub(crate) use locations::{display_name, function_label, has_source_offset};
 mod iteration;

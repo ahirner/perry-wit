@@ -246,6 +246,7 @@ macro_rules! intrinsic_catalog {
                 StdBytesFromArray = "std_bytes_from_array" [BytesFromArray = "bytes_from_array" (NumberArray) -> (Bytes), Effectful, Conservative;];
                 StdBytesFromBuffer = "std_bytes_from_buffer" [BytesFromBuffer = "bytes_from_buffer" (ByteBuffer) -> (Bytes), Throws, Conservative;];
                 StdBytesGet = "std_bytes_get" [BytesGet = "bytes_get" (Bytes, Number) -> (OptNumber), Effectful, None => ByteValue;] -> F64Bits;
+                StdBytesCheckedLength = "std_bytes_checked_length" [BytesCheckedLength = "bytes_checked_length" (Bytes) -> (Number), Throws, None => UnsignedCount;];
                 StdBytesLength = "std_bytes_length" [BytesLength = "bytes_length" (Bytes) -> (Number), Effectful, None => UnsignedCount;];
                 StdBytesNew = "std_bytes_new" [BytesNew = "bytes_new" (Number) -> (Bytes), Throws, Conservative;];
                 StdBytesOffset = "std_bytes_offset" [BytesOffset = "bytes_offset" (Bytes) -> (Number), Effectful, None => UnsignedCount;];

@@ -1,6 +1,12 @@
 //! Compiler-generated synthetic calls recognized during HIR lowering.
 use super::*;
 
+pub(crate) fn is_response_json(expr: &Expr) -> bool {
+    matches!(expr, Expr::NativeMethodCall {
+        module, class_name: Some(class), object: None, method, ..
+    } if module == "fetch" && class == "Response" && method == "static_json")
+}
+
 pub(crate) fn is_source_extern(name: &str, offset: u32) -> bool {
     has_source_offset(offset) && !name.starts_with("js_") && !name.starts_with("__")
 }

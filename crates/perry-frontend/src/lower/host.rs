@@ -1,6 +1,11 @@
 //! Host capabilities: timers, `fetch` and the web stream/HTTP classes, and `node:fs/promises`.
 use super::*;
 
+enum ResponseBody {
+    Body { bytes: Value, text: bool },
+    Json(Value),
+}
+
 impl<'s> FunctionBuilder<'s, '_> {
     /// `setTimeout(delay?, value?)` from `node:timers/promises`.
     pub(super) fn timer(&mut self, ctx: &mut Context, args: &'s [Expr]) -> Result<Value> {
@@ -74,35 +79,20 @@ impl<'s> FunctionBuilder<'s, '_> {
             "{class} takes two arguments"
         );
         let fields = self.init_fields(init)?;
-        let field = |name: &str| fields.iter().find(|(n, _)| *n == name).map(|(_, e)| *e);
+        if class == "Response" {
+            let (body, text) = self.body_init(ctx, first)?;
+            return self.response_init(ctx, ResponseBody::Body { bytes: body, text }, &fields);
+        }
         for (name, _) in &fields {
-            let known: &[&str] = if class == "Response" {
-                &["status", "statusText", "headers"]
-            } else {
-                &["method", "headers", "body"]
-            };
             ensure_unsupported!(
-                known.contains(name),
-                "{class} init field {name} is not supported yet"
+                matches!(*name, "method" | "headers" | "body"),
+                "Request init field {name} is not supported yet"
             );
         }
+        let field = |name: &str| fields.iter().find(|(n, _)| *n == name).map(|(_, e)| *e);
         let headers = self.headers_init(ctx, field("headers"))?;
-        let body = if class == "Response" {
-            first
-        } else {
-            field("body")
-        };
-        let (body, text) = self.body_init(ctx, body)?;
+        let (body, text) = self.body_init(ctx, field("body"))?;
         let text = self.boolean(ctx, text);
-        if class == "Response" {
-            let status = self.number_or(ctx, field("status"), 200.0)?;
-            let status_text = match field("statusText") {
-                Some(expr) => self.typed_operand(ctx, expr, Kind::String, "a status text")?,
-                None => self.string(ctx, ""),
-            };
-            let operands = vec![body, text, status, status_text, headers];
-            return Ok(self.intrinsic(ctx, Intrinsic::ResponseNew, operands));
-        }
         let url = first
             .ok_or_else(|| Diagnostic::new(codes::TYPE_MISMATCH, "new Request needs a URL"))?;
         let url = self.typed_operand(ctx, url, Kind::String, "a URL string")?;
@@ -112,6 +102,67 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let operands = vec![url, method, body, text, headers];
         Ok(self.intrinsic(ctx, Intrinsic::RequestNew, operands))
+    }
+
+    pub(super) fn response_json(&mut self, ctx: &mut Context, args: &'s [Expr]) -> Result<Value> {
+        ensure_diag!(
+            (1..=2).contains(&args.len()),
+            codes::TYPE_MISMATCH,
+            "Response.json needs data and optional response init"
+        );
+        let data = self.stringify_operand(ctx, &args[0])?;
+        let fields = self.init_fields(args.get(1))?;
+        self.response_init(ctx, ResponseBody::Json(data), &fields)
+    }
+
+    fn response_init(
+        &mut self,
+        ctx: &mut Context,
+        body: ResponseBody,
+        fields: &[(&str, &'s Expr)],
+    ) -> Result<Value> {
+        let mut status = None;
+        let mut status_text = None;
+        let mut headers = None;
+        for &(name, expr) in fields {
+            match name {
+                "status" => status = Some(self.number_or(ctx, Some(expr), 200.0)?),
+                "statusText" => {
+                    status_text =
+                        Some(self.typed_operand(ctx, expr, Kind::String, "a status text")?)
+                }
+                "headers" => headers = Some(self.headers_init(ctx, Some(expr))?),
+                _ => bail_unsupported!("Response init field {name} is not supported yet"),
+            }
+        }
+        let headers = headers.unwrap_or_else(|| self.intrinsic(ctx, Intrinsic::HeadersNew, vec![]));
+        let status = status.unwrap_or_else(|| self.number(ctx, 200.0));
+        let status_text = status_text.unwrap_or_else(|| self.string(ctx, ""));
+        let (body, text) = match body {
+            ResponseBody::Body { bytes, text } => (bytes, text),
+            ResponseBody::Json(data) => {
+                let json = self.emit_value(JsonStringifyOp::new(ctx, data), ctx);
+                let json = self.defined(ctx, json)?;
+                let bytes = self.intrinsic(ctx, Intrinsic::TextEncode, vec![json]);
+                let name = self.string(ctx, "content-type");
+                let present = self.intrinsic(ctx, Intrinsic::HeadersHas, vec![headers, name]);
+                let add = self.new_block(ctx, "json_content_type");
+                let done = self.new_block(ctx, "response_headers");
+                self.branch(ctx, present, done, add);
+                self.switch_to(add);
+                let value = self.string(ctx, "application/json");
+                self.intrinsic_void(ctx, Intrinsic::HeadersAppend, vec![headers, name, value]);
+                self.jump(ctx, done);
+                self.switch_to(done);
+                (self.optional(ctx, bytes), false)
+            }
+        };
+        let text = self.boolean(ctx, text);
+        Ok(self.intrinsic(
+            ctx,
+            Intrinsic::ResponseNew,
+            vec![body, text, status, status_text, headers],
+        ))
     }
 
     pub(super) fn object_literal_pairs(
