@@ -15,7 +15,7 @@ pub(super) fn bindings<'r>(
             .transpose()
             .ok()?;
         let core = layouts.signature(function, true);
-        let (params, indirect_size) = layouts.parameters(function, &core).ok()?;
+        let (params, indirect_size) = layouts.parameters(function, &core, true).ok()?;
         Some(Import {
             binding: binding.into(),
             module: module.into(),

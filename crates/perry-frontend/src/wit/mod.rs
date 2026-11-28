@@ -127,10 +127,14 @@ impl<'r> WorldTypes<'r> {
             }
             .filter(|_| {
                 f.params.iter().all(|p| {
-                    !matches!(
+                    if matches!(
                         perry_contract::type_kind(resolve, p.ty),
                         Some(TypeDefKind::Flags(_))
-                    ) && types::supported(resolve, Input::Reference(p.ty))
+                    ) {
+                        import.is_some()
+                    } else {
+                        types::supported(resolve, Input::Reference(p.ty))
+                    }
                 })
             });
             if import.is_some() || group.is_some() {

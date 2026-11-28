@@ -66,6 +66,7 @@ pub enum Contract<'a, T> {
     Result { ok: Option<T>, err: Option<T> },
     Tuple(Vec<T>),
     Record(Vec<(String, T)>),
+    Flags(&'a wit_parser::Flags),
     Enum(&'a Enum),
     Variant(Int, Vec<(&'a str, Option<T>)>),
     Unsupported(&'static str),
@@ -136,6 +137,7 @@ pub fn project<T>(
                 .map(|case| (case.name.as_str(), case.ty.as_ref().map(&mut child)))
                 .collect(),
         ),
+        TypeDefKind::Flags(flags) => Contract::Flags(flags),
         TypeDefKind::Enum(e) => Contract::Enum(e),
         TypeDefKind::Stream(Some(Type::U8)) => Contract::ByteStream,
         other => Contract::Unsupported(other.as_str()),

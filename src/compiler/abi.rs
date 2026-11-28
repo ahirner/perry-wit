@@ -60,9 +60,31 @@ impl<'r> Layouts<'r> {
         &mut self,
         function: &Function,
         core: &WasmSignature,
+        imported: bool,
     ) -> Result<(Vec<AbiField>, Option<u32>)> {
         let types = || function.params.iter().map(|p| &p.ty);
-        let params = self.fields(types())?;
+        let params = self
+            .sizes
+            .field_offsets(types())
+            .into_iter()
+            .map(|(offset, ty)| {
+                let ty = if imported
+                    && matches!(function.kind, wit_parser::FunctionKind::Method(_))
+                    && let Some(wit_parser::TypeDefKind::Flags(flags)) =
+                        perry_contract::type_kind(self.resolve, *ty)
+                {
+                    match flags.repr() {
+                        wit_parser::FlagsRepr::U8 => Type::U8,
+                        wit_parser::FlagsRepr::U16 => Type::U16,
+                        wit_parser::FlagsRepr::U32(1) => Type::U32,
+                        _ => return Err(unsupported("flags outside a single canonical word")),
+                    }
+                } else {
+                    *ty
+                };
+                self.field(ty, offset.size_wasm32() as u32)
+            })
+            .collect::<Result<_>>()?;
         let area = core
             .indirect_params
             .then(|| self.sizes.record(types()).size.size_wasm32() as u32);
@@ -121,6 +143,7 @@ impl<'r> Layouts<'r> {
                 let mut payload = self.payloads(Int::U8, [ok.as_ref(), err.as_ref()]);
                 AbiKind::Sum(SumLayout::Result([payload(ok)?, payload(err)?]))
             }
+            Contract::Flags(_) => return Err(unsupported("flags")),
             Contract::Enum(e) => AbiKind::Sum(SumLayout::Enum(
                 e.tag(),
                 e.cases.iter().map(|c| c.name.clone()).collect(),
