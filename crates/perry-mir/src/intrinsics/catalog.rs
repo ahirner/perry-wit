@@ -407,7 +407,7 @@ macro_rules! intrinsic_catalog {
                 WebRequestNew = "web_request_new" [RequestNew = "request_new" (String, String, OptBytes, Bool, Headers) -> (Request), Throws, Conservative;];
                 WebRequestUrl = "web_request_url" [RequestUrl = "request_url" (Request) -> (String), Pure, None;];
                 WebResponseHeaders = "web_response_headers" [ResponseHeaders = "response_headers" (Response) -> (Headers), Pure, None;];
-                WebResponseNew = "web_response_new" [ResponseNew = "response_new" (OptBytes, OptString, Number, String, Headers) -> (Response), Throws, Conservative;];
+                WebResponseNew = "web_response_new" [ResponseNew = "response_new" (OptBytes, Bool, Number, String, Headers) -> (Response), Throws, Conservative;];
                 WebResponseOk = "web_response_ok" [ResponseOk = "response_ok" (Response) -> (Bool), Pure, None;];
                 WebResponseStatus = "web_response_status" [ResponseStatus = "response_status" (Response) -> (Number), Pure, None;];
                 WebResponseStatusText = "web_response_status_text" [ResponseStatusText = "response_status_text" (Response) -> (String), Pure, None;];

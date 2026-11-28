@@ -136,33 +136,32 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
         }
         let headers = headers.unwrap_or_else(|| self.intrinsic(ctx, Intrinsic::HeadersNew, vec![]));
-        let (body, content_type) = match body {
-            ResponseBody::Body { bytes, text } => {
-                (bytes, text.then_some("text/plain;charset=UTF-8"))
-            }
+        let status = status.unwrap_or_else(|| self.number(ctx, 200.0));
+        let status_text = status_text.unwrap_or_else(|| self.string(ctx, ""));
+        let (body, text) = match body {
+            ResponseBody::Body { bytes, text } => (bytes, text),
             ResponseBody::Json(data) => {
                 let json = self.emit_value(JsonStringifyOp::new(ctx, data), ctx);
                 let json = self.defined(ctx, json)?;
                 let bytes = self.intrinsic(ctx, Intrinsic::TextEncode, vec![json]);
-                (self.optional(ctx, bytes), Some("application/json"))
+                let name = self.string(ctx, "content-type");
+                let present = self.intrinsic(ctx, Intrinsic::HeadersHas, vec![headers, name]);
+                let add = self.new_block(ctx, "json_content_type");
+                let done = self.new_block(ctx, "response_headers");
+                self.branch(ctx, present, done, add);
+                self.switch_to(add);
+                let value = self.string(ctx, "application/json");
+                self.intrinsic_void(ctx, Intrinsic::HeadersAppend, vec![headers, name, value]);
+                self.jump(ctx, done);
+                self.switch_to(done);
+                (self.optional(ctx, bytes), false)
             }
         };
-        let content_type = match content_type {
-            Some(mime) => {
-                let mime = self.string(ctx, mime);
-                self.optional(ctx, mime)
-            }
-            None => {
-                let string = StringType::get(ctx).into();
-                self.emit_value(UndefinedOp::new(ctx, string), ctx)
-            }
-        };
-        let status = status.unwrap_or_else(|| self.number(ctx, 200.0));
-        let status_text = status_text.unwrap_or_else(|| self.string(ctx, ""));
+        let text = self.boolean(ctx, text);
         Ok(self.intrinsic(
             ctx,
             Intrinsic::ResponseNew,
-            vec![body, content_type, status, status_text, headers],
+            vec![body, text, status, status_text, headers],
         ))
     }
 
