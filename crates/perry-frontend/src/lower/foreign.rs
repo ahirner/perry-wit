@@ -161,13 +161,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             } else {
                 self.fit(ctx, value, ty)?
             };
-            let value = if let Some(wit_parser::TypeDefKind::Flags(flags)) =
-                perry_contract::type_kind(wit.resolve, wit.ty)
-            {
-                self.flags_word(ctx, value, flags)?
-            } else {
-                value
-            };
             values.push(value);
         }
         let resource_result = signature
@@ -205,38 +198,6 @@ impl<'s> FunctionBuilder<'s, '_> {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
-    fn flags_word(
-        &mut self,
-        ctx: &mut Context,
-        value: Value,
-        flags: &wit_parser::Flags,
-    ) -> Result<Value> {
-        let record = RecordType::data_record(ctx, value.get_type(ctx))
-            .ok_or_else(|| diag!(codes::TYPE_MISMATCH, "WIT flags require a boolean record"))?;
-        let mut word = self.number(ctx, 0.0);
-        for (bit, flag) in flags.flags.iter().enumerate() {
-            let name = perry_contract::names::to_camel_case(&flag.name);
-            let Some((_, ty)) = record.deref(ctx).field(&name) else {
-                continue;
-            };
-            let field = FieldGetOp::with_type(ctx, value, name, ty).to_diag(ctx)?;
-            let flag = self.field_read(ctx, field)?;
-            let set = self.truthy(ctx, flag)?;
-            let mask = (1u32 << bit) as f64;
-            word = self.choose(
-                ctx,
-                word.get_type(ctx),
-                set,
-                |b, ctx| {
-                    let bit = b.number(ctx, mask);
-                    Ok(b.binary(ctx, BinaryKind::Add, word, bit))
-                },
-                |_, _| Ok(word),
-            )?;
-        }
-        Ok(word)
-    }
-
     fn resource_result(
         &mut self,
         ctx: &mut Context,

@@ -41,6 +41,7 @@ use wit_parser::abi::{WasmSignature, WasmType};
 
 mod canonical;
 mod exports;
+mod flags;
 mod imports;
 mod integers;
 mod parameters;
@@ -50,6 +51,7 @@ mod sums;
 
 use canonical::Canonical;
 pub(super) use exports::export;
+pub use flags::AbiFlags;
 pub(super) use resources::emit_drain;
 pub(super) use scopes::Scope;
 use sums::BoundaryValue;
@@ -76,6 +78,7 @@ pub enum AbiKind {
     List(Arc<AbiType>),
     /// Fields in WIT order, named as the TypeScript record fields.
     Record(AbiRecord),
+    Flags(AbiFlags),
     Sum(SumLayout),
     /// `stream<u8>`: the readable end's handle, a `ReadableStream<Uint8Array>` in TypeScript.
     ByteStream,
@@ -479,6 +482,7 @@ impl FunctionLowering<'_, '_> {
                 }
                 self.build_record(ctx, layout, values)
             }
+            AbiKind::Flags(flags) => self.lift_flags(ctx, flags, mir_ty, source),
             AbiKind::Scalar(scalar) => {
                 let raw = source.read(self, ctx, scalar_memory(*scalar), 0)?;
                 self.lift_scalar(ctx, *scalar, mir_ty, raw)
@@ -734,6 +738,9 @@ impl FunctionLowering<'_, '_> {
                         target.at(field_ty.offset),
                     )?;
                 }
+            }
+            AbiKind::Flags(flags) => {
+                self.lower_flags(ctx, flags, mir_ty, value.scalar()?, target)?;
             }
             AbiKind::Scalar(scalar) => {
                 let raw = self.lower_scalar(ctx, *scalar, mir_ty, value)?;

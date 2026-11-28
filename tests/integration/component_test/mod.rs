@@ -15,49 +15,7 @@ macro_rules! boundary {
         wasmtime::component::bindgen!({ inline: $wit, world: "boundary", additional_derives: [PartialEq] });
     };
 }
-
-#[test]
-fn imported_resource_method_receives_selected_flags() -> Result<()> {
-    use wasmtime::component::{Resource, ResourceType};
-
-    boundary!(
-        "package sample:settings;
-         interface controls {
-             flags modes { quiet, buffered, read-only }
-             resource channel { constructor(); configure: func(options: modes); }
-         }
-         world boundary { import controls; export run: func(); }"
-    );
-    use sample::settings::controls::Modes;
-    struct Channel;
-    let source = "import { Channel } from 'sample:settings/controls';
-        export function run() { new Channel().configure({ quiet: true, readOnly: true }); }";
-    let engine = Engine::default();
-    let component = Component::new(
-        &engine,
-        Standard.component(WIT, "boundary", "controls.ts", source)?,
-    )?;
-    let mut linker = Linker::<Option<Modes>>::new(&engine);
-    let mut controls = linker.instance("sample:settings/controls")?;
-    controls.resource("channel", ResourceType::host::<Channel>(), |_, _| Ok(()))?;
-    controls.func_wrap("[constructor]channel", |_, ()| {
-        Ok((Resource::<Channel>::new_own(0),))
-    })?;
-    controls.func_wrap(
-        "[method]channel.configure",
-        |mut store, (_, modes): (Resource<Channel>, Modes)| {
-            assert!(store.data_mut().replace(modes).is_none());
-            Ok(())
-        },
-    )?;
-    let mut store = Store::new(&engine, None);
-    let instance = linker.instantiate(&mut store, &component)?;
-    instance
-        .get_typed_func::<(), ()>(&mut store, "run")?
-        .call(&mut store, ())?;
-    assert_eq!(store.data(), &Some(Modes::QUIET | Modes::READ_ONLY));
-    Ok(())
-}
+mod flags;
 
 #[test]
 fn interface_object_witness_resolves_its_member_lexically() -> Result<()> {

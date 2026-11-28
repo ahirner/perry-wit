@@ -169,7 +169,7 @@ pub(super) fn exports(
         let (params, indirect_size, result) = if command {
             (Vec::new(), None, None)
         } else {
-            let (params, indirect_size) = layouts.parameters(function, &signature, false)?;
+            let (params, indirect_size) = layouts.parameters(function, &signature)?;
             (
                 params,
                 indirect_size,
