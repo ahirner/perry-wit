@@ -566,15 +566,14 @@ impl<'r> Roots<'r> {
                 );
             }
         }
-        for class in &mut module.classes {
-            for member in class
-                .computed_members
-                .extract_if(.., |m| disposals.remove(&m.function.id))
-            {
-                let method = member.function;
+        for class in &module.classes {
+            for member in &class.computed_members {
+                if !disposals.remove(&member.function.id) && !super::dispose_method(member) {
+                    continue;
+                }
+                let method = &member.function;
                 module.init.retain(|stmt| !matches!(stmt, Stmt::Expr(Expr::RegisterClassComputedMethod {class_name,method_name,..})
                     if class_name==&class.name && method_name==&method.name));
-                class.methods.push(method);
             }
         }
         if !disposals.is_empty() {

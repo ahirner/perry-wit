@@ -28,6 +28,7 @@ ecma.command.arrays
 ecma.command.sparse-arrays
 ecma.command.text
 ecma.command.records
+ecma.command.dispose
 ecma.command.numbers
 ecma.command.temporal
 ecma.command.web

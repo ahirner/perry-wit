@@ -15,6 +15,7 @@ impl<'h> ModuleIndex<'h> {
             functions: Vec::with_capacity(bodies.functions.len() + 1),
             ..Self::default()
         };
+        idx.expressions.dispose_aliases = &bodies.dispose_aliases;
         idx.locals.ids.resize(local_ids, None);
         let init_tid = idx.add_template(TemplateView {
             body: &bodies.init,

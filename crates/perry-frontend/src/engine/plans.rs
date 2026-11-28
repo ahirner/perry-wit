@@ -58,6 +58,7 @@ enum SourcePlan {
 
 #[derive(Default)]
 pub(crate) struct Expressions<'h> {
+    pub(super) dispose_aliases: &'h [perry_hir::types::LocalId],
     sites: HashMap<*const Expr, ExprIdx>,
     declared: IdxVec<DeclaredId, SiteResolution>,
     source: IdxVec<ExprIdx, SourcePlan>,
@@ -71,6 +72,11 @@ pub(crate) struct Expressions<'h> {
 }
 
 impl<'h> Expressions<'h> {
+    pub(crate) fn is_dispose_key(&self, index: &Expr) -> bool {
+        matches!(index, Expr::WellKnownSymbol("dispose"))
+            || matches!(index, Expr::LocalGet(id) if self.dispose_aliases.binary_search(id).is_ok())
+    }
+
     pub(crate) fn tuple_position(&self, index: &Expr) -> Option<usize> {
         crate::hir_compat::tuple_position(index)
             .or_else(|| self.tuple_positions.get(self.index(index)?).copied())

@@ -237,7 +237,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             let callable = if target.needs_value() || get.is_some() {
                 self.read_member(ctx, object, value, key, get)?
             } else {
-                if let hir_compat::MemberKey::Computed(index, _) = key {
+                if let hir_compat::MemberKey::Computed(index, _) = key
+                    && !self
+                        .shapes
+                        .specialization
+                        .instances
+                        .expressions()
+                        .is_dispose_key(index)
+                {
                     self.effect(ctx, index)?;
                 }
                 None
