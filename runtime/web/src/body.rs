@@ -193,7 +193,7 @@ fn response<'a>(r: *mut u8) -> &'a Response {
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn web_response_new(
     view: *mut u8,
-    text: u32,
+    content_type: *mut u8,
     status: f64,
     status_text: *mut u8,
     h: *mut u8,
@@ -219,8 +219,8 @@ pub(crate) unsafe extern "C" fn web_response_new(
         );
         return core::ptr::null_mut();
     }
-    if text != 0 {
-        set_default(h, b"content-type", b"text/plain;charset=UTF-8");
+    if !content_type.is_null() {
+        set_default(h, b"content-type", unsafe { bytes(content_type) });
     }
     let r = perry_rt_sys::object!(Response; body.data, body.stream, status_text, headers);
     // SAFETY: a fresh block.

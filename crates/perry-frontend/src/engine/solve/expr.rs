@@ -611,6 +611,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 args,
                 ..
             } => {
+                if hir_compat::is_response_json(expr) {
+                    self.eval_args(s, args)?;
+                    return Ok(self.types.named(self.ctx, "Response"));
+                }
                 if hir_compat::is_writable_to_web(expr) {
                     self.eval_args(s, args)?;
                     return Ok(self.types.named(self.ctx, "WritableStream"));

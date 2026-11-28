@@ -447,6 +447,20 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
         BYTES_PARTITIONS,
     ),
     equiv(
+        "ecma.uint8array.every",
+        "Typed-array predicate order, receiver identity and short-circuiting",
+        "https://tc39.es/ecma262/#sec-%typedarray%.prototype.every",
+        BYTES_DOMAIN,
+        BYTES_PARTITIONS,
+    ),
+    equiv(
+        "web.response.json",
+        "JSON response bodies, status and content type",
+        WHATWG_FETCH,
+        BYTES_DOMAIN,
+        BYTES_PARTITIONS,
+    ),
+    equiv(
         "ecma.dataview.uint32",
         "Uint32 framing through a bounded DataView",
         "https://tc39.es/ecma262/#sec-dataview-objects",
