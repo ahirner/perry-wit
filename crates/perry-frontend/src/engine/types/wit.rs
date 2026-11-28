@@ -2,7 +2,7 @@
 use super::*;
 use crate::wit::{WitValue, WorldTypes};
 use perry_contract::{
-    names::NamedType,
+    names::{NamedType, canonical_type},
     types::{Contract, Scalar, project},
 };
 use wit_parser::Type;
@@ -81,7 +81,11 @@ impl TypeTable {
         } else {
             view
         };
-        let contract = project(value.resolve, value.ty, |&ty| {
+        let definition = match (view, value.ty) {
+            (WitView::Definition, Type::Id(id)) => Type::Id(canonical_type(value.resolve, id)),
+            _ => value.ty,
+        };
+        let contract = project(value.resolve, definition, |&ty| {
             self.wit_type(ctx, WitValue { ty, ..value }, child_view)
         });
         let case = |table: &mut Self, name, ty, payload, value: Option<Ty>| {
@@ -104,7 +108,7 @@ impl TypeTable {
             Contract::String | Contract::Char => Ty::STRING,
             Contract::ErrorContext => Ty::OPEN,
             Contract::Resource { id, .. } => {
-                let id = perry_contract::names::canonical_type(value.resolve, id);
+                let id = canonical_type(value.resolve, id);
                 if view == WitView::Boundary {
                     self.intern_kind(TyKind::WitCarrier(
                         perry_mir::ResourceType::get(ctx, id.index() as u32).into(),

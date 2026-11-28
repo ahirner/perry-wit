@@ -361,6 +361,30 @@ fn persistent_aliases_share_one_layout_across_specialized_exports() -> Result<()
 }
 
 #[test]
+fn interface_inherits_generated_record_fields() -> Result<()> {
+    boundary!(
+        r#"package test:geometry;
+        world boundary {
+            record point { x: f64 }
+            type position = point;
+            export describe: func(p: position) -> string;
+        }"#
+    );
+    let mut component = Instance::compile(
+        WIT,
+        r#"
+        import type { Position as BasePoint } from './types/world.d.ts';
+        interface NamedPoint extends BasePoint { name: string }
+        export function describe(p: BasePoint): string {
+            const named: NamedPoint = { x: p.x, name: 'origin' };
+            return named.name + ':' + named.x;
+        }
+        "#,
+    )?;
+    component.check("describe", (&Point { x: 2.5 },), &"origin:2.5".to_owned())
+}
+
+#[test]
 fn named_list_callbacks_preserve_wit_record_fields() -> Result<()> {
     boundary!(
         r#"package test:tracks;
