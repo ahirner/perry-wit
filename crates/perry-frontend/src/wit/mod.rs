@@ -126,12 +126,9 @@ impl<'r> WorldTypes<'r> {
                 _ => None,
             }
             .filter(|_| {
-                f.params.iter().all(|p| {
-                    !matches!(
-                        perry_contract::type_kind(resolve, p.ty),
-                        Some(TypeDefKind::Flags(_))
-                    ) && types::supported(resolve, Input::Reference(p.ty))
-                })
+                f.params
+                    .iter()
+                    .all(|p| types::supported(resolve, Input::Reference(p.ty)))
             });
             if import.is_some() || group.is_some() {
                 let function = ImportSignature::new(

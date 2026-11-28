@@ -15,6 +15,7 @@ macro_rules! boundary {
         wasmtime::component::bindgen!({ inline: $wit, world: "boundary", additional_derives: [PartialEq] });
     };
 }
+mod flags;
 
 #[test]
 fn interface_object_witness_resolves_its_member_lexically() -> Result<()> {

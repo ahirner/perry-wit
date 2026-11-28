@@ -137,6 +137,20 @@ impl TypeTable {
                     .collect::<Vec<_>>();
                 self.object(&props, None)
             }
+            Contract::Flags(flags) => {
+                let fields: Vec<_> = flags
+                    .flags
+                    .iter()
+                    .map(|flag| {
+                        self.property(
+                            &perry_contract::names::to_camel_case(&flag.name),
+                            Ty::BOOLEAN,
+                            true,
+                        )
+                    })
+                    .collect();
+                self.object(&fields, None)
+            }
             Contract::Enum(tags) => {
                 let tags: Vec<_> = tags
                     .cases
