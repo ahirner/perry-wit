@@ -44,6 +44,14 @@ fn type_to_ts(names: &TsNames<'_>, input: Input) -> String {
                 out.push('}');
                 out
             }
+            Contract::Flags(flags) => {
+                let mut out = String::from("{\n");
+                for flag in &flags.flags {
+                    let _ = writeln!(out, "  {}?: boolean;", to_camel_case(&flag.name));
+                }
+                out.push('}');
+                out
+            }
             Contract::Enum(e) => e
                 .cases
                 .iter()
@@ -357,7 +365,7 @@ fn emit_type_def(names: &TsNames<'_>, type_id: wit_parser::TypeId, out: &mut Str
         TypeDefKind::Resource => {
             let _ = write!(
                 out,
-                "export declare class {type_name} {{ private constructor(); readonly [__witResourceBrand]: true; private readonly __witResource: never; }}\n\n"
+                "export declare class {type_name} {{ private constructor(); [Symbol.dispose](): void; readonly [__witResourceBrand]: true; private readonly __witResource: never; }}\n\n"
             );
         }
         TypeDefKind::Record(_)
@@ -367,20 +375,14 @@ fn emit_type_def(names: &TsNames<'_>, type_id: wit_parser::TypeId, out: &mut Str
         | TypeDefKind::List(_)
         | TypeDefKind::Option(_)
         | TypeDefKind::Tuple(_)
+        | TypeDefKind::Flags(_)
         | TypeDefKind::Result(_) => {
             let value = type_to_ts(names, Input::Definition(type_id));
-            if matches!(td.kind, TypeDefKind::Record(_)) {
+            if matches!(td.kind, TypeDefKind::Record(_) | TypeDefKind::Flags(_)) {
                 let _ = write!(out, "export interface {type_name} {value}\n\n");
             } else {
                 let _ = write!(out, "export type {type_name} = {value};\n\n");
             }
-        }
-        TypeDefKind::Flags(flags) => {
-            let _ = writeln!(out, "export interface {type_name} {{");
-            for f in &flags.flags {
-                let _ = writeln!(out, "  {}?: boolean;", to_camel_case(&f.name));
-            }
-            out.push_str("}\n\n");
         }
         _ => {}
     }

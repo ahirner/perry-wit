@@ -498,6 +498,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.index.class(self.class_insts[id].class).declaration
     }
 
+    pub(super) fn disposal_template(&self, class: ClassInstId) -> Option<TemplateId> {
+        let method = self
+            .class_declaration(class)
+            .computed_members
+            .iter()
+            .rev()
+            .find(|m| hir_compat::dispose_method(m))?;
+        self.index.template_of_func(method.function.id)
+    }
+
     pub(super) fn class_field_loc(&self, cinst_id: ClassInstId, property: &str) -> Option<LocId> {
         let cinst = &self.class_insts[cinst_id];
         let f_idx = self

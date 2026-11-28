@@ -55,7 +55,6 @@ impl StaticMethod {
         let (parent, MemberKey::Named(class, _)) = member(object)? else {
             return None;
         };
-        let method = crate::hir_compat::method(method).name();
         if matches!(parent, Expr::GlobalGet(_)) {
             return Some(match (class, method) {
                 ("performance", "now") => Self::PerformanceNow,

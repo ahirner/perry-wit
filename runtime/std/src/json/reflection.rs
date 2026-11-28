@@ -12,6 +12,26 @@ use perry_rt_sys::{
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_from_exception(exception: *mut u8) -> *mut u8 {
+    // A catch binding boxes primitive throws as exceptions; JS still observes the primitive.
+    unsafe {
+        if word(exception, KIND as usize) == THROWN_VALUE {
+            let bits = *exception.add(VALUE as usize).cast::<u64>();
+            match word(exception, TAG as usize) {
+                TAG_UNDEFINED => return core::ptr::null_mut(),
+                TAG_NULL => return std_json_from_scalar(NULL, 0),
+                TAG_BOOLEAN => return std_json_from_scalar(BOOLEAN, bits as u32),
+                TAG_NUMBER => return std_json_from_number(f64::from_bits(bits)),
+                TAG_STRING => return std_json_from_string(node(bits as u32)),
+                TAG_BIGINT => {
+                    let value = new_node(BIGINT);
+                    set_word(value, 8, bits as u32);
+                    return value;
+                }
+                TAG_JSON => return node(bits as u32),
+                _ => {}
+            };
+        }
+    }
     let value = new_node(EXCEPTION);
     unsafe { set_word(value, 8, address(exception)) };
     value
@@ -94,6 +114,7 @@ pub(crate) extern "C" fn std_json_to_exception(value: *mut u8) -> *mut u8 {
                 (TAG_NUMBER, *value.add(8).cast::<u64>())
             }
             STRING => (TAG_STRING, std_json_to_string(value) as usize as u64),
+            BIGINT => (TAG_BIGINT, u64::from(word(value, 8))),
             _ => (TAG_JSON, value as usize as u64),
         }
     };
@@ -139,7 +160,12 @@ pub(crate) extern "C" fn std_json_exception_is(value: *mut u8, expected: u32) ->
         u32::from(if expected == 0 {
             matches!(
                 kind,
-                TYPE_ERROR | RANGE_ERROR | ERROR | REFERENCE_ERROR | SYNTAX_ERROR
+                TYPE_ERROR
+                    | RANGE_ERROR
+                    | ERROR
+                    | REFERENCE_ERROR
+                    | SYNTAX_ERROR
+                    | SUPPRESSED_ERROR
             )
         } else {
             kind == expected

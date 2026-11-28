@@ -144,20 +144,19 @@ impl<'h> Declarations<'h> {
         if let Some(domain) = self.symbol(id).and_then(|s| s.integer) {
             return Some(domain);
         }
-        let domain = match self.foreign_entry(ctx, id)? {
-            crate::wit::Foreign::Type(value) | crate::wit::Foreign::Input(value) => {
-                value.integer()?
-            }
-        };
-        (self.symbol(id).is_some_and(|s| s.foreign.is_some())
-            || perry_mir::builtin_value_type(ctx, id.get(ctx)).is_none())
-        .then_some(domain)
+        match self.foreign_entry(ctx, id)? {
+            crate::wit::Foreign::Type(value) | crate::wit::Foreign::Input(value) => value.integer(),
+        }
     }
 
     fn foreign_entry(&self, ctx: &Context, id: TypeName) -> Option<&crate::wit::Foreign<'h>> {
-        self.symbol(id)
-            .and_then(|s| s.foreign)
-            .or_else(|| self.world.foreign().get(id.get(ctx).as_str()))
+        self.symbol(id).and_then(|s| s.foreign).or_else(|| {
+            let name = id.get(ctx);
+            self.world
+                .foreign()
+                .get(name.as_str())
+                .filter(|_| perry_mir::ValueKind::builtin(name).is_none())
+        })
     }
 
     pub(crate) fn foreign_type(

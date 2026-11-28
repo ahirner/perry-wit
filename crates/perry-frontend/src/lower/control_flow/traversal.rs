@@ -18,6 +18,7 @@ pub(crate) struct Span {
 pub(crate) enum Input {
     Array(Value, Holes),
     LiveArray(Value),
+    Bytes(Value),
     String(Value),
     Slice(Value, Span, Holes),
     Collection(Value),
@@ -65,6 +66,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             Input::Array(array, _) => (
                 self.number(ctx, 0.0),
                 LoopBound::Fixed(self.array_length(ctx, *array)),
+            ),
+            Input::Bytes(value) => (
+                self.number(ctx, 0.0),
+                LoopBound::Fixed(self.intrinsic(ctx, Intrinsic::BytesCheckedLength, vec![*value])),
             ),
             Input::LiveArray(value) => (self.number(ctx, 0.0), LoopBound::Array(*value)),
             Input::String(value) => (
@@ -130,6 +135,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                                 }
                             }
                         }
+                    }
+                    Input::Bytes(value) => {
+                        b.intrinsic(ctx, Intrinsic::BytesGet, vec![value, current])
                     }
                     Input::LiveArray(value) => b.array_value(ctx, value, current)?,
                     Input::String(value) => {

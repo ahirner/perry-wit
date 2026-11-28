@@ -160,6 +160,15 @@ impl<'a, 'h> Resolver<'a, 'h> {
             return None;
         }
         let Some(declaration) = self.decls.declaration(base) else {
+            if query == Query::Record
+                && args.is_none()
+                && let Some(value) = self.decls.foreign_type(self.ctx, base)
+            {
+                let ty =
+                    self.types
+                        .wit_type(self.ctx, value, crate::engine::types::WitView::Definition);
+                return Some((ty, depth));
+            }
             let arguments = args.map_or_else(Vec::new, |args| self.types.ty_slice(args).to_vec());
             return self.utility(base.get(self.ctx), &arguments, query, depth);
         };
@@ -206,16 +215,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
     }
 
     pub(crate) fn structure(&mut self, ty: Ty) -> Option<Ty> {
-        if let TyKind::Named(name) = self.types.kind(ty)
-            && let Some(value) = self.decls.foreign_type(self.ctx, name)
-        {
-            Some(
-                self.types
-                    .wit_type(self.ctx, value, crate::engine::types::WitView::Definition),
-            )
-        } else {
-            Some(self.resolve(ty, Query::Record, 0)?.0)
-        }
+        Some(self.resolve(ty, Query::Record, 0)?.0)
     }
 
     pub(crate) fn record(&mut self, ty: Ty, depth: usize) -> Option<PropertiesId> {

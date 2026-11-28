@@ -15,6 +15,7 @@ macro_rules! boundary {
         wasmtime::component::bindgen!({ inline: $wit, world: "boundary", additional_derives: [PartialEq] });
     };
 }
+mod flags;
 
 #[test]
 fn interface_object_witness_resolves_its_member_lexically() -> Result<()> {
@@ -357,6 +358,30 @@ fn persistent_aliases_share_one_layout_across_specialized_exports() -> Result<()
     let stored = component.call::<_, f64>("read-key", (0u32,))?;
     assert_eq!(stored.to_bits(), (-0.0f64).to_bits());
     Ok(())
+}
+
+#[test]
+fn interface_inherits_generated_record_fields() -> Result<()> {
+    boundary!(
+        r#"package test:geometry;
+        world boundary {
+            record point { x: f64 }
+            type position = point;
+            export describe: func(p: position) -> string;
+        }"#
+    );
+    let mut component = Instance::compile(
+        WIT,
+        r#"
+        import type { Position as BasePoint } from './types/world.d.ts';
+        interface NamedPoint extends BasePoint { name: string }
+        export function describe(p: BasePoint): string {
+            const named: NamedPoint = { x: p.x, name: 'origin' };
+            return named.name + ':' + named.x;
+        }
+        "#,
+    )?;
+    component.check("describe", (&Point { x: 2.5 },), &"origin:2.5".to_owned())
 }
 
 #[test]
@@ -828,7 +853,8 @@ fn heterogeneous_variants_keep_only_the_active_payload() -> Result<()> {
         world boundary {
             record point { x: f64, label: string }
             variant value { empty, number(f64), text(string), point(point), bytes(list<u8>) }
-            record packet { values: list<value>, optional: option<value> }
+            type fallback-value = value;
+            record packet { values: list<value>, optional: option<value>, current: value }
             variant only { wide(tuple<u64, s64>) }
             export single: func(v: option<only>) -> option<only>;
             variant narrow { small(f32), word(u32) }
@@ -836,6 +862,7 @@ fn heterogeneous_variants_keep_only_the_active_payload() -> Result<()> {
             export joined: func(value: outer) -> outer;
             export echo: func(values: list<value>) -> list<value>;
             export inspect: func(value: packet) -> packet;
+            export choose: func(packet: packet, fallback: fallback-value, use-current: bool) -> value;
             export make: func(which: u32) -> value;
             export describe: func(value: value) -> result<string>;
         }
@@ -844,11 +871,15 @@ fn heterogeneous_variants_keep_only_the_active_payload() -> Result<()> {
     let mut component = Instance::compile(
         WIT,
         r#"
-        import type { Only, Outer, Packet, Value, WitInput } from './types/world';
+        import type { FallbackValue, Only, Outer, Packet, Value, WitInput } from './types/world';
         export function single(v: Only | null) { return v; }
         export function joined(value: Outer) { return value; }
         export function echo(values: Value[]) { return values; }
         export function inspect(value: Packet) { return value; }
+        export function choose(packet: Packet, fallback: FallbackValue, useCurrent: boolean): Value {
+            const selected = useCurrent ? packet.current : fallback;
+            return selected;
+        }
         export function make(which: number): WitInput<Value> {
             if (which === 0) return { tag: 'empty' };
             if (which === 1) return { tag: 'number', val: 42.5 };
@@ -890,8 +921,12 @@ fn heterogeneous_variants_keep_only_the_active_payload() -> Result<()> {
     }
     let packet = Packet {
         optional: Some(values[2].clone()),
+        current: values[3].clone(),
         values,
     };
+    for (use_current, expected) in [(true, &packet.current), (false, &Value::Empty)] {
+        component.check("choose", (&packet, &Value::Empty, use_current), expected)?;
+    }
     component.check("inspect", (&packet,), &packet)?;
     component.check("echo", (&packet.values,), &packet.values)?;
     for value in [

@@ -20,7 +20,7 @@ world boundary { import secrets; export run:func(value:u32)->result<u32>; }";
 struct Secret;
 #[derive(Default)]
 struct Counts {
-    drops: u32,
+    drops: Vec<u32>,
     reveals: u32,
     taken: u32,
 }
@@ -231,38 +231,66 @@ fn explicit_stdout_without_console_reaches_the_host() -> Result<()> {
 fn imported_resources_transfer_borrow_collect_and_rollback() -> Result<()> {
     for (body, expected, drops, reveals, taken) in [
         (
+            "{ using a=get(1), b=get(2); } return 42;",
+            42,
+            &[2, 1][..],
+            0,
+            0,
+        ),
+        (
+            "using a=get(1), b=get(2); return 42;",
+            42,
+            &[2, 1][..],
+            0,
+            0,
+        ),
+        (
+            "try { using a=get(1), b=get(2); throw 42; } catch(e) { return 42; }",
+            42,
+            &[2, 1],
+            0,
+            0,
+        ),
+        (
             "const a=get(value); const n=reveal(a); dropSecret(a); return n;",
             42,
-            1,
+            &[42],
             1,
             0,
         ),
-        ("const a=get(value); return take(a);", 42, 0, 0, 1),
-        ("const a=get(value); return reveal(a);", 42, 1, 1, 0),
+        (
+            "const a=get(value); a[release](); try { return reveal(a); } catch(e) { if(e instanceof TypeError) return 1; return 0; }",
+            1,
+            &[42],
+            0,
+            0,
+        ),
+        ("const a=get(value); return take(a);", 42, &[], 0, 1),
+        ("const a=get(value); return reveal(a);", 42, &[42], 1, 0),
         (
             "const a=get(value); const alias=a; dropSecret(a); try { return reveal(alias); } catch(e) { if(e instanceof TypeError) return 7; return 0; }",
             7,
-            1,
+            &[42],
             0,
             0,
         ),
         (
             "const a=get(value); try { pair(a,a); return 0; } catch(e) { if (!(e instanceof TypeError)) return 1; } const n=reveal(a); return take(a)+n;",
             84,
-            0,
+            &[],
             1,
             1,
         ),
         (
             "let n=0; for(let i=0;i<3000;i++){ const a=get(value); n=reveal(a); } return n;",
             42,
-            3000,
+            &[42; 3000],
             3000,
             0,
         ),
     ] {
         let source = format!(
-            "import {{get,reveal,take,pair,dropSecret}} from 'test:boundary/secrets'; export function run(value:number):number {{{body}}}"
+            "import {{get,reveal,take,pair,dropSecret}} from 'test:boundary/secrets'; const release = Symbol.dispose || Symbol.for('dispose'); export function run(value:number):number {{{body}}}"
         );
         let engine = Engine::default();
         let component = Component::new(
@@ -271,10 +299,14 @@ fn imported_resources_transfer_borrow_collect_and_rollback() -> Result<()> {
         )?;
         let mut linker = Linker::<Counts>::new(&engine);
         let mut host = linker.instance("test:boundary/secrets")?;
-        host.resource("secret", ResourceType::host::<Secret>(), |mut store, _| {
-            store.data_mut().drops += 1;
-            Ok(())
-        })?;
+        host.resource(
+            "secret",
+            ResourceType::host::<Secret>(),
+            |mut store, rep| {
+                store.data_mut().drops.push(rep);
+                Ok(())
+            },
+        )?;
         host.func_wrap("get", |_, (value,): (u32,)| {
             Ok((Resource::<Secret>::new_own(value),))
         })?;
@@ -307,7 +339,11 @@ fn imported_resources_transfer_borrow_collect_and_rollback() -> Result<()> {
             "{body}"
         );
         assert_eq!(
-            (store.data().drops, store.data().reveals, store.data().taken),
+            (
+                store.data().drops.as_slice(),
+                store.data().reveals,
+                store.data().taken
+            ),
             (drops, reveals, taken),
             "{body}"
         );
@@ -390,13 +426,13 @@ async fn async_resource_borrows_release_only_after_acknowledgement() -> Result<(
         host.resource(
             "secret",
             ResourceType::host::<Secret>(),
-            move |mut store, _| {
+            move |mut store, rep| {
                 assert_eq!(
                     destroyed_after.load(Ordering::SeqCst),
                     1,
                     "borrow owner released before host acknowledgement"
                 );
-                store.data_mut().drops += 1;
+                store.data_mut().drops.push(rep);
                 Ok(())
             },
         )?;
@@ -433,7 +469,7 @@ async fn async_resource_borrows_release_only_after_acknowledgement() -> Result<(
             assert_eq!(result?.0.unwrap(), 43);
         }
         assert_eq!(ack.load(Ordering::SeqCst), 1);
-        assert_eq!(store.data().drops, 1);
+        assert_eq!(store.data().drops.len(), 1);
     }
     Ok(())
 }
@@ -547,10 +583,14 @@ fn nested_tagged_results_transfer_each_resource_once() -> Result<()> {
     )?;
     let mut linker = Linker::<Counts>::new(&engine);
     let mut host = linker.instance("test:boundary/secrets")?;
-    host.resource("secret", ResourceType::host::<Secret>(), |mut store, _| {
-        store.data_mut().drops += 1;
-        Ok(())
-    })?;
+    host.resource(
+        "secret",
+        ResourceType::host::<Secret>(),
+        |mut store, rep| {
+            store.data_mut().drops.push(rep);
+            Ok(())
+        },
+    )?;
     host.func_wrap("batch", |_, (fail,): (bool,)| {
         let result: Result<Vec<Resource<Secret>>, String> = if fail {
             Err("failed".into())
@@ -577,6 +617,6 @@ fn nested_tagged_results_transfer_each_resource_once() -> Result<()> {
             resource.resource_drop(&mut store)?;
         }
     }
-    assert_eq!(store.data().drops, 40);
+    assert_eq!(store.data().drops.len(), 40);
     Ok(())
 }

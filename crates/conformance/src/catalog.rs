@@ -358,6 +358,10 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
         "CLI closed record layouts and nested objects",
     ),
     cli(
+        "ecma.command.dispose",
+        "Disposable class methods and synchronous scope cleanup",
+    ),
+    cli(
         "ecma.command.numbers",
         "CLI numeric formatting and boundary arithmetic",
     ),
@@ -439,6 +443,20 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
         "ecma.uint8array.set",
         "Overlapping byte copies and atomic range rejection",
         "https://tc39.es/ecma262/#sec-%typedarray%.prototype.set",
+        BYTES_DOMAIN,
+        BYTES_PARTITIONS,
+    ),
+    equiv(
+        "ecma.uint8array.every",
+        "Typed-array predicate order, receiver identity and short-circuiting",
+        "https://tc39.es/ecma262/#sec-%typedarray%.prototype.every",
+        BYTES_DOMAIN,
+        BYTES_PARTITIONS,
+    ),
+    equiv(
+        "web.response.json",
+        "JSON response bodies, status and content type",
+        WHATWG_FETCH,
         BYTES_DOMAIN,
         BYTES_PARTITIONS,
     ),

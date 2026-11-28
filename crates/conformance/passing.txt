@@ -28,6 +28,7 @@ ecma.command.arrays
 ecma.command.sparse-arrays
 ecma.command.text
 ecma.command.records
+ecma.command.dispose
 ecma.command.numbers
 ecma.command.temporal
 ecma.command.web
@@ -39,6 +40,7 @@ wasi.execution.detect_value_fault
 wasi.execution.detect_trace_fault
 wasi.execution.detect_resource_fault
 ecma.uint8array.set
+ecma.uint8array.every
 ecma.dataview.uint32
 ecma.promise.race
 node.timers.callbacks.named
@@ -54,6 +56,7 @@ node.fs.readFile.recovery
 node.fs.directories
 web.headers.multimap
 web.response.bytes
+web.response.json
 web.request.bytes
 node.stream.writable_to_web
 wasi.streams.incoming_bytes

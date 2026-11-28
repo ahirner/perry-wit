@@ -337,6 +337,30 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let value = self.expression(ctx, value)?;
                 self.type_of(ctx, value)?
             }
+            Expr::New {
+                class_name, args, ..
+            } if class_name == "SuppressedError" && self.shapes.is_builtin(expr) => {
+                let mut fields = Vec::new();
+                for index in 0..2 {
+                    let value = match args.get(index) {
+                        Some(expr) => {
+                            let value = self.expression(ctx, expr)?;
+                            self.error_cause(ctx, value)?
+                        }
+                        None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
+                    };
+                    fields.push(value);
+                }
+                let message = match args.get(2) {
+                    None | Some(Expr::Undefined) => self.string(ctx, ""),
+                    Some(expr) => self.string_operand(ctx, expr)?,
+                };
+                fields.push(message);
+                for expr in args.iter().skip(3) {
+                    self.expression(ctx, expr)?;
+                }
+                self.intrinsic(ctx, Intrinsic::SuppressedNew, fields)
+            }
             Expr::ErrorNew(message) => {
                 let message = match message {
                     Some(message) => self.string_operand(ctx, message)?,
@@ -394,6 +418,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 && self.shapes.is_builtin(expr) =>
             {
                 self.web_new(ctx, class_name, args)?
+            }
+            Expr::NativeMethodCall { args, .. } if hir_compat::is_response_json(expr) => {
+                self.response_json(ctx, args)?
             }
             Expr::NativeMethodCall { args, .. } if hir_compat::is_writable_to_web(expr) => {
                 self.writable_to_web(ctx, args)?
@@ -467,13 +494,9 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<T> {
         let value = self.expression(ctx, expr)?;
         let binding = self.initialized_local(ctx, value);
-        let previous = self.locals.insert(id, binding);
+        let previous = self.locals.replace(id, Some(binding))?;
         let result = body(self, ctx);
-        if let Some(previous) = previous {
-            self.locals.insert(id, previous);
-        } else {
-            self.locals.remove(&id);
-        }
+        self.locals.replace(id, previous)?;
         result
     }
 

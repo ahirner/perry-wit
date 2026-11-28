@@ -43,7 +43,7 @@ impl<'r, T> Witness<'r, T> {
 enum Declaration<'a> {
     Function(Span, &'a ast::Function),
     Arrow(&'a ast::ArrowExpr),
-    UnsupportedMethod(Span),
+    GeneratorMethod(Span),
     Class(&'a ast::Class),
     Value(&'a ast::Expr),
 }
@@ -103,6 +103,7 @@ pub(crate) fn adapter_name(export: usize) -> String {
 #[derive(Default)]
 pub(super) struct Roots<'r> {
     namespaces: HashSet<u32>,
+    async_methods: HashMap<u32, Span>,
     pub(super) witnesses: Vec<Witness<'r, Target<Span>>>,
     classes: ResourceClasses<Span>,
 }
@@ -176,8 +177,8 @@ impl<'a> Scope<'a> {
                     ast::Prop::KeyValue(kv) => (key(&kv.key)?, Declaration::Value(&kv.value)),
                     ast::Prop::Method(m) => (
                         key(&m.key)?,
-                        if m.function.is_async || m.function.is_generator {
-                            Declaration::UnsupportedMethod(m.span())
+                        if m.function.is_generator {
+                            Declaration::GeneratorMethod(m.span())
                         } else {
                             Declaration::Function(m.span(), &m.function)
                         },
@@ -373,12 +374,17 @@ pub(super) fn resolve<'a, 'r>(
             .and_then(|members| members.get(to_camel_case(&f.name).as_str()))
             .copied()
         {
-            if let Declaration::UnsupportedMethod(span) = decl {
+            if let Declaration::GeneratorMethod(span) = decl {
                 let error = Diagnostic::unsupported(format!(
-                    "async and generator method syntax is unsupported for WIT export {requirement}"
+                    "generator method syntax is unsupported for WIT export {requirement}"
                 ))
                 .with_help("Export a reference to a function declaration in the interface object.");
                 return Err(locations.annotate(error, span));
+            }
+            if let Declaration::Function(span, function) = decl
+                && function.is_async
+            {
+                roots.async_methods.insert(function.span.lo.0, span);
             }
             target = decl.function_span().map(Target::Function);
             annotations = decl.annotations();
@@ -531,10 +537,15 @@ impl<'r> Roots<'r> {
             resources.insert(owner, resource.with_class(class));
         }
 
+        // Perry keeps the declaration offset on async methods but omits their source text.
         let declarations: HashMap<_, _> = module
             .closure_source_text
             .iter()
             .filter_map(|(&id, text)| Some((text.source_span?, id)))
+            .chain(module.functions.iter().filter_map(|function| {
+                let span = self.async_methods.get(&function.byte_offset)?;
+                Some(((span.lo.0, span.hi.0), function.id))
+            }))
             .collect();
         let mut disposals = HashSet::new();
         let mut exported_functions = HashMap::new();
@@ -566,15 +577,14 @@ impl<'r> Roots<'r> {
                 );
             }
         }
-        for class in &mut module.classes {
-            for member in class
-                .computed_members
-                .extract_if(.., |m| disposals.remove(&m.function.id))
-            {
-                let method = member.function;
+        for class in &module.classes {
+            for member in &class.computed_members {
+                if !disposals.remove(&member.function.id) && !super::dispose_method(member) {
+                    continue;
+                }
+                let method = &member.function;
                 module.init.retain(|stmt| !matches!(stmt, Stmt::Expr(Expr::RegisterClassComputedMethod {class_name,method_name,..})
                     if class_name==&class.name && method_name==&method.name));
-                class.methods.push(method);
             }
         }
         if !disposals.is_empty() {

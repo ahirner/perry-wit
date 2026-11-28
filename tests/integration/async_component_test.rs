@@ -207,42 +207,82 @@ async fn instantiate(check_memory: bool) -> Result<(Store<Host>, Instance)> {
 
 #[tokio::test(flavor = "current_thread")]
 async fn async_witness_observes_suspension_and_error_channel() -> Result<()> {
-    let source = "import {setTimeout} from 'node:timers/promises';
-        async function work(fail) {await setTimeout(1); if (fail) throw 'failed'; return 'done';}
-        export {work as run};";
-    let world = |signature| {
+    let body = "await setTimeout(1); if (fail) throw 'failed'; return 'done';";
+    let world = |signature: &str, interface: bool| {
+        if !interface {
+            return format!(
+                "package test:effects; world api {{ import wasi:clocks/monotonic-clock@0.3.0; export run: {signature}; }}"
+            );
+        }
         format!(
-            "package test:effects; world api {{
-        import wasi:clocks/monotonic-clock@0.3.0; export run: {signature}; }}"
+            "package test:effects; interface worker {{ run: {signature}; }}
+        world api {{ import wasi:clocks/monotonic-clock@0.3.0; export worker; }}"
         )
     };
     let compiler = crate::world::Compiler::Standard;
-    let bytes = compiler.component(
-        &world("async func(fail:bool)->result<string,string>"),
-        "api",
-        "work.ts",
-        source,
-    )?;
-    let (mut store, instance) =
-        wasi_host::instantiate(&async_engine()?, &bytes, Host::default()).await?;
-    let run = instance.get_typed_func::<(bool,), (Result<String, String>,)>(&mut store, "run")?;
-    assert_eq!(
-        run.call_async(&mut store, (false,)).await?,
-        (Ok("done".into()),)
-    );
-    assert_eq!(
-        run.call_async(&mut store, (true,)).await?,
-        (Err("failed".into()),)
-    );
-    for (signature, expected) in [
-        ("async func(fail:bool)->string", "missing-error-channel"),
-        ("func(fail:bool)->string", "async-mismatch"),
+    for (interface, binding) in [
+        (
+            false,
+            format!("async function work(fail) {{{body}}} export {{work as run}};"),
+        ),
+        (
+            true,
+            format!("async function work(fail) {{{body}}} export const worker = {{run: work}};"),
+        ),
+        (
+            true,
+            format!("export const worker = {{async run(fail) {{{body}}}}};"),
+        ),
     ] {
+        let source = format!("import {{setTimeout}} from 'node:timers/promises'; {binding}");
+        let bytes = compiler.component(
+            &world("async func(fail:bool)->result<string,string>", interface),
+            "api",
+            "work.js",
+            &source,
+        )?;
+        let (mut store, instance) =
+            wasi_host::instantiate(&async_engine()?, &bytes, Host::default()).await?;
+        let namespace = interface.then(|| {
+            instance
+                .get_export(&mut store, None, "test:effects/worker")
+                .expect("worker interface")
+                .1
+        });
+        let (_, member) = instance
+            .get_export(&mut store, namespace.as_ref(), "run")
+            .unwrap();
+        let run =
+            instance.get_typed_func::<(bool,), (Result<String, String>,)>(&mut store, member)?;
+        assert_eq!(
+            run.call_async(&mut store, (false,)).await?,
+            (Ok("done".into()),)
+        );
+        assert_eq!(
+            run.call_async(&mut store, (true,)).await?,
+            (Err("failed".into()),)
+        );
+        for (signature, expected) in [
+            ("async func(fail:bool)->string", "missing-error-channel"),
+            ("func(fail:bool)->string", "async-mismatch"),
+        ] {
+            let error = compiler
+                .component(&world(signature, interface), "api", "work.js", &source)
+                .err()
+                .ok_or_else(|| anyhow::anyhow!("expected {expected}"))?;
+            assert!(format!("{error:#}").contains(expected), "{error:#}");
+        }
+    }
+    for method in ["*run()", "async *run()"] {
+        let source = format!("export const worker = {{{method} {{yield 1;}}}};");
         let error = compiler
-            .component(&world(signature), "api", "work.ts", source)
+            .component(&world("func()->u32", true), "api", "work.js", &source)
             .err()
-            .ok_or_else(|| anyhow::anyhow!("expected {expected}"))?;
-        assert!(format!("{error:#}").contains(expected), "{error:#}");
+            .ok_or_else(|| anyhow::anyhow!("expected generator rejection"))?;
+        assert!(
+            format!("{error:#}").contains("generator method syntax"),
+            "{error:#}"
+        );
     }
     Ok(())
 }

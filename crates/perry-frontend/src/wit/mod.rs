@@ -22,6 +22,11 @@ pub(crate) struct WitValue<'r> {
 }
 
 impl<'r> WitValue<'r> {
+    pub(crate) fn canonical_id(self) -> Option<TypeId> {
+        let Type::Id(id) = self.ty else { return None };
+        Some(canonical_type(self.resolve, id))
+    }
+
     pub(crate) fn result(self) -> Option<&'r wit_parser::Result_> {
         perry_contract::result_type(self.resolve, self.ty)
     }
@@ -39,8 +44,7 @@ impl<'r> WitValue<'r> {
     }
 
     pub(crate) fn resource(self) -> Option<ResourceId> {
-        let Type::Id(id) = self.ty else { return None };
-        let id = canonical_type(self.resolve, id);
+        let id = self.canonical_id()?;
         let owner = match self.resolve.types[id].kind {
             TypeDefKind::Resource => id,
             TypeDefKind::Handle(Handle::Own(owner) | Handle::Borrow(owner)) => {
@@ -126,12 +130,9 @@ impl<'r> WorldTypes<'r> {
                 _ => None,
             }
             .filter(|_| {
-                f.params.iter().all(|p| {
-                    !matches!(
-                        perry_contract::type_kind(resolve, p.ty),
-                        Some(TypeDefKind::Flags(_))
-                    ) && types::supported(resolve, Input::Reference(p.ty))
-                })
+                f.params
+                    .iter()
+                    .all(|p| types::supported(resolve, Input::Reference(p.ty)))
             });
             if import.is_some() || group.is_some() {
                 let function = ImportSignature::new(
@@ -266,8 +267,9 @@ impl<'h> BoundMember<'h> {
         ctx: &pliron::context::Context,
         expr: &'h Expr,
         decls: &crate::shapes::Declarations,
+        is_dispose_key: impl FnOnce(&Expr) -> bool,
     ) -> Option<Self> {
-        use crate::hir_compat::{MemberKey, class_receiver, member, method};
+        use crate::hir_compat::{MemberKey, class_receiver, member};
         let world = decls.world;
         if world.imports.is_empty() {
             return None;
@@ -283,7 +285,6 @@ impl<'h> BoundMember<'h> {
                 let (object, property) = member(callee)?;
                 match property {
                     MemberKey::Named(name, _) => {
-                        let name = method(name).name();
                         if let Some(class) = class_receiver(object) {
                             (class, world.statics.get(name)?)
                         } else {
@@ -293,8 +294,8 @@ impl<'h> BoundMember<'h> {
                             ));
                         }
                     }
-                    MemberKey::Computed(Expr::WellKnownSymbol("dispose"), _)
-                        if !world.drops.is_empty() =>
+                    MemberKey::Computed(key, _)
+                        if !world.drops.is_empty() && is_dispose_key(key) =>
                     {
                         return Some(Self::Receiver(object, MemberGroupId::Drop));
                     }

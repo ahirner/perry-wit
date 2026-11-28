@@ -89,6 +89,7 @@ macro_rules! method_catalog {
                 BufferLength "byteLength" Upstream Property [] => intrinsic(BufferLength), "takes no arguments";
             }
             Receiver::Value(Kind::Bytes), "Bytes" {
+                BytesEvery "every" -> [Bool] Options Method callback(AllIndices) [callback] => value(bytes_every(callback)), "requires one static callback";
                 BytesLength "length"|"byteLength" Upstream Property [] => intrinsic(BytesLength), "takes no arguments";
                 BytesOffset "byteOffset" Upstream Property [] => intrinsic(BytesOffset), "takes no arguments";
                 BytesBuffer "buffer" Upstream Property [] => intrinsic(BytesBuffer), "takes no arguments";
@@ -162,6 +163,8 @@ macro_rules! method_catalog {
                 AbortAbort "abort" -> [] Upstream Method [] => optional(abort_controller()), "does not support abort reasons yet";
             }
             Receiver::Value(Kind::Exception), "Error" {
+                SuppressedError "error" Upstream Property [] => intrinsic(SuppressedError), "takes no arguments";
+                SuppressedPrior "suppressed" Upstream Property [] => intrinsic(SuppressedPrior), "takes no arguments";
                 ExceptionCause "cause" Upstream Property [] => intrinsic(ExceptionCause), "takes no arguments";
                 ExceptionName "name" Upstream Property [] => intrinsic(ExceptionName), "takes no arguments";
                 ExceptionMessage "message" -> [String] Upstream Property [] => value(exception_message()), "takes no arguments";

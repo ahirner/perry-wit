@@ -37,6 +37,7 @@ use perry_hir::{
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
 use std::collections::HashMap;
+pub(crate) use writes::WriteEffects;
 
 const INSTANCE_BUDGET: u16 = 256;
 
@@ -129,11 +130,9 @@ impl<'a> InstanceReq<'a> {
         self
     }
     fn callback(mut self, lexical: bool) -> Self {
-        self.invocation = if lexical {
-            Invocation::Lexical
-        } else {
-            Invocation::Inline
-        };
+        if lexical {
+            self.invocation = Invocation::Lexical;
+        }
         self
     }
 }

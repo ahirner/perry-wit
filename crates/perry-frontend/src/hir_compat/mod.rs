@@ -16,13 +16,15 @@ use swc_ecma_visit::{VisitMut, VisitMutWith};
 
 mod calls;
 mod classes;
+mod dispose;
 pub(crate) use calls::{
     MemberKey, RuntimeCall, call_arguments, class_receiver, map_group_by, member,
     member_assignment, runtime_call,
 };
 pub(crate) use classes::{direct_constructor, private_field};
+pub(crate) use dispose::{dispose_method, is_dispose_symbol, take_dispose_aliases};
 mod locations;
-pub(crate) use calls::{is_array_insertion, is_source_extern};
+pub(crate) use calls::{is_array_insertion, is_response_json, is_source_extern};
 pub(crate) use locations::{Locations, non_null_assertion};
 pub(crate) use locations::{display_name, function_label, has_source_offset};
 mod iteration;
@@ -32,7 +34,6 @@ mod streams;
 mod timers;
 mod witnesses;
 pub(crate) use methods::Preservation;
-pub(crate) use methods::{Method, method};
 pub(crate) use streams::is_writable_to_web;
 pub(crate) use timers::is_timer_module;
 pub(crate) use witnesses::{
@@ -46,6 +47,35 @@ struct Prepare<'a> {
 }
 
 impl VisitMut for Prepare<'_> {
+    fn visit_mut_stmts(&mut self, stmts: &mut Vec<ast::Stmt>) {
+        stmts.visit_mut_children_with(self);
+        if !stmts
+            .iter()
+            .any(|stmt| matches!(stmt, ast::Stmt::Decl(ast::Decl::Using(u)) if u.decls.len() > 1))
+        {
+            return;
+        }
+        // Each successful acquisition owns the rest of the declaration, including later initializers.
+        for stmt in std::mem::take(stmts) {
+            match stmt {
+                ast::Stmt::Decl(ast::Decl::Using(mut using)) if using.decls.len() > 1 => {
+                    for (index, decl) in std::mem::take(&mut using.decls).into_iter().enumerate() {
+                        let span = if index == 0 { using.span } else { decl.span };
+                        stmts.push(
+                            ast::UsingDecl {
+                                span,
+                                is_await: using.is_await,
+                                decls: vec![decl],
+                            }
+                            .into(),
+                        );
+                    }
+                }
+                stmt => stmts.push(stmt),
+            }
+        }
+    }
+
     fn visit_mut_stmt(&mut self, statement: &mut ast::Stmt) {
         if let ast::Stmt::ForOf(iteration) = statement {
             match self.lower_for_of(iteration.take()) {
@@ -152,8 +182,7 @@ pub(crate) fn declaration_flags(
     id: LocalId,
 ) -> crate::engine::types::LocalFlags {
     source
-        .locals
-        .get(&id)
+        .local(id)
         .map_or(crate::engine::types::LocalFlags::GENERATED, |local| {
             local.flags
         })
@@ -252,7 +281,8 @@ function walk<T>(items: T[]) {
         let adapted: Vec<_> = lowered
             .declarations
             .locals
-            .values()
+            .iter()
+            .flatten()
             .filter(|local| {
                 local
                     .flags

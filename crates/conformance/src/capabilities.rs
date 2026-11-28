@@ -37,6 +37,25 @@ destination.set(input,2);
 try{destination.set(destination.subarray(1),x);trace.push(1);}catch{trace.push(2);}
 for(let i=0;i<destination.length;i++){const byte=destination[i];if(byte===undefined)throw 91;trace.push(byte);}
 "#;
+const EVERY: &str = r#"
+const view=input.subarray(1);
+const accepted=view.every((byte,index,receiver)=>{
+    if(byte===undefined)throw 90;
+    trace.push(index,byte,receiver===view?1:0);
+    return byte!==128;
+});
+trace.push(accepted?1:0);
+"#;
+const RESPONSE_JSON: &str = r#"
+const data={size:input.length,portable:true};
+const first=Response.json(data,{status:201});
+const headers=new Headers({'Content-Type':'application/vnd.example+json'});
+const second=Response.json(data,{headers});
+trace.push(first.status,second.status,first.headers.get('content-type')==='application/json'?1:0,
+    second.headers.get('Content-Type')==='application/vnd.example+json'?1:0);
+const body=(await first.json()) as {size:number,portable:boolean};
+trace.push(body.size,body.portable?1:0,(await second.text())===JSON.stringify(data)?1:0);
+"#;
 const DATA_VIEW: &str = r#"
 const bytes=new Uint8Array(input.length+6);
 bytes.set(input,1);
@@ -98,6 +117,8 @@ pub(crate) fn contracts() -> Vec<Contract> {
     let mut contracts = Vec::new();
     for (id, operation, asynchronous) in [
         ("ecma.uint8array.set", SET, false),
+        ("ecma.uint8array.every", EVERY, false),
+        ("web.response.json", RESPONSE_JSON, true),
         ("ecma.dataview.uint32", DATA_VIEW, false),
         ("web.response.bytes", RESPONSE, true),
         ("web.request.bytes", REQUEST, true),

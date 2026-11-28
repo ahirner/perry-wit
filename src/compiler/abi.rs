@@ -1,7 +1,7 @@
 //! Canonical wasm32 layouts at the WIT binding boundary.
 use perry_codegen::boundary::{AbiField, AbiKind, AbiType, SumLayout};
 use perry_contract::{
-    names::canonical_type,
+    names::{canonical_type, to_camel_case},
     types::{Contract, project},
 };
 use perry_wit_diagnostics::{Diagnostic, Result, diag};
@@ -121,6 +121,16 @@ impl<'r> Layouts<'r> {
                 let mut payload = self.payloads(Int::U8, [ok.as_ref(), err.as_ref()]);
                 AbiKind::Sum(SumLayout::Result([payload(ok)?, payload(err)?]))
             }
+            Contract::Flags(flags) => AbiKind::flags(
+                flags.flags.iter().map(|flag| to_camel_case(&flag.name)),
+                flags.repr(),
+            )
+            .ok_or_else(|| {
+                diag!(
+                    crate::codes::UNSUPPORTED_TYPE,
+                    "WIT flags with more than 32 flags are not supported by the compiler yet"
+                )
+            })?,
             Contract::Enum(e) => AbiKind::Sum(SumLayout::Enum(
                 e.tag(),
                 e.cases.iter().map(|c| c.name.clone()).collect(),

@@ -352,9 +352,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.share_array_layouts(actual, original);
             }
             self.instances[id].is_witness |= witness.is_some();
-            if invocation == Invocation::Inline {
-                self.instances[id].invocation = invocation;
-            }
             if self.inst_superseded.remove(id.index()) {
                 bump_count(&mut self.template_counts, template);
                 self.enqueue(id);

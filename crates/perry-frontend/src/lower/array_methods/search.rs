@@ -19,6 +19,27 @@ enum Outcome {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
+    pub(crate) fn bytes_every(
+        &mut self,
+        ctx: &mut Context,
+        bytes: Value,
+        callback: &'s Expr,
+    ) -> Result<Value> {
+        let callback = self.prepare_callback(ctx, callback)?;
+        self.find_item(
+            ctx,
+            Input::Bytes(bytes),
+            |b, ctx| Ok(b.boolean(ctx, true)),
+            |b, ctx, item, index| {
+                let value =
+                    b.array_callback(ctx, callback, &Pair(index, item).callback_args(bytes))?;
+                let truthy = b.truthy(ctx, value)?;
+                Ok(b.not(ctx, truthy))
+            },
+            |b, ctx, _, _| Ok(b.boolean(ctx, false)),
+        )
+    }
+
     pub(crate) fn array_search(
         &mut self,
         ctx: &mut Context,

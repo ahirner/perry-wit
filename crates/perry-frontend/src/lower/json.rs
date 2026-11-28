@@ -9,17 +9,22 @@ pub(super) const JSON_CALLBACKS: &str = "JSON revivers and indentation are not s
 impl<'s> FunctionBuilder<'s, '_> {
     /// `JSON.stringify(value)`.
     pub(super) fn stringify(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
+        let value = self.stringify_operand(ctx, expr)?;
+        Ok(self.emit_value(JsonStringifyOp::new(ctx, value), ctx))
+    }
+
+    pub(super) fn stringify_operand(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
         let mut value = self.expression(ctx, expr)?;
         if let Some(src) = self.integer64_source(ctx, value) {
             value = src;
         } else if let Expr::LocalGet(id) = expr
-            && let Some(int_ty) = self.locals.get(id).and_then(|local| local.writes.integer)
+            && let Some(int_ty) = self.locals.get(*id).and_then(|local| local.writes.integer)
             && int_ty.deref(ctx).width() == 64
         {
             let int_handle: TypeHandle = int_ty.into();
             value = self.emit_value(NumericCastOp::new(ctx, value, int_handle), ctx);
         }
-        Ok(self.emit_value(JsonStringifyOp::new(ctx, value), ctx))
+        Ok(value)
     }
 
     pub(super) fn stringify_replaced(

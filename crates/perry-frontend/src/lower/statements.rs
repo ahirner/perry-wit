@@ -59,7 +59,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     )?;
                     let binding = self.initialized_local(ctx, value);
                     self.variant_guards.assign(element.id);
-                    self.locals.insert(element.id, binding);
+                    self.locals.insert(element.id, binding)?;
                     let done = self.not(ctx, available);
                     self.store(ctx, self.local(element.done)?, done);
                     rest
@@ -333,6 +333,14 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn throw_value(&mut self, ctx: &mut Context, value: Value) -> Result<()> {
+        let value = if optional_parts(ctx, value.get_type(ctx))
+            .is_some_and(|(inner, _)| inner.deref(ctx).is::<perry_mir::ExceptionType>())
+        {
+            self.error_cause(ctx, value)?
+        } else {
+            value
+        };
+
         ensure_unsupported!(
             matches!(
                 kind(ctx, value).or_else(|_| optional_value(ctx, value.get_type(ctx))

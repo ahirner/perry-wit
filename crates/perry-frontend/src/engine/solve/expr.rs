@@ -19,6 +19,16 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn contextual_branch(&mut self, expr: &Expr, inferred: Ty, other: Ty) -> Ty {
         let (present, _) = self.types.strip_nullish(other);
+        if inferred == present {
+            return inferred;
+        }
+        let wit_id = |name| self.decls.foreign_type(self.ctx, name)?.canonical_id();
+        if let (TyKind::Named(left), TyKind::Named(right)) =
+            (self.types.kind(inferred), self.types.kind(present))
+            && wit_id(left).is_some_and(|id| wit_id(right) == Some(id))
+        {
+            return present;
+        }
         if matches!(self.types.kind(inferred), TyKind::Object { .. })
             && self.types.kind(present).nominal().is_some()
             && crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
@@ -160,7 +170,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Some(lidx) = self.index.local_idx(*id) {
                     if let Some(existing) = self.read_local_value(s.inst, lidx) {
                         let is_inferred = !self.index.locals.rows[lidx].flags.is_explicit();
-                        let local_span = self.hir.declarations.locals.get(id).map(|sp| sp.span);
+                        let local_span = self.hir.declarations.local(*id).map(|sp| sp.span);
                         if matches!(self.types.kind(existing), TyKind::Func(_))
                             || self.is_tagged_func_union_in(existing, s.inst)
                         {
@@ -601,6 +611,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 args,
                 ..
             } => {
+                if hir_compat::is_response_json(expr) {
+                    self.eval_args(s, args)?;
+                    return Ok(self.types.named(self.ctx, "Response"));
+                }
                 if hir_compat::is_writable_to_web(expr) {
                     self.eval_args(s, args)?;
                     return Ok(self.types.named(self.ctx, "WritableStream"));

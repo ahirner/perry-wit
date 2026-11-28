@@ -155,7 +155,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(self.types.class_inst(class_inst));
         }
         self.check_host_arguments(s, class_name, &arg_tys, byte_offset)?;
-        Ok(if class_name == "Array" {
+        Ok(if class_name == "SuppressedError" {
+            self.types.named(self.ctx, "Error")
+        } else if class_name == "Array" {
             self.types.array(Ty::OPEN)
         } else {
             self.types.named(self.ctx, class_name)
@@ -213,10 +215,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .expressions
                     .symbol(self.decls, expr)
                     .and_then(|s| s.class_id())
-                    && let Some(tid) = self.index.method_template(
-                        &self.index.class(cid).declaration.static_methods,
-                        hir_compat::method(method).name(),
-                    )
+                    && let Some(tid) = self
+                        .index
+                        .method_template(&self.index.class(cid).declaration.static_methods, method)
                 {
                     return self.class_call(s.inst, call, tid, None, &arg_tys);
                 }
@@ -233,9 +234,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             (_, Some(Imported::Timer(name))) => Some(name),
             (Expr::ExternFuncRef { name, .. }, None) => Some(name.as_str()),
             _ => match hir_compat::member(callee) {
-                Some((Expr::GlobalGet(_), hir_compat::MemberKey::Named(name, _))) => {
-                    Some(hir_compat::method(name).name())
-                }
+                Some((Expr::GlobalGet(_), hir_compat::MemberKey::Named(name, _))) => Some(name),
                 Some((
                     Expr::NativeModuleRef(module),
                     hir_compat::MemberKey::Named("nextTick", _),
@@ -346,6 +345,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.eval_args(s, args)?;
                     self.record_site(s.inst, expr, SiteResolution::ResourceCall(member));
                     return Ok(Ty::VOID);
+                }
+                if self.index.expressions.is_dispose_key(index)
+                    && let Some(class) = self.resolve_class_inst(s.inst, receiver, offset)?
+                    && let Some(template) = self.disposal_template(class)
+                {
+                    let inputs = self.call_argument_types(s, call.args)?;
+                    return self.class_call(s.inst, call, template, Some(class), &inputs);
                 }
                 (
                     self.eval_index(s, callee, receiver, index, offset)?,

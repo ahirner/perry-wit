@@ -155,6 +155,15 @@ pub mod promise {
 }
 
 pub mod exception {
+    #[repr(C)]
+    pub struct Exception {
+        pub kind: u32,
+        pub tag: u32,
+        pub value: u64,
+        pub cause: *mut u8,
+        pub owner: *mut u8,
+    }
+
     pub const KIND: u32 = 0;
     pub const TAG: u32 = 4;
     pub const VALUE: u32 = 8;
@@ -164,6 +173,7 @@ pub mod exception {
     pub const ERROR: u32 = 3;
     pub const REFERENCE_ERROR: u32 = 6;
     pub const SYNTAX_ERROR: u32 = 7;
+    pub const SUPPRESSED_ERROR: u32 = 8;
     pub const TAG_UNDEFINED: u32 = 5;
     pub const TAG_NULL: u32 = 6;
     pub const TAG_JSON: u32 = 7;
