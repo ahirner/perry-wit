@@ -162,6 +162,8 @@ macro_rules! method_catalog {
                 AbortAbort "abort" -> [] Upstream Method [] => optional(abort_controller()), "does not support abort reasons yet";
             }
             Receiver::Value(Kind::Exception), "Error" {
+                SuppressedError "error" Upstream Property [] => intrinsic(SuppressedError), "takes no arguments";
+                SuppressedPrior "suppressed" Upstream Property [] => intrinsic(SuppressedPrior), "takes no arguments";
                 ExceptionCause "cause" Upstream Property [] => intrinsic(ExceptionCause), "takes no arguments";
                 ExceptionName "name" Upstream Property [] => intrinsic(ExceptionName), "takes no arguments";
                 ExceptionMessage "message" -> [String] Upstream Property [] => value(exception_message()), "takes no arguments";

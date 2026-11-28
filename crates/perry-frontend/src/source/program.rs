@@ -121,6 +121,7 @@ impl<'s> Iterator for Arguments<'s> {
 }
 
 pub(crate) struct ModuleDeclarations {
+    pub(crate) using_sites: std::collections::HashSet<u32>,
     pub(crate) name: String,
     pub(crate) imports: Vec<Import>,
     pub(crate) interfaces: Vec<Interface>,
@@ -194,6 +195,7 @@ impl<'s> SourceModule<'s> {
             member_prefix: analysis.names.prefix("member"),
             sparse_arrays: analysis.sparse_arrays,
             declarations: ModuleDeclarations {
+                using_sites: analysis.using_sites,
                 name: module.name,
                 imports: module.imports,
                 interfaces: module.interfaces,

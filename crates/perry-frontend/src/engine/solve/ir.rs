@@ -294,6 +294,7 @@ pub(crate) enum SiteResolution {
     ObjectSpread(Ty),
     TypedArray(Ty),
     ZeroSizedFieldSet,
+    UsingCheck,
     CollectionNew(Ty),
     ReadFile {
         text: bool,

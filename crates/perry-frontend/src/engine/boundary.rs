@@ -357,9 +357,7 @@ impl<'h> ModuleIndex<'h> {
         self.functions.get(id as usize).copied().flatten()
     }
     pub(super) fn method_template(&self, methods: &[Function], name: &str) -> Option<TemplateId> {
-        let method = methods
-            .iter()
-            .find(|m| hir_compat::method(&m.name).name() == name)?;
+        let method = methods.iter().find(|m| m.name == name)?;
         self.template_of_func(method.id)
     }
     pub(crate) fn local_idx(&self, id: LocalId) -> Option<LocalIdx> {
@@ -620,6 +618,7 @@ impl<'h> ModuleIndex<'h> {
                     body,
                     catch,
                     finally,
+                    byte_offset,
                     ..
                 } => {
                     let mut exits = self.scan_stmts(scan, body, owner, in_loop);
@@ -633,7 +632,12 @@ impl<'h> ModuleIndex<'h> {
                                 hir_compat::declaration_flags(scan.declarations, *id),
                             );
                         }
-                        exits |= self.scan_stmts(scan, &catch.body, owner, in_loop);
+                        let caught = self.scan_stmts(scan, &catch.body, owner, in_loop);
+                        // Perry's using finalizer rethrows the completion saved by this catch.
+                        if finally.is_none() || !scan.declarations.using_sites.contains(byte_offset)
+                        {
+                            exits |= caught;
+                        }
                     }
                     let cleanup = finally
                         .as_ref()

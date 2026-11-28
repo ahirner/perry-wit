@@ -4,6 +4,56 @@ use crate::runtime::{
     TYPE_ERROR, from_static,
 };
 
+#[repr(C)]
+struct Suppressed {
+    base: perry_rt_sys::layout::exception::Exception,
+    error: *mut u8,
+    suppressed: *mut u8,
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_suppressed_new(
+    error: *mut u8,
+    suppressed: *mut u8,
+    message: *mut u8,
+) -> *mut u8 {
+    use perry_rt_sys::layout::exception::{Exception, SUPPRESSED_ERROR};
+    let object = perry_rt_sys::object!(Suppressed; base.cause, base.owner, error, suppressed);
+    // SAFETY: the allocation and reference map match Suppressed.
+    unsafe {
+        object.write(Suppressed {
+            base: Exception {
+                kind: SUPPRESSED_ERROR,
+                tag: TAG_STRING,
+                value: message as usize as u64,
+                cause: core::ptr::null_mut(),
+                owner: message,
+            },
+            error,
+            suppressed,
+        })
+    };
+    object.cast()
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_suppressed_error(exception: *mut u8) -> *mut u8 {
+    if parts(exception).0 == perry_rt_sys::layout::exception::SUPPRESSED_ERROR {
+        unsafe { (*exception.cast::<Suppressed>()).error }
+    } else {
+        core::ptr::null_mut()
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_suppressed_prior(exception: *mut u8) -> *mut u8 {
+    if parts(exception).0 == perry_rt_sys::layout::exception::SUPPRESSED_ERROR {
+        unsafe { (*exception.cast::<Suppressed>()).suppressed }
+    } else {
+        core::ptr::null_mut()
+    }
+}
+
 /// The kind, tag and value slot of an exception object.
 fn parts(exception: *mut u8) -> (u32, u32, u64) {
     // SAFETY: compiled code passes exception objects.
@@ -144,6 +194,9 @@ pub(crate) extern "C" fn std_exception_name(exception: *mut u8) -> *mut u8 {
         RANGE_ERROR => perry_rt_sys::static_text!("RangeError"),
         ERROR => perry_rt_sys::static_text!("Error"),
         REFERENCE_ERROR => perry_rt_sys::static_text!("ReferenceError"),
+        perry_rt_sys::layout::exception::SUPPRESSED_ERROR => {
+            perry_rt_sys::static_text!("SuppressedError")
+        }
         SYNTAX_ERROR => perry_rt_sys::static_text!("SyntaxError"),
         _ => perry_rt_sys::static_text!(""),
     })

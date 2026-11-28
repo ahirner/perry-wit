@@ -1,8 +1,8 @@
 [
   {
     "workload": "text",
-    "bytes": 16285,
-    "core_bytes": 16153,
+    "bytes": 16297,
+    "core_bytes": 16165,
     "defined_functions": 45,
     "helper_functions": 42,
     "optimization": {
@@ -16,16 +16,16 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 467,
-    "invocation_fuel": 70526,
+    "initialization_fuel": 479,
+    "invocation_fuel": 70523,
     "warm_fuel": 56213,
     "initial_memory": 65536,
     "memory": 65536
   },
   {
     "workload": "io (64 KiB)",
-    "bytes": 47526,
-    "core_bytes": 40997,
+    "bytes": 47586,
+    "core_bytes": 41057,
     "defined_functions": 123,
     "helper_functions": 112,
     "optimization": {
@@ -39,16 +39,16 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 2131,
-    "invocation_fuel": 647953,
+    "initialization_fuel": 2143,
+    "invocation_fuel": 647880,
     "warm_fuel": 629224,
     "initial_memory": 65536,
     "memory": 327680
   },
   {
     "workload": "incoming-stream (4 MiB)",
-    "bytes": 39135,
-    "core_bytes": 37288,
+    "bytes": 39247,
+    "core_bytes": 37400,
     "defined_functions": 122,
     "helper_functions": 111,
     "optimization": {
@@ -62,16 +62,16 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 5287,
-    "invocation_fuel": 159615449,
+    "initialization_fuel": 5351,
+    "invocation_fuel": 159615440,
     "warm_fuel": 159601054,
     "initial_memory": 65536,
     "memory": 65536
   },
   {
     "workload": "bounded-http-exact (4 MiB)",
-    "bytes": 66240,
-    "core_bytes": 59882,
+    "bytes": 66304,
+    "core_bytes": 59946,
     "defined_functions": 144,
     "helper_functions": 136,
     "optimization": {
@@ -85,7 +85,7 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 5659,
+    "initialization_fuel": 5723,
     "invocation_fuel": 13648624,
     "warm_fuel": 13617543,
     "initial_memory": 65536,
@@ -93,8 +93,8 @@
   },
   {
     "workload": "bounded-http-overflow",
-    "bytes": 66240,
-    "core_bytes": 59882,
+    "bytes": 66304,
+    "core_bytes": 59946,
     "defined_functions": 144,
     "helper_functions": 136,
     "optimization": {
@@ -108,7 +108,7 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 5659,
+    "initialization_fuel": 5723,
     "invocation_fuel": 13637691,
     "warm_fuel": 13606966,
     "initial_memory": 65536,
@@ -116,8 +116,8 @@
   },
   {
     "workload": "unbounded-http-bytes (4 MiB)",
-    "bytes": 64987,
-    "core_bytes": 57905,
+    "bytes": 65099,
+    "core_bytes": 58017,
     "defined_functions": 152,
     "helper_functions": 141,
     "optimization": {
@@ -131,16 +131,16 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 5629,
-    "invocation_fuel": 15999801,
+    "initialization_fuel": 5693,
+    "invocation_fuel": 15999796,
     "warm_fuel": 11447588,
     "initial_memory": 65536,
     "memory": 8519680
   },
   {
     "workload": "scalar % loop (n = 10⁶)",
-    "bytes": 2843,
-    "core_bytes": 2843,
+    "bytes": 2859,
+    "core_bytes": 2859,
     "defined_functions": 11,
     "helper_functions": 10,
     "optimization": {
@@ -154,7 +154,7 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 250,
+    "initialization_fuel": 266,
     "invocation_fuel": 28000010,
     "initial_memory": 65536,
     "memory": 65536,
@@ -174,8 +174,8 @@
   },
   {
     "workload": "temporary record per iteration (n = 10⁶)",
-    "bytes": 2846,
-    "core_bytes": 2846,
+    "bytes": 2862,
+    "core_bytes": 2862,
     "defined_functions": 11,
     "helper_functions": 10,
     "optimization": {
@@ -189,7 +189,7 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 250,
+    "initialization_fuel": 266,
     "invocation_fuel": 30000010,
     "initial_memory": 65536,
     "memory": 65536,
@@ -209,8 +209,8 @@
   },
   {
     "workload": "push records, then sum (n = 10⁶)",
-    "bytes": 18192,
-    "core_bytes": 18192,
+    "bytes": 18204,
+    "core_bytes": 18204,
     "defined_functions": 50,
     "helper_functions": 48,
     "optimization": {
@@ -224,8 +224,8 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 433,
-    "invocation_fuel": 719942383,
+    "initialization_fuel": 445,
+    "invocation_fuel": 721689388,
     "initial_memory": 65536,
     "memory": 49479680,
     "counters": [
@@ -244,8 +244,8 @@
   },
   {
     "workload": "push numbers, then sum (n = 10⁶)",
-    "bytes": 18026,
-    "core_bytes": 18026,
+    "bytes": 18038,
+    "core_bytes": 18038,
     "defined_functions": 49,
     "helper_functions": 47,
     "optimization": {
@@ -259,8 +259,8 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 433,
-    "invocation_fuel": 128489698,
+    "initialization_fuel": 445,
+    "invocation_fuel": 128489771,
     "initial_memory": 65536,
     "memory": 15990784,
     "counters": [
@@ -314,8 +314,8 @@
   },
   {
     "workload": "byte indexing (n = 10⁶)",
-    "bytes": 16177,
-    "core_bytes": 16177,
+    "bytes": 16241,
+    "core_bytes": 16241,
     "defined_functions": 45,
     "helper_functions": 43,
     "optimization": {
@@ -329,7 +329,7 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 2030,
+    "initialization_fuel": 2094,
     "invocation_fuel": 245113364,
     "initial_memory": 65536,
     "memory": 1114112,
@@ -349,8 +349,8 @@
   },
   {
     "workload": "string append (n = 10⁶)",
-    "bytes": 14842,
-    "core_bytes": 14842,
+    "bytes": 14854,
+    "core_bytes": 14854,
     "defined_functions": 39,
     "helper_functions": 37,
     "optimization": {
@@ -364,8 +364,8 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 499,
-    "invocation_fuel": 78749842,
+    "initialization_fuel": 511,
+    "invocation_fuel": 78750145,
     "initial_memory": 65536,
     "memory": 2555904,
     "counters": [
@@ -384,8 +384,8 @@
   },
   {
     "workload": "compile: property chain, depth 32",
-    "bytes": 2373,
-    "core_bytes": 2373,
+    "bytes": 2389,
+    "core_bytes": 2389,
     "defined_functions": 14,
     "helper_functions": 12,
     "optimization": {
@@ -402,8 +402,8 @@
   },
   {
     "workload": "example: merge_task",
-    "bytes": 21202,
-    "core_bytes": 20810,
+    "bytes": 21266,
+    "core_bytes": 20874,
     "defined_functions": 56,
     "helper_functions": 50,
     "optimization": {
@@ -420,8 +420,8 @@
   },
   {
     "workload": "example: template task",
-    "bytes": 3511,
-    "core_bytes": 3379,
+    "bytes": 3527,
+    "core_bytes": 3395,
     "defined_functions": 27,
     "helper_functions": 24,
     "optimization": {
@@ -570,8 +570,8 @@
   },
   {
     "workload": "WIT s64 addition",
-    "bytes": 6589,
-    "core_bytes": 6495,
+    "bytes": 6657,
+    "core_bytes": 6563,
     "defined_functions": 28,
     "helper_functions": 25,
     "optimization": {
@@ -585,15 +585,15 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 1847,
+    "initialization_fuel": 1915,
     "invocation_fuel": 2769,
     "initial_memory": 65536,
     "memory": 65536
   },
   {
     "workload": "WIT u64 addition",
-    "bytes": 6547,
-    "core_bytes": 6453,
+    "bytes": 6615,
+    "core_bytes": 6521,
     "defined_functions": 28,
     "helper_functions": 25,
     "optimization": {
@@ -607,7 +607,7 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 1847,
+    "initialization_fuel": 1915,
     "invocation_fuel": 2755,
     "initial_memory": 65536,
     "memory": 65536
@@ -680,8 +680,8 @@
   },
   {
     "workload": "successful unwrap reuse",
-    "bytes": 2935,
-    "core_bytes": 2844,
+    "bytes": 2951,
+    "core_bytes": 2860,
     "defined_functions": 21,
     "helper_functions": 18,
     "optimization": {
@@ -695,15 +695,15 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 250,
+    "initialization_fuel": 266,
     "invocation_fuel": 2323,
     "initial_memory": 65536,
     "memory": 65536
   },
   {
     "workload": "1,024 adjacent global regex matches",
-    "bytes": 16716,
-    "core_bytes": 16624,
+    "bytes": 16784,
+    "core_bytes": 16692,
     "defined_functions": 55,
     "helper_functions": 52,
     "optimization": {
@@ -717,15 +717,15 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 2210,
+    "initialization_fuel": 2278,
     "invocation_fuel": 417155,
     "initial_memory": 65536,
     "memory": 65536
   },
   {
     "workload": "async frame liveness",
-    "bytes": 20889,
-    "core_bytes": 19934,
+    "bytes": 20901,
+    "core_bytes": 19946,
     "defined_functions": 69,
     "helper_functions": 61,
     "optimization": {
@@ -739,8 +739,8 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 581,
-    "invocation_fuel": 17363,
+    "initialization_fuel": 593,
+    "invocation_fuel": 17290,
     "warm_fuel": 3717,
     "initial_memory": 65536,
     "memory": 65536

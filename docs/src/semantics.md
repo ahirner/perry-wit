@@ -16,6 +16,8 @@ A narrowed read of a property or global that another reference or call has since
 - Unions of literals, records and WIT variants narrow through `typeof`, equality and discriminant properties.
 - Classes exported inside a WIT interface object adapt directly to exported WIT resources, keeping each instance alive until the host drops its canonical handle and running `[Symbol.dispose]()` on drop when defined.
 
+Synchronous `using` declarations release owned WIT resources and call local classes’ `[Symbol.dispose]()` methods in reverse declaration order when control leaves the scope, including on return and throw.
+
 ## Arrays
 
 - Arrays (`T[]`) are growable and track element presence separately from `T`, allocating a hole bitset when the array first gets a hole. Elements share one type or a finite union of numbers, strings, booleans and one object alternative (a plain record or `Uint8Array`).

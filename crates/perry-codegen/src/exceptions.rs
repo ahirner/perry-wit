@@ -29,6 +29,7 @@ fn status_code(kind: ErrorKind) -> i32 {
         ErrorKind::RangeError => 2,
         ErrorKind::ReferenceError => 6,
         ErrorKind::SyntaxError => 7,
+        ErrorKind::SuppressedError => perry_abi::layout::exception::SUPPRESSED_ERROR as i32,
         ErrorKind::Value => 4,
         ErrorKind::Exit => 5,
     }
@@ -88,8 +89,7 @@ impl FunctionLowering<'_, '_> {
                     let basic = self.num(ctx, NumOpcode::I32LtU, vec![offset, three]);
                     let six = self.i32_const(ctx, 6);
                     let offset = self.num(ctx, NumOpcode::I32Sub, vec![kind, six]);
-                    let two = self.i32_const(ctx, 2);
-                    let native = self.num(ctx, NumOpcode::I32LtU, vec![offset, two]);
+                    let native = self.num(ctx, NumOpcode::I32LtU, vec![offset, three]);
                     self.num(ctx, NumOpcode::I32Or, vec![basic, native])
                 }
                 other => {

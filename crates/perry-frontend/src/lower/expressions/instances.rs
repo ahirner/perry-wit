@@ -232,14 +232,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 hir_compat::member(callee) =>
             {
                 return self
-                    .builtin_call(
-                        ctx,
-                        receiver,
-                        method,
-                        hir_compat::method(name).name(),
-                        args,
-                        Some(*byte_offset),
-                    )
+                    .builtin_call(ctx, receiver, method, name, args, Some(*byte_offset))
                     .map_err(|e| self.shapes.annotate_call(e, *byte_offset));
             }
             (
@@ -261,6 +254,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             ) => self
                 .static_call(ctx, method, args)
                 .map_err(|e| self.shapes.annotate_call(e, *byte_offset))?,
+            (UsingCheck, _) => return Ok(None),
             (ResourceCall(id), _) => {
                 let (args, offset) = hir_compat::call_arguments(expr)
                     .ok_or_else(|| internal!("expected a member invocation"))?;

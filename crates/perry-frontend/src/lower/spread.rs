@@ -187,7 +187,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         else {
             bail_unsupported!("spread calls require a dense array push receiver")
         };
-        let method_name = hir_compat::method(property).name();
+        let method_name = property.as_str();
         if matches!(method_name, "max" | "min") {
             return self.math_extremum(ctx, method_name == "max", Arguments::Spread(args));
         }

@@ -18,3 +18,40 @@ direct[Symbol.dispose]();
 aliased[release as typeof Symbol.dispose]();
 if (shadow(1) !== 16) throw new Error("wrong shadowed key");
 console.log(direct.count, aliased.count);
+
+let order = "";
+class Entry {
+  label: string;
+  constructor(label: string) { this.label = label; }
+  [Symbol.dispose]() { order += this.label; }
+}
+
+function scoped(exit: number) {
+  using absent = null, missing = undefined;
+  using outer = new Entry("a");
+  using inner = new Entry("b");
+  if (exit === 1) return;
+  if (exit === 2) throw new Error("body");
+  order += ".";
+}
+for (let exit = 0; exit < 3; exit++) {
+  try { scoped(exit); } catch (error) { order += "c"; }
+}
+console.log(order);
+
+function fail(): Entry { throw new Error("acquire"); }
+try {
+  using acquired = new Entry("x"), missing = fail();
+} catch (error) { order += "c"; }
+console.log(order);
+
+class Failing {
+  [Symbol.dispose]() { throw "dispose"; }
+}
+try {
+  using entry = new Failing();
+  throw "body";
+} catch (error) {
+  if (!(error instanceof SuppressedError)) throw error;
+  console.log(error.name, error.error === "dispose", error.suppressed === "body");
+}

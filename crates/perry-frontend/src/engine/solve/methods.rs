@@ -78,15 +78,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         call: SourceCall<'h>,
         callee: &'h Expr,
         object: &'h Expr,
-        property: &str,
+        name: &str,
     ) -> Result<Ty> {
         let SourceCall {
             site: expr,
             offset: byte_offset,
             ..
         } = call;
-        let method = hir_compat::method(property);
-        let name = method.name();
 
         if let Some(args) = call.args.plain() {
             if matches!(object, Expr::GlobalGet(_)) {
@@ -136,24 +134,56 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let (stripped, _) = self.types.strip_nullish(obj_ty);
 
+        if self.hir.declarations.using_sites.contains(&byte_offset)
+            && matches!(name, "__perry_using_check__" | "__perry_dispose__")
+        {
+            let resource = match self.types.kind(stripped) {
+                TyKind::Named(id) => self.decls.resource(self.ctx, id),
+                _ => None,
+            };
+            let class = self.resolve_class_inst(s.inst, stripped, byte_offset)?;
+            let disposer = class.and_then(|id| self.disposal_template(id));
+            if name == "__perry_using_check__" {
+                if !matches!(call.args.plain(), Some([Expr::Bool(false)])) {
+                    return Err(self.annotate_expr_error(
+                        s,
+                        Diagnostic::unsupported("await using is unsupported"),
+                        byte_offset,
+                    ));
+                }
+                if resource.is_none()
+                    && disposer.is_none()
+                    && !matches!(stripped, Ty::VOID | Ty::NEVER)
+                {
+                    return Err(self.annotate_expr_error(
+                        s,
+                        Diagnostic::unsupported("using requires a synchronous disposable"),
+                        byte_offset,
+                    ));
+                }
+                self.record_site(s.inst, expr, SiteResolution::UsingCheck);
+                return Ok(Ty::VOID);
+            }
+            if let Some(template) = disposer {
+                return self.class_call(s.inst, call, template, class, &[]);
+            }
+            if let Some(member) = resource
+                .and_then(|owner| crate::wit::MemberGroupId::Drop.member(self.decls.world, owner))
+            {
+                self.record_site(s.inst, expr, SiteResolution::ResourceCall(member));
+                return Ok(Ty::VOID);
+            }
+            if matches!(stripped, Ty::VOID | Ty::NEVER) {
+                self.record_site(s.inst, expr, SiteResolution::UsingCheck);
+                return Ok(Ty::VOID);
+            }
+        }
+
         if let Some(args) = call.args.plain()
             && let TyKind::Named(id) = self.types.kind(stripped)
             && let Some(owner) = self.decls.resource(self.ctx, id)
         {
             self.eval_args(s, args)?;
-            if matches!(method, hir_compat::Method::UsingCheck)
-                && let Expr::LocalGet(id) = object
-            {
-                let span = self
-                    .hir
-                    .declarations
-                    .local(*id)
-                    .and_then(|s| self.hir.locations.span(s.span));
-                return Err(Diagnostic::unsupported(
-                    "using declarations for imported resources are unsupported",
-                )
-                .with_fallback_span(span));
-            }
             if let Some(member) = self
                 .index
                 .expressions
