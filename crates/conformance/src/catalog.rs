@@ -358,6 +358,10 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
         "CLI closed record layouts and nested objects",
     ),
     cli(
+        "ecma.command.dispose",
+        "Direct and aliased disposable class methods",
+    ),
+    cli(
         "ecma.command.numbers",
         "CLI numeric formatting and boundary arithmetic",
     ),

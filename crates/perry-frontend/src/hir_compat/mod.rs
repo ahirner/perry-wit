@@ -16,11 +16,13 @@ use swc_ecma_visit::{VisitMut, VisitMutWith};
 
 mod calls;
 mod classes;
+mod dispose;
 pub(crate) use calls::{
     MemberKey, RuntimeCall, call_arguments, class_receiver, map_group_by, member,
     member_assignment, runtime_call,
 };
 pub(crate) use classes::{direct_constructor, private_field};
+pub(crate) use dispose::{dispose_method, is_dispose_symbol, take_dispose_aliases};
 mod locations;
 pub(crate) use calls::{is_array_insertion, is_source_extern};
 pub(crate) use locations::{Locations, non_null_assertion};

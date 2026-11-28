@@ -266,7 +266,11 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         {
             self.origins[tid].push((BodyOwner::Initializer, CallerKind::Class, None));
         }
-        for member in &orig.computed_members {
+        for member in orig
+            .computed_members
+            .iter()
+            .filter(|m| !crate::hir_compat::dispose_method(m))
+        {
             let id = member.function.id;
             if let Some(tid) = self.index.template_of_func(id) {
                 self.origins[tid].push((BodyOwner::Function(id), CallerKind::Class, None));

@@ -898,9 +898,15 @@ impl<'h> ModuleIndex<'h> {
             }
             _ => {}
         }
-        walk_expr_children(expr, &mut |child| {
-            self.scan_expr(scan, child, owner, in_loop)
-        });
+        if let Expr::IndexGet { object, index, .. } = expr
+            && self.expressions.is_dispose_key(index)
+        {
+            self.scan_expr(scan, object, owner, in_loop);
+        } else {
+            walk_expr_children(expr, &mut |child| {
+                self.scan_expr(scan, child, owner, in_loop)
+            });
+        }
         match expr {
             Expr::StaticFieldGet {
                 class_name,
@@ -928,7 +934,9 @@ impl<'h> ModuleIndex<'h> {
                 }
             }
         }
-        if let Some(binding) = crate::wit::BoundMember::at(scan.ctx, expr, scan.decls) {
+        if let Some(binding) = crate::wit::BoundMember::at(scan.ctx, expr, scan.decls, |key| {
+            self.expressions.is_dispose_key(key)
+        }) {
             match binding {
                 crate::wit::BoundMember::Static(id) => self
                     .expressions

@@ -263,6 +263,7 @@ impl<'h> BoundMember<'h> {
         ctx: &pliron::context::Context,
         expr: &'h Expr,
         decls: &crate::shapes::Declarations,
+        is_dispose_key: impl FnOnce(&Expr) -> bool,
     ) -> Option<Self> {
         use crate::hir_compat::{MemberKey, class_receiver, member, method};
         let world = decls.world;
@@ -290,8 +291,8 @@ impl<'h> BoundMember<'h> {
                             ));
                         }
                     }
-                    MemberKey::Computed(Expr::WellKnownSymbol("dispose"), _)
-                        if !world.drops.is_empty() =>
+                    MemberKey::Computed(key, _)
+                        if !world.drops.is_empty() && is_dispose_key(key) =>
                     {
                         return Some(Self::Receiver(object, MemberGroupId::Drop));
                     }

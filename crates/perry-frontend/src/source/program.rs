@@ -170,11 +170,12 @@ pub(crate) struct SourceModule<'s> {
 
 impl<'s> SourceModule<'s> {
     pub(crate) fn bind(
-        module: Module,
+        mut module: Module,
         mut analysis: super::Analysis,
         locations: crate::hir_compat::Locations<'s>,
         resources: crate::hir_compat::ResourceClasses<super::ClassId>,
     ) -> Self {
+        let dispose_aliases = crate::hir_compat::take_dispose_aliases(&mut module);
         let locals = dense(module.local_source_spans.into_iter().map(|(id, span)| {
             let span = swc_common::Span::new(
                 swc_common::BytePos(span.start),
@@ -202,6 +203,7 @@ impl<'s> SourceModule<'s> {
                 has_top_level_await: module.has_top_level_await,
             },
             bodies: Bodies {
+                dispose_aliases,
                 init: module.init,
                 functions: module.functions,
                 classes: module.classes,
@@ -211,6 +213,7 @@ impl<'s> SourceModule<'s> {
 }
 
 pub(crate) struct Bodies {
+    pub(crate) dispose_aliases: Vec<LocalId>,
     pub(crate) init: Vec<Stmt>,
     pub(crate) functions: Vec<Function>,
     pub(crate) classes: Vec<Class>,

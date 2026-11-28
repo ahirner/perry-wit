@@ -237,6 +237,13 @@ fn imported_resources_transfer_borrow_collect_and_rollback() -> Result<()> {
             1,
             0,
         ),
+        (
+            "const a=get(value); a[release](); try { return reveal(a); } catch(e) { if(e instanceof TypeError) return 1; return 0; }",
+            1,
+            1,
+            0,
+            0,
+        ),
         ("const a=get(value); return take(a);", 42, 0, 0, 1),
         ("const a=get(value); return reveal(a);", 42, 1, 1, 0),
         (
@@ -262,7 +269,7 @@ fn imported_resources_transfer_borrow_collect_and_rollback() -> Result<()> {
         ),
     ] {
         let source = format!(
-            "import {{get,reveal,take,pair,dropSecret}} from 'test:boundary/secrets'; export function run(value:number):number {{{body}}}"
+            "import {{get,reveal,take,pair,dropSecret}} from 'test:boundary/secrets'; const release = Symbol.dispose || Symbol.for('dispose'); export function run(value:number):number {{{body}}}"
         );
         let engine = Engine::default();
         let component = Component::new(

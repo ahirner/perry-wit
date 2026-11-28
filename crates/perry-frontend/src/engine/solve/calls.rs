@@ -347,6 +347,19 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.record_site(s.inst, expr, SiteResolution::ResourceCall(member));
                     return Ok(Ty::VOID);
                 }
+                if self.index.expressions.is_dispose_key(index)
+                    && let Some(class) = self.resolve_class_inst(s.inst, receiver, offset)?
+                    && let Some(method) = self
+                        .class_declaration(class)
+                        .computed_members
+                        .iter()
+                        .rev()
+                        .find(|m| hir_compat::dispose_method(m))
+                    && let Some(template) = self.index.template_of_func(method.function.id)
+                {
+                    let inputs = self.call_argument_types(s, call.args)?;
+                    return self.class_call(s.inst, call, template, Some(class), &inputs);
+                }
                 (
                     self.eval_index(s, callee, receiver, index, offset)?,
                     Some(receiver),
