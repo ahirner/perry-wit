@@ -29,6 +29,7 @@ impl FunctionLowering<'_, '_> {
         function: Runtime,
         mut args: Vec<Value>,
         output: TimeOutput,
+        message: &str,
     ) -> (Value, Value) {
         let capacity = match output {
             TimeOutput::Value => 16,
@@ -41,7 +42,7 @@ impl FunctionLowering<'_, '_> {
             args.push(size);
         }
         let packed = self.runtime(ctx, function, args);
-        self.check_time_status(ctx, packed, "Invalid time value for Temporal");
+        self.check_time_status(ctx, packed, message);
         let len = self.num(ctx, NumOpcode::I32WrapI64, vec![packed]);
         (out, len)
     }
@@ -72,13 +73,16 @@ impl FunctionLowering<'_, '_> {
 
     /// A new 16-byte `Temporal` value from a codec (`signature` ends with the output).
     fn time_value(&mut self, ctx: &mut Context, function: Runtime, args: Vec<Value>) -> Value {
-        self.time_codec(ctx, function, args, TimeOutput::Value).0
+        let message = "Invalid time value for Temporal";
+        self.time_codec(ctx, function, args, TimeOutput::Value, message)
+            .0
     }
 
     /// The ISO string of a `Temporal` value (at most 40 bytes: a six-digit signed year and
     /// nanoseconds).
     fn time_string(&mut self, ctx: &mut Context, function: Runtime, value: Value) -> Value {
-        let (out, len) = self.time_codec(ctx, function, vec![value], TimeOutput::Text);
+        let message = "Invalid time value for Temporal";
+        let (out, len) = self.time_codec(ctx, function, vec![value], TimeOutput::Text, message);
         self.runtime(ctx, Runtime::StringAdopt, vec![out, len])
     }
 
@@ -111,16 +115,27 @@ impl FunctionLowering<'_, '_> {
                     Intrinsic::NowPlainDate | Intrinsic::NowPlainDateInZone
                 );
                 let date_only = self.i32_const(ctx, i32::from(date_only));
-                if args.is_empty() && self.state.can_import(crate::TIMEZONE) {
-                    self.time_value(ctx, Runtime::TimeNowPlainLocal, vec![date_only])
-                } else {
-                    let zone = args.first().copied().unwrap_or_else(|| {
-                        let utc = self.state.data.string("UTC");
-                        self.i32_const(ctx, utc as i32)
-                    });
-                    let mut args = self.string_parts(ctx, zone);
-                    args.push(date_only);
-                    self.time_value(ctx, Runtime::TimeNowPlainInZone, args)
+                let host_zone = self.state.can_import(crate::TIMEZONE);
+                match (args.first().copied(), host_zone) {
+                    (None, true) => {
+                        self.time_value(ctx, Runtime::TimeNowPlainLocal, vec![date_only])
+                    }
+                    (zone, _) => {
+                        let zone = zone.unwrap_or_else(|| {
+                            let utc = self.state.data.string("UTC");
+                            self.i32_const(ctx, utc as i32)
+                        });
+                        let mut args = self.string_parts(ctx, zone);
+                        args.push(date_only);
+                        let function = if host_zone {
+                            Runtime::TimeNowPlainInHostZone
+                        } else {
+                            Runtime::TimeNowPlainInZone
+                        };
+                        let message = "Invalid time zone identifier";
+                        self.time_codec(ctx, function, args, TimeOutput::Value, message)
+                            .0
+                    }
                 }
             }
             Intrinsic::InstantFromMs => self.time_value(ctx, Runtime::TimeInstantFromMs, args),

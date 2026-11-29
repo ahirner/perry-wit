@@ -9,7 +9,7 @@ const parsedInstant = Temporal.Instant.from("1970-01-01T00:00:02.500Z");
 console.log("instant", parsedInstant.epochMilliseconds, parsedInstant.toString());
 console.log("offset", Temporal.Instant.from("2024-01-01T00:00:00+01:00").toString());
 
-for (const zone of ["+05:30", "-03:30", "+24:00"]) {
+for (const zone of ["+05:30", "-03:30", "+24:00", "Z"]) {
   try {
     const before = Temporal.Now.instant().epochMilliseconds;
     const local = Temporal.Now.plainDateTimeISO(zone).toString();

@@ -60,6 +60,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         optional_value(ctx, value.get_type(ctx)).is_some()
     }
 
+    /// A test for `undefined` when `value`'s type admits it (optional values and JSON).
+    pub(super) fn undefined_test(&mut self, ctx: &mut Context, value: Value) -> Option<Value> {
+        if self.is_optional(ctx, value) {
+            Some(self.emit_value(IsUndefinedOp::new(ctx, value), ctx))
+        } else if value.get_type(ctx).deref(ctx).is::<JsonType>() {
+            Some(self.intrinsic(ctx, Intrinsic::JsonIsUndefined, vec![value]))
+        } else {
+            None
+        }
+    }
+
     /// ECMAScript coercion of `T | undefined` for arithmetic, ordering and concatenation:
     /// `undefined` becomes `NaN` or `"undefined"`. Other values pass through.
     pub(super) fn arithmetic(&mut self, ctx: &mut Context, value: Value) -> Value {

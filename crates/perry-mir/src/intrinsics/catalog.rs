@@ -366,6 +366,7 @@ macro_rules! intrinsic_catalog {
                 TimeNowInstant = "time_now_instant" (I32) -> I64;
                 TimeNowPlainLocal = "time_now_plain_local" (I32, I32) -> I64;
                 TimeNowPlainInZone = "time_now_plain_in_zone" (I32, I32, I32, I32) -> I64;
+                TimeNowPlainInHostZone = "time_now_plain_in_host_zone" (I32, I32, I32, I32) -> I64;
                 TimeNowZoneId = "time_now_zone_id" () -> I32;
                 TimeInstantFromMs = "time_instant_from_ms" (F64, I32) -> I64;
                 TimeInstantMs = "time_instant_ms" (I32, I32) -> I64;

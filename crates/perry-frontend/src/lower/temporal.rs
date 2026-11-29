@@ -399,12 +399,18 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return Ok(self.intrinsic(ctx, intrinsic, vec![]));
             }
             NowDate | NowDateTime => {
-                let (local, explicit) = if matches!(method, NowDate) {
-                    (Intrinsic::NowPlainDate, Intrinsic::NowPlainDateInZone)
+                use perry_mir::SignatureType;
+                let (local, explicit, result) = if matches!(method, NowDate) {
+                    (
+                        Intrinsic::NowPlainDate,
+                        Intrinsic::NowPlainDateInZone,
+                        SignatureType::PlainDate,
+                    )
                 } else {
                     (
                         Intrinsic::NowPlainDateTime,
                         Intrinsic::NowPlainDateTimeInZone,
+                        SignatureType::PlainDateTime,
                     )
                 };
                 let arg = match args {
@@ -422,18 +428,18 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let zone = b.require_string(ctx, arg)?;
                     Ok(b.intrinsic(ctx, explicit, vec![zone]))
                 };
-                if self.is_optional(ctx, arg) {
-                    let undefined = self.emit_value(IsUndefinedOp::new(ctx, arg), ctx);
-                    let ty = local.result_kinds()[0].canonical(ctx);
-                    return self.choose(
-                        ctx,
-                        ty,
-                        undefined,
-                        |b, ctx| Ok(b.intrinsic(ctx, local, vec![])),
-                        in_zone,
-                    );
-                }
-                return in_zone(self, ctx);
+                // `undefined`, also from JSON, selects the system time zone.
+                let Some(undefined) = self.undefined_test(ctx, arg) else {
+                    return in_zone(self, ctx);
+                };
+                let ty = result.canonical(ctx);
+                return self.choose(
+                    ctx,
+                    ty,
+                    undefined,
+                    |b, ctx| Ok(b.intrinsic(ctx, local, vec![])),
+                    in_zone,
+                );
             }
             DateFrom | DateTimeFrom => {
                 let (class, target) = if matches!(method, DateFrom) {

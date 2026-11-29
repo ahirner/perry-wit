@@ -9,8 +9,19 @@ import * as random from '@bytecodealliance/preview3-shim/random';
 
 const camel = name => name.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
 
+// wasi:clocks/timezone from the browser's configured zone; out-of-range instants report none.
+const zoneId = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+const timezone = {
+  ianaId: zoneId,
+  utcOffset({ seconds, nanoseconds }) {
+    const minutes = new Date(Number(seconds) * 1000 + Math.floor(nanoseconds / 1e6)).getTimezoneOffset();
+    return Number.isNaN(minutes) ? undefined : BigInt(Math.round(-minutes * 60_000)) * 1_000_000n;
+  },
+  toDebugString: () => zoneId() ?? 'UTC',
+};
+
 function applicationImports(names) {
-  const groups = { 'wasi:cli': cli, 'wasi:clocks': clocks, 'wasi:http': http, 'wasi:random': random };
+  const groups = { 'wasi:cli': cli, 'wasi:clocks': { ...clocks, timezone }, 'wasi:http': http, 'wasi:random': random };
   return Object.fromEntries(names.map(name => {
     const [identity, version] = name.split('@');
     const [group, member] = identity.split('/');

@@ -245,13 +245,27 @@ pub fn resolve_source(
     Ok((resolve, package))
 }
 
+/// Whether the application's own WIT names `wasi:clocks/timezone`. Only then does the
+/// resolver enable the unstable `clocks-timezone` feature, so shared WASI worlds such as
+/// `wasi:cli/command` never pull the interface into a component by inclusion.
+fn names_timezone(main: &UnresolvedPackageGroup) -> bool {
+    std::iter::once(&main.main)
+        .chain(&main.nested)
+        .flat_map(|package| &package.foreign_deps)
+        .any(|(name, items)| {
+            name.namespace == "wasi" && name.name == "clocks" && items.contains_key("timezone")
+        })
+}
+
 fn resolve_with(
     main: UnresolvedPackageGroup,
     resolve: &mut Resolve,
     mut deps: Vec<UnresolvedPackageGroup>,
     ambient: bool,
 ) -> Result<PackageId> {
-    resolve.features.insert("clocks-timezone".into());
+    if names_timezone(&main) {
+        resolve.features.insert("clocks-timezone".into());
+    }
     let ambient_groups = match ambient.then(|| std::env::var_os("WASI_WIT_PATH")).flatten() {
         Some(path) => read_dependencies(&PathBuf::from(path), resolve)?,
         None => Vec::new(),

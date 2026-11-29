@@ -137,11 +137,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         if name == "omitPadding" {
             return self.truthy(ctx, value);
         }
-        let absent = if self.is_optional(ctx, value) {
-            self.emit_value(IsUndefinedOp::new(ctx, value), ctx)
-        } else if value.get_type(ctx).deref(ctx).is::<JsonType>() {
-            self.intrinsic(ctx, Intrinsic::JsonIsUndefined, vec![value])
-        } else {
+        let Some(absent) = self.undefined_test(ctx, value) else {
             return self.require_string(ctx, value);
         };
         self.choose(
