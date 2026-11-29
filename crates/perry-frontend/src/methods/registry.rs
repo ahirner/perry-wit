@@ -155,6 +155,8 @@ macro_rules! method_catalog {
                 UrlString "toString" | "toJSON" Upstream Method [args:rest] => intrinsic(UrlGet, args, [Constant(0.0)], Value), "accepts method arguments";
             }
             Receiver::Value(Kind::SearchParams), "method" {
+                SearchParamsGet "get" Upstream Method [name] => intrinsic(ParamsGet, [name], [SearchString], Value), "needs a name";
+                SearchParamsGetAll "getAll" Upstream Method [name] => intrinsic(ParamsGetAll, [name], [SearchString], Value), "needs a name";
                 SearchParamsAppend "append" -> [] Upstream Method [name, value] => value(search_params_append(name, value)), "needs a name and value";
             }
             Receiver::Value(Kind::Abort), "method" {

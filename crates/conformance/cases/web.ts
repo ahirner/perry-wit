@@ -113,3 +113,11 @@ function childPath(address: string): string {
   return prefix;
 }
 console.log(childPath("https://example.test/a/"), childPath("https://example.test/b"));
+
+const params = new URLSearchParams("?key=one+two&%6Bey=three%23&literal=#&bad=%FF");
+params.append("key", "four");
+console.log(params.get("key"), params.getAll("key").join("|"), params.get("literal"), params.get("bad"));
+console.log(params.get("missing") === null, params.getAll("missing").length, new URLSearchParams().get("x"));
+const linked = new URL("https://example.test/?key=a+b#anchor");
+linked.searchParams.append("key", "c d");
+console.log(linked.searchParams.getAll("key").join("|"), linked.href);

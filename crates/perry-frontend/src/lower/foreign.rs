@@ -3,6 +3,9 @@ use super::*;
 use crate::engine::types::WitView;
 use perry_mir::{ForeignOp, Phase};
 
+/// `Number.MAX_SAFE_INTEGER`: 64-bit import arguments accept integer literals up to this magnitude.
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
 pub(super) fn wrapper<'h>(
     ctx: &mut Context,
     shapes: &mut Shapes<'h>,
@@ -136,7 +139,19 @@ impl<'s> FunctionBuilder<'s, '_> {
             } else {
                 self.shapes.wit_carrier(wit, WitView::Input)?
             };
-            let value = if resource_method
+            let value = if let &Expr::Integer(n) = arg
+                && let Some(integer) = wit.integer().filter(|i| i.bits() == 64)
+                && n.unsigned_abs() <= MAX_SAFE_INTEGER
+                && (integer.signed() || n >= 0)
+            {
+                use pliron::utils::apint::{APInt, bw};
+                let literal = IntegerAttr::new(
+                    perry_mir::integer_type(ctx, integer),
+                    APInt::from_u64(n as u64, bw(64)),
+                );
+                let constant = self.emit_value(ConstantOp::new(ctx, Box::new(literal)), ctx);
+                self.bigint_view(ctx, constant)
+            } else if resource_method
                 && matches!(arg, Expr::Undefined)
                 && absence(ctx, ty).is_some_and(|states| states.admits_null())
             {

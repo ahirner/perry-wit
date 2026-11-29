@@ -382,6 +382,14 @@ pub(crate) fn hir_intrinsic(
             one(Required(value, Kind::String, "a string")),
         ),
         Expr::EnvGet(name) => (Intrinsic::EnvGet, one(Literal(name))),
+        Expr::UrlSearchParamsNew(None) => (Intrinsic::ParamsNew, one(Literal(""))),
+        Expr::UrlSearchParamsNew(Some(value)) if matches!(**value, Expr::Undefined) => {
+            (Intrinsic::ParamsNew, one(Literal("")))
+        }
+        Expr::UrlSearchParamsNew(Some(value)) => (
+            Intrinsic::ParamsNew,
+            one(Required(value, Kind::String, "a string")),
+        ),
         Expr::UrlGetSearchParams(value) => (
             Intrinsic::UrlSearchParams,
             one(Required(value, Kind::Url, "a URL")),
