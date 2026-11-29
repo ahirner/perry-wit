@@ -57,10 +57,7 @@ export class Compiler {
   compile(options: CompileOptions): CompiledComponent | CompiledModule {
     const coreOnly = options.coreOnly ?? false;
     const compiled = call(() =>
-      this.#api.compileWithFeatures(
-        program(options), witInput(options), { world: options.world, coreOnly },
-        { allowMissingStaticProperties: options.allowMissingStaticProperties },
-      ),
+      this.#api.compile(program(options), witInput(options), { world: options.world, coreOnly }),
     );
     if (coreOnly || !compiled.component) {
       return { core: owned(compiled.core), allocationReport: compiled.allocationReport };
@@ -79,9 +76,7 @@ export class Compiler {
    * @throws {CompileError} when the program is invalid.
    */
   compileCore(options: ProgramOptions): Uint8Array<ArrayBuffer> {
-    return owned(call(() => this.#api.compileCoreWithFeatures(program(options), {
-      allowMissingStaticProperties: options.allowMissingStaticProperties,
-    })));
+    return owned(call(() => this.#api.compileCore(program(options))));
   }
 
   /**

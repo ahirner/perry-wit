@@ -38,33 +38,38 @@ test("compileCore exports raw TypeScript functions", async () => {
   assert.equal((exports.seven as () => number)(), 7);
 });
 
-test("missing static property reads require opt-in and lower to WIT none", async () => {
-  const local = `class Local { static present = 7; }
-    export function check() {
+test("the file containing a missing static property read determines its behavior", async () => {
+  const compiler = await Compiler.load();
+  const declaration = "export class Local { static present = 7; }";
+  const read = `import { Local } from "./local.js";
+    export function read() {
       return Local.missing === undefined && Local.missing !== null ? Local.present : 0;
     }`;
-  const compiler = await Compiler.load();
-  const allowMissingStaticProperties = true;
-  const raw = compiler.compileCore({ source: local, allowMissingStaticProperties });
-  assert.ok(WebAssembly.validate(raw));
-  const localWit = "package test:members; world app { export check: func() -> u32; }";
-  const localCore = compiler.compile({ source: local, wit: localWit, coreOnly: true, allowMissingStaticProperties }).core;
-  const localInstance = new WebAssembly.Instance(new WebAssembly.Module(localCore));
-  assert.equal((localInstance.exports.check as () => number)(), 7);
-  assert.throws(() => compiler.compileCore({ source: local }), CompileError);
-  for (const source of [
+  const source = { path: "main.ts", contents: "import { read } from './read.js'; export function check() { return read(); }" };
+  const wit = "package test:members; world app { export check: func() -> u32; }";
+  const { core } = compiler.compile({ source, modules: { "read.js": read, "local.ts": declaration }, wit, coreOnly: true });
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(core));
+  assert.equal((instance.exports.check as () => number)(), 7);
+  assert.throws(() => compiler.compile({
+    source: { ...source, path: "main.js" }, modules: { "read.ts": read, "local.js": declaration }, wit,
+  }), /read\.ts:.*static field .*missing not found/);
+
+  for (const contents of [
     "class Local {} export function check() { return Local.bind === undefined; }",
     "function early() { return Local.missing; } const result = early(); class Local {} export function check() { return result; }",
   ]) {
-    assert.throws(() => compiler.compileCore({ source, allowMissingStaticProperties }), CompileError);
+    assert.throws(() => compiler.compileCore({ source: { path: "main.js", contents } }), CompileError);
   }
+});
 
-  const source = "import { Marker, inspect } from 'test:members/catalog'; export function check() { return inspect({label: Marker.undeclared}); }";
+test("a missing JavaScript resource property reaches an optional WIT field as none", async () => {
+  const contents = "import { Marker, inspect } from 'test:members/catalog'; export function check() { return inspect({label: Marker.undeclared}); }";
   const wit = `package test:members; interface catalog {
     resource marker; record entry { label: option<string> } inspect: func(value: entry) -> bool;
   } world app { import catalog; export check: func() -> bool; }`;
-  assert.throws(() => compiler.compile({ source, wit }), CompileError);
-  const { core } = compiler.compile({ source, wit, coreOnly: true, allowMissingStaticProperties });
+  const compiler = await Compiler.load();
+  assert.throws(() => compiler.compile({ source: { path: "main.ts", contents }, wit }), CompileError);
+  const { core } = compiler.compile({ source: { path: "main.js", contents }, wit, coreOnly: true });
   const instance = new WebAssembly.Instance(new WebAssembly.Module(core), {
     "test:members/catalog": { inspect: (tag: number) => Number(tag === 0) },
   });

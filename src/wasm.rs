@@ -3,8 +3,8 @@
 wit_bindgen::generate!({ path: "wit/compiler", world: "compiler" });
 
 use exports::perry::compiler::api::{
-    Artifact, CompileOptions, Compiled, ComponentOutput, Diagnostic, ErrorKind, Guest,
-    LanguageFeatures, Module, Note, Program, Source, SourceSpan, WitInput, WitPackage,
+    Artifact, CompileOptions, Compiled, ComponentOutput, Diagnostic, ErrorKind, Guest, Module,
+    Note, Program, Source, SourceSpan, WitInput, WitPackage,
 };
 use perry_wit::api;
 
@@ -103,15 +103,6 @@ fn into_wit_errors(error: perry_wit::CompileError) -> Vec<Diagnostic> {
     vec![error.into_primary().into()]
 }
 
-impl From<LanguageFeatures> for perry_wit::compiler::LanguageOptions {
-    fn from(features: LanguageFeatures) -> Self {
-        Self {
-            allow_missing_static_properties: features
-                .contains(LanguageFeatures::ALLOW_MISSING_STATIC_PROPERTIES),
-        }
-    }
-}
-
 struct Compiler;
 impl Guest for Compiler {
     fn compile(
@@ -119,22 +110,12 @@ impl Guest for Compiler {
         wit: WitInput,
         options: CompileOptions,
     ) -> Result<Compiled, Vec<Diagnostic>> {
-        Self::compile_with_features(program, wit, options, LanguageFeatures::empty())
-    }
-
-    fn compile_with_features(
-        program: Program,
-        wit: WitInput,
-        options: CompileOptions,
-        features: LanguageFeatures,
-    ) -> Result<Compiled, Vec<Diagnostic>> {
         api::compile(
             &program.into(),
             &wit.into(),
             &api::Options {
                 world: options.world,
                 core_only: options.core_only,
-                language: features.into(),
             },
         )
         .map(|compiled| Compiled {
@@ -148,14 +129,7 @@ impl Guest for Compiler {
         .map_err(into_wit_errors)
     }
     fn compile_core(program: Program) -> Result<Vec<u8>, Vec<Diagnostic>> {
-        Self::compile_core_with_features(program, LanguageFeatures::empty())
-    }
-
-    fn compile_core_with_features(
-        program: Program,
-        features: LanguageFeatures,
-    ) -> Result<Vec<u8>, Vec<Diagnostic>> {
-        api::compile_core_with_options(&program.into(), features.into()).map_err(into_wit_errors)
+        api::compile_core(&program.into()).map_err(into_wit_errors)
     }
     fn generate_sdk(
         wit: WitInput,

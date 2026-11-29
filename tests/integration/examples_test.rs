@@ -206,7 +206,7 @@ fn checked_in_markdown_and_template_examples_execute() -> Result<()> {
         &perry_wit::CompileOptions {
             wit_dir: "examples/merge_task".into(),
             world: Some("merge-task".into()),
-            ..Default::default()
+            core_only: false,
         },
     )?;
     let component = Component::new(&engine, compiled.component.unwrap().stripped)?;
@@ -242,7 +242,7 @@ fn checked_in_markdown_and_template_examples_execute() -> Result<()> {
         &perry_wit::CompileOptions {
             wit_dir: "template/wit".into(),
             world: Some("task".into()),
-            ..Default::default()
+            core_only: false,
         },
     )?;
     let component = Component::new(&engine, template.component.unwrap().stripped)?;

@@ -25,7 +25,6 @@ Options:
       --core-only       Output the selected WIT world's core module
       --explain-tiers   Explain allocation lifetimes and stream reuse
       --keep-names      Preserve function names for guest profiling
-      --allow-missing-static-properties  Read provably absent class properties as undefined
   -h, --help            Print help information
 ";
 
@@ -85,7 +84,11 @@ fn run() -> Result<()> {
 
     let mut ts_file_path: Option<&str> = None;
     let mut out_file_path: Option<String> = None;
-    let mut options = CompileOptions::default();
+    let mut options = CompileOptions {
+        wit_dir: PathBuf::from("wit"),
+        world: None,
+        core_only: false,
+    };
     let mut explain_tiers = false;
     let mut keep_names = false;
 
@@ -98,9 +101,6 @@ fn run() -> Result<()> {
             ("--wit", _) => options.wit_dir = PathBuf::from(val("<PATH>")?),
             ("--world", _) => options.world = Some(val("<NAME>")?),
             ("--explain-tiers", None) => explain_tiers = true,
-            ("--allow-missing-static-properties", None) => {
-                options.language.allow_missing_static_properties = true
-            }
             ("--keep-names", None) => keep_names = true,
             ("--core-only", None) => options.core_only = true,
             ("-h" | "--help", None) => {

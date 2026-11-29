@@ -40,7 +40,6 @@ impl<'h> Symbol<'h> {
 pub(crate) struct Declarations<'h> {
     symbols: HashMap<TypeName, Symbol<'h>>,
     pub(crate) world: &'h crate::wit::WorldTypes<'h>,
-    pub(crate) language: crate::LanguageOptions,
 }
 
 impl<'h> Declarations<'h> {
@@ -56,7 +55,6 @@ impl<'h> Declarations<'h> {
         let foreign = world.foreign();
         let mut declarations = Self {
             symbols: HashMap::new(),
-            language: Default::default(),
             world,
         };
         for interface in interfaces {
@@ -134,25 +132,10 @@ impl<'h> Declarations<'h> {
     pub(crate) fn absent_static_property(
         &self,
         ctx: &Context,
-        expr: &perry_hir::ir::Expr,
+        class: &str,
+        key: &str,
         constant_module_init: bool,
     ) -> bool {
-        use perry_hir::ir::Expr;
-        let (class, key) = match expr {
-            Expr::StaticFieldGet {
-                class_name,
-                field_name,
-            } => (class_name.as_str(), field_name.as_str()),
-            Expr::PropertyGet {
-                object, property, ..
-            } => {
-                let Some(class) = crate::hir_compat::class_receiver(object) else {
-                    return false;
-                };
-                (class, property.as_str())
-            }
-            _ => return false,
-        };
         if matches!(
             key,
             "name"

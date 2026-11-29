@@ -5,7 +5,6 @@ mod bind;
 mod http;
 mod imports;
 mod resources;
-pub use perry_frontend::LanguageOptions;
 
 use crate::{audit, component, link, strip};
 use perry_codegen::Exports;
@@ -23,7 +22,6 @@ pub struct CompileOptions {
     pub wit_dir: PathBuf,
     pub world: Option<String>,
     pub core_only: bool,
-    pub language: LanguageOptions,
 }
 
 impl Default for CompileOptions {
@@ -32,7 +30,6 @@ impl Default for CompileOptions {
             wit_dir: "wit".into(),
             world: None,
             core_only: false,
-            language: Default::default(),
         }
     }
 }
@@ -91,7 +88,6 @@ pub fn compile_typescript(
         world,
         WorldOptions {
             componentize: !options.core_only,
-            language: options.language,
             ..Default::default()
         },
     )
@@ -101,7 +97,6 @@ pub fn compile_typescript(
 #[derive(Default, Clone, Copy)]
 pub(crate) struct WorldOptions {
     pub(crate) componentize: bool,
-    pub(crate) language: LanguageOptions,
     pub(crate) memory_checks: bool,
     pub(crate) limits: perry_mir::FactLimits,
 }
@@ -137,7 +132,7 @@ pub(crate) fn compile_sources(
     let perry_frontend::LoweredProgram {
         module: mir,
         exports: targets,
-    } = options.language.lower_world(
+    } = perry_frontend::lower_world(
         ctx,
         source,
         identity,
@@ -214,13 +209,7 @@ pub(super) fn emit_component(
 
 fn compile_core_with(source: &str, file_name: &str, memory_checks: bool) -> Result<Vec<u8>> {
     let modules = perry_frontend::source_files::load(source, file_name)?;
-    compile_core_sources(
-        source,
-        file_name,
-        &modules,
-        memory_checks,
-        Default::default(),
-    )
+    compile_core_sources(source, file_name, &modules, memory_checks)
 }
 
 pub(crate) fn compile_core_sources(
@@ -228,7 +217,6 @@ pub(crate) fn compile_core_sources(
     identity: &str,
     modules: &BTreeMap<String, String>,
     memory_checks: bool,
-    language: LanguageOptions,
 ) -> Result<Vec<u8>> {
     let ctx = &mut Context::new();
     let (mir, mut analyses) = lower(
@@ -237,10 +225,7 @@ pub(crate) fn compile_core_sources(
         identity,
         modules,
         &Default::default(),
-        WorldOptions {
-            language,
-            ..Default::default()
-        },
+        Default::default(),
     )?;
     let exports = if memory_checks {
         Exports::RawChecked
@@ -270,13 +255,10 @@ fn lower(
     file_name: &str,
     modules: &BTreeMap<String, String>,
     foreign: &perry_frontend::wit::WorldTypes,
-    options: WorldOptions,
+    limits: perry_mir::FactLimits,
 ) -> Result<(pliron::builtin::ops::ModuleOp, AnalysisManager)> {
-    let mir = options
-        .language
-        .lower_world(ctx, source, file_name, modules, foreign, None)?
-        .module;
-    let analyses = optimize(ctx, &mir, options.limits)?;
+    let mir = perry_frontend::lower_sources(ctx, source, file_name, modules, foreign)?;
+    let analyses = optimize(ctx, &mir, limits)?;
     Ok((mir, analyses))
 }
 

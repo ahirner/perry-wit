@@ -266,7 +266,6 @@ impl Shapes<'_, Preparing<'_>> {
             }
         };
         let carrier = if self.types.wit_input
-            && self.decls.language.allow_missing_static_properties
             && perry_mir::absence(ctx, carrier).is_some_and(|states| states.admits_null())
         {
             super::super::coerce::admitting(ctx, carrier, perry_mir::Absence::Undefined)

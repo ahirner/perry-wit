@@ -24,28 +24,28 @@ impl<'h> ModuleIndex<'h> {
         });
         debug_assert_eq!(init_tid, TemplateId::INIT);
         let mut scan = ScanCtx {
+            locations,
             // An initializer can call a function before its class binding has been initialized.
-            constant_module_init: decls.language.allow_missing_static_properties
-                && bodies.init.iter().all(|stmt| {
-                    let value = match stmt {
-                        Stmt::Expr(Expr::StaticFieldSet { value, .. }) => value.as_ref(),
-                        Stmt::Let {
-                            init: Some(value), ..
-                        } => value,
-                        Stmt::Let { init: None, .. } => return true,
-                        _ => return false,
-                    };
-                    matches!(
-                        value,
-                        Expr::Number(_)
-                            | Expr::Integer(_)
-                            | Expr::BigInt(_)
-                            | Expr::String(_)
-                            | Expr::Bool(_)
-                            | Expr::Null
-                            | Expr::Undefined
-                    )
-                }),
+            constant_module_init: bodies.init.iter().all(|stmt| {
+                let value = match stmt {
+                    Stmt::Expr(Expr::StaticFieldSet { value, .. }) => value.as_ref(),
+                    Stmt::Let {
+                        init: Some(value), ..
+                    } => value,
+                    Stmt::Let { init: None, .. } => return true,
+                    _ => return false,
+                };
+                matches!(
+                    value,
+                    Expr::Number(_)
+                        | Expr::Integer(_)
+                        | Expr::BigInt(_)
+                        | Expr::String(_)
+                        | Expr::Bool(_)
+                        | Expr::Null
+                        | Expr::Undefined
+                )
+            }),
             decls,
             strings: Default::default(),
             static_uses: Vec::new(),

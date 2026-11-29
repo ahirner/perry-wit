@@ -28,8 +28,6 @@ export type WitPackage = FileContents | SourceFile | readonly (FileContents | So
 
 /** The TypeScript program to compile. */
 export interface ProgramOptions {
-  /** Read statically proven missing properties on class constructors as undefined. */
-  allowMissingStaticProperties?: boolean;
   /** The entry module. Its exports become the component's exports. */
   source: FileContents | SourceFile;
   /** Modules the entry module imports with relative specifiers. */

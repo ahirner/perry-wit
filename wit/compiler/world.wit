@@ -29,7 +29,6 @@ interface api {
     /// Omit component wrapping, retaining the selected WIT world's canonical ABI.
     core-only: bool,
   }
-  flags language-features { allow-missing-static-properties }
   record component-output {
     bytes: list<u8>,
     stripped: list<u8>,
@@ -83,8 +82,6 @@ interface api {
   /// Raw TypeScript exports without WIT. This differs from compile with core-only,
   /// which still checks a WIT world and emits its canonical ABI.
   compile-core: func(program: program) -> result<list<u8>, list<diagnostic>>;
-  compile-with-features: func(program: program, wit: wit-input, options: compile-options, features: language-features) -> result<compiled, list<diagnostic>>;
-  compile-core-with-features: func(program: program, features: language-features) -> result<list<u8>, list<diagnostic>>;
   generate-sdk: func(wit: wit-input, %world: option<string>) -> result<list<artifact>, list<diagnostic>>;
 }
 

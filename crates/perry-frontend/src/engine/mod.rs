@@ -218,10 +218,9 @@ pub(crate) fn lower_module<'r>(
     mut source: SourceModule<'_>,
     exports: Vec<crate::hir_compat::SourceWitness<'r>>,
     world: &crate::wit::WorldTypes<'_>,
-    language: crate::LanguageOptions,
 ) -> Result<crate::LoweredProgram<'r>> {
     let mut types = TypeTable::new();
-    let mut decls = crate::shapes::Declarations::new(
+    let decls = crate::shapes::Declarations::new(
         ctx,
         &source.declarations.interfaces,
         &source.declarations.type_aliases,
@@ -230,7 +229,6 @@ pub(crate) fn lower_module<'r>(
         world,
         &source.locations,
     )?;
-    decls.language = language;
     let mut index = ModuleIndex::build(
         ctx,
         &source.bodies,

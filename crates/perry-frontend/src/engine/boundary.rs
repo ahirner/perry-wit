@@ -738,14 +738,6 @@ impl<'h> ModuleIndex<'h> {
             self.external_uses.push((owner, *id));
         }
         let site = self.expressions.register(expr);
-        if scan.decls.language.allow_missing_static_properties
-            && scan
-                .decls
-                .absent_static_property(scan.ctx, expr, scan.constant_module_init)
-        {
-            self.expressions
-                .declare(site, SiteResolution::AbsentStaticProperty);
-        }
         let name = match expr {
             Expr::ExternFuncRef { name, .. }
             | Expr::New {
@@ -765,6 +757,23 @@ impl<'h> ModuleIndex<'h> {
                 if let Some(&fields) = scan.literals.get(class_name.as_str()) =>
             {
                 self.expressions.literals.set(site, fields)
+            }
+            Expr::PropertyGet {
+                object,
+                property,
+                byte_offset,
+                ..
+            } if let Some(class) = hir_compat::class_receiver(object)
+                && scan.locations.is_javascript(*byte_offset)
+                && scan.decls.absent_static_property(
+                    scan.ctx,
+                    class,
+                    property,
+                    scan.constant_module_init,
+                ) =>
+            {
+                self.expressions
+                    .declare(site, SiteResolution::AbsentStaticProperty);
             }
             Expr::JsonParseTyped { ty, .. } => self
                 .expressions
@@ -980,6 +989,7 @@ impl<'h> ModuleIndex<'h> {
 }
 
 struct ScanCtx<'h, 'a> {
+    locations: &'a hir_compat::Locations<'a>,
     constant_module_init: bool,
     static_uses: Vec<(ExprIdx, &'h str, &'h str)>,
     /// Fields of object-literal classes by name, the only identity `new` has for them. These
