@@ -19,6 +19,25 @@ for (const options of [JSON.parse('{"alphabet":"other"}'), JSON.parse('{"lastChu
   try { console.log(Uint8Array.fromBase64("YQ==", options).length); }
   catch (error) { console.log(error instanceof TypeError); }
 }
+class Base64Settings {
+  calls = "";
+  valid: boolean;
+  constructor(valid: boolean) { this.valid = valid; }
+  get alphabet(): "base64url" {
+    this.calls += "a";
+    if (!this.valid) return JSON.parse('"other"');
+    return "base64url";
+  }
+  get omitPadding() { this.calls += "p"; return true; }
+  get lastChunkHandling(): "loose" { this.calls += "t"; return "loose"; }
+}
+const settings = new Base64Settings(true);
+const target = new Uint8Array(2);
+console.log(decoded.toBase64(settings), Uint8Array.fromBase64("-_8", settings).toBase64(),
+  target.setFromBase64("-_8", settings).written, settings.calls);
+const invalidSettings = new Base64Settings(false);
+try { decoded.toBase64(invalidSettings); }
+catch (error) { console.log(error instanceof TypeError, invalidSettings.calls); }
 for (const size of [0, 1, 2, 3, 4, 5]) {
   const backing = new Uint8Array(7).fill(9);
   const dest = backing.subarray(1, 1 + size);

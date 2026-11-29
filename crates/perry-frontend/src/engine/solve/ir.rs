@@ -207,6 +207,7 @@ pub(crate) enum HelperSpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OperandUse {
     RegexSearch(perry_mir::RegexShape),
+    OptionGetters([Option<InstanceId>; 2]),
     Value(ValueCoercion),
     Callback(FunctionTarget),
 }

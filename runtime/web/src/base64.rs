@@ -18,20 +18,24 @@ enum Tail {
     Stop,
 }
 
-fn alphabet(option: *mut u8) -> Option<&'static [u8; 64]> {
-    match unsafe { bytes(option) } {
-        b"base64" => Some(STANDARD),
-        b"base64url" => Some(URL_SAFE),
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn web_base64_url(name: *mut u8) -> u32 {
+    match unsafe { bytes(name) } {
+        b"base64" => 0,
+        b"base64url" => 1,
         _ => {
             perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid base64 alphabet");
-            None
+            0
         }
     }
 }
 
-fn options(alphabet_name: *mut u8, tail: *mut u8) -> Option<(&'static [u8; 64], Tail)> {
-    let alphabet = alphabet(alphabet_name)?;
-    let tail = match unsafe { bytes(tail) } {
+fn alphabet(url: u32) -> &'static [u8; 64] {
+    if url == 0 { STANDARD } else { URL_SAFE }
+}
+
+fn tail_mode(tail: *mut u8) -> Option<Tail> {
+    Some(match unsafe { bytes(tail) } {
         b"loose" => Tail::Loose,
         b"strict" => Tail::Strict,
         b"stop-before-partial" => Tail::Stop,
@@ -39,8 +43,7 @@ fn options(alphabet_name: *mut u8, tail: *mut u8) -> Option<(&'static [u8; 64], 
             perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid lastChunkHandling");
             return None;
         }
-    };
-    Some((alphabet, tail))
+    })
 }
 
 fn encode(input: impl Iterator<Item = u8>, alphabet: &[u8; 64], omit_padding: bool) -> *mut u8 {
@@ -187,35 +190,28 @@ pub(crate) extern "C" fn web_atob(value: *mut u8) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn web_bytes_to_base64(
     view: *mut u8,
-    name: *mut u8,
+    url: u32,
     omit_padding: u32,
 ) -> *mut u8 {
-    let Some(alphabet) = alphabet(name) else {
-        return core::ptr::null_mut();
-    };
     if unsafe { Bytes::attached_view(view) }.is_none() {
         return core::ptr::null_mut();
     }
     encode(
         unsafe { view_bytes(view) }.iter().copied(),
-        alphabet,
+        alphabet(url),
         omit_padding != 0,
     )
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn web_bytes_from_base64(
-    text: *mut u8,
-    name: *mut u8,
-    tail: *mut u8,
-) -> *mut u8 {
-    let Some((alphabet, tail)) = options(name, tail) else {
+pub(crate) extern "C" fn web_bytes_from_base64(text: *mut u8, url: u32, tail: *mut u8) -> *mut u8 {
+    let Some(tail) = tail_mode(tail) else {
         return core::ptr::null_mut();
     };
     let mut output = Buffer::new();
     match decode(
         unsafe { bytes(text) },
-        alphabet,
+        alphabet(url),
         tail,
         usize::MAX,
         |chunk| output.extend_from_slice(chunk),
@@ -232,11 +228,11 @@ pub(crate) extern "C" fn web_bytes_from_base64(
 pub(crate) extern "C" fn web_bytes_set_from_base64(
     view: *mut u8,
     text: *mut u8,
-    name: *mut u8,
+    url: u32,
     tail: *mut u8,
     counts: *mut u8,
 ) {
-    let Some((alphabet, tail)) = options(name, tail) else {
+    let Some(tail) = tail_mode(tail) else {
         return;
     };
     let Some(view) = (unsafe { Bytes::attached_view(view) }) else {
@@ -245,7 +241,7 @@ pub(crate) extern "C" fn web_bytes_set_from_base64(
     let mut dest = view.data;
     match decode(
         unsafe { bytes(text) },
-        alphabet,
+        alphabet(url),
         tail,
         view.len as usize,
         |chunk| {
