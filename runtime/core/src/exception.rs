@@ -1,7 +1,7 @@
 //! Exception objects (`crate::region::Task::exception`).
 //!
 //! Compiled code passes exceptions as an `i32` status (1 `TypeError`, 2 `RangeError`, 3
-//! `Error`, 4 another thrown value, 5 `process.exit`, 6 `ReferenceError`, 7 `SyntaxError`, 8 `SuppressedError`).
+//! `Error`, 4 another thrown value, 5 `process.exit`, 6 `ReferenceError`, 7 `SyntaxError`, 8 `SuppressedError`, 9 `InvalidCharacterError`).
 //! A `throw` statement also records a pending exception object on the task so `catch (e)`
 //! receives the thrown value directly. Failures raised by compiled checks such as
 //! `perry.unwrap` or array holes materialize an exception object when caught.
@@ -13,11 +13,11 @@
 use crate::region::current;
 use core::ptr;
 
-use crate::layout::exception::Exception;
 pub(crate) use crate::layout::exception::{
     ERROR, KIND, RANGE_ERROR, REFERENCE_ERROR, SUPPRESSED_ERROR, SYNTAX_ERROR, TAG, TAG_BIGINT,
     TAG_BOOLEAN, TAG_JSON, TAG_NULL, TAG_NUMBER, TAG_STRING, TAG_UNDEFINED, TYPE_ERROR, VALUE,
 };
+use crate::layout::exception::{Exception, INVALID_CHARACTER_ERROR};
 
 pub(crate) const EXIT: u32 = 5;
 
@@ -89,7 +89,8 @@ pub unsafe extern "C" fn perry_exception_message(exception: *mut u8) -> *mut u8 
     let exception = unsafe { &*(exception as *mut Exception) };
     if matches!(
         exception.kind,
-        TYPE_ERROR..=ERROR | REFERENCE_ERROR | SYNTAX_ERROR | SUPPRESSED_ERROR
+        TYPE_ERROR
+            ..=ERROR | REFERENCE_ERROR | SYNTAX_ERROR | SUPPRESSED_ERROR | INVALID_CHARACTER_ERROR
     ) && exception.tag == TAG_STRING
     {
         exception.value as usize as *mut u8

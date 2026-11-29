@@ -154,6 +154,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             "RangeError" => (ErrorKind::RangeError, 2),
             "ReferenceError" => (ErrorKind::ReferenceError, 6),
             "SyntaxError" => (ErrorKind::SyntaxError, 7),
+            "DOMException" => (ErrorKind::DomException, 9),
             "SuppressedError" => (ErrorKind::SuppressedError, 8),
             other => bail_unsupported!("instanceof {other} is not supported yet"),
         };

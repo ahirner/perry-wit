@@ -640,7 +640,8 @@ unsafe fn describe(text: &mut Bytes, status: u32, exception: *mut u8) {
             TYPE_ERROR..=ERROR
             | REFERENCE_ERROR
             | SYNTAX_ERROR
-            | crate::exception::SUPPRESSED_ERROR,
+            | crate::exception::SUPPRESSED_ERROR
+            | perry_abi::layout::exception::INVALID_CHARACTER_ERROR,
             _,
         ) => {
             push_error_name(text, kind);
@@ -698,6 +699,10 @@ unsafe fn describe(text: &mut Bytes, status: u32, exception: *mut u8) {
 
 /// The constructor name of an `Error` status.
 fn push_error_name(text: &mut Bytes, status: u32) {
+    if status == perry_abi::layout::exception::INVALID_CHARACTER_ERROR {
+        text.push_str("InvalidCharacterError");
+        return;
+    }
     if status == crate::exception::SUPPRESSED_ERROR {
         text.push_str("SuppressedError");
         return;

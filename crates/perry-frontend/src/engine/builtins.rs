@@ -374,6 +374,8 @@ pub(crate) fn hir_intrinsic(
             Intrinsic::DateParse,
             one(Required(value, Kind::String, "a string")),
         ),
+        Expr::Atob(value) => (Intrinsic::Atob, one(Display(value))),
+        Expr::Btoa(value) => (Intrinsic::Btoa, one(Display(value))),
         Expr::ParseFloat(value) => (Intrinsic::ParseFloat, one(Display(value))),
         Expr::EncodeURIComponent(value) => (
             Intrinsic::EncodeUriComponent,

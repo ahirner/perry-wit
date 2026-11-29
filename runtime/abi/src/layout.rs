@@ -174,6 +174,7 @@ pub mod exception {
     pub const REFERENCE_ERROR: u32 = 6;
     pub const SYNTAX_ERROR: u32 = 7;
     pub const SUPPRESSED_ERROR: u32 = 8;
+    pub const INVALID_CHARACTER_ERROR: u32 = 9;
     pub const TAG_UNDEFINED: u32 = 5;
     pub const TAG_NULL: u32 = 6;
     pub const TAG_JSON: u32 = 7;

@@ -198,6 +198,9 @@ pub(crate) extern "C" fn std_exception_name(exception: *mut u8) -> *mut u8 {
             perry_rt_sys::static_text!("SuppressedError")
         }
         SYNTAX_ERROR => perry_rt_sys::static_text!("SyntaxError"),
+        perry_rt_sys::layout::exception::INVALID_CHARACTER_ERROR => {
+            perry_rt_sys::static_text!("InvalidCharacterError")
+        }
         _ => perry_rt_sys::static_text!(""),
     })
 }

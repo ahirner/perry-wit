@@ -166,6 +166,7 @@ pub(crate) extern "C" fn std_json_exception_is(value: *mut u8, expected: u32) ->
                     | REFERENCE_ERROR
                     | SYNTAX_ERROR
                     | SUPPRESSED_ERROR
+                    | INVALID_CHARACTER_ERROR
             )
         } else {
             kind == expected

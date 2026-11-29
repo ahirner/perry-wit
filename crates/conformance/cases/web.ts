@@ -1,6 +1,15 @@
 // Headers, Response and Request values, body JSON, aborted timers, Error values and settled promises.
 import { setTimeout } from "node:timers/promises";
 
+const binary = "\x00\xff";
+console.log(btoa(binary), atob(" AP8=\n") === binary, atob("/x").charCodeAt(0), btoa(""));
+for (const text of ["A", "ab=", "=AAA", "AA=A", "AA===", "S\vE="]) {
+  try { console.log(atob(text)); }
+  catch (error) { console.log(error instanceof DOMException, error instanceof Error && error.name); }
+}
+try { btoa("€"); }
+catch (error) { console.log(error instanceof DOMException, error instanceof Error && error.name); }
+
 const h = new Headers({ "X-A": " one " });
 h.append("x-a", "twé");
 console.log(h.get("X-A"), h.has("x-b"), h.get("x-b") === null);

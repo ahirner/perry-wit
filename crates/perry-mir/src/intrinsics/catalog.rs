@@ -380,6 +380,8 @@ macro_rules! intrinsic_catalog {
                     RequestText = "request_text" (Request) -> (PromiseString), Effectful, Conservative;];
                 WebBodyUsed = "web_body_used" [ResponseBodyUsed = "response_body_used" (Response) -> (Bool), Effectful, None;
                     RequestBodyUsed = "request_body_used" (Request) -> (Bool), Effectful, None;];
+                WebAtob = "web_atob" [Atob = "atob" (String) -> (String), Throws, Conservative;];
+                WebBtoa = "web_btoa" [Btoa = "btoa" (String) -> (String), Throws, Conservative;];
                 WebEncodeUriComponent = "web_encode_uri_component" [EncodeUriComponent = "encode_uri_component" (String) -> (String), Effectful, Conservative;];
                 WebEvent = "web_event" (I32, I32, I32) -> I32;
                 WebFetch = "web_fetch" [Fetch = "fetch" (String, String, Headers, OptBytes, Bool) -> (PromiseResponse), Effectful, Conservative;];
