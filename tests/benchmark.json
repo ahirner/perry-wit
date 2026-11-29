@@ -47,8 +47,8 @@
   },
   {
     "workload": "incoming-stream (4 MiB)",
-    "bytes": 39247,
-    "core_bytes": 37400,
+    "bytes": 39249,
+    "core_bytes": 37402,
     "defined_functions": 122,
     "helper_functions": 111,
     "optimization": {

@@ -283,6 +283,8 @@ impl<'s> Call<'s> {
                 Expr::UrlInstanceToString(url) | Expr::UrlInstanceToJSON(url) => {
                     (url, Self::UrlString(&[]))
                 }
+                Expr::UrlSearchParamsGet { params, name } => (params, Self::SearchParamsGet(name)),
+                Expr::UrlSearchParamsGetAll { params, name } => (params, Self::SearchParamsGetAll(name)),
                 Expr::UrlSearchParamsAppend { params, name, value } => {
                     (params, Self::SearchParamsAppend(name, value))
                 }
