@@ -176,16 +176,7 @@ impl<'e> FunctionLowering<'_, 'e> {
                 "completion-style Error objects require a {{name: string, message: string}} WIT error; return an explicit tagged result for {err:?}"
             );
             let kind = self.load(ctx, MemKind::I32, exception, exception_layout::KIND);
-            let minimum = self.i32_const(ctx, exception_layout::TYPE_ERROR as i32);
-            let maximum = self.i32_const(ctx, exception_layout::ERROR as i32);
-            let at_least = self.num(ctx, NumOpcode::I32GeU, vec![kind, minimum]);
-            let at_most = self.num(ctx, NumOpcode::I32LeU, vec![kind, maximum]);
-            let basic = self.num(ctx, NumOpcode::I32And, vec![at_least, at_most]);
-            let six = self.i32_const(ctx, 6);
-            let offset = self.num(ctx, NumOpcode::I32Sub, vec![kind, six]);
-            let two = self.i32_const(ctx, 2);
-            let native = self.num(ctx, NumOpcode::I32LtU, vec![offset, two]);
-            let matches = self.num(ctx, NumOpcode::I32Or, vec![basic, native]);
+            let matches = self.status_in(ctx, kind, exception_layout::ERRORS);
             self.trap_unless(ctx, matches, true);
             let record = self.state.record_layouts.completion_error;
             let name = self.runtime(ctx, Runtime::StdExceptionName, vec![exception]);

@@ -30,20 +30,8 @@ fn slice(bytes: *mut u8) -> &'static mut [u8] {
     }
 }
 
-fn attached_buffer(buffer: *mut perry_rt_sys::ByteBuffer) -> bool {
-    if unsafe { (*buffer).detached } {
-        perry_rt_sys::raise_static!(
-            crate::runtime::TYPE_ERROR,
-            "Cannot use a detached ArrayBuffer"
-        );
-        false
-    } else {
-        true
-    }
-}
-
 fn attached(bytes: *mut u8) -> bool {
-    attached_buffer(unsafe { (*bytes.cast::<Bytes>()).owner })
+    unsafe { &*(*bytes.cast::<Bytes>()).owner }.require_attached()
 }
 
 /// The canonical boundary reads refreshed bounds after observing detachment.
@@ -96,7 +84,7 @@ pub(crate) unsafe extern "C" fn std_buffer_length(buffer: *mut u8) -> f64 {
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_bytes_from_buffer(buffer: *mut u8) -> *mut u8 {
     let buffer = buffer.cast::<perry_rt_sys::ByteBuffer>();
-    if !attached_buffer(buffer) {
+    if !unsafe { &*buffer }.require_attached() {
         return core::ptr::null_mut();
     }
     unsafe { perry_rt_sys::buffer_view(buffer, 0, (*buffer).len) }
@@ -113,7 +101,7 @@ pub(crate) unsafe extern "C" fn std_data_view_new(
     let Some(offset) = view_index(offset) else {
         return ptr::null_mut();
     };
-    if !attached_buffer(buffer) {
+    if !unsafe { &*buffer }.require_attached() {
         return ptr::null_mut();
     }
     let remaining = i64::from(buffer_len) - offset;

@@ -9,6 +9,15 @@ pub(super) enum Builtin {
 }
 
 impl Builtin {
+    pub(super) fn base64(self) -> Option<crate::methods::Base64> {
+        use crate::methods::Base64;
+        match self {
+            Self::Method(Method::BytesToBase64) => Some(Base64::Encode),
+            Self::Method(Method::BytesSetFromBase64) => Some(Base64::Decode),
+            _ => None,
+        }
+    }
+
     pub(super) fn result(self) -> MethodResult {
         match self {
             Self::Method(m) => m.result_rule(),
@@ -18,6 +27,32 @@ impl Builtin {
 }
 
 impl<'h, 'a> Solver<'h, 'a> {
+    pub(super) fn base64_getters(
+        &mut self,
+        inst: InstanceId,
+        args: &'h [Expr],
+        types: &[Ty],
+        method: crate::methods::Base64,
+    ) -> Result<()> {
+        let (index, fields) = method.options();
+        let Some((&ty, expr)) = types.get(index).zip(args.get(index)) else {
+            return Ok(());
+        };
+        let (ty, _) = self.types.strip_nullish(ty);
+        let Some(class) = self.resolve_class_inst(inst, ty, expr.byte_offset().unwrap_or(0))?
+        else {
+            return Ok(());
+        };
+        let getters = [
+            self.request_accessor(inst, class, fields[0], None)?,
+            self.request_accessor(inst, class, fields[1], None)?,
+        ];
+        if getters.iter().any(Option::is_some) {
+            self.record_operand_use(inst, expr, OperandUse::OptionGetters(getters));
+        }
+        Ok(())
+    }
+
     pub(super) fn resolve_builtin(
         &mut self,
         s: &EvalState<'h>,
@@ -286,6 +321,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             });
         };
         if let Some(builtin) = builtin {
+            if let Some(method) = builtin.base64() {
+                self.base64_getters(s.inst, args, &arg_tys, method)?;
+            }
             let result = if let (Builtin::Method(Method::StringSplit), [separator], [ty]) =
                 (builtin, args, arg_tys.as_slice())
                 && let TyKind::Regex(shape) = self.search_pattern(s.inst, separator, *ty)

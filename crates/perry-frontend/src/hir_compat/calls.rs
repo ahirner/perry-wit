@@ -1,6 +1,12 @@
 //! Compiler-generated synthetic calls recognized during HIR lowering.
 use super::*;
 
+pub(crate) fn is_bytes_from_base64(expr: &Expr) -> bool {
+    matches!(expr, Expr::NativeMethodCall {
+        module, class_name: None, object: None, method, ..
+    } if module == "buffer" && method == "fromBase64")
+}
+
 pub(crate) fn is_response_json(expr: &Expr) -> bool {
     matches!(expr, Expr::NativeMethodCall {
         module, class_name: Some(class), object: None, method, ..

@@ -68,4 +68,13 @@ mod tests {
         assert_eq!(scalars_length_wide(b""), 0);
         assert_eq!(crate::static_text!("é漢🙂\0").scalar_len(), 4);
     }
+
+    #[test]
+    fn native_error_stems_follow_their_rows() {
+        use crate::layout::exception::{ERRORS, NATIVE_ERRORS, error_stem, is};
+        for (status, stem, _) in NATIVE_ERRORS {
+            assert_eq!(error_stem(status), Some(stem));
+        }
+        assert!((0..64).all(|status| is(ERRORS, status) == error_stem(status).is_some()));
+    }
 }

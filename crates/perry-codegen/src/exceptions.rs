@@ -29,7 +29,6 @@ fn status_code(kind: ErrorKind) -> i32 {
         ErrorKind::RangeError => 2,
         ErrorKind::ReferenceError => 6,
         ErrorKind::SyntaxError => 7,
-        ErrorKind::SuppressedError => perry_abi::layout::exception::SUPPRESSED_ERROR as i32,
         ErrorKind::Value => 4,
         ErrorKind::Exit => 5,
     }
@@ -80,27 +79,20 @@ impl FunctionLowering<'_, '_> {
         if let Some(is) = Operation::get_op::<ExceptionIsOp>(op, ctx) {
             let exception = self.operand(ctx, op, 0)?;
             let kind = self.load(ctx, MemKind::I32, exception, KIND);
-            let value = match is.kind(ctx) {
-                ErrorKind::Any => {
-                    // TypeError, RangeError and Error are 1..=3.
-                    let one = self.i32_const(ctx, 1);
-                    let offset = self.num(ctx, NumOpcode::I32Sub, vec![kind, one]);
-                    let three = self.i32_const(ctx, 3);
-                    let basic = self.num(ctx, NumOpcode::I32LtU, vec![offset, three]);
-                    let six = self.i32_const(ctx, 6);
-                    let offset = self.num(ctx, NumOpcode::I32Sub, vec![kind, six]);
-                    let native = self.num(ctx, NumOpcode::I32LtU, vec![offset, three]);
-                    self.num(ctx, NumOpcode::I32Or, vec![basic, native])
-                }
-                other => {
-                    let code = self.i32_const(ctx, status_code(other));
-                    self.num(ctx, NumOpcode::I32Eq, vec![kind, code])
-                }
-            };
+            let value = self.status_in(ctx, kind, is.statuses(ctx).0);
             self.define(ctx, op, value);
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// Whether `status` is one of the `statuses` bits, as [perry_abi::layout::exception::is].
+    pub(crate) fn status_in(&mut self, ctx: &mut Context, status: Value, statuses: u32) -> Value {
+        let statuses = self.i32_const(ctx, statuses as i32);
+        let shifted = self.num(ctx, NumOpcode::I32ShrU, vec![statuses, status]);
+        let bits = self.i32_const(ctx, u32::BITS as i32);
+        let in_range = self.num(ctx, NumOpcode::I32LtU, vec![status, bits]);
+        self.num(ctx, NumOpcode::I32And, vec![shifted, in_range])
     }
 
     /// The exception object `op`'s operand throws: itself, or a thrown value boxed.

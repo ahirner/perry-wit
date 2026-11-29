@@ -9,6 +9,18 @@ pub struct ByteBuffer {
     pub detached: bool,
 }
 
+impl ByteBuffer {
+    #[inline]
+    pub fn require_attached(&self) -> bool {
+        if self.detached {
+            crate::raise_static!(crate::TYPE_ERROR, "Cannot use a detached ArrayBuffer");
+            false
+        } else {
+            true
+        }
+    }
+}
+
 /// Cached view bounds and a shared, detachable owner. Only the owner is a traced field.
 #[repr(C)]
 pub struct Bytes {
@@ -19,6 +31,13 @@ pub struct Bytes {
 }
 
 impl Bytes {
+    /// # Safety
+    /// The view and its owner must remain live during the returned borrow.
+    pub unsafe fn attached_view<'a>(view: *mut u8) -> Option<&'a Self> {
+        let view = unsafe { &*view.cast::<Self>() };
+        unsafe { &*view.owner }.require_attached().then_some(view)
+    }
+
     /// # Safety
     /// The owner is live for this view's lifetime.
     pub unsafe fn detached(&self) -> bool {

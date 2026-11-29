@@ -614,6 +614,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 args,
                 ..
             } => {
+                if hir_compat::is_bytes_from_base64(expr) {
+                    let types = self.eval_args(s, args)?;
+                    self.base64_getters(s.inst, args, &types, crate::methods::Base64::Decode)?;
+                    return Ok(self.types.named(self.ctx, "Uint8Array"));
+                }
                 if hir_compat::is_response_json(expr) {
                     self.eval_args(s, args)?;
                     return Ok(self.types.named(self.ctx, "Response"));
@@ -637,6 +642,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if let Some(rule) =
                         self.resolve_builtin(s, expr, stripped, method, args.is_empty())
                     {
+                        if let Some(method) = rule.base64() {
+                            self.base64_getters(s.inst, args, &arg_tys, method)?;
+                        }
                         return Ok(self.method_result(
                             s.inst,
                             rule.result(),

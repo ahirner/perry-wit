@@ -399,8 +399,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
         };
-        if let Some(OperandUse::Callback(target)) = entry.operand {
-            function(target);
+        match entry.operand {
+            Some(OperandUse::Callback(target)) => function(target),
+            Some(OperandUse::OptionGetters(getters)) => {
+                for target in getters.into_iter().flatten() {
+                    function(FunctionTarget::Direct(target));
+                }
+            }
+            _ => {}
         }
         let mut callback = |target: CallTarget| target.callee().into_iter().for_each(&mut function);
         let Some(resolution) = entry.resolution else {

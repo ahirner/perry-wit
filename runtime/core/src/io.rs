@@ -11,12 +11,10 @@
 //! `process.exitCode` and `process.exit` update instance state (`perry_exit_code_set` and
 //! `perry_exit`), and `process.exit` unwinds with status 5 directly to the export boundary.
 use crate::{
-    exception::{
-        ERROR, EXIT, KIND, REFERENCE_ERROR, SYNTAX_ERROR, TAG, TAG_BOOLEAN, TAG_JSON, TAG_NULL,
-        TAG_NUMBER, TAG_STRING, TAG_UNDEFINED, TYPE_ERROR, VALUE,
-    },
+    exception::{EXIT, TAG_BOOLEAN, TAG_JSON, TAG_NULL, TAG_NUMBER, TAG_STRING, TAG_UNDEFINED},
     host::{self, BLOCKED, DROPPED, EVENT_FUTURE_READ, EVENT_STREAM_WRITE},
     instance::instance_state,
+    layout::exception::{Exception, error_stem},
     region::current,
 };
 
@@ -619,38 +617,28 @@ unsafe fn print_uncaught(status: u32, exception: *mut u8) {
 
 #[inline(never)]
 unsafe fn describe(text: &mut Bytes, status: u32, exception: *mut u8) {
-    if exception.is_null() {
-        push_error_name(text, status);
-        return;
-    }
-    // SAFETY: exception objects have the layout of crate::exception.
-    let (kind, tag, value) = unsafe {
-        (
-            *(exception.add(KIND as usize) as *const u32),
-            *(exception.add(TAG as usize) as *const u32),
-            *(exception.add(VALUE as usize) as *const u64),
-        )
-    };
-    let string = |value: u64| -> &'static [u8] {
-        // SAFETY: tag says the slot holds a string.
-        unsafe { crate::string::bytes(value as usize as *mut u8) }
-    };
-    match (kind, tag) {
-        (
-            TYPE_ERROR..=ERROR
-            | REFERENCE_ERROR
-            | SYNTAX_ERROR
-            | crate::exception::SUPPRESSED_ERROR,
-            _,
-        ) => {
-            push_error_name(text, kind);
-            let message = string(value);
-            if !message.is_empty() {
-                text.push_str(": ");
-                text.extend_from_slice(message);
+    // SAFETY: a recorded exception is live and uses the shared exception layout.
+    let exception = unsafe { exception.cast::<Exception>().as_ref() };
+    let kind = exception.map_or(status, |error| error.kind);
+    let thrown = match (error_stem(kind), exception) {
+        (None, Some(thrown)) => thrown,
+        (stem, error) => {
+            text.push_str(stem.unwrap_or(""));
+            text.push_str("Error");
+            if let Some(error) = error {
+                // Native errors store their message as a string.
+                let message = unsafe { crate::string::bytes(error.value as usize as *mut u8) };
+                if !message.is_empty() {
+                    text.push_str(": ");
+                    text.extend_from_slice(message);
+                }
             }
+            return;
         }
-        (_, TAG_NUMBER) => {
+    };
+    let value = thrown.value;
+    match thrown.tag {
+        TAG_NUMBER => {
             // Integral values print exactly; others only approximately, without pulling
             // float formatting into every command.
             let number = f64::from_bits(value);
@@ -687,34 +675,15 @@ unsafe fn describe(text: &mut Bytes, status: u32, exception: *mut u8) {
                 }
             }
         }
-        (_, TAG_UNDEFINED) => text.push_str("undefined"),
-        (_, TAG_NULL) => text.push_str("null"),
-        (_, TAG_JSON) => text.push_str("[object Object]"),
-        (_, TAG_BOOLEAN) => text.push_str(if value != 0 { "true" } else { "false" }),
-        (_, TAG_STRING) => text.extend_from_slice(string(value)),
+        TAG_UNDEFINED => text.push_str("undefined"),
+        TAG_NULL => text.push_str("null"),
+        TAG_JSON => text.push_str("[object Object]"),
+        TAG_BOOLEAN => text.push_str(if value != 0 { "true" } else { "false" }),
+        TAG_STRING => {
+            text.extend_from_slice(unsafe { crate::string::bytes(value as usize as *mut u8) })
+        }
         _ => text.push_str("exception"),
     }
-}
-
-/// The constructor name of an `Error` status.
-fn push_error_name(text: &mut Bytes, status: u32) {
-    if status == crate::exception::SUPPRESSED_ERROR {
-        text.push_str("SuppressedError");
-        return;
-    }
-    const PREFIXES: &str = "TypeRangeReferenceSyntax";
-    // Packed byte ranges keep the lookup free of relocations in small linked modules.
-    const STARTS: u64 = 0x1209000000040000;
-    const SIZES: u64 = 0x609000000050400;
-    let shift = if status < 8 { status * 8 } else { 0 };
-    let start = ((STARTS >> shift) & 255) as usize;
-    let size = ((SIZES >> shift) & 255) as usize;
-    // SAFETY: every packed range selects an ASCII prefix from PREFIXES.
-    let prefix = unsafe {
-        core::str::from_utf8_unchecked(PREFIXES.as_bytes().get_unchecked(start..start + size))
-    };
-    text.push_str(prefix);
-    text.push_str("Error");
 }
 
 fn push_digits(text: &mut Bytes, mut value: u64, width: usize) {

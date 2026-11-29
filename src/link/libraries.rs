@@ -36,6 +36,8 @@ libraries! {
     Std => "std.wasm",
     Fs => "fs.wasm",
     Web => "web.wasm",
+    Base64 => "base64.wasm",
+    ErrorNames => "error-names.wasm",
     Fetch => "fetch.wasm",
     Text => "text.wasm",
     Normalization => "normalization.wasm",
@@ -53,9 +55,11 @@ impl LibraryId {
         Ok(match entry {
             entry if entry.starts_with("perry_") || entry == "cabi_realloc" => Self::Runtime,
             "std_parse_float" | "std_string_to_number" => Self::Decimal,
+            "native_error_stems" => Self::ErrorNames,
             "number_format" => Self::Number,
             entry if entry.starts_with("std_") => Self::Std,
             entry if entry.starts_with("fs_") => Self::Fs,
+            entry if entry.starts_with("base64_") => Self::Base64,
             entry if entry.starts_with("web_") => Self::Web,
             "fetch_status_text" | "fetch_url" | "fetch_url_value" | "fetch_method"
             | "fetch_header_value" | "fetch_header_name" => Self::Fetch,
@@ -801,6 +805,7 @@ mod tests {
             ("runtime_collectible", COLLECTIBLE_RUNTIME),
             ("fs", LibraryId::Fs.bytes()),
             ("web", LibraryId::Web.bytes()),
+            ("base64", LibraryId::Base64.bytes()),
             ("json", LibraryId::Json.bytes()),
             ("std", LibraryId::Std.bytes()),
             ("text", LibraryId::Text.bytes()),

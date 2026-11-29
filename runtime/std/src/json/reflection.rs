@@ -151,25 +151,12 @@ pub(crate) extern "C" fn std_json_exception_equal(value: *mut u8, exception: *mu
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_exception_is(value: *mut u8, expected: u32) -> u32 {
+pub(crate) extern "C" fn std_json_exception_is(value: *mut u8, statuses: u32) -> u32 {
     unsafe {
         if value.is_null() || word(value, 0) != EXCEPTION {
             return 0;
         }
-        let kind = word(node(word(value, 8)), 0);
-        u32::from(if expected == 0 {
-            matches!(
-                kind,
-                TYPE_ERROR
-                    | RANGE_ERROR
-                    | ERROR
-                    | REFERENCE_ERROR
-                    | SYNTAX_ERROR
-                    | SUPPRESSED_ERROR
-            )
-        } else {
-            kind == expected
-        })
+        u32::from(is(statuses, word(node(word(value, 8)), 0)))
     }
 }
 

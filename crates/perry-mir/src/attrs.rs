@@ -122,11 +122,33 @@ pub enum ErrorKind {
     RangeError,
     ReferenceError,
     SyntaxError,
-    SuppressedError,
     /// A thrown value that is not an `Error` object (`throw 90`).
     Value,
     /// `process.exit`: unwinds to the export without running `catch` or `finally`.
     Exit,
+}
+
+/// The exception statuses an `instanceof` test accepts, as bits.
+#[pliron_attr(name = "perry.error_statuses", format = "$0", verifier = "succ")]
+#[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
+pub struct ErrorStatuses(pub u32);
+
+impl ErrorStatuses {
+    /// The statuses of the instances of `constructor`: every native error kind for `Error`,
+    /// those marked as `DOMException`s, or the other kind of that name.
+    pub fn of(constructor: &str) -> Option<Self> {
+        use perry_abi::layout::exception::{DOM_EXCEPTIONS, ERRORS, NATIVE_ERRORS};
+        Some(Self(match constructor {
+            "Error" => ERRORS,
+            "DOMException" => DOM_EXCEPTIONS,
+            _ => {
+                let stem = constructor.strip_suffix("Error")?;
+                let mut rows = NATIVE_ERRORS.iter();
+                let (status, ..) = rows.find(|&&(_, row_stem, dom)| !dom && row_stem == stem)?;
+                1u32.checked_shl(*status)?
+            }
+        }))
+    }
 }
 
 /// Operands whose storage may be consumed after their final observation.
