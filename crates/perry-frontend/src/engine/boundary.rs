@@ -763,17 +763,16 @@ impl<'h> ModuleIndex<'h> {
                 property,
                 byte_offset,
                 ..
-            } if let Some(class) = hir_compat::class_receiver(object)
+            } if let Expr::ExternFuncRef { name, .. } = object.as_ref()
                 && scan.locations.is_javascript(*byte_offset)
-                && scan.decls.absent_static_property(
+                && let Some(resource) = scan.decls.resource(
                     scan.ctx,
-                    class,
-                    property,
-                    scan.constant_module_init,
-                ) =>
+                    crate::shapes::TypeName::new(scan.ctx, name.into()),
+                )
+                && scan.decls.world.absent_static(resource, property) =>
             {
                 self.expressions
-                    .declare(site, SiteResolution::AbsentStaticProperty);
+                    .declare(site, SiteResolution::Literal(&Expr::Undefined));
             }
             Expr::JsonParseTyped { ty, .. } => self
                 .expressions
@@ -990,7 +989,6 @@ impl<'h> ModuleIndex<'h> {
 
 struct ScanCtx<'h, 'a> {
     locations: &'a hir_compat::Locations<'a>,
-    constant_module_init: bool,
     static_uses: Vec<(ExprIdx, &'h str, &'h str)>,
     /// Fields of object-literal classes by name, the only identity `new` has for them. These
     /// classes have no [`ClassId`]; each `new` site records its fields by site.

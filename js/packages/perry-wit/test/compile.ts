@@ -38,42 +38,38 @@ test("compileCore exports raw TypeScript functions", async () => {
   assert.equal((exports.seven as () => number)(), 7);
 });
 
-test("the file containing a missing static property read determines its behavior", async () => {
-  const compiler = await Compiler.load();
-  const declaration = "export class Local { static present = 7; }";
-  const read = `import { Local } from "./local.js";
-    export function read() {
-      return Local.missing === undefined && Local.missing !== null ? Local.present : 0;
-    }`;
-  const source = { path: "main.ts", contents: "import { read } from './read.js'; export function check() { return read(); }" };
-  const wit = "package test:members; world app { export check: func() -> u32; }";
-  const { core } = compiler.compile({ source, modules: { "read.js": read, "local.ts": declaration }, wit, coreOnly: true });
-  const instance = new WebAssembly.Instance(new WebAssembly.Module(core));
-  assert.equal((instance.exports.check as () => number)(), 7);
-  assert.throws(() => compiler.compile({
-    source: { ...source, path: "main.js" }, modules: { "read.ts": read, "local.js": declaration }, wit,
-  }), /read\.ts:.*static field .*missing not found/);
-
-  for (const contents of [
-    "class Local {} export function check() { return Local.bind === undefined; }",
-    "function early() { return Local.missing; } const result = early(); class Local {} export function check() { return result; }",
-  ]) {
-    assert.throws(() => compiler.compileCore({ source: { path: "main.js", contents } }), CompileError);
-  }
-});
-
-test("a missing JavaScript resource property reaches an optional WIT field as none", async () => {
-  const contents = "import { Marker, inspect } from 'test:members/catalog'; export function check() { return inspect({label: Marker.undeclared}); }";
+test("a missing resource static in JavaScript reaches an optional WIT field as none", async () => {
   const wit = `package test:members; interface catalog {
-    resource marker; record entry { label: option<string> } inspect: func(value: entry) -> bool;
+    resource marker {
+      declared-later: static async func();
+      takes-error: static func(value: error-context);
+      label: static get() -> string;
+      label: static set(value: string);
+    }
+    resource other { declared-elsewhere: static func(); }
+    record entry { label: option<string> }
+    inspect: func(value: entry) -> bool;
   } world app { import catalog; export check: func() -> bool; }`;
+  const read = (key: string) => `import { Marker, inspect } from "test:members/catalog";
+    export function read() { return inspect({ label: Marker.${key} }); }`;
+  const contents = read("declaredElsewhere");
+  const entry = "import { read } from './read.js'; export function check() { return read(); }";
   const compiler = await Compiler.load();
-  assert.throws(() => compiler.compile({ source: { path: "main.ts", contents }, wit }), CompileError);
-  const { core } = compiler.compile({ source: { path: "main.js", contents }, wit, coreOnly: true });
+  const { core } = compiler.compile({
+    source: { path: "main.ts", contents: entry }, modules: { "read.js": contents }, wit, coreOnly: true,
+  });
   const instance = new WebAssembly.Instance(new WebAssembly.Module(core), {
     "test:members/catalog": { inspect: (tag: number) => Number(tag === 0) },
   });
   assert.equal((instance.exports.check as () => number)(), 1);
+  assert.throws(() => compiler.compile({
+    source: { path: "main.js", contents: entry }, modules: { "read.ts": contents }, wit,
+  }), /read\.ts:.*error\[/);
+  for (const key of ["declaredLater", "takesError", "label", "bind"]) {
+    assert.throws(() => compiler.compile({
+      source: { path: "main.ts", contents: entry }, modules: { "read.js": read(key) }, wit,
+    }), /read\.js:.*error\[unsupported-construct\]/);
+  }
 });
 
 test("resolves supplied modules and WIT dependencies", async () => {

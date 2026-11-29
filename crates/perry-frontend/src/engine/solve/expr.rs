@@ -81,8 +81,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             };
         }
         let declared = self.index.expressions.declared(expr);
-        if matches!(declared, Some(SiteResolution::AbsentStaticProperty)) {
-            return Ok(Ty::VOID);
+        if let Some(SiteResolution::Literal(value)) = declared {
+            return self.eval_value(s, value);
         }
         if let Some(SiteResolution::Regex(literal)) = declared {
             for arg in self
