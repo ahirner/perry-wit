@@ -24,8 +24,8 @@ wasmtime run -C cache=n -S p3=y -W component-model-async=y --invoke 'run-task("h
 
 - An `async func` in WIT binds to an `async function` returning a `Promise`.
 - A `result<T, E>` export returns `T` directly, and a thrown exception becomes `err`. Returning `{ ok: true, value }` or `{ ok: false, error }` also works.
-- `--core-only` emits the standalone core WebAssembly module. `--keep-names` preserves function names in the custom `name` section for guest profiling.
-- WASI 0.3 packages resolve from `WASI_WIT_PATH`. Packages in `wit/deps` take precedence over them.
+- `--core-only` emits the standalone core WebAssembly module, `--keep-names` preserves function names in the custom `name` section for profiling, and `--explain-tiers` prints the chosen heap strategy and per-function statistics.
+- WASI 0.3 packages are built in. `WASI_WIT_PATH` overrides them, and packages in `wit/deps` take highest precedence.
 
 ## Generated Types
 
@@ -67,8 +67,7 @@ wasmtime run -S p3=y -W component-model-async=y --dir . app.wasm
 `console` writes to WASI standard output and error, `process.env` reads the WASI environment, and `process.exitCode` or `process.exit(code)` sets the exit status.
 Commands drain pending timers and host-backed async operations before exiting.
 
-If the module also exports functions, its top-level statements initialize the module once instead, and `wasi:cli/run` and every export wait for that initialization.
-In hybrid modules, top-level asynchronous operations must be awaited during initialization.
+If the module also exports functions or resources, top-level statements initialize the module once instead. Without top-level `await`, the initializer runs synchronously on first entry to any export or command. With top-level `await`, commands and async exports await it once and synchronous exports are rejected. In hybrid modules, top-level asynchronous operations must be awaited during initialization.
 
 ## HTTP Handlers
 
@@ -102,7 +101,7 @@ wasmtime serve -S p3=y -W component-model-async=y handler.wasm
 ```
 
 The adapter reads the whole request body before calling `handle`.
-An uncaught exception becomes a `500` response, and the instance keeps serving later requests.
+An uncaught exception returns a WASI `internal-error` (served as `500` by hosts such as `wasmtime serve`), keeping the instance alive for later requests.
 
 ## New Projects
 

@@ -12,7 +12,7 @@ A narrowed read of a property or global that another reference or call has since
 
 - Interfaces, type aliases and object literals compile to records with fixed field offsets. Types with the same fields share a layout, while classes and recursive types receive dedicated layouts.
 - Records keep their declared fields, and prototype mutation is rejected. `Record<string, V>` dictionaries accept new keys, and `delete` removes dictionary keys and optional properties.
-- An empty object, including `const object: any = {}`, becomes a dictionary when every write stores the same value type. Writes through local aliases, branches and loops count. An object that escapes, or whose writes store different types, needs a type annotation.
+- A non-reassigned empty object local (`const object = {}` or `const object: any = {}`) becomes a dictionary when every write stores the same value type (primitive when read). Writes through local aliases, branches and loops count. An empty object that escapes or stores different value types needs an explicit annotation such as `Record<string, V>` (which admits optionals and value unions). An unwritten `{}` remains an empty record.
 - Unions of literals, records and WIT variants narrow through `typeof`, equality and discriminant properties.
 - In JavaScript files, a named property proven absent from an imported WIT resource constructor reads as `undefined`. TypeScript files diagnose the missing property. Optional WIT input fields accept `undefined` as `none`.
 - Classes exported inside a WIT interface object adapt directly to exported WIT resources, keeping each instance alive until the host drops its canonical handle and running `[Symbol.dispose]()` on drop when defined.
@@ -22,7 +22,8 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 ## Arrays
 
 - Arrays (`T[]`) are growable and track element presence separately from `T`, allocating a hole bitset when the array first gets a hole. Elements share one type or a finite union of numbers, strings, booleans and one object alternative (a plain record or `Uint8Array`).
-- Array literals preserve elisions, including trailing holes, and `delete array[i]` turns an in-bounds element into a hole. `in` reports holes as absent, and `Object.keys`, `Object.values`, `Object.entries` and callback methods skip them while visiting present `undefined` elements. `map`, `slice`, `concat`, `reverse` and casts of dynamic values (`error.cause as T[]`) preserve holes, `sort` moves them to the end, and spreads and iterable copies (`[...a]`, `Array.from`, `toReversed`, `toSorted`, `with`) materialize holes as `undefined`. These copies keep the element type, so a hole throws `TypeError` unless `T` or the target element type admits `undefined`.
+- Array literals preserve elisions, including trailing holes, and `delete array[i]` turns an in-bounds element into a hole. `in` reports holes as absent, while `Object.keys`, `Object.values`, `Object.entries`, and sparse-skipping array methods (such as `map`) skip holes and visit present `undefined` elements. Methods that visit every index in JavaScript (such as `find`) receive `undefined` at holes.
+- `map`, `slice`, `concat`, `reverse`, and casts of dynamic values (`error.cause as T[]`) preserve holes, while `sort` moves holes to the end. Spreads and iterable copies (`[...a]`, `Array.from`, `toReversed`, `toSorted`, `with`) materialize holes as `undefined`, throwing `TypeError` unless the target element type admits `undefined`.
 - Reading a hole, an index outside the array, or a fractional index yields `undefined`. Storing or passing it where the declared type excludes `undefined` throws `TypeError`.
 - Writing at `length` appends. Writing at any other index outside `0..length` throws `RangeError`.
 - At a WIT `list<T>` boundary, holes lower to `none` when `T` is `option<U>` and trap otherwise.
@@ -36,7 +37,7 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 
 ## Regular Expressions
 
-- Regular expressions require compile-time constant patterns and flags (regex literals or `RegExp` calls with string literal arguments) and compile to search bytecode.
+- Regular expressions require compile-time constant patterns and flags (regex literals or `RegExp` calls with string literal arguments) and compile to finite-automaton search tables.
 - `test`, `exec`, `match`, `search`, `split`, `replace` and `replaceAll` support named capture groups (`.groups` on `exec` and non-global `match`), `$<name>` replacement templates and synchronous replacement callbacks.
 
 ## JSON
@@ -61,8 +62,8 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 
 - An `async` function runs eagerly until its first suspension. Awaiting an already settled promise continues inline. Resolving a `Promise` with another `Promise` is a compile error.
 - Waiting tasks resume from WASI 0.3 callbacks, so continuation order across distinct host events follows the host scheduler. Observers of the same promise resume in registration order.
-- Commands (`wasi:cli/run`) drain pending timers and external async operations before exiting. Library exports cancel lingering detached tasks and trap if unresolved background work remains at return.
-- `ReadableStream` supports default readers (`getReader()`), `for await` loops, BYOB readers (`getReader({ mode: "byob" })` with `read(view, { min })` into a caller-provided `Uint8Array`) and explicit cancellation. `for await` over a byte stream releases the reader lock and cancels the stream when the loop exits early. Releasing a reader lock rejects pending reads while keeping buffered chunks for the next reader.
+- Commands (`wasi:cli/run`) drain pending timers and external async operations before exiting. Async library exports cancel lingering detached tasks at return. An existing rejection takes precedence, and cancellation otherwise fails the export through a compatible WIT error channel or traps.
+- `ReadableStream` supports default readers (`getReader()`), `for await` loops, BYOB readers (`getReader({ mode: "byob" })` with `read(view, { min })` into a caller-provided `Uint8Array`), and explicit cancellation. `for await` over a byte stream releases the reader lock and cancels the stream on early exit, and releasing a reader lock rejects pending reads while keeping buffered chunks (plus in-flight bytes for BYOB readers) for the next reader. `Writable.toWeb` wraps `process.stdout` and `process.stderr` as Web `WritableStream`s with acknowledged writes.
 
 ## Numbers
 
@@ -82,12 +83,12 @@ Each numeric SSA value carries an optional integer type (width, signedness) and 
 `ProgramFacts` propagates ranges forward through arithmetic, branches and calls (including recursion), and propagates required register widths and observation requirements backward through the same worklist to a fixed point [[1]](#ref-1).
 
 - **Register selection**: Refined integers whose interval fits in 32 bits lower to `i32`. Wider refined integers lower to `i64`. Unrefined values stay in `f64`.
-- **Bitwise results**: `&`, `|`, `^`, `~`, `<<`, `>>` and `Math.imul` produce `s32` values and `>>>` produces `u32`, so they lower to `i32` instructions even when their operands are unrefined `f64` values, which convert with `ToInt32`. When every use needs only the low bits, refined arithmetic feeding them, such as `(a * b) | 0` on `u32` values, computes in `i32`. This deliberately preserves integer wrapping before conversion: at `a = b = 4294967295`, the result is `1`, whereas JavaScript rounds the product before converting and returns `0`. A use that observes the full value, such as arithmetic or a comparison, requires a wider register when the result overflows. A bitwise consumer then truncates at its own use.
+- **Bitwise results**: `&`, `|`, `^`, `~`, `<<`, `>>`, and `Math.imul` produce `s32` values and `>>>` produces `u32`, lowering to `i32` instructions even for unrefined `f64` operands (converted via `ToInt32`). When every consumer needs only the low bits, feeding refined arithmetic such as `(a * b) | 0` on `u32` values stays in `i32`, preserving integer wrapping (`a = b = 4294967295` yields `1`, whereas JavaScript rounds before truncating and yields `0`). Uses observing the full value widen to a larger register when overflow is possible, leaving bitwise consumers to truncate at their own use.
 - **Register-width intermediates**: Required widths stay at register size (32 or 64 bits) during computation. Narrowing to 8 or 16 bits happens only at the WIT boundary.
 - **Literals**: An integer literal adopts a required width only when its value fits. Larger literals stay in `f64` until converted at the boundary.
 - **Loops**: At a join point, an interval may grow once before widening to the bounds of its register type, or to unbounded endpoints for unrefined numbers. A specialized loop counter wraps at 32 or 64 bits on overflow.
 - **Guarded ranges**: Dominating comparisons of integral operands refine index ranges through the numeric solver’s shared arithmetic and integer bounds. Derived arithmetic and cast ranges must fit the result type. Addition and subtraction preserve one-sided bounds, while arithmetic that may produce `NaN` stays unknown.
-- **Bounds checks**: A proof of `0 <= i < length` permits unchecked array stores, `Uint8Array` reads, and reads from arrays proven dense across aliases, calls and concatenations. Array bounds proofs account for mutations through aliases. Byte-view proofs use length comparisons or constructor, copy and subarray extents, and require the view to stay attached on every path to the access. Calls, awaits, foreign operations and BYOB reads invalidate these byte-view proofs.
+- **Bounds checks**: A proof of `0 <= i < length` permits unchecked array stores, `Uint8Array` reads, string indexing, and reads from arrays proven dense across aliases, calls, and concatenations. Array bounds proofs account for mutations through aliases. Byte-view proofs use length comparisons or constructor, copy, and subarray extents, and require the view to stay attached on every path (calls, awaits, foreign operations, and BYOB reads invalidate them).
 
 #### Type Join
 
