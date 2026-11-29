@@ -17,6 +17,12 @@ declare namespace NodeJS {
 declare var process: NodeJS.Process;
 
 declare namespace Temporal {
+  namespace Now {
+    function instant(): Instant;
+    function timeZoneId(): string;
+    function plainDateISO(timeZone?: string): PlainDate;
+    function plainDateTimeISO(timeZone?: string): PlainDateTime;
+  }
   class Instant {
     private constructor();
     static from(text: string): Instant;

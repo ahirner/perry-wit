@@ -13,6 +13,81 @@ use perry_rt_sys::layout::time as codes;
 use memory::GuestRange;
 use perry_rt_sys::guest_memory as memory;
 
+#[repr(C)]
+#[derive(Default)]
+struct SystemInstant {
+    seconds: i64,
+    nanoseconds: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct WasiOption<T> {
+    tag: u8,
+    value: T,
+}
+
+#[link(wasm_import_module = "wasi:clocks/system-clock@0.3.0")]
+unsafe extern "C" {
+    #[link_name = "now"]
+    fn system_now(result: *mut SystemInstant);
+}
+
+#[link(wasm_import_module = "wasi:clocks/timezone@0.3.0")]
+unsafe extern "C" {
+    #[link_name = "utc-offset"]
+    fn utc_offset(seconds: i64, nanoseconds: u32, result: *mut WasiOption<i64>);
+    #[link_name = "iana-id"]
+    fn iana_id(result: *mut WasiOption<[u32; 2]>);
+}
+
+impl SystemInstant {
+    fn now() -> Self {
+        let mut instant = Self::default();
+        unsafe { system_now(&mut instant) };
+        instant
+    }
+
+    fn instant(&self) -> Result<Instant, Error> {
+        Instant::from_epoch_nanoseconds(
+            i128::from(self.seconds) * 1_000_000_000 + i128::from(self.nanoseconds),
+        )
+    }
+
+    fn local_offset(&self) -> i64 {
+        let mut offset = WasiOption::default();
+        unsafe { utc_offset(self.seconds, self.nanoseconds, &mut offset) };
+        if offset.tag == 0 { 0 } else { offset.value }
+    }
+
+    fn plain(&self, offset: i64, date_only: bool) -> Result<PlainDateTime, Error> {
+        let local = self.instant()?.to_plain(offset);
+        Ok(if date_only { local.date_only() } else { local })
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn time_date_now() -> f64 {
+    let instant = SystemInstant::now();
+    instant.seconds as f64 * 1000.0 + f64::from(instant.nanoseconds / 1_000_000)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn time_now_zone_id() -> *mut u8 {
+    let mut result = WasiOption::default();
+    unsafe { iana_id(&mut result) };
+    if result.tag == 0 {
+        return perry_rt_sys::from_static(perry_rt_sys::static_text!("UTC"));
+    }
+    let [data, len] = result.value;
+    // The host lowers its UTF-8 string through cabi_realloc.
+    unsafe {
+        let string = perry_rt_sys::adopt(data as *mut u8, len);
+        perry_rt_sys::release_canonical(data as *mut u8);
+        string
+    }
+}
+
 macro_rules! guest_entries {
     ($($name:ident($($arg:ident: $ty:ty),* $(,)?) => $body:expr;)*) => {$(
         /// # Safety
@@ -26,6 +101,17 @@ macro_rules! guest_entries {
 }
 
 guest_entries! {
+    time_now_instant(output: u32) => store([], output, |[]| SystemInstant::now().instant());
+    time_now_plain_local(date_only: u32, output: u32) => store([], output, |[]| {
+        let now = SystemInstant::now();
+        now.plain(now.local_offset(), date_only != 0)
+    });
+    time_now_plain_in_zone(input: u32, length: u32, date_only: u32, output: u32) => store(
+        [(input, length)], output, |[zone]| {
+            let offset = crate::parse::fixed_zone_offset(zone)?;
+            SystemInstant::now().plain(offset, date_only != 0)
+        },
+    );
     time_date_parse(input: u32, length: u32, output: u32) => scalar(
         [(input, length)],
         output,

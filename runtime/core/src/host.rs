@@ -59,12 +59,6 @@ mod imports {
         #[link_name = "now"]
         pub(crate) fn monotonic_now() -> u64;
     }
-
-    #[link(wasm_import_module = "wasi:clocks/system-clock@0.3.0")]
-    unsafe extern "C" {
-        #[link_name = "now"]
-        pub(crate) fn system_now(result: *mut u64);
-    }
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -210,12 +204,6 @@ pub mod mock {
     }
     pub(crate) unsafe fn monotonic_now() -> u64 {
         1_500_000
-    }
-    pub(crate) unsafe fn system_now(result: *mut u64) {
-        unsafe {
-            *result = 1_700_000_000;
-            *(result.add(1) as *mut u32) = 5_000_000;
-        }
     }
 
     /// Complete the blocked write and return the copy result for the event.

@@ -123,6 +123,25 @@ impl<'a> Cursor<'a> {
     }
 }
 
+pub(crate) fn fixed_zone_offset(input: &[u8]) -> Result<i64, Error> {
+    if input.eq_ignore_ascii_case(b"UTC") || input == b"Z" {
+        return Ok(0);
+    }
+    let mut cur = Cursor::new(input);
+    let sign = if cur.eat(b'-') {
+        -1
+    } else if cur.eat(b'+') {
+        1
+    } else {
+        return Err(Error::Syntax);
+    };
+    let (hour, minute, second) = cur.hms()?;
+    if cur.peek().is_some() || second.is_some() || hour > 23 || minute > 59 {
+        return Err(Error::Range);
+    }
+    Ok(sign * (i64::from(hour) * 60 + i64::from(minute)) * 60_000_000_000)
+}
+
 pub(crate) fn record(input: &[u8]) -> Result<ParsedRecord, Error> {
     if input.contains(&b'[') {
         return Err(Error::UnsupportedAnnotation);

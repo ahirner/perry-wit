@@ -251,6 +251,7 @@ fn resolve_with(
     mut deps: Vec<UnresolvedPackageGroup>,
     ambient: bool,
 ) -> Result<PackageId> {
+    resolve.features.insert("clocks-timezone".into());
     let ambient_groups = match ambient.then(|| std::env::var_os("WASI_WIT_PATH")).flatten() {
         Some(path) => read_dependencies(&PathBuf::from(path), resolve)?,
         None => Vec::new(),

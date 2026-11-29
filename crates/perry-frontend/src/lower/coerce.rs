@@ -322,6 +322,21 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
+    pub(super) fn require_string(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+        let string = StringType::get(ctx).into();
+        let value = self.defined(ctx, value)?;
+        match kind(ctx, value)? {
+            Kind::String | Kind::Json | Kind::Exception => self.fit(ctx, value, string),
+            Kind::ValueUnion => {
+                self.dispatch_value(ctx, value, string, &|b, ctx, v| b.require_string(ctx, v))
+            }
+            _ => {
+                self.raise_error(ctx, ErrorKind::TypeError, "Expected a string");
+                Ok(self.string(ctx, ""))
+            }
+        }
+    }
+
     /// An expression that must be a string (`undefined` throws `TypeError`).
     pub(super) fn string_operand(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
         self.typed_operand(ctx, expr, Kind::String, "a string")

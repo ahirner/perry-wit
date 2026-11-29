@@ -778,14 +778,3 @@ pub(crate) extern "C" fn perry_performance_now() -> f64 {
     // SAFETY: WASI import.
     unsafe { host::monotonic_now() as f64 / 1e6 }
 }
-
-/// `Date.now()`: integral milliseconds since the epoch.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_date_now() -> f64 {
-    let mut instant = [0u64; 2];
-    // SAFETY: WASI import writing `{ seconds: s64, nanoseconds: u32 }`.
-    unsafe { host::system_now(instant.as_mut_ptr()) };
-    let seconds = instant[0] as i64;
-    let nanos = instant[1] as u32;
-    (seconds as f64) * 1000.0 + f64::from(nanos / 1_000_000)
-}

@@ -80,7 +80,7 @@ impl Instant {
 
     /// Temporal's default string form, always UTC and with trailing fraction zeros omitted.
     pub(crate) fn format(self, output: &mut [u8]) -> Result<usize, Error> {
-        format::date_time(self.to_plain(), true, output)
+        format::date_time(self.to_plain(0), true, output)
     }
 
     /// UTC Date interchange with exactly three millisecond fraction digits.
@@ -88,13 +88,14 @@ impl Instant {
         if self.nanoseconds % 1_000_000 != 0 {
             return Err(Error::Range);
         }
-        format::date_time_precision(self.to_plain(), true, 3, output)
+        format::date_time_precision(self.to_plain(0), true, 3, output)
     }
 
-    fn to_plain(self) -> PlainDateTime {
+    pub(crate) fn to_plain(self, offset_nanoseconds: i64) -> PlainDateTime {
+        let local = self.nanoseconds + i128::from(offset_nanoseconds);
         PlainDateTime {
-            day: self.nanoseconds.div_euclid(NANOS_PER_DAY) as i32,
-            nanosecond: self.nanoseconds.rem_euclid(NANOS_PER_DAY) as u64,
+            day: local.div_euclid(NANOS_PER_DAY) as i32,
+            nanosecond: local.rem_euclid(NANOS_PER_DAY) as u64,
         }
     }
 }
@@ -130,10 +131,14 @@ impl PlainDateTime {
 
     /// Temporal.PlainDate.from: validates like PlainDateTime, then discards the time.
     pub(crate) fn parse_plain_date(input: &[u8]) -> Result<Self, Error> {
-        Ok(Self {
+        Ok(Self::parse(input)?.date_only())
+    }
+
+    pub(crate) fn date_only(self) -> Self {
+        Self {
             nanosecond: 0,
-            ..Self::parse(input)?
-        })
+            ..self
+        }
     }
 
     /// Temporal.PlainDate.from({ year, month, day }, { overflow }) construction.

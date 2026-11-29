@@ -89,6 +89,40 @@ impl FunctionLowering<'_, '_> {
         args: Vec<Value>,
     ) -> Result<Value> {
         Ok(match intrinsic {
+            Intrinsic::NowInstant => {
+                self.needs_import(crate::SYSTEM_CLOCK, "Temporal.Now.instant()")?;
+                self.time_value(ctx, Runtime::TimeNowInstant, args)
+            }
+            Intrinsic::NowTimeZoneId => {
+                if self.state.can_import(crate::TIMEZONE) {
+                    self.runtime(ctx, Runtime::TimeNowZoneId, vec![])
+                } else {
+                    let utc = self.state.data.string("UTC");
+                    self.i32_const(ctx, utc as i32)
+                }
+            }
+            Intrinsic::NowPlainDate
+            | Intrinsic::NowPlainDateTime
+            | Intrinsic::NowPlainDateInZone
+            | Intrinsic::NowPlainDateTimeInZone => {
+                self.needs_import(crate::SYSTEM_CLOCK, "Temporal.Now")?;
+                let date_only = matches!(
+                    intrinsic,
+                    Intrinsic::NowPlainDate | Intrinsic::NowPlainDateInZone
+                );
+                let date_only = self.i32_const(ctx, i32::from(date_only));
+                if args.is_empty() && self.state.can_import(crate::TIMEZONE) {
+                    self.time_value(ctx, Runtime::TimeNowPlainLocal, vec![date_only])
+                } else {
+                    let zone = args.first().copied().unwrap_or_else(|| {
+                        let utc = self.state.data.string("UTC");
+                        self.i32_const(ctx, utc as i32)
+                    });
+                    let mut args = self.string_parts(ctx, zone);
+                    args.push(date_only);
+                    self.time_value(ctx, Runtime::TimeNowPlainInZone, args)
+                }
+            }
             Intrinsic::InstantFromMs => self.time_value(ctx, Runtime::TimeInstantFromMs, args),
             Intrinsic::InstantFrom => {
                 let args = self.string_parts(ctx, args[0]);

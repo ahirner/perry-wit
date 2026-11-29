@@ -64,6 +64,12 @@ macro_rules! intrinsic_catalog {
                 JsonNull = "json_null" () -> (Json), Pure, Conservative;
                 JsonUndefined = "json_undefined" () -> (Json), Pure, None;
                 AbortAbort = "abort_abort" (Abort) -> (), Throws, Conservative;
+                NowInstant = "now_instant" () -> (Instant), Throws, Atomic;
+                NowTimeZoneId = "now_time_zone_id" () -> (String), Effectful, Conservative;
+                NowPlainDate = "now_plain_date" () -> (PlainDate), Throws, Atomic;
+                NowPlainDateTime = "now_plain_date_time" () -> (PlainDateTime), Throws, Atomic;
+                NowPlainDateInZone = "now_plain_date_in_zone" (String) -> (PlainDate), Throws, Atomic;
+                NowPlainDateTimeInZone = "now_plain_date_time_in_zone" (String) -> (PlainDateTime), Throws, Atomic;
                 InstantFromMs = "instant_from_ms" (Number) -> (Instant), Throws, Atomic;
                 InstantFrom = "instant_from" (String) -> (Instant), Throws, Atomic;
                 InstantMs = "instant_ms" (Instant) -> (Number), Throws, None;
@@ -155,7 +161,7 @@ macro_rules! intrinsic_catalog {
                 EnvGet = "perry_env_get" [EnvGet = "env_get" (String) -> (OptString), Effectful, Conservative;];
                 EnvKeys = "perry_env_keys" [EnvKeys = "env_keys" () -> (StringArray), Effectful, Conservative;];
                 PerformanceNow = "perry_performance_now" [PerformanceNow = "performance_now" () -> (Number), Effectful, None;];
-                DateNow = "perry_date_now" [DateNow = "date_now" () -> (Number), Effectful, None;];
+                DateNow = "time_date_now" [DateNow = "date_now" () -> (Number), Effectful, None;];
                 NumberFormat = "number_format" (F64, I32) -> I32;
                 // Further runtime and standard-library functions, by name.
                 FsPending = "fs_pending" () -> I32;
@@ -357,6 +363,10 @@ macro_rules! intrinsic_catalog {
                 TimeDateSet = "time_date_set" (F64, I32, I32, F64, F64, F64, F64) -> F64;
                 TimeDateUtc = "time_date_utc" [DateUtc = "date_utc" (Number, Number, Number, Number, Number, Number, Number) -> (Number), Pure, None;];
                 TimeInstantFormat = "time_instant_format" (I32, I32, I32) -> I64;
+                TimeNowInstant = "time_now_instant" (I32) -> I64;
+                TimeNowPlainLocal = "time_now_plain_local" (I32, I32) -> I64;
+                TimeNowPlainInZone = "time_now_plain_in_zone" (I32, I32, I32, I32) -> I64;
+                TimeNowZoneId = "time_now_zone_id" () -> I32;
                 TimeInstantFromMs = "time_instant_from_ms" (F64, I32) -> I64;
                 TimeInstantMs = "time_instant_ms" (I32, I32) -> I64;
                 TimeInstantParse = "time_instant_parse" (I32, I32, I32) -> I64;

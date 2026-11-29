@@ -308,7 +308,13 @@ impl FunctionLowering<'_, '_> {
                 self.throw_status_if(ctx, status, status);
                 Some(value)
             }
-            Intrinsic::InstantFromMs
+            Intrinsic::NowInstant
+            | Intrinsic::NowTimeZoneId
+            | Intrinsic::NowPlainDate
+            | Intrinsic::NowPlainDateTime
+            | Intrinsic::NowPlainDateInZone
+            | Intrinsic::NowPlainDateTimeInZone
+            | Intrinsic::InstantFromMs
             | Intrinsic::InstantFrom
             | Intrinsic::PlainDateFrom
             | Intrinsic::PlainDateTimeFromFields
@@ -427,7 +433,7 @@ impl FunctionLowering<'_, '_> {
                         self.needs_import(MONOTONIC_CLOCK, "performance.now()")?;
                     }
                     Intrinsic::DateNow => {
-                        self.needs_import("wasi:clocks/system-clock@0.3.0", "Date.now()")?;
+                        self.needs_import(crate::SYSTEM_CLOCK, "Date.now()")?;
                     }
                     Intrinsic::MathRandom => {
                         self.needs_import("wasi:random/insecure@0.3.0", "Math.random()")?;
