@@ -22,7 +22,7 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 ## Arrays
 
 - Arrays (`T[]`) are growable and track element presence separately from `T`, allocating a hole bitset when the array first gets a hole. Elements share one type or a finite union of numbers, strings, booleans and one object alternative (a plain record or `Uint8Array`).
-- Array literals preserve elisions, including trailing holes, and `delete array[i]` turns an in-bounds element into a hole. `in` reports holes as absent, while `Object.keys`, `Object.values`, `Object.entries`, and callback methods skip holes and visit present `undefined` elements.
+- Array literals preserve elisions, including trailing holes, and `delete array[i]` turns an in-bounds element into a hole. `in` reports holes as absent, while `Object.keys`, `Object.values`, `Object.entries`, and sparse-skipping array methods (such as `map`) skip holes and visit present `undefined` elements. Methods that visit every index in JavaScript (such as `find`) receive `undefined` at holes.
 - `map`, `slice`, `concat`, `reverse`, and casts of dynamic values (`error.cause as T[]`) preserve holes, while `sort` moves holes to the end. Spreads and iterable copies (`[...a]`, `Array.from`, `toReversed`, `toSorted`, `with`) materialize holes as `undefined`, throwing `TypeError` unless the target element type admits `undefined`.
 - Reading a hole, an index outside the array, or a fractional index yields `undefined`. Storing or passing it where the declared type excludes `undefined` throws `TypeError`.
 - Writing at `length` appends. Writing at any other index outside `0..length` throws `RangeError`.
