@@ -430,6 +430,14 @@ impl<'s> Locations<'s> {
         (end <= file.source.len()).then(|| SourceSpan::new(&file.path, file.source, start, end))
     }
 
+    pub(crate) fn is_javascript(&self, position: u32) -> bool {
+        matches!(
+            self.file_at(position)
+                .and_then(|file| file.path.extension()?.to_str()),
+            Some("js" | "mjs" | "cjs")
+        )
+    }
+
     fn file_at(&self, position: u32) -> Option<&SourceFile<'s>> {
         let index = self
             .files
