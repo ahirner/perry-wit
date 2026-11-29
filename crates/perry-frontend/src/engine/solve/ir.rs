@@ -294,6 +294,7 @@ pub(crate) enum SiteResolution {
     ObjectSpread(Ty),
     TypedArray(Ty),
     ZeroSizedFieldSet,
+    Literal(&'static perry_hir::ir::Expr),
     UsingCheck,
     CollectionNew(Ty),
     ReadFile {
