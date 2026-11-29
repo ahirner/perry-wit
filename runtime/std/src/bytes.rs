@@ -31,7 +31,7 @@ fn slice(bytes: *mut u8) -> &'static mut [u8] {
 }
 
 fn attached(bytes: *mut u8) -> bool {
-    unsafe { Bytes::attached_view(bytes).is_some() }
+    unsafe { &*(*bytes.cast::<Bytes>()).owner }.require_attached()
 }
 
 /// The canonical boundary reads refreshed bounds after observing detachment.

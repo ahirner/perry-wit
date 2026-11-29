@@ -1,11 +1,13 @@
 //! HTML binary strings and Uint8Array share the same base64 alphabet and chunk codec.
-use crate::{Buffer, TYPE_ERROR, bytes, bytes_view, view_bytes};
+#![no_std]
+
 use perry_rt_sys::{
-    Bytes,
+    Buffer, Bytes, TYPE_ERROR, bytes, bytes_view,
     layout::{
         exception::{INVALID_CHARACTER_ERROR, SYNTAX_ERROR},
         record,
     },
+    view_bytes,
 };
 
 const STANDARD: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -19,7 +21,7 @@ enum Tail {
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn web_base64_url(name: *mut u8) -> u32 {
+pub(crate) extern "C" fn base64_url(name: *mut u8) -> u32 {
     match unsafe { bytes(name) } {
         b"base64" => 0,
         b"base64url" => 1,
@@ -157,7 +159,7 @@ fn syntax_error() {
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn web_btoa(value: *mut u8) -> *mut u8 {
+pub(crate) extern "C" fn base64_btoa(value: *mut u8) -> *mut u8 {
     let text = unsafe { core::str::from_utf8_unchecked(bytes(value)) };
     if text.chars().any(|ch| ch > '\u{ff}') {
         return invalid_character();
@@ -166,7 +168,7 @@ pub(crate) extern "C" fn web_btoa(value: *mut u8) -> *mut u8 {
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn web_atob(value: *mut u8) -> *mut u8 {
+pub(crate) extern "C" fn base64_atob(value: *mut u8) -> *mut u8 {
     let mut output = Buffer::new();
     if decode(
         unsafe { bytes(value) },
@@ -188,11 +190,7 @@ pub(crate) extern "C" fn web_atob(value: *mut u8) -> *mut u8 {
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn web_bytes_to_base64(
-    view: *mut u8,
-    url: u32,
-    omit_padding: u32,
-) -> *mut u8 {
+pub(crate) extern "C" fn base64_encode(view: *mut u8, url: u32, omit_padding: u32) -> *mut u8 {
     if unsafe { Bytes::attached_view(view) }.is_none() {
         return core::ptr::null_mut();
     }
@@ -204,7 +202,7 @@ pub(crate) extern "C" fn web_bytes_to_base64(
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn web_bytes_from_base64(text: *mut u8, url: u32, tail: *mut u8) -> *mut u8 {
+pub(crate) extern "C" fn base64_decode(text: *mut u8, url: u32, tail: *mut u8) -> *mut u8 {
     let Some(tail) = tail_mode(tail) else {
         return core::ptr::null_mut();
     };
@@ -225,7 +223,7 @@ pub(crate) extern "C" fn web_bytes_from_base64(text: *mut u8, url: u32, tail: *m
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn web_bytes_set_from_base64(
+pub(crate) extern "C" fn base64_decode_into(
     view: *mut u8,
     text: *mut u8,
     url: u32,

@@ -14,8 +14,8 @@ use crate::region::current;
 use core::ptr;
 
 pub(crate) use crate::layout::exception::{
-    ERROR, KIND, RANGE_ERROR, TAG, TAG_BIGINT, TAG_BOOLEAN, TAG_JSON, TAG_NULL, TAG_NUMBER,
-    TAG_STRING, TAG_UNDEFINED, TYPE_ERROR, VALUE,
+    ERROR, RANGE_ERROR, TAG_BIGINT, TAG_BOOLEAN, TAG_JSON, TAG_NULL, TAG_NUMBER, TAG_STRING,
+    TAG_UNDEFINED, TYPE_ERROR,
 };
 use crate::layout::exception::{ERRORS, Exception, is};
 

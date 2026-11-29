@@ -11,13 +11,10 @@
 //! `process.exitCode` and `process.exit` update instance state (`perry_exit_code_set` and
 //! `perry_exit`), and `process.exit` unwinds with status 5 directly to the export boundary.
 use crate::{
-    exception::{
-        EXIT, KIND, TAG, TAG_BOOLEAN, TAG_JSON, TAG_NULL, TAG_NUMBER, TAG_STRING, TAG_UNDEFINED,
-        VALUE,
-    },
+    exception::{EXIT, TAG_BOOLEAN, TAG_JSON, TAG_NULL, TAG_NUMBER, TAG_STRING, TAG_UNDEFINED},
     host::{self, BLOCKED, DROPPED, EVENT_FUTURE_READ, EVENT_STREAM_WRITE},
     instance::instance_state,
-    layout::exception::error_stem,
+    layout::exception::{Exception, error_stem},
     region::current,
 };
 
@@ -620,35 +617,28 @@ unsafe fn print_uncaught(status: u32, exception: *mut u8) {
 
 #[inline(never)]
 unsafe fn describe(text: &mut Bytes, status: u32, exception: *mut u8) {
-    if exception.is_null() {
-        // Statuses without a native error kind print as a plain `Error`.
-        text.push_str(error_stem(status).unwrap_or(""));
-        text.push_str("Error");
-        return;
-    }
-    // SAFETY: exception objects have the layout of crate::exception.
-    let (kind, tag, value) = unsafe {
-        (
-            *(exception.add(KIND as usize) as *const u32),
-            *(exception.add(TAG as usize) as *const u32),
-            *(exception.add(VALUE as usize) as *const u64),
-        )
-    };
-    let string = |value: u64| -> &'static [u8] {
-        // SAFETY: tag says the slot holds a string.
-        unsafe { crate::string::bytes(value as usize as *mut u8) }
-    };
-    match (error_stem(kind), tag) {
-        (Some(stem), _) => {
-            text.push_str(stem);
+    // SAFETY: a recorded exception is live and uses the shared exception layout.
+    let exception = unsafe { exception.cast::<Exception>().as_ref() };
+    let kind = exception.map_or(status, |error| error.kind);
+    let thrown = match (error_stem(kind), exception) {
+        (None, Some(thrown)) => thrown,
+        (stem, error) => {
+            text.push_str(stem.unwrap_or(""));
             text.push_str("Error");
-            let message = string(value);
-            if !message.is_empty() {
-                text.push_str(": ");
-                text.extend_from_slice(message);
+            if let Some(error) = error {
+                // Native errors store their message as a string.
+                let message = unsafe { crate::string::bytes(error.value as usize as *mut u8) };
+                if !message.is_empty() {
+                    text.push_str(": ");
+                    text.extend_from_slice(message);
+                }
             }
+            return;
         }
-        (_, TAG_NUMBER) => {
+    };
+    let value = thrown.value;
+    match thrown.tag {
+        TAG_NUMBER => {
             // Integral values print exactly; others only approximately, without pulling
             // float formatting into every command.
             let number = f64::from_bits(value);
@@ -685,11 +675,13 @@ unsafe fn describe(text: &mut Bytes, status: u32, exception: *mut u8) {
                 }
             }
         }
-        (_, TAG_UNDEFINED) => text.push_str("undefined"),
-        (_, TAG_NULL) => text.push_str("null"),
-        (_, TAG_JSON) => text.push_str("[object Object]"),
-        (_, TAG_BOOLEAN) => text.push_str(if value != 0 { "true" } else { "false" }),
-        (_, TAG_STRING) => text.extend_from_slice(string(value)),
+        TAG_UNDEFINED => text.push_str("undefined"),
+        TAG_NULL => text.push_str("null"),
+        TAG_JSON => text.push_str("[object Object]"),
+        TAG_BOOLEAN => text.push_str(if value != 0 { "true" } else { "false" }),
+        TAG_STRING => {
+            text.extend_from_slice(unsafe { crate::string::bytes(value as usize as *mut u8) })
+        }
         _ => text.push_str("exception"),
     }
 }

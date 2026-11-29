@@ -221,7 +221,8 @@ pub mod exception {
         }
         // Rows ascend by status, so the row of `status` counts the statuses below it.
         let row = (ERRORS & ((1 << status) - 1)).count_ones() as usize;
-        let (stems, ends) = &STEMS;
+        // SAFETY: the linked artifact returns its immutable static table.
+        let NativeErrorNames { stems, ends } = unsafe { &*native_error_stems() };
         // SAFETY: a row's stem spans from the end of the previous stem to its own end.
         unsafe {
             let (start, end) = (*ends.get_unchecked(row), *ends.get_unchecked(row + 1));
@@ -230,19 +231,37 @@ pub mod exception {
         }
     }
 
-    /// The [NATIVE_ERRORS] stems in one array without relocations, and where each ends.
-    const STEMS: ([u8; STEM_BYTES], [u8; NATIVE_ERRORS.len() + 1]) = {
-        let (mut stems, mut ends) = ([0; STEM_BYTES], [0; NATIVE_ERRORS.len() + 1]);
-        let mut row = 0;
-        while row < NATIVE_ERRORS.len() {
-            let (stem, start) = (NATIVE_ERRORS[row].1.as_bytes(), ends[row] as usize);
-            let (_, free) = stems.split_at_mut(start);
-            free.split_at_mut(stem.len()).0.copy_from_slice(stem);
-            ends[row + 1] = (start + stem.len()) as u8;
-            row += 1;
-        }
-        (stems, ends)
-    };
+    #[repr(C)]
+    struct NativeErrorNames {
+        stems: [u8; STEM_BYTES],
+        ends: [u8; NATIVE_ERRORS.len() + 1],
+    }
+
+    // The guest linker supplies one name table when formatting is reachable.
+    #[cfg(all(target_arch = "wasm32", not(feature = "error-names")))]
+    #[link(wasm_import_module = "__perry_helper")]
+    unsafe extern "C" {
+        fn native_error_stems() -> *const NativeErrorNames;
+    }
+
+    #[cfg(any(not(target_arch = "wasm32"), feature = "error-names"))]
+    #[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
+    unsafe extern "C" fn native_error_stems() -> *const NativeErrorNames {
+        static NAMES: NativeErrorNames = {
+            let mut stems = [0; STEM_BYTES];
+            let mut ends = [0; NATIVE_ERRORS.len() + 1];
+            let mut row = 0;
+            while row < NATIVE_ERRORS.len() {
+                let (stem, start) = (NATIVE_ERRORS[row].1.as_bytes(), ends[row] as usize);
+                let (_, free) = stems.split_at_mut(start);
+                free.split_at_mut(stem.len()).0.copy_from_slice(stem);
+                ends[row + 1] = (start + stem.len()) as u8;
+                row += 1;
+            }
+            NativeErrorNames { stems, ends }
+        };
+        &NAMES
+    }
     const STEM_BYTES: usize = {
         let (mut bytes, mut rest) = (0, NATIVE_ERRORS.as_slice());
         while let [(_, stem, _), tail @ ..] = rest {

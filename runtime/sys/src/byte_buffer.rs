@@ -10,11 +10,14 @@ pub struct ByteBuffer {
 }
 
 impl ByteBuffer {
+    #[inline]
     pub fn require_attached(&self) -> bool {
         if self.detached {
             crate::raise_static!(crate::TYPE_ERROR, "Cannot use a detached ArrayBuffer");
+            false
+        } else {
+            true
         }
-        !self.detached
     }
 }
 

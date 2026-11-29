@@ -47,7 +47,6 @@ pub(crate) mod helper {
     }
 }
 
-mod base64;
 mod url;
 
 const INVALID: u32 = u32::MAX;
