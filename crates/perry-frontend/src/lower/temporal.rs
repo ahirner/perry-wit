@@ -385,53 +385,61 @@ impl<'s> FunctionBuilder<'s, '_> {
         use crate::methods::TemporalFactory::*;
         let factory = method.name();
         let (intrinsic, input, what) = match method {
-            NowZone => {
+            NowZone | NowInstant => {
                 ensure_diag!(
                     args.is_empty(),
                     codes::TYPE_MISMATCH,
-                    "Temporal.Now.timeZoneId takes no arguments"
+                    "Temporal.Now.{factory} takes no arguments"
                 );
-                return Ok(self.string(ctx, "UTC"));
-            }
-            NowInstant => {
-                ensure_diag!(
-                    args.is_empty(),
-                    codes::TYPE_MISMATCH,
-                    "Temporal.Now.instant takes no arguments"
-                );
-                let ms = self.intrinsic(ctx, Intrinsic::DateNow, vec![]);
-                return Ok(self.intrinsic(ctx, Intrinsic::InstantFromMs, vec![ms]));
+                let intrinsic = if matches!(method, NowZone) {
+                    Intrinsic::NowTimeZoneId
+                } else {
+                    Intrinsic::NowInstant
+                };
+                return Ok(self.intrinsic(ctx, intrinsic, vec![]));
             }
             NowDate | NowDateTime => {
-                if let [arg] = args {
-                    if let Expr::String(tz) = arg
-                        && !matches!(tz.as_str(), "UTC" | "Z" | "+00:00")
-                    {
-                        bail_unsupported!("Temporal.Now.{factory} only supports the UTC time zone");
-                    }
-                    let _ = self.typed_operand(ctx, arg, Kind::String, "a time zone string")?;
+                use perry_mir::SignatureType;
+                let (local, explicit, result) = if matches!(method, NowDate) {
+                    (
+                        Intrinsic::NowPlainDate,
+                        Intrinsic::NowPlainDateInZone,
+                        SignatureType::PlainDate,
+                    )
                 } else {
-                    ensure_diag!(
-                        args.is_empty(),
+                    (
+                        Intrinsic::NowPlainDateTime,
+                        Intrinsic::NowPlainDateTimeInZone,
+                        SignatureType::PlainDateTime,
+                    )
+                };
+                let arg = match args {
+                    [] => None,
+                    [arg] => self.instance_operand(ctx, arg, None, false)?,
+                    _ => bail_diag!(
                         codes::TYPE_MISMATCH,
                         "Temporal.Now.{factory} takes at most one time zone argument"
-                    );
-                }
-                let ms = self.intrinsic(ctx, Intrinsic::DateNow, vec![]);
-                if matches!(method, NowDate) {
-                    let day_ms = self.number(ctx, 86_400_000.0);
-                    let quot = self.binary(ctx, BinaryKind::Div, ms, day_ms);
-                    let days = self.intrinsic(ctx, Intrinsic::MathFloor, vec![quot]);
-                    let epoch = self.string(ctx, "1970-01-01");
-                    let base = self.intrinsic(ctx, Intrinsic::PlainDateFrom, vec![epoch]);
-                    return Ok(self.intrinsic(ctx, Intrinsic::PlainDateAddDays, vec![base, days]));
-                }
-                let date = self.intrinsic(ctx, Intrinsic::DateFromTime, vec![ms]);
-                let iso = self.intrinsic(ctx, Intrinsic::DateIso, vec![date]);
-                let start = self.number(ctx, 0.0);
-                let end = self.number(ctx, -1.0);
-                let local_iso = self.intrinsic(ctx, Intrinsic::StringSlice, vec![iso, start, end]);
-                return Ok(self.intrinsic(ctx, Intrinsic::PlainDateTimeFrom, vec![local_iso]));
+                    ),
+                };
+                let Some(arg) = arg else {
+                    return Ok(self.intrinsic(ctx, local, vec![]));
+                };
+                let in_zone = |b: &mut Self, ctx: &mut Context| {
+                    let zone = b.require_string(ctx, arg)?;
+                    Ok(b.intrinsic(ctx, explicit, vec![zone]))
+                };
+                // `undefined`, also from JSON, selects the system time zone.
+                let Some(undefined) = self.undefined_test(ctx, arg) else {
+                    return in_zone(self, ctx);
+                };
+                let ty = result.canonical(ctx);
+                return self.choose(
+                    ctx,
+                    ty,
+                    undefined,
+                    |b, ctx| Ok(b.intrinsic(ctx, local, vec![])),
+                    in_zone,
+                );
             }
             DateFrom | DateTimeFrom => {
                 let (class, target) = if matches!(method, DateFrom) {

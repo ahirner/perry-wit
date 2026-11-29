@@ -1,4 +1,4 @@
-use super::{Error, NANOS_PER_SECOND, PlainDateTime};
+use super::{Error, NANOS_PER_SECOND, PlainDateTime, UtcOffset};
 
 #[derive(Clone, Copy)]
 pub(crate) struct DateRecord {
@@ -121,6 +121,26 @@ impl<'a> Cursor<'a> {
             .transpose()?;
         Ok((hour, minute, second))
     }
+}
+
+/// A `Temporal.Now` time zone that needs no rules: `UTC` or an `±HH:MM` offset.
+pub(crate) fn fixed_zone_offset(input: &[u8]) -> Result<UtcOffset, Error> {
+    if input.eq_ignore_ascii_case(b"UTC") {
+        return Ok(UtcOffset::UTC);
+    }
+    let mut cur = Cursor::new(input);
+    let sign = if cur.eat(b'-') {
+        -1
+    } else if cur.eat(b'+') {
+        1
+    } else {
+        return Err(Error::Syntax);
+    };
+    let (hour, minute, second) = cur.hms()?;
+    if cur.peek().is_some() || second.is_some() || hour > 23 || minute > 59 {
+        return Err(Error::Range);
+    }
+    UtcOffset::from_nanoseconds(sign * (i64::from(hour) * 60 + i64::from(minute)) * 60_000_000_000)
 }
 
 pub(crate) fn record(input: &[u8]) -> Result<ParsedRecord, Error> {

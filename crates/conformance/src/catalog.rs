@@ -375,7 +375,7 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
     ),
     cli(
         "ecma.command.temporal",
-        "CLI ISO Temporal calendar and instant operations",
+        "CLI ISO Temporal calendar, instant and fixed-offset clock operations",
     ),
     cli(
         "web.console.routing",

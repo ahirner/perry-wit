@@ -48,6 +48,8 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 
 ## Dates
 
+- `Temporal.Now.instant()` reads `wasi:clocks/system-clock@0.3.0` at nanosecond precision. `Temporal.Now.plainDateISO()`, `plainDateTimeISO()` and `timeZoneId()` default to UTC. Importing `wasi:clocks/timezone@0.3.0` in the application’s WIT world enables the host time zone: the calendar methods apply `utc-offset` at the sampled instant, `timeZoneId()` returns `iana-id`, and `none` selects UTC.
+- Explicit `"UTC"` and fixed offsets such as `"+05:30"` use `wasi:clocks/system-clock@0.3.0`, and a world importing `wasi:clocks/timezone@0.3.0` also accepts the host’s own `iana-id`. Time-zone rules stay on the host. Unrecognized identifiers throw `RangeError`, and defined non-string values throw `TypeError`.
 - `Date` operates in the UTC time zone. `Date.parse` and `new Date(string)` accept ISO 8601 year, year-month, date and date-time strings (offset-free strings use UTC). Malformed ISO strings return `NaN`, whereas non-ISO legacy date formats throw `RangeError`.
 - `Temporal.Instant`, `Temporal.PlainDate` and `Temporal.PlainDateTime` use the ISO 8601 calendar (`calendarId` is `"iso8601"`, and non-ISO calendar annotations are rejected). `PlainDate.from` and `PlainDateTime.from` accept ISO strings, existing instances or field objects (`year`, `month`, `day` and optional `hour` through `nanosecond`) with `{ overflow: "constrain" | "reject" }`. `add` and `subtract` accept `{ years?, months?, weeks?, days? }` with optional `overflow`, and `until` and `since` accept `largestUnit` (`"day"`, `"week"`, `"month"`, `"year"`, `"auto"`).
 

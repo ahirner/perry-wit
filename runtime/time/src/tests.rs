@@ -1,4 +1,4 @@
-use crate::{CalendarError, Error, Instant, PlainDateTime, shift_iso_date};
+use crate::{CalendarError, Error, Instant, PlainDateTime, UtcOffset, parse, shift_iso_date};
 
 #[test]
 fn standalone_calendar_contract_rejects_normalization_and_offset_overflow() {
@@ -178,6 +178,50 @@ fn instant_offsets_epoch_floor_and_limits_follow_temporal() {
         "-000000-01-01T00:00Z",
     ] {
         assert!(Instant::parse(input.as_bytes()).is_err(), "{input}");
+    }
+    let max_offset = UtcOffset::from_nanoseconds(86_399_999_999_999).unwrap();
+    let min_offset = UtcOffset::from_nanoseconds(-86_399_999_999_999).unwrap();
+    assert_eq!(
+        UtcOffset::from_nanoseconds(86_400_000_000_000),
+        Err(Error::Range)
+    );
+    assert_eq!(
+        UtcOffset::from_nanoseconds(-86_400_000_000_000),
+        Err(Error::Range)
+    );
+    assert_eq!(
+        Instant::from_epoch_nanoseconds(limit)
+            .unwrap()
+            .to_plain(max_offset)
+            .unwrap(),
+        PlainDateTime::parse(b"+275760-09-13T23:59:59.999999999").unwrap()
+    );
+    assert_eq!(
+        Instant::from_epoch_nanoseconds(-limit)
+            .unwrap()
+            .to_plain(min_offset)
+            .unwrap(),
+        PlainDateTime::parse(b"-271821-04-19T00:00:00.000000001").unwrap()
+    );
+    for (zone, expected) in [
+        ("UTC", 0),
+        ("utc", 0),
+        ("-00:00", 0),
+        ("+05", 18_000_000_000_000),
+        ("+0530", 19_800_000_000_000),
+        ("-03:30", -12_600_000_000_000),
+    ] {
+        assert_eq!(
+            parse::fixed_zone_offset(zone.as_bytes()),
+            Ok(UtcOffset::from_nanoseconds(expected).unwrap()),
+            "{zone}"
+        );
+    }
+    for invalid in ["Z", "", "+24:00", "+00:00:30", "America/New_York"] {
+        assert!(
+            parse::fixed_zone_offset(invalid.as_bytes()).is_err(),
+            "{invalid}"
+        );
     }
 }
 

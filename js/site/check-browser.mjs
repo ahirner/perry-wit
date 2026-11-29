@@ -52,7 +52,7 @@ try {
   for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
     const browser = await engine.launch({ executablePath: process.env[`${name.toUpperCase()}_EXECUTABLE`] });
     try {
-      const context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, acceptDownloads: true, serviceWorkers: 'block' });
+      const context = await browser.newContext({ viewport: { width: 1280, height: 1000 }, acceptDownloads: true, serviceWorkers: 'block', timezoneId: 'Australia/Darwin' });
       let packageWasmType = 'application/wasm';
       const packageRequests = [];
       await context.route('https://package.test/**', async route => {
@@ -209,10 +209,10 @@ try {
       assert.equal(requests.filter(path => path === `${prefix}downloads/perry-wit.wasm`).length, 1, 'Compilation must load the downloadable compiler once');
       assert(!requests.some(path => path.includes('/assets/compiler/')), 'Compilation must not fetch separate compiler modules');
       assert(assetVersions.length > 1 && assetVersions.every(version => version && version === assetVersions[0]), 'Worker, compiler and engine assets must share a build version');
-      const [sdk, sdkError] = await page.evaluate(async version => {
+      const [sdk, sdkError, clock] = await page.evaluate(async version => {
         const worker = new Worker(`./assets/worker.js?v=${version}`, { type: 'module' });
         const request = data => new Promise((resolve, reject) => {
-          worker.onmessage = ({ data }) => resolve(data);
+          worker.onmessage = ({ data }) => ['sdk', 'complete', 'error'].includes(data.kind) && resolve(data);
           worker.onerror = event => reject(new Error(event.message));
           worker.postMessage(data);
         });
@@ -220,9 +220,20 @@ try {
           const wit = 'package test:worker; world other { export unused: func(); } world selected { export run: func() -> u32; }';
           const sdk = await request({ id: 'sdk', action: 'generate-sdk', wit, world: 'selected' });
           const error = await request({ id: 'invalid', action: 'generate-sdk', wit: new Uint8Array([255]) });
-          return [sdk, error];
+          const clock = await request({
+            id: 'clock', run: true, args: [], exportName: 'run', world: 'clock',
+            wit: 'package test:clock; world clock { import wasi:clocks/system-clock@0.3.0; import wasi:clocks/timezone@0.3.0; export run: func() -> string; }',
+            source: `export function run(): string {
+              const local = Temporal.Now.plainDateTimeISO().toString();
+              const offset = Temporal.Instant.from(local + "Z").epochMilliseconds - Temporal.Now.instant().epochMilliseconds;
+              return Temporal.Now.timeZoneId() + " " + Math.round(offset / 60000);
+            }`,
+          });
+          return [sdk, error, clock];
         } finally { worker.terminate(); }
       }, assetVersions[0]);
+      assert.equal(clock.kind, 'complete', clock.message);
+      assert.equal(clock.result, JSON.stringify('Australia/Darwin 570'), 'The playground supplies the browser zone to wasi:clocks/timezone');
       assert.equal(sdk.kind, 'sdk');
       assert.equal(sdk.id, 'sdk');
       assert.deepEqual(sdk.files.map(file => file.path), ['world.d.ts', 'imports.d.ts', 'runtime.d.ts']);

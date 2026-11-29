@@ -60,6 +60,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         optional_value(ctx, value.get_type(ctx)).is_some()
     }
 
+    /// A test for `undefined` when `value`'s type admits it (optional values and JSON).
+    pub(super) fn undefined_test(&mut self, ctx: &mut Context, value: Value) -> Option<Value> {
+        if self.is_optional(ctx, value) {
+            Some(self.emit_value(IsUndefinedOp::new(ctx, value), ctx))
+        } else if value.get_type(ctx).deref(ctx).is::<JsonType>() {
+            Some(self.intrinsic(ctx, Intrinsic::JsonIsUndefined, vec![value]))
+        } else {
+            None
+        }
+    }
+
     /// ECMAScript coercion of `T | undefined` for arithmetic, ordering and concatenation:
     /// `undefined` becomes `NaN` or `"undefined"`. Other values pass through.
     pub(super) fn arithmetic(&mut self, ctx: &mut Context, value: Value) -> Value {
@@ -319,6 +330,21 @@ impl<'s> FunctionBuilder<'s, '_> {
                 codes::TYPE_MISMATCH,
                 "value type {actual} differs from the expected type {expected}"
             )
+        }
+    }
+
+    pub(super) fn require_string(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+        let string = StringType::get(ctx).into();
+        let value = self.defined(ctx, value)?;
+        match kind(ctx, value)? {
+            Kind::String | Kind::Json | Kind::Exception => self.fit(ctx, value, string),
+            Kind::ValueUnion => {
+                self.dispatch_value(ctx, value, string, &|b, ctx, v| b.require_string(ctx, v))
+            }
+            _ => {
+                self.raise_error(ctx, ErrorKind::TypeError, "Expected a string");
+                Ok(self.string(ctx, ""))
+            }
         }
     }
 

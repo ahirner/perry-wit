@@ -259,6 +259,14 @@ function formatTemporal(epoch: number): string {
     const time: Temporal.PlainDateTime = Temporal.PlainDateTime.from('2024-02-29T12:30');
     return instant.toJSON() + date.toJSON() + time.toJSON();
 }
+function localDate(): string {
+    return Temporal.Now.plainDateISO().toString();
+}
+function localTime(zone?: string): Temporal.PlainDateTime {
+    return Temporal.Now.plainDateTimeISO(zone);
+}
+const now: Temporal.Instant = Temporal.Now.instant();
+const zone: string = Temporal.Now.timeZoneId();
 "#,
         )
         .unwrap();

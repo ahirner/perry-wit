@@ -57,11 +57,74 @@ async fn execute_output(
     })
 }
 
+/// One command compiled against the default world and against a world importing
+/// `wasi:clocks/timezone`, on stock Wasmtime WASI at New York's winter and summer offsets.
 #[tokio::test(flavor = "current_thread")]
-async fn temporal_now_reads_the_utc_calendar_year() -> Result<()> {
-    let run = execute(r#"console.log(Temporal.Now.plainDateTimeISO("UTC").year > 0);"#).await?;
-    assert!(run.ok, "{}", run.stderr);
-    assert_eq!(run.stdout, "true\n");
+async fn temporal_now_uses_the_host_zone_only_when_the_world_imports_it() -> Result<()> {
+    use std::time::Duration;
+    use wasmtime_wasi::p3::bindings::clocks::system_clock::Instant;
+    struct Fixed(Duration);
+    impl wasmtime_wasi::HostWallClock for Fixed {
+        fn resolution(&self) -> Duration {
+            Duration::from_nanos(1)
+        }
+        fn now(&self) -> Duration {
+            self.0
+        }
+    }
+    const TIMEZONE: &str = "wasi:clocks/timezone@0.3.0";
+    const SOURCE: &str = r#"const zone = Temporal.Now.timeZoneId();
+        const json = JSON.parse("{}");
+        console.log(Temporal.Now.plainDateTimeISO().toString(), zone,
+            Temporal.Now.plainDateISO(zone).toString(), Temporal.Now.plainDateISO(json.zone).toString());"#;
+    let opt_in = "package test:command; world command { include wasi:cli/command@0.3.0; import wasi:clocks/timezone@0.3.0; }";
+    let engine = async_engine()?;
+    for (wit, zone, winter, summer) in [
+        (
+            WIT,
+            None,
+            "2026-01-15T04:30:00 UTC 2026-01-15 2026-01-15",
+            "2026-07-15T04:30:00 UTC 2026-07-15 2026-07-15",
+        ),
+        (
+            opt_in,
+            Some("America/New_York"),
+            "2026-01-14T23:30:00 America/New_York 2026-01-14 2026-01-14",
+            "2026-07-15T00:30:00 America/New_York 2026-07-15 2026-07-15",
+        ),
+    ] {
+        let bytes = Standard.component(wit, "command", "main.ts", SOURCE)?;
+        let component = Component::new(&engine, bytes)?;
+        let ty = component.component_type();
+        let imports_timezone = ty.imports(&engine).any(|(name, _)| name == TIMEZONE);
+        assert_eq!(imports_timezone, zone.is_some());
+        for (seconds, hours, expected) in [(1_768_451_400, -5, winter), (1_784_089_800, -4, summer)]
+        {
+            let (stdout, stderr) = (MemoryOutput::new(1 << 20), MemoryOutput::new(1 << 20));
+            let mut builder = WasiCtx::builder();
+            builder
+                .stdout(stdout.clone())
+                .stderr(stderr.clone())
+                .wall_clock(Fixed(Duration::from_secs(seconds)));
+            let mut store = wasi_host::store(&engine, Host::new(builder.build()));
+            let mut linker = wasi_host::linker(&engine)?;
+            if let Some(zone) = zone {
+                let mut timezone = linker.instance(TIMEZONE)?;
+                timezone.func_wrap("utc-offset", move |_, (at,): (Instant,)| {
+                    assert_eq!((u64::try_from(at.seconds)?, at.nanoseconds), (seconds, 0));
+                    Ok((Some(hours * 3_600_000_000_000_i64),))
+                })?;
+                timezone.func_wrap("iana-id", move |_, ()| Ok((Some(zone.to_owned()),)))?;
+            }
+            let command = Command::instantiate_async(&mut store, &component, &linker).await?;
+            let result = store
+                .run_concurrent(async move |store| command.wasi_cli_run().call_run(store).await)
+                .await??;
+            let text = |output: &MemoryOutput| String::from_utf8(output.contents().to_vec());
+            assert!(result.is_ok(), "{}", text(&stderr)?);
+            assert_eq!(text(&stdout)?, format!("{expected}\n"));
+        }
+    }
     Ok(())
 }
 

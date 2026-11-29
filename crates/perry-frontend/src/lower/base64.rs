@@ -26,21 +26,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(options)
     }
 
-    fn base64_string(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        let string = StringType::get(ctx).into();
-        let value = self.defined(ctx, value)?;
-        match kind(ctx, value)? {
-            Kind::String | Kind::Json | Kind::Exception => self.fit(ctx, value, string),
-            Kind::ValueUnion => {
-                self.dispatch_value(ctx, value, string, &|b, ctx, v| b.base64_string(ctx, v))
-            }
-            _ => {
-                self.raise_error(ctx, ErrorKind::TypeError, "Expected a string");
-                Ok(self.string(ctx, ""))
-            }
-        }
-    }
-
     fn base64_option(
         &mut self,
         ctx: &mut Context,
@@ -152,19 +137,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         if name == "omitPadding" {
             return self.truthy(ctx, value);
         }
-        let absent = if self.is_optional(ctx, value) {
-            self.emit_value(IsUndefinedOp::new(ctx, value), ctx)
-        } else if value.get_type(ctx).deref(ctx).is::<JsonType>() {
-            self.intrinsic(ctx, Intrinsic::JsonIsUndefined, vec![value])
-        } else {
-            return self.base64_string(ctx, value);
+        let Some(absent) = self.undefined_test(ctx, value) else {
+            return self.require_string(ctx, value);
         };
         self.choose(
             ctx,
             default.get_type(ctx),
             absent,
             |_, _| Ok(default),
-            |b, ctx| b.base64_string(ctx, value),
+            |b, ctx| b.require_string(ctx, value),
         )
     }
 
@@ -216,7 +197,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             .transpose()?;
         let options = self.base64_options(ctx, args.get(1..).unwrap_or_default())?;
         let text = match input {
-            Some(input) => self.base64_string(ctx, input)?,
+            Some(input) => self.require_string(ctx, input)?,
             None => {
                 self.raise_error(ctx, ErrorKind::TypeError, "Expected a string");
                 self.string(ctx, "")
