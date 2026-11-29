@@ -17,7 +17,7 @@
 //!   runtime, such as the `TypeError` from `perry.unwrap`.
 //! - [ErrorNewOp], [ExceptionIsOp], and [ExceptionMessageOp] implement `new Error(...)`,
 //!   `instanceof`, and `.message`.
-use crate::attrs::ErrorKind;
+use crate::attrs::{ErrorKind, ErrorStatuses};
 use crate::operation_schema::op_schema;
 use crate::signatures::{ResultType, Ty};
 use pliron::{
@@ -153,13 +153,14 @@ pub(crate) fn clear_caught(ctx: &mut Context, op: Ptr<Operation>) {
 }
 
 op_schema! {
-    /// `e instanceof Error` (kind `any`), `TypeError` or `RangeError`.
+    /// `e instanceof C`: whether the status of `e` is one of the [ErrorStatuses] of `C`.
     pub ExceptionIsOp(exception) -> infallible;
     name = "perry.exception_is";
-    format = "attr($perry_instance_kind, $ErrorKind) ` ` $0";
-    attributes = (perry_instance_kind: ErrorKind);
-    constructors { pub new(kind: ErrorKind, exception: Value) => infer(); }
-    attribute(kind: ErrorKind, get_attr_perry_instance_kind, set_attr_perry_instance_kind) = kind;
+    format = "attr($perry_error_statuses, $ErrorStatuses) ` ` $0";
+    attributes = (perry_error_statuses: ErrorStatuses);
+    constructors { pub new(statuses: ErrorStatuses, exception: Value) => infer(); }
+    attribute(statuses: ErrorStatuses, get_attr_perry_error_statuses,
+        set_attr_perry_error_statuses) = statuses;
     result(ctx): Ty = Ty::Predicate;
     error = ExceptionErr::Result("perry.exception_is");
     check_before Ty::Exception.matches(ctx, exception.get_type(ctx))

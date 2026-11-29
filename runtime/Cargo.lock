@@ -146,6 +146,13 @@ name = "perry-abi"
 version = "0.1.0"
 
 [[package]]
+name = "perry-base64"
+version = "0.1.0"
+dependencies = [
+ "perry-rt-sys",
+]
+
+[[package]]
 name = "perry-decimal"
 version = "0.1.0"
 dependencies = [

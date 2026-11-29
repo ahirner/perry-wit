@@ -10,6 +10,21 @@ pub(crate) const URL_STRING_FIELDS: &[&str] = &[
     "port", "origin",
 ];
 
+#[derive(Clone, Copy)]
+pub(crate) enum Base64 {
+    Encode,
+    Decode,
+}
+
+impl Base64 {
+    pub(crate) fn options(self) -> (usize, [&'static str; 2]) {
+        match self {
+            Self::Encode => (0, ["alphabet", "omitPadding"]),
+            Self::Decode => (1, ["alphabet", "lastChunkHandling"]),
+        }
+    }
+}
+
 pub(crate) enum CallReceiver<'s> {
     Expression(&'s Expr),
     Local(LocalId),
@@ -283,6 +298,8 @@ impl<'s> Call<'s> {
                 Expr::UrlInstanceToString(url) | Expr::UrlInstanceToJSON(url) => {
                     (url, Self::UrlString(&[]))
                 }
+                Expr::UrlSearchParamsGet { params, name } => (params, Self::SearchParamsGet(name)),
+                Expr::UrlSearchParamsGetAll { params, name } => (params, Self::SearchParamsGetAll(name)),
                 Expr::UrlSearchParamsAppend { params, name, value } => {
                     (params, Self::SearchParamsAppend(name, value))
                 }

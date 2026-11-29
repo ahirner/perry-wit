@@ -24,6 +24,7 @@ impl<'h> ModuleIndex<'h> {
         });
         debug_assert_eq!(init_tid, TemplateId::INIT);
         let mut scan = ScanCtx {
+            locations,
             decls,
             strings: Default::default(),
             static_uses: Vec::new(),

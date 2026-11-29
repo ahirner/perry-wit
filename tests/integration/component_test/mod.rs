@@ -953,6 +953,26 @@ fn heterogeneous_variants_keep_only_the_active_payload() -> Result<()> {
 }
 
 #[test]
+fn base64_round_trips_wit_byte_lists() -> Result<()> {
+    let mut guest = Instance::compile(
+        "package test:base64; world boundary {export round-trip:func(input:list<u8>)->list<u8>; export prefix:func()->u32;}",
+        "export function roundTrip(input) {
+            return Uint8Array.fromBase64(input.toBase64());
+        }
+        export function prefix() {
+            const dest = new Uint8Array(3);
+            const {read, written} = dest.setFromBase64('YWJj!');
+            if (written !== 3 || dest.toBase64() !== 'YWJj') throw new Error('short decode');
+            return read;
+        }",
+    )?;
+    for input in [vec![], vec![0xff], vec![0, 0x80], (0..=255u8).collect()] {
+        guest.check("round-trip", (&input,), &input)?;
+    }
+    guest.check("prefix", (), &4u32)
+}
+
+#[test]
 fn canonical_byte_payloads_reuse_input_storage_in_both_directions() -> Result<()> {
     let mut resolve = wit_parser::Resolve::default();
     let package = resolve.push_str("reuse.wit", "package test:reuse; world reuse {export text:func(value:string)->list<u8>;export bytes:func(value:list<u8>)->list<u8>;}")?;

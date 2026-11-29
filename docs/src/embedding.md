@@ -13,8 +13,7 @@ The runtime and standard libraries are precompiled and embedded in the compiler 
 
 ## JavaScript API
 
-perry-wit compiles a statically typed subset of TypeScript into WebAssembly components.
-The npm package bundles the compiler for use in browsers and in Node.js 22 or later.
+The `perry-wit` npm package bundles the compiler for browsers and Node.js 22 or later:
 
 ```sh
 npm install perry-wit
@@ -36,21 +35,15 @@ The package exports three functions:
 
 Each function takes its inputs from memory:
 
-- `source` is the entry module's text or UTF-8 bytes.
-  Pass `{ path, contents }` instead to name it in diagnostics and to resolve its relative imports.
-- `modules` maps package-relative paths, such as `src/math.ts`, to the modules the entry module imports.
-  It may be an object or a `Map`.
-- `wit` is the application's WIT package: one file's text, an array of files that declare one package, or a binary-encoded package.
-- `witDependencies` lists the packages the application package uses.
-  WASI 0.3 packages are built in.
-- `world` selects a world when the package declares more than one.
+- `source`: entry module text or UTF-8 bytes, or `{ path, contents }` to name it in diagnostics and resolve relative imports.
+- `modules`: object or `Map` mapping package-relative paths (such as `src/math.ts`) to imported modules.
+- `wit`: application WIT package as text, an array of source files, or a binary-encoded package.
+- `witDependencies`: additional WIT packages referenced by `wit` (WASI 0.3 packages are built in).
+- `world`: world name when the package declares more than one.
 
-The functions are asynchronous because the compiler loads on first use.
-`await Compiler.load()` returns a compiler whose `compile`, `compileCore` and `generateTypes` methods run synchronously, for example inside a bundler's synchronous transform hook.
+All top-level functions are asynchronous because the compiler loads on first use. `await Compiler.load()` returns a preloaded instance whose `compile`, `compileCore`, and `generateTypes` methods run synchronously (for example, inside a bundler transform hook).
 
-The WASI host isolates the compiler with empty preopens, arguments and environment.
-Node.js reads the compiler from the installed package.
-Browsers fetch it through static `new URL(…, import.meta.url)` references, which bundlers such as Vite copy into their output.
+The WASI host isolates the compiler with empty preopens, arguments, and environment. Node.js reads the binary from the installed package, and browsers fetch it through static `new URL(…, import.meta.url)` references that bundlers copy into their output.
 
 ## WebAssembly Component
 

@@ -8,3 +8,9 @@ description = "Allocation-free layouts and algorithms shared by perry-wit and it
 
 [lints]
 workspace = true
+
+[features]
+error-names = []
+
+[package.metadata.perry]
+artifacts = [{ name = "error-names", profile = "compact", features = ["error-names"] }]

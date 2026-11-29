@@ -38,6 +38,40 @@ test("compileCore exports raw TypeScript functions", async () => {
   assert.equal((exports.seven as () => number)(), 7);
 });
 
+test("a missing resource static in JavaScript reaches an optional WIT field as none", async () => {
+  const wit = `package test:members; interface catalog {
+    resource marker {
+      declared-later: static async func();
+      takes-error: static func(value: error-context);
+      label: static get() -> string;
+      label: static set(value: string);
+    }
+    resource other { declared-elsewhere: static func(); }
+    record entry { label: option<string> }
+    inspect: func(value: entry) -> bool;
+  } world app { import catalog; export check: func() -> bool; }`;
+  const read = (key: string) => `import { Marker, inspect } from "test:members/catalog";
+    export function read() { return inspect({ label: Marker.${key} }); }`;
+  const contents = read("declaredElsewhere");
+  const entry = "import { read } from './read.js'; export function check() { return read(); }";
+  const compiler = await Compiler.load();
+  const { core } = compiler.compile({
+    source: { path: "main.ts", contents: entry }, modules: { "read.js": contents }, wit, coreOnly: true,
+  });
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(core), {
+    "test:members/catalog": { inspect: (tag: number) => Number(tag === 0) },
+  });
+  assert.equal((instance.exports.check as () => number)(), 1);
+  assert.throws(() => compiler.compile({
+    source: { path: "main.js", contents: entry }, modules: { "read.ts": contents }, wit,
+  }), /read\.ts:.*error\[/);
+  for (const key of ["declaredLater", "takesError", "label", "bind"]) {
+    assert.throws(() => compiler.compile({
+      source: { path: "main.ts", contents: entry }, modules: { "read.js": read(key) }, wit,
+    }), /read\.js:.*error\[unsupported-construct\]/);
+  }
+});
+
 test("resolves supplied modules and WIT dependencies", async () => {
   const { component } = await compile({
     source: { path: "src/main.ts", contents: "import { twice } from './math.js'; export function run(n: number): number { return twice(n); }" },
@@ -49,6 +83,27 @@ test("resolves supplied modules and WIT dependencies", async () => {
     witDependencies: ["package test:types; interface numbers { type number = f64; }"],
   });
   assert.ok(isComponent(component));
+});
+
+test("64-bit WIT imports accept safe integer literals in the declared domain", async () => {
+  const wit = `package test:integers;
+    interface sink { type offset = u64; write: func(at: offset, delta: s64) -> u64; }
+    world app { import sink; export run: func(n: f64) -> u64; }`;
+  const program = (offset: string) => `import { write } from 'test:integers/sink';
+    export function run(n: number) { return write(${offset}, -9007199254740991); }`;
+  const compiler = await Compiler.load();
+  const { core } = compiler.compile({ source: program("9007199254740991"), wit, coreOnly: true });
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(core), {
+    "test:integers/sink": { write: (at: bigint, delta: bigint) => {
+      assert.equal(at, 9007199254740991n);
+      assert.equal(delta, -9007199254740991n);
+      return at;
+    } },
+  });
+  assert.equal((instance.exports.run as (n: number) => bigint)(0), 9007199254740991n);
+  for (const offset of ["-1", "0.5", "9007199254740992", "n", "1 + 1", "Number.MAX_SAFE_INTEGER"]) {
+    assert.throws(() => compiler.compile({ source: program(offset), wit }), /type-mismatch/);
+  }
 });
 
 test("reports diagnostics as a CompileError", async () => {

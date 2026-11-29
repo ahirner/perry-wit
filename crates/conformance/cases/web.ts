@@ -1,6 +1,59 @@
 // Headers, Response and Request values, body JSON, aborted timers, Error values and settled promises.
 import { setTimeout } from "node:timers/promises";
 
+const binary = "\x00\xff";
+console.log(btoa(binary), atob(" AP8=\n") === binary, atob("/x").charCodeAt(0), btoa(""));
+for (const text of ["A", "ab=", "=AAA", "AA=A", "AA===", "S\vE="]) {
+  try { console.log(atob(text)); }
+  catch (error) { console.log(error instanceof DOMException, error instanceof Error && error.name); }
+}
+try { btoa("€"); }
+catch (error) { console.log(error instanceof DOMException, error instanceof Error && error.name); }
+
+const url64 = { alphabet: "base64url", omitPadding: true } as const;
+const decoded = Uint8Array.fromBase64(" -_8\n", url64);
+console.log(decoded.toBase64(), decoded.toBase64(url64));
+console.log(decoded.toBase64(JSON.parse('{"alphabet":"base64url","omitPadding":1}')),
+  Uint8Array.fromBase64(JSON.parse('"YQ=="'), undefined).toBase64());
+for (const options of [JSON.parse('{"alphabet":"other"}'), JSON.parse('{"lastChunkHandling":3}'), JSON.parse("null")]) {
+  try { console.log(Uint8Array.fromBase64("YQ==", options).length); }
+  catch (error) { console.log(error instanceof TypeError); }
+}
+class Base64Settings {
+  calls = "";
+  valid: boolean;
+  constructor(valid: boolean) { this.valid = valid; }
+  get alphabet(): "base64url" {
+    this.calls += "a";
+    if (!this.valid) return JSON.parse('"other"');
+    return "base64url";
+  }
+  get omitPadding() { this.calls += "p"; return true; }
+  get lastChunkHandling(): "loose" { this.calls += "t"; return "loose"; }
+}
+const settings = new Base64Settings(true);
+const target = new Uint8Array(2);
+console.log(decoded.toBase64(settings), Uint8Array.fromBase64("-_8", settings).toBase64(),
+  target.setFromBase64("-_8", settings).written, settings.calls);
+const invalidSettings = new Base64Settings(false);
+try { decoded.toBase64(invalidSettings); }
+catch (error) { console.log(error instanceof TypeError, invalidSettings.calls); }
+for (const size of [0, 1, 2, 3, 4, 5]) {
+  const backing = new Uint8Array(7).fill(9);
+  const dest = backing.subarray(1, 1 + size);
+  const counts = dest.setFromBase64(" YWJj ZA== ");
+  console.log(size, counts.read, counts.written, backing.toBase64());
+}
+for (const lastChunkHandling of ["loose", "strict", "stop-before-partial"] as const) {
+  for (const text of ["YQ", "YR==", "YQ=", "YWJj!", "YWJj  YQ", "AA-_"]) {
+    const dest = new Uint8Array(8);
+    try {
+      const counts = dest.setFromBase64(text, { lastChunkHandling });
+      console.log(counts.read, counts.written, Uint8Array.fromBase64(text, { lastChunkHandling }).toBase64());
+    } catch (error) { console.log(error instanceof SyntaxError, dest.toBase64()); }
+  }
+}
+
 const h = new Headers({ "X-A": " one " });
 h.append("x-a", "twé");
 console.log(h.get("X-A"), h.has("x-b"), h.get("x-b") === null);
@@ -104,3 +157,11 @@ function childPath(address: string): string {
   return prefix;
 }
 console.log(childPath("https://example.test/a/"), childPath("https://example.test/b"));
+
+const params = new URLSearchParams("?key=one+two&%6Bey=three%23&literal=#&bad=%FF");
+params.append("key", "four");
+console.log(params.get("key"), params.getAll("key").join("|"), params.get("literal"), params.get("bad"));
+console.log(params.get("missing") === null, params.getAll("missing").length, new URLSearchParams().get("x"));
+const linked = new URL("https://example.test/?key=a+b#anchor");
+linked.searchParams.append("key", "c d");
+console.log(linked.searchParams.getAll("key").join("|"), linked.href);

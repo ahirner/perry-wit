@@ -148,21 +148,15 @@ impl<'s> FunctionBuilder<'s, '_> {
                 });
             return Ok(self.boolean(ctx, is_inst));
         }
-        let (error, code) = match ty {
-            "Error" => (ErrorKind::Any, 0),
-            "TypeError" => (ErrorKind::TypeError, 1),
-            "RangeError" => (ErrorKind::RangeError, 2),
-            "ReferenceError" => (ErrorKind::ReferenceError, 6),
-            "SyntaxError" => (ErrorKind::SyntaxError, 7),
-            "SuppressedError" => (ErrorKind::SuppressedError, 8),
-            other => bail_unsupported!("instanceof {other} is not supported yet"),
+        let Some(statuses) = perry_mir::ErrorStatuses::of(ty) else {
+            bail_unsupported!("instanceof {ty} is not supported yet");
         };
         Ok(match kind(ctx, value)? {
             Kind::Json => {
-                let code = self.i32(ctx, code);
-                self.intrinsic(ctx, Intrinsic::JsonExceptionIs, vec![value, code])
+                let bits = self.i32(ctx, statuses.0.into());
+                self.intrinsic(ctx, Intrinsic::JsonExceptionIs, vec![value, bits])
             }
-            Kind::Exception => self.emit_value(ExceptionIsOp::new(ctx, error, value), ctx),
+            Kind::Exception => self.emit_value(ExceptionIsOp::new(ctx, statuses, value), ctx),
             _ => self.boolean(ctx, false),
         })
     }

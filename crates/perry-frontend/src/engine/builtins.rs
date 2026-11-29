@@ -374,12 +374,22 @@ pub(crate) fn hir_intrinsic(
             Intrinsic::DateParse,
             one(Required(value, Kind::String, "a string")),
         ),
+        Expr::Atob(value) => (Intrinsic::Atob, one(Display(value))),
+        Expr::Btoa(value) => (Intrinsic::Btoa, one(Display(value))),
         Expr::ParseFloat(value) => (Intrinsic::ParseFloat, one(Display(value))),
         Expr::EncodeURIComponent(value) => (
             Intrinsic::EncodeUriComponent,
             one(Required(value, Kind::String, "a string")),
         ),
         Expr::EnvGet(name) => (Intrinsic::EnvGet, one(Literal(name))),
+        Expr::UrlSearchParamsNew(None) => (Intrinsic::ParamsNew, one(Literal(""))),
+        Expr::UrlSearchParamsNew(Some(value)) if matches!(**value, Expr::Undefined) => {
+            (Intrinsic::ParamsNew, one(Literal("")))
+        }
+        Expr::UrlSearchParamsNew(Some(value)) => (
+            Intrinsic::ParamsNew,
+            one(Required(value, Kind::String, "a string")),
+        ),
         Expr::UrlGetSearchParams(value) => (
             Intrinsic::UrlSearchParams,
             one(Required(value, Kind::Url, "a URL")),
@@ -423,6 +433,18 @@ fn signature_value(ctx: &Context, types: &mut TypeTable, value: pliron::r#type::
     let ty = if let Some(array) = perry_mir::typed::<perry_mir::ArrayType>(ctx, present) {
         let element = signature_value(ctx, types, array.deref(ctx).element());
         types.array(element)
+    } else if let Some(record) = perry_mir::typed::<perry_mir::RecordType>(ctx, present) {
+        let fields = record.deref(ctx);
+        let props = fields
+            .fields()
+            .expect("intrinsic result record is defined")
+            .iter()
+            .map(|(name, ty)| {
+                let ty = signature_value(ctx, types, *ty);
+                types.property(name, ty, false)
+            })
+            .collect::<Vec<_>>();
+        types.object(&props, None)
     } else if let Some(promise) = perry_mir::typed::<perry_mir::PromiseType>(ctx, present) {
         let settled = signature_value(ctx, types, promise.deref(ctx).value());
         types.promise(settled)

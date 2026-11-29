@@ -370,6 +370,12 @@ macro_rules! intrinsic_catalog {
                 TimePlainParse = "time_plain_parse" (I32, I32, I32) -> I64;
                 TimePlainPart = "time_plain_part" (I32, I32, I32) -> I64;
                 TimePlainUntilPart = "time_plain_until_part" (I32, I32, I32, I32, I32) -> I64;
+                Base64Url = "base64_url" [Base64Url = "base64_url" (String) -> (Bool), Throws, Conservative;];
+                Base64Decode = "base64_decode" [BytesFromBase64 = "bytes_from_base64" (String, Bool, String) -> (Bytes), Throws, Conservative;];
+                Base64Encode = "base64_encode" [BytesToBase64 = "bytes_to_base64" (Bytes, Bool, Bool) -> (String), Throws, Conservative;];
+                Base64DecodeInto = "base64_decode_into" [BytesSetFromBase64 = "bytes_set_from_base64" (Bytes, String, Bool, String, ReadWritten) -> (), Throws, Conservative;];
+                Base64Atob = "base64_atob" [Atob = "atob" (String) -> (String), Throws, Conservative;];
+                Base64Btoa = "base64_btoa" [Btoa = "btoa" (String) -> (String), Throws, Conservative;];
                 WebBodyBytes = "web_body_bytes" [ResponseBytes = "response_bytes" (Response) -> (PromiseBytes), Effectful, Conservative;
                     RequestBytes = "request_bytes" (Request) -> (PromiseBytes), Effectful, Conservative;];
                 WebBodyJson = "web_body_json" [ResponseJson = "response_json" (Response) -> (PromiseJson), Effectful, Conservative;
@@ -435,6 +441,9 @@ macro_rules! intrinsic_catalog {
                 WebServeSchemeOther = "web_serve_scheme_other" [ServeSchemeOther = "serve_scheme_other" (Incoming) -> (OptString), Pure, None;];
                 WebStreamsClose = "web_streams_close" ();
                 WebStreamsPending = "web_streams_pending" () -> I32;
+                WebParamsNew = "web_params_new" [ParamsNew = "params_new" (String) -> (SearchParams), Effectful, Conservative;];
+                WebParamsGet = "web_params_get" [ParamsGet = "params_get" (SearchParams, String) -> (NullString), Effectful, Conservative;];
+                WebParamsGetAll = "web_params_get_all" [ParamsGetAll = "params_get_all" (SearchParams, String) -> (StringArray), Effectful, Conservative;];
                 WebUrlAppend = "web_url_append" [UrlAppend = "url_append" (SearchParams, String, String) -> (), Effectful, Conservative;];
                 WebUrlGet = "web_url_get" [UrlGet = "url_get" (Url, Number) -> (String), Effectful, Conservative;];
                 WebUrlNew = "web_url_new" [UrlNew = "url_new" (String, OptString) -> (Url), Throws, Conservative;];

@@ -207,6 +207,7 @@ pub(crate) enum HelperSpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OperandUse {
     RegexSearch(perry_mir::RegexShape),
+    OptionGetters([Option<InstanceId>; 2]),
     Value(ValueCoercion),
     Callback(FunctionTarget),
 }
@@ -294,6 +295,7 @@ pub(crate) enum SiteResolution {
     ObjectSpread(Ty),
     TypedArray(Ty),
     ZeroSizedFieldSet,
+    Literal(&'static perry_hir::ir::Expr),
     UsingCheck,
     CollectionNew(Ty),
     ReadFile {

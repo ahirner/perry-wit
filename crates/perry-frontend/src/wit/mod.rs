@@ -92,7 +92,7 @@ pub struct WorldTypes<'r> {
     constructors: MemberGroup,
     statics: HashMap<String, MemberGroup>,
     methods: IndexMap<String, MemberGroup>,
-    pub(crate) drops: MemberGroup,
+    pub(crate) drops: HashMap<u32, MemberId>,
 }
 
 impl<'r> WorldTypes<'r> {
@@ -125,14 +125,25 @@ impl<'r> WorldTypes<'r> {
             let name = || to_camel_case(f.item_name());
             let group = match f.kind {
                 FunctionKind::Method(id) => Some((id, types.methods.entry(name()).or_default())),
-                FunctionKind::Static(id) => Some((id, types.statics.entry(name()).or_default())),
+                FunctionKind::Static(id)
+                | FunctionKind::AsyncStatic(id)
+                | FunctionKind::StaticGetter(id)
+                | FunctionKind::StaticSetter(id) => {
+                    Some((id, types.statics.entry(name()).or_default()))
+                }
                 FunctionKind::Constructor(id) => Some((id, &mut types.constructors)),
                 _ => None,
             }
-            .filter(|_| {
-                f.params
-                    .iter()
-                    .all(|p| types::supported(resolve, Input::Reference(p.ty)))
+            .and_then(|(owner, members)| {
+                let member = members
+                    .entry(canonical_type(resolve, owner).index() as u32)
+                    .or_default();
+                (!f.kind.is_async()
+                    && f.kind.accessor().is_none()
+                    && f.params
+                        .iter()
+                        .all(|p| types::supported(resolve, Input::Reference(p.ty))))
+                .then_some(member)
             });
             if import.is_some() || group.is_some() {
                 let function = ImportSignature::new(
@@ -151,10 +162,8 @@ impl<'r> WorldTypes<'r> {
                 } else {
                     entry.or_insert(function);
                 }
-                if let Some((owner, members)) = group {
-                    members
-                        .entry(canonical_type(resolve, owner).index() as u32)
-                        .or_insert(id);
+                if let Some(member) = group {
+                    member.get_or_insert(id);
                 }
             }
             bindings.extend(import);
@@ -175,6 +184,39 @@ impl<'r> WorldTypes<'r> {
             }
         }
         (types, bindings)
+    }
+
+    pub(crate) fn absent_static(&self, resource: u32, key: &str) -> bool {
+        if matches!(
+            key,
+            "name"
+                | "length"
+                | "prototype"
+                | "constructor"
+                | "arguments"
+                | "caller"
+                | "apply"
+                | "bind"
+                | "call"
+                | "toString"
+                | "valueOf"
+                | "toLocaleString"
+                | "isPrototypeOf"
+                | "hasOwnProperty"
+                | "propertyIsEnumerable"
+                | "__proto__"
+                | "__defineGetter__"
+                | "__defineSetter__"
+                | "__lookupGetter__"
+                | "__lookupSetter__"
+        ) {
+            return false;
+        }
+        self.drops.contains_key(&resource)
+            && !self
+                .statics
+                .get(key)
+                .is_some_and(|members| members.contains_key(&resource))
     }
 
     pub(crate) fn foreign(&self) -> &HashMap<String, Foreign<'r>> {
@@ -239,7 +281,8 @@ impl MemberId {
     }
 }
 
-pub(crate) type MemberGroup = HashMap<u32, MemberId>;
+/// A declared member can lack a callable import binding.
+type MemberGroup = HashMap<u32, Option<MemberId>>;
 
 #[derive(Clone, Copy)]
 pub(crate) enum MemberGroupId {
@@ -249,11 +292,10 @@ pub(crate) enum MemberGroupId {
 
 impl MemberGroupId {
     pub(crate) fn member(self, world: &WorldTypes, owner: u32) -> Option<MemberId> {
-        let group = match self {
-            Self::Method(id) => world.methods.get_index(id)?.1,
-            Self::Drop => &world.drops,
-        };
-        group.get(&owner).copied()
+        match self {
+            Self::Method(id) => *world.methods.get_index(id)?.1.get(&owner)?,
+            Self::Drop => world.drops.get(&owner).copied(),
+        }
     }
 }
 
@@ -307,6 +349,7 @@ impl<'h> BoundMember<'h> {
         group
             .get(&decls.resource(ctx, crate::shapes::TypeName::new(ctx, class.into()))?)
             .copied()
+            .flatten()
             .map(Self::Static)
     }
 }
