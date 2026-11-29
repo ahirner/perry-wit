@@ -9,7 +9,7 @@ struct Url {
 }
 
 impl Url {
-    fn new(serialized: *mut u8, standalone: bool) -> *mut u8 {
+    fn allocate(serialized: *mut u8, standalone: bool) -> *mut u8 {
         let owner = perry_rt_sys::object!(Url; serialized);
         // SAFETY: serialized is the only traced field.
         unsafe {
@@ -132,7 +132,7 @@ pub(crate) extern "C" fn web_url_new(input: *mut u8, base: *mut u8) -> *mut u8 {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid HTTP(S) URL");
         return core::ptr::null_mut();
     };
-    Url::new(href, false)
+    Url::allocate(href, false)
 }
 
 /// Read a declared URL field: href, protocol, pathname, username, password, hash,
@@ -262,7 +262,7 @@ pub(crate) extern "C" fn web_params_new(input: *mut u8) -> *mut u8 {
         Some(rest) => from_bytes(rest),
         None => input,
     };
-    Url::new(serialized, true)
+    Url::allocate(serialized, true)
 }
 
 fn pairs(query: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
