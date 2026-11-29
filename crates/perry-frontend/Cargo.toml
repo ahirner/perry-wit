@@ -7,7 +7,6 @@ description = "TypeScript module resolution, specialization and lowering to Perr
 
 [dependencies]
 bit-set = "0.11"
-perry-abi.workspace = true
 perry-mir.workspace = true
 perry-hir.workspace = true
 perry-parser.workspace = true

@@ -33,7 +33,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .receiver(object)?
                 .member(self.shapes.decls.world, ty.deref(ctx).key())
         }) {
-            return self.resource_call(ctx, member, Some(receiver), args, byte_offset);
+            return self.resource_call(ctx, member, Some(receiver), args);
         }
         let method = method.ok_or_else(|| {
             unsupported!("computed method or element calls are not supported yet")

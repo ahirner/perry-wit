@@ -3,6 +3,9 @@ use super::*;
 use crate::engine::types::WitView;
 use perry_mir::{ForeignOp, Phase};
 
+/// `Number.MAX_SAFE_INTEGER`: 64-bit import arguments accept integer literals up to this magnitude.
+const MAX_SAFE_INTEGER: u64 = (1 << 53) - 1;
+
 pub(super) fn wrapper<'h>(
     ctx: &mut Context,
     shapes: &mut Shapes<'h>,
@@ -96,9 +99,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         member: crate::wit::MemberId,
         receiver: Option<Value>,
         args: &'s [Expr],
-        offset: Option<u32>,
     ) -> Result<Option<Value>> {
-        self.import_call(ctx, member, args, CallKind::Resource(receiver), offset)
+        self.import_call(ctx, member, args, CallKind::Resource(receiver))
     }
 
     pub(super) fn import_call(
@@ -107,7 +109,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         member: crate::wit::MemberId,
         args: &'s [Expr],
         kind: CallKind,
-        offset: Option<u32>,
     ) -> Result<Option<Value>> {
         let (binding, signature) = member.binding(self.shapes.decls.world)?;
         let mut params = signature
@@ -132,15 +133,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             );
         }
         let resource_method = matches!(kind, CallKind::Resource(_));
-        for (index, (arg, &wit)) in args.iter().zip(params).enumerate() {
+        for (arg, &wit) in args.iter().zip(params) {
             let ty = if resource_method && let Some(result) = wit.result() {
                 self.shapes.resource_result_type(ctx, wit, result)?
             } else {
                 self.shapes.wit_carrier(wit, WitView::Input)?
             };
-            let value = if matches!(arg, Expr::Integer(_) | Expr::Number(_))
+            let value = if let &Expr::Integer(n) = arg
                 && let Some(integer) = wit.integer().filter(|i| i.bits() == 64)
-                && let Some(n) = self.shapes.locations.integer_argument(offset, index)
+                && n.unsigned_abs() <= MAX_SAFE_INTEGER
                 && (integer.signed() || n >= 0)
             {
                 use pliron::utils::apint::{APInt, bw};
