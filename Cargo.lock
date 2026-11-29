@@ -1401,6 +1401,7 @@ version = "0.1.0"
 dependencies = [
  "bit-set",
  "indexmap",
+ "perry-abi 0.1.0",
  "perry-contract",
  "perry-hir",
  "perry-mir",

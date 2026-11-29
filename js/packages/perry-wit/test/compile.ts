@@ -38,6 +38,27 @@ test("compileCore exports raw TypeScript functions", async () => {
   assert.equal((exports.seven as () => number)(), 7);
 });
 
+test("64-bit WIT imports accept safe integer literals in the declared domain", async () => {
+  const wit = `package test:integers;
+    interface sink { type offset = u64; write: func(at: offset, delta: s64) -> u64; }
+    world app { import sink; export run: func(n: f64) -> u64; }`;
+  const program = (offset: string) => `import { write } from 'test:integers/sink';
+    export function run(n: number) { return write(${offset}, -9007199254740991); }`;
+  const compiler = await Compiler.load();
+  const { core } = compiler.compile({ source: program("9007199254740991"), wit, coreOnly: true });
+  const instance = new WebAssembly.Instance(new WebAssembly.Module(core), {
+    "test:integers/sink": { write: (at: bigint, delta: bigint) => {
+      assert.equal(at, 9007199254740991n);
+      assert.equal(delta, -9007199254740991n);
+      return at;
+    } },
+  });
+  assert.equal((instance.exports.run as (n: number) => bigint)(0), 9007199254740991n);
+  for (const offset of ["-1", "0.5", "9007199254740990.5", "1e-400", "9007199254740992", "n", "1 + 1", "Number.MAX_SAFE_INTEGER"]) {
+    assert.throws(() => compiler.compile({ source: program(offset), wit }), /type-mismatch/);
+  }
+});
+
 test("resolves supplied modules and WIT dependencies", async () => {
   const { component } = await compile({
     source: { path: "src/main.ts", contents: "import { twice } from './math.js'; export function run(n: number): number { return twice(n); }" },

@@ -268,7 +268,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     None
                 };
                 return self
-                    .resource_call(ctx, id, receiver, args)
+                    .resource_call(ctx, id, receiver, args, Some(offset))
                     .map_err(|error| self.shapes.annotate_call(error, offset));
             }
             (

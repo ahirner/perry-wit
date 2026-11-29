@@ -521,10 +521,22 @@ impl<'s> FunctionBuilder<'s, '_> {
                     return Ok(Some(self.intrinsic(ctx, op, vec![path])));
                 }
                 Some(Imported::Foreign(signature)) => {
-                    return self.import_call(ctx, signature, args, foreign::CallKind::Function);
+                    return self.import_call(
+                        ctx,
+                        signature,
+                        args,
+                        foreign::CallKind::Function,
+                        Some(byte_offset),
+                    );
                 }
                 _ if let Some(signature) = self.shapes.decls.world.function(name) => {
-                    return self.import_call(ctx, signature, args, foreign::CallKind::Function);
+                    return self.import_call(
+                        ctx,
+                        signature,
+                        args,
+                        foreign::CallKind::Function,
+                        Some(byte_offset),
+                    );
                 }
                 _ => {}
             }

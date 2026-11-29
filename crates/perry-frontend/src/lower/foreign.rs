@@ -96,8 +96,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         member: crate::wit::MemberId,
         receiver: Option<Value>,
         args: &'s [Expr],
+        offset: Option<u32>,
     ) -> Result<Option<Value>> {
-        self.import_call(ctx, member, args, CallKind::Resource(receiver))
+        self.import_call(ctx, member, args, CallKind::Resource(receiver), offset)
     }
 
     pub(super) fn import_call(
@@ -106,6 +107,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         member: crate::wit::MemberId,
         args: &'s [Expr],
         kind: CallKind,
+        offset: Option<u32>,
     ) -> Result<Option<Value>> {
         let (binding, signature) = member.binding(self.shapes.decls.world)?;
         let mut params = signature
@@ -130,13 +132,25 @@ impl<'s> FunctionBuilder<'s, '_> {
             );
         }
         let resource_method = matches!(kind, CallKind::Resource(_));
-        for (arg, &wit) in args.iter().zip(params) {
+        for (index, (arg, &wit)) in args.iter().zip(params).enumerate() {
             let ty = if resource_method && let Some(result) = wit.result() {
                 self.shapes.resource_result_type(ctx, wit, result)?
             } else {
                 self.shapes.wit_carrier(wit, WitView::Input)?
             };
-            let value = if resource_method
+            let value = if matches!(arg, Expr::Integer(_) | Expr::Number(_))
+                && let Some(integer) = wit.integer().filter(|i| i.bits() == 64)
+                && let Some(n) = self.shapes.locations.integer_argument(offset, index)
+                && (integer.signed() || n >= 0)
+            {
+                use pliron::utils::apint::{APInt, bw};
+                let literal = IntegerAttr::new(
+                    perry_mir::integer_type(ctx, integer),
+                    APInt::from_u64(n as u64, bw(64)),
+                );
+                let constant = self.emit_value(ConstantOp::new(ctx, Box::new(literal)), ctx);
+                self.bigint_view(ctx, constant)
+            } else if resource_method
                 && matches!(arg, Expr::Undefined)
                 && absence(ctx, ty).is_some_and(|states| states.admits_null())
             {

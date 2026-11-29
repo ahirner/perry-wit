@@ -11,6 +11,24 @@ use swc_ecma_visit::{Visit, VisitWith};
 
 const NON_NULL: &str = "\0perry_non_null";
 
+fn exact_integer(number: &ast::Number) -> Option<i64> {
+    use perry_abi::number::{DecimalSyntax, scan_decimal};
+    const MAX_SAFE_INTEGER: f64 = ((1u64 << 53) - 1) as f64;
+    if number.value.fract() != 0.0 || number.value.abs() > MAX_SAFE_INTEGER {
+        return None;
+    }
+    let raw = number.raw.as_deref()?;
+    if raw.contains('.') || raw.contains("e-") || raw.contains("E-") {
+        // A fractional token can round to a safe integer in binary64.
+        let digits = raw.replace('_', "");
+        let token = scan_decimal::<true>(digits.as_bytes(), DecimalSyntax::Prefix).ok()?;
+        return token
+            .decimal
+            .finish_i64(token.mantissa, false, token.exponent);
+    }
+    Some(number.value as i64)
+}
+
 pub(crate) fn has_source_offset(offset: u32) -> bool {
     offset != 0
 }
@@ -88,6 +106,7 @@ pub(crate) struct Locations<'s> {
     files: Vec<SourceFile<'s>>,
     functions: HashMap<String, FunctionInfo>,
     calls: HashMap<u32, Span>,
+    integer_arguments: HashMap<(Span, usize), i64>,
     members: HashMap<u32, Span>,
     pattern_keys: HashMap<u32, Span>,
     types: HashMap<String, Span>,
@@ -98,6 +117,30 @@ pub(crate) struct Locations<'s> {
 }
 
 impl<'s> Locations<'s> {
+    pub(crate) fn integer_argument(&self, call: Option<u32>, index: usize) -> Option<i64> {
+        self.integer_arguments
+            .get(&(*self.calls.get(&call?)?, index))
+            .copied()
+    }
+
+    fn record_integer_arguments(&mut self, call: Span, args: &[ast::ExprOrSpread]) {
+        for (index, arg) in args
+            .iter()
+            .enumerate()
+            .filter(|(_, arg)| arg.spread.is_none())
+        {
+            let (sign, expr) = match arg.expr.unwrap_parens() {
+                ast::Expr::Unary(u) if u.op == ast::UnaryOp::Minus => (-1, u.arg.unwrap_parens()),
+                expr => (1, expr),
+            };
+            if let ast::Expr::Lit(ast::Lit::Num(n)) = expr
+                && let Some(value) = exact_integer(n)
+            {
+                self.integer_arguments.insert((call, index), sign * value);
+            }
+        }
+    }
+
     pub(crate) fn bind_expression(&mut self, expr: &mut ast::Expr) {
         use swc_common::util::take::Take;
         if expr.span().is_dummy() {
@@ -506,6 +549,8 @@ impl<'s> Locations<'s> {
                         _ => call.span.lo,
                     };
                     // Native calls use the call start, ordinary methods use the member token.
+                    self.locations
+                        .record_integer_arguments(call.span, &call.args);
                     self.locations.calls.insert(call.span.lo.0, call.span);
                     self.locations.calls.insert(token.0, call.span);
                 }
@@ -530,6 +575,9 @@ impl<'s> Locations<'s> {
             }
             fn visit_new_expr(&mut self, new_expr: &ast::NewExpr) {
                 if new_expr.span.lo.0 != 0 {
+                    if let Some(args) = &new_expr.args {
+                        self.locations.record_integer_arguments(new_expr.span, args);
+                    }
                     self.locations
                         .calls
                         .insert(new_expr.span.lo.0, new_expr.span);
