@@ -12,11 +12,12 @@
 //! `perry_exit`), and `process.exit` unwinds with status 5 directly to the export boundary.
 use crate::{
     exception::{
-        ERROR, EXIT, KIND, REFERENCE_ERROR, SYNTAX_ERROR, TAG, TAG_BOOLEAN, TAG_JSON, TAG_NULL,
-        TAG_NUMBER, TAG_STRING, TAG_UNDEFINED, TYPE_ERROR, VALUE,
+        EXIT, KIND, TAG, TAG_BOOLEAN, TAG_JSON, TAG_NULL, TAG_NUMBER, TAG_STRING, TAG_UNDEFINED,
+        VALUE,
     },
     host::{self, BLOCKED, DROPPED, EVENT_FUTURE_READ, EVENT_STREAM_WRITE},
     instance::instance_state,
+    layout::exception::error_stem,
     region::current,
 };
 
@@ -620,7 +621,9 @@ unsafe fn print_uncaught(status: u32, exception: *mut u8) {
 #[inline(never)]
 unsafe fn describe(text: &mut Bytes, status: u32, exception: *mut u8) {
     if exception.is_null() {
-        push_error_name(text, status);
+        // Statuses without a native error kind print as a plain `Error`.
+        text.push_str(error_stem(status).unwrap_or(""));
+        text.push_str("Error");
         return;
     }
     // SAFETY: exception objects have the layout of crate::exception.
@@ -635,16 +638,10 @@ unsafe fn describe(text: &mut Bytes, status: u32, exception: *mut u8) {
         // SAFETY: tag says the slot holds a string.
         unsafe { crate::string::bytes(value as usize as *mut u8) }
     };
-    match (kind, tag) {
-        (
-            TYPE_ERROR..=ERROR
-            | REFERENCE_ERROR
-            | SYNTAX_ERROR
-            | crate::exception::SUPPRESSED_ERROR
-            | perry_abi::layout::exception::INVALID_CHARACTER_ERROR,
-            _,
-        ) => {
-            push_error_name(text, kind);
+    match (error_stem(kind), tag) {
+        (Some(stem), _) => {
+            text.push_str(stem);
+            text.push_str("Error");
             let message = string(value);
             if !message.is_empty() {
                 text.push_str(": ");
@@ -695,31 +692,6 @@ unsafe fn describe(text: &mut Bytes, status: u32, exception: *mut u8) {
         (_, TAG_STRING) => text.extend_from_slice(string(value)),
         _ => text.push_str("exception"),
     }
-}
-
-/// The constructor name of an `Error` status.
-fn push_error_name(text: &mut Bytes, status: u32) {
-    if status == perry_abi::layout::exception::INVALID_CHARACTER_ERROR {
-        text.push_str("InvalidCharacterError");
-        return;
-    }
-    if status == crate::exception::SUPPRESSED_ERROR {
-        text.push_str("SuppressedError");
-        return;
-    }
-    const PREFIXES: &str = "TypeRangeReferenceSyntax";
-    // Packed byte ranges keep the lookup free of relocations in small linked modules.
-    const STARTS: u64 = 0x1209000000040000;
-    const SIZES: u64 = 0x609000000050400;
-    let shift = if status < 8 { status * 8 } else { 0 };
-    let start = ((STARTS >> shift) & 255) as usize;
-    let size = ((SIZES >> shift) & 255) as usize;
-    // SAFETY: every packed range selects an ASCII prefix from PREFIXES.
-    let prefix = unsafe {
-        core::str::from_utf8_unchecked(PREFIXES.as_bytes().get_unchecked(start..start + size))
-    };
-    text.push_str(prefix);
-    text.push_str("Error");
 }
 
 fn push_digits(text: &mut Bytes, mut value: u64, width: usize) {

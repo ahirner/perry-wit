@@ -108,6 +108,7 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
             if (which === 3) String.fromCodePoint(1114112);
             if (which === 4) new Uint8Array(-1);
             if (which === 5) Temporal.Instant.from('bad');
+            if (which === 6) atob('!');
             return 'unexpected success';
         }
     "#;
@@ -126,6 +127,7 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
         (3.0, "RangeError", "Invalid Unicode scalar value"),
         (4.0, "RangeError", "Invalid typed array length"),
         (5.0, "RangeError", "Invalid time value for Temporal"),
+        (6.0, "InvalidCharacterError", "Invalid character"),
     ] {
         assert_eq!(
             run.call(&mut store, (which,))?.0,
@@ -202,6 +204,7 @@ async fn uncaught_values_and_fetch_errors_preserve_boundaries() -> Result<()> {
                 try { await fetch('http://refused.invalid/'); } catch (e) {}
                 throw new Error('later failure');
             }
+            if (which === 12) atob('!');
             await Promise.all([fetch('http://refused.invalid/doc.json')]);
             return 'unexpected success';
         }
@@ -247,6 +250,7 @@ async fn uncaught_values_and_fetch_errors_preserve_boundaries() -> Result<()> {
             11.0,
             "TypeError: fetch failed: connection-refused: http://refused.invalid/doc.json",
         ),
+        (12.0, "InvalidCharacterError: Invalid character"),
     ] {
         let (mut store, instance, output) =
             instantiate_compiled(&engine, &component, &linker).await?;

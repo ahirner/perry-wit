@@ -98,7 +98,9 @@ where
 }
 
 pub use aggregates::{function_values, functions, operations, reachable_functions};
-pub use attrs::{Absence, BinaryKind, CompareKind, ErrorKind, FieldOrder, NumericConstant, Tier};
+pub use attrs::{
+    Absence, BinaryKind, CompareKind, ErrorKind, ErrorStatuses, FieldOrder, NumericConstant, Tier,
+};
 pub use calls::{
     AsyncCallOp, AwaitOp, CallOp, TimerOp, is_async, is_exported, set_async, set_exported,
 };

@@ -188,19 +188,11 @@ exception_extract! {
 /// `error.name`: the constructor's name of an `Error` object (thrown values have none).
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_exception_name(exception: *mut u8) -> *mut u8 {
-    use perry_rt_sys::layout::exception::{ERROR, RANGE_ERROR, REFERENCE_ERROR, SYNTAX_ERROR};
-    from_static(match parts(exception).0 {
-        TYPE_ERROR => perry_rt_sys::static_text!("TypeError"),
-        RANGE_ERROR => perry_rt_sys::static_text!("RangeError"),
-        ERROR => perry_rt_sys::static_text!("Error"),
-        REFERENCE_ERROR => perry_rt_sys::static_text!("ReferenceError"),
-        perry_rt_sys::layout::exception::SUPPRESSED_ERROR => {
-            perry_rt_sys::static_text!("SuppressedError")
-        }
-        SYNTAX_ERROR => perry_rt_sys::static_text!("SyntaxError"),
-        perry_rt_sys::layout::exception::INVALID_CHARACTER_ERROR => {
-            perry_rt_sys::static_text!("InvalidCharacterError")
-        }
-        _ => perry_rt_sys::static_text!(""),
-    })
+    let mut name = crate::runtime::Buffer::new();
+    if let Some(stem) = perry_rt_sys::layout::exception::error_stem(parts(exception).0) {
+        name.extend_from_slice(stem.as_bytes());
+        name.extend_from_slice(b"Error");
+    }
+    // SAFETY: a UTF-8 stem and suffix.
+    unsafe { name.into_string() }
 }

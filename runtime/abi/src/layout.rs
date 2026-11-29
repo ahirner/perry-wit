@@ -183,6 +183,74 @@ pub mod exception {
     pub const TAG_BOOLEAN: u32 = 2;
     pub const TAG_STRING: u32 = 3;
     pub const TAG_BIGINT: u32 = 4;
+
+    /// The native error kinds, by ascending status: exception objects of these statuses are
+    /// `Error`s with a message, named by this stem and `Error`. `true` marks `DOMException`s.
+    pub const NATIVE_ERRORS: [(u32, &str, bool); 7] = [
+        (TYPE_ERROR, "Type", false),
+        (RANGE_ERROR, "Range", false),
+        (ERROR, "", false),
+        (REFERENCE_ERROR, "Reference", false),
+        (SYNTAX_ERROR, "Syntax", false),
+        (SUPPRESSED_ERROR, "Suppressed", false),
+        (INVALID_CHARACTER_ERROR, "InvalidCharacter", true),
+    ];
+    /// The statuses of [NATIVE_ERRORS] as bits, and of its `DOMException`s.
+    pub const ERRORS: u32 = statuses(false);
+    pub const DOM_EXCEPTIONS: u32 = statuses(true);
+
+    const fn statuses(only_dom_exceptions: bool) -> u32 {
+        let (mut bits, mut rest) = (0, NATIVE_ERRORS.as_slice());
+        while let [(status, _, dom_exception), tail @ ..] = rest {
+            assert!(bits >> *status == 0, "native error statuses must ascend");
+            bits |= ((*dom_exception || !only_dom_exceptions) as u32) << *status;
+            rest = tail;
+        }
+        bits
+    }
+
+    /// Whether `status` is one of the `statuses` bits.
+    pub const fn is(statuses: u32, status: u32) -> bool {
+        status < u32::BITS && (statuses >> status) & 1 != 0
+    }
+
+    /// The stem of the name of the native error kind of `status`.
+    pub fn error_stem(status: u32) -> Option<&'static str> {
+        if !is(ERRORS, status) {
+            return None;
+        }
+        // Rows ascend by status, so the row of `status` counts the statuses below it.
+        let row = (ERRORS & ((1 << status) - 1)).count_ones() as usize;
+        let (stems, ends) = &STEMS;
+        // SAFETY: a row's stem spans from the end of the previous stem to its own end.
+        unsafe {
+            let (start, end) = (*ends.get_unchecked(row), *ends.get_unchecked(row + 1));
+            let stem = stems.get_unchecked(usize::from(start)..usize::from(end));
+            Some(core::str::from_utf8_unchecked(stem))
+        }
+    }
+
+    /// The [NATIVE_ERRORS] stems in one array without relocations, and where each ends.
+    const STEMS: ([u8; STEM_BYTES], [u8; NATIVE_ERRORS.len() + 1]) = {
+        let (mut stems, mut ends) = ([0; STEM_BYTES], [0; NATIVE_ERRORS.len() + 1]);
+        let mut row = 0;
+        while row < NATIVE_ERRORS.len() {
+            let (stem, start) = (NATIVE_ERRORS[row].1.as_bytes(), ends[row] as usize);
+            let (_, free) = stems.split_at_mut(start);
+            free.split_at_mut(stem.len()).0.copy_from_slice(stem);
+            ends[row + 1] = (start + stem.len()) as u8;
+            row += 1;
+        }
+        (stems, ends)
+    };
+    const STEM_BYTES: usize = {
+        let (mut bytes, mut rest) = (0, NATIVE_ERRORS.as_slice());
+        while let [(_, stem, _), tail @ ..] = rest {
+            (bytes, rest) = (bytes + stem.len(), tail);
+        }
+        assert!(bytes <= u8::MAX as usize, "stem ends must fit a byte");
+        bytes
+    };
 }
 
 pub mod foreign {
