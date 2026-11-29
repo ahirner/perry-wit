@@ -12,7 +12,7 @@ A narrowed read of a property or global that another reference or call has since
 
 - Interfaces, type aliases and object literals compile to records with fixed field offsets. Types with the same fields share a layout, while classes and recursive types receive dedicated layouts.
 - Records keep their declared fields, and prototype mutation is rejected. `Record<string, V>` dictionaries accept new keys, and `delete` removes dictionary keys and optional properties.
-- An empty object, including `const object: any = {}`, becomes a dictionary when every write stores the same value type. Writes through local aliases, branches and loops count. An object that escapes, or whose writes store different types, needs a type annotation.
+- A non-reassigned empty object local (`const object = {}` or `const object: any = {}`) becomes a dictionary when every write stores the same value type (primitive when read). Writes through local aliases, branches and loops count. An empty object that escapes or stores different value types needs an explicit annotation such as `Record<string, V>` (which admits optionals and value unions). An unwritten `{}` remains an empty record.
 - Unions of literals, records and WIT variants narrow through `typeof`, equality and discriminant properties.
 - In JavaScript files, a named property proven absent from an imported WIT resource constructor reads as `undefined`. TypeScript files diagnose the missing property. Optional WIT input fields accept `undefined` as `none`.
 - Classes exported inside a WIT interface object adapt directly to exported WIT resources, keeping each instance alive until the host drops its canonical handle and running `[Symbol.dispose]()` on drop when defined.
@@ -36,7 +36,7 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 
 ## Regular Expressions
 
-- Regular expressions require compile-time constant patterns and flags (regex literals or `RegExp` calls with string literal arguments) and compile to search bytecode.
+- Regular expressions require compile-time constant patterns and flags (regex literals or `RegExp` calls with string literal arguments) and compile to finite-automaton search tables.
 - `test`, `exec`, `match`, `search`, `split`, `replace` and `replaceAll` support named capture groups (`.groups` on `exec` and non-global `match`), `$<name>` replacement templates and synchronous replacement callbacks.
 
 ## JSON
@@ -61,8 +61,8 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 
 - An `async` function runs eagerly until its first suspension. Awaiting an already settled promise continues inline. Resolving a `Promise` with another `Promise` is a compile error.
 - Waiting tasks resume from WASI 0.3 callbacks, so continuation order across distinct host events follows the host scheduler. Observers of the same promise resume in registration order.
-- Commands (`wasi:cli/run`) drain pending timers and external async operations before exiting. Library exports cancel lingering detached tasks and trap if unresolved background work remains at return.
-- `ReadableStream` supports default readers (`getReader()`), `for await` loops, BYOB readers (`getReader({ mode: "byob" })` with `read(view, { min })` into a caller-provided `Uint8Array`) and explicit cancellation. `for await` over a byte stream releases the reader lock and cancels the stream when the loop exits early. Releasing a reader lock rejects pending reads while keeping buffered chunks for the next reader.
+- Commands (`wasi:cli/run`) drain pending timers and external async operations before exiting. Async library exports cancel lingering detached tasks at return. An existing rejection takes precedence, and cancellation otherwise fails the export through a compatible WIT error channel or traps.
+- `ReadableStream` supports default readers (`getReader()`), `for await` loops, BYOB readers (`getReader({ mode: "byob" })` with `read(view, { min })` into a caller-provided `Uint8Array`) and explicit cancellation. `for await` over a byte stream releases the reader lock and cancels the stream when the loop exits early. Releasing a reader lock rejects pending reads while keeping buffered chunks (and, for BYOB readers, in-flight bytes) for the next reader.
 
 ## Numbers
 
