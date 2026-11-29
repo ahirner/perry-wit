@@ -1,10 +1,38 @@
 //! The declared HTTP(S) URL subset. A linked search-params value retains its URL owner.
-use crate::{Buffer, TYPE_ERROR, alloc, bytes, from_static, helper};
+use crate::{Buffer, TYPE_ERROR, alloc, bytes, from_bytes, from_static, helper};
 use perry_rt_sys::adopt;
 
 #[repr(C)]
 struct Url {
-    href: *mut u8,
+    serialized: *mut u8,
+    standalone: bool,
+}
+
+impl Url {
+    fn new(serialized: *mut u8, standalone: bool) -> *mut u8 {
+        let owner = perry_rt_sys::object!(Url; serialized);
+        // SAFETY: serialized is the only traced field.
+        unsafe {
+            owner.write(Self {
+                serialized,
+                standalone,
+            });
+        }
+        owner.cast()
+    }
+
+    fn query_parts(&self) -> (&'static [u8], &'static [u8], &'static [u8]) {
+        let serialized = text(self.serialized);
+        if self.standalone {
+            return (&[], serialized, &[]);
+        }
+        let p = parts(serialized);
+        (
+            &serialized[..p.query],
+            serialized.get(p.query + 1..p.hash).unwrap_or_default(),
+            &serialized[p.hash..],
+        )
+    }
 }
 
 fn url(value: *mut u8) -> &'static mut Url {
@@ -104,19 +132,14 @@ pub(crate) extern "C" fn web_url_new(input: *mut u8, base: *mut u8) -> *mut u8 {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid HTTP(S) URL");
         return core::ptr::null_mut();
     };
-    let object = perry_rt_sys::object!(Url; href);
-    // SAFETY: fresh owner with one traced string field.
-    unsafe {
-        object.write(Url { href });
-    }
-    object.cast()
+    Url::new(href, false)
 }
 
 /// Read a declared URL field: href, protocol, pathname, username, password, hash,
 /// search, host, hostname, port or origin.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn web_url_get(value: *mut u8, field: f64) -> *mut u8 {
-    let href = url(value).href;
+    let href = url(value).serialized;
     if field == 0.0 {
         return href;
     }
@@ -175,7 +198,7 @@ pub(crate) extern "C" fn web_url_get(value: *mut u8, field: f64) -> *mut u8 {
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn web_url_set_pathname(value: *mut u8, pathname: *mut u8) {
     let object = url(value);
-    let href = text(object.href);
+    let href = text(object.serialized);
     let p = parts(href);
     let path = text(pathname);
     let mut joined = Buffer::new();
@@ -192,7 +215,7 @@ pub(crate) extern "C" fn web_url_set_pathname(value: *mut u8, pathname: *mut u8)
     }
     joined.extend_from_slice(&href[p.query..]);
     if let Some(href) = normalize(joined.as_slice()) {
-        object.href = href;
+        object.serialized = href;
     }
 }
 
@@ -213,7 +236,7 @@ fn encode(out: &mut Buffer, input: &[u8], form: bool) {
     }
 }
 
-fn decode_form(input: &[u8], output: &mut Buffer) {
+fn decode_form(input: &[u8]) -> *mut u8 {
     let hex = |b: u8| (b as char).to_digit(16).map(|v| v as u8);
     let mut decoded = Buffer::new();
     let mut at = 0;
@@ -229,40 +252,70 @@ fn decode_form(input: &[u8], output: &mut Buffer) {
             at += 1;
         }
     }
-    for chunk in decoded.as_slice().utf8_chunks() {
-        encode(output, chunk.valid().as_bytes(), true);
-        if !chunk.invalid().is_empty() {
-            encode(output, "�".as_bytes(), true);
-        }
-    }
+    perry_rt_sys::from_utf8_lossy(decoded.as_slice(), false)
 }
 
-/// Append through a linked URLSearchParams view, applying form serialization to the query.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn web_params_new(input: *mut u8) -> *mut u8 {
+    let query = text(input);
+    let serialized = match query.strip_prefix(b"?") {
+        Some(rest) => from_bytes(rest),
+        None => input,
+    };
+    Url::new(serialized, true)
+}
+
+fn pairs(query: &[u8]) -> impl Iterator<Item = (&[u8], &[u8])> {
+    query
+        .split(|&b| b == b'&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let end = pair.iter().position(|&b| b == b'=').unwrap_or(pair.len());
+            (&pair[..end], pair.get(end + 1..).unwrap_or_default())
+        })
+}
+
+fn values(owner: &Url, name: *mut u8) -> impl Iterator<Item = *mut u8> {
+    let (_, query, _) = owner.query_parts();
+    let name = text(name);
+    pairs(query)
+        .filter(move |(key, _)| text(decode_form(key)) == name)
+        .map(|(_, value)| decode_form(value))
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn web_params_get(owner: *mut u8, name: *mut u8) -> *mut u8 {
+    values(url(owner), name)
+        .next()
+        .unwrap_or(core::ptr::null_mut())
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn web_params_get_all(owner: *mut u8, name: *mut u8) -> *mut u8 {
+    perry_rt_sys::array(values(url(owner), name))
+}
+
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn web_url_append(value: *mut u8, name: *mut u8, item: *mut u8) {
-    let object = url(value);
-    let href = text(object.href);
-    let p = parts(href);
+    let owner = url(value);
+    let (prefix, query, suffix) = owner.query_parts();
     let mut joined = Buffer::new();
-    joined.extend_from_slice(&href[..p.query]);
-    joined.push(b'?');
-    if p.query < p.hash {
-        for pair in href[p.query + 1..p.hash]
-            .split(|b| *b == b'&')
-            .filter(|pair| !pair.is_empty())
-        {
-            let end = pair.iter().position(|b| *b == b'=').unwrap_or(pair.len());
-            decode_form(&pair[..end], &mut joined);
-            joined.push(b'=');
-            decode_form(pair.get(end + 1..).unwrap_or_default(), &mut joined);
-            joined.push(b'&');
-        }
+    if !owner.standalone {
+        joined.extend_from_slice(prefix);
+        joined.push(b'?');
+    }
+    for (key, value) in pairs(query) {
+        encode(&mut joined, text(decode_form(key)), true);
+        joined.push(b'=');
+        encode(&mut joined, text(decode_form(value)), true);
+        joined.push(b'&');
     }
     encode(&mut joined, text(name), true);
     joined.push(b'=');
     encode(&mut joined, text(item), true);
-    joined.extend_from_slice(&href[p.hash..]);
-    object.href = view(joined.as_slice());
+    joined.extend_from_slice(suffix);
+    // SAFETY: prefix and suffix are UTF-8 and form serialization produces ASCII.
+    owner.serialized = unsafe { joined.into_string() };
 }
 
 /// Percent-encode Unicode scalar text with the encodeURIComponent character set.

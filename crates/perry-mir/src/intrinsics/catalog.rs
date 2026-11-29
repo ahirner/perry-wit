@@ -435,6 +435,9 @@ macro_rules! intrinsic_catalog {
                 WebServeSchemeOther = "web_serve_scheme_other" [ServeSchemeOther = "serve_scheme_other" (Incoming) -> (OptString), Pure, None;];
                 WebStreamsClose = "web_streams_close" ();
                 WebStreamsPending = "web_streams_pending" () -> I32;
+                WebParamsNew = "web_params_new" [ParamsNew = "params_new" (String) -> (SearchParams), Effectful, Conservative;];
+                WebParamsGet = "web_params_get" [ParamsGet = "params_get" (SearchParams, String) -> (NullString), Effectful, Conservative;];
+                WebParamsGetAll = "web_params_get_all" [ParamsGetAll = "params_get_all" (SearchParams, String) -> (StringArray), Effectful, Conservative;];
                 WebUrlAppend = "web_url_append" [UrlAppend = "url_append" (SearchParams, String, String) -> (), Effectful, Conservative;];
                 WebUrlGet = "web_url_get" [UrlGet = "url_get" (Url, Number) -> (String), Effectful, Conservative;];
                 WebUrlNew = "web_url_new" [UrlNew = "url_new" (String, OptString) -> (Url), Throws, Conservative;];
