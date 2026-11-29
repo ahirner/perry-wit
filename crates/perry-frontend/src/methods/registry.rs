@@ -93,6 +93,8 @@ macro_rules! method_catalog {
                 BytesLength "length"|"byteLength" Upstream Property [] => intrinsic(BytesLength), "takes no arguments";
                 BytesOffset "byteOffset" Upstream Property [] => intrinsic(BytesOffset), "takes no arguments";
                 BytesBuffer "buffer" Upstream Property [] => intrinsic(BytesBuffer), "takes no arguments";
+                BytesToBase64 "toBase64" -> [String] Upstream Method [args:rest] => value(encode_base64(args)), "accepts an optional options object";
+                BytesSetFromBase64 "setFromBase64" -> [ReadWritten] Upstream Method [args:rest] => value(decode_base64(args)), "takes a string and optional options";
                 BytesSubarray "subarray" -> Receiver Upstream Method [args:rest] => intrinsic(BytesSubarray, args, [Number(0.0), Number(f64::INFINITY)], Value), "accepts method arguments";
                 BytesSlice "slice" -> Receiver Always Method [args:rest] => intrinsic(BytesSlice, args, [Number(0.0), Number(f64::INFINITY)], Value), "accepts method arguments";
                 BytesFill "fill" Upstream Method [args:rest] => intrinsic(BytesFill, args, [Number(0.0), Number(0.0), Number(f64::INFINITY)], Receiver), "accepts method arguments";

@@ -1,6 +1,7 @@
 //! Eager MIR construction for specialized TypeScript functions.
 mod aggregates;
 mod array_methods;
+mod base64;
 mod bindings;
 mod builder;
 mod builtins;

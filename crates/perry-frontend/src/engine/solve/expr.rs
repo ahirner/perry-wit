@@ -614,6 +614,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 args,
                 ..
             } => {
+                if hir_compat::is_bytes_from_base64(expr) {
+                    self.eval_args(s, args)?;
+                    return Ok(self.types.named(self.ctx, "Uint8Array"));
+                }
                 if hir_compat::is_response_json(expr) {
                     self.eval_args(s, args)?;
                     return Ok(self.types.named(self.ctx, "Response"));
