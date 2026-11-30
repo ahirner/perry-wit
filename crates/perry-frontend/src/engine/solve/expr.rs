@@ -887,20 +887,20 @@ impl<'h, 'a> Solver<'h, 'a> {
                 args,
                 ..
             } => {
+                let arg_tys = self.eval_args(s, args)?;
                 if hir_compat::is_bytes_from_base64(expr) {
-                    let types = self.eval_args(s, args)?;
-                    self.box_options(s.inst, args, &types, crate::methods::Base64::Decode);
+                    let (index, _) = crate::methods::Base64::Decode.options();
+                    if let Some((option, &ty)) = args.iter().zip(&arg_tys).nth(index) {
+                        self.record_coercion(s.inst, option, ty, Ty::DYNAMIC);
+                    }
                     return Ok(self.types.named(self.ctx, "Uint8Array"));
                 }
                 if hir_compat::is_response_json(expr) {
-                    self.eval_args(s, args)?;
                     return Ok(self.types.named(self.ctx, "Response"));
                 }
                 if hir_compat::is_writable_to_web(expr) {
-                    self.eval_args(s, args)?;
                     return Ok(self.types.named(self.ctx, "WritableStream"));
                 }
-                let arg_tys = self.eval_args(s, args)?;
                 if let Some(obj) = object {
                     let obj_ty = self.eval_expr(s, obj)?;
                     if obj_ty == Ty::BOTTOM {
@@ -915,14 +915,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if let Some(rule) =
                         self.resolve_builtin(s, expr, stripped, method, args.is_empty())
                     {
-                        if let Some(method) = rule.base64() {
-                            self.box_options(s.inst, args, &arg_tys, method);
-                        }
-                        return Ok(self.method_result(
-                            s.inst,
-                            rule.result(),
-                            MethodResultArgs::call(obj_ty, args, &arg_tys, self.hir.sparse_arrays),
-                        ));
+                        return Ok(self.builtin_call_result(s.inst, rule, obj_ty, args, &arg_tys));
                     }
                 }
                 self.check_host_arguments(s, method, &arg_tys, 0)?;

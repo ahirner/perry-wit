@@ -15,13 +15,14 @@ import time
 
 RUNS = 3
 TIMEOUT = 60
+COMPILE_TIMEOUT = 180
 EFFECT_OUTPUTS = {
     "effect": "construct2000=2000 decode20000=20000 ok=20000",
     "effect-equivalence": "comparisons=20000 matches=2857",
 }
 
 
-def execute(command, directory, log):
+def execute(command, directory, log, timeout=TIMEOUT):
     def expired(*_):
         raise TimeoutError
 
@@ -29,7 +30,7 @@ def execute(command, directory, log):
     with log.with_suffix(".stdout").open("w") as stdout, log.with_suffix(".stderr").open("w") as stderr:
         with subprocess.Popen(command, cwd=directory, stdout=stdout, stderr=stderr, start_new_session=True) as process:
             previous = signal.signal(signal.SIGALRM, expired)
-            signal.setitimer(signal.ITIMER_REAL, TIMEOUT)
+            signal.setitimer(signal.ITIMER_REAL, timeout)
             try:
                 _, status, usage = os.wait4(process.pid, 0)
             except TimeoutError:
@@ -43,7 +44,7 @@ def execute(command, directory, log):
     stdout = log.with_suffix(".stdout").read_text(errors="replace")
     stderr = log.with_suffix(".stderr").read_text(errors="replace")
     if timed_out:
-        raise RuntimeError(f"timed out after {TIMEOUT}s\n{stderr}")
+        raise RuntimeError(f"timed out after {timeout}s\n{stderr}")
     if process.returncode:
         reason = f"signal {signal.Signals(-process.returncode).name}" if process.returncode < 0 else f"exit {process.returncode}"
         raise RuntimeError(f"{reason}\n{stderr or stdout}")
@@ -58,7 +59,7 @@ def markdown(report):
     lines = ["## Upstream benchmarks", "",
              f"Perry `{report['revision']}` · Effect `{report['effect_version']}` · Node `{report['node']}` · `{report['wasmtime']}`.", "",
              f"{len(report['results'])}/{report['selected']} benchmarks attempted. {counts}.", "",
-             f"Times are medians of {RUNS} fresh processes. The `compare.sh --full` suite uses upstream internal timings, warmups and stdout verification. Effect workloads use wall-clock time including process startup and check every sample against its expected counts. **W/N < 1 favors Wasmtime**. Ratios require matching outputs and positive timings in every sample. Peak RSS is the maximum whole-process memory in MiB, including runtime/JIT. Each process has a {TIMEOUT}s timeout. An engine stops after its first failure. Summary rows aggregate available values in each column.", "",
+             f"Times are medians of {RUNS} fresh processes. The `compare.sh --full` suite uses upstream internal timings, warmups and stdout verification. Effect workloads use wall-clock time including process startup and check every sample against its expected counts. **W/N < 1 favors Wasmtime**. Ratios require matching outputs and positive timings in every sample. Peak RSS is the maximum whole-process memory in MiB, including runtime/JIT. Compilation has a {COMPILE_TIMEOUT}s timeout. Each execution has a {TIMEOUT}s timeout. An engine stops after its first failure. Summary rows aggregate available values in each column.", "",
              "| Benchmark | Status | Node ms | Wasmtime ms | W/N | Node MiB | Wasmtime MiB |",
              "| --- | --- | ---: | ---: | ---: | ---: | ---: |"]
     table = []
@@ -112,6 +113,7 @@ def main():
         "runs": RUNS,
         "selected": len(selected),
         "timeout_seconds": TIMEOUT,
+        "compile_timeout_seconds": COMPILE_TIMEOUT,
         "results": [],
     }
     for runtime in ("node", "wasmtime"):
@@ -126,7 +128,7 @@ def main():
         errors = {}
         try:
             execute(["perry-wit", str(entry), "--wit", str(wit), "--world", "benchmark", "-o", "benchmark.wasm"],
-                    directory, directory / "compile")
+                    directory, directory / "compile", COMPILE_TIMEOUT)
         except (RuntimeError, OSError) as error:
             errors["compile"] = str(error)
         for run in range(1, RUNS + 1):

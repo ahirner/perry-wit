@@ -173,11 +173,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return Ok(array);
         }
-        if matches!(
-            builtins::hir_intrinsic(expr, true),
-            Some((perry_mir::Intrinsic::JsonBytesNew, _))
-        ) {
-            self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
+        if let Some((op, _)) = builtins::hir_intrinsic(expr, true) {
+            for (i, (arg, &ty)) in args.iter().zip(&arg_tys).enumerate() {
+                if op.takes_json(i) {
+                    self.record_coercion(s.inst, arg, ty, Ty::DYNAMIC);
+                }
+            }
         } else {
             self.check_host_arguments(s, class_name, &arg_tys, byte_offset)?;
         }

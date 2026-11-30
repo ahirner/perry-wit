@@ -41,13 +41,11 @@ impl<'h> Solver<'h, '_> {
         }
         let index = self.index;
         let mut pending = Vec::new();
-        index.regions.of(
-            &index.locals,
-            &index.expressions,
-            body,
-            expressions,
-            &mut |region| pending.push((Some(s.inst), region)),
-        );
+        index
+            .regions
+            .of(&index.expressions, body, expressions, &mut |region| {
+                pending.push((Some(s.inst), region))
+            });
         let mut visited = HashSet::new();
         while let Some(site) = pending.pop() {
             if visited.insert(site) {
@@ -71,9 +69,7 @@ impl<'h> Solver<'h, '_> {
         let mut callee = |instance, template| {
             let body = index.view(template).body;
             let found = &mut |region| call((instance, region));
-            index
-                .regions
-                .of(&index.locals, &index.expressions, body, [], found);
+            index.regions.of(&index.expressions, body, [], found);
         };
         let events = &index.events;
         let boundary = |site| events.partition_point(|&(key, _)| key < (indexed.template, site));

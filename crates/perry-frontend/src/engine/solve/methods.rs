@@ -9,12 +9,15 @@ pub(super) enum Builtin {
 }
 
 impl Builtin {
-    pub(super) fn base64(self) -> Option<crate::methods::Base64> {
+    fn takes_json(self, position: usize) -> bool {
         use crate::methods::Base64;
         match self {
-            Self::Method(Method::BytesToBase64) => Some(Base64::Encode),
-            Self::Method(Method::BytesSetFromBase64) => Some(Base64::Decode),
-            _ => None,
+            Self::Method(Method::BytesToBase64) => position == Base64::Encode.options().0,
+            Self::Method(Method::BytesSetFromBase64) => position == Base64::Decode.options().0,
+            Self::Method(method) => method
+                .intrinsic()
+                .is_some_and(|op| op.takes_json(position + 1)),
+            Self::Inferred(_) => false,
         }
     }
 
@@ -27,17 +30,35 @@ impl Builtin {
 }
 
 impl<'h, 'a> Solver<'h, 'a> {
-    pub(super) fn box_options(
+    pub(super) fn builtin_call_result(
         &mut self,
         inst: InstanceId,
-        args: &[Expr],
+        builtin: Builtin,
+        receiver: Ty,
+        args: &'h [Expr],
         types: &[Ty],
-        method: crate::methods::Base64,
-    ) {
-        let (index, _) = method.options();
-        if let Some((expr, &ty)) = args.get(index).zip(types.get(index)) {
-            self.record_coercion(inst, expr, ty, Ty::DYNAMIC);
+    ) -> Ty {
+        for (i, (arg, &ty)) in args.iter().zip(types).enumerate() {
+            if builtin.takes_json(i) {
+                self.record_coercion(inst, arg, ty, Ty::DYNAMIC);
+            }
         }
+        let mut rule = builtin.result();
+        if let (
+            Builtin::Method(method @ (Method::StringSplit | Method::StringMatch)),
+            [separator],
+            [ty],
+        ) = (builtin, args, types)
+            && let TyKind::Regex(shape) = self.search_pattern(inst, separator, *ty)
+            && matches!(method, Method::StringSplit)
+        {
+            rule = MethodResult::Signature(shape.split().result_kinds());
+        }
+        self.method_result(
+            inst,
+            rule,
+            MethodResultArgs::call(receiver, args, types, self.hir.sparse_arrays),
+        )
     }
 
     pub(super) fn resolve_builtin(
@@ -334,38 +355,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             });
         };
         if let Some(builtin) = builtin {
-            if let Builtin::Method(method) = builtin
-                && let Some(op) = method.intrinsic()
-            {
-                for (i, (arg, &ty)) in args.iter().zip(&arg_tys).enumerate() {
-                    if op.takes_json(i + 1) {
-                        self.record_coercion(s.inst, arg, ty, Ty::DYNAMIC);
-                    }
-                }
-            }
-            if let Some(method) = builtin.base64() {
-                self.box_options(s.inst, args, &arg_tys, method);
-            }
-            let result = if let (
-                Builtin::Method(method @ (Method::StringSplit | Method::StringMatch)),
-                [separator],
-                [ty],
-            ) = (builtin, args, arg_tys.as_slice())
-                && let TyKind::Regex(shape) = self.search_pattern(s.inst, separator, *ty)
-            {
-                if matches!(method, Method::StringSplit) {
-                    MethodResult::Signature(shape.split().result_kinds())
-                } else {
-                    builtin.result()
-                }
-            } else {
-                builtin.result()
-            };
-            return Ok(self.method_result(
-                s.inst,
-                result,
-                MethodResultArgs::call(obj_ty, args, &arg_tys, self.hir.sparse_arrays),
-            ));
+            return Ok(self.builtin_call_result(s.inst, builtin, obj_ty, args, &arg_tys));
         }
         let is_known_js_cb_method = Method::accepts_callback(name)
             || matches!(name, "then" | "catch" | "finally" | "groupBy");

@@ -129,6 +129,7 @@ impl TemplateKind {
 
 pub(crate) struct TemplateView<'h> {
     pub(crate) kind: TemplateKind,
+    pub(super) freezes_objects: bool,
     pub(crate) name: std::borrow::Cow<'h, str>,
     pub(crate) func_id: FuncId,
     pub(crate) params: &'h [Param],
@@ -199,6 +200,7 @@ impl<'h> TemplateView<'h> {
     fn synthetic(kind: TemplateKind, name: &'h str) -> Self {
         Self {
             kind,
+            freezes_objects: matches!(kind, TemplateKind::Builtin(b) if b.action == BoxedBuiltin::Freeze),
             name: name.into(),
             func_id: 0,
             params: &[],
@@ -288,116 +290,25 @@ pub(super) struct SourceRegion {
     pub(super) sites: std::ops::Range<ExprIdx>,
 }
 
-/// Source regions whose writes end narrowing guards. A test is keyed by its expression. A
-/// statement list is keyed by its anchor, the first expression the index scans directly in one of
-/// its statements, which no other list holds directly. A list without an anchor holds no
-/// expression outside its nested lists, so their regions cover its writes.
+/// Source regions whose writes end narrowing guards. Statement slices refer to the indexed HIR.
 #[derive(Default)]
 pub(crate) struct Regions {
     pub(super) rows: IdxVec<RegionId, SourceRegion>,
-    bodies: SiteRows<RegionId>,
+    bodies: Vec<((*const Stmt, usize), RegionId)>,
     tests: SiteRows<RegionId>,
 }
 
-/// What the index scans for a statement outside its nested statement lists: an expression, or
-/// else the lists that hold all of the statement's expressions.
-enum Scanned<'a> {
-    Expression(&'a Expr),
-    Lists([&'a [Stmt]; 3]),
-}
-
-impl<'a> Scanned<'a> {
-    fn of(locals: &hir_compat::Locals<'_>, stmt: &'a Stmt) -> Self {
-        if let Some(branch) = locals.dense_statements(stmt) {
-            return Self::Lists([branch, &[], &[]]);
-        }
-        let expression = match stmt {
-            Stmt::Let { init: value, .. } | Stmt::Return(value, _) => value.as_ref(),
-            Stmt::Throw(value) => Some(value),
-            Stmt::If { condition, .. }
-            | Stmt::While { condition, .. }
-            | Stmt::DoWhile { condition, .. } => Some(condition),
-            Stmt::Switch { discriminant, .. } => Some(discriminant),
-            Stmt::For {
-                init,
-                condition,
-                update,
-                body,
-            } => match condition.as_ref().or(update.as_ref()) {
-                Some(test) => Some(test),
-                None => {
-                    let init = init.as_deref().map(std::slice::from_ref);
-                    return Self::Lists([init.unwrap_or_default(), body, &[]]);
-                }
-            },
-            Stmt::Try {
-                body,
-                catch,
-                finally,
-                ..
-            } => {
-                let catch = catch.as_ref().map(|catch| catch.body.as_slice());
-                let finally = finally.as_deref();
-                return Self::Lists([body, catch.unwrap_or_default(), finally.unwrap_or_default()]);
-            }
-            Stmt::Labeled { body, .. } => {
-                return Self::Lists([std::slice::from_ref(body), &[], &[]]);
-            }
-            Stmt::Break
-            | Stmt::Continue
-            | Stmt::LabeledBreak(_)
-            | Stmt::LabeledContinue(_)
-            | Stmt::ReleaseBoxes(_) => None,
-            other => {
-                let mut first = None;
-                stmt_any_expr(other, &mut |expr| {
-                    first = Some(expr);
-                    true
-                });
-                first
-            }
-        };
-        expression.map_or(Self::Lists([&[]; 3]), Self::Expression)
-    }
-}
-
 impl Regions {
-    fn anchor(
-        locals: &hir_compat::Locals<'_>,
-        expressions: &Expressions<'_>,
-        body: &[Stmt],
-    ) -> Option<ExprIdx> {
-        body.iter()
-            .find_map(|stmt| match Scanned::of(locals, stmt) {
-                Scanned::Expression(expr) => expressions.index(expr),
-                Scanned::Lists(_) => None,
-            })
-    }
-
-    /// Calls `found` with the regions that hold the writes of `body` and of each of `tests`.
     pub(crate) fn of<'t>(
         &self,
-        locals: &hir_compat::Locals<'_>,
         expressions: &Expressions<'_>,
         body: &[Stmt],
         tests: impl IntoIterator<Item = &'t Expr>,
         found: &mut impl FnMut(RegionId),
     ) {
-        match Self::anchor(locals, expressions, body) {
-            Some(anchor) => {
-                if let Some(&region) = self.bodies.get(anchor) {
-                    found(region);
-                }
-            }
-            None => {
-                for stmt in body {
-                    if let Scanned::Lists(lists) = Scanned::of(locals, stmt) {
-                        for list in lists {
-                            self.of(locals, expressions, list, [], found);
-                        }
-                    }
-                }
-            }
+        if !body.is_empty() {
+            let key = (body.as_ptr(), body.len());
+            found(*super::plans::lookup(&self.bodies, key).expect("indexed statement body"));
         }
         for test in tests {
             if let Some(&region) = expressions
@@ -437,7 +348,6 @@ fn reads_arguments_value(expr: &Expr, local: LocalId) -> bool {
 
 #[derive(Default)]
 pub(crate) struct ModuleIndex<'h> {
-    pub(crate) freezes_objects: bool,
     pub(super) regions: Regions,
     /// Whether each arm of an `if` statement falls through, by the statement's condition.
     arms: SiteRows<[bool; 2]>,
@@ -907,10 +817,10 @@ impl<'h> ModuleIndex<'h> {
                 let site = self.expressions.register(index);
                 self.expressions.tuple_positions.set(site, position);
             });
-            if let Some(anchor) = Regions::anchor(&self.locals, &self.expressions, stmts) {
-                let region = self.record_region(owner, start);
-                self.regions.bodies.set(anchor, region);
-            }
+            let region = self.record_region(owner, start);
+            self.regions
+                .bodies
+                .push(((stmts.as_ptr(), stmts.len()), region));
         }
         exits
     }
@@ -930,8 +840,7 @@ impl<'h> ModuleIndex<'h> {
     }
 
     fn scan_expr(&mut self, scan: &mut ScanCtx<'h, '_>, expr: &'h Expr, owner: TemplateId) {
-        self.freezes_objects |=
-            matches!(expr, Expr::ObjectFreeze(_)) || hir_compat::global_receiver(expr);
+        self.views[owner].freezes_objects |= matches!(expr, Expr::ObjectFreeze(_));
         if owner != TemplateId::INIT
             && let Expr::LocalGet(id)
             | Expr::LocalSet(id, _)

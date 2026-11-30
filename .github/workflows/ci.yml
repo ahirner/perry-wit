@@ -160,7 +160,6 @@ jobs:
         authToken: '${{ secrets.CACHIX_AUTH_TOKEN }}'
     - name: Run upstream Perry benchmarks
       id: bench-perry
-      continue-on-error: true
       timeout-minutes: 20
       run: nix run -L .#bench-perry
     - name: Upload benchmark report

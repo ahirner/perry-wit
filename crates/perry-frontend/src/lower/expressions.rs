@@ -389,10 +389,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let radix = self.number_or(ctx, radix.as_deref(), 0.0)?;
                 self.intrinsic(ctx, Intrinsic::ParseInt, vec![text, radix])
             }
-            Expr::Uint8ArrayNew(None) => {
-                let zero = self.number(ctx, 0.0);
-                self.intrinsic(ctx, Intrinsic::BytesNew, vec![zero])
-            }
             Expr::Uint8ArrayNew(Some(source)) => {
                 self.bytes_from(ctx, BytesCreation::Construct, source)?
             }
@@ -467,30 +463,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::TypeOf(value) => {
                 let value = self.expression(ctx, value)?;
                 self.type_of(ctx, value)?
-            }
-            Expr::New {
-                class_name, args, ..
-            } if class_name == "SuppressedError" && self.shapes.is_builtin(expr) => {
-                let mut fields = Vec::new();
-                for index in 0..2 {
-                    let value = match args.get(index) {
-                        Some(expr) => {
-                            let value = self.expression(ctx, expr)?;
-                            self.box_json(ctx, value)
-                        }
-                        None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
-                    };
-                    fields.push(value);
-                }
-                let message = match args.get(2) {
-                    None | Some(Expr::Undefined) => self.string(ctx, ""),
-                    Some(expr) => self.string_operand(ctx, expr)?,
-                };
-                fields.push(message);
-                for expr in args.iter().skip(3) {
-                    self.expression(ctx, expr)?;
-                }
-                self.intrinsic(ctx, Intrinsic::SuppressedNew, fields)
             }
             Expr::ErrorNew(message) => {
                 let message = match message {

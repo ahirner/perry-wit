@@ -255,6 +255,7 @@ impl<'h> ModuleIndex<'h> {
                     .insert(LocalFlags::CHECKED_GLOBAL);
             }
         }
+        idx.regions.bodies.sort_unstable_by_key(|row| row.0);
         idx.events.sort_unstable_by_key(|&(key, _)| key);
         idx.events.dedup_by_key(|row| row.0);
         idx.external_uses.sort_unstable();

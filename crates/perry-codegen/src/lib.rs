@@ -107,7 +107,7 @@ pub fn compile(
     cleanup.add_pass(DCEPass);
     let mut lowered_analyses = AnalysisManager::default();
     lowered_analyses.set_config(PMConfig {
-        verify_after_all: true,
+        verify_after_all: cfg!(debug_assertions),
         ..PMConfig::default()
     });
     while cleanup

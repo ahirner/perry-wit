@@ -183,15 +183,9 @@ impl<'s> Specialization<'s> {
         mut write: impl FnMut(perry_hir::types::LocalId),
     ) {
         let expressions = self.instances.expressions();
-        self.regions.of(
-            &self.instances.locals,
-            expressions,
-            body,
-            tests,
-            &mut |region| {
-                self.writes.locals(region, owner).for_each(&mut write);
-            },
-        );
+        self.regions.of(expressions, body, tests, &mut |region| {
+            self.writes.locals(region, owner).for_each(&mut write);
+        });
     }
     pub(crate) fn closure_value(
         &self,
@@ -268,12 +262,14 @@ pub(crate) fn lower_module<'r>(
     let capture_free = index.capture_free_templates;
     let specialization = Specialization {
         resources: solved.resources,
+        freezes_objects: solved.instances.iter_enumerated().any(|(id, inst)| {
+            solved.live_instances.contains(id.index()) && index.views[inst.template].freezes_objects
+        }),
         templates: index.views,
         function_templates: index.functions,
         regions: index.regions,
         writes: solved.writes,
         bodies,
-        freezes_objects: index.freezes_objects,
         sparse_arrays: source.sparse_arrays || solved.sparse_writes,
         locations: solved.locations,
         dict_reads: solved.dict_reads,

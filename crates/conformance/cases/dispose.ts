@@ -55,3 +55,9 @@ try {
   if (!(error instanceof SuppressedError)) throw error;
   console.log(error.name, error.error === "dispose", error.suppressed === "body");
 }
+
+const failure = new SuppressedError(() => 41, () => 1, "both");
+const handlers: any = Object.create(null);
+handlers.primary = failure.error;
+handlers.secondary = failure.suppressed;
+console.log(handlers.primary() + handlers.secondary());

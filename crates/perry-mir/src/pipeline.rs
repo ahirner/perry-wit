@@ -122,7 +122,7 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     verify_operation(root, ctx)?;
     let mut analyses = AnalysisManager::default();
     analyses.set_config(PMConfig {
-        verify_after_all: true,
+        verify_after_all: cfg!(debug_assertions),
         ..PMConfig::default()
     });
     let mut preparation = Passes::default();

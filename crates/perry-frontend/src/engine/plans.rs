@@ -195,7 +195,7 @@ pub(super) struct Decisions<'h> {
     locals: Pool<LocalPlanSpan, (LocalIdx, super::Storage)>,
 }
 
-fn lookup<K: Ord, V>(rows: &[(K, V)], key: K) -> Option<&V> {
+pub(super) fn lookup<K: Ord, V>(rows: &[(K, V)], key: K) -> Option<&V> {
     let pos = rows.binary_search_by(|r| r.0.cmp(&key)).ok()?;
     rows.get(pos).map(|r| &r.1)
 }

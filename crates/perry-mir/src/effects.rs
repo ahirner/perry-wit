@@ -433,13 +433,13 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
         effects.may_collect |= effects.may_suspend || effects.may_reenter;
         local[index].effects = effects;
     }
-    // A function on a call cycle reaches itself; each recursive invocation allocates again.
-    for (index, local) in local.iter_mut().enumerate() {
-        let callees_of = |function: usize| callees[function].iter().copied();
-        if crate::reachable(callees_of(index), callees_of).contains(&index) {
-            local.recursive = true;
-            local.effects.repeated_allocations |= local.effects.allocates;
-        }
+    for index in pliron_control::graph::components(&callees)
+        .into_iter()
+        .filter(|scc| scc.is_cyclic)
+        .flat_map(|scc| scc.nodes)
+    {
+        local[index].recursive = true;
+        local[index].effects.repeated_allocations |= local[index].effects.allocates;
     }
     Ok(local)
 }

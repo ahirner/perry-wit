@@ -298,7 +298,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if kind == CellKind::Dict && self.dict_reads.insert(loc.index()) {
                 self.facts.mark(Fact::Storage(loc));
             }
-            if idx_ty != Ty::BOTTOM && !kind.accepts_index(idx_ty) {
+            if idx_ty != Ty::BOTTOM && !kind.accepts_index(self.types.widened(idx_ty)) {
                 self.write_loc(loc, Ty::OPEN);
             }
         }

@@ -60,37 +60,70 @@ impl<'s> FunctionBuilder<'s, '_> {
         rhs: Value,
     ) -> Result<Value> {
         let kinds = [lhs, rhs].map(|v| Kind::of(ctx, present_type(ctx, v.get_type(ctx))));
-        let boxed = kinds
-            .iter()
-            .any(|k| matches!(k, Some(Kind::ValueUnion | Kind::Json)));
-        if boxed
-            && let Some(intrinsic) = match op {
-                BinaryOp::Add => Some(Intrinsic::JsonAdd),
-                BinaryOp::Sub => Some(Intrinsic::JsonSub),
-                BinaryOp::Mul => Some(Intrinsic::JsonMul),
-                BinaryOp::Div => Some(Intrinsic::JsonDiv),
-                BinaryOp::Mod => Some(Intrinsic::JsonRem),
-                BinaryOp::Pow => Some(Intrinsic::JsonPow),
-                _ => None,
-            }
-        {
-            let result = self.intrinsic(ctx, intrinsic, vec![lhs, rhs]);
-            if kinds.contains(&Some(Kind::ValueUnion)) && !kinds.contains(&Some(Kind::Json)) {
-                let target = if *op == BinaryOp::Add {
-                    perry_mir::ValueUnionType::number_string(ctx).into()
-                } else {
-                    FP64Type::get(ctx).into()
-                };
-                return self.fit(ctx, result, target);
-            }
-            return Ok(result);
-        }
-        let string = |value: Value| {
-            present_type(ctx, value.get_type(ctx))
-                .deref(ctx)
-                .is::<StringType>()
+        let arithmetic = match op {
+            BinaryOp::Add => Some((BinaryKind::Add, Intrinsic::JsonAdd)),
+            BinaryOp::Sub => Some((BinaryKind::Sub, Intrinsic::JsonSub)),
+            BinaryOp::Mul => Some((BinaryKind::Mul, Intrinsic::JsonMul)),
+            BinaryOp::Div => Some((BinaryKind::Div, Intrinsic::JsonDiv)),
+            BinaryOp::Mod => Some((BinaryKind::Rem, Intrinsic::JsonRem)),
+            _ => None,
         };
-        if matches!(op, BinaryOp::Add) && (string(lhs) || string(rhs)) {
+        let json = arithmetic
+            .map(|(_, op)| op)
+            .or_else(|| (*op == BinaryOp::Pow).then_some(Intrinsic::JsonPow));
+        if kinds
+            .iter()
+            .any(|k| matches!(k, Some(Kind::ValueUnion | Kind::Json)))
+            && let Some(intrinsic) = json
+        {
+            if kinds.contains(&Some(Kind::Json)) {
+                return Ok(self.intrinsic(ctx, intrinsic, vec![lhs, rhs]));
+            }
+            let result = if *op == BinaryOp::Add {
+                perry_mir::ValueUnionType::number_string(ctx).into()
+            } else {
+                FP64Type::get(ctx).into()
+            };
+            let dynamic = |b: &mut Self, ctx: &mut Context| {
+                let value = b.intrinsic(ctx, intrinsic, vec![lhs, rhs]);
+                b.fit(ctx, value, result)
+            };
+            let Some((operation, _)) = arithmetic else {
+                return dynamic(self, ctx);
+            };
+            let scalar = FP64Type::get(ctx).into();
+            let (union, left) = match kinds {
+                [Some(Kind::ValueUnion), _] if rhs.get_type(ctx) == scalar => (lhs, true),
+                [_, Some(Kind::ValueUnion)] if lhs.get_type(ctx) == scalar => (rhs, false),
+                _ => return dynamic(self, ctx),
+            };
+            let ty = present_type(ctx, union.get_type(ctx));
+            if perry_mir::VariantType::of(ctx, ty)
+                .to_diag(ctx)?
+                .case("number")
+                != Some(Some(scalar))
+            {
+                return dynamic(self, ctx);
+            }
+            let tag = self.type_of(ctx, union)?;
+            let number = self.string(ctx, "number");
+            let numeric = self.compare(ctx, CompareKind::Eq, tag, number);
+            return self.choose(
+                ctx,
+                result,
+                numeric,
+                |b, ctx| {
+                    let value = b.defined(ctx, union)?;
+                    let number =
+                        b.emit_value(perry_mir::VariantPayloadOp::new(ctx, value, scalar), ctx);
+                    let (lhs, rhs) = if left { (number, rhs) } else { (lhs, number) };
+                    let value = b.binary(ctx, operation, lhs, rhs);
+                    b.fit(ctx, value, result)
+                },
+                dynamic,
+            );
+        }
+        if *op == BinaryOp::Add && kinds.contains(&Some(Kind::String)) {
             let lhs = self.display(ctx, lhs)?;
             let rhs = self.display(ctx, rhs)?;
             return Ok(self.emit_value(ConcatOp::new(ctx, lhs, rhs), ctx));
@@ -112,53 +145,36 @@ impl<'s> FunctionBuilder<'s, '_> {
         let rhs = boolean_number(self, ctx, rhs)?;
         let lhs = self.arithmetic(ctx, lhs);
         let rhs = self.arithmetic(ctx, rhs);
-        Ok(match (op, kind(ctx, lhs)?, kind(ctx, rhs)?) {
-            (op, Kind::Number, Kind::Number) => {
-                if let Some(intrinsic) = match op {
-                    BinaryOp::BitAnd => Some(Intrinsic::BitAnd),
-                    BinaryOp::BitOr => Some(Intrinsic::BitOr),
-                    BinaryOp::BitXor => Some(Intrinsic::BitXor),
-                    BinaryOp::Shl => Some(Intrinsic::ShiftLeft),
-                    BinaryOp::Shr => Some(Intrinsic::ShiftRight),
-                    BinaryOp::UShr => Some(Intrinsic::ShiftRightUnsigned),
-                    _ => None,
-                } {
-                    return Ok(self.intrinsic(ctx, intrinsic, vec![lhs, rhs]));
-                }
-                self.binary(ctx, Self::arithmetic_kind(op)?, lhs, rhs)
-            }
-            (
-                op
-                @ (BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod),
-                Kind::BigInt,
-                Kind::BigInt,
-            ) => self.binary(ctx, Self::arithmetic_kind(op)?, lhs, rhs),
-            (BinaryOp::Pow, Kind::BigInt, Kind::BigInt) => {
-                self.intrinsic(ctx, Intrinsic::BigIntPow, vec![lhs, rhs])
-            }
-            (op, left_kind, right_kind) => {
-                bail_diag!(
+        let kinds = (kind(ctx, lhs)?, kind(ctx, rhs)?);
+        if matches!(
+            kinds,
+            (Kind::Number, Kind::Number) | (Kind::BigInt, Kind::BigInt)
+        ) && let Some((operation, _)) = arithmetic
+        {
+            return Ok(self.binary(ctx, operation, lhs, rhs));
+        }
+        let intrinsic = match (kinds, op) {
+            ((Kind::Number, Kind::Number), op) => match op {
+                BinaryOp::BitAnd => Intrinsic::BitAnd,
+                BinaryOp::BitOr => Intrinsic::BitOr,
+                BinaryOp::BitXor => Intrinsic::BitXor,
+                BinaryOp::Shl => Intrinsic::ShiftLeft,
+                BinaryOp::Shr => Intrinsic::ShiftRight,
+                BinaryOp::UShr => Intrinsic::ShiftRightUnsigned,
+                other => bail_diag!(
                     codes::UNSUPPORTED_OPERATOR,
-                    "operator {op:?} on {} and {} is not supported yet",
-                    left_kind.label(),
-                    right_kind.label()
-                )
-            }
-        })
-    }
-
-    fn arithmetic_kind(op: &BinaryOp) -> Result<BinaryKind> {
-        Ok(match op {
-            BinaryOp::Add => BinaryKind::Add,
-            BinaryOp::Sub => BinaryKind::Sub,
-            BinaryOp::Mul => BinaryKind::Mul,
-            BinaryOp::Div => BinaryKind::Div,
-            BinaryOp::Mod => BinaryKind::Rem,
-            other => bail_diag!(
+                    "operator {other:?} is not supported yet"
+                ),
+            },
+            ((Kind::BigInt, Kind::BigInt), BinaryOp::Pow) => Intrinsic::BigIntPow,
+            ((left, right), op) => bail_diag!(
                 codes::UNSUPPORTED_OPERATOR,
-                "operator {other:?} is not supported yet"
+                "operator {op:?} on {} and {} is not supported yet",
+                left.label(),
+                right.label()
             ),
-        })
+        };
+        Ok(self.intrinsic(ctx, intrinsic, vec![lhs, rhs]))
     }
 
     /// Lower `left op right` for strict equality and relational ordering operators.

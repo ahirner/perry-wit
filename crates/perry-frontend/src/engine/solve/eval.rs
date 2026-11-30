@@ -230,16 +230,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 true
             }
             TyKind::Union(span) => {
-                let members: Vec<Ty> = self.types.ty_slice(span).to_vec();
                 let mut hit = false;
-                for m in members {
-                    if let TyKind::Cell { loc, kind } = self.types.kind(m)
-                        && kind.is_array()
+                for member in self.types.ty_slice(span).to_vec() {
+                    if matches!(self.types.kind(member), TyKind::Cell { kind, .. } if kind.is_array())
                     {
-                        hit = true;
-                        for &a in vals {
-                            self.write_cell(loc, a);
-                        }
+                        hit |= self.push_into_cells(member, vals);
                     }
                 }
                 hit
@@ -275,7 +270,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             TyKind::Cell { loc, kind } => {
-                if kind.accepts_index(idx_ty) {
+                if kind.accepts_index(self.types.widened(idx_ty)) {
                     self.write_cell(loc, val_ty);
                 } else if idx_ty != Ty::BOTTOM {
                     self.write_loc(loc, Ty::OPEN);

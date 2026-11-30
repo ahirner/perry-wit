@@ -387,12 +387,12 @@ pub(crate) enum IntrinsicInput<'h> {
     Literal(&'h str),
 }
 
-pub(crate) fn hir_intrinsic(
-    expr: &Expr,
+pub(crate) fn hir_intrinsic<'h>(
+    expr: &'h Expr,
     builtin: bool,
 ) -> Option<(
     perry_mir::Intrinsic,
-    impl Iterator<Item = IntrinsicInput<'_>>,
+    impl Iterator<Item = IntrinsicInput<'h>>,
 )> {
     use IntrinsicInput::*;
     use perry_mir::Intrinsic;
@@ -413,6 +413,10 @@ pub(crate) fn hir_intrinsic(
     }
     let json = |expr| Dynamic(Some(expr));
     let string = |expr| Required(expr, Kind::String, "a string");
+    let optional_string = |value: Option<&'h Expr>| match value {
+        None | Some(Expr::Undefined) => Literal(""),
+        Some(expr) => string(expr),
+    };
     let decoder = |expr| Required(expr, Kind::Decoder, "a TextDecoder");
     let (op, inputs) = recipes! {
         Expr::NativeMethodCall { module, method, args, .. }
@@ -424,6 +428,9 @@ pub(crate) fn hir_intrinsic(
             => BufferNew(Length(args.first()));
         Expr::New { class_name, args, .. } if builtin && class_name == "Uint8Array"
             => JsonBytesNew(Dynamic(args.first()), Dynamic(args.get(1)), Dynamic(args.get(2)));
+        Expr::New { class_name, args, .. } if builtin && class_name == "SuppressedError"
+            => SuppressedNew(Dynamic(args.first()), Dynamic(args.get(1)), optional_string(args.get(2)));
+        Expr::Uint8ArrayNew(None) => BytesNew(Length(None));
         Expr::ArrayIsArray(v) => JsonIsArray(json(v));
         Expr::ObjectDefineProperty(o, k, d) => JsonDefineProperty(json(o), json(k), json(d));
         Expr::SymbolNew(v) => SymbolNew(Dynamic(v.as_deref()));
@@ -462,10 +469,7 @@ pub(crate) fn hir_intrinsic(
         Expr::ParseFloat(v) => ParseFloat(Display(v));
         Expr::EncodeURIComponent(v) => EncodeUriComponent(string(v));
         Expr::EnvGet(name) => EnvGet(Literal(name));
-        Expr::UrlSearchParamsNew(v) => ParamsNew(match v.as_deref() {
-            None | Some(Expr::Undefined) => Literal(""),
-            Some(v) => string(v),
-        });
+        Expr::UrlSearchParamsNew(v) => ParamsNew(optional_string(v.as_deref()));
         Expr::UrlGetSearchParams(v) => UrlSearchParams(Required(v, Kind::Url, "a URL"));
         Expr::TextDecoderFatal(v) => DecoderFatal(decoder(v));
         Expr::TextDecoderIgnoreBom(v) => DecoderIgnoreBom(decoder(v));
