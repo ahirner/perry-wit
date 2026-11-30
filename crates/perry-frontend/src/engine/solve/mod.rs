@@ -303,6 +303,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         if values.is_empty() {
             values.push(Ty::VOID);
         }
+        let mut facts = Facts::new(values);
+        for class in index.classes.values().filter(|c| c.hierarchy) {
+            if let Some(template) = class.identity_template() {
+                facts.dynamic.insert(template.index());
+            }
+        }
         Self {
             resources: Default::default(),
             ctx,
@@ -310,7 +316,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             index,
             decls,
             types,
-            facts: Facts::new(values),
+            facts,
             arrays: Default::default(),
             subscriptions: Subscriptions::default(),
             worklist: Vec::new(),
@@ -402,7 +408,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         inst.caller.is_none()
             || matches!(
                 self.index.view(inst.template).kind,
-                TemplateKind::ClassConstructor(_)
+                TemplateKind::ClassConstructor(_) | TemplateKind::FieldInitializers(_)
             )
     }
 
@@ -447,11 +453,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 instance(self.boxed[arm].target)
             }
             SiteResolution::DynamicMember(Some(target)) => function(target),
-            SiteResolution::SuperConstructor { target, .. } => {
-                target.into_iter().for_each(instance)
-            }
-            SiteResolution::SuperMethod(target)
-            | SiteResolution::ReadMember(target)
+            SiteResolution::ReadMember(target)
             | SiteResolution::WriteMember(target)
             | SiteResolution::Callback { target } => instance(target),
             SiteResolution::UpdateMember { get, set } => {
@@ -463,9 +465,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     function(target);
                 }
                 class
-                    .layers
-                    .iter()
-                    .filter_map(|(_, id)| *id)
+                    .initializer
+                    .into_iter()
                     .chain(class.ctor_inst)
                     .for_each(instance);
             }
@@ -504,13 +505,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.boxed
                     .iter()
                     .filter(|arm| {
-                        let kind = self.index.view(arm.identity.template).kind;
-                        kind.is_class_member()
-                            || matches!(
-                                kind,
-                                TemplateKind::ClassConstructor(_)
-                                    | TemplateKind::FieldInitializers(_)
-                            )
+                        self.index
+                            .view(arm.identity.template)
+                            .kind
+                            .is_class_member()
                     })
                     .map(|arm| arm.target),
             )

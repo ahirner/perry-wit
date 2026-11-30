@@ -83,7 +83,12 @@ impl<'h> ModuleIndex<'h> {
                         }),
                     direct_constructor: hir_compat::direct_constructor(class),
                     parent: None,
-                    fields: Vec::new(),
+                    hierarchy: crate::source::has_parent(class),
+                    fields: class
+                        .fields
+                        .iter()
+                        .map(|f| (f, scan.types.intern_hir(ctx, &f.ty, true)))
+                        .collect(),
                     members: Vec::new(),
                 },
             );
@@ -172,35 +177,20 @@ impl<'h> ModuleIndex<'h> {
         }
         for decl in &bodies.classes {
             if let Some(id) = ClassId::of(decl) {
-                let parent = ClassId::parent(decl)
+                let parent = decl
+                    .extends
+                    .map(ClassId)
                     .or_else(|| {
                         decl.extends_expr
                             .as_deref()
                             .and_then(|expr| class_value(expr, &aliases))
                     })
                     .or_else(|| decl.extends_name.as_deref().and_then(class_named));
-                idx.classes[&id].parent = parent.filter(|p| idx.classes.contains_key(p));
-            }
-        }
-        for decl in &bodies.classes {
-            let Some(id) = ClassId::of(decl) else {
-                continue;
-            };
-            let lineage: Vec<_> = idx.ancestry(id).collect();
-            let mut fields: Vec<(&perry_hir::ir::ClassField, Ty)> = Vec::new();
-            for owner in lineage.into_iter().rev() {
-                for field in &idx.class(owner).declaration.fields {
-                    let entry = (field, scan.types.intern_hir(ctx, &field.ty, true));
-                    if let Some(slot) = fields.iter_mut().find(|(f, _)| f.name == field.name) {
-                        if field.origin.is_definition() {
-                            *slot = entry;
-                        }
-                    } else {
-                        fields.push(entry);
-                    }
+                if let Some(parent) = parent.filter(|p| idx.classes.contains_key(p)) {
+                    idx.classes[&id].parent = Some(parent);
+                    idx.classes[&parent].hierarchy = true;
                 }
             }
-            idx.classes[&id].fields = fields;
         }
         let mut static_fields = HashMap::new();
         for class in idx.classes.values() {

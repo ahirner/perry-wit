@@ -20,7 +20,7 @@ class Leaf extends Middle {
 }
 class Last extends Leaf { last = mark("f", 4); }
 function readBase(value: Base) { return value.read(); }
-export function run() {
+export function run(): number {
     const item = new Last(37);
     return steps === "xabcdef" && item instanceof Base && item instanceof Leaf ? readBase(item) : -1;
 }

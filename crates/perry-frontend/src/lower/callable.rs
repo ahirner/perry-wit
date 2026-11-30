@@ -521,7 +521,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let signature = self.signatures.solved.instance(arm.target)?;
             if arm.receiver {
                 let mut receiver = this;
-                if matches!(signature.body, Body::Constructor(class, _) if class.runtime_parent() && class.constructor_layer.is_none())
+                if matches!(signature.body, Body::Constructor(class, _) if class.runtime_parent() && class.declaration.constructor.is_none())
                 {
                     let parent = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![callee]);
                     receiver = self.construct_parent(ctx, parent, receiver, packed)?;

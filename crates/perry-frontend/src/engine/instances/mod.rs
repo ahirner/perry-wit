@@ -140,14 +140,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     self.promise_handle_function(inst, view.kind)?;
                     self.plans.targets.instances[inst_id] = Some(inst.emitted_func_id);
                 }
-                TemplateKind::ClassConstructor(_)
-                    if inst.receiver.and_then(|r| r.class()).is_some_and(|class| {
-                        self.solved.class_insts[class].ctor_inst != Some(inst_id)
-                    }) =>
-                {
-                    let function = self.plan_function(inst_id, None)?;
-                    new_functions.insert(function.id, function);
-                }
                 TemplateKind::Function
                 | TemplateKind::Closure(_)
                 | TemplateKind::ClassStaticMethod(_)
@@ -266,7 +258,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
     ) -> Result<InstanceClass<'h>> {
         let class = self.index.class(cid);
         let orig = class.declaration;
-        let own_init = instantiated.and_then(|i| i.layers.last()?.1);
+        let own_init = instantiated.and_then(|i| i.initializer);
         if own_init.is_none()
             && let Some(tid) = class.field_init
             && self.origins[tid].is_empty()
@@ -290,8 +282,9 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             fields: Vec::new(),
             reflective: instantiated.is_some_and(|i| i.prototype.is_some()),
             boxed: instantiated.and_then(|i| i.boxed),
-            layers: Vec::new(),
-            constructor_layer: None,
+            members: Vec::new(),
+            initializer: own_init.map(|i| self.solved.instances[i].emitted_func_id),
+            parent: instantiated.and_then(|i| i.parent),
             constructor: None,
             direct_constructor: false,
         };
@@ -300,31 +293,16 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 .extend(class.fields.iter().map(|(field, _)| (*field, None)));
             return Ok(cls);
         };
-        for &(id, initializer) in &cinst.layers {
-            if let Some(init) = initializer
-                && (id != cid || cinst.ctor_inst.is_some())
-            {
-                self.prepare_bindings(init)?;
-            }
-            let declaration = self.index.class(id).declaration;
-            if declaration.constructor.is_some() {
-                cls.constructor_layer = Some(cls.layers.len());
-            }
-            let members = self
-                .index
-                .class(id)
-                .members
-                .iter()
-                .filter_map(|&(name, kind, template)| {
-                    cinst.prototype?;
+        if let Some(init) = own_init
+            && cinst.ctor_inst.is_some()
+        {
+            self.prepare_bindings(init)?;
+        }
+        if cls.reflective {
+            cls.members
+                .extend(class.members.iter().filter_map(|&(name, kind, template)| {
                     Some((name, kind, self.solved.boxed_templates[template]?))
-                })
-                .collect();
-            cls.layers.push(crate::source::ClassLayer {
-                members,
-                declaration,
-                initializer: initializer.map(|i| self.solved.instances[i].emitted_func_id),
-            });
+                }));
         }
         cls.constructor = cinst
             .ctor_inst
@@ -336,7 +314,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         if cls.reflective {
             return Ok(cls);
         }
-        cls.direct_constructor = class.direct_constructor && cls.layers.len() == 1;
+        cls.direct_constructor = class.direct_constructor;
         for (&(field, annotation), &loc) in class
             .fields
             .iter()

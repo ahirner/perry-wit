@@ -273,12 +273,6 @@ pub(crate) struct InstanceFunction<'s> {
     pub(crate) is_exported: bool,
 }
 
-pub(crate) struct ClassLayer<'s> {
-    pub(crate) members: Vec<(&'s str, super::MemberKind, crate::engine::types::BoxedId)>,
-    pub(crate) declaration: &'s Class,
-    pub(crate) initializer: Option<FuncId>,
-}
-
 pub(crate) struct InstanceClass<'s> {
     pub(crate) ty: crate::engine::types::Ty,
     pub(crate) declaration: &'s Class,
@@ -289,17 +283,16 @@ pub(crate) struct InstanceClass<'s> {
     )>,
     pub(crate) reflective: bool,
     pub(crate) boxed: Option<crate::engine::types::BoxedId>,
-    pub(crate) layers: Vec<ClassLayer<'s>>,
-    pub(crate) constructor_layer: Option<usize>,
+    pub(crate) members: Vec<(&'s str, super::MemberKind, crate::engine::types::BoxedId)>,
+    pub(crate) initializer: Option<FuncId>,
+    pub(crate) parent: Option<crate::engine::types::ClassInstId>,
     pub(crate) constructor: Option<InstanceFunction<'s>>,
     pub(crate) direct_constructor: bool,
 }
 
 impl InstanceClass<'_> {
     pub(crate) fn runtime_parent(&self) -> bool {
-        self.layers
-            .first()
-            .is_some_and(|layer| layer.declaration.extends_expr.is_some())
+        super::has_parent(self.declaration)
     }
     pub(crate) fn factory(&self) -> Result<FuncId> {
         self.constructor.as_ref().map(|f| f.id).ok_or_else(|| {

@@ -27,18 +27,19 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.json_put(ctx, env, "parent", parent);
         self.intrinsic(ctx, Intrinsic::JsonSetPrototype, vec![class, parent]);
     }
+
     pub(super) fn class_object(
         &mut self,
         ctx: &mut Context,
         class: &'s crate::source::InstanceClass<'s>,
     ) -> Result<Value> {
-        let arm = class
-            .boxed
-            .ok_or_else(|| internal!("missing class constructor arm"))?;
         self.cached_json(ctx, format!("class_{}", class.declaration.id), |b, ctx| {
-            let prototype = b.class_prototype(ctx, &class.layers)?;
             let env = b.shared_class_environment(ctx, class.declaration.id)?;
-            b.new_function(ctx, arm, env, 2, Some(prototype))
+            let parent = class
+                .parent
+                .map(|id| b.class_object(ctx, &b.shapes.specialization.bodies.classes[id]))
+                .transpose()?;
+            b.new_class(ctx, class, env, parent)
         })
     }
 
@@ -138,45 +139,26 @@ impl<'s> FunctionBuilder<'s, '_> {
         })
     }
 
-    pub(super) fn class_prototype(
+    pub(super) fn new_class(
         &mut self,
         ctx: &mut Context,
-        layers: &'s [crate::source::ClassLayer<'s>],
-    ) -> Result<Value> {
-        let mut parent = None;
-        for layer in layers {
-            parent = Some(self.cached_json(
-                ctx,
-                format!("prototype_{}", layer.declaration.id),
-                |b, ctx| b.layer_prototype(ctx, layer, parent, None),
-            )?);
-        }
-        parent.ok_or_else(|| internal!("class has no prototype layer"))
-    }
-
-    pub(super) fn layer_prototype(
-        &mut self,
-        ctx: &mut Context,
-        layer: &crate::source::ClassLayer<'s>,
+        class: &crate::source::InstanceClass<'s>,
+        env: Value,
         parent: Option<Value>,
-        environment: Option<Value>,
     ) -> Result<Value> {
         let object = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
-        if let Some(parent) = parent {
-            self.intrinsic(ctx, Intrinsic::JsonSetPrototype, vec![object, parent]);
-        }
-        for &(name, kind, arm) in &layer.members {
+        for &(name, kind, arm) in &class.members {
             let key = self.string(ctx, name);
-            let env = match environment {
-                Some(env) => env,
-                None if layer.declaration.is_nested => {
-                    self.shared_class_environment(ctx, layer.declaration.id)?
-                }
-                None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
-            };
             self.class_member(ctx, object, key, env, (kind, arm))?;
         }
-        Ok(object)
+        let arm = class
+            .boxed
+            .ok_or_else(|| internal!("missing class constructor arm"))?;
+        let constructor = self.new_function(ctx, arm, env, 2, Some(object))?;
+        if let Some(parent) = parent {
+            self.inherit_class(ctx, constructor, parent);
+        }
+        Ok(constructor)
     }
 
     pub(super) fn class_member(
@@ -203,58 +185,56 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         instance: Value,
-        layers: &[crate::source::ClassLayer<'s>],
+        class: &crate::source::InstanceClass<'s>,
     ) -> Result<()> {
         let record = perry_mir::typed::<RecordType>(ctx, instance.get_type(ctx));
         let previous = self.frame.owner;
-        for layer in layers {
-            self.frame.owner = layer
-                .initializer
-                .map_or(BodyOwner::Initializer, BodyOwner::Function);
-            for field in &layer.declaration.fields {
-                if !field.origin.is_definition() {
-                    continue;
-                }
-                let Some(record) = record else {
-                    let key = match &field.key_expr {
-                        Some(_) => {
-                            let env = match self.frame.class_environment {
-                                Some((owner, env)) if owner.0 == layer.declaration.id => env,
-                                _ => self.shared_class_environment(ctx, layer.declaration.id)?,
-                            };
-                            self.json_get(ctx, env, &field.name)
-                        }
-                        None => {
-                            let text = self.string(ctx, &field.name);
-                            self.box_json(ctx, text)
-                        }
-                    };
-                    let value = match &field.init {
-                        Some(init) => self.dynamic_operand(ctx, init)?,
-                        None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
-                    };
-                    self.define_member(
-                        ctx,
-                        instance,
-                        key,
-                        value,
-                        None,
-                        !hir_compat::private_field(field),
-                    );
-                    continue;
-                };
-                let (index, ty) = record.deref(ctx).field(&field.name).ok_or_else(|| {
-                    internal!("missing declared field {} in class layout", field.name)
-                })?;
-                let assigned = match &field.init {
-                    Some(expr) => expressions::Assigned::Expression(expr),
-                    None => expressions::Assigned::Value(
-                        self.emit_value(UndefinedOp::with_type(ctx, ty), ctx),
-                    ),
-                };
-                expressions::Member::Field(instance, &field.name, index, ty)
-                    .write(self, ctx, assigned)?;
+        self.frame.owner = class
+            .initializer
+            .map_or(BodyOwner::Initializer, BodyOwner::Function);
+        for field in &class.declaration.fields {
+            if !field.origin.is_definition() {
+                continue;
             }
+            let Some(record) = record else {
+                let key = match &field.key_expr {
+                    Some(_) => {
+                        let env = match self.frame.class_environment {
+                            Some((owner, env)) if owner.0 == class.declaration.id => env,
+                            _ => self.shared_class_environment(ctx, class.declaration.id)?,
+                        };
+                        self.json_get(ctx, env, &field.name)
+                    }
+                    None => {
+                        let text = self.string(ctx, &field.name);
+                        self.box_json(ctx, text)
+                    }
+                };
+                let value = match &field.init {
+                    Some(init) => self.dynamic_operand(ctx, init)?,
+                    None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
+                };
+                self.define_member(
+                    ctx,
+                    instance,
+                    key,
+                    value,
+                    None,
+                    !hir_compat::private_field(field),
+                );
+                continue;
+            };
+            let (index, ty) = record.deref(ctx).field(&field.name).ok_or_else(|| {
+                internal!("missing declared field {} in class layout", field.name)
+            })?;
+            let assigned = match &field.init {
+                Some(expr) => expressions::Assigned::Expression(expr),
+                None => expressions::Assigned::Value(
+                    self.emit_value(UndefinedOp::with_type(ctx, ty), ctx),
+                ),
+            };
+            expressions::Member::Field(instance, &field.name, index, ty)
+                .write(self, ctx, assigned)?;
         }
         self.frame.owner = previous;
         Ok(())

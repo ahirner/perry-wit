@@ -198,7 +198,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         caller: Option<InstanceId>,
     ) -> Result<ClassInstId> {
         let count = self.index.class(cid).declaration.type_params.len();
-        let class_args = if !explicit.is_empty() {
+        let class_args = if self.index.class(cid).hierarchy {
+            vec![
+                Ty::DYNAMIC;
+                self.index
+                    .class(cid)
+                    .ctor
+                    .map_or(0, |id| self.index.view(id).params.len())
+            ]
+        } else if !explicit.is_empty() {
             explicit
         } else if count != 0 {
             let mut bindings = vec![Ty::OPEN; count];
@@ -229,11 +237,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(arm) = self.class_insts[instance].boxed {
                 self.boxed[arm].receiver = true;
             }
-            for base in self.index.ancestry(cid).collect::<Vec<_>>() {
-                let class = self.index.class(base);
-                for &(_, _, template) in &class.members {
-                    self.boxed_arm(template.uncaptured(), reader)?;
+            let class = self.index.class(cid);
+            for &(_, _, template) in &class.members {
+                self.boxed_arm(template.uncaptured(), reader)?;
+            }
+            if let Some(parent) = class.parent {
+                if self.index.ancestry(parent).any(|base| base == cid) {
+                    return Err(Diagnostic::unsupported("cyclic class heritage"));
                 }
+                self.class_insts[instance].parent =
+                    Some(self.construct_class(parent, &[], Vec::new(), byte_offset, caller)?);
             }
         }
         Ok(instance)
@@ -244,7 +257,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if ci.boxed.is_none() {
             let target = ci
                 .ctor_inst
-                .or_else(|| ci.layers.last()?.1)
+                .or(ci.initializer)
                 .ok_or_else(|| perry_wit_diagnostics::internal!("missing class factory"))?;
             let arm = self.boxed.push(DispatchArm {
                 next: None,

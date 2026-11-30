@@ -64,7 +64,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             for field in &self.index.class(owner).declaration.fields {
                 let Some(init) = &field.init else { continue };
                 let loc = self.class_field_loc(id, &field.name).ok_or_else(|| {
-                    Diagnostic::internal("inherited field missing from instance layout")
+                    Diagnostic::internal("declared field missing from instance layout")
                 })?;
                 let ty = self.eval_expr(&mut s, init)?;
                 let ty = self.escaping_type(inst_id, ty);

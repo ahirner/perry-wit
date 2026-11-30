@@ -160,6 +160,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         constructors: &HashMap<crate::wit::ResourceId, &[crate::wit::WitValue<'_>]>,
         active: &mut Vec<(crate::wit::ResourceId, ClassId)>,
     ) -> Result<ClassInstId> {
+        if self.index.class(resource.class).hierarchy {
+            return Err(Diagnostic::unsupported(
+                "WIT resource classes cannot participate in inheritance",
+            ));
+        }
         active.push((owner, resource.class));
         let mut args = Vec::new();
         for &param in constructors.get(&owner).copied().unwrap_or_default() {
@@ -223,6 +228,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(class) = self.decls.symbol(base).and_then(|s| s.class_id()) else {
             return Ok(resolved);
         };
+        if self.index.class(class).hierarchy {
+            return Ok(Ty::DYNAMIC);
+        }
         let args = args.map_or_else(Vec::new, |s| self.types.ty_slice(s).to_vec());
         let instance = self.request_class_inst(class, &args, byte_offset, caller)?;
         Ok(self.types.class_inst(instance))
@@ -238,11 +246,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn specialized_argument(&self, ty: Ty, declared: Option<Ty>) -> bool {
         match self.types.kind(ty) {
             TyKind::ClassConstructor(_) | TyKind::Func(_) => true,
-            TyKind::ClassInst(id) => self
-                .index
-                .class(self.class_insts[id].class)
-                .parent
-                .is_some(),
+            TyKind::Dynamic => declared
+                .and_then(|d| self.types.kind(d).nominal())
+                .and_then(|(name, _)| self.decls.symbol(name)?.class_id())
+                .is_some_and(|id| self.index.class(id).hierarchy),
             TyKind::Regex(_) => {
                 declared.is_none_or(|d| self.types.is_open(d) || self.regex_annotation(d))
             }
@@ -277,9 +284,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let mut widened = std::borrow::Cow::Borrowed(args);
         for (i, &ty) in args.iter().enumerate() {
-            let wide = self.types.widened(ty);
-            if wide != ty && !self.index.literal_params[template].contains(i) {
-                widened.to_mut()[i] = wide;
+            let value = self.shared_array_argument(ty);
+            let value = if self.index.literal_params[template].contains(i) {
+                value
+            } else {
+                self.types.widened(value)
+            };
+            if value != ty {
+                widened.to_mut()[i] = value;
             }
         }
         let args = widened.as_ref();
@@ -701,7 +713,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             class,
             args: inputs,
             field_locs,
-            layers: Vec::new(),
+            initializer: None,
+            parent: None,
             boxed: None,
             prototype: None,
             ctor_inst: None,
@@ -709,28 +722,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         });
         self.class_index.insert(key, cinst_id);
 
-        let mut layers: Vec<_> = self.index.ancestry(class).collect();
-        layers.reverse();
-        for owner in layers {
-            let initializer = self
-                .index
-                .class(owner)
-                .field_init
-                .map(|template| {
-                    self.request_instance(
-                        InstanceReq::new(template, &[], caller)
-                            .receiver(Some(Receiver::Class(cinst_id)))
-                            .at(byte_offset),
-                    )
-                })
-                .transpose()?;
-            self.class_insts[cinst_id].layers.push((owner, initializer));
-        }
-        let constructor = self
-            .index
-            .ancestry(class)
-            .find_map(|id| self.index.class(id).ctor);
-        if let Some(ctor_tid) = constructor {
+        self.class_insts[cinst_id].initializer = cinfo
+            .field_init
+            .map(|template| {
+                self.request_instance(
+                    InstanceReq::new(template, &[], caller)
+                        .receiver(Some(Receiver::Class(cinst_id)))
+                        .at(byte_offset),
+                )
+            })
+            .transpose()?;
+        if let Some(ctor_tid) = cinfo.ctor {
             let ctor_inst = self.request_instance(
                 InstanceReq::new(ctor_tid, args, caller)
                     .receiver(Some(Receiver::Class(cinst_id)))

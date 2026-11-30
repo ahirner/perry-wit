@@ -175,6 +175,7 @@ impl<'h> TemplateView<'h> {
             .any(|stmt| {
                 stmt_any_expr(stmt, &mut |expr| {
                     matches!(expr, Expr::ClassEnvGet { .. } | Expr::ClassEnvSet { .. })
+                        || hir_compat::super_method(expr).is_some()
                 })
             })
             .then_some(id)
@@ -251,6 +252,7 @@ pub(crate) struct ClassInfo<'h> {
     pub(super) implicit_params: bool,
     pub(super) direct_constructor: bool,
     pub(super) parent: Option<ClassId>,
+    pub(super) hierarchy: bool,
     pub(super) fields: Vec<(&'h perry_hir::ir::ClassField, Ty)>,
     pub(super) members: Vec<(&'h str, MemberKind, TemplateId)>,
 }
@@ -454,8 +456,9 @@ impl<'h> ModuleIndex<'h> {
         name: &str,
         kind: MemberKind,
     ) -> Option<TemplateId> {
-        self.ancestry(class)
-            .flat_map(|id| &self.class(id).members)
+        self.class(class)
+            .members
+            .iter()
             .find_map(|&(key, member, template)| {
                 (key == name && member == kind).then_some(template)
             })
@@ -970,7 +973,7 @@ impl<'h> ModuleIndex<'h> {
                 self.scan_expr(scan, else_expr, owner);
                 return;
             }
-            Expr::This => self.views[owner].uses_this = true,
+            Expr::This | Expr::SuperMethodCall { .. } => self.views[owner].uses_this = true,
             Expr::LocalGet(id) => self.record_local_use(*id, owner, false),
             Expr::LocalSet(id, _) => {
                 self.record_local_use(*id, owner, true);

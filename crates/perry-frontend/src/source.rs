@@ -15,8 +15,8 @@ pub(crate) use parser::parse;
 use perry_parser::swc_ecma_ast as ast;
 use perry_wit_diagnostics::{Result, unsupported};
 pub(crate) use program::{
-    Arguments, Bodies, Callee, CallerKind, ClassLayer, InstanceBodies, InstanceClass,
-    InstanceFunction, ModuleDeclarations, SourceCall, SourceModule, authored_body,
+    Arguments, Bodies, Callee, CallerKind, InstanceBodies, InstanceClass, InstanceFunction,
+    ModuleDeclarations, SourceCall, SourceModule, authored_body,
 };
 use std::collections::{HashMap, HashSet};
 pub(crate) use strings::ConstantStrings;
@@ -28,11 +28,11 @@ pub(crate) struct ClassId(pub(crate) perry_hir::ir::ClassId);
 
 pub(crate) use perry_hir::ir::ClassComputedMemberKind as MemberKind;
 
-impl ClassId {
-    pub(crate) fn parent(class: &perry_hir::ir::Class) -> Option<Self> {
-        class.extends.map(Self)
-    }
+pub(crate) fn has_parent(class: &perry_hir::ir::Class) -> bool {
+    class.extends.is_some() || class.extends_name.is_some() || class.extends_expr.is_some()
+}
 
+impl ClassId {
     pub(crate) fn of(class: &perry_hir::ir::Class) -> Option<Self> {
         (!crate::hir_compat::is_object_literal(&class.name)).then_some(Self(class.id))
     }

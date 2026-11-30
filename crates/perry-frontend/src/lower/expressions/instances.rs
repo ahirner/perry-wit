@@ -182,73 +182,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     template
                 }
             }
-            (
-                SuperConstructor {
-                    target,
-                    receiver,
-                    declaring,
-                    implementation,
-                },
-                _,
-            ) if let Some(args) = hir_compat::super_arguments(expr) => {
-                let class = &self.shapes.specialization.bodies.classes[receiver];
-                let layer = |id| {
-                    class
-                        .layers
-                        .iter()
-                        .position(|l| crate::source::ClassId::of(l.declaration) == Some(id))
-                        .ok_or_else(|| internal!("missing constructor in class lineage"))
-                };
-                let current = layer(declaring)?;
-                let parent = implementation.map(layer).transpose()?;
-                let mut this = self.class_this(ctx)?;
-                if let Some(target) = target {
-                    let signature = self.signatures.solved.instance(target)?;
-                    let values =
-                        self.bind_arguments(ctx, signature, 0, std::iter::once(this), args)?;
-                    if parent == Some(0) {
-                        self.initialize_class_fields(ctx, this, &class.layers[..1])?;
-                    }
-                    self.emit_signature_call(ctx, signature, values, None)?;
-                } else if current == 0 && class.runtime_parent() {
-                    let (_, env) = self
-                        .frame
-                        .class_environment
-                        .ok_or_else(|| internal!("missing super environment"))?;
-                    let base = self.json_get(ctx, env, "parent");
-                    let packed = self.pack_arguments(ctx, args)?;
-                    this = self.construct_parent(ctx, base, this, packed)?;
-                    let slot = self
-                        .frame
-                        .this_slot
-                        .ok_or_else(|| internal!("missing super receiver"))?;
-                    self.store(ctx, slot, this);
-                } else {
-                    for (arg, _) in args {
-                        self.effect(ctx, arg)?;
-                    }
-                }
-                self.initialize_class_fields(
-                    ctx,
-                    this,
-                    &class.layers[parent.map_or(0, |i| i + 1)..=current],
-                )?;
-                this
-            }
-            (SuperMethod(target), _) if let Some((_, args)) = hir_compat::super_method(expr) => {
-                let receiver = self.class_this(ctx)?;
-                return self.invoke_arguments(
-                    ctx,
-                    self.signatures.solved.instance(target)?,
-                    std::iter::once(receiver),
-                    Arguments::Plain(args),
-                    None,
-                );
-            }
-            (StaticHeritage, Expr::RegisterClassParentDynamic { parent_expr, .. }) if !required => {
-                self.effect(ctx, parent_expr)?;
-                return Ok(None);
-            }
             (ClassValue(id, member), _) if let Some((_, op)) = hir_compat::class_op(expr) => {
                 use hir_compat::ClassOp::*;
                 let source = &self.shapes.specialization.bodies.classes[id];
@@ -263,25 +196,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                         "evaluated class definition requires a class environment"
                     );
                     let parent = parent.map(|p| self.dynamic_operand(ctx, p)).transpose()?;
-                    let arm = source
-                        .boxed
-                        .ok_or_else(|| internal!("missing class constructor arm"))?;
                     let env = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
                     self.write_class_captures(ctx, env, captures)?;
-                    let prototype = self.layer_prototype(
-                        ctx,
-                        source
-                            .layers
-                            .last()
-                            .ok_or_else(|| internal!("missing class layer"))?,
-                        None,
-                        Some(env),
-                    )?;
-                    let class = self.new_function(ctx, arm, env, 2, Some(prototype))?;
-                    if let Some(parent) = parent {
-                        self.inherit_class(ctx, class, parent);
-                    }
-                    class
+                    self.new_class(ctx, source, env, parent)?
                 } else {
                     self.class_object(ctx, source)?
                 };

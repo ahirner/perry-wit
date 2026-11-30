@@ -314,7 +314,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let ty = self.eval_expr(s, object)?;
                 if ty == Ty::BOTTOM
                     || matches!(self.types.kind(ty), TyKind::ClassInst(id)
-                    if self.index.ancestry(self.class_insts[id].class).any(|c| self.index.class(c).declaration.id == *class_id))
+                    if self.index.class(self.class_insts[id].class).declaration.id == *class_id)
                 {
                     return Ok(ty);
                 }
@@ -333,11 +333,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let constructor = self.types.class_constructor(id);
                 let mut member = None;
                 let result = match op {
-                    Parent(parent) if self.index.class(id).parent.is_some() => {
-                        self.eval_expr(s, parent)?;
-                        self.record_site(s.inst, expr, SiteResolution::StaticHeritage);
-                        return Ok(Ty::VOID);
-                    }
                     Parent(parent) => {
                         self.eval_coerced(s, parent, Ty::DYNAMIC)?;
                         Ty::VOID
@@ -365,10 +360,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if !matches!(op, Reference) {
                     self.make_dynamic(constructor);
                 }
-                let ctor = self
-                    .index
-                    .ancestry(id)
-                    .find_map(|base| self.index.class(base).ctor);
+                let ctor = self.index.class(id).ctor;
                 let args =
                     vec![Ty::DYNAMIC; ctor.map_or(0, |tid| self.index.view(tid).params.len())];
                 let class = self.construct_class(id, &args, Vec::new(), 0, Some(s.inst))?;
@@ -791,57 +783,19 @@ impl<'h, 'a> Solver<'h, 'a> {
                 byte_offset,
                 ..
             } => self.eval_new(s, expr, class_name, args, type_args, *byte_offset),
-            _ if let Some((method, args)) = hir_compat::super_method(expr)
-                && let TemplateKind::ClassMember(owner, _) =
-                    self.index.view(self.instances[s.inst].template).kind
-                && let Some(parent) = self.index.ancestry(owner).nth(1)
-                && let Some(template) =
-                    self.index
-                        .prototype_member(parent, method, MemberKind::Method) =>
+            _ if let Some(args) = hir_compat::super_arguments(expr).or_else(|| {
+                hir_compat::super_method(expr).map(|(_, args)| Arguments::Plain(args))
+            }) =>
             {
-                let args = self.eval_args(s, args)?;
-                if args.contains(&Ty::BOTTOM) {
-                    return Ok(Ty::BOTTOM);
+                if let Expr::ObjectSuperMethodCall { home, .. } = expr {
+                    self.eval_coerced(s, home, Ty::DYNAMIC)?;
                 }
-                let target = self.request_instance(
-                    InstanceReq::new(template, &args, Some(s.inst)).receiver(s.receiver),
-                )?;
-                self.record_site(s.inst, expr, SiteResolution::SuperMethod(target));
-                Ok(self.read_loc(self.instances[target].return_loc, s.inst))
-            }
-            _ if let Some(arguments) = hir_compat::super_arguments(expr)
-                && let TemplateKind::ClassConstructor(declaring) =
-                    self.index.view(self.instances[s.inst].template).kind
-                && let Some(Receiver::Class(receiver)) = s.receiver =>
-            {
-                let args = self.call_argument_types(s, arguments)?;
-                if args.contains(&Ty::BOTTOM) {
-                    return Ok(Ty::BOTTOM);
+                for (argument, _) in args {
+                    self.eval_coerced(s, argument, Ty::DYNAMIC)?;
                 }
-                let implementation =
-                    self.index.ancestry(declaring).skip(1).find_map(|base| {
-                        self.index.class(base).ctor.map(|template| (base, template))
-                    });
-                let target = implementation
-                    .map(|(_, template)| {
-                        self.request_instance(
-                            InstanceReq::new(template, &args, Some(s.inst))
-                                .receiver(s.receiver)
-                                .at(expr.byte_offset().unwrap_or(0)),
-                        )
-                    })
-                    .transpose()?;
-                self.record_site(
-                    s.inst,
-                    expr,
-                    SiteResolution::SuperConstructor {
-                        target,
-                        receiver,
-                        declaring,
-                        implementation: implementation.map(|(base, _)| base),
-                    },
-                );
-                Ok(self.instance_type(s.inst, receiver))
+                let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
+                self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
+                Ok(Ty::DYNAMIC)
             }
             Expr::NewDynamic {
                 callee,

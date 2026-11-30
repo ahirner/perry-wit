@@ -231,8 +231,7 @@ pub(crate) extern "C" fn std_json_construct_receiver(callee: Json) -> Json {
     }
     let properties = properties::storage(callee);
     let prototype = object_member(properties, b"prototype");
-    let parent = std_json_construct_result(prototype, new_node(NULL));
-    properties::std_json_create(parent, null_mut())
+    properties::new_object(std_json_construct_result(prototype, null_mut()))
 }
 
 #[unsafe(no_mangle)]

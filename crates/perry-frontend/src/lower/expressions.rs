@@ -537,6 +537,47 @@ impl<'s> FunctionBuilder<'s, '_> {
                 args,
                 ..
             } => self.web_method(ctx, object, method, args)?,
+            _ if let Some(args) = hir_compat::super_arguments(expr) => {
+                let BodyOwner::Function(id) = self.frame.owner else {
+                    bail_internal!("super outside constructor")
+                };
+                let Body::Constructor(class, _) = self.signature(id)?.body else {
+                    bail_internal!("super outside constructor")
+                };
+                let slot = self
+                    .frame
+                    .this_slot
+                    .ok_or_else(|| internal!("missing super receiver"))?;
+                let (_, env) = self
+                    .frame
+                    .class_environment
+                    .ok_or_else(|| internal!("missing class environment"))?;
+                let base = self.json_get(ctx, env, "parent");
+                let this = self.load(ctx, slot)?;
+                let packed = self.pack_arguments(ctx, args)?;
+                let instance = self.construct_parent(ctx, base, this, packed)?;
+                self.store(ctx, slot, instance);
+                self.initialize_class_fields(ctx, instance, class)?;
+                instance
+            }
+            _ if let Some((method, args)) = hir_compat::super_method(expr) => {
+                let home = if let Expr::ObjectSuperMethodCall { home, .. } = expr {
+                    let home = self.dynamic_operand(ctx, home)?;
+                    self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![home])
+                } else {
+                    let (_, env) = self
+                        .frame
+                        .class_environment
+                        .ok_or_else(|| internal!("missing method environment"))?;
+                    let parent = self.json_get(ctx, env, "parent");
+                    self.json_get(ctx, parent, "prototype")
+                };
+                let key = self.string(ctx, method);
+                let callee = self.dynamic_property(ctx, home, key, None)?;
+                let receiver = self.class_this(ctx)?;
+                let packed = self.pack_arguments(ctx, Arguments::Plain(args))?;
+                self.dispatch_packed(ctx, callee, Some(receiver), packed, false)?
+            }
             Expr::This => self.class_this(ctx)?,
             Expr::ThisProvenClass(class_name) => {
                 self.boolean(ctx, self.is_proven_this_class(ctx, class_name))

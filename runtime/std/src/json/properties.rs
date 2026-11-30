@@ -196,7 +196,10 @@ pub(crate) extern "C" fn std_json_set_prototype(value: Json, parent: Json) -> Js
         perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid prototype");
         return value;
     }
-    if crate::weak::is_frozen(value) && prototype(value) != parent {
+    if prototype(value) == parent {
+        return value;
+    }
+    if crate::weak::is_frozen(value) {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot change the prototype of a frozen object");
         return value;
     }
@@ -219,14 +222,26 @@ pub(crate) extern "C" fn std_json_generator(
     table: &mut crate::weak::Collection,
     resume: Json,
 ) -> Json {
-    let object = std_json_set_prototype(new_node(OBJECT), builtin_prototype(b"Generator"));
+    let object = new_object(builtin_prototype(b"Generator"));
     crate::weak::std_weak_set(table, object, resume);
+    object
+}
+
+pub(super) fn new_object(parent: Json) -> Json {
+    let object = new_node(OBJECT);
+    unsafe {
+        set_word(object, PROTOTYPE_OFFSET, address(parent));
+    }
     object
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_create(parent: Json, descriptors: Json) -> Json {
-    let object = std_json_set_prototype(new_node(OBJECT), parent);
+    if !is_object(parent) && tag(parent) != NULL {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid prototype");
+        return null_mut();
+    }
+    let object = new_object(parent);
     if !descriptors.is_null() {
         std_json_define_properties(object, descriptors);
     }

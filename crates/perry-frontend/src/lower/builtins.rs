@@ -121,34 +121,26 @@ impl<'s> FunctionBuilder<'s, '_> {
         let value = self.expression(ctx, value)?;
         let classes = &self.shapes.specialization.bodies.classes;
         if value.get_type(ctx).deref(ctx).is::<JsonType>()
-            && let Some(layers) = classes.iter().filter(|c| c.reflective).find_map(|c| {
-                c.layers
-                    .iter()
-                    .position(|l| l.declaration.name == ty)
-                    .map(|i| &c.layers[..=i])
-            })
+            && let Some(class) = classes
+                .iter()
+                .find(|c| c.reflective && c.declaration.name == ty)
         {
-            let prototype = self.class_prototype(ctx, layers)?;
+            let class = self.class_object(ctx, class)?;
+            let prototype = self.json_get(ctx, class, "prototype");
             return Ok(self.intrinsic(ctx, Intrinsic::JsonHasPrototype, vec![value, prototype]));
         }
-        if classes.iter().any(|class| {
-            class.name == ty
-                || class.declaration.name == ty
-                || class
-                    .layers
-                    .iter()
-                    .any(|level| level.declaration.name == ty)
-        }) {
-            let is_inst = self
+        if classes
+            .iter()
+            .any(|c| c.name == ty || c.declaration.name == ty)
+        {
+            let matches = self
                 .shapes
                 .class_of_type(ctx, value.get_type(ctx))
                 .is_some_and(|class| match class {
-                    crate::shapes::ClassShape::Instance(c) => {
-                        c.name == ty || c.layers.iter().any(|level| level.declaration.name == ty)
-                    }
+                    crate::shapes::ClassShape::Instance(c) => c.declaration.name == ty,
                     crate::shapes::ClassShape::Source(c) => c.name == ty,
                 });
-            return Ok(self.boolean(ctx, is_inst));
+            return Ok(self.boolean(ctx, matches));
         }
         let Some(statuses) = perry_mir::ErrorStatuses::of(ty) else {
             if matches!(

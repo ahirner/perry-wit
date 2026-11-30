@@ -123,12 +123,9 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                     class.direct_constructor.then_some(inputs.as_slice()),
                 )?;
                 if !class.direct_constructor {
-                    let initialized = match class.constructor_layer {
-                        None => class.layers.len(),
-                        Some(0) if !class.runtime_parent() => 1,
-                        _ => 0,
-                    };
-                    builder.initialize_class_fields(ctx, instance, &class.layers[..initialized])?;
+                    if !class.runtime_parent() || class.declaration.constructor.is_none() {
+                        builder.initialize_class_fields(ctx, instance, class)?;
+                    }
                     for (param, &value) in arguments.filter(|(p, _)| !early(p)) {
                         builder.bind_argument(ctx, param, value)?;
                     }
@@ -143,9 +140,6 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                 } else {
                     instance
                 };
-                if let Some(owner) = class.constructor_layer {
-                    builder.initialize_class_fields(ctx, instance, &class.layers[owner + 1..])?;
-                }
                 builder.emit(ReturnOp::new(ctx, vec![instance]), ctx);
                 remove_unreachable(ctx, builder.region);
                 return Ok(func);

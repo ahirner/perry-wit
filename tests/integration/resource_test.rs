@@ -46,6 +46,16 @@ fn exported_class_handles_keep_the_instance_until_canonical_drop() -> Result<()>
     let source = "import { Local as Counter, drops } from './counter'; class Label { text(){return 'label';} } const api={Counter,Label,drops,copy(value){return new Counter(value.get());},visit(values){for (const n of values) { if(n) continue; }}}; export {api as counters};";
     let entry = directory.path().join("entry.ts");
     let engine = Engine::default();
+    let inherited = source.replace("class Label", "class Base {} class Label extends Base");
+    let error = MemoryChecked
+        .component(wit, "api", &entry.to_string_lossy(), &inherited)
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("WIT resource classes cannot participate in inheritance"),
+        "{error}"
+    );
     let bytes = MemoryChecked.component(wit, "api", &entry.to_string_lossy(), source)?;
     let component = Component::new(&engine, bytes)?;
     let mut store = Store::new(&engine, ());
