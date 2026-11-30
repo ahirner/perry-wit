@@ -110,7 +110,7 @@ pub use collections::{
     ConcatOp, ConcatReuseOp, ConcatSegmentsOp, JsonBoxOp, NativeJsonOp, StringConstOp, StringLenOp,
 };
 pub use constants::integer_constant;
-pub use control::{BrOp, CondBrOp, ReturnOp};
+pub use control::{BrOp, BrTableOp, CondBrOp, ReturnOp};
 pub use diagnostics::{
     CallerFrame, CallerRelation, PlironResultExt, SourceSpan, attach_caller_notes,
     set_caller_frames, set_caller_notes, set_caller_origin, set_source_span, source_span,

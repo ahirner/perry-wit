@@ -287,6 +287,20 @@ impl FunctionLowering<'_, '_> {
             self.br(ctx, dest, args);
             return Ok(());
         }
+        if Operation::get_op::<perry_mir::BrTableOp>(op, ctx).is_some() {
+            let index = self.operand(ctx, op, 0)?;
+            let index = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![index]);
+            let mut targets: Vec<_> = op
+                .deref(ctx)
+                .successors()
+                .map(|b| self.blocks[&b])
+                .collect();
+            let default = targets
+                .pop()
+                .ok_or_else(|| Diagnostic::internal("missing branch table default"))?;
+            self.br_table(ctx, index, targets, default);
+            return Ok(());
+        }
         if let Some(cond_br) = Operation::get_op::<MirCondBrOp>(op, ctx) {
             let condition = self.operand(ctx, op, 0)?;
             let mut arm = |succ: usize| -> Result<_> {

@@ -46,47 +46,27 @@ impl JsonSchema {
     }
 
     pub fn scalar_descriptor(ctx: &Context, ty: TypeHandle) -> Option<u32> {
-        use perry_abi::layout::descriptor::{
-            self, BOOLEAN, EXCEPTION, JSON_DATE, JSON_NUMERIC, JSON_VALUE, NUMBER, SIGNED_INT,
-            STRING, UNSIGNED_INT,
-        };
-        Some(if ty.deref(ctx).is::<crate::NumericType>() {
-            JSON_NUMERIC
-        } else if ty.deref(ctx).is::<JsonType>() {
-            JSON_VALUE
-        } else if ty.deref(ctx).is::<crate::BigIntType>() {
-            descriptor::JSON_BIGINT
-        } else if ty.deref(ctx).is::<crate::RegexType>() {
-            descriptor::JSON_REGEX
-        } else if ty.deref(ctx).is::<crate::BytesType>() {
-            descriptor::JSON_BYTES
-        } else if ty.deref(ctx).is::<crate::DataViewType>() {
-            descriptor::JSON_DATA_VIEW
-        } else if ty.deref(ctx).is::<crate::ByteBufferType>() {
-            descriptor::JSON_BUFFER
-        } else if ty.deref(ctx).is::<crate::DateType>() {
-            JSON_DATE
-        } else if ty.deref(ctx).is::<FP64Type>() {
-            NUMBER
-        } else if let Some(int) = ty.deref(ctx).downcast_ref::<IntegerType>() {
-            if int.width() == 1 {
-                BOOLEAN
-            } else if int.signedness() == pliron::builtin::types::Signedness::Unsigned {
-                UNSIGNED_INT
+        use perry_abi::layout::descriptor as d;
+        let definition = ty.deref(ctx);
+        Some(
+            if let Some(integer) = definition.downcast_ref::<IntegerType>() {
+                if integer.width() == 1 {
+                    d::BOOLEAN
+                } else if integer.signedness() == pliron::builtin::types::Signedness::Unsigned {
+                    d::UNSIGNED_INT
+                } else {
+                    d::SIGNED_INT
+                }
+            } else if definition.is::<FP64Type>() {
+                d::NUMBER
+            } else if definition.is::<crate::NumericType>() {
+                d::JSON_NUMERIC
+            } else if definition.is::<crate::PromiseType>() {
+                d::JSON_OPAQUE
             } else {
-                SIGNED_INT
-            }
-        } else if ty.deref(ctx).is::<StringType>() {
-            STRING
-        } else if ty.deref(ctx).is::<crate::ExceptionType>() {
-            EXCEPTION
-        } else if crate::types::is_opaque_reference(ctx, ty)
-            || ty.deref(ctx).is::<crate::PromiseType>()
-        {
-            descriptor::JSON_OPAQUE
-        } else {
-            return None;
-        })
+                return crate::types::opaque_descriptor(ctx, ty);
+            },
+        )
     }
 
     fn supports_input(ctx: &Context, root: TypeHandle, usage: Usage) -> bool {

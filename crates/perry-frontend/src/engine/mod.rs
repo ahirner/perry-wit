@@ -57,6 +57,7 @@ pub(crate) struct TimerSchedule {
 }
 
 pub(crate) enum NativeBody {
+    Property(perry_mir::Intrinsic),
     Resource(crate::hir_compat::Target<types::InstanceId>),
     Settle(perry_mir::SettleKind),
     Helper(solve::HelperSpec),

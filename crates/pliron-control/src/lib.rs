@@ -85,7 +85,7 @@ pub fn functions(module: Ptr<Operation>, ctx: &Context) -> Vec<FuncOp> {
 /// The predicate checks the dialect's condition type, while operation names and errors remain local.
 #[macro_export]
 macro_rules! control_flow_ops {
-    ($branch:literal, $conditional:literal, $return:literal, $valid:expr, $description:literal) => {
+    ($branch:literal, $conditional:literal, $return:literal, $table:literal, $valid_index:expr, $valid:expr, $description:literal) => {
         use core::ops::Range;
         use pliron::{
             basic_block::BasicBlock,
@@ -327,6 +327,82 @@ macro_rules! control_flow_ops {
                     else_args,
                 );
                 Ok((OpObj::new(op), committed))
+            }
+        }
+
+        /// `br_table`: jump to `successor[index]`, or to the last successor (the default) when
+        /// `index` is out of range. Successors take no arguments (Wasm `br_table` passes the same
+        /// values to every target), so a target that needs some is reached through a block that
+        /// supplies them.
+        #[pliron_op(
+            name = $table,
+            format = "$0 ` [` successors(CharSpace(`,`)) `]`",
+            interfaces = [IsTerminatorInterface, NResultsInterface<0>],
+            operands = (index)
+        )]
+        pub struct BrTableOp;
+
+        impl BrTableOp {
+            /// `targets[index]`, otherwise `default`.
+            pub fn new(
+                ctx: &mut Context,
+                index: Value,
+                targets: Vec<Ptr<BasicBlock>>,
+                default: Ptr<BasicBlock>,
+            ) -> Self {
+                let mut successors = targets;
+                successors.push(default);
+                Operation::new_op::<Self>(ctx, vec![], vec![index], successors, 0)
+            }
+        }
+
+        #[derive(Debug, thiserror::Error)]
+        enum BrTableErr {
+            #[error("branch table needs a default successor")]
+            Default,
+            #[error("invalid branch table index type")]
+            Index,
+            #[error("branch table needs one index and no successor operands, found {0} operands")]
+            Operands(usize),
+        }
+
+        impl Verify for BrTableOp {
+            fn verify(&self, ctx: &Context) -> Result<()> {
+                self.verify_successor_operand_layout(ctx)?;
+                let operation = self.get_operation().deref(ctx);
+                if !($valid_index)(ctx, operation.get_operand(0)) {
+                    verify_err!(self.loc(ctx), BrTableErr::Index)?
+                }
+                Ok(())
+            }
+        }
+
+        #[op_interface_impl]
+        impl BranchOpInterface for BrTableOp {
+            fn verify_successor_operand_layout(&self, ctx: &Context) -> Result<()> {
+                let operation = self.get_operation().deref(ctx);
+                if operation.get_num_operands() != 1 {
+                    verify_err!(
+                        self.loc(ctx),
+                        BrTableErr::Operands(operation.get_num_operands())
+                    )?
+                }
+                if operation.successors().next().is_none() {
+                    verify_err!(self.loc(ctx), BrTableErr::Default)?
+                }
+                Ok(())
+            }
+
+            fn successor_operand_range(&self, _ctx: &Context, _succ_idx: usize) -> Range<usize> {
+                1..1
+            }
+
+            fn add_successor_operand(&self, _ctx: &mut Context, _: usize, _: Value) -> usize {
+                panic!("branch table successors take no operands")
+            }
+
+            fn remove_successor_operand(&self, _ctx: &mut Context, _: usize, _: usize) -> Value {
+                panic!("branch table successors take no operands")
             }
         }
 

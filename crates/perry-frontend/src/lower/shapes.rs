@@ -91,7 +91,6 @@ pub(super) struct Shapes<'h, T = Prepared<'h>> {
     pub(super) records: perry_mir::RecordLayouts,
     pub(super) types: T,
     pub(super) module: pliron::builtin::ops::ModuleOp,
-    pub(super) property_helpers: [bool; 2],
     pub(super) foreign_wrappers: HashMap<(&'h str, Vec<TypeHandle>), Identifier>,
     /// Per local: `Some` for a module binding shared through a global slot, with its layout
     /// once declared.
@@ -130,7 +129,6 @@ impl<'h> Shapes<'h, Preparing<'h>> {
                 projections: HashMap::new(),
             },
             module,
-            property_helpers: [false; 2],
             foreign_wrappers: HashMap::new(),
             globals: specialization.instances.locals.rows.map(|local| {
                 local
@@ -160,7 +158,6 @@ impl<'h> Shapes<'h, Preparing<'h>> {
             records: self.records,
             specialization: self.specialization,
             module: self.module,
-            property_helpers: [false; 2],
             foreign_wrappers: self.foreign_wrappers,
             globals: self.globals,
             decls: self.decls,

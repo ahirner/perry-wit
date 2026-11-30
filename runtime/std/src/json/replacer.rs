@@ -39,7 +39,7 @@ fn next_member(value: *mut u8, member: &mut *mut u8, key: &[u8]) -> *mut u8 {
         }
         member_value(item)
     } else {
-        properties::read(value, Key::String(key))
+        properties::read(value, Key::String(key), false)
     }
 }
 

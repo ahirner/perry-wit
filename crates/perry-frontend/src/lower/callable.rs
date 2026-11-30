@@ -177,7 +177,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .count(),
         };
         let length = self.i32(ctx, length as u64);
-        let index = self.i32(ctx, arm.index() as u64);
+        let index = self.i32(ctx, pos as u64);
         let kind = self.i32(ctx, kind);
         let prototype =
             prototype.unwrap_or_else(|| self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]));
@@ -477,140 +477,119 @@ impl<'s> FunctionBuilder<'s, '_> {
         let &[callee, this, argc, packed, index] = args else {
             bail_internal!("invalid boxed dispatcher signature");
         };
-        let mut pending = vec![(0, arms.len(), self.block)];
-        while let Some((begin, end, block)) = pending.pop() {
+        let entry = self.block;
+        let mut targets = Vec::with_capacity(arms.len());
+        for &(_, arm) in arms {
+            let block = self.new_block(ctx, "boxed_arm");
+            targets.push(block);
             self.switch_to(block);
-            match end - begin {
-                0 => {
-                    self.raise_error(ctx, ErrorKind::TypeError, "callee is not a function");
-                }
-                1 => {
-                    let (_, arm) = arms[begin];
-                    if let TemplateKind::Builtin(builtin) =
-                        self.shapes.specialization.templates[arm.identity.template].kind
-                    {
-                        let value = self.boxed_builtin(ctx, builtin.action, this, argc, packed)?;
-                        let result = self.box_json(ctx, value);
-                        self.emit(ReturnOp::new(ctx, vec![result]), ctx);
-                        continue;
-                    }
-                    let mut values = Vec::new();
-                    if !arm.identity.capture_owner.is_none() {
-                        let ty = self.shapes.environment(arm.identity)?.record.into();
-                        values.push(self.emit_value(
-                            perry_mir::CallableEnvironmentOp::new(ctx, callee, ty),
-                            ctx,
-                        ));
-                    }
-                    let view = &self.shapes.specialization.templates[arm.identity.template];
-                    let next_only = view.generator_controls.is_some() && view.params.len() == 1;
-                    let cells = if let Some(controls) = view.generator_controls {
-                        let layout = self.shapes.environment(arm.identity)?;
-                        let fields =
-                            &self.shapes.specialization.instances.environment_fields[layout.fields];
-                        let &env = values
-                            .first()
-                            .ok_or_else(|| internal!("generator is missing its environment"))?;
-                        let mut cells = [env; 5];
-                        for (slot, id) in cells.iter_mut().zip(controls) {
-                            let position = fields.iter().position(|field| matches!(field, crate::engine::EnvironmentField::Capture { local, cell: Some(_), .. } if *local == id))
+            if let TemplateKind::Builtin(builtin) =
+                self.shapes.specialization.templates[arm.identity.template].kind
+            {
+                let value = self.boxed_builtin(ctx, builtin.action, this, argc, packed)?;
+                let result = self.box_json(ctx, value);
+                self.emit(ReturnOp::new(ctx, vec![result]), ctx);
+                continue;
+            }
+            let mut values = Vec::new();
+            if !arm.identity.capture_owner.is_none() {
+                let ty = self.shapes.environment(arm.identity)?.record.into();
+                values.push(
+                    self.emit_value(perry_mir::CallableEnvironmentOp::new(ctx, callee, ty), ctx),
+                );
+            }
+            let view = &self.shapes.specialization.templates[arm.identity.template];
+            let next_only = view.generator_controls.is_some() && view.params.len() == 1;
+            let cells = if let Some(controls) = view.generator_controls {
+                let layout = self.shapes.environment(arm.identity)?;
+                let fields =
+                    &self.shapes.specialization.instances.environment_fields[layout.fields];
+                let &env = values
+                    .first()
+                    .ok_or_else(|| internal!("generator is missing its environment"))?;
+                let mut cells = [env; 5];
+                for (slot, id) in cells.iter_mut().zip(controls) {
+                    let position = fields.iter().position(|field| matches!(field, crate::engine::EnvironmentField::Capture { local, cell: Some(_), .. } if *local == id))
                                 .ok_or_else(|| internal!("missing generator control cell"))?;
-                            *slot = self.capture_field(ctx, env, position)?;
-                        }
-                        self.enter_generator(ctx, cells, packed, next_only)?;
-                        Some(cells)
+                    *slot = self.capture_field(ctx, env, position)?;
+                }
+                self.enter_generator(ctx, cells, packed, next_only)?;
+                Some(cells)
+            } else {
+                None
+            };
+            let signature = self.signatures.solved.instance(arm.target)?;
+            if arm.receiver {
+                let mut receiver = this;
+                if matches!(signature.body, Body::Constructor(class, _) if class.runtime_parent() && class.constructor_layer.is_none())
+                {
+                    let parent = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![callee]);
+                    receiver = self.construct_parent(ctx, parent, receiver, packed)?;
+                }
+                values.push(receiver);
+            }
+            let prefix = values.len();
+            for param in signature.params.iter().skip(prefix) {
+                if matches!(param.origin, program::Parameter::Count(_)) {
+                    values.push(argc);
+                    continue;
+                }
+                if param.class_capture() {
+                    let env = self.function_environment(ctx, callee);
+                    let value = if let program::Parameter::Capture(_, index) = param.origin {
+                        self.json_get(ctx, env, &index.to_string())
                     } else {
-                        None
+                        env
                     };
-                    let signature = self.signatures.solved.instance(arm.target)?;
-                    if arm.receiver {
-                        let mut receiver = this;
-                        if matches!(signature.body, Body::Constructor(class, _) if class.runtime_parent() && class.constructor_layer.is_none())
-                        {
-                            let parent =
-                                self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![callee]);
-                            receiver = self.construct_parent(ctx, parent, receiver, packed)?;
-                        }
-                        values.push(receiver);
-                    }
-                    let prefix = values.len();
-                    for param in signature.params.iter().skip(prefix) {
-                        if matches!(param.origin, program::Parameter::Count(_)) {
-                            values.push(argc);
-                            continue;
-                        }
-                        let pos = self.number(
-                            ctx,
-                            (param.position - prefix + usize::from(next_only)) as f64,
-                        );
-                        if param.class_capture() {
-                            let env = self.function_environment(ctx, callee);
-                            let value = if let program::Parameter::Capture(_, index) = param.origin
-                            {
-                                self.json_get(ctx, env, &index.to_string())
-                            } else {
-                                env
-                            };
-                            values.push(self.fit(ctx, value, param.binding.carrier)?);
-                            continue;
-                        }
-                        if param.is_rest {
-                            let element = Self::rest_element_type(ctx, param.binding.carrier)?;
-                            values.push(self.slice_between(
-                                ctx,
-                                packed,
-                                pos,
-                                argc,
-                                Some(element),
-                            )?);
-                            continue;
-                        }
-                        let op = ArrayGetOp::new(ctx, packed, pos).to_diag(ctx)?;
-                        let value = self.emit_value(op, ctx);
-                        let arg = self.box_json(ctx, value);
-                        values.push(self.fit(ctx, arg, param.binding.carrier)?);
-                    }
-                    let result = self.emit_signature_call(ctx, signature, values, None)?;
-                    if !self.terminated(ctx) {
-                        let result = match result {
-                            Some(value) => self.box_json(ctx, value),
-                            None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
-                        };
-                        let result = if let Some([_, _, _, executing, step]) = cells {
-                            let no = self.boolean(ctx, false);
-                            self.write_resume_cell(ctx, executing, no)?;
-                            let step = self.record_field(ctx, step, "v")?;
-                            let step = self.require_number(ctx, step)?;
-                            let two = self.number(ctx, 2.0);
-                            let delegated = self.compare(ctx, CompareKind::Eq, step, two);
-                            self.choose(
-                                ctx,
-                                result.get_type(ctx),
-                                delegated,
-                                |_, _| Ok(result),
-                                |b, ctx| {
-                                    let one = b.number(ctx, 1.0);
-                                    let done = b.compare(ctx, CompareKind::Eq, step, one);
-                                    b.iterator_result(ctx, result, done)
-                                },
-                            )?
-                        } else {
-                            result
-                        };
-                        self.emit(ReturnOp::new(ctx, vec![result]), ctx);
-                    }
+                    values.push(self.fit(ctx, value, param.binding.carrier)?);
+                    continue;
                 }
-                _ => {
-                    let mid = begin + (end - begin) / 2;
-                    let split = self.number(ctx, arms[mid].0.index() as f64);
-                    let lower = self.compare(ctx, CompareKind::Lt, index, split);
-                    let left = self.new_block(ctx, "lower_index");
-                    let right = self.new_block(ctx, "upper_index");
-                    self.branch(ctx, lower, left, right);
-                    pending.extend([(mid, end, right), (begin, mid, left)]);
-                }
+                let index = (param.position - prefix + usize::from(next_only)) as f64;
+                let value = if param.is_rest {
+                    let element = Self::rest_element_type(ctx, param.binding.carrier)?;
+                    let pos = self.number(ctx, index);
+                    self.slice_between(ctx, packed, pos, argc, Some(element))?
+                } else {
+                    let arg = self.packed_argument(ctx, packed, index)?;
+                    self.fit(ctx, arg, param.binding.carrier)?
+                };
+                values.push(value);
+            }
+            let result = self.emit_signature_call(ctx, signature, values, None)?;
+            if !self.terminated(ctx) {
+                let result = match result {
+                    Some(value) => self.box_json(ctx, value),
+                    None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
+                };
+                let result = if let Some([_, _, _, executing, step]) = cells {
+                    let no = self.boolean(ctx, false);
+                    self.write_resume_cell(ctx, executing, no)?;
+                    let step = self.record_field(ctx, step, "v")?;
+                    let step = self.require_number(ctx, step)?;
+                    let two = self.number(ctx, 2.0);
+                    let delegated = self.compare(ctx, CompareKind::Eq, step, two);
+                    self.choose(
+                        ctx,
+                        result.get_type(ctx),
+                        delegated,
+                        |_, _| Ok(result),
+                        |b, ctx| {
+                            let one = b.number(ctx, 1.0);
+                            let done = b.compare(ctx, CompareKind::Eq, step, one);
+                            b.iterator_result(ctx, result, done)
+                        },
+                    )?
+                } else {
+                    result
+                };
+                self.emit(ReturnOp::new(ctx, vec![result]), ctx);
             }
         }
+        let default = self.new_block(ctx, "invalid_callee");
+        self.switch_to(entry);
+        self.emit(perry_mir::BrTableOp::new(ctx, index, targets, default), ctx);
+        self.switch_to(default);
+        self.raise_error(ctx, ErrorKind::TypeError, "callee is not a function");
         Ok(())
     }
 

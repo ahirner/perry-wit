@@ -116,7 +116,7 @@ pub(crate) extern "C" fn std_json_new_error(message: Json, options: Json) -> Jso
     };
     let error = crate::runtime::error(text);
     if is_object(options) {
-        let cause = properties::read(options, Key::String(b"cause"));
+        let cause = properties::read(options, Key::String(b"cause"), false);
         unsafe { set_word(error, CAUSE as usize, address(cause)) };
     }
     std_json_from_exception(error)
@@ -217,7 +217,7 @@ pub(super) fn function_properties(value: Json, prototype: Json) -> Json {
                 prototype
             };
             properties::append_member(object, string_node(b"prototype"), proto, 0);
-            properties::std_json_define(proto, string_node(b"constructor"), value, null_mut(), 0);
+            properties::append_member(proto, string_node(b"constructor"), value, 0);
         }
         object
     }

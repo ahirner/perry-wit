@@ -56,7 +56,7 @@ pub(crate) unsafe extern "C" fn std_json_record_retain(
         } else if count as usize <= PACKED_FIELDS && word(graph, PROTOTYPE_OFFSET) == 0 {
             use perry_rt_sys::json::member::{ENUMERABLE, NATIVE_FIELD};
             children(graph).try_fold(0, |order, child| {
-                if super::properties::flags(node(child)) & !NATIVE_FIELD != ENUMERABLE {
+                if super::properties::flags(child) & !NATIVE_FIELD != ENUMERABLE {
                     return None;
                 }
                 let index = lookup_field(table, count, key_bytes(child));

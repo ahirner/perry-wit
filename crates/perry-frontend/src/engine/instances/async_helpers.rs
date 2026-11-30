@@ -38,6 +38,22 @@ impl<'h> InstancePlanner<'h, '_, '_> {
 
     pub(super) fn prepare_helper(&mut self, id: HelperId) -> Result<()> {
         let entry = self.solved.helpers[id];
+        if matches!(entry.spec, HelperSpec::BoxedDispatcher(_)) {
+            use perry_mir::Intrinsic::{JsonPropertyRead, JsonPropertyWrite};
+            for (arity, access) in [(2, JsonPropertyRead), (3, JsonPropertyWrite)] {
+                let id = self.fresh_func_id()?;
+                self.native.push((
+                    id,
+                    NativeFunction {
+                        name: format!("__perry_{}", access.name()),
+                        params: vec![NativeParam::Value(Ty::DYNAMIC); arity],
+                        result: Ty::DYNAMIC,
+                        is_async: false,
+                        body: NativeBody::Property(access),
+                    },
+                ));
+            }
+        }
         let fid = self.fresh_func_id()?;
         self.plans.targets.helpers[id] = Some(fid);
         let (label, params, result, is_async) = match entry.spec {

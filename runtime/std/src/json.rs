@@ -127,7 +127,11 @@ fn checked(value: *mut u8) -> bool {
 /// `name` must be a string.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_member(value: *mut u8, name: *mut u8) -> *mut u8 {
-    properties::read(value, Key::String(unsafe { crate::runtime::bytes(name) }))
+    properties::read(
+        value,
+        Key::String(unsafe { crate::runtime::bytes(name) }),
+        false,
+    )
 }
 
 fn builtin_property(value: *mut u8, name: &[u8]) -> Option<*mut u8> {
@@ -151,7 +155,7 @@ fn builtin_property(value: *mut u8, name: &[u8]) -> Option<*mut u8> {
                 std_json_from_number(f64::from(word(value, MEMBER_COUNT)))
             }
             ARRAY => {
-                let child = node(children(value).nth(array_index(name)? as usize)?);
+                let child = children(value).nth(array_index(name)? as usize)?;
                 if word(child, 0) == ABSENT {
                     return None;
                 }
@@ -172,20 +176,14 @@ fn builtin_property(value: *mut u8, name: &[u8]) -> Option<*mut u8> {
     }
 }
 
-/// Iterate child node handles of a JSON array or object container.
-fn children(container: *mut u8) -> impl Iterator<Item = u32> {
-    let mut next = if container.is_null() {
-        0
-    } else {
-        unsafe { word(container, 16) }
+fn children(container: Json) -> impl Iterator<Item = Json> {
+    let link = |value: Json, offset| {
+        (!value.is_null())
+            .then(|| unsafe { pointer(value, offset) })
+            .filter(|p| !p.is_null())
     };
-    core::iter::from_fn(move || {
-        let current = next;
-        if current == 0 {
-            return None;
-        }
-        next = unsafe { word(node(current), 4) };
-        Some(current)
+    core::iter::successors(link(container, perry_rt_sys::json::FIRST), move |&child| {
+        link(child, perry_rt_sys::json::NEXT)
     })
 }
 
@@ -205,12 +203,13 @@ fn object_member(value: *mut u8, name: &[u8]) -> *mut u8 {
 /// `name` must be a string.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_field(value: *mut u8, name: *mut u8) -> *mut u8 {
-    // SAFETY: guaranteed by the caller.
-    let name = unsafe { crate::runtime::bytes(name) };
-    if value.is_null() || unsafe { word(value, 0) } != OBJECT {
-        return properties::read(value, Key::String(name));
+    let key = Key::String(unsafe { crate::runtime::bytes(name) });
+    if tag(value) == OBJECT {
+        return data(properties::own(value, key));
     }
-    data(member_node(value, name))
+    properties::lookup(value, key, false)
+        .map(|entry| properties::materialized(data(entry)))
+        .unwrap_or_default()
 }
 
 fn member_value(value: *mut u8) -> *mut u8 {
@@ -232,7 +231,7 @@ pub(crate) extern "C" fn std_json_index(value: *mut u8, index: f64) -> *mut u8 {
         if word(value, 0) != ARRAY {
             let mut text = [0; 40];
             let len = crate::runtime::number_format(index, &mut text);
-            return properties::read(value, Key::String(&text[..len]));
+            return properties::read(value, Key::String(&text[..len]), false);
         }
         if !(index >= 0.0
             && libm::trunc(index) == index
@@ -247,7 +246,8 @@ pub(crate) extern "C" fn std_json_index(value: *mut u8, index: f64) -> *mut u8 {
 fn array_element(value: *mut u8, index: u32) -> *mut u8 {
     children(value)
         .nth(index as usize)
-        .map_or(core::ptr::null_mut(), |child| member_value(node(child)))
+        .map(member_value)
+        .unwrap_or_default()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -298,48 +298,52 @@ fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
             return crate::runtime::ReferenceArray::with_capacity(0);
         }
         if let Some(len) = view::indexed_length(value) {
-            let mut names = crate::runtime::ReferenceArray::with_capacity(len);
+            let mut out = crate::runtime::ReferenceArray::with_capacity(len);
+            if keys == Keys::Symbols {
+                return out;
+            }
             let mut push = |name| {
-                names.push(if property_keys {
+                out.push(if property_keys {
                     std_json_from_string(name)
                 } else {
                     name
                 })
             };
-            if keys != Keys::Symbols {
-                if kind == ARRAY {
-                    for (i, child) in children(value).enumerate() {
-                        if word(data(node(child)), 0) != ABSENT {
-                            push(index_text(i as u32));
-                        }
-                    }
+            let mut graph = children(if kind == ARRAY {
+                value
+            } else {
+                core::ptr::null_mut()
+            });
+            let sparse = view::native_schema(value, &[descriptor::ARRAY]).is_some();
+            for i in 0..len {
+                let present = if kind == ARRAY {
+                    graph.next().is_some_and(|entry| tag(data(entry)) != ABSENT)
                 } else {
-                    let sparse = (kind == VIEW) && word(pointer(value, 12), 0) == descriptor::ARRAY;
-                    for i in 0..len {
-                        if !sparse || view::array_present(pointer(value, 8), i) {
-                            push(index_text(i));
-                        }
-                    }
-                }
-                if !enumerable && view::bytes_length(value).is_none() {
-                    push(from_static(static_text!("length")));
+                    !sparse || view::array_present(pointer(value, 8), i)
+                };
+                if present {
+                    push(index_text(i));
                 }
             }
-            return names;
+            if !enumerable && view::bytes_length(value).is_none() {
+                push(from_static(static_text!("length")));
+            }
+            return out;
         }
         let graph = if kind == VIEW {
             view::key_graph(value)
         } else {
             properties::storage(value)
         };
-        let mut out = crate::runtime::ReferenceArray::with_capacity(if graph.is_null() {
+        let count = if graph.is_null() {
             0
         } else {
             word(graph, MEMBER_COUNT)
-        });
+        };
+        let mut out = crate::runtime::ReferenceArray::with_capacity(count);
         if keys != Keys::Symbols {
-            for entry in children(ordered_strings(graph, !enumerable)).map(node) {
-                if word(data(entry), 0) != ABSENT {
+            for entry in children(ordered_strings(graph, !enumerable)) {
+                if tag(data(entry)) != ABSENT {
                     let key = pointer(entry, perry_rt_sys::json::KEY);
                     out.push(if property_keys {
                         key
@@ -350,11 +354,13 @@ fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
             }
         }
         if keys == Keys::Symbols || property_keys {
-            for entry in children(graph).map(node).filter(|&e| {
-                let flags = properties::flags(e);
-                flags & member::SYMBOL_KEY != 0 && (!enumerable || flags & member::ENUMERABLE != 0)
-            }) {
-                out.push(pointer(entry, perry_rt_sys::json::KEY));
+            for entry in children(graph) {
+                let flags = properties::flags(entry);
+                if flags & member::SYMBOL_KEY != 0
+                    && (!enumerable || flags & member::ENUMERABLE != 0)
+                {
+                    out.push(pointer(entry, perry_rt_sys::json::KEY));
+                }
             }
         }
         out
@@ -497,8 +503,8 @@ pub(crate) extern "C" fn std_json_is_null(value: *mut u8) -> u32 {
     u32::from(tag(value) == NULL)
 }
 
-fn key_bytes(member: u32) -> &'static [u8] {
-    string_bytes(node(unsafe { word(node(member), 24) }))
+fn key_bytes(member: Json) -> &'static [u8] {
+    string_bytes(unsafe { pointer(member, perry_rt_sys::json::KEY) })
 }
 
 /// Return an object view with its members in ECMAScript property order: ascending array-index
@@ -531,7 +537,7 @@ fn ordered_strings(object: *mut u8, hidden: bool) -> *mut u8 {
         let mut unique = 0;
         let mut changed = false;
         for child in children(object) {
-            let flags = properties::flags(node(child));
+            let flags = properties::flags(child);
             if flags & member::SYMBOL_KEY != 0 || !hidden && flags & member::ENUMERABLE == 0 {
                 changed = true;
                 continue;
@@ -545,12 +551,12 @@ fn ordered_strings(object: *mut u8, hidden: bool) -> *mut u8 {
                 match table[at] {
                     0 => {
                         table[at] = unique as u32 + 1;
-                        entries[unique] = [unique as u32, child];
+                        entries[unique] = [unique as u32, address(child)];
                         unique += 1;
                         break;
                     }
-                    slot if key_bytes(entries[slot as usize - 1][1]) == key => {
-                        entries[slot as usize - 1][1] = child;
+                    slot if key_bytes(node(entries[slot as usize - 1][1])) == key => {
+                        entries[slot as usize - 1][1] = address(child);
                         changed = true;
                         break;
                     }
@@ -559,7 +565,7 @@ fn ordered_strings(object: *mut u8, hidden: bool) -> *mut u8 {
             }
         }
         let entries = &mut entries[..unique];
-        let order = |entry: [u32; 2]| match array_index(key_bytes(entry[1])) {
+        let order = |entry: [u32; 2]| match array_index(key_bytes(node(entry[1]))) {
             Some(index) => (0, index),
             None => (1, entry[0]),
         };
@@ -609,7 +615,7 @@ fn heap_sort<T>(items: &mut [T], compare: impl Fn(&T, &T) -> core::cmp::Ordering
 /// Link a value without changing its identity or its siblings in another container.
 fn append(object: *mut u8, value: *mut u8, key: *mut u8) {
     if tag(object) == OBJECT {
-        properties::copy_member(object, value, key, properties::flags(value));
+        properties::copy_member(object, value, key);
     } else {
         unsafe { link_child(object, array_item(data(value))) }
     }
@@ -668,7 +674,7 @@ pub(crate) extern "C" fn std_json_assign(object: *mut u8, source: *mut u8) {
         return;
     }
     for key in own_keys(source, Keys::EnumerableProperties).values() {
-        let value = properties::std_json_property_read(source, key);
+        let value = properties::std_json_property_read(source, key, false);
         properties::std_json_define(
             object,
             key,

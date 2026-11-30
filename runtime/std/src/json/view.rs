@@ -102,7 +102,7 @@ pub(super) fn array_length(value: Json) -> Option<u32> {
 
 pub(super) fn to_length(value: Json) -> u64 {
     indexed_length(value).map(u64::from).unwrap_or_else(|| {
-        let length = properties::read(value, Key::String(b"length"));
+        let length = properties::read(value, Key::String(b"length"), false);
         (unsafe { std_json_to_number(length) } as u64).min((1 << 53) - 1)
     })
 }
@@ -137,7 +137,12 @@ pub(crate) unsafe extern "C" fn std_json_array_push(array: *mut u8, args: &array
             } else if word(array, 0) == ARRAY {
                 append(array, item, null_mut());
             } else {
-                properties::std_json_property_write(array, std_json_from_number(length), item);
+                properties::std_json_property_write(
+                    array,
+                    std_json_from_number(length),
+                    item,
+                    false,
+                );
             }
             length += 1.0;
         }
@@ -146,6 +151,7 @@ pub(crate) unsafe extern "C" fn std_json_array_push(array: *mut u8, args: &array
                 array,
                 string_node(b"length"),
                 std_json_from_number(length),
+                false,
             );
         }
     }
@@ -391,7 +397,7 @@ pub(super) unsafe fn key_graph(value: Json) -> *mut u8 {
                 if word(case, 4) != 0 {
                     append(graph, null_mut(), string_node(b"val"));
                 }
-                for entry in children(variant_graph(origin, schema)).map(node) {
+                for entry in children(variant_graph(origin, schema)) {
                     append(graph, entry, pointer(entry, perry_rt_sys::json::KEY));
                 }
                 graph

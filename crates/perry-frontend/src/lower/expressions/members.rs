@@ -209,67 +209,40 @@ impl<'s> FunctionBuilder<'s, '_> {
         let assigned = assigned.map(|v| self.box_json(ctx, v));
         let mut operands = vec![object, key];
         operands.extend(assigned);
-        let (name, access) = if assigned.is_some() {
-            (
-                pliron::ident!("__perry_property_set"),
-                Intrinsic::JsonPropertyWrite,
-            )
+        let access = if assigned.is_some() {
+            Intrinsic::JsonPropertyWrite
         } else {
-            (
-                pliron::ident!("__perry_property_get"),
-                Intrinsic::JsonPropertyRead,
-            )
+            Intrinsic::JsonPropertyRead
         };
         if self.shapes.specialization.instances.dispatcher.is_none() {
+            operands.push(self.boolean(ctx, false));
             return Ok(self.intrinsic(ctx, access, operands));
         }
         let json = JsonType::get(ctx).into();
-        if !std::mem::replace(
-            &mut self.shapes.property_helpers[usize::from(assigned.is_some())],
-            true,
-        ) {
-            let signature = FunctionType::get(ctx, vec![json; operands.len()], vec![json]);
-            let function = FuncOp::new(ctx, name.clone(), signature);
-            let args: Vec<_> = function
-                .get_entry_block(ctx)
-                .deref(ctx)
-                .arguments()
-                .collect();
-            let mut builder = FunctionBuilder::new(
-                ctx,
-                &function,
-                Some(BindingType::plain(json)),
-                false,
-                self.signatures,
-                self.shapes,
-            );
-            let [object, key, rest @ ..] = args.as_slice() else {
-                bail_internal!("missing property receiver or key");
-            };
-            let result =
-                builder.access_property(ctx, *object, *key, rest.first().copied(), access)?;
-            builder.emit(ReturnOp::new(ctx, vec![result]), ctx);
-            self.shapes
-                .module
-                .append_operation(ctx, function.get_operation(), 0);
-        }
+        let name = identifier(&format!("__perry_{}", access.name()))?;
         let call = self.emit(CallOp::new(ctx, name, operands, vec![json]), ctx);
         self.invalidate_global_guards();
         Ok(call.get_operation().deref(ctx).get_result(0))
     }
 
-    fn access_property(
+    pub(in crate::lower) fn property_body(
         &mut self,
         ctx: &mut Context,
-        object: Value,
-        key: Value,
-        assigned: Option<Value>,
         access: Intrinsic,
-    ) -> Result<Value> {
+        operands: &[Value],
+    ) -> Result<()> {
+        let (&object, assigned) = match operands {
+            [object, _] => (object, None),
+            [object, _, assigned] => (object, Some(*assigned)),
+            _ => bail_internal!("invalid property helper signature"),
+        };
+        let mut args = operands.to_vec();
+        args.push(self.boolean(ctx, true));
+        let value = self.intrinsic(ctx, access, args);
         let setter = self.boolean(ctx, assigned.is_some());
-        let accessor = self.intrinsic(ctx, Intrinsic::JsonAccessor, vec![object, key, setter]);
+        let accessor = self.intrinsic(ctx, Intrinsic::JsonAccessor, vec![value, setter]);
         let present = self.truthy(ctx, accessor)?;
-        self.choose(
+        let value = self.choose(
             ctx,
             JsonType::get(ctx).into(),
             present,
@@ -278,12 +251,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let result = b.dispatch_packed(ctx, accessor, Some(object), args, false)?;
                 Ok(assigned.unwrap_or(result))
             },
-            |b, ctx| {
-                let mut args = vec![object, key];
-                args.extend(assigned);
-                Ok(b.intrinsic(ctx, access, args))
-            },
-        )
+            |_, _| Ok(value),
+        )?;
+        self.emit(ReturnOp::new(ctx, vec![value]), ctx);
+        Ok(())
     }
 
     pub(in crate::lower) fn named_property(
