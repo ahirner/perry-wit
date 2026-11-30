@@ -571,23 +571,14 @@ pub(crate) fn property_type(
     let (stripped, _) = types.strip_nullish(source);
     match types.kind(stripped) {
         TyKind::Dynamic | TyKind::Func(_) => Some(Ty::DYNAMIC),
-        TyKind::Regex(_) => match property {
-            "source" | "flags" => Some(Ty::STRING),
-            "lastIndex" => Some(Ty::NUMBER),
-            _ => None,
-        },
         TyKind::Symbol if property == "description" => {
             Some(types.with_absences(Ty::STRING, Absence::Undefined))
         }
-        TyKind::String if property == "length" => Some(Ty::NUMBER),
-        TyKind::Array(_) | TyKind::Tuple(_) => match property {
-            "length" | "index" => Some(Ty::NUMBER),
-            "input" => Some(Ty::STRING),
-            "groups" => Some(Ty::DYNAMIC),
-            _ => None,
-        },
-        TyKind::Cell { kind, .. } if kind.is_array() => {
-            matches!(property, "length" | "index").then_some(Ty::NUMBER)
+        TyKind::String | TyKind::Literal(_) if property == "length" => Some(Ty::NUMBER),
+        kind if property == "length"
+            && (dense_array(types, stripped) || matches!(kind, TyKind::Tuple(_))) =>
+        {
+            Some(Ty::NUMBER)
         }
         TyKind::Object { props, index } => {
             let target = types.intern_name(property);
@@ -605,7 +596,6 @@ pub(crate) fn property_type(
             }
             index.map(|idx| types.with_absences(idx, Absence::Undefined))
         }
-        TyKind::Literal(_) => (property == "length").then_some(Ty::NUMBER),
         kind if let Some((id, gargs)) = kind.nominal() => {
             let base_name = id.get(ctx);
             if let Some(args) = gargs
@@ -663,27 +653,7 @@ pub(crate) fn property_type(
                     return Some(found);
                 }
             }
-            dict_value_ty(ctx, decls, types, stripped).or_else(|| {
-                let receiver = receiver_of(ctx, decls, types, stripped)?;
-                if receiver == Receiver::Value(Kind::Url) {
-                    if property == "searchParams" {
-                        return Some(native_ty(ctx, types, Kind::SearchParams));
-                    }
-                    if crate::methods::URL_STRING_FIELDS.contains(&property) {
-                        return Some(Ty::STRING);
-                    }
-                }
-                Method::lookup(receiver, property)
-                    .filter(|m| m.is_property())
-                    .map(|m| {
-                        apply_method_result(
-                            ctx,
-                            types,
-                            m.result_rule(),
-                            MethodResultArgs::receiver_only(stripped),
-                        )
-                    })
-            })
+            dict_value_ty(ctx, decls, types, stripped)
         }
         TyKind::Union(span) => {
             let res: Vec<Ty> = types
@@ -696,6 +666,30 @@ pub(crate) fn property_type(
         }
         _ => None,
     }
+    .or_else(|| {
+        let receiver = match types.kind(stripped) {
+            TyKind::Tuple(_) => Receiver::Value(Kind::Array),
+            _ => receiver_of(ctx, decls, types, stripped)?,
+        };
+        if receiver == Receiver::Value(Kind::Url) {
+            if property == "searchParams" {
+                return Some(native_ty(ctx, types, Kind::SearchParams));
+            }
+            if crate::methods::URL_STRING_FIELDS.contains(&property) {
+                return Some(Ty::STRING);
+            }
+        }
+        Method::lookup(receiver, property)
+            .filter(|m| m.is_property())
+            .map(|m| {
+                apply_method_result(
+                    ctx,
+                    types,
+                    m.result_rule(),
+                    MethodResultArgs::receiver_only(stripped),
+                )
+            })
+    })
 }
 
 pub(crate) fn index_type(

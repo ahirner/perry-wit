@@ -301,9 +301,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let class = self.resolve_class_inst(s.inst, stripped, byte_offset)?;
         if let Some(cinst_id) = class
-            && let Some(method_tid) = self
-                .index
-                .instance_method(self.class_insts[cinst_id].class, name)
+            && let Some(method_tid) = self.index.prototype_member(
+                self.class_insts[cinst_id].class,
+                name,
+                MemberKind::Method,
+            )
         {
             return self.class_call(s.inst, call, method_tid, Some(cinst_id), &arg_tys);
         }

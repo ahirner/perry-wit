@@ -119,28 +119,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         property: &str,
         assigned: Option<Ty>,
     ) -> Result<Option<InstanceId>> {
-        let member = self
-            .index
-            .ancestry(self.class_insts[receiver].class)
-            .find_map(|base| {
-                let class = self.index.class(base).declaration;
-                let methods = if assigned.is_some() {
-                    &class.setters
-                } else {
-                    &class.getters
-                };
-                methods
-                    .iter()
-                    .find(|(name, _)| name == property)
-                    .map(|(_, member)| member)
-            });
-        let Some(member) = member else {
+        let kind = if assigned.is_some() {
+            MemberKind::Setter
+        } else {
+            MemberKind::Getter
+        };
+        let Some(template) =
+            self.index
+                .prototype_member(self.class_insts[receiver].class, property, kind)
+        else {
             return Ok(None);
         };
-        let template = self
-            .index
-            .template_of_func(member.id)
-            .ok_or_else(|| Diagnostic::internal("missing accessor declaration"))?;
         self.request_instance(
             InstanceReq::new(template, assigned.as_slice(), Some(caller))
                 .receiver(Some(Receiver::Class(receiver))),

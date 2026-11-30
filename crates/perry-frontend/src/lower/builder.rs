@@ -625,11 +625,10 @@ impl FunctionBuilder<'_, '_> {
         args: Vec<Value>,
         span: Option<perry_mir::SourceSpan>,
     ) -> Value {
-        let op = self.emit_intrinsic(ctx, intrinsic, args);
-        if let Some(span) = span {
-            perry_mir::set_source_span(ctx, &op, &span);
-        }
-        op.get_operation().deref(ctx).get_result(0)
+        self.emit_intrinsic(ctx, intrinsic, args, span)
+            .get_operation()
+            .deref(ctx)
+            .get_result(0)
     }
 
     pub(super) fn intrinsic_void(
@@ -638,21 +637,26 @@ impl FunctionBuilder<'_, '_> {
         intrinsic: Intrinsic,
         args: Vec<Value>,
     ) {
-        self.emit_intrinsic(ctx, intrinsic, args);
+        self.emit_intrinsic(ctx, intrinsic, args, None);
     }
 
-    fn emit_intrinsic(
+    pub(super) fn emit_intrinsic(
         &mut self,
         ctx: &mut Context,
         intrinsic: Intrinsic,
         mut args: Vec<Value>,
+        span: Option<perry_mir::SourceSpan>,
     ) -> IntrinsicOp {
         for (index, value) in args.iter_mut().enumerate() {
             if intrinsic.takes_json(index) {
                 *value = self.box_json(ctx, *value);
             }
         }
-        self.emit(IntrinsicOp::new(ctx, intrinsic, args), ctx)
+        let op = self.emit(IntrinsicOp::new(ctx, intrinsic, args), ctx);
+        if let Some(span) = span {
+            perry_mir::set_source_span(ctx, &op, &span);
+        }
+        op
     }
 
     pub(super) fn choose(
@@ -744,8 +748,7 @@ impl FunctionBuilder<'_, '_> {
         intrinsic: Intrinsic,
         args: Vec<Value>,
     ) -> Option<Value> {
-        let op = self.emit_intrinsic(ctx, intrinsic, args);
-        let operation = op.get_operation().deref(ctx);
-        (operation.get_num_results() == 1).then(|| operation.get_result(0))
+        let op = self.emit_intrinsic(ctx, intrinsic, args, None);
+        op.get_operation().deref(ctx).results().next()
     }
 }

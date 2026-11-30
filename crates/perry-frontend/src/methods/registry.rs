@@ -18,6 +18,9 @@ macro_rules! method_catalog {
                 WeakAdd "add" Always Method [args:rest] => intrinsic(WeakSet, args, [Dynamic, Missing], Receiver), "accepts a key";
             }
             Receiver::Value(Kind::Array), "array" {
+                RegexGroups "groups" Upstream Property [] => intrinsic(RegexGroups), "takes no arguments";
+                RegexInput "input" Upstream Property [] => intrinsic(RegexInput), "takes no arguments";
+                RegexIndex "index" Upstream Property [] => intrinsic(RegexIndex), "takes no arguments";
                 ArrayPush "push" -> [Number] Always Method [args:rest] => value(push_values(args)), "accepts values";
                 ArrayConcat "concat" -> Receiver Always Method [args:rest] => value(concat_values(args)), "accepts values";
                 ArrayMap "map" -> Mapped Upstream Method callback(Elements) [callback] => value(array_transform(callback, Transform::Map)), "requires one static callback";
@@ -154,6 +157,9 @@ macro_rules! method_catalog {
                 StringToString "toString" -> [String] Upstream Method [args:rest] => receiver(args), "accepts method arguments";
             }
             Receiver::Value(Kind::Regex), "method" {
+                RegexSource "source" Upstream Property [] => intrinsic(RegexSource), "takes no arguments";
+                RegexFlags "flags" Upstream Property [] => intrinsic(RegexFlags), "takes no arguments";
+                RegexLastIndex "lastIndex" Upstream Property [] => intrinsic(RegexLastIndex), "takes no arguments";
                 RegexTest "test" -> [Bool] Upstream Method [text] => located(regex_test_text(text)), "requires one string";
                 RegexExec "exec" -> [NullOptStringArray] Always Method [text] => optional(regex_exec(text)), "requires one string";
             }

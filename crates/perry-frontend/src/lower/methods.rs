@@ -61,7 +61,11 @@ macro_rules! lower_calls {
         $b.$method($ctx, $receiver $(, $arg)*)
     };
     (@invoke ($b:ident, $ctx:ident, $receiver:ident, $offset:ident) intrinsic ($intrinsic:ident)) => {
-        Ok($b.call_intrinsic($ctx, Intrinsic::$intrinsic, vec![$receiver]))
+        {
+            let span = $offset.and_then(|offset| $b.shapes.locations.member_span(offset));
+            let op = $b.emit_intrinsic($ctx, Intrinsic::$intrinsic, vec![$receiver], span);
+            Ok(op.get_operation().deref($ctx).results().next())
+        }
     };
     (@invoke ($b:ident, $ctx:ident, $receiver:ident, $offset:ident)
         intrinsic ($intrinsic:ident, $args:expr, [$($argument:expr),*], $result:ident)) => {

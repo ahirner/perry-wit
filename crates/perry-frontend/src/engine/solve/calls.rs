@@ -230,10 +230,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             for base in self.index.ancestry(cid).collect::<Vec<_>>() {
                 let class = self.index.class(base);
-                for (_, member, _) in class.prototype_members() {
-                    if let Some(template) = self.index.template_of_func(member.id) {
-                        self.boxed_arm(template.uncaptured(), reader)?;
-                    }
+                for &(_, _, template) in &class.members {
+                    self.boxed_arm(template.uncaptured(), reader)?;
                 }
             }
         }
@@ -290,9 +288,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .expressions
                     .symbol(self.decls, expr)
                     .and_then(|s| s.class_id())
-                    && let Some(tid) = self
-                        .index
-                        .method_template(&self.index.class(cid).declaration.static_methods, method)
+                    && let Some(tid) = self.index.static_method(cid, method)
                 {
                     return self.class_call(s.inst, call, tid, None, &arg_tys);
                 }

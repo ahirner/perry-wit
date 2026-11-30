@@ -82,7 +82,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         if template == TemplateId::INIT
             || matches!(
                 view.kind,
-                TemplateKind::ClassConstructor(_) | TemplateKind::ClassSetter(_)
+                TemplateKind::ClassConstructor(_)
+                    | TemplateKind::ClassMember(_, MemberKind::Setter)
             )
         {
             return Ok(());

@@ -151,9 +151,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 TemplateKind::Function
                 | TemplateKind::Closure(_)
                 | TemplateKind::ClassStaticMethod(_)
-                | TemplateKind::ClassMethod(_)
-                | TemplateKind::ClassGetter(_)
-                | TemplateKind::ClassSetter(_) => {
+                | TemplateKind::ClassMember(..) => {
                     let function = self.plan_function(inst_id, None)?;
                     new_functions.insert(function.id, function);
                 }
@@ -315,11 +313,11 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             let members = self
                 .index
                 .class(id)
-                .prototype_members()
-                .filter_map(|(name, member, kind)| {
+                .members
+                .iter()
+                .filter_map(|&(name, kind, template)| {
                     cinst.prototype?;
-                    let tid = self.index.template_of_func(member.id)?;
-                    Some((name, kind, self.solved.boxed_templates[tid]?))
+                    Some((name, kind, self.solved.boxed_templates[template]?))
                 })
                 .collect();
             cls.layers.push(crate::source::ClassLayer {

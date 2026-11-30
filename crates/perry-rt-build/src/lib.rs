@@ -28,8 +28,7 @@ pub fn build(runtime: &Path, output: &Path) -> Result<()> {
             let entry = entry?;
             if entry.path().extension().is_some_and(|ext| ext == "wasm") {
                 let bytes = fs::read(entry.path())?;
-                wasmparser::Validator::new().validate_all(&bytes)?;
-                fs::write(output.join(entry.file_name()), bytes)?;
+                store_module(&output.join(entry.file_name()), &bytes)?;
             }
         }
         return Ok(());
@@ -81,6 +80,24 @@ pub fn build(runtime: &Path, output: &Path) -> Result<()> {
             compile_artifact(runtime, output, package, artifact)?;
         }
     }
+    Ok(())
+}
+
+fn store_module(path: &Path, bytes: &[u8]) -> Result<()> {
+    use wasmparser::types::EntityType;
+    let types = wasmparser::Validator::new().validate_all(bytes)?;
+    let mut names: Vec<_> = types
+        .as_ref()
+        .core_exports()
+        .ok_or("runtime artifact must be a core module")?
+        .filter(|(name, ty)| {
+            !name.starts_with("__") && matches!(ty, EntityType::Func(_) | EntityType::FuncExact(_))
+        })
+        .map(|(name, _)| name)
+        .collect();
+    names.sort_unstable();
+    fs::write(path.with_extension("wasm.exports"), format!("&{names:?}"))?;
+    fs::write(path, bytes)?;
     Ok(())
 }
 
@@ -165,9 +182,7 @@ fn compile_artifact(
             .join(profile)
             .join(format!("{}.wasm", package.replace('-', "_"))),
     )?;
-    wasmparser::Validator::new().validate_all(&bytes)?;
-    fs::write(output.join(format!("{name}.wasm")), bytes)?;
-    Ok(())
+    store_module(&output.join(format!("{name}.wasm")), &bytes)
 }
 
 fn compile_json_codecs(runtime: &Path, output: &Path) -> Result<()> {
@@ -223,8 +238,7 @@ fn compile_json_codecs(runtime: &Path, output: &Path) -> Result<()> {
             return Err(format!("unresolved JSON codec constant in {name}").into());
         }
         let bytes = wat::parse_str(source)?;
-        wasmparser::Validator::new().validate_all(&bytes)?;
-        fs::write(output.join(format!("json-{name}.wasm")), bytes)?;
+        store_module(&output.join(format!("json-{name}.wasm")), &bytes)?;
     }
     Ok(())
 }

@@ -84,6 +84,7 @@ impl<'h> ModuleIndex<'h> {
                     direct_constructor: hir_compat::direct_constructor(class),
                     parent: None,
                     fields: Vec::new(),
+                    members: Vec::new(),
                 },
             );
             idx.register_type_params(scan.ctx, GenericOwner::Class(cid), &class.type_params);
@@ -105,8 +106,8 @@ impl<'h> ModuleIndex<'h> {
             idx.classes[&cid].ctor = class.constructor.as_ref().map(|c| {
                 idx.register_member(&mut scan, TemplateKind::ClassConstructor(cid), c, false)
             });
-            let mut register = |kind, function, prefix: &str, name: &str| {
-                let name = format!("{}::{prefix}{name}", class.name);
+            let mut register = |kind, function, prefix: &str, key: &'h str| {
+                let name = format!("{}::{prefix}{key}", class.name);
                 let tid = idx.register_member(
                     &mut scan,
                     kind,
@@ -114,10 +115,14 @@ impl<'h> ModuleIndex<'h> {
                     locations.has_explicit_return(&name),
                 );
                 idx.views[tid].name = name.into();
+                if let TemplateKind::ClassMember(_, member) = kind {
+                    idx.classes[&cid].members.push((key, member, tid));
+                }
             };
-            use TemplateKind::{ClassGetter, ClassMethod, ClassSetter, ClassStaticMethod};
+            use MemberKind::{Getter, Method, Setter};
+            use TemplateKind::{ClassMember, ClassStaticMethod};
             for (methods, kind) in [
-                (&class.methods, ClassMethod(cid)),
+                (&class.methods, ClassMember(cid, Method)),
                 (&class.static_methods, ClassStaticMethod(cid)),
             ] {
                 for method in methods {
@@ -125,8 +130,8 @@ impl<'h> ModuleIndex<'h> {
                 }
             }
             for (methods, kind, prefix) in [
-                (&class.getters, ClassGetter(cid), "get_"),
-                (&class.setters, ClassSetter(cid), "set_"),
+                (&class.getters, ClassMember(cid, Getter), "get_"),
+                (&class.setters, ClassMember(cid, Setter), "set_"),
             ] {
                 for (name, method) in methods {
                     register(kind, method, prefix, name);
@@ -135,7 +140,7 @@ impl<'h> ModuleIndex<'h> {
             for member in &class.computed_members {
                 idx.register_member(
                     &mut scan,
-                    TemplateKind::ClassMethod(cid),
+                    TemplateKind::ClassMember(cid, member.kind),
                     &member.function,
                     false,
                 );

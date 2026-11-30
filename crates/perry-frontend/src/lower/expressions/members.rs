@@ -281,28 +281,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.value_union_member(ctx, value, property);
         }
         Ok(match (kind(ctx, value)?, property) {
-            (Kind::Regex, "source" | "flags" | "lastIndex") => {
-                let read = match property {
-                    "source" => Intrinsic::RegexSource,
-                    "flags" => Intrinsic::RegexFlags,
-                    _ => Intrinsic::RegexLastIndex,
-                };
-                self.intrinsic(ctx, read, vec![value])
-            }
             (Kind::Url, field) => self.url_field(ctx, value, field)?,
             (Kind::String, "length") => self.string_length(ctx, value),
             (Kind::Array, field) if let Some((k_ty, v_ty, _)) = dict_entry_types(ctx, ty) => {
                 let key = self.string(ctx, field);
                 self.kv_get(ctx, value, key, k_ty, v_ty)?
-            }
-            (Kind::Array, "groups" | "index" | "input") => {
-                let intrinsic = match property {
-                    "groups" => Intrinsic::RegexGroups,
-                    "index" => Intrinsic::RegexIndex,
-                    _ => Intrinsic::RegexInput,
-                };
-                let span = self.shapes.locations.member_span(byte_offset);
-                self.located_intrinsic(ctx, intrinsic, vec![value], span)
             }
             (Kind::Array, "length") => self.array_length(ctx, value),
             (Kind::Array, "size") => self.collection_size(ctx, value)?,

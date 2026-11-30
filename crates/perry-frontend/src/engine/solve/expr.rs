@@ -735,9 +735,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let ty = self.eval_expr(s, object)?;
                 let receiver = self.types.strip_nullish(ty).0;
                 if let Some(class) = self.resolve_class_inst(s.inst, receiver, 0)?
-                    && let Some(template) = self
-                        .index
-                        .instance_method(self.class_insts[class].class, "toString")
+                    && let Some(template) = self.index.prototype_member(
+                        self.class_insts[class].class,
+                        "toString",
+                        MemberKind::Method,
+                    )
                 {
                     let target = self.request_instance(
                         InstanceReq::new(template, &[], Some(s.inst))
@@ -790,12 +792,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ..
             } => self.eval_new(s, expr, class_name, args, type_args, *byte_offset),
             _ if let Some((method, args)) = hir_compat::super_method(expr)
-                && let TemplateKind::ClassMethod(owner)
-                | TemplateKind::ClassGetter(owner)
-                | TemplateKind::ClassSetter(owner) =
+                && let TemplateKind::ClassMember(owner, _) =
                     self.index.view(self.instances[s.inst].template).kind
                 && let Some(parent) = self.index.ancestry(owner).nth(1)
-                && let Some(template) = self.index.instance_method(parent, method) =>
+                && let Some(template) =
+                    self.index
+                        .prototype_member(parent, method, MemberKind::Method) =>
             {
                 let args = self.eval_args(s, args)?;
                 if args.contains(&Ty::BOTTOM) {

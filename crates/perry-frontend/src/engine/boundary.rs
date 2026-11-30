@@ -9,7 +9,7 @@ use super::types::{
 };
 use crate::completion::FALLTHROUGH;
 use crate::hir_compat;
-use crate::source::{CallerKind, ConstructorSites};
+use crate::source::{CallerKind, ConstructorSites, MemberKind};
 use perry_hir::{
     ir::{Expr, Function, Param, Stmt},
     types::{FuncId, LocalId},
@@ -114,10 +114,8 @@ pub(crate) enum TemplateKind {
     Function,
     FieldInitializers(ClassId),
     ClassConstructor(ClassId),
-    ClassMethod(ClassId),
+    ClassMember(ClassId, MemberKind),
     ClassStaticMethod(ClassId),
-    ClassGetter(ClassId),
-    ClassSetter(ClassId),
     Closure(ExprIdx),
     PromiseResolve(ExprIdx),
     PromiseReject(ExprIdx),
@@ -125,13 +123,7 @@ pub(crate) enum TemplateKind {
 
 impl TemplateKind {
     pub(super) fn is_class_member(self) -> bool {
-        matches!(
-            self,
-            Self::ClassMethod(_)
-                | Self::ClassStaticMethod(_)
-                | Self::ClassGetter(_)
-                | Self::ClassSetter(_)
-        )
+        matches!(self, Self::ClassMember(..) | Self::ClassStaticMethod(_))
     }
 }
 
@@ -174,11 +166,7 @@ impl<'h> TemplateView<'h> {
     pub(crate) fn class_environment(&self) -> Option<ClassId> {
         use TemplateKind::*;
         let id = match self.kind {
-            ClassConstructor(id)
-            | ClassMethod(id)
-            | ClassStaticMethod(id)
-            | ClassGetter(id)
-            | ClassSetter(id) => id,
+            ClassConstructor(id) | ClassMember(id, _) | ClassStaticMethod(id) => id,
             _ => return None,
         };
         self.body
@@ -262,29 +250,10 @@ pub(crate) struct ClassInfo<'h> {
     pub(super) direct_constructor: bool,
     pub(super) parent: Option<ClassId>,
     pub(super) fields: Vec<(&'h perry_hir::ir::ClassField, Ty)>,
+    pub(super) members: Vec<(&'h str, MemberKind, TemplateId)>,
 }
 
 impl<'h> ClassInfo<'h> {
-    pub(crate) fn prototype_members(
-        &self,
-    ) -> impl Iterator<Item = (&'h str, &'h Function, crate::source::MemberKind)> {
-        use crate::source::MemberKind::*;
-        let class = self.declaration;
-        class
-            .methods
-            .iter()
-            .map(|func| (func.name.as_str(), func, Method))
-            .chain(
-                [(&class.getters, Getter), (&class.setters, Setter)]
-                    .into_iter()
-                    .flat_map(|(methods, kind)| {
-                        methods
-                            .iter()
-                            .map(move |(name, func)| (name.as_str(), func, kind))
-                    }),
-            )
-    }
-
     pub(super) fn identity_template(&self) -> Option<TemplateId> {
         self.ctor.or(self.field_init)
     }
@@ -569,12 +538,25 @@ impl<'h> ModuleIndex<'h> {
     pub(crate) fn ancestry(&self, class: ClassId) -> impl Iterator<Item = ClassId> + '_ {
         std::iter::successors(Some(class), |id| self.class(*id).parent).take(self.classes.len())
     }
-    pub(super) fn instance_method(&self, class: ClassId, name: &str) -> Option<TemplateId> {
+    pub(super) fn prototype_member(
+        &self,
+        class: ClassId,
+        name: &str,
+        kind: MemberKind,
+    ) -> Option<TemplateId> {
         self.ancestry(class)
-            .find_map(|id| self.method_template(&self.class(id).declaration.methods, name))
+            .flat_map(|id| &self.class(id).members)
+            .find_map(|&(key, member, template)| {
+                (key == name && member == kind).then_some(template)
+            })
     }
-    pub(super) fn method_template(&self, methods: &[Function], name: &str) -> Option<TemplateId> {
-        let method = methods.iter().find(|m| m.name == name)?;
+    pub(super) fn static_method(&self, class: ClassId, name: &str) -> Option<TemplateId> {
+        let method = self
+            .class(class)
+            .declaration
+            .static_methods
+            .iter()
+            .find(|m| m.name == name)?;
         self.template_of_func(method.id)
     }
     pub(crate) fn local_idx(&self, id: LocalId) -> Option<LocalIdx> {
