@@ -281,3 +281,18 @@ function audible(tone: Tone): boolean {
   return tone.tag === "steady" ? tone.val : tone.val.every(note => note > 0);
 }
 console.log("payload-branch", audible({ tag: "steady", val: false }), audible({ tag: "notes", val: [3, 5] }));
+
+function selectMode(mode: number) {
+  switch (mode) {
+    case 0: return function(a?: number) { return arguments.length; };
+    case 1: return function(a: number, b?: number): any {
+      if (arguments.length >= 2) return a + (b as number);
+      return (self: number) => self + a;
+    };
+    default: throw new RangeError("mode");
+  }
+}
+const countArguments: any = selectMode(0);
+const addArguments: any = selectMode(1);
+console.log(countArguments(), countArguments(undefined), countArguments(0, 0, 0));
+console.log(addArguments(40, 2), addArguments(2)(40));

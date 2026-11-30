@@ -258,6 +258,7 @@ fn lower(
     limits: perry_mir::FactLimits,
 ) -> Result<(pliron::builtin::ops::ModuleOp, AnalysisManager)> {
     let mir = perry_frontend::lower_sources(ctx, source, file_name, modules, foreign)?;
+
     let analyses = optimize(ctx, &mir, limits)?;
     Ok((mir, analyses))
 }

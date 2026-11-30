@@ -20,8 +20,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         expr: &'s Expr,
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
-        self.instance_operand(ctx, expr, expected, true)?
-            .ok_or_else(|| diag!(codes::TYPE_MISMATCH, "a void call has no value"))
+        match self.instance_operand(ctx, expr, expected, true)? {
+            Some(value) => Ok(value),
+            None => self.absent_literal(ctx, false, expected),
+        }
     }
 
     pub(super) fn source_operand(
@@ -42,16 +44,69 @@ impl<'s> FunctionBuilder<'s, '_> {
                 value
             }));
         }
-        if let Some(record) = self.shapes.specialization.instances.locals.expression(expr) {
+        let locals = &self.shapes.specialization.instances.locals;
+        if let Expr::Compare {
+            op: CompareOp::Lt,
+            right,
+            ..
+        } = expr
+            && let Some(hir_compat::RecordExpr::Length(source)) = locals.expression(right)
+            && let Some(pattern) = self.frame.pattern(source)
+        {
+            let position = self.load(ctx, pattern.position)?;
+            let current = self.intrinsic(
+                ctx,
+                Intrinsic::JsonIteratorNext,
+                vec![
+                    pattern.input.source,
+                    position,
+                    pattern.input.output,
+                    pattern.input.bound,
+                ],
+            );
+            let one = self.number(ctx, 1.0);
+            let next = self.binary(ctx, BinaryKind::Add, current, one);
+            self.store(ctx, pattern.position, next);
+            let end = self.number(ctx, f64::INFINITY);
+            return Ok(Some(self.compare(ctx, CompareKind::Lt, current, end)));
+        }
+        if let Expr::IndexGet { object, .. } = expr
+            && let Some(pattern) = self.frame.pattern(object)
+        {
+            let zero = self.number(ctx, 0.0);
+            return self.array_value(ctx, pattern.input.output, zero).map(Some);
+        }
+        if let Some(record) = locals.expression(expr) {
             return match record {
                 hir_compat::RecordExpr::Value(value) => self.expression_with(ctx, value, expected),
+                hir_compat::RecordExpr::Payload(payload, expr) => {
+                    let value = self.expression(ctx, expr)?;
+                    let ty = value.get_type(ctx);
+                    if matches!(
+                        Kind::of(ctx, present_type(ctx, ty)),
+                        Some(Kind::Json | Kind::String)
+                    ) || self.shapes.iterable_record(ctx, ty)
+                    {
+                        let json = JsonType::get(ctx).into();
+                        let source = self.fit(ctx, value, json)?;
+                        let input = self.dynamic_input(ctx, source, false);
+                        let zero = self.number(ctx, 0.0);
+                        let position = self.entry_slot(ctx, zero.get_type(ctx));
+                        self.store(ctx, position, zero);
+                        self.frame.patterns.push(frame::PatternIterator {
+                            payload,
+                            input,
+                            position,
+                        });
+                    }
+                    Ok(value)
+                }
                 hir_compat::RecordExpr::RequireObject(value) => {
                     let v = self.expression_with(ctx, value, expected)?;
                     self.defined(ctx, v)
                 }
                 hir_compat::RecordExpr::Length(source) => {
-                    let source = self.expression(ctx, source)?;
-                    let source = self.defined(ctx, source)?;
+                    let source = self.defined_operand(ctx, source)?;
                     if let Some(record) = perry_mir::typed::<RecordType>(ctx, source.get_type(ctx))
                         && record.deref(ctx).kind() == RecordKind::Tuple
                     {
@@ -103,10 +158,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             };
         }
         let value = match expr {
-            expr if let Some((op, inputs)) = crate::engine::builtins::hir_intrinsic(expr) => {
+            expr if let Some((op, inputs)) =
+                crate::engine::builtins::hir_intrinsic(expr, self.shapes.is_builtin(expr)) =>
+            {
                 use crate::engine::builtins::IntrinsicInput::*;
-                let values = inputs
+                let values: Vec<Value> = inputs
                     .map(|input| match input {
+                        Dynamic(Some(expr)) => self.dynamic_operand(ctx, expr),
+                        Dynamic(None) => Ok(self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
+                        Length(expr) => self.number_or(ctx, expr, 0.0),
                         Number(expr) => self.number_operand(ctx, expr),
                         CoerceNumber(expr) => self.number_coerce(ctx, expr),
                         Required(expr, kind, label) => self.typed_operand(ctx, expr, kind, label),
@@ -117,11 +177,65 @@ impl<'s> FunctionBuilder<'s, '_> {
                         Literal(text) => Ok(self.string(ctx, text)),
                     })
                     .collect::<Result<_>>()?;
+                if let Expr::New { args, .. } = expr {
+                    for extra in args.iter().skip(values.len()) {
+                        self.effect(ctx, extra)?;
+                    }
+                }
                 self.intrinsic(ctx, op, values)
             }
             Expr::PrivateGuard {
                 kind: 0, object, ..
             } => self.expression_with(ctx, object, expected)?,
+            Expr::RegisterClassCaptures { captures, .. } => {
+                let id = self
+                    .shapes
+                    .symbol(expr)
+                    .and_then(|s| s.class_id())
+                    .ok_or_else(|| internal!("missing class for capture registration"))?;
+                let env = self.shared_class_environment(ctx, id.0)?;
+                self.write_class_captures(ctx, env, captures)?;
+                return Ok(None);
+            }
+            Expr::RefreshClassExprCaptures {
+                class_value,
+                captures,
+                ..
+            } => {
+                let class = self.dynamic_operand(ctx, class_value)?;
+                let present = self.truthy(ctx, class)?;
+                let done = self.enter_case(ctx, present);
+                let env = self.function_environment(ctx, class);
+                self.write_class_captures(ctx, env, captures)?;
+                self.jump(ctx, done);
+                self.switch_to(done);
+                return Ok(None);
+            }
+            Expr::ClassCaptureValue {
+                fallback: Some(value),
+                ..
+            } => self.expression(ctx, value)?,
+            Expr::ClassEnvGet { index, .. } | Expr::ClassEnvSet { index, .. } => {
+                let (_, env) = self
+                    .frame
+                    .class_environment
+                    .ok_or_else(|| internal!("missing class environment"))?;
+                self.class_slot(ctx, env, &index.to_string(), expr)?
+            }
+            Expr::LinkGeneratorPrototype {
+                obj,
+                fixed_state: true,
+                ..
+            } => {
+                let resume = self.dynamic_operand(ctx, obj)?;
+                let table = self.weak_table(ctx, "generator_records")?;
+                self.intrinsic(ctx, Intrinsic::JsonGenerator, vec![table, resume])
+            }
+            Expr::ObjectFreeze(value) => {
+                let value = self.expression_with(ctx, value, expected)?;
+                self.freeze(ctx, value)?;
+                value
+            }
             Expr::ObjectSpread { parts } => self.object_spread(ctx, parts, expected, None)?,
             Expr::ObjectRest {
                 object,
@@ -134,6 +248,32 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let value = self.expression(ctx, expr)?;
                 self.display(ctx, value)?
             }
+            Expr::SymbolFor(key) => {
+                let name = self.dynamic_operand(ctx, key)?;
+                self.intern_symbol(ctx, name, true)?
+            }
+            Expr::WellKnownSymbol(name) => self.well_known_symbol(ctx, name)?,
+            Expr::GetIterator(input) => {
+                let object = self.dynamic_operand(ctx, input)?;
+                let key = self.well_known_symbol(ctx, "iterator")?;
+                let method = self.dynamic_property(ctx, object, key, None)?;
+                self.iterator_call(ctx, method, object, &[])?
+            }
+            Expr::SetFunctionPrototype { func, proto, .. } => {
+                let target = self.dynamic_operand(ctx, func)?;
+                let key = self.string(ctx, "prototype");
+                let value = self.dynamic_operand(ctx, proto)?;
+                self.define_member(ctx, target, key, value, None, false);
+                value
+            }
+            Expr::ObjectAssign { target, sources } => {
+                let target = self.dynamic_operand(ctx, target)?;
+                let sources = self.dynamic_arguments(ctx, sources)?;
+                for source in sources {
+                    self.intrinsic_void(ctx, Intrinsic::JsonAssign, vec![target, source]);
+                }
+                target
+            }
             Expr::Number(value) => self.number(ctx, *value),
             Expr::Integer(value) => self.number(ctx, *value as f64),
             Expr::Bool(value) => self.boolean(ctx, *value),
@@ -142,6 +282,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return self.with_temp(ctx, *id, value, |this, ctx| {
                     this.instance_operand(ctx, body, expected, required)
                 });
+            }
+            Expr::Void(operand) => {
+                self.effect(ctx, operand)?;
+                self.absent_literal(ctx, false, expected)?
             }
             Expr::Sequence(parts) => {
                 let Some((last, effects)) = parts.split_last() else {
@@ -159,16 +303,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 byte_offset,
                 ..
             } => {
-                let value = self
+                return self
                     .call(ctx, callee, args, *byte_offset)
-                    .map_err(|error| self.shapes.annotate_call(error, *byte_offset))?;
-                if required && value.is_none() {
-                    return Err(self.shapes.annotate_call(
-                        diag!(codes::TYPE_MISMATCH, "a void call has no value"),
-                        *byte_offset,
-                    ));
-                }
-                return Ok(value);
+                    .map_err(|error| self.shapes.annotate_call(error, *byte_offset));
             }
             Expr::StaticMethodCall {
                 class_name,
@@ -182,13 +319,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let code = match code {
                     Some(code) => {
                         let code = self.expression(ctx, code)?;
-                        let code = self.arithmetic(ctx, code);
-                        ensure_diag!(
-                            kind(ctx, code)? == Kind::Number,
-                            codes::TYPE_MISMATCH,
-                            "process.exit takes a number"
-                        );
-                        code
+                        self.checked_number(ctx, code, "process.exit takes a number")?
                     }
                     None => self.number(ctx, 0.0),
                 };
@@ -345,7 +476,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let value = match args.get(index) {
                         Some(expr) => {
                             let value = self.expression(ctx, expr)?;
-                            self.error_cause(ctx, value)?
+                            self.box_json(ctx, value)
                         }
                         None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
                     };
@@ -438,6 +569,23 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::ThisProvenClass(class_name) => {
                 self.boolean(ctx, self.is_proven_this_class(ctx, class_name))
             }
+            Expr::StaticFieldGet { field_name, .. } | Expr::StaticFieldSet { field_name, .. }
+                if self
+                    .shapes
+                    .specialization
+                    .instances
+                    .expressions()
+                    .static_field(expr)
+                    .is_none() =>
+            {
+                let id = self
+                    .shapes
+                    .symbol(expr)
+                    .and_then(|s| s.class_id())
+                    .ok_or_else(|| internal!("missing class for computed field"))?;
+                let env = self.shared_class_environment(ctx, id.0)?;
+                self.class_slot(ctx, env, field_name, expr)?
+            }
             Expr::StaticFieldGet {
                 class_name,
                 field_name,
@@ -457,7 +605,18 @@ impl<'s> FunctionBuilder<'s, '_> {
             } if let Some(class) = self.shapes.symbol(expr).and_then(|s| s.instance()) => self
                 .class_new(ctx, class, args)
                 .map_err(|error| self.shapes.annotate_call(error, *byte_offset))?,
-            Expr::New { class_name, .. } => self.object_literal(ctx, expr, class_name, expected)?,
+            Expr::New {
+                class_name, args, ..
+            } if class_name == "Array" && self.shapes.is_builtin(expr) => {
+                self.array_constructor(ctx, args, expected)?
+            }
+            Expr::New { class_name, .. } => {
+                let fields = self
+                    .object_literal_pairs(expr)
+                    .ok_or_else(|| unsupported!("class {class_name} is not supported yet"))?
+                    .collect::<Vec<_>>();
+                self.record_literal(ctx, &fields, expected, RecordKind::Object)?
+            }
             // `[a, b]` where a tuple is expected: its record `{ _0: a, _1: b }`.
             Expr::Array(items, _)
                 if expected.is_some_and(|ty| {
@@ -481,7 +640,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     fields.iter().map(|(k, v)| (k.as_str(), v)).collect();
                 self.record_literal(ctx, &pairs, expected, RecordKind::Object)?
             }
-            _ => bail_unsupported!("this expression form is not supported yet"),
+            _ => {
+                bail_unsupported!("this expression form is not supported yet")
+            }
         };
         self.narrow_value(ctx, || crate::narrowing::path(expr), value)
             .map(Some)
@@ -501,6 +662,34 @@ impl<'s> FunctionBuilder<'s, '_> {
         let result = body(self, ctx);
         self.locals.replace(id, previous)?;
         result
+    }
+
+    pub(super) fn freeze(&mut self, ctx: &mut Context, value: Value) -> Result<()> {
+        let set = self.weak_table(ctx, "frozen")?;
+        self.intrinsic_void(ctx, Intrinsic::JsonFreeze, vec![set, value]);
+        Ok(())
+    }
+
+    fn intern_symbol(&mut self, ctx: &mut Context, name: Value, registered: bool) -> Result<Value> {
+        let table = if registered {
+            "registered_symbols"
+        } else {
+            "well_known_symbols"
+        };
+        let registry = self.cached_json(ctx, table.into(), |b, ctx| {
+            Ok(b.intrinsic(ctx, Intrinsic::JsonObject, vec![]))
+        })?;
+        let registered = self.boolean(ctx, registered);
+        Ok(self.intrinsic(
+            ctx,
+            Intrinsic::SymbolIntern,
+            vec![registry, name, registered],
+        ))
+    }
+
+    pub(super) fn well_known_symbol(&mut self, ctx: &mut Context, name: &str) -> Result<Value> {
+        let text = self.string(ctx, &format!("Symbol.{name}"));
+        self.intern_symbol(ctx, text, false)
     }
 
     fn bigint_literal(&mut self, ctx: &mut Context, text: &str) -> Result<Value> {
@@ -636,12 +825,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         op: &BinaryOp,
     ) -> Result<(Value, Value)> {
-        let old = self.arithmetic(ctx, value);
-        ensure_diag!(
-            kind(ctx, old)? == Kind::Number,
-            codes::TYPE_MISMATCH,
-            "++/-- needs a number"
-        );
+        let old = self.checked_number(ctx, value, "++/-- needs a number")?;
         let op = match op {
             BinaryOp::Add => BinaryKind::Add,
             BinaryOp::Sub => BinaryKind::Sub,
@@ -660,6 +844,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let context = match expr {
             Expr::Null
             | Expr::Undefined
+            | Expr::Void(_)
             | Expr::Array(..)
             | Expr::ArraySpread(_)
             | Expr::Object(_)

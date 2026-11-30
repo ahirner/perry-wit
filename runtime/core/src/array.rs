@@ -132,27 +132,45 @@ unsafe fn concat_holes(
     }
 }
 
-/// Clear a slot, appending a hole when `index == length`.
+/// Extend a write beyond the current length, clearing references and marking skipped slots.
 ///
 /// # Safety
-/// `array` is live with the given element representation and `index <= length`.
+/// `array` is live with the given element representation and `index >= length`.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn perry_array_hole(array: *mut u8, index: u32, references: u32) {
+pub unsafe extern "C" fn perry_array_extend_index(array: *mut u8, index: u32, references: u32) {
+    unsafe { prepare_slot(array.cast(), index, Elements::decode(references), false) }
+}
+
+/// Clear a slot, extending the array with holes through `index` when necessary.
+///
+/// # Safety
+/// `array` is live with the given element representation.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn perry_array_hole(array: *mut u8, index: u32, references: u32) {
+    unsafe { prepare_slot(array.cast(), index, Elements::decode(references), true) }
+}
+
+unsafe fn prepare_slot(array: *mut Array, index: u32, elements: Elements, hole: bool) {
     unsafe {
-        let array = array.cast::<Array>();
-        let elements = Elements::decode(references);
-        assert!(index <= (*array).len);
-        let len = (*array).len.max(crate::sequence_length(index, 1));
+        let start = index.min((*array).len);
+        let end = crate::sequence_length(index, 1);
+        let len = end.max((*array).len);
         reserve(array, len, elements);
-        if (*array).holes.is_null() {
-            (*array).holes = hole_storage((*array).cap);
+        let holes_end = if hole { end } else { index };
+        if start < holes_end {
+            if (*array).holes.is_null() {
+                (*array).holes = hole_storage((*array).cap);
+            }
+            for slot in start..holes_end {
+                set_hole((*array).holes, slot, true);
+            }
+            let words = elements.words();
+            core::ptr::write_bytes(
+                (*array).data.add(start as usize * words),
+                0,
+                (holes_end - start) as usize * words,
+            );
         }
-        set_hole((*array).holes, index, true);
-        core::ptr::write_bytes(
-            (*array).data.add(index as usize * elements.words()),
-            0,
-            elements.words(),
-        );
         (*array).len = len;
     }
 }

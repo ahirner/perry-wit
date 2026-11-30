@@ -60,6 +60,11 @@ macro_rules! value_types {
             }
         }
 
+        pub(crate) fn is_opaque_reference(ctx: &Context, ty: TypeHandle) -> bool {
+            let ty = ty.deref(ctx);
+            $(ty.is::<$ty>() ||)* false
+        }
+
         /// Whether a MIR value has an opaque or structural reference representation.
         pub fn is_reference_type(ctx: &Context, ty: TypeHandle) -> bool {
             let ty = ty.deref(ctx);
@@ -79,6 +84,7 @@ value_types! {
     opaque {
         /// An immutable, validated UTF-8 string indexed by Unicode scalar values.
         String "string" => StringType("perry.string", []);
+        WeakCollection "weak collection" => WeakCollectionType("perry.weak_collection", ["WeakMap", "WeakSet"]);
         /// Immutable arbitrary-precision signed integer, preserving every WIT s64/u64 value.
         BigInt "bigint" => BigIntType("perry.bigint", []);
         /// A `Uint8Array` view `{ length, data }` over bytes in the task region. Views created

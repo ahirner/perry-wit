@@ -1,7 +1,7 @@
 //! Typed arrays with independent element presence, and UTF-8 strings.
 //!
 //! Lengths are signless `i32`. Reads and writes take ECMAScript numbers as indices: out-of-bounds
-//! reads yield `undefined` and writes past `length` throw `RangeError`.
+//! reads yield `undefined` and writes past `length` leave holes.
 //! Range analysis narrows indices to `i32` and elides bounds checks where ranges are proven.
 use crate::operation_schema::op_schema;
 use crate::signatures::{OutputContract, ResultType, Signature, Ty};
@@ -138,8 +138,7 @@ op_schema! {
 }
 
 op_schema! {
-    /// Write an element at an index in `[0, length]`. Writing at `length` appends to the array,
-    /// and any out-of-range index throws a catchable `RangeError`.
+    /// Write an indexed element, extending the array with holes up to the destination.
     pub ArraySetOp(array, index, value) -> infallible;
     name = "perry.array_set";
     format = "$0 `[` $1 `] = ` $2";
@@ -258,8 +257,21 @@ op_schema! {
     constructors { pub new(value: Value) => infer(); }
     result(ctx): Ty = Ty::Json;
     error = CollectionErr::Sequence("perry.json_native");
-    check_before crate::types::is_reference(ctx, value.get_type(ctx))
+    check_before crate::types::is_reference(ctx, value.get_type(ctx)) || crate::JsonSchema::supports_boxing(ctx, value.get_type(ctx))
         => CollectionErr::Sequence("perry.json_native");
+}
+
+op_schema! {
+    /// Environment of a dynamic function for a boxed call.
+    pub CallableEnvironmentOp(value) -> infallible;
+    name = "perry.callable_environment";
+    format = "$0 ` : ` type($0)";
+    constructors { pub new(value: Value, ty: TypeHandle) => explicit(ty); }
+    result(ctx): impl OutputContract = crate::signatures::Accepts(|ctx: &Context, ty: TypeHandle| {
+        ty.deref(ctx).is::<crate::types::RecordType>() || Ty::Json.matches(ctx, ty)
+    });
+    error = CollectionErr::Sequence("perry.callable_environment");
+    check_before Ty::Json.matches(ctx, value.get_type(ctx)) => CollectionErr::Sequence("perry.callable_environment");
 }
 
 op_schema! {
@@ -270,6 +282,13 @@ op_schema! {
     constructors { pub new(_value: Value) => infer(); }
     result(ctx): Ty = Ty::Json;
     error = CollectionErr::Sequence("perry.json_box");
+}
+
+impl JsonBoxOp {
+    pub fn string_literal(&self, ctx: &Context) -> Option<StringConstOp> {
+        let input = self.get_operation().deref(ctx).operands().next()?;
+        Operation::get_op::<StringConstOp>(input.defining_op()?, ctx)
+    }
 }
 
 op_schema! {

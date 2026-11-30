@@ -9,7 +9,7 @@ use crate::{
 };
 use perry_abi::layout::numeric::{FLOAT, Integer, NULL, OMITTED, SIGNED, UNDEFINED, UNSIGNED};
 use perry_mir::{BinaryKind, CompareKind, NumericConstant, NumericType};
-use perry_wit_diagnostics::{Diagnostic, Result, bail_diag, bail_internal, codes, ensure_internal};
+use perry_wit_diagnostics::{Diagnostic, Result, bail_internal, ensure_internal};
 use pliron::{
     builtin::{
         attributes::IntegerAttr,
@@ -159,8 +159,8 @@ impl FunctionLowering<'_, '_> {
             return Ok(value);
         }
         if source.deref(ctx).is::<perry_mir::BigIntType>() {
-            let magnitude = self.load(ctx, MemKind::I64, value, 0);
-            let negative = self.load(ctx, MemKind::I32, value, 8);
+            let magnitude = self.load(ctx, MemKind::I64, value, 8);
+            let negative = self.load(ctx, MemKind::I32, value, 0);
             let raw = self.apply_integer_sign(ctx, magnitude, negative);
             let source = IntegerType::get(ctx, 64, Signedness::Unsigned).into();
             return self.numeric_cast(ctx, raw, source, target);
@@ -456,10 +456,9 @@ impl FunctionLowering<'_, '_> {
             let runtime = match kind {
                 BinaryKind::Add => Runtime::StdBigintAdd,
                 BinaryKind::Sub => Runtime::StdBigintSub,
-                _ => bail_diag!(
-                    codes::UNSUPPORTED_OPERATOR,
-                    "bigint {kind:?} is not supported yet"
-                ),
+                BinaryKind::Mul => Runtime::StdBigintMul,
+                BinaryKind::Div => Runtime::StdBigintDiv,
+                BinaryKind::Rem => Runtime::StdBigintRem,
             };
             let value = self.runtime(ctx, runtime, operands);
             let status = self.runtime(ctx, Runtime::Status, vec![]);

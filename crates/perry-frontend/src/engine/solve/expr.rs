@@ -51,6 +51,44 @@ impl<'h, 'a> Solver<'h, 'a> {
         inferred
     }
 
+    /// The literal type of a literal expression. Only tests, switch cases and arguments of
+    /// switch-tested parameters carry literal types; values elsewhere stay widened.
+    pub(super) fn literal_type(&mut self, expr: &Expr) -> Option<Ty> {
+        Some(match expr {
+            Expr::String(text) => self.types.literal(self.ctx, text),
+            Expr::Number(n) => self.types.number_literal(*n),
+            Expr::Integer(n) => self.types.number_literal(*n as f64),
+            Expr::Bool(b) => self.types.boolean_literal(*b),
+            _ => return None,
+        })
+    }
+
+    /// A function value: static until its template becomes dynamic, then a boxed `FUNCTION`
+    /// created here, so each evaluation of a function expression has its own identity.
+    fn boxed_value(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &Expr,
+        identity: FuncIdentity,
+    ) -> Result<Ty> {
+        let ty = self.types.func(identity);
+        if !self.is_dynamic(identity.template, s.inst) {
+            return Ok(ty);
+        }
+        self.mark_escaping_env(ty);
+        let arm = self.boxed_arm(identity, s.inst)?;
+        self.record_site(
+            s.inst,
+            expr,
+            SiteResolution::Boxed {
+                arm,
+                identity,
+                env: None,
+            },
+        );
+        Ok(Ty::DYNAMIC)
+    }
+
     pub(super) fn eval_expr(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
         let previous = s.current_span;
         s.current_span = self.hir.locations.expression_span(expr).or(previous);
@@ -59,10 +97,37 @@ impl<'h, 'a> Solver<'h, 'a> {
         result
     }
 
+    pub(super) fn eval_coerced(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        destination: Ty,
+    ) -> Result<Ty> {
+        let ty = self.eval_expr(s, expr)?;
+        self.record_coercion(s.inst, expr, ty, destination);
+        Ok(ty)
+    }
+
     fn eval_value(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
+        let builtin = self.index.builtin(expr);
+        if hir_compat::global_receiver(expr) || builtin.is_some() {
+            for template in self.index.builtins() {
+                self.boxed_arm(template.uncaptured(), s.inst)?;
+            }
+            if builtin.is_none() {
+                return Ok(Ty::DYNAMIC);
+            }
+        }
+        if let Some(template) = builtin {
+            let identity = template.uncaptured();
+            let ty = self.types.func(identity);
+            self.make_dynamic(ty);
+            return self.boxed_value(s, expr, identity);
+        }
         if let Some(record) = self.index.locals.expression(expr) {
             return match record {
-                hir_compat::RecordExpr::Value(inner) => self.eval_expr(s, inner),
+                hir_compat::RecordExpr::Value(inner)
+                | hir_compat::RecordExpr::Payload(_, inner) => self.eval_expr(s, inner),
                 hir_compat::RecordExpr::RequireObject(inner) => {
                     let ty = self.eval_expr(s, inner)?;
                     Ok(self.types.strip_nullish(ty).0)
@@ -85,14 +150,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.eval_value(s, value);
         }
         if let Some(SiteResolution::Regex(literal)) = declared {
-            for arg in self
-                .index
-                .expressions
-                .regexp(expr)
-                .into_iter()
-                .flat_map(|args| args.operands())
-            {
-                self.eval_expr(s, arg)?;
+            if let Some(args) = self.index.expressions.regexp(expr) {
+                let mut operands = args.operands();
+                let pattern = operands
+                    .next()
+                    .map(|arg| self.eval_expr(s, arg))
+                    .transpose()?;
+                for arg in operands {
+                    self.eval_expr(s, arg)?;
+                }
+                if args.flags.is_none()
+                    && let Some(ty) = pattern
+                    && matches!(self.types.kind(ty), TyKind::Regex(_))
+                {
+                    return Ok(ty);
+                }
             }
             let shape = literal
                 .map(|literal| literal.shape(self.ctx))
@@ -137,6 +209,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.eval_call(s, call);
         }
         if let Some((object, key)) = hir_compat::member(expr) {
+            self.clear_site(s.inst, expr);
             return match key {
                 hir_compat::MemberKey::Named(name, offset) => {
                     self.eval_property_get(s, expr, object, name, offset)
@@ -148,17 +221,30 @@ impl<'h, 'a> Solver<'h, 'a> {
             };
         }
         if let Some((object, key, value)) = hir_compat::member_assignment(expr) {
+            self.clear_site(s.inst, expr);
             let receiver = self.eval_expr(s, object)?;
             let receiver = self.types.strip_nullish(receiver).0;
             let key_type = match key {
                 hir_compat::MemberKey::Named(..) => Ty::STRING,
-                hir_compat::MemberKey::Computed(index, _) => self.eval_expr(s, index)?,
+                hir_compat::MemberKey::Computed(index, _) => {
+                    self.sparse_writes |= self.type_may_be_array(receiver);
+                    self.eval_expr(s, index)?
+                }
             };
             let ty = self.eval_expr(s, value)?;
+            self.write_cell_indexed(receiver, key_type, ty);
+            if receiver == Ty::DYNAMIC
+                || self.dict_cell(receiver) && self.resolve_cell_read(s.inst, receiver) == Ty::OPEN
+                || self.empty_record(receiver)
+                || key.name().is_none() && matches!(self.types.kind(receiver), TyKind::ClassInst(_))
+            {
+                self.record_site(s.inst, expr, SiteResolution::DynamicMember(None));
+                self.record_coercion(s.inst, value, ty, Ty::DYNAMIC);
+                return Ok(ty);
+            }
             if let Some(name) = key.name() {
                 self.assign_property(s, expr, receiver, name, value, ty)?;
             }
-            self.write_cell_indexed(receiver, key_type, ty);
             self.coerce_array_write(s.inst, receiver, std::slice::from_ref(value), &[ty]);
             return Ok(ty);
         }
@@ -172,25 +258,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let val_ty = self.eval_expr(s, value)?;
                 if let Some(lidx) = self.index.local_idx(*id) {
                     if let Some(existing) = self.read_local_value(s.inst, lidx) {
-                        let is_inferred = !self.index.locals.rows[lidx].flags.is_explicit();
-                        let local_span = self.hir.declarations.local(*id).map(|sp| sp.span);
+                        let flags = self.index.locals.rows[lidx].flags;
                         if matches!(self.types.kind(existing), TyKind::Func(_))
                             || self.is_tagged_func_union_in(existing, s.inst)
                         {
-                            self.check_escaping_func(
-                                s.inst,
-                                val_ty,
-                                0,
-                                s.current_span.or(local_span),
-                            )?;
+                            let val_ty = self.escaping_type(s.inst, val_ty);
                             let joined = self.types.join(existing, val_ty);
-                            self.check_escaping_func(
-                                s.inst,
-                                joined,
-                                0,
-                                s.current_span.or(local_span),
-                            )?;
-                            self.write_local_value(s, lidx, val_ty)?;
+                            let joined = self.escaping_type(s.inst, joined);
+                            self.write_local_value(s, lidx, joined)?;
                         } else if let TyKind::Cell { loc, kind } = self.types.kind(existing) {
                             if kind == CellKind::Array {
                                 let (def, _) = self.types.strip_nullish(val_ty);
@@ -208,19 +283,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                             } else {
                                 self.write_loc(loc, Ty::OPEN);
                             }
-                        } else if (is_inferred
-                            && self.index.locals.rows[lidx]
-                                .flags
-                                .intersects(LocalFlags::DEFERRED_OR_NULLISH))
+                        } else if (!flags.is_explicit()
+                            && flags.intersects(LocalFlags::DEFERRED_OR_NULLISH))
+                            || (flags.contains(LocalFlags::PARAM)
+                                && !flags.contains(LocalFlags::PARAM_ANNOTATED))
                             || self.types.is_open(existing)
                             || matches!(self.types.kind(existing), TyKind::Regex(_))
                         {
-                            self.check_escaping_func(
-                                s.inst,
-                                val_ty,
-                                0,
-                                s.current_span.or(local_span),
-                            )?;
+                            let val_ty = self.escaping_type(s.inst, val_ty);
                             let norm = self
                                 .types
                                 .normalize_for_storage(self.ctx, self.decls, val_ty);
@@ -244,7 +314,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let ty = self.eval_expr(s, object)?;
                 if ty == Ty::BOTTOM
                     || matches!(self.types.kind(ty), TyKind::ClassInst(id)
-                    if self.class_declaration(id).id == *class_id)
+                    if self.index.ancestry(self.class_insts[id].class).any(|c| self.index.class(c).declaration.id == *class_id))
                 {
                     return Ok(ty);
                 }
@@ -252,21 +322,121 @@ impl<'h, 'a> Solver<'h, 'a> {
                     "receiver of private field '{field_name}' must have its declaring class"
                 )))
             }
+            expr if let Some((_, op)) = hir_compat::class_op(expr)
+                && let Some(id) = self
+                    .index
+                    .expressions
+                    .symbol(self.decls, expr)
+                    .and_then(|s| s.class_id()) =>
+            {
+                use hir_compat::ClassOp::*;
+                let constructor = self.types.class_constructor(id);
+                let mut member = None;
+                let result = match op {
+                    Parent(parent) if self.index.class(id).parent.is_some() => {
+                        self.eval_expr(s, parent)?;
+                        self.record_site(s.inst, expr, SiteResolution::StaticHeritage);
+                        return Ok(Ty::VOID);
+                    }
+                    Parent(parent) => {
+                        self.eval_coerced(s, parent, Ty::DYNAMIC)?;
+                        Ty::VOID
+                    }
+                    Member(key, function, _, _) => {
+                        self.eval_coerced(s, key, Ty::DYNAMIC)?;
+                        let target = self.index.template_of_func(function).ok_or_else(|| {
+                            perry_wit_diagnostics::internal!("missing computed class member")
+                        })?;
+                        member = Some(self.boxed_arm(target.uncaptured(), s.inst)?);
+                        Ty::VOID
+                    }
+                    Fresh {
+                        parent, captures, ..
+                    } => {
+                        self.eval_children(s, expr, None)?;
+                        for value in captures.iter().chain(parent) {
+                            self.eval_coerced(s, value, Ty::DYNAMIC)?;
+                        }
+                        Ty::DYNAMIC
+                    }
+                    Home(false) => Ty::DYNAMIC,
+                    Reference | Home(true) => constructor,
+                };
+                if !matches!(op, Reference) {
+                    self.make_dynamic(constructor);
+                }
+                let ctor = self
+                    .index
+                    .ancestry(id)
+                    .find_map(|base| self.index.class(base).ctor);
+                let args =
+                    vec![Ty::DYNAMIC; ctor.map_or(0, |tid| self.index.view(tid).params.len())];
+                let class = self.construct_class(id, &args, Vec::new(), 0, Some(s.inst))?;
+                self.class_arm(class)?;
+                self.record_site(s.inst, expr, SiteResolution::ClassValue(class, member));
+                Ok(
+                    if result == constructor && self.class_insts[class].prototype.is_some() {
+                        Ty::DYNAMIC
+                    } else {
+                        result
+                    },
+                )
+            }
+            Expr::RegisterClassCaptures { captures, .. }
+            | Expr::RefreshClassExprCaptures { captures, .. } => {
+                if let Expr::RefreshClassExprCaptures { class_value, .. } = expr {
+                    self.eval_expr(s, class_value)?;
+                }
+                for value in captures {
+                    self.eval_coerced(s, value, Ty::DYNAMIC)?;
+                }
+                Ok(Ty::VOID)
+            }
+            Expr::ClassEnvGet { .. } => Ok(Ty::DYNAMIC),
+            Expr::ClassCaptureValue { fallback, .. } => fallback
+                .as_deref()
+                .map_or(Ok(Ty::DYNAMIC), |e| self.eval_expr(s, e)),
+            Expr::ClassEnvSet { value, .. } => self.eval_coerced(s, value, Ty::DYNAMIC),
+            Expr::GetIterator(input) => {
+                self.eval_coerced(s, input, Ty::DYNAMIC)?;
+                Ok(Ty::DYNAMIC)
+            }
+            Expr::LinkGeneratorPrototype { obj, .. } => {
+                if let Expr::Closure { captures, .. } = obj.as_ref() {
+                    for &id in captures {
+                        if let Some(local) = self.index.local_idx(id) {
+                            let info = self.index.locals.rows[local];
+                            if info.owner == self.instances[s.inst].template
+                                && info.declared == Ty::OPEN
+                                && info.flags.contains(LocalFlags::WRITTEN_FROM_CLOSURE)
+                            {
+                                self.write_local_value(s, local, Ty::DYNAMIC)?;
+                            }
+                        }
+                    }
+                }
+                for template in self.index.builtins().filter(|&t| {
+                    matches!(
+                        self.index.view(t).kind,
+                        TemplateKind::Builtin(b) if b.home == "Generator.prototype"
+                    )
+                }) {
+                    self.boxed_arm(template.uncaptured(), s.inst)?;
+                }
+                self.eval_coerced(s, obj, Ty::DYNAMIC)?;
+                Ok(Ty::DYNAMIC)
+            }
             Expr::This => Ok(match s.receiver {
-                Some(Receiver::Class(c)) => self.types.class_inst(c),
+                Some(Receiver::Class(c)) => self.instance_type(s.inst, c),
                 Some(Receiver::Object(ty)) => ty,
                 None => Ty::OPEN,
             }),
             Expr::FuncRef(fid) => {
-                Ok(self
-                    .index
-                    .template_of_func(*fid)
-                    .map_or(Ty::OPEN, |template| {
-                        self.types.func(FuncIdentity {
-                            template,
-                            capture_owner: CaptureOwner::None,
-                        })
-                    }))
+                let Some(template) = self.index.template_of_func(*fid) else {
+                    return Ok(Ty::OPEN);
+                };
+                let identity = template.uncaptured();
+                self.boxed_value(s, expr, identity)
             }
             Expr::Closure { func_id, .. } => {
                 let Some(template) = self.index.template_of_func(*func_id) else {
@@ -296,7 +466,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                     }
                 }
-                Ok(ty)
+                self.boxed_value(s, expr, identity)
             }
             Expr::Binary {
                 op, left, right, ..
@@ -305,12 +475,31 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Ok(builtins::binary_result(self.types, *op, l, r))
             }
             Expr::Unary { op, operand } => {
-                Ok(builtins::unary_result(*op, self.eval_expr(s, operand)?))
+                let ty = self.eval_expr(s, operand)?;
+                if *op == perry_hir::ir::UnaryOp::Not
+                    && let Some(truth) = self.types.truth(self.ctx, ty, false)
+                {
+                    return Ok(self.types.boolean_literal(!truth));
+                }
+                Ok(builtins::unary_result(*op, ty))
             }
             Expr::Logical {
                 op, left, right, ..
             } => {
                 let l = self.eval_expr(s, left)?;
+                if let Some(test) = self.types.truth(self.ctx, l, *op == LogicalOp::Coalesce) {
+                    let right_selected = if *op == LogicalOp::Or { !test } else { test };
+                    self.record_site(
+                        s.inst,
+                        expr,
+                        SiteResolution::Selected(usize::from(right_selected)),
+                    );
+                    return if right_selected {
+                        self.eval_expr(s, right)
+                    } else {
+                        Ok(l)
+                    };
+                }
                 let depth = s.guards.depth();
                 if matches!(op, LogicalOp::And | LogicalOp::Or) {
                     self.assume(s, left, *op == LogicalOp::And);
@@ -322,7 +511,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     LogicalOp::And => r,
                 };
                 let res = builtins::logical_result(self.types, *op, l, r);
-                self.check_escaping_func(s.inst, res, 0, s.current_span)?;
+                let res = self.escaping_type(s.inst, res);
                 self.record_site(s.inst, expr, SiteResolution::BranchResult(res));
                 self.record_coercion(s.inst, left, l, res);
                 self.record_coercion(s.inst, right, r, res);
@@ -334,7 +523,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 else_expr,
                 ..
             } => {
-                self.eval_expr(s, condition)?;
+                let ty = self.eval_expr(s, condition)?;
+                if let Some(truth) = self.types.truth(self.ctx, ty, false) {
+                    self.record_site(s.inst, expr, SiteResolution::Selected(usize::from(truth)));
+                    return self.eval_expr(s, if truth { then_expr } else { else_expr });
+                }
                 let guard = DefinedGuard::of(condition);
                 let branch = s.guards.branch();
                 self.assume(s, condition, true);
@@ -352,11 +545,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                 then_ty = self.contextual_branch(then_expr, then_ty, else_ty);
                 else_ty = self.contextual_branch(else_expr, else_ty, then_ty);
                 let joined = self.types.join(then_ty, else_ty);
-                self.check_escaping_func(s.inst, joined, 0, s.current_span)?;
+                let joined = self.escaping_type(s.inst, joined);
                 self.record_site(s.inst, expr, SiteResolution::BranchResult(joined));
                 self.record_coercion(s.inst, then_expr, then_ty, joined);
                 self.record_coercion(s.inst, else_expr, else_ty, joined);
                 Ok(joined)
+            }
+            Expr::Void(operand) => {
+                self.eval_expr(s, operand)?;
+                Ok(Ty::VOID)
             }
             Expr::Sequence(parts) => {
                 let mut last = Ty::VOID;
@@ -402,7 +599,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(Ty::BOTTOM);
                 }
                 for &et in &elem_tys {
-                    self.check_escaping_func(s.inst, et, 0, s.current_span)?;
+                    self.mark_escaping_env(et);
                 }
                 if let [a, b] = elem_tys.as_slice()
                     && self.types.strip_nullish(*a).0 != self.types.strip_nullish(*b).0
@@ -416,8 +613,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .iter()
                     .copied()
                     .fold(Ty::BOTTOM, |acc, t| self.types.join(acc, t));
-                self.check_escaping_func(s.inst, joined, 0, s.current_span)?;
-                if self.types.has_func(joined) {
+                let joined = self.escaping_type(s.inst, joined);
+                if self.types.has_func(joined) || joined == Ty::DYNAMIC {
                     let array = self.callable_array(s.inst, expr, joined)?;
                     self.coerce_array_write(s.inst, array, elements, &elem_tys);
                     return Ok(array);
@@ -540,7 +737,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Some(class) = self.resolve_class_inst(s.inst, receiver, 0)?
                     && let Some(template) = self
                         .index
-                        .method_template(&self.class_declaration(class).methods, "toString")
+                        .instance_method(self.class_insts[class].class, "toString")
                 {
                     let target = self.request_instance(
                         InstanceReq::new(template, &[], Some(s.inst))
@@ -592,21 +789,95 @@ impl<'h, 'a> Solver<'h, 'a> {
                 byte_offset,
                 ..
             } => self.eval_new(s, expr, class_name, args, type_args, *byte_offset),
+            _ if let Some((method, args)) = hir_compat::super_method(expr)
+                && let TemplateKind::ClassMethod(owner)
+                | TemplateKind::ClassGetter(owner)
+                | TemplateKind::ClassSetter(owner) =
+                    self.index.view(self.instances[s.inst].template).kind
+                && let Some(parent) = self.index.ancestry(owner).nth(1)
+                && let Some(template) = self.index.instance_method(parent, method) =>
+            {
+                let args = self.eval_args(s, args)?;
+                if args.contains(&Ty::BOTTOM) {
+                    return Ok(Ty::BOTTOM);
+                }
+                let target = self.request_instance(
+                    InstanceReq::new(template, &args, Some(s.inst)).receiver(s.receiver),
+                )?;
+                self.record_site(s.inst, expr, SiteResolution::SuperMethod(target));
+                Ok(self.read_loc(self.instances[target].return_loc, s.inst))
+            }
+            _ if let Some(arguments) = hir_compat::super_arguments(expr)
+                && let TemplateKind::ClassConstructor(declaring) =
+                    self.index.view(self.instances[s.inst].template).kind
+                && let Some(Receiver::Class(receiver)) = s.receiver =>
+            {
+                let args = self.call_argument_types(s, arguments)?;
+                if args.contains(&Ty::BOTTOM) {
+                    return Ok(Ty::BOTTOM);
+                }
+                let implementation =
+                    self.index.ancestry(declaring).skip(1).find_map(|base| {
+                        self.index.class(base).ctor.map(|template| (base, template))
+                    });
+                let target = implementation
+                    .map(|(_, template)| {
+                        self.request_instance(
+                            InstanceReq::new(template, &args, Some(s.inst))
+                                .receiver(s.receiver)
+                                .at(expr.byte_offset().unwrap_or(0)),
+                        )
+                    })
+                    .transpose()?;
+                self.record_site(
+                    s.inst,
+                    expr,
+                    SiteResolution::SuperConstructor {
+                        target,
+                        receiver,
+                        declaring,
+                        implementation: implementation.map(|(base, _)| base),
+                    },
+                );
+                Ok(self.instance_type(s.inst, receiver))
+            }
             Expr::NewDynamic {
                 callee,
                 args,
                 byte_offset,
                 ..
             } => {
-                self.eval_expr(s, callee)?;
+                let constructor = self.eval_expr(s, callee)?;
                 let arg_tys = self.eval_args(s, args)?;
-                let name = match callee.as_ref() {
-                    Expr::PropertyGet { property, .. } => property.as_str(),
-                    Expr::ExternFuncRef { name, .. } => name.as_str(),
-                    _ => "constructor",
-                };
-                self.check_host_arguments(s, name, &arg_tys, *byte_offset)?;
-                Ok(Ty::OPEN)
+                if let Expr::Call { callee, args, .. } = callee.as_ref()
+                    && let Some(hir_compat::RuntimeCall::Unresolved(name)) =
+                        hir_compat::runtime_call(callee, args)
+                {
+                    self.check_host_arguments(s, name, &arg_tys, *byte_offset)?;
+                }
+                if constructor == Ty::BOTTOM || arg_tys.contains(&Ty::BOTTOM) {
+                    return Ok(Ty::BOTTOM);
+                }
+                if let TyKind::ClassConstructor(class) = self.types.kind(constructor) {
+                    let id = self.construct_class(
+                        class,
+                        &arg_tys,
+                        Vec::new(),
+                        *byte_offset,
+                        Some(s.inst),
+                    )?;
+                    self.record_site(s.inst, expr, SiteResolution::ClassNew(id));
+                    return Ok(self.instance_type(s.inst, id));
+                }
+                self.record_coercion(s.inst, callee, constructor, Ty::DYNAMIC);
+                self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
+                let target = self.boxed_dispatcher(*byte_offset);
+                self.record_site(
+                    s.inst,
+                    expr,
+                    SiteResolution::Call(CallTarget::Method(target)),
+                );
+                Ok(Ty::DYNAMIC)
             }
             Expr::NativeMethodCall {
                 object,
@@ -616,7 +887,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             } => {
                 if hir_compat::is_bytes_from_base64(expr) {
                     let types = self.eval_args(s, args)?;
-                    self.base64_getters(s.inst, args, &types, crate::methods::Base64::Decode)?;
+                    self.box_options(s.inst, args, &types, crate::methods::Base64::Decode);
                     return Ok(self.types.named(self.ctx, "Uint8Array"));
                 }
                 if hir_compat::is_response_json(expr) {
@@ -643,7 +914,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.resolve_builtin(s, expr, stripped, method, args.is_empty())
                     {
                         if let Some(method) = rule.base64() {
-                            self.base64_getters(s.inst, args, &arg_tys, method)?;
+                            self.box_options(s.inst, args, &arg_tys, method);
                         }
                         return Ok(self.method_result(
                             s.inst,
@@ -721,21 +992,79 @@ impl<'h, 'a> Solver<'h, 'a> {
                         SiteResolution::FuncTypeOf(has_nullish.then_some(op_ty)),
                     );
                 }
-                Ok(Ty::STRING)
+                Ok(self.types.typeof_result(self.ctx, op_ty))
+            }
+            Expr::ArrayIsArray(value) => {
+                let ty = self.eval_expr(s, value)?;
+                Ok(match self.types.is_array_test(ty) {
+                    Some(known) => {
+                        self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
+                        self.types.boolean_literal(known)
+                    }
+                    None => Ty::BOOLEAN,
+                })
+            }
+            Expr::ObjectFreeze(value) => {
+                if matches!(value.as_ref(), Expr::Array(items, _) if items.is_empty()) {
+                    let array = self.types.array(Ty::DYNAMIC);
+                    self.record_site(s.inst, value, SiteResolution::TypedArray(array));
+                    return Ok(array);
+                }
+                self.eval_coerced(s, value, Ty::DYNAMIC)
+            }
+            Expr::SetFunctionPrototype { func, proto, .. } => {
+                self.eval_coerced(s, func, Ty::DYNAMIC)?;
+                self.eval_coerced(s, proto, Ty::DYNAMIC)
+            }
+            Expr::ObjectAssign { target, sources } => {
+                for expr in std::iter::once(target.as_ref()).chain(sources) {
+                    self.eval_coerced(s, expr, Ty::DYNAMIC)?;
+                }
+                Ok(Ty::DYNAMIC)
             }
             Expr::Compare {
                 op, left, right, ..
-            } if matches!(
-                op,
-                CompareOp::Eq | CompareOp::Ne | CompareOp::LooseEq | CompareOp::LooseNe
-            ) =>
-            {
+            } => {
                 let (l, r) = (self.eval_expr(s, left)?, self.eval_expr(s, right)?);
-                if l != Ty::BOTTOM
+                self.clear_site(s.inst, expr);
+                let l = self.literal_type(left).unwrap_or(l);
+                let r = self.literal_type(right).unwrap_or(r);
+                // An unchecked index read may still produce `undefined`: keep those tests.
+                let undefined_test = matches!(
+                    (left.as_ref(), right.as_ref()),
+                    (Expr::TypeOf(_), Expr::String(tag)) | (Expr::String(tag), Expr::TypeOf(_))
+                        if tag == "undefined"
+                );
+                if !undefined_test && let Some(truth) = self.types.compare_literals(*op, l, r) {
+                    return Ok(self.types.boolean_literal(truth));
+                }
+                if matches!(
+                    op,
+                    CompareOp::Eq | CompareOp::Ne | CompareOp::LooseEq | CompareOp::LooseNe
+                ) && l != Ty::BOTTOM
                     && r != Ty::BOTTOM
                     && (self.types.has_func(l) || self.types.has_func(r))
                 {
-                    self.eval_func_compare(s.inst, expr, *op, l, r, left, right, s.current_span)?;
+                    if let (TyKind::Func(a), TyKind::Func(b)) =
+                        (self.types.kind(l), self.types.kind(r))
+                        && (a.template != b.template
+                            || !matches!(
+                                self.index.view(a.template).kind,
+                                TemplateKind::Closure(_)
+                            ))
+                    {
+                        self.record_site(
+                            s.inst,
+                            expr,
+                            SiteResolution::FoldBool(
+                                (a == b) == matches!(op, CompareOp::Eq | CompareOp::LooseEq),
+                            ),
+                        );
+                    } else if !matches!(l, Ty::NULL | Ty::VOID) && !matches!(r, Ty::NULL | Ty::VOID)
+                    {
+                        self.record_coercion(s.inst, left, l, Ty::DYNAMIC);
+                        self.record_coercion(s.inst, right, r, Ty::DYNAMIC);
+                    }
                 }
                 Ok(Ty::BOOLEAN)
             }
@@ -764,11 +1093,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Ok(Ty::NUMBER)
             }
             Expr::Delete(target) => {
-                if let Some((object, _)) = hir_compat::member(target) {
+                if let Some((object, key)) = hir_compat::member(target) {
                     let obj_ty = self.eval_expr(s, object)?;
-                    if self.type_may_be_array(obj_ty) {
-                        self.deletes_array_elements = true;
+                    if let hir_compat::MemberKey::Computed(index, _) = key {
+                        self.eval_expr(s, index)?;
                     }
+                    self.sparse_writes |= self.type_may_be_array(obj_ty);
                 } else {
                     self.eval_children(s, expr, None)?;
                 }
@@ -804,7 +1134,30 @@ impl<'h, 'a> Solver<'h, 'a> {
                         MethodResultArgs::receiver_only(ty),
                     ));
                 }
-                self.eval_children(s, expr, None)?;
+                if let Some((op, inputs)) = builtins::hir_intrinsic(expr, false) {
+                    if op == perry_mir::Intrinsic::JsonDefineProperty {
+                        let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
+                        self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
+                    }
+                    use builtins::IntrinsicInput::*;
+                    for input in inputs {
+                        match input {
+                            Dynamic(Some(operand)) => {
+                                self.eval_coerced(s, operand, Ty::DYNAMIC)?;
+                            }
+                            Number(e)
+                            | Length(Some(e))
+                            | CoerceNumber(e)
+                            | Display(e)
+                            | Required(e, ..) => {
+                                self.eval_expr(s, e)?;
+                            }
+                            Literal(_) | Dynamic(None) | Length(None) => {}
+                        }
+                    }
+                } else {
+                    self.eval_children(s, expr, None)?;
+                }
                 Ok(builtins::leaf_expr_type(self.ctx, self.types, expr))
             }
         }

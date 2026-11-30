@@ -18,10 +18,12 @@ mod calls;
 mod classes;
 mod dispose;
 pub(crate) use calls::{
-    MemberKey, RuntimeCall, call_arguments, class_receiver, map_group_by, member,
-    member_assignment, runtime_call,
+    Delegate, LiteralOp, MemberKey, RuntimeCall, call_arguments, class_receiver, global_receiver,
+    map_group_by, member, member_assignment, runtime_call,
 };
-pub(crate) use classes::{direct_constructor, private_field};
+pub(crate) use classes::{
+    ClassOp, class_op, direct_constructor, private_field, super_arguments, super_method,
+};
 pub(crate) use dispose::{dispose_method, is_dispose_symbol, take_dispose_aliases};
 mod locations;
 pub(crate) use calls::{
@@ -30,6 +32,7 @@ pub(crate) use calls::{
 pub(crate) use locations::{Locations, non_null_assertion};
 pub(crate) use locations::{display_name, function_label, has_source_offset};
 mod iteration;
+pub(crate) use iteration::selected_operand;
 mod methods;
 pub(crate) use iteration::{Availability, Binding, Locals, RecordExpr};
 mod streams;
@@ -46,9 +49,15 @@ pub(crate) use witnesses::{
 struct Prepare<'a> {
     analysis: &'a mut crate::source::Analysis,
     error: Option<Diagnostic>,
+    generators: bool,
 }
 
 impl VisitMut for Prepare<'_> {
+    fn visit_mut_function(&mut self, function: &mut ast::Function) {
+        self.generators |= function.is_generator;
+        function.visit_mut_children_with(self);
+    }
+
     fn visit_mut_stmts(&mut self, stmts: &mut Vec<ast::Stmt>) {
         stmts.visit_mut_children_with(self);
         if !stmts
@@ -127,11 +136,13 @@ pub(crate) fn lower<'s, 'r>(
     let mut prepare = Prepare {
         analysis: &mut analysis,
         error: None,
+        generators: false,
     };
     ast.visit_mut_with(&mut prepare);
     if let Some(error) = prepare.error {
         return Err(error);
     }
+    let generators = prepare.generators;
     perry_hir::ir::set_current_module_source(locations.module_text());
     let result = perry_hir::lower_module(&ast, "main", identity);
     perry_hir::ir::clear_current_module_source();
@@ -150,6 +161,9 @@ pub(crate) fn lower<'s, 'r>(
             None => diagnostic,
         }
     })?;
+    if generators {
+        perry_transform::transform_generators_without_private_frames(&mut module);
+    }
     for class in &mut module.classes {
         for field in &mut class.fields {
             if private_field(field) {
@@ -307,6 +321,15 @@ pub(crate) fn static_property(part: &perry_hir::ir::ObjectPart) -> Option<&str> 
         },
         ObjectPart::Spread(_) => None,
     }
+}
+
+pub(crate) fn literal_properties(
+    parts: &[perry_hir::ir::ObjectPart],
+) -> Option<Vec<(&str, &Expr)>> {
+    parts
+        .iter()
+        .map(|part| Some((static_property(part)?, part.value())))
+        .collect()
 }
 
 #[derive(Clone, Copy)]

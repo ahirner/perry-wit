@@ -6,6 +6,8 @@ pub(super) enum Argument {
     Number(f64),
     Truthy,
     Constant(f64),
+    Dynamic,
+    Missing,
     SearchString,
     Padding,
     Required(Kind, &'static str),
@@ -37,10 +39,14 @@ impl IntrinsicCall {
         let mut args = args.into_iter();
         for argument in self.arguments {
             let expr = match argument {
-                Argument::Constant(_) => None,
+                Argument::Constant(_) | Argument::Missing => None,
                 _ => args.next(),
             };
             values.push(match argument {
+                Argument::Dynamic | Argument::Missing => match expr {
+                    Some(expr) => builder.dynamic_operand(ctx, expr)?,
+                    None => builder.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
+                },
                 Argument::Constant(value) => builder.number(ctx, *value),
                 Number(default) => builder.number_or(ctx, expr, *default)?,
                 Argument::Truthy => match expr {
@@ -73,7 +79,7 @@ impl IntrinsicCall {
             });
         }
         for extra in args {
-            builder.expression(ctx, extra)?;
+            builder.effect(ctx, extra)?;
         }
         let value = builder.call_intrinsic(ctx, self.intrinsic, values);
         Ok(match self.result {

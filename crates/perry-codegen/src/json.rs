@@ -1,4 +1,5 @@
 //! Shared native layout descriptors and JSON writing.
+use pliron::printable::Printable;
 mod decode;
 use crate::{
     function::FunctionLowering,
@@ -19,25 +20,6 @@ use pliron::{
     r#type::{TypeHandle, Typed, TypedHandle},
 };
 use pliron_wasm::attrs::NumOpcode;
-
-/// The member prefix `"name":` of a record field known at compile time, quoted as ECMAScript
-/// `QuoteJSONString` does.
-fn json_key(name: &str) -> String {
-    let mut out = String::with_capacity(name.len() + 3);
-    out.push('"');
-    for character in name.chars() {
-        match u8::try_from(character) {
-            // A Latin-1 scalar is its byte; the escaper keeps such bytes or emits ASCII.
-            Ok(byte) => perry_abi::json::quote_contents(&[byte], |part| {
-                out.extend(part.iter().copied().map(char::from));
-            }),
-            // Only ASCII needs an escape.
-            Err(_) => out.push(character),
-        }
-    }
-    out.push_str("\":");
-    out
-}
 
 impl crate::module::Data {
     pub(super) fn field_names<'a>(&mut self, names: impl Iterator<Item = &'a str>) -> u32 {
@@ -101,7 +83,7 @@ impl FunctionLowering<'_, '_> {
             .transpose()?;
         let count = layout.as_ref().map_or(0, |layout| layout.fields.len());
         let bytes = if layout.is_some() {
-            28 + 20 * count
+            24 + 12 * count
         } else if let Some(variant) = variant_schema {
             20 + 12 * variant.deref(ctx).cases().len()
         } else if definition.is::<ArrayType>() {
@@ -112,11 +94,15 @@ impl FunctionLowering<'_, '_> {
         let address = self.state.data.append(4, &vec![0; bytes]);
         self.state.layout_descriptors.insert(ty, address);
         let words = if let Some(layout) = layout {
-            let tuple = layout.record.deref(ctx).is_tuple();
+            let kind = match layout.record.deref(ctx).kind() {
+                perry_mir::RecordKind::Map => descriptor::JSON_MAP,
+                perry_mir::RecordKind::Set => descriptor::JSON_SET,
+                _ if layout.record.deref(ctx).is_tuple() => JSON_TUPLE,
+                _ => RECORD,
+            };
             let mut words = Vec::with_capacity(bytes / 4);
-            words.extend([if tuple { JSON_TUPLE } else { RECORD }, count as u32]);
+            words.extend([kind, count as u32]);
             let mut required = 0u32;
-            let mut numeric = Vec::new();
             for (name, slot) in &layout.fields {
                 let field_ty = slot.ty;
                 let name_addr = self.state.data.string(name);
@@ -127,9 +113,6 @@ impl FunctionLowering<'_, '_> {
                 {
                     required += 1;
                 }
-                if let Some(number) = perry_abi::json::array_index(name.as_bytes()) {
-                    numeric.push((number, slot.index as usize));
-                }
             }
             let shape = self
                 .state
@@ -138,17 +121,6 @@ impl FunctionLowering<'_, '_> {
                 .state
                 .static_table(ctx, StaticTable::FieldNames(layout.record))?;
             words.extend([layout.size, shape, table, required]);
-            numeric.sort_unstable();
-            let mut next = vec![u32::MAX; count];
-            for (position, &(_, index)) in numeric.iter().enumerate() {
-                next[index] = numeric
-                    .get(position + 1)
-                    .map_or(0, |&(_, index)| index as u32 + 1);
-            }
-            words.push(numeric.first().map_or(0, |&(_, index)| index as u32 + 1));
-            for (name, next) in layout.fields.keys().zip(next) {
-                words.extend([self.state.data.string(&json_key(name)), next]);
-            }
             words
         } else if let Some(variant) = variant_schema {
             let variant = variant.deref(ctx);
@@ -191,8 +163,9 @@ impl FunctionLowering<'_, '_> {
                 kind,
             ]
         } else {
-            let kind = JsonSchema::scalar_descriptor(ctx, ty)
-                .ok_or_else(|| unsupported!("unsupported native cause field type"))?;
+            let kind = JsonSchema::scalar_descriptor(ctx, ty).ok_or_else(|| {
+                unsupported!("unsupported native cause field type {}", ty.disp(ctx))
+            })?;
             let width = ty
                 .deref(ctx)
                 .downcast_ref::<IntegerType>()
@@ -232,56 +205,48 @@ impl FunctionLowering<'_, '_> {
     }
 
     pub(super) fn json_stringify(&mut self, ctx: &mut Context, op: Ptr<Operation>) -> Result<()> {
+        if let Some(literal) =
+            Operation::get_op::<perry_mir::JsonBoxOp>(op, ctx).and_then(|b| b.string_literal(ctx))
+        {
+            let address = {
+                let text = literal.get_attr_perry_string_value(ctx).ok_or_else(|| {
+                    perry_wit_diagnostics::internal!("string constant without value")
+                })?;
+                let text: &str = text.as_ref();
+                let payload = self.state.data.string(text) + perry_abi::layout::string::SIZE;
+                self.state.data.words([
+                    perry_abi::json::kind::STRING,
+                    0,
+                    payload,
+                    text.len() as u32,
+                    text.chars().count() as u32,
+                    0,
+                    0,
+                    0,
+                ])
+            };
+            let value = self.i32_const(ctx, address as i32);
+            self.define(ctx, op, value);
+            return Ok(());
+        }
         let input = op.deref(ctx).get_operand(0);
         let value = self.mapped_value(ctx, input)?;
         let ty = input.get_type(ctx);
         let schema = self.layout_descriptor(ctx, ty)?;
         let schema = self.i32_const(ctx, schema as i32);
         let (bits, tag) = self.json_carrier_bits(ctx, ty, value);
-        if Operation::get_op::<perry_mir::JsonBoxOp>(op, ctx).is_some() {
-            let value = self.runtime(ctx, Runtime::StdJsonBox, vec![bits, tag, schema]);
-            self.define(ctx, op, value);
-            return Ok(());
-        }
-        let data = if let Some(data) = self.state.json_write_data {
-            data
+        let stringify = Operation::is_op::<perry_mir::JsonStringifyOp>(op, ctx);
+        let runtime = if stringify {
+            Runtime::StdJsonStringify
         } else {
-            use descriptor::*;
-            let mut bytes = [0; WRITE_SIZE as usize];
-            for (offset, literal) in [
-                (WRITE_NULL, "null"),
-                (WRITE_TRUE, "true"),
-                (WRITE_FALSE, "false"),
-                (WRITE_EMPTY_OBJECT, "{}"),
-                (WRITE_COLON, ":"),
-                (WRITE_QUOTE, "\""),
-            ] {
-                let offset = offset as usize;
-                bytes[offset..offset + literal.len()].copy_from_slice(literal.as_bytes());
-            }
-            for (offset, word) in [
-                (WRITE_TAG_KEY, self.state.data.string("\"tag\":")),
-                (WRITE_VALUE_KEY, self.state.data.string("\"val\":")),
-                (WRITE_TAG_NAME, self.state.data.string("tag")),
-                (WRITE_VALUE_NAME, self.state.data.string("val")),
-                (WRITE_RETAINS_JSON, u32::from(self.state.retains_json)),
-            ] {
-                let offset = offset as usize;
-                bytes[offset..offset + 4].copy_from_slice(&word.to_le_bytes());
-            }
-            let data = self.state.data.append(8, &bytes);
-            self.state.json_write_data = Some(data);
-            data
+            Runtime::StdJsonBox
         };
-        let data = self.i32_const(ctx, data as i32);
-        let text = self.runtime(
-            ctx,
-            Runtime::JsonDescriptorStringify,
-            vec![schema, bits, tag, data],
-        );
-        let status = self.runtime(ctx, Runtime::Status, vec![]);
-        self.throw_status_if(ctx, status, status);
-        self.define(ctx, op, text);
+        let result = self.runtime(ctx, runtime, vec![bits, tag, schema]);
+        if stringify {
+            let status = self.runtime(ctx, Runtime::Status, vec![]);
+            self.throw_status_if(ctx, status, status);
+        }
+        self.define(ctx, op, result);
         Ok(())
     }
 }

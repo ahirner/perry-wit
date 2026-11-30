@@ -57,10 +57,26 @@ pub(super) struct HeapFacts {
     cells: Vec<Cell>,
     objects: Vec<Object>,
     summaries: HashMap<TypeHandle, usize>,
+    recursive_layouts: HashMap<TypeHandle, bool>,
     globals: HashMap<Identifier, usize>,
 }
 
 impl HeapFacts {
+    fn reaches_recursive_layout(&mut self, ctx: &Context, ty: TypeHandle) -> bool {
+        let ty = payload(ctx, ty);
+        if !aggregate(ctx, ty) {
+            return false;
+        }
+        if let Some(&cyclic) = self.recursive_layouts.get(&ty) {
+            return cyclic;
+        }
+        self.recursive_layouts.insert(ty, true);
+        let cyclic = crate::types::type_children(&*ty.deref(ctx))
+            .is_none_or(|mut types| types.any(|ty| self.reaches_recursive_layout(ctx, ty)));
+        self.recursive_layouts.insert(ty, cyclic);
+        cyclic
+    }
+
     fn length(&self, base: usize) -> Range {
         self.cells[base]
             .objects
@@ -463,7 +479,17 @@ impl Solver {
         if index == Some(Range::Bottom) {
             return;
         }
-        if let Range::Bounds(length) = *length {
+        let length = *length;
+        let minimum = match length {
+            Range::Bounds(bounds) => bounds.lower,
+            _ => 0,
+        };
+        if index.is_some() && !matches!(index, Some(Range::Bounds(range)) if range.upper <= minimum)
+        {
+            self.analysis.has_array_holes = true;
+            self.mark_array_holes(object);
+        }
+        if let Range::Bounds(length) = length {
             if matches!(index, Some(Range::Bounds(index)) if index.upper < length.lower) {
                 return;
             }
@@ -528,33 +554,11 @@ impl Solver {
                 self.mark_open(obj);
             }
         }
-        // The objects and, transitively, the owners of every cell that may hold one of them.
-        let heap = &self.analysis.heap;
-        let roots = objects.iter().copied().chain(heap.cells[cell].owner);
-        let ancestors: BTreeSet<usize> = crate::reachable(roots, |object| {
-            heap.objects[object]
-                .containers
-                .iter()
-                .filter_map(|&container| heap.cells[container].owner)
-        })
-        .into_iter()
-        .collect();
-        // Nested slots of a recursive layout may hold their ancestors: link them, then descend.
-        let mut visited: BTreeSet<usize> = objects.iter().copied().collect();
-        let mut pending = objects.clone();
-        while let Some(object) = pending.pop() {
-            // Linking changes facts and container membership, not an object's slots.
-            for index in 0..self.analysis.heap.objects[object].contents.slots().len() {
-                let slot = self.analysis.heap.objects[object].contents.slots()[index];
-                let slot_ty = payload(ctx, self.analysis.heap.cells[slot].ty);
-                for &ancestor in &ancestors {
-                    if self.analysis.heap.objects[ancestor].ty == slot_ty {
-                        self.add_layout_object(slot, ancestor);
-                    }
-                }
-                let nested = &self.analysis.heap.cells[slot].layout_objects;
-                pending.extend(nested.iter().filter(|&&nested| visited.insert(nested)));
-            }
+        if objects.iter().any(|&id| {
+            let ty = self.analysis.heap.objects[id].ty;
+            self.analysis.heap.reaches_recursive_layout(ctx, ty)
+        }) {
+            self.link_recursive_slots(ctx, cell, &objects);
         }
         if objects.len() <= 1 {
             return;
@@ -572,6 +576,37 @@ impl Solver {
                 })
                 .collect();
             self.reconcile_slot_group(ctx, &slots);
+        }
+    }
+
+    fn link_recursive_slots(&mut self, ctx: &Context, cell: usize, objects: &[usize]) {
+        // The objects and, transitively, the owners of every cell that may hold one of them.
+        let heap = &self.analysis.heap;
+        let roots = objects.iter().copied().chain(heap.cells[cell].owner);
+        let ancestors: BTreeSet<usize> = crate::reachable(roots, |object| {
+            heap.objects[object]
+                .containers
+                .iter()
+                .filter_map(|&container| heap.cells[container].owner)
+        })
+        .into_iter()
+        .collect();
+        // Nested slots of a recursive layout may hold their ancestors: link them, then descend.
+        let mut visited: BTreeSet<usize> = objects.iter().copied().collect();
+        let mut pending = objects.to_vec();
+        while let Some(object) = pending.pop() {
+            // Linking changes facts and container membership, not an object's slots.
+            for index in 0..self.analysis.heap.objects[object].contents.slots().len() {
+                let slot = self.analysis.heap.objects[object].contents.slots()[index];
+                let slot_ty = payload(ctx, self.analysis.heap.cells[slot].ty);
+                for &ancestor in &ancestors {
+                    if self.analysis.heap.objects[ancestor].ty == slot_ty {
+                        self.add_layout_object(slot, ancestor);
+                    }
+                }
+                let nested = &self.analysis.heap.cells[slot].layout_objects;
+                pending.extend(nested.iter().filter(|&&nested| visited.insert(nested)));
+            }
         }
     }
 

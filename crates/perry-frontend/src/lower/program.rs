@@ -5,6 +5,9 @@ use pliron::builtin::op_interfaces::SymbolOpInterface;
 #[derive(Clone, Copy)]
 pub(super) enum Parameter<'s> {
     Source(FuncId, &'s perry_hir::ir::Param),
+    Count(&'s perry_hir::ir::Param),
+    Capture(&'s perry_hir::ir::Param, u32),
+    ClassEnvironment(crate::source::ClassId),
     Receiver,
     Environment(crate::engine::types::FuncIdentity),
     Native,
@@ -21,6 +24,13 @@ pub(super) struct ParamSig<'s> {
 }
 
 impl<'s> ParamSig<'s> {
+    pub(super) fn class_capture(&self) -> bool {
+        matches!(
+            self.origin,
+            Parameter::ClassEnvironment(_) | Parameter::Capture(..)
+        )
+    }
+
     pub(super) fn default(&self) -> Option<(FuncId, &'s Expr)> {
         match self.origin {
             Parameter::Source(owner, param) => param.default.as_ref().map(|expr| (owner, expr)),
@@ -72,6 +82,8 @@ pub(super) struct Signature<'s> {
     pub(super) is_async: bool,
     pub(super) await_initialization: bool,
     pub(super) params: Vec<ParamSig<'s>>,
+    pub(super) argc: bool,
+    pub(super) class_environment: Option<crate::source::ClassId>,
     pub(super) returns_never: bool,
     pub(super) result: Option<BindingType>,
 }
@@ -82,6 +94,8 @@ impl<'s> Signature<'s> {
             name: identifier(&function.name)?,
             body: Body::Native(&function.body),
             await_initialization: false,
+            argc: false,
+            class_environment: None,
             returns_never: false,
             is_async: function.is_async,
             params: function
@@ -102,9 +116,11 @@ impl<'s> Signature<'s> {
     }
 
     pub(super) fn parameters(&self) -> (&[ParamSig<'_>], Option<&ParamSig<'_>>) {
-        match self.params.split_last() {
+        let implicit = usize::from(self.argc) + usize::from(self.class_environment.is_some());
+        let params = &self.params[..self.params.len() - implicit];
+        match params.split_last() {
             Some((last, fixed)) if last.is_rest => (fixed, Some(last)),
-            _ => (&self.params, None),
+            _ => (params, None),
         }
     }
 
@@ -153,15 +169,6 @@ pub(crate) fn build_module<'r>(
     let mut functions = HashMap::new();
     let mut command = None;
     let module = ModuleOp::new(ctx, identifier(&module_name(&declarations.name))?);
-    // Subclass instances flow into base-typed bindings, where methods would bind statically
-    // and `instanceof` would read the declared type: reject inheritance instead of miscompiling.
-    if let Some((class, base)) = bodies
-        .classes
-        .iter()
-        .find_map(|class| Some((&class.name, class.declaration.extends_name.as_deref()?)))
-    {
-        bail_unsupported!("class {class} extends {base}: class inheritance is not supported yet");
-    }
     let decls = decls.with_classes(
         ctx,
         bodies
@@ -226,7 +233,12 @@ pub(crate) fn build_module<'r>(
                 Some(Storage::Value(ty) | Storage::Boxed { ty, .. }) => ty,
                 _ => bail_internal!("missing parameter layout for {display_name}"),
             };
-            if param.is_rest && idx + 1 != declaration.params.len() {
+            if param.is_rest
+                && declaration.argc != Some(param.id)
+                && declaration.params[idx + 1..].iter().any(|p| {
+                    Some(p.id) != declaration.argc && declaration.class_capture(p.id).is_none()
+                })
+            {
                 return Err(locations.annotate_caller(
                     shapes.annotate_local(
                         diag!(
@@ -255,19 +267,51 @@ pub(crate) fn build_module<'r>(
                     locations.annotate_caller(error, &function.name)
                 })?;
 
-            let carrier = if param.default.is_some() && !function.is_exported {
+            let incoming = shapes
+                .types
+                .source
+                .tuple_slice(function.arguments)
+                .get(idx)
+                .copied();
+            let carrier = if param.default.is_some()
+                && !function.is_exported
+                && incoming.is_none_or(|ty| shapes.types.source.may_be_undefined(ty))
+            {
                 crate::lower::coerce::admitting(ctx, base.carrier, perry_mir::Absence::Undefined)
             } else {
                 base.carrier
             };
             params.push(ParamSig {
                 position: prefix + idx,
-                is_rest: param.is_rest,
-                origin: Parameter::Source(function.id, param),
+                is_rest: param.is_rest && declaration.argc != Some(param.id),
+                origin: if declaration.argc == Some(param.id) {
+                    Parameter::Count(param)
+                } else if let Some(index) = declaration.class_capture(param.id) {
+                    Parameter::Capture(param, index)
+                } else {
+                    Parameter::Source(function.id, param)
+                },
                 is_never,
                 binding: BindingType { carrier, ..base },
                 base,
             });
+        }
+        let argc = params
+            .last()
+            .is_some_and(|p| matches!(p.origin, Parameter::Count(_)));
+        let class_environment = declaration.class_environment().or_else(|| {
+            let class = class.filter(|c| {
+                c.runtime_parent() || c.declaration.fields.iter().any(|f| f.key_expr.is_some())
+            })?;
+            crate::source::ClassId::of(class.declaration)
+        });
+        if let Some(id) = class_environment {
+            params.push(ParamSig::native(
+                &shapes,
+                crate::engine::NativeParam::Value(crate::engine::types::Ty::DYNAMIC),
+                Parameter::ClassEnvironment(id),
+                params.len(),
+            )?);
         }
         let (result, returns_never) = shapes.function_result(function).map_err(|error| {
             let origin = locations.function_span(&function.name);
@@ -304,6 +348,8 @@ pub(crate) fn build_module<'r>(
                 && declarations.has_top_level_await,
             name: identifier(&function.name)?,
             params,
+            argc,
+            class_environment,
             returns_never,
             result,
         });
@@ -329,7 +375,12 @@ pub(crate) fn build_module<'r>(
     // Module initialization of named built-in imports (`Writable` from `node:stream`) has
     // nothing to run (calls lower it to nothing); without other statements there is no main
     // function.
-    let has_init = !specialization.resources.is_empty()
+    let has_init = specialization.instances.boxed.iter().any(|(_, arm)| {
+        matches!(
+            specialization.templates[arm.identity.template].kind,
+            crate::engine::boundary::TemplateKind::Builtin(..)
+        )
+    }) || !specialization.resources.is_empty()
         || !bodies.static_fields.is_empty()
         || bodies.init.iter().any(|statement| {
             !matches!(statement, Stmt::Expr(Expr::Call { callee, .. })
@@ -353,6 +404,8 @@ pub(crate) fn build_module<'r>(
             is_async: !persistent || async_init,
             await_initialization: false,
             params: vec![],
+            argc: false,
+            class_environment: None,
             returns_never: false,
             result: (!persistent || async_init).then_some(settled),
         }];
@@ -363,6 +416,8 @@ pub(crate) fn build_module<'r>(
                 is_async: true,
                 await_initialization: async_init,
                 params: vec![],
+                argc: false,
+                class_environment: None,
                 returns_never: false,
                 result: Some(settled),
             });

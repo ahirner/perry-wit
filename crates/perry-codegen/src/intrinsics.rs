@@ -6,14 +6,14 @@ use crate::{
     repr::{Repr, repr},
     runtime::{Runtime, W},
 };
-use perry_mir::{Intrinsic, NumericType, PlironResultExt as _, absence};
+use perry_mir::{Intrinsic, NumericType, absence};
 use perry_wit_diagnostics::Result;
-use perry_wit_diagnostics::{bail_unsupported, codes, ensure_diag, internal};
+use perry_wit_diagnostics::{codes, ensure_diag, internal};
 use pliron::{
     builtin::types::{FP64Type, IntegerType, Signedness},
     context::{Context, Ptr},
     operation::Operation,
-    r#type::{TypeHandle, Typed, TypedHandle},
+    r#type::{TypeHandle, Typed},
     value::Value,
 };
 use pliron_wasm::attrs::{MemKind, NumOpcode};
@@ -157,6 +157,18 @@ impl FunctionLowering<'_, '_> {
                 let len = self.runtime(ctx, Runtime::NumberFormat, vec![args[0], data]);
                 Some(self.runtime(ctx, Runtime::StringAdopt, vec![data, len]))
             }
+            Intrinsic::MathSign => {
+                let &[x] = args.as_slice() else {
+                    return Err(internal!("Math.sign requires one operand"));
+                };
+                let zero = self.f64_const(ctx, 0.0);
+                let positive = self.num(ctx, NumOpcode::F64Gt, vec![x, zero]);
+                let negative = self.num(ctx, NumOpcode::F64Lt, vec![x, zero]);
+                let one = self.f64_const(ctx, 1.0);
+                let minus_one = self.f64_const(ctx, -1.0);
+                let nonpositive = self.select(ctx, negative, minus_one, x);
+                Some(self.select(ctx, positive, one, nonpositive))
+            }
             Intrinsic::MathSqrt => Some(self.num(ctx, NumOpcode::F64Sqrt, args)),
             Intrinsic::BytesAt => {
                 let data = self.load(ctx, MemKind::I32, args[0], perry_abi::BYTES_DATA as u32);
@@ -184,9 +196,7 @@ impl FunctionLowering<'_, '_> {
             | Intrinsic::DateTime
             | Intrinsic::DateParse
             | Intrinsic::DatePart
-            | Intrinsic::DateSet
-            | Intrinsic::DateIso
-            | Intrinsic::DateJson => Some(self.date_intrinsic(ctx, intrinsic, args)?),
+            | Intrinsic::DateSet => Some(self.date_intrinsic(ctx, intrinsic, args)?),
             // Encoders carry no state: each one is the static "utf-8" string's address.
             Intrinsic::EncoderNew => {
                 let encoding = self.state.data.string("utf-8");
@@ -252,7 +262,7 @@ impl FunctionLowering<'_, '_> {
                 let zero = self.i32_const(ctx, 0);
                 Some(self.num(ctx, NumOpcode::I32GeS, vec![args[0], zero]))
             }
-            Intrinsic::JsonSpread | Intrinsic::JsonOrderCopy => {
+            Intrinsic::JsonSpread => {
                 let target_ty = op.deref(ctx).get_operand(0).get_type(ctx);
                 let source_ty = op.deref(ctx).get_operand(1).get_type(ctx);
                 let (table, count) = self.json_field_table(ctx, target_ty)?;
@@ -265,40 +275,6 @@ impl FunctionLowering<'_, '_> {
                     ctx,
                     Runtime::StdJsonRecordSpread,
                     vec![args[0], args[1], table, count, source_table, source_count],
-                );
-                if intrinsic == Intrinsic::JsonOrderCopy {
-                    let record = TypedHandle::<perry_mir::RecordType>::from_handle(target_ty, ctx)
-                        .to_diag(ctx)?;
-                    let layout = self.state.record_layouts.get(ctx, record)?;
-                    for (name, field) in &layout.fields {
-                        let ty = field.ty;
-                        if absence(ctx, ty).is_some_and(|a| a.admits_undefined()) {
-                            let offset = field.offset;
-                            let value = self.load_slot_value(ctx, args[0], offset, ty)?;
-                            let omitted = self.is_omitted(ctx, value, ty)?;
-                            let present = self.num(ctx, NumOpcode::I32Eqz, vec![omitted]);
-                            let key = self.state.data.string(name);
-                            let key = self.i32_const(ctx, key as i32);
-                            self.runtime_void(
-                                ctx,
-                                Runtime::StdJsonRecordField,
-                                vec![args[0], table, count, key, present],
-                            );
-                        }
-                    }
-                }
-                None
-            }
-            Intrinsic::JsonInsert | Intrinsic::JsonExclude => {
-                let ty = op.deref(ctx).get_operand(0).get_type(ctx);
-                let (table, count) = self.json_field_table(ctx, ty)?;
-                let table = self.i32_const(ctx, table as i32);
-                let count = self.i32_const(ctx, count as i32);
-                let present = self.i32_const(ctx, i32::from(intrinsic == Intrinsic::JsonInsert));
-                self.runtime_void(
-                    ctx,
-                    Runtime::StdJsonRecordField,
-                    vec![args[0], table, count, args[1], present],
                 );
                 None
             }
@@ -357,32 +333,6 @@ impl FunctionLowering<'_, '_> {
                 );
                 None
             }
-            Intrinsic::ExceptionIsNull | Intrinsic::ExceptionIsUndefined => {
-                let kind = self.load(
-                    ctx,
-                    MemKind::I32,
-                    args[0],
-                    perry_abi::layout::exception::KIND,
-                );
-                let tag = self.load(
-                    ctx,
-                    MemKind::I32,
-                    args[0],
-                    perry_abi::layout::exception::TAG,
-                );
-                let thrown = self.i32_const(ctx, perry_abi::layout::exception::THROWN_VALUE as i32);
-                let is_value = self.num(ctx, NumOpcode::I32Eq, vec![kind, thrown]);
-                let expected = self.i32_const(
-                    ctx,
-                    if intrinsic == Intrinsic::ExceptionIsNull {
-                        perry_abi::layout::exception::TAG_NULL as i32
-                    } else {
-                        perry_abi::layout::exception::TAG_UNDEFINED as i32
-                    },
-                );
-                let matches = self.num(ctx, NumOpcode::I32Eq, vec![tag, expected]);
-                Some(self.num(ctx, NumOpcode::I32And, vec![is_value, matches]))
-            }
             Intrinsic::ExceptionCause => Some(self.load(
                 ctx,
                 MemKind::I32,
@@ -400,9 +350,6 @@ impl FunctionLowering<'_, '_> {
                     None => self.i32_const(ctx, 0),
                 };
                 Some(self.runtime(ctx, Runtime::StdJsonFromScalar, vec![kind, truth]))
-            }
-            Intrinsic::JsonSerialize => {
-                bail_unsupported!("JSON.stringify of parsed JSON values is not supported yet")
             }
             Intrinsic::WritableStdout | Intrinsic::WritableStderr => {
                 let (interface, fd) = if intrinsic == Intrinsic::WritableStdout {
@@ -492,7 +439,7 @@ impl FunctionLowering<'_, '_> {
                 })
             }
         };
-        if intrinsic.throws() && !matches!(intrinsic, Intrinsic::JsonParse | Intrinsic::DateIso) {
+        if intrinsic.throws() && intrinsic != Intrinsic::JsonParse {
             let status = self.runtime(ctx, Runtime::Status, vec![]);
             self.throw_status_if(ctx, status, status);
         }

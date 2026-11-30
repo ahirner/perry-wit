@@ -143,6 +143,10 @@ pub(crate) fn link_helpers_with(
         .iter()
         .any(|(_, name, _)| name.starts_with("perry_gc_") || name.starts_with("perry_roots_"));
 
+    let weak = helper_imports
+        .iter()
+        .any(|(_, name, _)| *name == "std_weak_new");
+
     struct PreparedLibrary<'a> {
         id: LibraryId,
         lib: Library<'static>,
@@ -166,7 +170,7 @@ pub(crate) fn link_helpers_with(
         let prep = match selected.entry(id) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
-                let lib = Library::parse(id.for_memory(collectible))?;
+                let lib = Library::parse(id.for_memory(collectible, weak))?;
                 let type_indices = vec![None; lib.module.types.len()];
                 entry.insert(PreparedLibrary {
                     id,
@@ -513,11 +517,17 @@ pub(crate) fn link_helpers_with(
     }
 
     let mut new_mems = wasm_encoder::MemorySection::new();
+    let mut initial_bytes = 0;
     if let Some(memories) = core.memories.take() {
         for (index, memory) in memories.into_iter().enumerate() {
             let mut memory = memory.map_err(wasm_err)?;
             if index == 0 && needs_stack {
                 memory.initial = memory.initial.max(u64::from(stack_top.div_ceil(65_536)));
+            }
+            if index == 0 {
+                initial_bytes = memory
+                    .initial
+                    .saturating_mul(1 << memory.page_size_log2.unwrap_or(16));
             }
             new_mems.memory(core_reloc.memory_type(memory).map_err(wasm_err)?);
         }
@@ -581,19 +591,33 @@ pub(crate) fn link_helpers_with(
     // Data
     let mut new_data = wasm_encoder::DataSection::new();
     if let Some(data) = core.data.take() {
-        core_reloc
-            .parse_data_section(&mut new_data, data)
-            .map_err(wasm_err)?;
+        for (index, segment) in data.into_iter().enumerate() {
+            let segment = segment.map_err(wasm_err)?;
+            if index == 0
+                && core.data_count.is_none()
+                && let wasmparser::DataKind::Active {
+                    memory_index: 0,
+                    offset_expr,
+                } = &segment.kind
+            {
+                let mut ops = offset_expr.get_operators_reader();
+                if let Ok(wasmparser::Operator::I32Const { value }) = ops.read()
+                    && matches!(ops.read(), Ok(wasmparser::Operator::End))
+                    && ops.eof()
+                    && u64::from(value as u32) + segment.data.len() as u64 <= initial_bytes
+                {
+                    initialized_data(&mut new_data, value as u32, segment.data);
+                    continue;
+                }
+            }
+            core_reloc
+                .parse_data(&mut new_data, segment)
+                .map_err(wasm_err)?;
+        }
     }
     for ((prep, placement), folded) in prepared_libs.iter().zip(&lib_placements).zip(&folded) {
         let mut append = |offset: u32, contents: &[u8]| {
-            for (start, bytes) in nonzero_runs(contents) {
-                new_data.active(
-                    0,
-                    &ConstExpr::i32_const((placement.memory_base + offset + start as u32) as i32),
-                    bytes.iter().copied(),
-                );
-            }
+            initialized_data(&mut new_data, placement.memory_base + offset, contents)
         };
         if let Some(folded) = folded {
             for (offset, contents) in &folded.segments {
@@ -688,6 +712,16 @@ pub(crate) fn link_helpers_with(
         .validate_all(&result)
         .map_err(|err| internal!("Validating linked Wasm output: {err:?}"))?;
     Ok((result, current_helper_func_idx - helper_func_start_idx))
+}
+
+fn initialized_data(section: &mut wasm_encoder::DataSection, base: u32, contents: &[u8]) {
+    for (start, bytes) in nonzero_runs(contents) {
+        section.active(
+            0,
+            &ConstExpr::i32_const((base + start as u32) as i32),
+            bytes.iter().copied(),
+        );
+    }
 }
 
 /// Zero runs longer than an active segment's header (flags, offset expression and length).

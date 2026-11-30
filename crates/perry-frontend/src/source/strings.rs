@@ -38,19 +38,30 @@ impl<'s> ConstantStrings<'s> {
         ))
     }
 
+    pub(crate) fn text(&mut self, locals: &Locals, expr: &Expr) -> Option<String> {
+        let mut text = String::new();
+        self.append(locals, expr, &mut text)?;
+        Some(text)
+    }
+
     fn operand(&mut self, locals: &Locals, arg: Option<&Expr>) -> Option<String> {
-        let mut value = String::new();
-        if let Some(arg) = arg
-            && !matches!(arg, Expr::Undefined)
-        {
-            self.append(locals, arg, &mut value)?;
+        match arg {
+            None | Some(Expr::Undefined) => Some(String::new()),
+            Some(arg) => self.text(locals, arg),
         }
-        Some(value)
     }
 
     fn append(&mut self, locals: &Locals, expr: &Expr, output: &mut String) -> Option<()> {
         match expr {
             Expr::String(text) => output.push_str(text),
+            Expr::Call { callee, args, .. }
+                if let Expr::ExternFuncRef { name, .. } = callee.as_ref()
+                    && name == "js_object_literal_to_property_key"
+                    && let [key] = args.as_slice() =>
+            {
+                self.append(locals, key, output)?
+            }
+
             Expr::LocalGet(id) => {
                 let i = locals.index(*id)?.index();
                 match self.strings.get_mut(i)?.as_ref()? {

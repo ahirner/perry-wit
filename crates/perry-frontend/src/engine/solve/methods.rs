@@ -27,30 +27,17 @@ impl Builtin {
 }
 
 impl<'h, 'a> Solver<'h, 'a> {
-    pub(super) fn base64_getters(
+    pub(super) fn box_options(
         &mut self,
         inst: InstanceId,
-        args: &'h [Expr],
+        args: &[Expr],
         types: &[Ty],
         method: crate::methods::Base64,
-    ) -> Result<()> {
-        let (index, fields) = method.options();
-        let Some((&ty, expr)) = types.get(index).zip(args.get(index)) else {
-            return Ok(());
-        };
-        let (ty, _) = self.types.strip_nullish(ty);
-        let Some(class) = self.resolve_class_inst(inst, ty, expr.byte_offset().unwrap_or(0))?
-        else {
-            return Ok(());
-        };
-        let getters = [
-            self.request_accessor(inst, class, fields[0], None)?,
-            self.request_accessor(inst, class, fields[1], None)?,
-        ];
-        if getters.iter().any(Option::is_some) {
-            self.record_operand_use(inst, expr, OperandUse::OptionGetters(getters));
+    ) {
+        let (index, _) = method.options();
+        if let Some((expr, &ty)) = args.get(index).zip(types.get(index)) {
+            self.record_coercion(inst, expr, ty, Ty::DYNAMIC);
         }
-        Ok(())
     }
 
     pub(super) fn resolve_builtin(
@@ -63,7 +50,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Option<Builtin> {
         let Some(family) = builtins::receiver_of(self.ctx, self.decls, self.types, receiver) else {
             return match self.types.kind(receiver) {
-                TyKind::ClassInst(_) => None,
+                TyKind::ClassInst(_) | TyKind::Dynamic => None,
                 TyKind::Tuple(_) => Method::lookup(
                     crate::methods::Receiver::Value(crate::methods::Kind::Array),
                     name,
@@ -214,6 +201,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
 
+        if matches!(obj_ty, Ty::NULL | Ty::VOID | Ty::NEVER) {
+            return self.eval_callable(s, call, Ty::NEVER, Some(obj_ty), &[]);
+        }
+
         if let Some(args) = call.args.plain()
             && let TyKind::Named(id) = self.types.kind(stripped)
             && let Some(owner) = self.decls.resource(self.ctx, id)
@@ -292,25 +283,45 @@ impl<'h, 'a> Solver<'h, 'a> {
                     byte_offset,
                 ));
             }
+            if matches!(builtin, Some(Builtin::Method(Method::ArraySplice)))
+                && let (Some(items), Some(types)) = (args.get(2..), arg_tys.get(2..))
+            {
+                self.push_values(s.inst, stripped, items, types);
+            }
             if matches!(name, "push" | "unshift")
                 && self.push_values(s.inst, stripped, args, &arg_tys)
             {
                 return Ok(Ty::NUMBER);
             }
         }
+        if matches!(object, Expr::GlobalGet(0))
+            && matches!(name, "addEventListener" | "removeEventListener")
+        {
+            self.check_host_arguments(s, name, &arg_tys, byte_offset)?;
+        }
         let class = self.resolve_class_inst(s.inst, stripped, byte_offset)?;
         if let Some(cinst_id) = class
             && let Some(method_tid) = self
                 .index
-                .method_template(&self.class_declaration(cinst_id).methods, name)
+                .instance_method(self.class_insts[cinst_id].class, name)
         {
             return self.class_call(s.inst, call, method_tid, Some(cinst_id), &arg_tys);
         }
 
         if let Some(ty) = self.member_type(s.inst, callee, stripped, name, class)?
-            && self.types.has_func(ty)
+            && ((ty == Ty::DYNAMIC && !matches!(builtin, Some(Builtin::Method(_))))
+                || self.types.has_func(ty))
         {
             return self.eval_callable(s, call, ty, Some(stripped), &arg_tys);
+        }
+
+        if (builtin.is_none()
+            || self.boxed_members(stripped) && matches!(builtin, Some(Builtin::Inferred(_))))
+            && (matches!(stripped, Ty::DYNAMIC | Ty::OPEN)
+                || self.types.closed_record(stripped).is_some()
+                || matches!(self.types.kind(stripped), TyKind::Union(_)))
+        {
+            return self.eval_callable(s, call, Ty::DYNAMIC, Some(stripped), &arg_tys);
         }
 
         let Some(args) = call.args.plain() else {
@@ -321,14 +332,30 @@ impl<'h, 'a> Solver<'h, 'a> {
             });
         };
         if let Some(builtin) = builtin {
-            if let Some(method) = builtin.base64() {
-                self.base64_getters(s.inst, args, &arg_tys, method)?;
+            if let Builtin::Method(method) = builtin
+                && let Some(op) = method.intrinsic()
+            {
+                for (i, (arg, &ty)) in args.iter().zip(&arg_tys).enumerate() {
+                    if op.takes_json(i + 1) {
+                        self.record_coercion(s.inst, arg, ty, Ty::DYNAMIC);
+                    }
+                }
             }
-            let result = if let (Builtin::Method(Method::StringSplit), [separator], [ty]) =
-                (builtin, args, arg_tys.as_slice())
+            if let Some(method) = builtin.base64() {
+                self.box_options(s.inst, args, &arg_tys, method);
+            }
+            let result = if let (
+                Builtin::Method(method @ (Method::StringSplit | Method::StringMatch)),
+                [separator],
+                [ty],
+            ) = (builtin, args, arg_tys.as_slice())
                 && let TyKind::Regex(shape) = self.search_pattern(s.inst, separator, *ty)
             {
-                MethodResult::Signature(shape.split().result_kinds())
+                if matches!(method, Method::StringSplit) {
+                    MethodResult::Signature(shape.split().result_kinds())
+                } else {
+                    builtin.result()
+                }
             } else {
                 builtin.result()
             };

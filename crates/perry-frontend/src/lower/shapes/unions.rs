@@ -6,6 +6,7 @@ use crate::shapes::generics::Resolver;
 impl Shapes<'_, Preparing<'_>> {
     fn runtime_properties(&self, props: PropertiesId) -> impl Iterator<Item = (&str, Ty)> {
         let types = &self.types.source;
+
         types
             .object_slice(props)
             .iter()
@@ -57,10 +58,17 @@ impl Shapes<'_, Preparing<'_>> {
         visiting: &mut Vec<LocId>,
     ) -> Result<TypeHandle> {
         let types = &self.types.source;
+        if members.iter().any(|&ty| match types.kind(ty) {
+            TyKind::ClassInst(id) => self.specialization.bodies.classes[id].reflective,
+            TyKind::Named(id) => self.decls.symbol(id).is_some_and(|s| s.reflective),
+            _ => ty == Ty::SYMBOL,
+        }) {
+            return Ok(perry_mir::JsonType::get(ctx).into());
+        }
         let scalar = members.iter().any(|&member| {
             matches!(
                 types.kind(member),
-                TyKind::Number | TyKind::String | TyKind::Boolean
+                TyKind::Number | TyKind::BigInt | TyKind::String | TyKind::Boolean
             ) || types
                 .integer_domain(ctx, self.decls, member)
                 .is_some_and(|domain| domain.deref(ctx).width() <= 32)
@@ -76,7 +84,7 @@ impl Shapes<'_, Preparing<'_>> {
                 );
                 let tag = perry_mir::value_tag(ctx, ty).ok_or_else(|| Diagnostic::new(
                     codes::UNSUPPORTED_TYPE,
-                    "finite value unions support numbers, strings, booleans, and one object alternative (a plain record or Uint8Array)",
+                    "finite value unions support numbers, bigints, strings, booleans, and one object alternative (a plain record or Uint8Array)",
                 ))?;
                 if let Some((_, payload)) = cases.iter().find(|(name, _)| name == tag) {
                     ensure_diag!(
@@ -91,22 +99,27 @@ impl Shapes<'_, Preparing<'_>> {
             let variants = perry_mir::VariantType::get(ctx, cases).into();
             return Ok(perry_mir::ValueUnionType::get(ctx, variants).into());
         }
-        // Distinct inference cells can settle on the same promise, array or dictionary type.
-        if let Some((&first, rest)) = members.split_first()
-            && members.iter().all(|&member| {
-                matches!(
-                    self.types.source.kind(member),
-                    TyKind::Cell { .. } | TyKind::Array(_) | TyKind::Promise(_)
-                )
-            })
+        if members.iter().all(|&member| {
+            matches!(
+                self.types.source.kind(member),
+                TyKind::Cell { .. }
+                    | TyKind::Array(_)
+                    | TyKind::Promise(_)
+                    | TyKind::Generic { .. }
+            )
+        }) && !members.is_empty()
         {
-            let carrier = self.project_type(ctx, first, visiting)?.carrier;
-            let mut same = true;
-            for &member in rest {
-                same &= self.project_type(ctx, member, visiting)?.carrier == carrier;
+            let carriers = members
+                .iter()
+                .map(|&member| self.project_type(ctx, member, visiting).map(|b| b.carrier))
+                .collect::<Result<Vec<_>>>()?;
+            if carriers.iter().all(|&ty| ty == carriers[0]) {
+                return Ok(carriers[0]);
             }
-            if same {
-                return Ok(carrier);
+            if carriers.iter().all(|&ty| {
+                ty.deref(ctx).is::<ArrayType>() || self.collection_box(ctx, ty).is_some()
+            }) {
+                return Ok(perry_mir::JsonType::get(ctx).into());
             }
         }
         let records = members

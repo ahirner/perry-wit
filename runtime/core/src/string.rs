@@ -125,6 +125,21 @@ fn append_buffer(len: u32) -> *mut Buffer {
     buffer
 }
 
+macro_rules! trim {
+    ($name:ident, $trim:ident) => {
+        #[unsafe(no_mangle)]
+        unsafe extern "C" fn $name(string: *mut u8) -> *mut u8 {
+            let text = unsafe { bytes(string) };
+            let trimmed = perry_abi::whitespace::$trim(text);
+            let start = trimmed.as_ptr() as usize - text.as_ptr() as usize;
+            unsafe { perry_string_view(string, start as u32, (start + trimmed.len()) as u32) }
+        }
+    };
+}
+trim!(perry_string_trim, trim_bytes);
+trim!(perry_string_trim_start, trim_start_bytes);
+trim!(perry_string_trim_end, trim_end_bytes);
+
 /// `a + b`.
 ///
 /// # Safety

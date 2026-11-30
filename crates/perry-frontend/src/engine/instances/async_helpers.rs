@@ -41,6 +41,18 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         let fid = self.fresh_func_id()?;
         self.plans.targets.helpers[id] = Some(fid);
         let (label, params, result, is_async) = match entry.spec {
+            HelperSpec::BoxedDispatcher(arguments) => (
+                "dynamic_call",
+                vec![
+                    NativeParam::Value(Ty::DYNAMIC),
+                    NativeParam::Value(Ty::DYNAMIC),
+                    NativeParam::Value(Ty::NUMBER),
+                    NativeParam::Value(arguments),
+                    NativeParam::Value(Ty::NUMBER),
+                ],
+                Ty::DYNAMIC,
+                false,
+            ),
             HelperSpec::Dispatcher {
                 result,
                 callee_ty,

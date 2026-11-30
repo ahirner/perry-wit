@@ -107,7 +107,25 @@ nullable[3]!==undefined)return 4;
  return 0;
 }
 
+export function weakKeys() {
+ const map = new WeakMap();
+ const set = new WeakSet();
+ const a = { id: 1 }, b = { id: 1 };
+ const symbol = Symbol("key");
+ map.set(a, a).set(symbol, undefined);
+ set.add(b).add(symbol);
+ if (map.get(a) !== a || map.has(b) || !map.has(symbol) || !set.has(b) || set.has(a)) return 1;
+ if (!map.delete(symbol) || map.delete(symbol) || set.delete(1)) return 2;
+ try { map.set(Symbol.for("key"), 1); return 3; } catch (e) { if (!(e instanceof TypeError)) return 4; }
+ return 0;
+}
 export function canonicalKeys() {
+ const dynamic = new Map();
+ const object = {value:1};
+ dynamic.set(object, 1);
+ dynamic.set(NaN, "value");
+ dynamic.set(-0, true);
+ if (dynamic.get(object) !== 1 || dynamic.has({value:1}) || dynamic.get(NaN) !== "value" || dynamic.get(0) !== true) return 10;
  const map=new Map<number,number>([[-0,1],[2,2]]);
  map.set(-0,3);
  let trace='';
@@ -295,6 +313,7 @@ export function dictionaryKeyPrefixes() {
             ("argumentOrder", &[], 0.0),
             ("sortUndefined", &[], 0.0),
             ("canonicalKeys", &[], 0.0),
+            ("weakKeys", &[], 0.0),
             ("intersectionOrder", &[], 0.0),
             ("liveGrouping", &[], 0.0),
             ("unknownAbsence", &[], 0.0),
@@ -308,6 +327,17 @@ export function dictionaryKeyPrefixes() {
 
 #[test]
 fn sparse_arrays_preserve_presence_and_iteration() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+        export function grow() {
+            const values: number[] = [];
+            values[4] = 7;
+            let visits = 0;
+            const mapped = values.map(x => { visits++; return 2*x; });
+            return visits === 1 && Object.keys(mapped).join(",") === "4" && mapped[4] === 14 ? 1 : 0;
+        }"#,
+        &[("grow", &[], 1.0)],
+    )?;
     assert_numbers(
         r#"
 export function presence() {
@@ -487,13 +517,15 @@ export function run() {
  delete values[9];
  if(values.length!==3 || values[0]!==10)return 4;
  let caught=0;
- for(const index of [-1,1.5,4,Infinity,NaN]) {
+ for(const index of [-1,1.5,4294967295,Infinity,NaN]) {
    try{values[index]=99;}catch(e){if(e instanceof RangeError)caught++;}
  }
  if(caught!==5 || values.length!==3 || 1 in values)return 5;
  values[1]=7;
+ values[4]=99;
+ if(3 in alias || alias.length!==5 || alias[4]!==99)return 8;
  values[3]=40;
- if(!(1 in alias) || values.length!==4 || values[3]!==40)return 6;
+ if(!(1 in alias) || values.length!==5 || values[3]!==40)return 6;
  return 0;
 }
 "#;

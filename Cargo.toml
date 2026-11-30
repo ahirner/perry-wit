@@ -41,6 +41,7 @@ perry-abi = { path = "runtime/abi" }
 perry-contract = { path = "crates/perry-contract" }
 perry-frontend = { path = "crates/perry-frontend" }
 perry-hir = { git = "https://github.com/PerryTS/perry", rev = "1b63a1b5b4d13b219fab16119872c4317d4fbd5c" }
+perry-transform = { git = "https://github.com/PerryTS/perry", rev = "1b63a1b5b4d13b219fab16119872c4317d4fbd5c" }
 perry-mir = { path = "crates/perry-mir" }
 perry-wit-diagnostics = { path = "crates/perry-diagnostics" }
 perry-parser = { git = "https://github.com/PerryTS/perry", rev = "1b63a1b5b4d13b219fab16119872c4317d4fbd5c" }

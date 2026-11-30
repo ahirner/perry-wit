@@ -8,11 +8,10 @@ pub mod liveness;
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
-        op_interfaces::{BranchOpInterface, SingleBlockRegionInterface, SymbolTableInterface},
+        op_interfaces::{BranchOpInterface, SingleBlockRegionInterface},
         ops::{FuncOp, ModuleOp},
     },
     context::{Context, Ptr},
-    identifier::Identifier,
     linked_list::ContainsLinkedList,
     op::op_cast,
     operation::Operation,
@@ -66,21 +65,6 @@ pub fn forwarded_operand(
         block,
         argument,
         arm_operands,
-    })
-}
-
-/// Matching symbols in enclosing tables, nearest scope first.
-pub fn enclosing_symbols<'a>(
-    ctx: &'a Context,
-    op: Ptr<Operation>,
-    name: &'a Identifier,
-) -> impl Iterator<Item = Ptr<Operation>> + 'a {
-    std::iter::successors(op.deref(ctx).get_parent_op(ctx), move |parent| {
-        parent.deref(ctx).get_parent_op(ctx)
-    })
-    .filter_map(move |parent| {
-        let dynamic = Operation::get_op_dyn(parent, ctx);
-        op_cast::<dyn SymbolTableInterface>(dynamic.as_ref())?.lookup(ctx, name)
     })
 }
 

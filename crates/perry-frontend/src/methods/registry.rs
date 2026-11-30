@@ -6,8 +6,19 @@
 macro_rules! method_catalog {
     ($consumer:ident) => {
         $consumer! {
+            Receiver::Weak(_), "weak collection" {
+                WeakHas "has" Always Method [args:rest] => intrinsic(WeakHas, args, [Dynamic], Value), "accepts a key";
+                WeakDelete "delete" Always Method [args:rest] => intrinsic(WeakDelete, args, [Dynamic], Value), "accepts a key";
+            }
+            Receiver::Weak($crate::source::CollectionKind::Map), "WeakMap" {
+                WeakGet "get" Always Method [args:rest] => intrinsic(WeakGet, args, [Dynamic], Value), "accepts a key";
+                WeakSet "set" Always Method [args:rest] => intrinsic(WeakSet, args, [Dynamic, Dynamic], Receiver), "accepts a key and value";
+            }
+            Receiver::Weak($crate::source::CollectionKind::Set), "WeakSet" {
+                WeakAdd "add" Always Method [args:rest] => intrinsic(WeakSet, args, [Dynamic, Missing], Receiver), "accepts a key";
+            }
             Receiver::Value(Kind::Array), "array" {
-                ArrayPush "push" -> [Number] Push Method [args:rest] => value(push_values(args)), "accepts values";
+                ArrayPush "push" -> [Number] Always Method [args:rest] => value(push_values(args)), "accepts values";
                 ArrayConcat "concat" -> Receiver Always Method [args:rest] => value(concat_values(args)), "accepts values";
                 ArrayMap "map" -> Mapped Upstream Method callback(Elements) [callback] => value(array_transform(callback, Transform::Map)), "requires one static callback";
                 ArrayFilter "filter" -> Receiver Upstream Method callback(Elements) [callback] => value(array_transform(callback, Transform::Filter)), "requires one static callback";
@@ -24,12 +35,14 @@ macro_rules! method_catalog {
                 ArrayReduce "reduce" -> Reduced Always Method callback(Fold) [callback, initial:optional] => value(array_reduce(callback, initial, Direction::Forward)), "requires a callback and optional initial value";
                 ArrayReduceRight "reduceRight" -> Reduced Always Method callback(Fold) [callback, initial:optional] => value(array_reduce(callback, initial, Direction::Reverse)), "requires a callback and optional initial value";
                 ArrayJoin "join" -> [String] Always Method [separator:optional] => value(array_join(separator)), "accepts at most one separator";
+                ArraySplice "splice" -> Receiver Always Method [args:rest] => value(array_splice(args)), "accepts bounds and replacement values";
                 ArraySlice "slice" -> Receiver Always Method [start:optional, end:optional] => value(array_slice(start, end)), "accepts at most two bounds";
                 ArrayReverse "reverse" -> Receiver Always Method [] => value(array_reverse(Mutation::InPlace)), "takes no arguments";
                 ArrayToReversed "toReversed" -> Receiver Always Method [] => value(array_reverse(Mutation::Copy)), "takes no arguments";
                 ArrayFlat "flat" -> Flat Always Method [depth:optional] => value(array_flat(depth)), "accepts at most one depth argument";
                 ArrayAt "at" -> At Always Method [index:optional] => value(array_at(index)), "accepts at most one index";
-                ArrayPop "pop" -> Element Always Method [] => value(array_pop()), "takes no arguments";
+                ArrayPop "pop" -> Element Always Method [] => value(array_take(false)), "takes no arguments";
+                ArrayShift "shift" -> Element Always Method [] => value(array_take(true)), "takes no arguments";
                 ArrayWith "with" -> Receiver Always Method [index, value] => value(array_with(index, value)), "requires index and value arguments";
                 ArrayIncludes "includes" -> [Bool] Upstream Method [value, from:optional] => value(array_search(Search::Includes(value, from))), "requires a value and optional starting index";
                 ArrayIndexOf "indexOf" -> [Number] Upstream Method [value, from:optional] => value(array_search(Search::Index(value, from, Direction::Forward))), "requires a value and optional starting index";
@@ -80,7 +93,9 @@ macro_rules! method_catalog {
             }
             Receiver::Value(Kind::DataView), "DataView" {
                 DataViewGetU32 "getUint32" Upstream Method [args:rest] => intrinsic(DataViewGetU32, args, [Number(0.0), Truthy], Value), "accepts an offset and optional endianness";
+                DataViewGetI32 "getInt32" Upstream Method [args:rest] => intrinsic(DataViewGetI32, args, [Number(0.0), Truthy], Value), "accepts an offset and optional endianness";
                 DataViewSetU32 "setUint32" Upstream Method [args:rest] => intrinsic(DataViewSetU32, args, [Number(0.0), Number(0.0), Truthy], Undefined), "accepts an offset, value and optional endianness";
+                DataViewSetF64 "setFloat64" Upstream Method [args:rest] => intrinsic(DataViewSetF64, args, [Number(0.0), Number(0.0), Truthy], Undefined), "accepts an offset, value and optional endianness";
                 DataViewBuffer "buffer" Upstream Property [] => intrinsic(DataViewBuffer), "takes no arguments";
                 DataViewOffset "byteOffset" Upstream Property [] => intrinsic(DataViewOffset), "takes no arguments";
                 DataViewLength "byteLength" Upstream Property [] => intrinsic(DataViewLength), "takes no arguments";
@@ -173,7 +188,7 @@ macro_rules! method_catalog {
                 ExceptionName "name" Upstream Property [] => intrinsic(ExceptionName), "takes no arguments";
                 ExceptionMessage "message" -> [String] Upstream Property [] => value(exception_message()), "takes no arguments";
             }
-            Receiver::Value(Kind::Number), "method" {
+            Receiver::Value(Kind::Number | Kind::BigInt), "method" {
                 NumberToString "toString" -> [String] Arguments Method [radix:optional] => optional(number_to_string(radix)), "accepts at most one radix";
             }
             Receiver::Value(Kind::Bytes), "method" {
@@ -183,6 +198,9 @@ macro_rules! method_catalog {
                 CollectionKeys "keys" Upstream Method [] => value(iterator_method(IteratorMethod::Keys)), "takes no arguments";
                 CollectionValues "values" Upstream Method [] => value(iterator_method(IteratorMethod::Values)), "takes no arguments";
                 CollectionEntries "entries" Upstream Method [] => value(iterator_method(IteratorMethod::Entries)), "takes no arguments";
+            }
+            Receiver::Iterator, "iterator" {
+                IteratorNext "next" -> IteratorNext Upstream Method [] => value(iterator_next()), "takes no arguments";
             }
             Receiver::Value(Kind::Instant), "Temporal" {
                 InstantEpochMs "epochMilliseconds" Upstream Property [] => intrinsic(InstantMs), "takes no arguments";

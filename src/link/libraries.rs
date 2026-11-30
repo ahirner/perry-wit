@@ -34,6 +34,8 @@ macro_rules! libraries {
 libraries! {
     Runtime => "runtime.wasm",
     Std => "std.wasm",
+    Strings => "strings.wasm",
+    Bytes => "bytes.wasm",
     Fs => "fs.wasm",
     Web => "web.wasm",
     Base64 => "base64.wasm",
@@ -47,6 +49,7 @@ libraries! {
     JsonCopy => "json-copy.wasm",
     Time => "time.wasm",
     Number => "number.wasm",
+    BigInt => "bigint.wasm",
     Decimal => "decimal.wasm",
 }
 
@@ -54,9 +57,29 @@ impl LibraryId {
     pub(crate) fn for_entry(entry: &str) -> Result<Self> {
         Ok(match entry {
             entry if entry.starts_with("perry_") || entry == "cabi_realloc" => Self::Runtime,
+            "std_bigint_add" | "std_bigint_sub" => Self::Runtime,
+            entry if entry.starts_with("std_bigint_") => Self::BigInt,
             "std_parse_float" | "std_string_to_number" => Self::Decimal,
             "native_error_stems" => Self::ErrorNames,
             "number_format" => Self::Number,
+            "std_text_encode"
+            | "std_string_byte_input"
+            | "std_buffer_length"
+            | "std_buffer_new" => Self::Bytes,
+            entry
+                if ["std_bytes_", "std_data_view_", "std_decoder_"]
+                    .iter()
+                    .any(|prefix| entry.starts_with(prefix)) =>
+            {
+                Self::Bytes
+            }
+            entry
+                if entry.starts_with("std_string_")
+                    || entry.starts_with("std_regex_")
+                    || entry == "std_ascii_strings" =>
+            {
+                Self::Strings
+            }
             entry if entry.starts_with("std_") => Self::Std,
             entry if entry.starts_with("fs_") => Self::Fs,
             entry if entry.starts_with("base64_") => Self::Base64,
@@ -65,7 +88,7 @@ impl LibraryId {
             | "fetch_header_value" | "fetch_header_name" => Self::Fetch,
             "str_case_convert" => Self::Text,
             "str_normalize" => Self::Normalization,
-            "json_descriptor_decode_graph" | "json_descriptor_stringify" => Self::JsonGraph,
+            "json_descriptor_decode_graph" | "json_array_append" => Self::JsonGraph,
             "json_descriptor_decode_cursor" => Self::JsonCursor,
             "json_descriptor_copy" => Self::JsonCopy,
             entry if entry.starts_with("json_") => Self::Json,
@@ -75,8 +98,10 @@ impl LibraryId {
         })
     }
 
-    pub(crate) fn for_memory(self, collectible: bool) -> &'static [u8] {
-        if self == Self::Runtime && collectible {
+    pub(crate) fn for_memory(self, collectible: bool, weak: bool) -> &'static [u8] {
+        if self == Self::Runtime && weak && collectible {
+            include_bytes!(concat!(env!("OUT_DIR"), "/runtime/runtime-ephemerons.wasm"))
+        } else if self == Self::Runtime && collectible {
             COLLECTIBLE_RUNTIME
         } else {
             self.bytes()
@@ -808,6 +833,7 @@ mod tests {
             ("base64", LibraryId::Base64.bytes()),
             ("json", LibraryId::Json.bytes()),
             ("std", LibraryId::Std.bytes()),
+            ("bytes", LibraryId::Bytes.bytes()),
             ("text", LibraryId::Text.bytes()),
         ] {
             let library = Library::parse(bytes).unwrap();

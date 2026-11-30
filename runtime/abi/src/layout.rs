@@ -306,6 +306,14 @@ pub mod descriptor {
     pub const JSON_DATE: u32 = 16;
     pub const JSON_BIGINT: u32 = 17;
     pub const JSON_VALUE_UNION: u32 = 18;
+    pub const JSON_MAP: u32 = 19;
+    pub const JSON_SET: u32 = 20;
+    pub const JSON_BYTES: u32 = 21;
+    pub const JSON_BUFFER: u32 = 22;
+    pub const JSON_DATA_VIEW: u32 = 23;
+    pub const JSON_REGEX: u32 = 24;
+    pub const JSON_OPAQUE: u32 = 25;
+    pub const BRAND_MISMATCH: i32 = -5;
     pub const UNDEFINED_ALLOWED: u32 = 1;
     pub const NULL_ALLOWED: u32 = 2;
     pub const ABSENCE_MASK: u32 = UNDEFINED_ALLOWED | NULL_ALLOWED;
@@ -326,21 +334,6 @@ pub mod descriptor {
     pub const FIELD_OFFSET: u32 = 8;
     pub const DICTIONARY_VALUE_SCHEMA: u32 = FIELDS + FIELD_SIZE + FIELD_SCHEMA;
     pub const DICTIONARY_VALUE_OFFSET: u32 = FIELDS + FIELD_SIZE + FIELD_OFFSET;
-
-    pub const WRITE_NULL: u32 = 0;
-    pub const WRITE_TRUE: u32 = 4;
-    pub const WRITE_FALSE: u32 = 8;
-    pub const WRITE_EMPTY_OBJECT: u32 = 13;
-    pub const WRITE_COLON: u32 = 15;
-    pub const WRITE_QUOTE: u32 = 16;
-    pub const WRITE_TAG_KEY: u32 = 20;
-    pub const WRITE_VALUE_KEY: u32 = 24;
-    pub const WRITE_TAG_NAME: u32 = 28;
-    pub const WRITE_VALUE_NAME: u32 = 32;
-    pub const WRITE_RETAINS_JSON: u32 = 36;
-    pub const WRITE_DATE_BUFFER: u32 = 40;
-    pub const WRITE_DATE_CAPACITY: u32 = 32;
-    pub const WRITE_SIZE: u32 = WRITE_DATE_BUFFER + WRITE_DATE_CAPACITY;
 
     const _: () = {
         assert!(OMITTED_BITS == UNDEFINED_BITS + 2);
@@ -442,6 +435,31 @@ pub mod numeric {
 
         pub fn unconstrained(self) -> Self {
             if self.signed() { Self::I64 } else { Self::U64 }
+        }
+    }
+}
+
+/// Signed magnitude with higher little-endian words following the inline magnitude.
+#[repr(C)]
+pub struct Integer {
+    pub negative: u32,
+    pub extra_len: u32,
+    pub magnitude: u64,
+}
+
+impl Integer {
+    pub fn is_zero(&self) -> bool {
+        self.magnitude == 0 && self.extra_len == 0
+    }
+
+    /// # Safety
+    /// The allocation must contain the declared number of trailing limbs.
+    pub unsafe fn limbs(&self) -> &[u32] {
+        unsafe {
+            core::slice::from_raw_parts(
+                core::ptr::addr_of!(self.magnitude).cast(),
+                2 + self.extra_len as usize,
+            )
         }
     }
 }

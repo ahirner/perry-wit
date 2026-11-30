@@ -8,25 +8,6 @@ pub(crate) extern "C" fn std_math_random() -> f64 {
     bits as f64 * (1.0 / (1u64 << 53) as f64)
 }
 
-/// Implement `crypto.getRandomValues(bytes)` by filling the view from the secure generator and returning it.
-/// # Safety
-/// `bytes` must be a `Uint8Array`.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn std_bytes_fill_random(bytes: *mut u8) -> *mut u8 {
-    // SAFETY: Uint8Array layout of crate::bytes.
-    let (len, data) = unsafe { (*(bytes as *const u32), *(bytes.add(4) as *const *mut u8)) };
-    let mut index = 0;
-    while index < len as usize {
-        let word = random_u64().to_le_bytes();
-        for byte in word.iter().take(len as usize - index) {
-            // SAFETY: `index < len`.
-            unsafe { *data.add(index) = *byte };
-            index += 1;
-        }
-    }
-    bytes
-}
-
 /// `crypto.randomUUID()`: a version 4 UUID in lowercase hex.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_random_uuid() -> *mut u8 {

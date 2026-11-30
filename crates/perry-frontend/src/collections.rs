@@ -91,6 +91,20 @@ impl<T: Copy + PartialEq> Yield<T> {
 }
 
 impl IteratorMethod {
+    pub(crate) fn array_kind(self) -> RecordKind {
+        match self {
+            Self::Keys => RecordKind::ArrayKeys,
+            Self::Values => RecordKind::ArrayValues,
+            Self::Entries => RecordKind::ArrayEntries,
+        }
+    }
+
+    pub(crate) fn from_array_name(name: &str) -> Option<Self> {
+        [Self::Keys, Self::Values, Self::Entries]
+            .into_iter()
+            .find(|m| m.array_kind().name() == name)
+    }
+
     pub(crate) fn project<T>(self, [key, value]: [T; 2]) -> Yield<T> {
         match self {
             Self::Keys => Yield::Item(key),

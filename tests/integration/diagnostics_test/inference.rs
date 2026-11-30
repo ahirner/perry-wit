@@ -32,20 +32,15 @@ fn unannotated_parameters_need_evidence_from_statically_known_calls() -> anyhow:
     let self_recursive = "function loop(x) { return x ? loop(x-1) : 0; } export function run():number { return loop(3); }";
     let mut program = crate::core_program::Program::new(self_recursive);
     assert_eq!(program.call("run", &[]).0[0].unwrap_f64(), 0.0);
-    for source in [
-        "export function id(x) { return x; } export function run(): number { return id(1); }",
-        "function id(x) { return x; } export function run():number { return [1].map(n => id(n, n))[0]; }",
-        "function id(x) { return x; } export function run():number { return id(1,2) + id(1); }",
-    ] {
-        let error = perry_wit::compile_core(source, "closed.ts")
-            .err()
-            .context("expected an unresolved parameter")?;
-        assert_eq!(
-            error.primary().code(),
-            codes::MISSING_TYPE_ANNOTATION,
-            "{source}: {error}"
-        );
-    }
+    let exported =
+        "export function id(x) { return x; } export function run(): number { return id(1); }";
+    let error = perry_wit::compile_core(exported, "closed.ts")
+        .err()
+        .context("expected an unresolved exported parameter")?;
+    assert_eq!(error.primary().code(), codes::MISSING_TYPE_ANNOTATION);
+    let excess = "function id(x) { return x; } export function run():number { let n=1; return id(1, ++n) + [n].map(v => id(v, v))[0]; }";
+    let mut program = crate::core_program::Program::new(excess);
+    assert_eq!(program.call("run", &[]).0[0].unwrap_f64(), 3.0);
     Ok(())
 }
 
@@ -71,21 +66,6 @@ fn named_generic_functions_specialize_through_aliases_and_builtin_callbacks() ->
 #[test]
 fn function_arguments_check_declared_results_and_locate_escaping_values() -> anyhow::Result<()> {
     for (source, at, needle) in [
-        (
-            "function make() { return () => 1; } export function run(): boolean { const a = make(); const b = make(); const r = a === b; const x = 1; const y = 2; return r && x === y; }",
-            "a === b",
-            "capture-free closure literal",
-        ),
-        (
-            "export function run(): boolean { const xs = []; for (let i = 0; i < 2; i++) xs.push(() => 1); return xs[0] === xs[1]; }",
-            "xs[0] === xs[1]",
-            "capture-free closure literal",
-        ),
-        (
-            "export function run(n: number) { return n ? (() => 1) : 42; }",
-            "n ? (() => 1) : 42",
-            "joining function values with non-function values",
-        ),
         (
             "export function run(): number { const o = { f: () => 1 }; o.f = () => 2; return o.f(); }",
             "o.f = () => 2",
@@ -148,17 +128,15 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
          export function run():number { const process=new Counter(); return process.nextTick(sum(n=>n+1)); }",
         "shadow.ts",
     )?;
-    let non_callable = "export function run(): number { const x = 1; return x(); }";
-    let err = perry_wit::compile_core(non_callable, "call.ts").unwrap_err();
-    assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
-    assert_eq!(
-        err.primary()
-            .span()
-            .context("non-callable span")?
-            .start_byte,
-        non_callable.rfind("x()").unwrap(),
-        "{err}"
-    );
+    let non_callable = "export function run(): number {
+        let calls = 0;
+        try { const n = 1; n(++calls); } catch (e) {
+            if (e instanceof TypeError) return calls;
+        }
+        return -1;
+    }";
+    let mut program = crate::core_program::Program::new(non_callable);
+    assert_eq!(program.call("run", &[]).0[0].unwrap_f64(), 1.0);
     let async_mixed = "export function run(): number { const fs = [async () => 1, () => 2]; let n = 0; for (const f of fs) { f(); n++; } return n; }";
     let err = perry_wit::compile_core(async_mixed, "dispatch.ts").unwrap_err();
     assert_eq!(err.primary().code(), codes::UNSUPPORTED_TYPE, "{err}");

@@ -126,6 +126,15 @@ impl Relation {
 }
 
 impl Number {
+    pub fn same_value(self, other: Self, signed_zero: bool) -> bool {
+        let (a, b) = (self.as_f64(), other.as_f64());
+        if a == 0.0 && b == 0.0 {
+            !signed_zero || a.is_sign_negative() == b.is_sign_negative()
+        } else {
+            self.order(other) == Some(core::cmp::Ordering::Equal) || (a.is_nan() && b.is_nan())
+        }
+    }
+
     /// Exact order across integer and floating representations, including integers above 2^53.
     pub fn order(self, other: Self) -> Option<core::cmp::Ordering> {
         use core::cmp::Ordering::{self, Equal, Greater, Less};
@@ -310,5 +319,69 @@ pub fn parse_integer(input: &str, radix: Number) -> Number {
         Number::Signed(magnitude as i64)
     } else {
         Number::Unsigned(magnitude)
+    }
+}
+
+/// ECMAScript StringToNumber.
+pub fn string_to_number(bytes: &[u8]) -> f64 {
+    let trimmed = crate::whitespace::trim_bytes(bytes);
+    if trimmed.is_empty() {
+        return 0.0;
+    }
+    if trimmed.len() > 2 && trimmed[0] == b'0' {
+        let radix = match trimmed[1] {
+            b'x' | b'X' => Some(16u32),
+            b'o' | b'O' => Some(8u32),
+            b'b' | b'B' => Some(2u32),
+            _ => None,
+        };
+        if let Some(radix) = radix {
+            let mut value = 0.0f64;
+            for &byte in &trimmed[2..] {
+                let Some(digit) = ascii_digit(byte, radix) else {
+                    return f64::NAN;
+                };
+                value = value * f64::from(radix) + f64::from(digit);
+            }
+            return value;
+        }
+    }
+    let (negative, rest) = split_sign(trimmed);
+    if rest == b"Infinity" {
+        return if negative {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+    }
+    let Ok(literal) = scan_decimal::<false>(rest, DecimalSyntax::Prefix) else {
+        return f64::NAN;
+    };
+    if literal.consumed != rest.len() {
+        return f64::NAN;
+    }
+    literal.float(negative).unwrap_or(f64::NAN)
+}
+
+/// ECMAScript `ToIntegerOrInfinity`, saturated to `i64`.
+pub fn integer(value: f64) -> i64 {
+    if value.is_nan() {
+        0
+    } else if value >= 9.0e18 {
+        i64::MAX
+    } else if value <= -9.0e18 {
+        i64::MIN
+    } else {
+        value as i64
+    }
+}
+
+/// Resolve a relative index (`slice`, `subarray`), counting negative values from the end and clamping to `len`.
+pub fn relative(value: f64, len: u64) -> u64 {
+    let value = integer(value);
+    if value < 0 {
+        (len as i64).saturating_add(value).max(0) as u64
+    } else {
+        (value as u64).min(len)
     }
 }

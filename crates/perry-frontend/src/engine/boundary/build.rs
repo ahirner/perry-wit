@@ -23,6 +23,13 @@ impl<'h> ModuleIndex<'h> {
             ..TemplateView::synthetic(TemplateKind::ModuleInit, "<init>")
         });
         debug_assert_eq!(init_tid, TemplateId::INIT);
+        for builtin in BUILTINS {
+            idx.add_template(TemplateView {
+                result: Ty::DYNAMIC,
+                constructible: builtin.constructible,
+                ..TemplateView::synthetic(TemplateKind::Builtin(builtin), builtin.key.name())
+            });
+        }
         let mut scan = ScanCtx {
             locations,
             decls,
@@ -43,7 +50,7 @@ impl<'h> ModuleIndex<'h> {
             defined_locals: BitSet::default(),
             pending_captures: Vec::new(),
         };
-        idx.layouts[init_tid].exits = idx.scan_stmts(&mut scan, &bodies.init, init_tid, false);
+        idx.layouts[init_tid].exits = idx.scan_stmts(&mut scan, &bodies.init, init_tid);
 
         for f in &bodies.functions {
             idx.register_member(
@@ -75,11 +82,8 @@ impl<'h> ModuleIndex<'h> {
                                 .implicit_parameter(p)
                         }),
                     direct_constructor: hir_compat::direct_constructor(class),
-                    field_types: class
-                        .fields
-                        .iter()
-                        .map(|field| scan.types.intern_hir(scan.ctx, &field.ty, true))
-                        .collect(),
+                    parent: None,
+                    fields: Vec::new(),
                 },
             );
             idx.register_type_params(scan.ctx, GenericOwner::Class(cid), &class.type_params);
@@ -90,18 +94,17 @@ impl<'h> ModuleIndex<'h> {
                 .peekable();
             if class.constructor.is_none() || initializers.peek().is_some() {
                 let owner = idx.add_template(TemplateView::synthetic(
-                    TemplateKind::FieldInitializers,
+                    TemplateKind::FieldInitializers(cid),
                     &class.name,
                 ));
                 idx.classes[&cid].field_init = Some(owner);
                 for init in initializers {
-                    idx.scan_expr(&mut scan, init, owner, false);
+                    idx.scan_expr(&mut scan, init, owner);
                 }
             }
-            idx.classes[&cid].ctor = class
-                .constructor
-                .as_ref()
-                .map(|c| idx.register_member(&mut scan, TemplateKind::ClassConstructor, c, false));
+            idx.classes[&cid].ctor = class.constructor.as_ref().map(|c| {
+                idx.register_member(&mut scan, TemplateKind::ClassConstructor(cid), c, false)
+            });
             let mut register = |kind, function, prefix: &str, name: &str| {
                 let name = format!("{}::{prefix}{name}", class.name);
                 let tid = idx.register_member(
@@ -112,33 +115,88 @@ impl<'h> ModuleIndex<'h> {
                 );
                 idx.views[tid].name = name.into();
             };
-            for method in &class.methods {
-                register(TemplateKind::ClassMethod, method, "", &method.name);
+            use TemplateKind::{ClassGetter, ClassMethod, ClassSetter, ClassStaticMethod};
+            for (methods, kind) in [
+                (&class.methods, ClassMethod(cid)),
+                (&class.static_methods, ClassStaticMethod(cid)),
+            ] {
+                for method in methods {
+                    register(kind, method, "", &method.name);
+                }
             }
-            for method in &class.static_methods {
-                register(
-                    TemplateKind::ClassStaticMethod(cid),
-                    method,
-                    "",
-                    &method.name,
-                );
-            }
-            for (name, getter) in &class.getters {
-                register(TemplateKind::ClassGetter, getter, "get_", name);
-            }
-            for (name, setter) in &class.setters {
-                register(TemplateKind::ClassSetter, setter, "set_", name);
+            for (methods, kind, prefix) in [
+                (&class.getters, ClassGetter(cid), "get_"),
+                (&class.setters, ClassSetter(cid), "set_"),
+            ] {
+                for (name, method) in methods {
+                    register(kind, method, prefix, name);
+                }
             }
             for member in &class.computed_members {
                 idx.register_member(
                     &mut scan,
-                    TemplateKind::ClassMethod,
+                    TemplateKind::ClassMethod(cid),
                     &member.function,
                     false,
                 );
             }
         }
 
+        let class_named = |name: &str| {
+            decls
+                .symbol(crate::shapes::TypeName::new(ctx, name.into()))?
+                .class_id()
+        };
+        let mut aliases = idx.locals.rows.filled(None);
+        let class_value = |expr: &Expr, aliases: &IdxVec<LocalIdx, Option<ClassId>>| match expr {
+            Expr::ClassRef(name) => class_named(name),
+            Expr::LocalGet(id) => idx.locals.index(*id).and_then(|local| aliases[local]),
+            _ => None,
+        };
+        for stmt in &bodies.init {
+            if let Stmt::Let {
+                id,
+                init: Some(value),
+                ..
+            } = stmt
+                && let Some(local) = idx.local_idx(*id)
+                && !idx.locals.rows[local].flags.intersects(LocalFlags::WRITTEN)
+            {
+                aliases[local] = class_value(value, &aliases);
+            }
+        }
+        for decl in &bodies.classes {
+            if let Some(id) = ClassId::of(decl) {
+                let parent = ClassId::parent(decl)
+                    .or_else(|| {
+                        decl.extends_expr
+                            .as_deref()
+                            .and_then(|expr| class_value(expr, &aliases))
+                    })
+                    .or_else(|| decl.extends_name.as_deref().and_then(class_named));
+                idx.classes[&id].parent = parent.filter(|p| idx.classes.contains_key(p));
+            }
+        }
+        for decl in &bodies.classes {
+            let Some(id) = ClassId::of(decl) else {
+                continue;
+            };
+            let lineage: Vec<_> = idx.ancestry(id).collect();
+            let mut fields: Vec<(&perry_hir::ir::ClassField, Ty)> = Vec::new();
+            for owner in lineage.into_iter().rev() {
+                for field in &idx.class(owner).declaration.fields {
+                    let entry = (field, scan.types.intern_hir(ctx, &field.ty, true));
+                    if let Some(slot) = fields.iter_mut().find(|(f, _)| f.name == field.name) {
+                        if field.origin.is_definition() {
+                            *slot = entry;
+                        }
+                    } else {
+                        fields.push(entry);
+                    }
+                }
+            }
+            idx.classes[&id].fields = fields;
+        }
         let mut static_fields = HashMap::new();
         for class in idx.classes.values() {
             for field in &class.declaration.static_fields {
@@ -181,6 +239,15 @@ impl<'h> ModuleIndex<'h> {
             if let Some((owner, _)) = group.first() {
                 idx.layouts[*owner].bindings =
                     idx.bindings.extend(group.iter().map(|(_, local)| *local));
+            }
+        }
+        for &(_, expr) in &idx.events {
+            if let Some(local) =
+                perry_hir::tdz_check::checked_binding(expr).and_then(|id| idx.local_idx(id))
+            {
+                idx.locals.rows[local]
+                    .flags
+                    .insert(LocalFlags::CHECKED_GLOBAL);
             }
         }
         idx.events.sort_unstable_by_key(|&(key, _)| key);

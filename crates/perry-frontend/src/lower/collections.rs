@@ -6,10 +6,10 @@
 
 use super::*;
 use crate::collections::Yield;
-use crate::lower::control_flow::{ArrayOutput, Holes, Input};
+use crate::lower::control_flow::Input;
 pub(super) use crate::source::CollectionKind;
 use crate::source::ConstructorSites;
-use perry_mir::{OptionalType, RecordKind};
+use perry_mir::RecordKind;
 
 mod keyed;
 pub(super) use keyed::{SetOperation, SetRelation};
@@ -93,7 +93,16 @@ pub(super) struct CollectionLayout {
     pub(super) fields: [TypeHandle; 2],
 }
 
+pub(super) fn array_view(ctx: &Context, ty: TypeHandle) -> Option<IteratorMethod> {
+    let record = perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty))?;
+    IteratorMethod::from_array_name(record.deref(ctx).kind().name())
+}
+
 impl<T> Shapes<'_, T> {
+    pub(super) fn iterable_record(&self, ctx: &Context, ty: TypeHandle) -> bool {
+        array_view(ctx, ty).is_some() || self.collection(ctx, ty).is_some()
+    }
+
     pub(super) fn collection(&self, ctx: &Context, ty: TypeHandle) -> Option<CollectionLayout> {
         let record = perry_mir::typed::<RecordType>(ctx, present_type(ctx, ty))?;
         let field =
@@ -194,6 +203,9 @@ impl Shapes<'_> {
         let ty = present_type(ctx, ty);
         if let Some(array) = perry_mir::typed::<ArrayType>(ctx, ty) {
             return Some(Yield::Item(array.deref(ctx).element()));
+        }
+        if ty.deref(ctx).is::<JsonType>() || ty.deref(ctx).is::<StringType>() {
+            return Some(Yield::Item(ty));
         }
         let layout = self.collection(ctx, ty)?;
         Some(layout.view.project(layout.fields))
@@ -317,9 +329,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             .or_else(|| pair.map(|(k, v)| Yield::Pair(k, v)))
             .map(|item| self.shapes.yield_type(ctx, item))
             .transpose()?;
-        let expected_input = element.map(|ty| ArrayType::get(ctx, ty).into());
+        let expected_input = element
+            .filter(|_| matches!(init, Expr::Array(..) | Expr::ArraySpread(_)))
+            .map(|ty| ArrayType::get(ctx, ty).into());
         let input = self.expression_with(ctx, init, expected_input)?;
-        let input = self.defined(ctx, input)?;
         let layout = match declared {
             Some(layout) => layout,
             None => self
@@ -327,16 +340,25 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .inferred_storage(ctx, kind, input.get_type(ctx), pair)?,
         };
         let out = self.alloc_collection_box(ctx, layout);
+        let absent = self.is_nullish(ctx, input)?;
+        let present = self.not(ctx, absent);
+        let done = self.enter_case(ctx, present);
+        let input = self.defined(ctx, input)?;
         match kind {
-            CollectionKind::Map => self.populate_from_entries(ctx, input, out),
+            CollectionKind::Map => {
+                self.populate_from_entries(ctx, input, out)?;
+            }
             CollectionKind::Set => {
-                self.iterate(ctx, Input::Collection(input), |b, ctx, item, _, _, _| {
+                let input = self.iterable_input(ctx, input)?;
+                self.iterate(ctx, input, |b, ctx, item, _, _, _| {
                     let item = item.into_value(b, ctx)?;
                     b.set_add(ctx, out, item, layout.fields[0])
                 })?;
-                Ok(out)
             }
         }
+        self.jump(ctx, done);
+        self.switch_to(done);
+        Ok(out)
     }
 
     pub(super) fn collection_expression(
@@ -355,8 +377,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .new_collection(ctx, CollectionKind::Map, None, expected)
                 .map(Some),
             Expr::MapSize(map) | Expr::SetSize(map) => {
-                let m = self.expression(ctx, map)?;
-                let m = self.defined(ctx, m)?;
+                let m = self.defined_operand(ctx, map)?;
                 Ok(Some(self.collection_size(ctx, m)?))
             }
             Expr::ObjectKeys(obj) if matches!(**obj, Expr::ProcessEnv) => {
@@ -378,6 +399,16 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::ObjectFromEntries(entries) => {
                 Ok(Some(self.object_from_entries(ctx, entries, expected)?))
             }
+            Expr::ObjectHasOwn(object, key) => {
+                let object = self.dynamic_operand(ctx, object)?;
+                let key = self.dynamic_operand(ctx, key)?;
+                let inherited = self.boolean(ctx, false);
+                Ok(Some(self.intrinsic(
+                    ctx,
+                    Intrinsic::JsonHasProperty,
+                    vec![object, key, inherited],
+                )))
+            }
             Expr::ObjectIs(a, b) => {
                 if let Some(value) = self.absence_test(ctx, CompareKind::Eq, false, a, b)? {
                     return Ok(Some(value));
@@ -391,7 +422,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     crate::lower::operators::Equality::SameValue,
                 )?))
             }
-            Expr::ArrayIsArray(v) => Ok(Some(self.array_is_array(ctx, v)?)),
             Expr::In { property, object } => Ok(Some(self.in_operator(ctx, property, object)?)),
             Expr::Delete(inner) => Ok(Some(self.delete_operator(ctx, inner)?)),
             _ => crate::hir_compat::map_group_by(expr)?
@@ -400,39 +430,26 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
-    pub(super) fn collection_iterator(
+    pub(super) fn iterator_method(
         &mut self,
         ctx: &mut Context,
         receiver: Value,
         method: IteratorMethod,
     ) -> Result<Value> {
         let ty = receiver.get_type(ctx);
+        ensure_unsupported!(
+            dict_entry_types(ctx, ty).is_none(),
+            "dictionary values have no iterator method"
+        );
         if let Some(layout) = self.shapes.collection_box(ctx, ty) {
             let kind = layout.view.source();
             return self.alloc_collection_view(ctx, receiver, layout, method.view(kind));
         }
-        let keyed = tuple_kv_types(ctx, ty);
-        if keyed.is_none() && method == IteratorMethod::Values {
-            return Ok(receiver);
-        }
-        let input = if keyed.is_some() {
-            Input::Collection(receiver)
-        } else if method == IteratorMethod::Keys {
-            Input::UndefinedCount(self.array_length(ctx, receiver))
-        } else {
-            Input::Array(receiver, Holes::Dense)
-        };
-        self.collect_items(ctx, input, |b, ctx, item, index, _| {
-            let [key, value] = if keyed.is_some() {
-                b.entry_fields(ctx, item)?
-            } else {
-                [index, item]
-            };
-            method
-                .project([key, value])
-                .into_value(b, ctx)
-                .map(ArrayOutput::Item)
-        })
+        let index = self.number(ctx, 0.0);
+        let record =
+            self.shapes
+                .positional_record(ctx, method.array_kind(), [index.get_type(ctx), ty])?;
+        Ok(self.emit_value(AllocOp::new(ctx, record, vec![index, receiver]), ctx))
     }
 
     pub(super) fn populate_from_entries(
@@ -441,7 +458,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         entries: Value,
         target: Value,
     ) -> Result<Value> {
-        self.iterate(ctx, Input::Collection(entries), |b, ctx, entry, _, _, _| {
+        let input = self.iterable_input(ctx, entries)?;
+        self.iterate(ctx, input, |b, ctx, entry, _, _, _| {
             let [k, v] = entry.materialize(|value| b.entry_fields(ctx, value), Ok)?;
             b.kv_set(ctx, target, k, v)
         })?;

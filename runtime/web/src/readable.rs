@@ -244,43 +244,40 @@ pub(crate) extern "C" fn web_readable_cancel(stream: *mut u8) -> *mut u8 {
 
 /// Settle the caller's read with `{ done, value }`, reusing the reader's objects for leased reads.
 fn settle_read(r: &mut Reader, promise: *mut u8, leased: bool, data: *mut u8, count: u32) {
-    let (result, view) = if leased && !r.result.is_null() {
-        (r.result, r.view)
+    let result = if leased && !r.result.is_null() {
+        r.result
     } else {
-        (
-            perry_rt_sys::object!(ReadResult; value),
-            core::ptr::null_mut(),
-        )
+        let result = perry_rt_sys::object!(ReadResult; value);
+        if leased {
+            r.result = result;
+        }
+        result
     };
     let value = if count == 0 {
         core::ptr::null_mut()
-    } else if view.is_null() {
-        bytes_view(count, data)
-    } else {
-        // SAFETY: the reader's own view header.
+    } else if leased && !r.view.is_null() {
+        // The reader owns this full-buffer view and the compiler proved its previous lease has ended.
+        let view = unsafe { &mut *r.view.cast::<perry_rt_sys::Bytes>() };
+        view.len = count;
+        view.data = data;
         unsafe {
-            *(view as *mut u32) = count;
-            let view = &mut *(view as *mut perry_rt_sys::Bytes);
-            view.data = data;
             (*view.owner).data = data;
             (*view.owner).len = count;
-            view.offset = 0;
         }
-        view
+        r.view
+    } else {
+        let value = bytes_view(count, data);
+        if leased {
+            r.view = value;
+        }
+        value
     };
-    // SAFETY: a result object of this reader or a fresh one.
     unsafe {
         result.write(ReadResult {
             done: u32::from(count == 0),
             value,
         })
     };
-    if leased {
-        r.result = result;
-        if !value.is_null() {
-            r.view = value;
-        }
-    }
     resolve(promise, result as usize as u64);
 }
 

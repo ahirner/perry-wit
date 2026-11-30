@@ -738,9 +738,11 @@ impl Analysis for ProgramFacts {
                 range_widenings: 0,
                 heap: heap::HeapFacts::default(),
                 has_array_holes: functions.iter().any(|function| {
-                    crate::operations(ctx, function)
-                        .iter()
-                        .any(|&op| Operation::is_op::<crate::ArrayHoleOp>(op, ctx))
+                    crate::operations(ctx, function).iter().any(|&op| {
+                        Operation::is_op::<crate::ArrayHoleOp>(op, ctx)
+                            || Operation::get_op::<crate::IntrinsicOp>(op, ctx)
+                                .is_some_and(|op| op.intrinsic(ctx) == crate::Intrinsic::JsonDelete)
+                    })
                 }),
             },
             contexts: HashMap::new(),

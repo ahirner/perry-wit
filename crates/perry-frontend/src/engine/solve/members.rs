@@ -26,7 +26,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         value: &'h Expr,
         val_ty: Ty,
     ) -> Result<()> {
-        self.check_escaping_func(s.inst, val_ty, 0, s.current_span)?;
+        let val_ty = self.escaping_type(s.inst, val_ty);
         let field_ty = match self.types.kind(obj_def) {
             TyKind::Object { .. } => {
                 let declared =
@@ -45,19 +45,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                 declared.unwrap_or(val_ty)
             }
             TyKind::ClassInst(class) => {
-                let norm = self
-                    .types
-                    .normalize_for_storage(self.ctx, self.decls, val_ty);
                 if let Some(loc) = self.class_field_loc(class, property) {
-                    self.write_class_field(s.inst, loc, value, norm)?
-                } else if norm != Ty::BOTTOM
+                    self.write_class_field(s.inst, class, loc, value, val_ty)
+                } else if val_ty != Ty::BOTTOM
                     && let Some(setter) =
-                        self.request_accessor(s.inst, class, property, Some(norm))?
+                        self.request_accessor(s.inst, class, property, Some(val_ty))?
                 {
                     self.record_site(s.inst, site, SiteResolution::WriteMember(setter));
                     return Ok(());
                 } else {
-                    val_ty
+                    self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+                    self.record_coercion(s.inst, value, val_ty, Ty::DYNAMIC);
+                    return Ok(());
                 }
             }
             _ => val_ty,
@@ -74,147 +73,43 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn eval_func_compare(
-        &mut self,
-        inst_id: InstanceId,
-        expr: &'h Expr,
-        op: CompareOp,
-        l: Ty,
-        r: Ty,
-        left: &Expr,
-        right: &Expr,
-        span: Option<swc_common::Span>,
-    ) -> Result<()> {
-        if matches!(l, Ty::NULL | Ty::VOID) || matches!(r, Ty::NULL | Ty::VOID) {
-            return Ok(());
-        }
-        self.mark_escaping_env(l);
-        self.mark_escaping_env(r);
-        let same_local = matches!((left, right), (Expr::LocalGet(a), Expr::LocalGet(b)) if a == b);
-        if !same_local {
-            let shared: Vec<_> = self
-                .types
-                .func_members(&l)
-                .map(|ident| ident.template)
-                .filter(|&template| {
-                    self.types
-                        .func_members(&r)
-                        .any(|ident| ident.template == template)
-                })
-                .collect();
-            for tid in shared {
-                if !self.is_escaping_env(tid, inst_id)
-                    && matches!(self.index.view(tid).kind, TemplateKind::Closure(_))
-                    && (self.index.closure_in_loop.contains(tid.index())
-                        || self
-                            .index
-                            .closure_owner(tid)
-                            .is_some_and(|owner| owner != TemplateId::INIT))
-                {
-                    let err = Diagnostic::unsupported(
-                        "cannot compare a capture-free closure literal that may be evaluated more than once",
-                    );
-                    let err = match span {
-                        Some(sp) => self.hir.locations.annotate(err, sp),
-                        None => err,
-                    };
-                    return Err(attach_inst_chain(
-                        &self.instances,
-                        self.index,
-                        &self.hir.locations,
-                        err,
-                        inst_id,
-                    ));
-                }
-            }
-        }
-        let is_eq = matches!(op, CompareOp::Eq | CompareOp::LooseEq);
-        if let (TyKind::Func(a), TyKind::Func(b)) = (self.types.kind(l), self.types.kind(r)) {
-            let a_zero = self
-                .types
-                .is_zero_sized_func(l, &self.index.capture_free_templates);
-            let b_zero = self
-                .types
-                .is_zero_sized_func(r, &self.index.capture_free_templates);
-            if a_zero && b_zero {
-                self.record_site(
-                    inst_id,
-                    expr,
-                    SiteResolution::FoldBool((a.template == b.template) == is_eq),
-                );
-                return Ok(());
-            }
-            if a != b {
-                self.record_site(inst_id, expr, SiteResolution::FoldBool(!is_eq));
-                return Ok(());
-            }
-        }
-        let erased = |ty| match self.types.kind(ty) {
-            TyKind::Func(id)
-                if self
-                    .types
-                    .is_zero_sized_func(ty, &self.index.capture_free_templates) =>
-            {
-                Some(id)
-            }
-            _ => None,
-        };
-        let comparison = if let Some((identity, source, left_erased)) = erased(l)
-            .map(|id| (id, r, true))
-            .or_else(|| erased(r).map(|id| (id, l, false)))
-        {
-            if self
-                .types
-                .func_members(&source)
-                .any(|member| member == identity)
-            {
-                SiteResolution::Matches {
-                    identity,
-                    source,
-                    left_erased,
-                    equal: is_eq,
-                }
-            } else {
-                SiteResolution::FoldBool(!is_eq)
-            }
-        } else {
-            SiteResolution::FuncCompare {
-                left_ty: l,
-                right_ty: r,
-                equal: is_eq,
-                environments: l == r
-                    && matches!(self.types.kind(l), TyKind::Func(id) if self.is_escaping_env(id.template, inst_id)),
-            }
-        };
-        self.record_site(inst_id, expr, comparison);
-        Ok(())
-    }
-
     pub(super) fn write_class_field(
         &mut self,
         inst_id: InstanceId,
+        class: ClassInstId,
         loc: LocId,
         value: &Expr,
-        norm: Ty,
-    ) -> Result<Ty> {
+        ty: Ty,
+    ) -> Ty {
         let existing = self.facts[loc];
-        if matches!(value, Expr::Array(items, _) if items.is_empty()) {
-            if !matches!(
-                self.types.kind(existing),
-                TyKind::Cell {
-                    kind: CellKind::Array,
-                    ..
+        let mut storage = self.types.normalize_for_storage(self.ctx, self.decls, ty);
+        if matches!(value, Expr::Array(items, _) if items.is_empty())
+            && let TyKind::Cell { loc: element, .. } = self.types.kind(ty)
+        {
+            match self.types.kind(existing) {
+                TyKind::Cell { loc: prior, kind } if kind.is_array() => {
+                    self.facts.share_elements(self.types, prior, element);
+                    storage = existing;
                 }
-            ) && self.types.is_open(existing)
-            {
-                let cell = self.alloc_expr_cell(inst_id, value, CellKind::Array)?;
-                self.write_loc(loc, cell);
+                TyKind::Array(declared) => {
+                    self.write_cell(element, declared);
+                    storage = existing;
+                }
+                _ => {}
             }
-        } else if !self.types.is_open(norm) || self.types.is_open(existing) {
-            self.write_loc(loc, norm);
         }
-        Ok(self.read_loc(loc, inst_id))
+        if !self.types.is_open(storage) || self.types.is_open(existing) {
+            self.write_loc(loc, storage);
+        }
+        if self
+            .index
+            .class(self.class_insts[class].class)
+            .identity_template()
+            .is_some_and(|template| self.is_dynamic(template, inst_id))
+        {
+            self.record_coercion(inst_id, value, ty, Ty::DYNAMIC);
+        }
+        self.read_loc(loc, inst_id)
     }
 
     pub(super) fn request_accessor(
@@ -224,13 +119,22 @@ impl<'h, 'a> Solver<'h, 'a> {
         property: &str,
         assigned: Option<Ty>,
     ) -> Result<Option<InstanceId>> {
-        let class = self.class_declaration(receiver);
-        let accessors = if assigned.is_some() {
-            &class.setters
-        } else {
-            &class.getters
-        };
-        let Some((_, member)) = accessors.iter().find(|(name, _)| name == property) else {
+        let member = self
+            .index
+            .ancestry(self.class_insts[receiver].class)
+            .find_map(|base| {
+                let class = self.index.class(base).declaration;
+                let methods = if assigned.is_some() {
+                    &class.setters
+                } else {
+                    &class.getters
+                };
+                methods
+                    .iter()
+                    .find(|(name, _)| name == property)
+                    .map(|(_, member)| member)
+            });
+        let Some(member) = member else {
             return Ok(None);
         };
         let template = self
@@ -249,6 +153,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::OPEN);
         };
         let local = self.index.locals.rows[lidx];
+        if matches!(
+            self.index.view(self.instances[s.inst].template).kind,
+            TemplateKind::FieldInitializers(_)
+        ) && let Some(Receiver::Class(class)) = s.receiver
+            && let Some(ctor) = self.class_insts[class].ctor_inst
+            && local.owner == self.instances[ctor].template
+            && let Some(loc) = self.local_location(ctor, lidx)
+        {
+            return Ok(self.read_loc(loc, s.inst));
+        }
         let Some(mut ty) = self.read_local_value(s.inst, lidx) else {
             return Ok(local.declared);
         };
@@ -274,9 +188,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Ty> {
         let is_map = constructor.kind == crate::source::CollectionKind::Map;
         let init = constructor.init;
-        if let Some(init) = init {
-            self.eval_expr(s, init)?;
-        }
+        let input = init.map(|e| self.eval_expr(s, e)).transpose()?;
         if let Some(SiteResolution::CollectionNew(declared)) = self.index.expressions.declared(expr)
         {
             let bound = self
@@ -287,52 +199,44 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(ty);
         }
         let base = shapes::TypeName::new(self.ctx, constructor.kind.name().into());
-        if let Some(init) = init {
+        if input == Some(Ty::BOTTOM) {
+            return Ok(Ty::BOTTOM);
+        }
+        let source = input.map(|ty| {
+            let present = self.types.strip_nullish(ty).0;
+            self.resolve_cell_read(s.inst, present)
+        });
+        let mut parameters = [Ty::DYNAMIC; 2];
+        if let Some(source) = source {
             if is_map {
-                if let Expr::Array(entries, _) = init
+                if let Some(Expr::Array(entries, _)) = init
                     && let Some(Expr::Array(pair, _)) = entries.first()
                     && let [key, value] = pair.as_slice()
                 {
-                    let (k, v) = (self.eval_expr(s, key)?, self.eval_expr(s, value)?);
-                    return Ok(if k == Ty::BOTTOM || v == Ty::BOTTOM {
-                        Ty::BOTTOM
-                    } else {
-                        self.types.generic(base, &[k, v])
-                    });
-                }
-                let init_ty = self.eval_expr(s, init)?;
-                if init_ty == Ty::BOTTOM {
-                    return Ok(Ty::BOTTOM);
-                }
-                let stripped = self.types.strip_nullish(init_ty).0;
-                if let TyKind::Array(elem) = self.types.kind(stripped) {
-                    let pair = match self.types.kind(elem) {
-                        TyKind::Array(value) => Some([value, value]),
-                        TyKind::Tuple(span) => self.types.ty_slice(span).try_into().ok(),
-                        _ => None,
-                    };
-                    if let Some(pair) = pair {
-                        return Ok(self.types.generic(base, &pair));
+                    parameters = [self.eval_expr(s, key)?, self.eval_expr(s, value)?];
+                } else if let Some(elem) = builtins::iterated_element(self.ctx, self.types, source)
+                {
+                    match self.types.kind(elem) {
+                        TyKind::Array(value) => parameters.fill(value),
+                        TyKind::Tuple(span) if let [key, value] = self.types.ty_slice(span) => {
+                            parameters = [*key, *value]
+                        }
+                        _ => {}
                     }
                 }
-            } else {
-                let init_ty = self.eval_expr(s, init)?;
-                if init_ty == Ty::BOTTOM {
-                    return Ok(Ty::BOTTOM);
-                }
-                if let Some(elem) = builtins::iterated_element(self.ctx, self.types, init_ty) {
-                    return Ok(self.types.generic(base, &[elem]));
-                }
+            } else if let Some(elem) = builtins::iterated_element(self.ctx, self.types, source) {
+                parameters[0] = elem;
             }
         }
-        Ok(self.types.generic(
-            base,
-            if is_map {
-                &[Ty::OPEN, Ty::OPEN]
-            } else {
-                &[Ty::OPEN]
-            },
-        ))
+        if parameters.contains(&Ty::BOTTOM) {
+            return Ok(Ty::BOTTOM);
+        }
+        let parameters = parameters.map(|t| if t == Ty::OPEN { Ty::DYNAMIC } else { t });
+        let ty = self
+            .types
+            .generic(base, &parameters[..if is_map { 2 } else { 1 }]);
+        self.record_site(s.inst, expr, SiteResolution::CollectionNew(ty));
+        Ok(ty)
     }
 
     pub(super) fn check_timer_member(&self, receiver: Ty, offset: u32) -> Result<()> {
@@ -347,6 +251,47 @@ impl<'h, 'a> Solver<'h, 'a> {
             .with_fallback_span(locations.member_span(offset)));
         }
         Ok(())
+    }
+
+    pub(super) fn boxed_members(&self, ty: Ty) -> bool {
+        match self.types.kind(ty) {
+            TyKind::Dynamic | TyKind::Symbol | TyKind::ClassConstructor(_) => true,
+            TyKind::ClassInst(id) => self.class_insts[id].prototype.is_some(),
+            TyKind::Union(span) => {
+                let members = self.types.ty_slice(span);
+                members.iter().any(|&m| self.boxed_members(m))
+                    || members.iter().any(|&m| self.type_may_be_array(m))
+                        && members.iter().any(|&m| {
+                            matches!(self.types.kind(m), TyKind::String | TyKind::Literal(_))
+                        })
+                    || members.iter().all(|&m| {
+                        matches!(
+                            builtins::receiver_of(self.ctx, self.decls, self.types, m),
+                            Some(
+                                crate::methods::Receiver::Value(crate::methods::Kind::Array)
+                                    | crate::methods::Receiver::Collection(_)
+                            )
+                        )
+                    })
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn dict_cell(&self, ty: Ty) -> bool {
+        matches!(
+            self.types.kind(ty),
+            TyKind::Cell {
+                kind: CellKind::Dict,
+                ..
+            }
+        )
+    }
+
+    pub(super) fn empty_record(&self, ty: Ty) -> bool {
+        self.types
+            .closed_record(ty)
+            .is_some_and(|props| self.types.object_slice(props).is_empty())
     }
 
     pub(super) fn eval_index(
@@ -379,7 +324,19 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(ty);
             }
         }
+        let receiver = self.types.strip_nullish(obj_ty).0;
+        if self.boxed_members(receiver)
+            || receiver == Ty::OPEN && self.dict_cell(obj_def)
+            || self.empty_record(receiver)
+            || matches!(self.types.kind(obj_def), TyKind::ClassInst(_))
+        {
+            self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+        }
         let position = self.index.expressions.tuple_position(index);
+        if matches!(self.types.kind(obj_def), TyKind::ClassInst(_)) {
+            self.make_dynamic(obj_def);
+            return Ok(Ty::DYNAMIC);
+        }
         Ok(
             builtins::index_type(self.ctx, self.decls, self.types, obj_ty, position)
                 .unwrap_or(Ty::OPEN),
@@ -394,8 +351,23 @@ impl<'h, 'a> Solver<'h, 'a> {
         property: &str,
         byte_offset: u32,
     ) -> Result<Ty> {
-        if matches!(object, Expr::ClassRef(_)) {
+        if matches!(object, Expr::ClassRef(_))
+            && self.index.expressions.static_field(object).is_some()
+        {
             return Ok(self.read_static_field(s.inst, object));
+        }
+        if matches!(object, Expr::ClassRef(_)) {
+            let constructor = self.eval_expr(s, object)?;
+            self.make_dynamic(constructor);
+            self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+            return Ok(Ty::DYNAMIC);
+        }
+        if property == "length"
+            && let Expr::LocalGet(id) = object
+            && Some(*id) == self.index.view(self.instances[s.inst].template).argc
+        {
+            self.record_site(s.inst, site, SiteResolution::Local(*id));
+            return self.eval_expr(s, object);
         }
         let mut obj_ty = self.eval_expr(s, object)?;
         if obj_ty == Ty::BOTTOM {
@@ -428,17 +400,20 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(payload);
         }
         let class = self.resolve_class_inst(s.inst, stripped, byte_offset)?;
-        Ok(self
-            .member_type(s.inst, site, stripped, property, class)?
-            .unwrap_or_else(|| {
-                if self.types.closed_record(stripped).is_some()
-                    && self.hir.locations.is_pattern_key(byte_offset)
-                {
-                    Ty::VOID
-                } else {
-                    Ty::OPEN
-                }
-            }))
+        if let Some(ty) = self.member_type(s.inst, site, stripped, property, class)? {
+            return Ok(ty);
+        }
+        if self.types.closed_record(stripped).is_some() {
+            if self.hir.locations.is_pattern_key(byte_offset) {
+                return Ok(Ty::VOID);
+            }
+            if matches!(object, Expr::LocalGet(id) if self.index.local_idx(*id).is_some_and(|i| self.index.locals.rows[i].flags.contains(LocalFlags::PARAM)))
+            {
+                self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+            }
+            return Ok(Ty::DYNAMIC);
+        }
+        Ok(Ty::OPEN)
     }
 
     fn guarded_payload(
@@ -480,6 +455,32 @@ impl<'h, 'a> Solver<'h, 'a> {
         property: &str,
         class: Option<ClassInstId>,
     ) -> Result<Option<Ty>> {
+        if stripped == Ty::OPEN || self.boxed_members(stripped) {
+            self.record_site(inst, site, SiteResolution::DynamicMember(None));
+        }
+        let bytes_union = matches!(self.types.kind(stripped), TyKind::Union(span) if self.types.ty_slice(span).iter().any(|&member| matches!(self.types.kind(member), TyKind::Named(name) if name.get(self.ctx) == "Uint8Array")));
+        if stripped == Ty::DYNAMIC || bytes_union {
+            for template in self.index.builtins() {
+                let view = self.index.view(template);
+                let getter = matches!(
+                    view.kind,
+                    TemplateKind::Builtin(b) if matches!(b.key, crate::engine::boundary::BuiltinKey::Getter(_))
+                );
+                if view.name == property && (stripped == Ty::DYNAMIC || getter) {
+                    self.boxed_arm(template.uncaptured(), inst)?;
+                    if getter && bytes_union {
+                        let dispatch =
+                            self.boxed_dispatcher(site.byte_offset().unwrap_or_default());
+                        self.record_site(inst, site, SiteResolution::DynamicMember(Some(dispatch)));
+                    }
+                }
+            }
+        }
+        if stripped == Ty::DYNAMIC || self.types.has_func(stripped) {
+            self.record_site(inst, site, SiteResolution::DynamicMember(None));
+            self.make_dynamic(stripped);
+            return Ok(Some(Ty::DYNAMIC));
+        }
         if let Some(class) = class {
             if let Some(loc) = self.class_field_loc(class, property) {
                 return Ok(Some(self.read_loc(loc, inst)));
@@ -488,6 +489,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.record_site(inst, site, SiteResolution::ReadMember(target));
                 return Ok(Some(self.read_loc(self.instances[target].return_loc, inst)));
             }
+            self.record_site(inst, site, SiteResolution::DynamicMember(None));
+            return Ok(Some(Ty::DYNAMIC));
         }
         Ok(builtins::property_type(
             self.ctx, self.decls, self.types, stripped, property,
@@ -511,10 +514,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn class_field_loc(&self, cinst_id: ClassInstId, property: &str) -> Option<LocId> {
         let cinst = &self.class_insts[cinst_id];
         let f_idx = self
-            .class_declaration(cinst_id)
+            .index
+            .class(cinst.class)
             .fields
             .iter()
-            .position(|f| f.name == property)?;
+            .position(|(f, _)| f.name == property)?;
         self.field_locs[cinst.field_locs].get(f_idx).copied()
     }
 
@@ -539,6 +543,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         s: &mut EvalState<'h>,
         parts: &'h [perry_hir::ir::ObjectPart],
     ) -> Result<Ty> {
+        if let Some(fields) = hir_compat::literal_properties(parts) {
+            return self.eval_object_fields(s, fields.into_iter());
+        }
+        if parts
+            .iter()
+            .any(|part| part.defines_key() && hir_compat::static_property(part).is_none())
+        {
+            for operand in parts.iter().flatten() {
+                self.eval_coerced(s, operand, Ty::DYNAMIC)?;
+            }
+            return Ok(Ty::DYNAMIC);
+        }
         let mut props: Vec<ObjectProp> = Vec::new();
         let (mut is_dynamic, mut has_bottom) = (false, false);
         for part in parts {
@@ -549,7 +565,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 continue;
             }
             if let Some(key) = hir_compat::static_property(part) {
-                self.check_escaping_func(s.inst, val_ty, 0, s.current_span)?;
+                self.record_coercion(s.inst, val_expr, val_ty, Ty::DYNAMIC);
+                let val_ty = self.escaping_type(s.inst, val_ty);
                 let norm = self
                     .types
                     .normalize_for_storage(self.ctx, self.decls, val_ty);
@@ -563,8 +580,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } else {
                     props.push(field);
                 }
-            } else if part.defines_key() {
-                return Ok(Ty::OPEN);
             } else {
                 let (stripped, _) = self.types.strip_nullish(val_ty);
                 if stripped == Ty::DYNAMIC {

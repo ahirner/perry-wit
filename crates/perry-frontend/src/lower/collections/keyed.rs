@@ -28,7 +28,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     fn canonicalize_collection_key(&mut self, ctx: &mut Context, key: Value) -> Result<Value> {
         let ty = key.get_type(ctx);
         let numeric = match Kind::of(ctx, present_type(ctx, ty)) {
-            Some(Kind::Number) => true,
+            Some(Kind::Number | Kind::Json) => true,
             Some(Kind::ValueUnion) => perry_mir::VariantType::of(ctx, present_type(ctx, ty))
                 .to_diag(ctx)?
                 .case("number")
@@ -40,7 +40,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let zero = self.number(ctx, 0.0);
         let zero = self.fit(ctx, zero, ty)?;
-        let is_zero = self.compare(ctx, CompareKind::Eq, key, zero);
+        let is_zero = self.comparison_values(ctx, &CompareOp::Eq, key, zero)?;
         self.choose(ctx, ty, is_zero, |_, _| Ok(zero), |_, _| Ok(key))
     }
 
@@ -275,8 +275,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         other_expr: &'s Expr,
         operation: SetOperation,
     ) -> Result<Value> {
-        let other = self.expression(ctx, other_expr)?;
-        let other = self.defined(ctx, other)?;
+        let other = self.defined_operand(ctx, other_expr)?;
         let layout = self.set_layout(ctx, receiver)?;
         let elem_ty = layout.fields[0];
         let out = self.alloc_collection_box(ctx, layout);
@@ -343,8 +342,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         other_expr: &'s Expr,
         relation: SetRelation,
     ) -> Result<Value> {
-        let other = self.expression(ctx, other_expr)?;
-        let other = self.defined(ctx, other)?;
+        let other = self.defined_operand(ctx, other_expr)?;
         let elem_ty = self.set_layout(ctx, receiver)?.fields[0];
         let (iter_set, check_set, negate) = match relation {
             SetRelation::Subset => (receiver, other, false),
@@ -370,8 +368,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         callback: &'s Expr,
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
-        let items = self.expression(ctx, items_expr)?;
-        let items = self.defined(ctx, items)?;
+        let items = self.defined_operand(ctx, items_expr)?;
         let callback = self.prepare_callback(ctx, callback)?;
         let ordinal = self.callback_ordinal(ctx);
         let input = if items.get_type(ctx).deref(ctx).is::<StringType>() {
@@ -380,46 +377,30 @@ impl<'s> FunctionBuilder<'s, '_> {
             Input::Collection(items)
         };
 
-        let alloc_bb = self.new_block(ctx, "groupby_alloc");
-        let loop_start_bb = self.new_block(ctx, "groupby_start");
-        self.jump(ctx, alloc_bb);
-        self.switch_to(loop_start_bb);
-
-        let declared =
-            expected.and_then(|ty| self.shapes.boxed_collection(ctx, ty, CollectionKind::Map));
+        let layout = expected
+            .and_then(|ty| self.shapes.boxed_collection(ctx, ty, CollectionKind::Map))
+            .ok_or_else(|| internal!("missing inferred Map.groupBy layout"))?;
+        let out_map = self.alloc_collection_box(ctx, layout);
         self.iterate(ctx, input, |b, ctx, elem, _, _, _| {
             let elem = elem.into_value(b, ctx)?;
-            let elem_ty = elem.get_type(ctx);
-            let group_arr_ty = ArrayType::get(ctx, elem_ty).into();
             let raw_key = b.indexed_callback(ctx, callback, ordinal, elem)?;
-            let layout = match declared {
-                Some(map) => map,
-                None => b
-                    .shapes
-                    .collection_type(ctx, EntryTypes::Map(raw_key.get_type(ctx), group_arr_ty))?,
-            };
-            let k_ty = layout.fields[0];
-            let key = b.fit(ctx, raw_key, k_ty)?;
-            let body_bb = b.block;
-            b.switch_to(alloc_bb);
-            let out_map = b.alloc_collection_box(ctx, layout);
-            b.jump(ctx, loop_start_bb);
-            b.switch_to(body_bb);
-
+            let key = b.fit(ctx, raw_key, layout.fields[0])?;
+            let group =
+                TypedHandle::<ArrayType>::from_handle(layout.fields[1], ctx).to_diag(ctx)?;
+            let elem_ty = group.deref(ctx).element();
+            let elem = b.fit(ctx, elem, elem_ty)?;
             b.insert_or_update(
                 ctx,
                 out_map,
                 key,
                 |b, ctx, key| {
                     let group = b.emit_value(ArrayNewOp::new(ctx, elem_ty, vec![elem]), ctx);
-                    Ok([key, b.fit(ctx, group, layout.fields[1])?])
+                    Ok([key, group])
                 },
                 |b, ctx, entry| {
                     let group = b.storage_field(ctx, entry, Field::MapValue)?;
                     let group = b.defined(ctx, group)?;
-                    let item_type = b.array_element(ctx, group)?;
-                    let item = b.fit(ctx, elem, item_type)?;
-                    b.emit(ArrayPushOp::new(ctx, group, item), ctx);
+                    b.emit(ArrayPushOp::new(ctx, group, elem), ctx);
                     Ok(())
                 },
             )

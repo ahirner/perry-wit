@@ -20,16 +20,104 @@ use std::collections::{BTreeMap, HashMap};
 
 pub(super) type Origins = IdxVec<TemplateId, Vec<(super::BodyOwner, CallerKind, Option<FuncId>)>>;
 
+use perry_mir::Intrinsic;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BoxedBuiltin {
+    Intrinsic(Intrinsic, Inputs),
+    Call,
+    Apply,
+    Array,
+    MapArray,
+    Resume(u8),
+    IteratorSelf,
+    Freeze,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Inputs {
+    First,
+    DefaultString,
+    ErrorOptions,
+    BytesReceiver,
+    StringIndex,
+    ReceiverPacked,
+    ReceiverFirst,
+    Three,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum BuiltinKey {
+    Name(&'static str),
+    Getter(&'static str),
+    Symbol(&'static str),
+}
+
+impl BuiltinKey {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Name(s) | Self::Getter(s) | Self::Symbol(s) => s,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Builtin {
+    pub(crate) home: &'static str,
+    pub(crate) key: BuiltinKey,
+    pub(crate) length: usize,
+    pub(crate) constructible: bool,
+    pub(crate) action: BoxedBuiltin,
+}
+
+pub(crate) const TYPED_ARRAY_CHAIN: [&str; 2] = ["Uint8Array", "%TypedArray%"];
+const TYPED_ARRAY: &str = "%TypedArray%.prototype";
+use BoxedBuiltin::Intrinsic as Op;
+use BuiltinKey::{Getter, Name, Symbol};
+use Inputs::*;
+use Intrinsic::*;
+macro_rules! builtins {
+    ($( $home:expr, $key:expr, $length:literal, $constructible:literal, $action:expr; )*) => {
+        &[$(Builtin {home: $home, key: $key, length: $length, constructible: $constructible, action: $action}),*]
+    };
+}
+const BUILTINS: &[Builtin] = builtins! {
+    "", Name("Number"), 1, false, Op(JsonToNumber, DefaultString);
+    "", Name("String"), 1, false, Op(JsonDisplay, DefaultString);
+    "", Name("Error"), 1, true, Op(JsonNewError, ErrorOptions);
+    "", Name("Object"), 1, true, Op(JsonToObject, First);
+    "", Name(TYPED_ARRAY_CHAIN[0]), 3, true, Op(JsonBytesNew, Three);
+    "Number", Name("isFinite"), 1, false, Op(JsonIsFinite, First);
+    TYPED_ARRAY, Getter("buffer"), 0, false, Op(BytesBuffer, BytesReceiver);
+    TYPED_ARRAY, Getter("byteOffset"), 0, false, Op(BytesOffset, BytesReceiver);
+    TYPED_ARRAY, Getter("byteLength"), 0, false, Op(BytesLength, BytesReceiver);
+    TYPED_ARRAY, Getter("length"), 0, false, Op(BytesLength, BytesReceiver);
+    "", Name("Array"), 1, true, BoxedBuiltin::Array;
+    "Array", Name("isArray"), 1, false, Op(JsonIsArray, First);
+    "Object", Name("freeze"), 1, false, BoxedBuiltin::Freeze;
+    "Array.prototype", Name("map"), 1, false, BoxedBuiltin::MapArray;
+    "Array.prototype", Name("push"), 1, false, Op(JsonArrayPush, ReceiverPacked);
+    "Array.prototype", Name("join"), 1, false, Op(JsonArrayJoin, ReceiverFirst);
+    "String.prototype", Name("charCodeAt"), 1, false, Op(StringCharCodeAt, Inputs::StringIndex);
+    "Generator.prototype", Symbol("iterator"), 0, false, BoxedBuiltin::IteratorSelf;
+    "Generator.prototype", Name("next"), 1, false, BoxedBuiltin::Resume(0);
+    "Generator.prototype", Name("return"), 1, false, BoxedBuiltin::Resume(1);
+    "Generator.prototype", Name("throw"), 1, false, BoxedBuiltin::Resume(2);
+    "Function.prototype", Name("call"), 1, false, BoxedBuiltin::Call;
+    "Function.prototype", Name("apply"), 2, false, BoxedBuiltin::Apply;
+    "Object.prototype", Name("propertyIsEnumerable"), 1, false, Op(JsonEnumerableProperty, ReceiverFirst);
+};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TemplateKind {
     ModuleInit,
+    Builtin(&'static Builtin),
     Function,
-    FieldInitializers,
-    ClassConstructor,
-    ClassMethod,
+    FieldInitializers(ClassId),
+    ClassConstructor(ClassId),
+    ClassMethod(ClassId),
     ClassStaticMethod(ClassId),
-    ClassGetter,
-    ClassSetter,
+    ClassGetter(ClassId),
+    ClassSetter(ClassId),
     Closure(ExprIdx),
     PromiseResolve(ExprIdx),
     PromiseReject(ExprIdx),
@@ -39,7 +127,10 @@ impl TemplateKind {
     pub(super) fn is_class_member(self) -> bool {
         matches!(
             self,
-            Self::ClassMethod | Self::ClassStaticMethod(_) | Self::ClassGetter | Self::ClassSetter
+            Self::ClassMethod(_)
+                | Self::ClassStaticMethod(_)
+                | Self::ClassGetter(_)
+                | Self::ClassSetter(_)
         )
     }
 }
@@ -55,14 +146,51 @@ pub(crate) struct TemplateView<'h> {
     pub(crate) type_params: &'h [perry_hir::types::TypeParam],
     pub(crate) is_async: bool,
     pub(crate) is_generator: bool,
-
+    pub(crate) constructible: bool,
     pub(crate) captures_this: bool,
     pub(crate) captures_new_target: bool,
+    pub(crate) argc: Option<LocalId>,
     pub(crate) uses_this: bool,
+    pub(crate) generator_controls: Option<[LocalId; 5]>,
     pub(crate) explicit_return: bool,
 }
 
 impl<'h> TemplateView<'h> {
+    pub(crate) fn class_capture(&self, local: LocalId) -> Option<u32> {
+        if !matches!(self.kind, TemplateKind::ClassConstructor(_)) {
+            return None;
+        }
+        self.body.iter().find_map(|stmt| match stmt {
+            Stmt::Expr(Expr::LocalSet(id, expr))
+                if *id == local
+                    && let Expr::ClassCaptureValue { index, .. } = expr.as_ref() =>
+            {
+                Some(*index)
+            }
+            _ => None,
+        })
+    }
+
+    pub(crate) fn class_environment(&self) -> Option<ClassId> {
+        use TemplateKind::*;
+        let id = match self.kind {
+            ClassConstructor(id)
+            | ClassMethod(id)
+            | ClassStaticMethod(id)
+            | ClassGetter(id)
+            | ClassSetter(id) => id,
+            _ => return None,
+        };
+        self.body
+            .iter()
+            .any(|stmt| {
+                stmt_any_expr(stmt, &mut |expr| {
+                    matches!(expr, Expr::ClassEnvGet { .. } | Expr::ClassEnvSet { .. })
+                })
+            })
+            .then_some(id)
+    }
+
     pub(crate) fn display_name(&self, locations: &hir_compat::Locations) -> String {
         if self.name.is_empty() {
             let raw = self.raw_name();
@@ -92,9 +220,12 @@ impl<'h> TemplateView<'h> {
             type_params: &[],
             is_async: false,
             is_generator: false,
+            constructible: false,
             captures_this: false,
             captures_new_target: false,
+            argc: None,
             uses_this: false,
+            generator_controls: None,
             explicit_return: !matches!(kind, TemplateKind::ModuleInit),
         }
     }
@@ -107,8 +238,6 @@ impl<'h> TemplateView<'h> {
     ) -> Self {
         let body = crate::source::authored_body(&f.params, &f.body);
         Self {
-            kind,
-            name: f.name.as_str().into(),
             func_id: f.id,
             params: &f.params,
             result,
@@ -117,11 +246,9 @@ impl<'h> TemplateView<'h> {
             type_params: &f.type_params,
             is_async: f.is_async,
             is_generator: f.is_generator,
-
-            captures_this: false,
-            captures_new_target: false,
-            uses_this: false,
+            constructible: matches!(kind, TemplateKind::Function) && !f.is_async && !f.is_generator,
             explicit_return,
+            ..Self::synthetic(kind, &f.name)
         }
     }
 }
@@ -133,7 +260,34 @@ pub(crate) struct ClassInfo<'h> {
     pub(crate) ctor: Option<TemplateId>,
     pub(super) implicit_params: bool,
     pub(super) direct_constructor: bool,
-    pub(super) field_types: Vec<Ty>,
+    pub(super) parent: Option<ClassId>,
+    pub(super) fields: Vec<(&'h perry_hir::ir::ClassField, Ty)>,
+}
+
+impl<'h> ClassInfo<'h> {
+    pub(crate) fn prototype_members(
+        &self,
+    ) -> impl Iterator<Item = (&'h str, &'h Function, crate::source::MemberKind)> {
+        use crate::source::MemberKind::*;
+        let class = self.declaration;
+        class
+            .methods
+            .iter()
+            .map(|func| (func.name.as_str(), func, Method))
+            .chain(
+                [(&class.getters, Getter), (&class.setters, Setter)]
+                    .into_iter()
+                    .flat_map(|(methods, kind)| {
+                        methods
+                            .iter()
+                            .map(move |(name, func)| (name.as_str(), func, kind))
+                    }),
+            )
+    }
+
+    pub(super) fn identity_template(&self) -> Option<TemplateId> {
+        self.ctor.or(self.field_init)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -287,16 +441,43 @@ impl Regions {
     }
 }
 
+fn reads_arguments_value(expr: &Expr, local: LocalId) -> bool {
+    match expr {
+        Expr::PropertyGet {
+            object, property, ..
+        } if property == "length" && matches!(&**object, Expr::LocalGet(id) if *id == local) => {
+            false
+        }
+        Expr::LocalGet(id) | Expr::LocalSet(id, _) | Expr::Update { id, .. } if *id == local => {
+            true
+        }
+        Expr::Closure {
+            captures,
+            mutable_captures,
+            ..
+        } => captures.contains(&local) || mutable_captures.contains(&local),
+        _ => {
+            let mut used = false;
+            walk_expr_children(expr, &mut |child| {
+                used |= reads_arguments_value(child, local)
+            });
+            used
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct ModuleIndex<'h> {
+    pub(crate) freezes_objects: bool,
     pub(super) regions: Regions,
     /// Whether each arm of an `if` statement falls through, by the statement's condition.
     arms: SiteRows<[bool; 2]>,
     pub(super) type_slots: HashMap<(GenericOwner, crate::shapes::TypeName), usize>,
-    external_uses: Vec<(TemplateId, LocalId)>,
+    pub(super) external_uses: Vec<(TemplateId, LocalId)>,
     pub(super) expressions: super::plans::Expressions<'h>,
     pub(crate) views: IdxVec<TemplateId, TemplateView<'h>>,
     pub(super) functions: Vec<Option<TemplateId>>,
+    pub(super) literal_params: IdxVec<TemplateId, BitSet>,
     layouts: IdxVec<TemplateId, TemplateLayout>,
     pub(super) events: Vec<((TemplateId, ExprIdx), &'h Expr)>,
     promises: Pool<super::types::PromiseSpan, (ExprIdx, TemplateId, TemplateId)>,
@@ -306,7 +487,6 @@ pub(crate) struct ModuleIndex<'h> {
     pub(crate) locals: hir_compat::Locals<'h>,
     pub(crate) capture_free_templates: BitSet,
     pub(crate) returns_empty_list: BitSet,
-    pub(crate) closure_in_loop: BitSet,
     pub(crate) location_types: IdxVec<LocId, Ty>,
     pub(crate) max_func_id: FuncId,
 }
@@ -314,6 +494,36 @@ pub(crate) struct ModuleIndex<'h> {
 mod build;
 
 impl<'h> ModuleIndex<'h> {
+    pub(super) fn builtins(&self) -> impl Iterator<Item = TemplateId> + use<'h> {
+        self.views
+            .ids()
+            .skip(TemplateId::INIT.index() + 1)
+            .take(BUILTINS.len())
+    }
+
+    pub(super) fn builtin(&self, expr: &Expr) -> Option<TemplateId> {
+        let Expr::PropertyGet {
+            object, property, ..
+        } = expr
+        else {
+            return None;
+        };
+        if !hir_compat::global_receiver(object) {
+            return None;
+        }
+        self.builtins().find(|&id| {
+            matches!(self.views[id].kind, TemplateKind::Builtin(b) if b.home.is_empty())
+                && self.views[id].name == property.as_str()
+        })
+    }
+
+    fn test_parameter(&mut self, owner: TemplateId, expr: &Expr) {
+        if let Expr::LocalGet(local) = expr
+            && let Some(i) = self.view(owner).params.iter().position(|p| p.id == *local)
+        {
+            self.literal_params[owner].insert(i);
+        }
+    }
     pub(crate) fn closure_owner(&self, t: TemplateId) -> Option<TemplateId> {
         self.layouts[t].closure_owner
     }
@@ -356,6 +566,13 @@ impl<'h> ModuleIndex<'h> {
     pub(crate) fn template_of_func(&self, id: FuncId) -> Option<TemplateId> {
         self.functions.get(id as usize).copied().flatten()
     }
+    pub(crate) fn ancestry(&self, class: ClassId) -> impl Iterator<Item = ClassId> + '_ {
+        std::iter::successors(Some(class), |id| self.class(*id).parent).take(self.classes.len())
+    }
+    pub(super) fn instance_method(&self, class: ClassId, name: &str) -> Option<TemplateId> {
+        self.ancestry(class)
+            .find_map(|id| self.method_template(&self.class(id).declaration.methods, name))
+    }
     pub(super) fn method_template(&self, methods: &[Function], name: &str) -> Option<TemplateId> {
         let method = methods.iter().find(|m| m.name == name)?;
         self.template_of_func(method.id)
@@ -374,7 +591,21 @@ impl<'h> ModuleIndex<'h> {
         }
     }
 
-    fn add_template(&mut self, view: TemplateView<'h>) -> TemplateId {
+    fn add_template(&mut self, mut view: TemplateView<'h>) -> TemplateId {
+        if let Some((hidden, formals)) = view.params.split_last()
+            && hidden.arguments_object.is_some()
+            && !formals
+                .iter()
+                .filter_map(|p| p.default.as_ref())
+                .any(|e| reads_arguments_value(e, hidden.id))
+            && !view
+                .body
+                .iter()
+                .any(|stmt| stmt_any_expr(stmt, &mut |e| reads_arguments_value(e, hidden.id)))
+        {
+            view.argc = Some(hidden.id);
+        }
+        self.literal_params.push(BitSet::default());
         self.layouts.push(TemplateLayout {
             exits: FALLTHROUGH,
             ..TemplateLayout::default()
@@ -411,7 +642,7 @@ impl<'h> ModuleIndex<'h> {
         ));
         self.set_func_template(func.id, tid);
         self.scan_params(scan, &func.params, tid);
-        self.layouts[tid].exits = self.scan_stmts(scan, self.view(tid).body, tid, false);
+        self.layouts[tid].exits = self.scan_stmts(scan, self.view(tid).body, tid);
         tid
     }
 
@@ -477,7 +708,7 @@ impl<'h> ModuleIndex<'h> {
         for param in params {
             scan.defined_locals.insert(param.id as usize);
             if let Some(default) = &param.default {
-                self.scan_expr(scan, default, owner, false);
+                self.scan_expr(scan, default, owner);
             }
         }
     }
@@ -509,10 +740,10 @@ impl<'h> ModuleIndex<'h> {
         scan: &mut ScanCtx<'h, '_>,
         stmts: &'h [Stmt],
         owner: TemplateId,
-        in_loop: bool,
     ) -> u8 {
         use crate::completion::*;
         let start = self.expressions.end();
+        let module_root = owner == TemplateId::INIT && std::ptr::eq(stmts, self.view(owner).body);
         let mut exits = FALLTHROUGH;
         for stmt in stmts {
             let next = match stmt {
@@ -524,7 +755,10 @@ impl<'h> ModuleIndex<'h> {
                     name,
                     ..
                 } => {
-                    let flags = hir_compat::declaration_flags(scan.declarations, *id);
+                    let mut flags = hir_compat::declaration_flags(scan.declarations, *id);
+                    if module_root {
+                        flags.insert(LocalFlags::MODULE);
+                    }
                     let declared = scan.types.intern_hir(scan.ctx, ty, flags.is_explicit());
                     let local = self.ensure_local(*id, owner, declared, flags);
                     self.locals.bind(local, name, init.as_ref());
@@ -545,7 +779,7 @@ impl<'h> ModuleIndex<'h> {
                         if !mutable {
                             scan.strings.bind(local, init);
                         }
-                        self.scan_expr(scan, init, owner, in_loop);
+                        self.scan_expr(scan, init, owner);
                     }
                     scan.defined_locals.insert(*id as usize);
                     FALLTHROUGH
@@ -554,7 +788,7 @@ impl<'h> ModuleIndex<'h> {
                     if matches!(val, Expr::Array(items, _) if items.is_empty()) {
                         self.returns_empty_list.insert(owner.index());
                     }
-                    self.scan_expr(scan, val, owner, in_loop);
+                    self.scan_expr(scan, val, owner);
                     if matches!(val, Expr::Undefined) {
                         RETURN | EMPTY_RETURN
                     } else {
@@ -566,30 +800,31 @@ impl<'h> ModuleIndex<'h> {
                 Stmt::Continue => CONTINUE,
                 Stmt::LabeledBreak(_) | Stmt::LabeledContinue(_) => LABELLED,
                 Stmt::Throw(value) => {
-                    self.scan_expr(scan, value, owner, in_loop);
+                    self.scan_expr(scan, value, owner);
                     RETURN
                 }
                 _ if let Some(branch) = self.locals.dense_statements(stmt) => {
-                    self.scan_stmts(scan, branch, owner, in_loop)
+                    self.scan_stmts(scan, branch, owner)
                 }
                 Stmt::If {
                     condition,
                     then_branch,
                     else_branch,
                 } => {
-                    let test = self.scan_test(scan, condition, owner, in_loop);
-                    let then_exits = self.scan_stmts(scan, then_branch, owner, in_loop);
+                    self.expressions.control(condition);
+                    let test = self.scan_test(scan, condition, owner);
+                    let then_exits = self.scan_stmts(scan, then_branch, owner);
                     let else_exits = else_branch
                         .as_ref()
-                        .map_or(FALLTHROUGH, |b| self.scan_stmts(scan, b, owner, in_loop));
+                        .map_or(FALLTHROUGH, |b| self.scan_stmts(scan, b, owner));
                     let arms = [then_exits, else_exits].map(|exits| exits & FALLTHROUGH != 0);
                     self.arms.set(test, arms);
                     then_exits | else_exits
                 }
                 Stmt::While { condition, body } | Stmt::DoWhile { condition, body } => {
-                    self.scan_test(scan, condition, owner, true);
+                    self.scan_test(scan, condition, owner);
                     loop_exits(
-                        self.scan_stmts(scan, body, owner, true),
+                        self.scan_stmts(scan, body, owner),
                         matches!(condition, Expr::Bool(true)),
                     )
                 }
@@ -600,19 +835,19 @@ impl<'h> ModuleIndex<'h> {
                     body,
                 } => {
                     if let Some(i) = init {
-                        self.scan_stmts(scan, std::slice::from_ref(i), owner, in_loop);
+                        self.scan_stmts(scan, std::slice::from_ref(i), owner);
                     }
                     if let Some(c) = condition {
-                        self.scan_test(scan, c, owner, true);
+                        self.scan_test(scan, c, owner);
                     }
                     if let Some(u) = update {
-                        self.scan_test(scan, u, owner, true);
+                        self.scan_test(scan, u, owner);
                     }
                     let infinite = self.locals.for_of(init.as_deref()).is_none()
                         && condition
                             .as_ref()
                             .is_none_or(|c| matches!(c, Expr::Bool(true)));
-                    loop_exits(self.scan_stmts(scan, body, owner, true), infinite)
+                    loop_exits(self.scan_stmts(scan, body, owner), infinite)
                 }
                 Stmt::Try {
                     body,
@@ -621,7 +856,7 @@ impl<'h> ModuleIndex<'h> {
                     byte_offset,
                     ..
                 } => {
-                    let mut exits = self.scan_stmts(scan, body, owner, in_loop);
+                    let mut exits = self.scan_stmts(scan, body, owner);
                     if let Some(catch) = catch {
                         if let Some((id, _)) = &catch.param {
                             let err_ty = scan.types.named(scan.ctx, "Error");
@@ -632,7 +867,7 @@ impl<'h> ModuleIndex<'h> {
                                 hir_compat::declaration_flags(scan.declarations, *id),
                             );
                         }
-                        let caught = self.scan_stmts(scan, &catch.body, owner, in_loop);
+                        let caught = self.scan_stmts(scan, &catch.body, owner);
                         // Perry's using finalizer rethrows the completion saved by this catch.
                         if finally.is_none() || !scan.declarations.using_sites.contains(byte_offset)
                         {
@@ -641,7 +876,7 @@ impl<'h> ModuleIndex<'h> {
                     }
                     let cleanup = finally
                         .as_ref()
-                        .map_or(FALLTHROUGH, |f| self.scan_stmts(scan, f, owner, in_loop));
+                        .map_or(FALLTHROUGH, |f| self.scan_stmts(scan, f, owner));
                     sequence(cleanup, exits)
                 }
                 Stmt::Switch {
@@ -649,16 +884,18 @@ impl<'h> ModuleIndex<'h> {
                     cases,
                     ..
                 } => {
-                    self.scan_expr(scan, discriminant, owner, in_loop);
+                    self.test_parameter(owner, discriminant);
+                    self.scan_expr(scan, discriminant, owner);
                     let mut branches = FALLTHROUGH;
                     let mut has_default = false;
                     for case in cases {
                         has_default |= case.test.is_none();
                         if let Some(t) = &case.test {
-                            self.scan_expr(scan, t, owner, in_loop);
+                            self.expressions.control(t);
+                            self.scan_expr(scan, t, owner);
                         }
-                        branches = (branches & !FALLTHROUGH)
-                            | self.scan_stmts(scan, &case.body, owner, in_loop);
+                        branches =
+                            (branches & !FALLTHROUGH) | self.scan_stmts(scan, &case.body, owner);
                     }
                     if !has_default || branches & BREAK != 0 {
                         branches |= FALLTHROUGH;
@@ -667,8 +904,7 @@ impl<'h> ModuleIndex<'h> {
                 }
                 Stmt::Labeled { body, .. } => {
                     FALLTHROUGH
-                        | (self.scan_stmts(scan, std::slice::from_ref(body), owner, in_loop)
-                            & EMPTY_RETURN)
+                        | (self.scan_stmts(scan, std::slice::from_ref(body), owner) & EMPTY_RETURN)
                 }
                 Stmt::ReleaseBoxes(ids) => {
                     self.external_uses.extend(ids.iter().map(|&id| (owner, id)));
@@ -676,7 +912,7 @@ impl<'h> ModuleIndex<'h> {
                 }
                 other => {
                     stmt_any_expr(other, &mut |e| {
-                        self.scan_expr(scan, e, owner, in_loop);
+                        self.scan_expr(scan, e, owner);
                         false
                     });
                     FALLTHROUGH
@@ -702,23 +938,18 @@ impl<'h> ModuleIndex<'h> {
         scan: &mut ScanCtx<'h, '_>,
         expr: &'h Expr,
         owner: TemplateId,
-        in_loop: bool,
     ) -> ExprIdx {
         let start = self.expressions.end();
-        self.scan_expr(scan, expr, owner, in_loop);
+        self.scan_expr(scan, expr, owner);
         let region = self.record_region(owner, start);
         let site = self.expressions.register(expr);
         self.regions.tests.set(site, region);
         site
     }
 
-    fn scan_expr(
-        &mut self,
-        scan: &mut ScanCtx<'h, '_>,
-        expr: &'h Expr,
-        owner: TemplateId,
-        in_loop: bool,
-    ) {
+    fn scan_expr(&mut self, scan: &mut ScanCtx<'h, '_>, expr: &'h Expr, owner: TemplateId) {
+        self.freezes_objects |=
+            matches!(expr, Expr::ObjectFreeze(_)) || hir_compat::global_receiver(expr);
         if owner != TemplateId::INIT
             && let Expr::LocalGet(id)
             | Expr::LocalSet(id, _)
@@ -740,9 +971,19 @@ impl<'h> ModuleIndex<'h> {
         let site = self.expressions.register(expr);
         let name = match expr {
             Expr::ExternFuncRef { name, .. }
+            | Expr::StaticFieldSet {
+                class_name: name, ..
+            }
+            | Expr::StaticFieldGet {
+                class_name: name, ..
+            }
+            | Expr::RegisterClassCaptures {
+                class_name: name, ..
+            }
             | Expr::New {
                 class_name: name, ..
             } => Some(name.as_str()),
+            expr if let Some((name, _)) = hir_compat::class_op(expr) => Some(name),
             _ => crate::source::SourceCall::of(expr).and_then(|call| match call.callee {
                 crate::source::Callee::Static { class, .. } => Some(class),
                 _ => None,
@@ -823,8 +1064,8 @@ impl<'h> ModuleIndex<'h> {
         }
         match expr {
             Expr::Logical { left, right, .. } => {
-                self.scan_test(scan, left, owner, in_loop);
-                self.scan_expr(scan, right, owner, in_loop);
+                self.scan_test(scan, left, owner);
+                self.scan_expr(scan, right, owner);
                 return;
             }
             Expr::Conditional {
@@ -833,9 +1074,9 @@ impl<'h> ModuleIndex<'h> {
                 else_expr,
                 ..
             } => {
-                self.scan_test(scan, condition, owner, in_loop);
-                self.scan_expr(scan, then_expr, owner, in_loop);
-                self.scan_expr(scan, else_expr, owner, in_loop);
+                self.scan_test(scan, condition, owner);
+                self.scan_expr(scan, then_expr, owner);
+                self.scan_expr(scan, else_expr, owner);
                 return;
             }
             Expr::This => self.views[owner].uses_this = true,
@@ -876,7 +1117,6 @@ impl<'h> ModuleIndex<'h> {
                 );
                 let body = crate::source::authored_body(params, body);
                 let tid = self.add_template(TemplateView {
-                    kind: TemplateKind::Closure(site),
                     name: scan
                         .declarations
                         .closure_name(*func_id)
@@ -890,16 +1130,14 @@ impl<'h> ModuleIndex<'h> {
                     type_params,
                     is_async: *is_async,
                     is_generator: *is_generator,
+                    constructible: !is_arrow && !is_async && !is_generator,
 
                     captures_this: *captures_this,
                     captures_new_target: *captures_new_target,
-                    uses_this: false,
                     explicit_return: exp_ret,
+                    ..TemplateView::synthetic(TemplateKind::Closure(site), "")
                 });
                 self.layouts[tid].closure_owner = Some(owner);
-                if in_loop {
-                    self.closure_in_loop.insert(tid.index());
-                }
                 self.set_func_template(*func_id, tid);
                 for &cap in captures {
                     let forward = !scan.defined_locals.contains(cap as usize);
@@ -910,8 +1148,8 @@ impl<'h> ModuleIndex<'h> {
                     scan.pending_captures.push((cap, true, forward));
                 }
                 self.scan_params(scan, params, tid);
-                self.layouts[tid].exits = self.scan_stmts(scan, body, tid, false);
-                let lexical_this = *is_arrow && (*captures_this || self.views[tid].uses_this);
+                self.layouts[tid].exits = self.scan_stmts(scan, body, tid);
+                let lexical_this = *captures_this || (*is_arrow && self.views[tid].uses_this);
                 self.views[tid].captures_this = lexical_this;
                 self.views[owner].uses_this |= lexical_this;
                 return;
@@ -921,11 +1159,24 @@ impl<'h> ModuleIndex<'h> {
         if let Expr::IndexGet { object, index, .. } = expr
             && self.expressions.is_dispose_key(index)
         {
-            self.scan_expr(scan, object, owner, in_loop);
+            self.scan_expr(scan, object, owner);
         } else {
-            walk_expr_children(expr, &mut |child| {
-                self.scan_expr(scan, child, owner, in_loop)
-            });
+            walk_expr_children(expr, &mut |child| self.scan_expr(scan, child, owner));
+        }
+        if let Expr::LinkGeneratorPrototype {
+            obj,
+            fixed_state: true,
+            ..
+        } = expr
+            && let Expr::Closure {
+                func_id, captures, ..
+            } = obj.as_ref()
+            && let Some(tid) = self.template_of_func(*func_id)
+            && let Some(controls) = captures.get(..5).and_then(|c| c.try_into().ok())
+        {
+            self.views[tid].generator_controls = Some(controls);
+            scan.pending_captures
+                .extend(controls.map(|id| (id, true, false)));
         }
         match expr {
             Expr::StaticFieldGet {

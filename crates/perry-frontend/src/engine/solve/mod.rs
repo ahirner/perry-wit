@@ -17,9 +17,9 @@ use super::BitSet;
 use super::boundary::{GenericOwner, LocalFlags, ModuleIndex, TemplateKind};
 use super::builtins::{self, MethodResultArgs};
 use super::types::{
-    ActivationSpan, CaptureOwner, CellKind, ClassId, ClassInstId, DispatchArmSpan, FieldLocSpan,
-    FuncIdentity, HelperId, Idx, IdxVec, InstanceId, LocId, LocalIdx, ObjectProp, Pool, TemplateId,
-    Ty, TyKind, TypeContext, TypeTable,
+    ActivationSpan, BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatchArmSpan,
+    FieldLocSpan, FuncIdentity, HelperId, Idx, IdxVec, InstanceId, LocId, LocalIdx, ObjectProp,
+    Pool, TemplateId, Ty, TyKind, TypeContext, TypeTable,
 };
 use crate::{
     Absence, hir_compat,
@@ -48,7 +48,8 @@ type InstanceKey = (
     ArgumentKey,
     Ty,
     Option<Ty>,
-    bool,
+    Ty,
+    Invocation,
 );
 
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
@@ -127,6 +128,12 @@ impl<'a> InstanceReq<'a> {
     }
     fn at(mut self, offset: u32) -> Self {
         self.call_byte_offset = offset;
+        self
+    }
+    fn variable_arity(mut self, variable: bool) -> Self {
+        if variable {
+            self.invocation = Invocation::VariableArity;
+        }
         self
     }
     fn callback(mut self, lexical: bool) -> Self {
@@ -220,6 +227,9 @@ struct Solver<'h, 'a> {
     template_counts: IdxVec<TemplateId, u16>,
     field_locs: Pool<FieldLocSpan, LocId>,
     dispatch_arms: Pool<DispatchArmSpan, DispatchArm>,
+    boxed: IdxVec<BoxedId, DispatchArm>,
+    /// Head of the boxed closure identities for each template.
+    boxed_templates: IdxVec<TemplateId, Option<BoxedId>>,
     dispatch_arm_spans: Vec<DispatchArmSpan>,
     helpers: IdxVec<HelperId, HelperEntry>,
     helper_index: HashMap<HelperSpec, HelperId>,
@@ -236,7 +246,7 @@ struct Solver<'h, 'a> {
     type_bindings: IdxVec<InstanceId, Box<[TypeScope]>>,
     result_contracts: std::collections::BTreeSet<ResultContract<'h>>,
     next_func_id: u32,
-    deletes_array_elements: bool,
+    sparse_writes: bool,
 }
 
 pub(crate) fn attach_inst_chain(
@@ -311,6 +321,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             template_counts: index.views.filled(0),
             field_locs: Pool::default(),
             dispatch_arms: Pool::default(),
+            boxed: Default::default(),
+            boxed_templates: index.views.filled(None),
             dispatch_arm_spans: Vec::new(),
             helpers: IdxVec::default(),
             helper_index: HashMap::with_capacity(16),
@@ -327,7 +339,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             type_bindings: IdxVec::default(),
             result_contracts: Default::default(),
             next_func_id: index.max_func_id.saturating_add(1),
-            deletes_array_elements: false,
+            sparse_writes: false,
         }
     }
 
@@ -359,7 +371,11 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn alloc_expr_cell(&mut self, inst: InstanceId, expr: &Expr, kind: CellKind) -> Result<Ty> {
         let (site, loc, cell) = self.storage_site(inst, expr, kind)?;
-        site.resolution = Some(SiteResolution::Cell(loc));
+        site.resolution = Some(if kind.is_array() {
+            SiteResolution::TypedArray(cell)
+        } else {
+            SiteResolution::Cell(loc)
+        });
         Ok(cell)
     }
 
@@ -371,6 +387,14 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn write_loc(&mut self, loc: LocId, value: Ty) {
         self.facts.write(self.types, loc, value);
+        self.absorb_functions(loc, value);
+    }
+
+    /// A function written into a dynamic location becomes a dynamic object.
+    pub(super) fn absorb_functions(&mut self, loc: LocId, value: Ty) {
+        if self.facts[loc] == Ty::DYNAMIC && self.types.has_func(value) {
+            self.make_dynamic(value);
+        }
     }
 
     fn is_non_site_root(&self, inst_id: InstanceId) -> bool {
@@ -378,7 +402,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         inst.caller.is_none()
             || matches!(
                 self.index.view(inst.template).kind,
-                TemplateKind::ClassConstructor
+                TemplateKind::ClassConstructor(_)
             )
     }
 
@@ -390,6 +414,17 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) {
         let mut function = |target| match target {
             FunctionTarget::Direct(target) | FunctionTarget::Closure(target) => instance(target),
+            FunctionTarget::Boxed(id) => {
+                helper(id);
+                for arm in self.boxed.iter().filter(|arm| {
+                    matches!(
+                        self.index.view(arm.identity.template).kind,
+                        TemplateKind::Builtin(..)
+                    )
+                }) {
+                    instance(arm.target);
+                }
+            }
             FunctionTarget::Dispatcher(id) => {
                 helper(id);
                 if let HelperSpec::Dispatcher { arms, .. } = self.helpers[id].spec {
@@ -399,14 +434,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
         };
-        match entry.operand {
-            Some(OperandUse::Callback(target)) => function(target),
-            Some(OperandUse::OptionGetters(getters)) => {
-                for target in getters.into_iter().flatten() {
-                    function(FunctionTarget::Direct(target));
-                }
-            }
-            _ => {}
+        if let Some(OperandUse::Callback(target)) = entry.operand {
+            function(target);
         }
         let mut callback = |target: CallTarget| target.callee().into_iter().for_each(&mut function);
         let Some(resolution) = entry.resolution else {
@@ -414,7 +443,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         match resolution {
             SiteResolution::Call(target) => callback(target),
-            SiteResolution::ReadMember(target)
+            SiteResolution::Boxed { arm, .. } | SiteResolution::ClassValue(_, Some(arm)) => {
+                instance(self.boxed[arm].target)
+            }
+            SiteResolution::DynamicMember(Some(target)) => function(target),
+            SiteResolution::SuperConstructor { target, .. } => {
+                target.into_iter().for_each(instance)
+            }
+            SiteResolution::SuperMethod(target)
+            | SiteResolution::ReadMember(target)
             | SiteResolution::WriteMember(target)
             | SiteResolution::Callback { target } => instance(target),
             SiteResolution::UpdateMember { get, set } => {
@@ -422,9 +459,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             SiteResolution::ClassNew(class_inst) => {
                 let class = &self.class_insts[class_inst];
+                if let Some(target) = class.prototype {
+                    function(target);
+                }
                 class
-                    .field_init
-                    .into_iter()
+                    .layers
+                    .iter()
+                    .filter_map(|(_, id)| *id)
                     .chain(class.ctor_inst)
                     .for_each(instance);
             }
@@ -459,6 +500,20 @@ impl<'h, 'a> Solver<'h, 'a> {
             .instances
             .ids()
             .filter(|&id| self.is_non_site_root(id))
+            .chain(
+                self.boxed
+                    .iter()
+                    .filter(|arm| {
+                        let kind = self.index.view(arm.identity.template).kind;
+                        kind.is_class_member()
+                            || matches!(
+                                kind,
+                                TemplateKind::ClassConstructor(_)
+                                    | TemplateKind::FieldInitializers(_)
+                            )
+                    })
+                    .map(|arm| arm.target),
+            )
             .chain(self.result_contracts.iter().map(|contract| contract.inst));
         for id in roots {
             let idx = id.index();

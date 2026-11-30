@@ -53,6 +53,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         expected: Option<InlineResult>,
     ) -> Result<Option<Value>> {
         let value = match callback {
+            Callback::Dynamic(value, receiver) => {
+                let args = self.packed_values(ctx, arguments);
+                Some(self.dispatch_packed(ctx, value, receiver, args, false)?)
+            }
             Callback::Function(signature, prefix) => {
                 ensure_unsupported!(
                     prefix.is_some() || !signature.is_async && signature.parameters().1.is_none(),
@@ -66,47 +70,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     [],
                     expected,
                 )?
-            }
-            Callback::Source(decl) => {
-                ensure_unsupported!(
-                    !decl.is_async && !decl.is_generator && decl.params.iter().all(|p| !p.is_rest),
-                    "array callbacks require synchronous functions without rest parameters"
-                );
-                let result = match expected {
-                    Some(result) => result,
-                    None => {
-                        if decl.result == crate::engine::types::Ty::VOID {
-                            InlineResult::Void
-                        } else {
-                            InlineResult::Declared(
-                                self.shapes.resolved_binding(decl.result)?.carrier,
-                            )
-                        }
-                    }
-                };
-                self.with_inline_scope(ctx, decl.func_id, self.frame.this_slot, |b, ctx| {
-                    for (index, param) in decl.params.iter().enumerate() {
-                        let ty = b
-                            .shapes
-                            .specialization
-                            .instances
-                            .local(param.id)?
-                            .annotation;
-                        let (binding, is_never) = b
-                            .shapes
-                            .native_param(crate::engine::NativeParam::Value(ty))?;
-                        let value = arguments.get(index).copied();
-                        ensure_diag!(
-                            value.is_some()
-                                || param.default.is_some()
-                                || admits_undefined(ctx, binding.carrier),
-                            codes::TYPE_MISMATCH,
-                            "missing required callback argument"
-                        );
-                        b.bind_parameter(ctx, param, value, binding, is_never)?;
-                    }
-                    b.inline_body(ctx, decl.body, result)
-                })?
             }
         };
         match (value, expected) {

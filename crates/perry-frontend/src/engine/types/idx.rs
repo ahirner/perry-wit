@@ -124,6 +124,7 @@ id_type!(
     ClassInstId,
     LocId,
     LocalIdx,
+    BoxedId,
     HelperId,
     RegionId,
 );
@@ -277,6 +278,15 @@ pub(crate) struct FuncIdentity {
     pub(crate) capture_owner: CaptureOwner,
 }
 
+impl TemplateId {
+    pub(crate) fn uncaptured(self) -> FuncIdentity {
+        FuncIdentity {
+            template: self,
+            capture_owner: CaptureOwner::None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) struct ObjectProp {
     pub(crate) name: NameId,
@@ -295,7 +305,7 @@ pub(crate) enum CellKind {
 impl CellKind {
     pub(in crate::engine) fn accepts_index(self, key: Ty) -> bool {
         match self {
-            Self::Array | Self::LocalArray => matches!(key, Ty::NUMBER | Ty::INT32),
+            Self::Array | Self::LocalArray => matches!(key, Ty::NUMBER | Ty::INT32 | Ty::DYNAMIC),
             Self::Dict => key == Ty::STRING,
             Self::Promise => false,
         }
@@ -321,6 +331,8 @@ pub(crate) enum TyKind {
     Null,
     Boolean,
     Number,
+    NumberLiteral(u64),
+    BooleanLiteral(bool),
     Int32,
     Integer(pliron::r#type::TypedHandle<pliron::builtin::types::IntegerType>),
     BigInt,
@@ -356,6 +368,7 @@ pub(crate) enum TyKind {
         index: Option<Ty>,
     },
     Func(FuncIdentity),
+    ClassConstructor(crate::source::ClassId),
     ClassInst(ClassInstId),
 }
 
@@ -386,7 +399,7 @@ impl Ty {
 }
 
 #[derive(Clone, Copy, Default, Debug)]
-pub(crate) struct LocalFlags(u16);
+pub(crate) struct LocalFlags(u32);
 
 impl LocalFlags {
     pub(crate) const INFERRED: Self = Self(1 << 0);
@@ -403,6 +416,8 @@ impl LocalFlags {
     pub(crate) const FOR_OF: Self = Self(1 << 11);
     pub(crate) const GLOBAL_SLOT: Self = Self(1 << 13);
     pub(crate) const STATIC_FIELD: Self = Self((1 << 14) | Self::GLOBAL_SLOT.0 | Self::GENERATED.0);
+    pub(crate) const CHECKED_GLOBAL: Self = Self((1 << 16) | Self::GLOBAL_SLOT.0);
+    pub(crate) const ASSERTED: Self = Self(1 << 15);
     pub(crate) const GENERATED: Self = Self(1 << 12);
     pub(crate) fn implicit_parameter(self, param: &perry_hir::ir::Param) -> bool {
         !self.contains(Self::PARAM_ANNOTATED)

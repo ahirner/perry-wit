@@ -10,6 +10,14 @@ pub unsafe fn word(node: *mut u8, offset: usize) -> u32 {
     unsafe { *(node.add(offset) as *const u32) }
 }
 
+/// Read a Wasm32 pointer field.
+///
+/// # Safety
+/// The field at `offset` must be an aligned, initialized address.
+pub unsafe fn pointer(base: *mut u8, offset: usize) -> *mut u8 {
+    node(unsafe { word(base, offset) })
+}
+
 /// Write a 32-bit word at `offset` bytes from `node`.
 ///
 /// # Safety
@@ -27,15 +35,21 @@ pub fn address(node: *mut u8) -> u32 {
 }
 
 /// A fresh zeroed node of `kind`.
-// Never inline: each inlined copy carries its own shape switch table in library data.
-#[inline(never)]
+#[inline]
 pub fn new_node(kind: u32) -> *mut u8 {
     use self::kind::*;
     let shape: &'static [u32] = match kind {
         STRING => &[0, 3, 4, 8, 24],
-        EXCEPTION | NATIVE | VIEW | BIGINT | ARRAY | OBJECT => &[0, 4, 4, 8, 16, 24],
+        FUNCTION => &[0, 4, 4, 16, function::PROPERTIES as u32, 24],
+        OBJECT => &[0, 5, 4, 8, PROTOTYPE_OFFSET as u32, 16, 24],
+        EXCEPTION | VIEW | BIGINT | ARRAY | MEMBER | SYMBOL => &[0, 4, 4, 8, 16, 24],
         _ => &[0, 2, 4, 24],
     };
+    allocate_node(kind, shape)
+}
+
+#[inline(never)]
+fn allocate_node(kind: u32, shape: &'static [u32]) -> *mut u8 {
     let node = unsafe { crate::alloc_shaped(NODE_BYTES, shape) };
     unsafe {
         core::ptr::write_bytes(node, 0, NODE_BYTES as usize);

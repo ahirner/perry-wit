@@ -106,8 +106,8 @@ pub use calls::{
 };
 pub use collections::{
     ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayIsDenseOp, ArrayLenOp, ArrayNewOp,
-    ArrayPresentOp, ArrayPushOp, ArraySetOp, ArrayStoreOp, ArrayTruncateOp, ConcatOp,
-    ConcatReuseOp, ConcatSegmentsOp, JsonBoxOp, NativeJsonOp, StringConstOp, StringLenOp,
+    ArrayPresentOp, ArrayPushOp, ArraySetOp, ArrayStoreOp, ArrayTruncateOp, CallableEnvironmentOp,
+    ConcatOp, ConcatReuseOp, ConcatSegmentsOp, JsonBoxOp, NativeJsonOp, StringConstOp, StringLenOp,
 };
 pub use constants::integer_constant;
 pub use control::{BrOp, CondBrOp, ReturnOp};
@@ -124,8 +124,8 @@ pub use facts::{
     FactLimits, ProgramFacts, constrain_signature, specialized_implementation, wit_signature,
 };
 pub use foreign::{ForeignOp, Phase};
-pub use globals::{GlobalLoadOp, GlobalOp, INITIALIZER};
-pub use heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp, RecordOrderOp};
+pub use globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp, INITIALIZER};
+pub use heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp};
 pub use integers::{BigIntConstOp, integer_type};
 pub use intrinsics::{
     Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp, JsonStringifyOp,
@@ -141,6 +141,7 @@ pub use optional::{
     UndefinedOp, UnwrapOp, WrapOp, absence, admits_undefined, field_order_may_change,
     optional_parts, optional_value, present_type,
 };
+pub use perry_abi::json::member as property_flags;
 pub use perry_abi::layout::time::{DatePart, DurationPart, Overflow, Unit as CalendarUnit};
 pub use pipeline::{canonicalize, optimization_statistics};
 pub use regex::{RegexConstOp, RegexLiteral, RegexShape};

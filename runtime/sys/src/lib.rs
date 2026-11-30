@@ -47,6 +47,7 @@ mod imports {
         fn perry_promise_reuse(promise: *mut u8) -> *mut u8;
     );
     crate::wasm_imports!("__perry_helper" => perry_runtime::array;
+        fn perry_array_hole(array: *mut u8, index: u32, references: u32);
         fn perry_array_new_typed(capacity: u32, references: u32) -> *mut u8;
         fn perry_array_grow_typed(array: *mut u8, references: u32);
     );
@@ -399,6 +400,12 @@ pub fn reject_with(promise: *mut u8, kind: u32, message: *mut u8) {
     }
 }
 
+/// # Safety
+/// The index is within a live array with this element representation.
+pub unsafe fn array_hole(array: *mut u8, index: u32, elements: u32) {
+    unsafe { imports::perry_array_hole(array, index, elements) }
+}
+
 /// An exclusively owned dense array of guest references, traced through its live storage.
 pub struct ReferenceArray(&'static mut ArrayHeader);
 
@@ -637,6 +644,17 @@ pub fn json_syntax_message(input: &[u8], offset: u32) -> *mut u8 {
 #[allow(clippy::not_unsafe_ptr_arg_deref, unused_unsafe)]
 pub fn exception_message(exception: *mut u8) -> *mut u8 {
     unsafe { imports::perry_exception_message(exception) }
+}
+
+#[allow(unused_unsafe)]
+pub fn error(message: *mut u8) -> *mut u8 {
+    unsafe {
+        imports::perry_exception_new(
+            layout::exception::ERROR,
+            TAG_STRING,
+            message as usize as u64,
+        )
+    }
 }
 
 /// Box a supported thrown value, retaining reference payloads through their runtime tag.

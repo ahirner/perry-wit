@@ -59,8 +59,10 @@ impl Receiver {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Invocation {
+    VariableArity,
+    Boxed,
     Function,
     Lexical,
 }
@@ -97,7 +99,9 @@ pub(crate) struct ClassInst {
     pub(crate) class: ClassId,
     pub(crate) args: Ty,
     pub(crate) field_locs: FieldLocSpan,
-    pub(crate) field_init: Option<InstanceId>,
+    pub(crate) layers: Vec<(ClassId, Option<InstanceId>)>,
+    pub(crate) boxed: Option<super::BoxedId>,
+    pub(crate) prototype: Option<FunctionTarget>,
     pub(crate) ctor_inst: Option<InstanceId>,
     pub(crate) emitted_name: String,
 }
@@ -114,6 +118,7 @@ pub(crate) enum FunctionTarget {
     Direct(InstanceId),
     Closure(InstanceId),
     Dispatcher(HelperId),
+    Boxed(HelperId),
 }
 
 impl FunctionTarget {
@@ -148,13 +153,18 @@ impl CallTarget {
     pub(crate) fn needs_value(self) -> bool {
         matches!(
             self.callee(),
-            Some(FunctionTarget::Closure(_) | FunctionTarget::Dispatcher(_))
+            Some(
+                FunctionTarget::Closure(_)
+                    | FunctionTarget::Dispatcher(_)
+                    | FunctionTarget::Boxed(_)
+            )
         )
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct DispatchArm {
+    pub(crate) next: Option<super::BoxedId>,
     pub(crate) identity: FuncIdentity,
     pub(crate) target: InstanceId,
     pub(crate) receiver: bool,
@@ -189,6 +199,7 @@ impl PromiseReaction {
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum HelperSpec {
+    BoxedDispatcher(Ty),
     Dispatcher {
         result: Ty,
         callee_ty: Ty,
@@ -207,7 +218,6 @@ pub(crate) enum HelperSpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OperandUse {
     RegexSearch(perry_mir::RegexShape),
-    OptionGetters([Option<InstanceId>; 2]),
     Value(ValueCoercion),
     Callback(FunctionTarget),
 }
@@ -216,7 +226,6 @@ pub(crate) enum OperandUse {
 pub(crate) enum ValueCoercion {
     Zero,
     Tag(FuncIdentity, Ty),
-    BoxEnv(FuncIdentity, Ty),
     Widen { from: Ty, to: Ty },
 }
 
@@ -236,7 +245,7 @@ impl ValueCoercion {
                 Some(Self::Tag(id, to))
             }
             TyKind::Func(id) if escaping.contains(id.template.index()) => {
-                Some(Self::BoxEnv(id, to))
+                Some(Self::Widen { from, to })
             }
             TyKind::Union(_)
                 if types.is_tagged_func_union(from, capture_free, escaping)
@@ -249,7 +258,7 @@ impl ValueCoercion {
     }
 
     pub(crate) fn reads_operand(self) -> bool {
-        matches!(self, Self::BoxEnv(..) | Self::Widen { .. })
+        matches!(self, Self::Widen { .. })
     }
 }
 
@@ -261,20 +270,9 @@ pub(crate) struct PromiseExecutor {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SiteResolution {
+    Selected(usize),
     Call(CallTarget),
     FuncTypeOf(Option<Ty>),
-    FuncCompare {
-        left_ty: Ty,
-        right_ty: Ty,
-        equal: bool,
-        environments: bool,
-    },
-    Matches {
-        identity: FuncIdentity,
-        source: Ty,
-        left_erased: bool,
-        equal: bool,
-    },
     ResourceCall(crate::wit::MemberId),
     Static(crate::methods::StaticMethod),
     Builtin(crate::methods::Method),
@@ -288,14 +286,31 @@ pub(crate) enum SiteResolution {
     Callback {
         target: InstanceId,
     },
+    ClassValue(ClassInstId, Option<super::BoxedId>),
     ClassNew(ClassInstId),
     Closure(FuncIdentity),
     Environment(super::super::ClosureValue),
+    /// A dynamic `FUNCTION` value created at this site; planning fills its environment.
+    Boxed {
+        arm: crate::engine::types::BoxedId,
+        identity: FuncIdentity,
+        env: Option<super::super::ClosureValue>,
+    },
     BranchResult(Ty),
     ObjectSpread(Ty),
+    SuperConstructor {
+        target: Option<InstanceId>,
+        receiver: ClassInstId,
+        declaring: ClassId,
+        implementation: Option<ClassId>,
+    },
+    DynamicMember(Option<FunctionTarget>),
+    StaticHeritage,
+    SuperMethod(InstanceId),
     TypedArray(Ty),
     ZeroSizedFieldSet,
     Literal(&'static perry_hir::ir::Expr),
+    Local(perry_hir::types::LocalId),
     UsingCheck,
     CollectionNew(Ty),
     ReadFile {
@@ -389,6 +404,8 @@ pub(crate) struct Solved {
     pub(crate) locations: IdxVec<LocId, Ty>,
     pub(crate) field_locs: Pool<FieldLocSpan, LocId>,
     pub(crate) dispatch_arms: Pool<DispatchArmSpan, DispatchArm>,
+    pub(crate) boxed: IdxVec<super::BoxedId, DispatchArm>,
+    pub(crate) boxed_templates: IdxVec<TemplateId, Option<super::BoxedId>>,
     pub(crate) helpers: IdxVec<HelperId, HelperEntry>,
     pub(in crate::engine) collapsed_locals: IdxVec<super::LocalIdx, Option<LocId>>,
     pub(in crate::engine) inst_sites: IdxVec<InstanceId, InstanceSites>,
@@ -400,5 +417,5 @@ pub(crate) struct Solved {
 
     pub(crate) dict_reads: BitSet,
     pub(crate) self_nested_locs: BitSet,
-    pub(crate) deletes_array_elements: bool,
+    pub(crate) sparse_writes: bool,
 }

@@ -285,7 +285,7 @@ const RECEIVERS = new Map([
   ['Response', 'Response'], ['Request', 'Request'],
   ['Writable', 'WritableStream'], ['Readable', 'ReadableStream'], ['Headers', 'Headers'],
   ['Encoder', 'TextEncoder'], ['Decoder', 'TextDecoder'],
-  ['Number', 'number'], ['String', 'string'], ['Array', 'Array'], ['Bytes', 'Uint8Array'], ['ByteBuffer', 'ArrayBuffer'], ['Stats', 'fs.Stats'],
+  ['Number', 'number'], ['BigInt', 'bigint'], ['String', 'string'], ['Array', 'Array'], ['Bytes', 'Uint8Array'], ['ByteBuffer', 'ArrayBuffer'], ['Stats', 'fs.Stats'],
   ['Regex', 'RegExp'], ['Abort', 'AbortController'], ['Writer', 'WritableStreamDefaultWriter'],
   ['Reader', 'ReadableStreamDefaultReader'], ['ReadResult', 'ReadableStream read result'], ['Date', 'Date'], ['Map', 'Map'],
   ['Set', 'Set'], ['Url', 'URL'], ['DataView', 'DataView'], ['Exception', 'Error'],
@@ -310,9 +310,11 @@ async function inventory(repository, compiler) {
   for (const line of registry) {
     const group = line.match(/^\s*(Receiver::.*),\s*"[^"]+"\s*\{$/);
     if (group) {
-      receivers = [...group[1].matchAll(/Receiver::(Map|Set)\b|Kind::(\w+)/g)].map(([, collection, kind]) => {
-        const name = RECEIVERS.get(collection || kind);
-        if (!name) throw new Error(`Unknown method registry receiver: ${collection || kind}`);
+      receivers = [...group[1].matchAll(/Receiver::(Weak|Collection)\((?:\$crate::source::CollectionKind::)?(Map|Set|_)\)|Receiver::(Iterator)|Kind::(\w+)/g)].flatMap(([, collection, member, iterator, kind]) => {
+        if (iterator) return [iterator];
+        if (collection) return (member === '_' ? ['Map', 'Set'] : [member]).map(type => collection === 'Weak' ? `Weak${type}` : type);
+        const name = RECEIVERS.get(kind);
+        if (!name) throw new Error(`Unknown method registry receiver: ${kind}`);
         return name;
       });
       continue;

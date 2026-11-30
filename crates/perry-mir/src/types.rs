@@ -92,12 +92,16 @@ macro_rules! record_kinds {
 
 record_kinds! {
     Object => "object",
+    Callable => "callable",
     Tuple => "tuple",
     DictionaryEntry => "dict_tuple",
     MapEntry => "map_tuple",
     SetEntry => "set_tuple",
     Map => "map_box",
     Set => "set_box",
+    ArrayKeys => "array_keys",
+    ArrayValues => "array_values",
+    ArrayEntries => "array_entries",
     MapKeys => "map_keys_box",
     MapValues => "map_values_box",
     MapEntries => "map_entries_box",
@@ -218,7 +222,7 @@ impl RecordType {
     }
 
     pub fn is_tuple(&self) -> bool {
-        self.kind != RecordKind::Object
+        !matches!(self.kind, RecordKind::Object | RecordKind::Callable)
     }
 
     pub fn kind(&self) -> RecordKind {

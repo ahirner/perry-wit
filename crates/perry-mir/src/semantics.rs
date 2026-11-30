@@ -4,8 +4,9 @@ use crate::{
     calls::{AsyncCallOp, AwaitOp, CallOp, TimerOp},
     collections::{
         ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayIsDenseOp, ArrayLenOp, ArrayNewOp,
-        ArrayPresentOp, ArrayPushOp, ArraySetOp, ArrayStoreOp, ArrayTruncateOp, ConcatOp,
-        ConcatReuseOp, ConcatSegmentsOp, JsonBoxOp, NativeJsonOp, StringConstOp, StringLenOp,
+        ArrayPresentOp, ArrayPushOp, ArraySetOp, ArrayStoreOp, ArrayTruncateOp,
+        CallableEnvironmentOp, ConcatOp, ConcatReuseOp, ConcatSegmentsOp, JsonBoxOp, NativeJsonOp,
+        StringConstOp, StringLenOp,
     },
     control::ReturnOp,
     effects::{Allocation, Mutation},
@@ -14,8 +15,8 @@ use crate::{
         RethrowOp,
     },
     foreign::{ForeignOp, Phase},
-    globals::{GlobalLoadOp, GlobalOp},
-    heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp, RecordOrderOp},
+    globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp},
+    heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp},
     integers::BigIntConstOp,
     intrinsics::{
         Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp, JsonStringifyOp,
@@ -175,7 +176,7 @@ primitive_semantics! { _ctx, _this;
         PromiseSettleOp => OperationKind::PromiseSettle;
         PromiseCombinatorOp => OperationKind::Combine(_this.combinator(_ctx));
         RaiseOp => OperationKind::Raise;
-        CatchOp, RecordOrderOp => OperationKind::Unknown;
+        CatchOp => OperationKind::Unknown;
     }
     (Allocation::None, None, false) {
         WrapOp, AggregateViewOp => OperationKind::Alias;
@@ -191,14 +192,17 @@ primitive_semantics! { _ctx, _this;
     }
     (Allocation::None, Some(ErrorKind::TypeError), true) {
         UnwrapOp, OptionalCastOp => OperationKind::Alias;
-        VariantPayloadOp, GlobalLoadOp => OperationKind::Unknown;
+        VariantPayloadOp, GlobalInitializedOp, GlobalLoadOp => OperationKind::Unknown;
     }
     (Allocation::Atomic, None, false) {
         AllocOp => OperationKind::Allocate { array: false };
         ArrayNewOp => OperationKind::Allocate { array: true };
         ConcatOp => OperationKind::Concat { depth: 1 };
         ConcatSegmentsOp => OperationKind::Concat { depth: 2 };
-        NativeJsonOp, JsonBoxOp, VariantNewOp => OperationKind::Unknown;
+        CallableEnvironmentOp, NativeJsonOp, VariantNewOp => OperationKind::Unknown;
+    }
+    (if _this.string_literal(_ctx).is_some() { Allocation::None } else { Allocation::Atomic }, None, false) {
+        JsonBoxOp => OperationKind::Unknown;
     }
     (if _this.updates_order(_ctx) { Allocation::Atomic } else { Allocation::None }, None, true) {
         FieldSetOp => OperationKind::Mutate(Mutation::Field { slot:

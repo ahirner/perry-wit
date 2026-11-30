@@ -40,9 +40,11 @@ fn callee_signature(
     ctx: &Context,
     op: Ptr<Operation>,
     callee: &Identifier,
+    tables: &mut pliron::symbol_table::SymbolTableCollection,
 ) -> Result<(Vec<TypeHandle>, Vec<TypeHandle>)> {
-    if let Some(function) = pliron_control::enclosing_symbols(ctx, op, callee)
-        .find_map(|symbol| Operation::get_op::<FuncOp>(symbol, ctx))
+    if let Some(function) = tables
+        .lookup_symbol_in_nearest_table(ctx, op, callee)
+        .and_then(|symbol| Operation::get_op::<FuncOp>(symbol.get_operation(), ctx))
     {
         let ty = TypedHandle::<FunctionType>::from_handle(function.get_type(ctx), ctx)?;
         let ty = ty.deref(ctx);
@@ -71,9 +73,9 @@ op_schema! {
     }
     attribute(callee: Identifier, get_attr_perry_callee, set_attr_perry_callee) = IdentifierAttr::new(callee)
         => CallErr::Unknown("<missing>".into());
-    prepare(this) {
+    prepare(this, tables => get_attr_perry_callee) {
         let callee = callee.as_ref();
-        let (args, results) = callee_signature(ctx, this.get_operation(), callee)?;
+        let (args, results) = callee_signature(ctx, this.get_operation(), callee, tables)?;
     }
     result(ctx, args: Vec<TypeHandle>, results: Vec<TypeHandle>): impl OutputContract =
         Signature { inputs: args, outputs: results };
@@ -92,9 +94,9 @@ op_schema! {
     }
     attribute(callee: Identifier, get_attr_perry_async_callee, set_attr_perry_async_callee) = IdentifierAttr::new(callee)
         => CallErr::Unknown("<missing>".into());
-    prepare(this) {
+    prepare(this, tables => get_attr_perry_async_callee) {
         let callee = callee.as_ref();
-        let (args, results) = callee_signature(ctx, this.get_operation(), callee)?;
+        let (args, results) = callee_signature(ctx, this.get_operation(), callee, tables)?;
     }
     result(ctx, args: Vec<TypeHandle>, results: Vec<TypeHandle>): impl OutputContract =
         Signature {

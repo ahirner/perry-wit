@@ -13,7 +13,7 @@ pub(super) enum DispatchSite<'h> {
 
 impl TemplateView<'_> {
     pub(super) fn accepted_inputs<'i>(&self, inputs: &'i [Ty]) -> &'i [Ty] {
-        if self.params.iter().any(|p| p.is_rest) {
+        if self.argc.is_some() || self.params.iter().any(|p| p.is_rest) {
             inputs
         } else {
             inputs.get(..self.params.len()).unwrap_or(inputs)
@@ -50,18 +50,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             if elem == Ty::BOTTOM {
                 return Ok(Some(Ty::BOTTOM));
             }
-            return Ok(self
-                .contextual_callback(s, expr, key_fn, &Pair(Ty::NUMBER, elem).indexed_args())?
-                .map(|key| {
-                    if key == Ty::BOTTOM {
-                        return Ty::BOTTOM;
-                    }
-                    let values = self.types.array(elem);
-                    self.types.generic(
-                        shapes::TypeName::new(self.ctx, "Map".into()),
-                        &[key, values],
-                    )
-                }));
+            let Some(key) =
+                self.contextual_callback(s, expr, key_fn, &Pair(Ty::NUMBER, elem).indexed_args())?
+            else {
+                return Ok(None);
+            };
+            if key == Ty::BOTTOM {
+                return Ok(Some(key));
+            }
+            let values = self.types.array(elem);
+            let map = self.types.generic(
+                shapes::TypeName::new(self.ctx, "Map".into()),
+                &[key, values],
+            );
+            self.record_site(s.inst, expr, SiteResolution::BranchResult(map));
+            return Ok(Some(map));
         }
 
         if let Expr::ArrayFromMapped {
@@ -256,14 +259,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 byte_offset,
             ));
         }
-        if args.is_some()
-            && recv_ty.is_none()
-            && !is_promise_handle
-            && !view.params.iter().any(|p| p.is_rest)
-            && arg_tys.len() > view.params.len()
-        {
-            self.check_escaping_unannotated_func(identity.template, None)?;
-        }
         self.check_callback_params(s.inst, view, arg_tys, byte_offset)?;
         let recv = recv_ty
             .filter(|_| view.uses_this && !view.captures_this)
@@ -278,6 +273,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let type_args = self.eval_type_args(s.inst, type_args);
         let target = self.request_instance(
             InstanceReq::new(identity.template, call_args, Some(s.inst))
+                .variable_arity(source.is_some_and(|c| c.args.plain().is_none()))
                 .receiver(recv)
                 .owner(identity.capture_owner)
                 .type_args(&type_args)
@@ -287,6 +283,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let ret = self.read_loc(self.instances[target].return_loc, s.inst);
         Ok((
             DispatchArm {
+                next: None,
                 identity,
                 target,
                 receiver: recv.is_some(),
@@ -357,6 +354,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             let value = self.eval_expr(s, callback)?;
             if value == Ty::BOTTOM {
+                return Ok(Some(value));
+            }
+            if value == Ty::DYNAMIC {
+                for &ty in inputs {
+                    self.make_dynamic(ty);
+                }
+                let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
+                self.record_operand_use(s.inst, callback, OperandUse::Callback(target));
                 return Ok(Some(value));
             }
             if let Some(idents) = self.types.func_dispatch_members(value, false) {

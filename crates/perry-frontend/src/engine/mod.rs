@@ -1,4 +1,5 @@
 //! Data-oriented monomorphization and type-inference engine over dense indices.
+use self::types::Idx;
 pub(crate) type BitSet = bit_set::BitSet<u64>;
 pub(crate) mod boundary;
 pub(crate) mod builtins;
@@ -134,13 +135,15 @@ impl<T: Copy> CallTargets<T> {
         use solve::FunctionTarget::*;
         match target {
             Direct(id) | Closure(id) => self.instance(id),
-            Dispatcher(id) => self.helper(id),
+            Dispatcher(id) | Boxed(id) => self.helper(id),
         }
     }
 }
 
 #[derive(Default)]
 pub(crate) struct InstancePlans<'s> {
+    pub(crate) dispatcher: Option<solve::FunctionTarget>,
+    pub(crate) boxed: Vec<(types::BoxedId, solve::DispatchArm)>,
     pub(crate) dispatch_arms: types::Pool<types::DispatchArmSpan, solve::DispatchArm>,
     decisions: plans::Decisions<'s>,
     pub(crate) targets: CallTargets<perry_hir::types::FuncId>,
@@ -160,6 +163,7 @@ pub(crate) struct Specialization<'s> {
     writes: solve::WriteEffects,
     pub(crate) bodies: crate::source::InstanceBodies<'s>,
     pub(crate) sparse_arrays: bool,
+    pub(crate) freezes_objects: bool,
     pub(crate) locations: types::IdxVec<types::LocId, types::Ty>,
     pub(crate) dict_reads: BitSet,
     pub(crate) capture_free: BitSet,
@@ -169,21 +173,6 @@ pub(crate) struct Specialization<'s> {
 }
 
 impl<'s> Specialization<'s> {
-    pub(crate) fn closure(
-        &self,
-        id: perry_hir::types::FuncId,
-    ) -> Option<(&boundary::TemplateView<'s>, plans::ExprIdx)> {
-        let template = self
-            .function_templates
-            .get(id as usize)
-            .copied()
-            .flatten()?;
-        let view = &self.templates[template];
-        let boundary::TemplateKind::Closure(site) = view.kind else {
-            return None;
-        };
-        Some((view, site))
-    }
     /// Calls `write` with each local that `owner` assigns while it runs `body` or `tests`.
     pub(crate) fn written<'t>(
         &self,
@@ -208,7 +197,14 @@ impl<'s> Specialization<'s> {
         owner: BodyOwner,
         id: perry_hir::types::FuncId,
     ) -> Option<ClosureValue> {
-        let (_, index) = self.closure(id)?;
+        let template = self
+            .function_templates
+            .get(id as usize)
+            .copied()
+            .flatten()?;
+        let boundary::TemplateKind::Closure(index) = self.templates[template].kind else {
+            return None;
+        };
         self.instances.decisions.site_at(owner, index).environment()
     }
 }
@@ -256,6 +252,17 @@ pub(crate) fn lower_module<'r>(
         (ctx, &mut records),
     )?;
     drop(solved.inst_sites);
+    instances.dispatcher = solved.helpers.iter_enumerated().find_map(|(id, helper)| {
+        (matches!(helper.spec, solve::HelperSpec::BoxedDispatcher(_))
+            && instances.targets.helper(id).is_ok())
+        .then_some(solve::FunctionTarget::Boxed(id))
+    });
+    instances.boxed = solved
+        .boxed
+        .iter_enumerated()
+        .filter(|(_, arm)| solved.live_instances.contains(arm.target.index()))
+        .map(|(id, &arm)| (id, arm))
+        .collect();
     instances.dispatch_arms = solved.dispatch_arms;
     let capture_free = index.capture_free_templates;
     let specialization = Specialization {
@@ -265,7 +272,8 @@ pub(crate) fn lower_module<'r>(
         regions: index.regions,
         writes: solved.writes,
         bodies,
-        sparse_arrays: source.sparse_arrays || solved.deletes_array_elements,
+        freezes_objects: index.freezes_objects,
+        sparse_arrays: source.sparse_arrays || solved.sparse_writes,
         locations: solved.locations,
         dict_reads: solved.dict_reads,
         capture_free,
@@ -305,6 +313,15 @@ impl<'s> InstancePlans<'s> {
             .ok_or_else(|| perry_wit_diagnostics::internal!("unindexed local {id}"))
     }
 
+    pub(crate) fn selected(&self, owner: BodyOwner, expr: &perry_hir::ir::Expr) -> Option<usize> {
+        let expressions = &self.decisions.expressions;
+        let control = expressions.controls.get(expressions.index(expr)?)?;
+        match self.decisions.site_at(owner, *control).resolution {
+            Some(solve::SiteResolution::Selected(arm)) => Some(arm),
+            _ => None,
+        }
+    }
+
     pub(crate) fn site(
         &self,
         owner: BodyOwner,
@@ -318,7 +335,7 @@ impl<'s> InstancePlans<'s> {
 
 #[cfg(test)]
 mod tests {
-    use super::types::{FuncIdentity, TemplateId, Ty, TypeTable};
+    use super::types::{TemplateId, Ty, TypeTable};
     use crate::Absence;
     use perry_hir::types::Type as HirType;
     use pliron::context::Context;
@@ -347,14 +364,8 @@ mod tests {
         let without_undef = table.exclude_absences(u3, Absence::Undefined);
         assert_eq!(without_undef, u1);
 
-        let f1 = table.func(FuncIdentity {
-            template: TemplateId::test_id(1),
-            capture_owner: super::types::CaptureOwner::None,
-        });
-        let f2 = table.func(FuncIdentity {
-            template: TemplateId::test_id(2),
-            capture_owner: super::types::CaptureOwner::None,
-        });
+        let f1 = table.func(TemplateId::test_id(1).uncaptured());
+        let f2 = table.func(TemplateId::test_id(2).uncaptured());
         assert_ne!(f1, f2);
 
         let a = table.property("a", Ty::NUMBER, false);

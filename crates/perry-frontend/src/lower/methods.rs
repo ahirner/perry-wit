@@ -1,13 +1,13 @@
 //! MIR lowering of the frontend method catalog.
 use super::*;
 use crate::lower::array_methods::{Direction, FindResult, Mutation, Quantifier, Search, Transform};
-use crate::lower::collections::{IteratorMethod, SetOperation, SetRelation, dict_entry_types};
+use crate::lower::collections::{IteratorMethod, SetOperation, SetRelation};
 use crate::lower::control_flow::{Holes, Input};
 use perry_mir::DatePart;
 
 mod intrinsic;
 use intrinsic::{
-    Argument::{Constant, Number, Padding, Required, SearchString, Truthy},
+    Argument::{Constant, Dynamic, Missing, Number, Padding, Required, SearchString, Truthy},
     IntrinsicCall, Return,
 };
 
@@ -15,8 +15,13 @@ pub(super) use crate::methods::{Call, CallReceiver, Receiver};
 
 impl Shapes<'_> {
     pub(super) fn method_receiver(&self, ctx: &Context, value: Value) -> Result<Receiver> {
-        Ok(match self.collection_box(ctx, value.get_type(ctx)) {
-            Some(layout) => Receiver::Collection(layout.view.source()),
+        let ty = present_type(ctx, value.get_type(ctx));
+        Ok(match self.collection(ctx, ty) {
+            Some(layout) if TypeHandle::from(layout.boxed) == ty => {
+                Receiver::Collection(layout.view.source())
+            }
+            Some(_) => Receiver::Iterator,
+            None if super::collections::array_view(ctx, ty).is_some() => Receiver::Iterator,
             None => Receiver::Value(kind(ctx, value)?),
         })
     }
@@ -90,17 +95,26 @@ impl<'s> FunctionBuilder<'s, '_> {
             .ok_or_else(|| diag!(codes::TYPE_MISMATCH, "method receiver must be a Set"))
     }
 
-    fn iterator_method(
-        &mut self,
-        ctx: &mut Context,
-        collection: Value,
-        method: IteratorMethod,
-    ) -> Result<Value> {
-        ensure_unsupported!(
-            dict_entry_types(ctx, collection.get_type(ctx)).is_none(),
-            "dictionary values have no iterator method"
-        );
-        self.collection_iterator(ctx, collection, method)
+    fn iterator_next(&mut self, ctx: &mut Context, iterator: Value) -> Result<Value> {
+        let (block, record, ty) =
+            self.iterate(ctx, Input::Collection(iterator), |b, ctx, item, _, _, _| {
+                let value = item.into_value(b, ctx)?;
+                let value = b.optional(ctx, value);
+                let done = b.boolean(ctx, false);
+                let ty = value.get_type(ctx);
+                let record = b.shapes.mir_record(
+                    ctx,
+                    vec![("done".into(), done.get_type(ctx)), ("value".into(), ty)],
+                )?;
+                let item = b.emit_value(AllocOp::new(ctx, record, vec![done, value]), ctx);
+                let block = b.result_block(ctx, record.into());
+                b.emit(BrOp::new(ctx, block, vec![item]), ctx);
+                Ok((block, record, ty))
+            })?;
+        let done = self.boolean(ctx, true);
+        let absent = self.emit_value(UndefinedOp::with_type(ctx, ty), ctx);
+        let item = self.emit_value(AllocOp::new(ctx, record, vec![done, absent]), ctx);
+        Ok(self.finish_result(ctx, block, item))
     }
 
     fn map_get(&mut self, ctx: &mut Context, map: Value, key: &'s Expr) -> Result<Value> {
@@ -186,8 +200,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         text: Value,
         source: &'s Expr,
     ) -> Result<Option<Value>> {
-        let separator = self.expression(ctx, source)?;
-        let separator = self.defined(ctx, separator)?;
+        let separator = self.defined_operand(ctx, source)?;
         let intrinsic = match kind(ctx, separator)? {
             Kind::String => Intrinsic::StringSplit,
             Kind::Regex => self.search_shape(ctx, source, separator)?.split(),
@@ -202,8 +215,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         text: Value,
         regex: &'s Expr,
     ) -> Result<Option<Value>> {
-        let regex = self.typed_operand(ctx, regex, Kind::Regex, "a literal regex")?;
-        Ok(self.call_intrinsic(ctx, Intrinsic::RegexMatch, vec![text, regex]))
+        let pattern = self.typed_operand(ctx, regex, Kind::Regex, "a literal regex")?;
+        let op = match self.search_shape(ctx, regex, pattern)?.global {
+            Some(true) => Intrinsic::RegexMatchGlobal,
+            Some(false) => Intrinsic::RegexExec,
+            None => Intrinsic::RegexMatch,
+        };
+        Ok(self.call_intrinsic(ctx, op, vec![text, pattern]))
     }
 
     fn string_search(
@@ -224,10 +242,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         text: &'s Expr,
         offset: Option<u32>,
     ) -> Result<Value> {
-        let text = self.string_operand(ctx, text)?;
-        let index = self.regex_search(ctx, text, regex, offset);
-        let zero = self.number(ctx, 0.0);
-        Ok(self.compare(ctx, CompareKind::Ge, index, zero))
+        let text = self.expression(ctx, text)?;
+        let text = self.display(ctx, text)?;
+        let span = offset.and_then(|offset| self.shapes.locations.call_span(offset));
+        Ok(self.located_intrinsic(ctx, Intrinsic::RegexTest, vec![text, regex], span))
     }
 
     fn regex_search(
@@ -247,7 +265,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         regex: Value,
         text: &'s Expr,
     ) -> Result<Option<Value>> {
-        let text = self.string_operand(ctx, text)?;
+        let text = self.expression(ctx, text)?;
+        let text = self.display(ctx, text)?;
         Ok(self.call_intrinsic(ctx, Intrinsic::RegexExec, vec![text, regex]))
     }
 
@@ -276,6 +295,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         number: Value,
         radix: Option<&'s Expr>,
     ) -> Result<Option<Value>> {
+        if kind(ctx, number)? == Kind::BigInt {
+            let number = self.bigint_view(ctx, number);
+            let radix = self.number_or(ctx, radix, 10.0)?;
+            return Ok(self.call_intrinsic(ctx, Intrinsic::BigIntToString, vec![number, radix]));
+        }
         let number = self.arithmetic(ctx, number);
         Ok(match radix {
             None | Some(Expr::Undefined) => {
@@ -297,8 +321,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let source = args
             .first()
             .ok_or_else(|| Diagnostic::new(codes::TYPE_MISMATCH, "set needs a source"))?;
-        let source = self.expression(ctx, source)?;
-        let source = self.defined(ctx, source)?;
+        let source = self.defined_operand(ctx, source)?;
         let source = match kind(ctx, source)? {
             Kind::Bytes => source,
             Kind::Array => self.intrinsic(ctx, Intrinsic::BytesFromArray, vec![source]),

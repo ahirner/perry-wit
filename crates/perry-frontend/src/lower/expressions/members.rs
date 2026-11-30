@@ -123,8 +123,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             let id = self.shapes.static_field(object, class_name, property)?;
             return self.update(ctx, id, op, prefix);
         }
-        let object = self.expression(ctx, object)?;
-        let object = self.defined(ctx, object)?;
+        let object = self.defined_operand(ctx, object)?;
+        if kind(ctx, object)? == Kind::Json {
+            let key = self.string(ctx, property);
+            let previous = self.dynamic_property(ctx, object, key, None)?;
+            let number = self.intrinsic(ctx, Intrinsic::JsonToNumber, vec![previous]);
+            let (old, next) = self.numeric_update(ctx, number, op)?;
+            self.dynamic_property(ctx, object, key, Some(next))?;
+            return Ok(if prefix { next } else { old });
+        }
         let (read, write) = match (get, set) {
             (None, None) => {
                 let field = Member::field(ctx, object, property, None)?;
@@ -152,7 +159,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
-    /// `object.property`, by the kind of `object`.
+    pub(in crate::lower) fn member_key(
+        &mut self,
+        ctx: &mut Context,
+        key: hir_compat::MemberKey<'s>,
+    ) -> Result<Value> {
+        match key {
+            hir_compat::MemberKey::Named(name, _) => Ok(self.string(ctx, name)),
+            hir_compat::MemberKey::Computed(expr, _) => self.dynamic_operand(ctx, expr),
+        }
+    }
+
     pub(in crate::lower) fn read_member(
         &mut self,
         ctx: &mut Context,
@@ -180,6 +197,105 @@ impl<'s> FunctionBuilder<'s, '_> {
         result.map_err(|e| self.shapes.annotate_member(e, key.offset()))
     }
 
+    pub(in crate::lower) fn dynamic_property(
+        &mut self,
+        ctx: &mut Context,
+        object: Value,
+        key: Value,
+        assigned: Option<Value>,
+    ) -> Result<Value> {
+        let object = self.box_json(ctx, object);
+        let key = self.box_json(ctx, key);
+        let assigned = assigned.map(|v| self.box_json(ctx, v));
+        let mut operands = vec![object, key];
+        operands.extend(assigned);
+        let (name, access) = if assigned.is_some() {
+            (
+                pliron::ident!("__perry_property_set"),
+                Intrinsic::JsonPropertyWrite,
+            )
+        } else {
+            (
+                pliron::ident!("__perry_property_get"),
+                Intrinsic::JsonPropertyRead,
+            )
+        };
+        if self.shapes.specialization.instances.dispatcher.is_none() {
+            return Ok(self.intrinsic(ctx, access, operands));
+        }
+        let json = JsonType::get(ctx).into();
+        if !std::mem::replace(
+            &mut self.shapes.property_helpers[usize::from(assigned.is_some())],
+            true,
+        ) {
+            let signature = FunctionType::get(ctx, vec![json; operands.len()], vec![json]);
+            let function = FuncOp::new(ctx, name.clone(), signature);
+            let args: Vec<_> = function
+                .get_entry_block(ctx)
+                .deref(ctx)
+                .arguments()
+                .collect();
+            let mut builder = FunctionBuilder::new(
+                ctx,
+                &function,
+                Some(BindingType::plain(json)),
+                false,
+                self.signatures,
+                self.shapes,
+            );
+            let [object, key, rest @ ..] = args.as_slice() else {
+                bail_internal!("missing property receiver or key");
+            };
+            let result =
+                builder.access_property(ctx, *object, *key, rest.first().copied(), access)?;
+            builder.emit(ReturnOp::new(ctx, vec![result]), ctx);
+            self.shapes
+                .module
+                .append_operation(ctx, function.get_operation(), 0);
+        }
+        let call = self.emit(CallOp::new(ctx, name, operands, vec![json]), ctx);
+        self.invalidate_global_guards();
+        Ok(call.get_operation().deref(ctx).get_result(0))
+    }
+
+    fn access_property(
+        &mut self,
+        ctx: &mut Context,
+        object: Value,
+        key: Value,
+        assigned: Option<Value>,
+        access: Intrinsic,
+    ) -> Result<Value> {
+        let setter = self.boolean(ctx, assigned.is_some());
+        let accessor = self.intrinsic(ctx, Intrinsic::JsonAccessor, vec![object, key, setter]);
+        let present = self.truthy(ctx, accessor)?;
+        self.choose(
+            ctx,
+            JsonType::get(ctx).into(),
+            present,
+            |b, ctx| {
+                let args = b.packed_values(ctx, assigned.as_slice());
+                let result = b.dispatch_packed(ctx, accessor, Some(object), args, false)?;
+                Ok(assigned.unwrap_or(result))
+            },
+            |b, ctx| {
+                let mut args = vec![object, key];
+                args.extend(assigned);
+                Ok(b.intrinsic(ctx, access, args))
+            },
+        )
+    }
+
+    pub(in crate::lower) fn named_property(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        name: &str,
+    ) -> Result<Value> {
+        let key = self.string(ctx, name);
+        self.dynamic_property(ctx, value, key, None)
+    }
+
     fn property_of_value(
         &mut self,
         ctx: &mut Context,
@@ -194,6 +310,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.value_union_member(ctx, value, property);
         }
         Ok(match (kind(ctx, value)?, property) {
+            (Kind::Regex, "source" | "flags" | "lastIndex") => {
+                let read = match property {
+                    "source" => Intrinsic::RegexSource,
+                    "flags" => Intrinsic::RegexFlags,
+                    _ => Intrinsic::RegexLastIndex,
+                };
+                self.intrinsic(ctx, read, vec![value])
+            }
             (Kind::Url, field) => self.url_field(ctx, value, field)?,
             (Kind::String, "length") => self.string_length(ctx, value),
             (Kind::Array, field) if let Some((k_ty, v_ty, _)) = dict_entry_types(ctx, ty) => {
@@ -211,11 +335,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             (Kind::Array, "length") => self.array_length(ctx, value),
             (Kind::Array, "size") => self.collection_size(ctx, value)?,
-            (Kind::Json, "length") => self.intrinsic(ctx, Intrinsic::JsonLength, vec![value]),
-            (Kind::Json, name) => {
-                let name = self.string(ctx, name);
-                self.intrinsic(ctx, Intrinsic::JsonMember, vec![value, name])
-            }
             (Kind::Settled, field) => {
                 let field = match field {
                     "status" => SettledField::Status,
@@ -291,19 +410,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let index = self.number_operand(ctx, index)?;
                 Ok(self.intrinsic(ctx, Intrinsic::BytesGet, vec![array, index]))
             }
-            Kind::Json => {
-                let index = self.expression(ctx, index)?;
-                let index = self.defined(ctx, index)?;
-                let intrinsic = match kind(ctx, index)? {
-                    Kind::String => Intrinsic::JsonMember,
-                    Kind::Number => Intrinsic::JsonIndex,
-                    _ => bail_diag!(
-                        codes::TYPE_MISMATCH,
-                        "JSON lookup requires a string or number key"
-                    ),
-                };
-                Ok(self.intrinsic(ctx, intrinsic, vec![array, index]))
-            }
             Kind::Record if self.shapes.collection(ctx, ty).is_some() => {
                 let idx = self.number_operand(ctx, index)?;
                 self.collection_view_element_at(ctx, array, idx)
@@ -323,7 +429,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         let Some(rec) = perry_mir::typed::<RecordType>(ctx, ty) else {
                             bail_internal!("expected a record for dynamic index");
                         };
-                        let key = self.string_operand(ctx, index)?;
+                        let key = self.dynamic_operand(ctx, index)?;
                         return self.record_dynamic_get(ctx, array, key, rec);
                     }
                 };

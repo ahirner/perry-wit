@@ -22,8 +22,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 "static method {class_name}.{method} not found"
             );
         }
-        let receiver = self.expression(ctx, object)?;
-        let receiver = self.defined(ctx, receiver)?;
+        let receiver = self.defined_operand(ctx, object)?;
         let resource = perry_mir::typed::<perry_mir::ResourceType>(ctx, receiver.get_type(ctx));
         if let Some(member) = resource.and_then(|ty| {
             self.shapes
@@ -62,12 +61,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         object: &'s Expr,
         method: crate::methods::Method,
-        name: &str,
+        name: Option<&str>,
         args: &'s [Expr],
         byte_offset: Option<u32>,
     ) -> Result<Option<Value>> {
-        let value = self.expression(ctx, object)?;
-        let receiver = self.defined(ctx, value)?;
+        let receiver = self.defined_operand(ctx, object)?;
         method
             .bind(name, args)?
             .lower(self, ctx, receiver, byte_offset)
@@ -84,7 +82,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         let message = self.string_operand(ctx, message)?;
         let error = self.emit_value(ErrorNewOp::new(ctx, kind, message), ctx);
         let cause = self.expression(ctx, cause)?;
-        let cause = self.error_cause(ctx, cause)?;
         self.intrinsic_void(ctx, Intrinsic::ExceptionSetCause, vec![error, cause]);
         Ok(error)
     }
@@ -118,7 +115,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let error = self.emit_value(ErrorNewOp::new(ctx, error_class, message), ctx);
         if let Some(cause) = cause {
-            let cause = self.error_cause(ctx, cause)?;
             self.intrinsic_void(ctx, Intrinsic::ExceptionSetCause, vec![error, cause]);
         }
         Ok(error)
@@ -133,22 +129,55 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let value = self.expression(ctx, value)?;
         let classes = &self.shapes.specialization.bodies.classes;
-        if classes
-            .iter()
-            .any(|class| class.name == ty || class.declaration.name == ty)
+        if value.get_type(ctx).deref(ctx).is::<JsonType>()
+            && let Some(layers) = classes.iter().filter(|c| c.reflective).find_map(|c| {
+                c.layers
+                    .iter()
+                    .position(|l| l.declaration.name == ty)
+                    .map(|i| &c.layers[..=i])
+            })
         {
+            let prototype = self.class_prototype(ctx, layers)?;
+            return Ok(self.intrinsic(ctx, Intrinsic::JsonHasPrototype, vec![value, prototype]));
+        }
+        if classes.iter().any(|class| {
+            class.name == ty
+                || class.declaration.name == ty
+                || class
+                    .layers
+                    .iter()
+                    .any(|level| level.declaration.name == ty)
+        }) {
             let is_inst = self
                 .shapes
                 .class_of_type(ctx, value.get_type(ctx))
                 .is_some_and(|class| match class {
                     crate::shapes::ClassShape::Instance(c) => {
-                        c.name == ty || c.declaration.name == ty
+                        c.name == ty || c.layers.iter().any(|level| level.declaration.name == ty)
                     }
                     crate::shapes::ClassShape::Source(c) => c.name == ty,
                 });
             return Ok(self.boolean(ctx, is_inst));
         }
         let Some(statuses) = perry_mir::ErrorStatuses::of(ty) else {
+            if matches!(
+                ty,
+                "Map"
+                    | "Set"
+                    | "Object"
+                    | "Function"
+                    | "Date"
+                    | "RegExp"
+                    | "Array"
+                    | "Uint8Array"
+                    | "DataView"
+                    | "ArrayBuffer"
+                    | "SharedArrayBuffer"
+            ) {
+                let object = self.fit(ctx, value, JsonType::get(ctx).into())?;
+                let name = self.string(ctx, ty);
+                return Ok(self.intrinsic(ctx, Intrinsic::JsonInstanceOf, vec![object, name]));
+            }
             bail_unsupported!("instanceof {ty} is not supported yet");
         };
         Ok(match kind(ctx, value)? {
@@ -163,14 +192,14 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     /// `BigInt(value)` of a number or bigint.
     pub(super) fn bigint_coerce(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
-        let value = self.expression(ctx, expr)?;
-        let value = self.defined(ctx, value)?;
+        let value = self.defined_operand(ctx, expr)?;
         Ok(match kind(ctx, value)? {
             Kind::BigInt => value,
             Kind::Number => self.intrinsic(ctx, Intrinsic::BigIntFromNumber, vec![value]),
-            _ => bail_unsupported!(
-                "BigInt conversion requires a number or bigint in the 64-bit transport profile"
-            ),
+            _ => {
+                let boxed = self.box_json(ctx, value);
+                self.intrinsic(ctx, Intrinsic::JsonToBigInt, vec![boxed])
+            }
         })
     }
 
@@ -199,10 +228,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let number = FP64Type::get(ctx).into();
         let optional = perry_mir::OptionalType::get(ctx, number).into();
         let length = match rest.get(1) {
-            Some(expr) => {
-                let value = self.expression_with(ctx, expr, Some(optional))?;
-                self.fit(ctx, value, optional)?
-            }
+            Some(expr) => self.coerced_operand(ctx, expr, optional)?,
             None => self.emit_value(UndefinedOp::with_type(ctx, optional), ctx),
         };
         for extra in rest.iter().skip(2) {
@@ -227,6 +253,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(match kind(ctx, value)? {
             Kind::Number if matches!(creation, BytesCreation::Construct) => {
                 self.intrinsic(ctx, Intrinsic::BytesNew, vec![value])
+            }
+            Kind::Json if matches!(creation, BytesCreation::Construct) => {
+                let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+                self.intrinsic(ctx, Intrinsic::JsonBytesNew, vec![value, absent, absent])
             }
             Kind::Array => {
                 ensure_diag!(

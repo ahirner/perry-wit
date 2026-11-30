@@ -387,15 +387,7 @@ impl MatchRewrite for DecomposeRecords {
                 && (Operation::get_op::<FieldGetOp>(usage.user_op(), ctx).is_some()
                     || Operation::get_op::<FieldSetOp>(usage.user_op(), ctx).is_some()
                     || Operation::get_op::<crate::IntrinsicOp>(usage.user_op(), ctx).is_some_and(
-                        |intr| {
-                            matches!(
-                                intr.intrinsic(ctx),
-                                crate::Intrinsic::JsonSpread
-                                    | crate::Intrinsic::JsonExclude
-                                    | crate::Intrinsic::JsonInsert
-                                    | crate::Intrinsic::JsonOrderCopy
-                            )
-                        },
+                        |intr| matches!(intr.intrinsic(ctx), crate::Intrinsic::JsonSpread),
                     ))
         })
     }

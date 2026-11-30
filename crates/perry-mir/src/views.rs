@@ -16,11 +16,12 @@ use std::collections::HashSet;
 /// Only matching record fields, array elements, and variant cases may widen their admitted states.
 /// No field is added, removed, reordered or converted to another representation.
 pub fn can_widen(ctx: &Context, source: TypeHandle, target: TypeHandle) -> bool {
-    let aggregate = source.deref(ctx).is::<RecordType>()
-        || source.deref(ctx).is::<ArrayType>()
-        || source.deref(ctx).is::<crate::PromiseType>()
-        || source.deref(ctx).is::<VariantType>()
-        || source.deref(ctx).is::<crate::ValueUnionType>();
+    let present = crate::present_type(ctx, source);
+    let aggregate = present.deref(ctx).is::<RecordType>()
+        || present.deref(ctx).is::<ArrayType>()
+        || present.deref(ctx).is::<crate::PromiseType>()
+        || present.deref(ctx).is::<VariantType>()
+        || present.deref(ctx).is::<crate::ValueUnionType>();
     aggregate && Relation::Widen.accepts(ctx, source, target, &mut HashSet::new())
 }
 /// Whether the import ABI can consume a value through its existing MIR representation.

@@ -705,6 +705,11 @@ impl Solver {
                 }
             } else {
                 match kind {
+                    OperationKind::Intrinsic(Intrinsic::RegexClone) => {
+                        self.analysis.states[id]
+                            .value(operation.get_operand(0))
+                            .regex
+                    }
                     OperationKind::Intrinsic(Intrinsic::RegexExec | Intrinsic::RegexExecFrom) => {
                         RegexOrigin::MatchArray
                     }

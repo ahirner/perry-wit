@@ -43,6 +43,14 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                             None
                         };
                     }
+                    Some(SiteResolution::Boxed { arm, identity, .. }) => {
+                        let env = if self.is_env_template(identity.template) {
+                            Some(self.closure_value(instance, identity, &mut conversions)?)
+                        } else {
+                            None
+                        };
+                        site.resolution = Some(SiteResolution::Boxed { arm, identity, env });
+                    }
                     Some(SiteResolution::Cell(_)) => site.resolution = None,
                     Some(SiteResolution::PromiseNew { executor, .. }) => {
                         let executor = executor

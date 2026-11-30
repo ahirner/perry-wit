@@ -120,6 +120,7 @@ impl<S: GraphStorage> Parser<'_, S> {
                 let end = if open.object { b'}' } else { b']' };
                 if self.reader.peek() == Some(end) {
                     self.reader.position += 1;
+                    self.pointer(open.node + 8, node)?;
                     self.word(open.node + MEMBER_COUNT, count)?;
                     node = open.node;
                     stack.pop();
