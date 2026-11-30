@@ -37,6 +37,7 @@ struct IrPotential {
     non_const_ops: usize,
     cast_depth: usize,
     total_ops: usize,
+    operands: usize,
 }
 
 fn cast_depth(ctx: &Context, mut value: pliron::value::Value) -> usize {
@@ -75,6 +76,7 @@ impl IrPotential {
             }
             for (_, op) in crate::block_operations(ctx, &f) {
                 p.total_ops += 1;
+                p.operands += op.deref(ctx).get_num_operands();
                 p.cast_depth += op
                     .deref(ctx)
                     .operands()

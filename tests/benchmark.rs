@@ -16,54 +16,30 @@
 use anyhow::{Context as _, Result, bail, ensure};
 use http_body_util::{BodyExt, Full};
 use perry_wit::{compile_core, compile_for_world, component::wit::resolve_wit};
-use std::{future::Future, time::Instant};
+use std::time::Instant;
 use wasmtime::{
-    Config, Engine, ResourceLimiter, Store, Val,
-    component::{Component, Instance, Linker, ResourceTable, StreamReader},
+    Config, Engine, Store, Val,
+    component::{Component, ComponentNamedList, Lift, Lower, StreamReader, TypedFunc},
 };
-use wasmtime_wasi::{FsPerms, WasiCtx, WasiCtxView, WasiView};
-use wasmtime_wasi_http::{
-    Error, RequestOptions, WasiBody, WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView,
-};
+use wasmtime_wasi::{FsPerms, WasiCtx};
+use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpHooks};
 
 #[path = "benchmark/report.rs"]
 mod report;
 use report::{Row, differences};
 
+#[expect(
+    dead_code,
+    reason = "Integration tests also use the memory limit and instantiation helper"
+)]
+#[path = "support/wasi_host.rs"]
+mod wasi_host;
+use wasi_host::Memory;
+type Host = wasi_host::Host<FixedHttp>;
+
 const RECORD: &str = "tests/benchmark.json";
 const MIB4: usize = 4 * 1024 * 1024;
 const SAMPLES: usize = 5;
-
-/// Linear memory the guest has grown to, in bytes.
-#[derive(Default)]
-struct Memory {
-    bytes: usize,
-    initial: Option<usize>,
-}
-
-impl ResourceLimiter for Memory {
-    fn memory_growing(
-        &mut self,
-        _: usize,
-        desired: usize,
-        _: Option<usize>,
-    ) -> wasmtime::Result<bool> {
-        self.initial.get_or_insert(desired);
-        self.bytes = self.bytes.max(desired);
-        Ok(true)
-    }
-    fn table_growing(&mut self, _: usize, _: usize, _: Option<usize>) -> wasmtime::Result<bool> {
-        Ok(true)
-    }
-}
-
-struct Host {
-    ctx: WasiCtx,
-    http: WasiHttpCtx,
-    table: ResourceTable,
-    memory: Memory,
-    fixture: FixedHttp,
-}
 
 struct FixedHttp;
 
@@ -72,18 +48,8 @@ impl WasiHttpHooks for FixedHttp {
         &mut self,
         request: http::Request<WasiBody>,
         _: Option<RequestOptions>,
-        _: Box<dyn Future<Output = Result<(), Error>> + Send>,
-    ) -> Box<
-        dyn Future<
-                Output = Result<
-                    (
-                        http::Response<WasiBody>,
-                        Box<dyn Future<Output = Result<(), Error>> + Send>,
-                    ),
-                    Error,
-                >,
-            > + Send,
-    > {
+        _: wasi_host::HttpFuture,
+    ) -> wasi_host::ResponseFuture {
         assert_eq!(request.uri(), "http://benchmark.test/body");
         Box::new(async {
             let bytes: Vec<u8> = (0..MIB4).map(|i| i as u8).collect();
@@ -95,28 +61,9 @@ impl WasiHttpHooks for FixedHttp {
                     .header("content-length", MIB4)
                     .body(body)
                     .unwrap(),
-                Box::new(async { Ok(()) }) as Box<dyn Future<Output = _> + Send>,
+                Box::new(async { Ok(()) }) as wasi_host::HttpFuture,
             ))
         })
-    }
-}
-
-impl WasiView for Host {
-    fn ctx(&mut self) -> WasiCtxView<'_> {
-        WasiCtxView {
-            ctx: &mut self.ctx,
-            table: &mut self.table,
-        }
-    }
-}
-
-impl WasiHttpView for Host {
-    fn http(&mut self) -> WasiHttpCtxView<'_> {
-        WasiHttpCtxView {
-            ctx: &mut self.http,
-            table: &mut self.table,
-            hooks: &mut self.fixture,
-        }
     }
 }
 
@@ -134,17 +81,8 @@ fn store(engine: &Engine, root: Option<&std::path::Path>, metered: bool) -> Resu
     if let Some(root) = root {
         ctx.preopened_dir(root, "/", FsPerms::ReadWrite)?;
     }
-    let mut store = Store::new(
-        engine,
-        Host {
-            ctx: ctx.build(),
-            http: WasiHttpCtx::new(),
-            table: ResourceTable::new(),
-            memory: Memory::default(),
-            fixture: FixedHttp,
-        },
-    );
-    store.limiter(|host| &mut host.memory);
+    let host = wasi_host::Host::new(ctx.build()).with_hooks(FixedHttp);
+    let mut store = wasi_host::store(engine, host);
     if metered {
         store.set_fuel(u64::MAX)?;
     }
@@ -152,9 +90,7 @@ fn store(engine: &Engine, root: Option<&std::path::Path>, metered: bool) -> Resu
 }
 
 fn component(source: &str, wit: &str, world: &str) -> Result<perry_wit::Compiled> {
-    let directory = tempfile::tempdir()?;
-    std::fs::write(directory.path().join("world.wit"), wit)?;
-    let (resolve, package) = resolve_wit(directory.path())?;
+    let (resolve, package) = perry_wit::component::wit::resolve_source("world.wit", wit)?;
     let world = resolve.select_world(&[package], Some(world))?;
     Ok(compile_for_world(
         source, "bench.ts", &resolve, world, true,
@@ -208,71 +144,24 @@ fn stripped_core_size(core: &[u8]) -> Result<usize> {
     Ok(bytes)
 }
 
-/// Measure instantiation, first invocation, the warmed call, and timed samples.
-async fn measure<F, Fut>(
-    workload: &str,
-    compiled: &perry_wit::Compiled,
-    root: Option<&std::path::Path>,
-    call: F,
-) -> Result<Row>
-where
-    F: Fn(Store<Host>, Instance) -> Fut,
-    Fut: Future<Output = Result<(Store<Host>, Vec<std::time::Duration>, u64, u64)>>,
-{
-    let bytes = &compiled
-        .component
-        .as_ref()
-        .with_context(|| format!("{workload}: compiler did not produce a component"))?
-        .stripped;
-    let mut warm_fuel = None;
-    let mut initialization_fuel = None;
-    let mut invocation_fuel = None;
-    let mut memory = None;
-    let mut milliseconds = None;
-    let mut initial_memory = None;
-    for metered in [true, false] {
-        let engine = engine(metered)?;
-        let component = Component::new(&engine, bytes)?;
-        let mut linker = Linker::new(&engine);
-        wasmtime_wasi::p3::add_to_linker(&mut linker)?;
-        wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
-        let mut store = store(&engine, root, metered)?;
-        let before = store.get_fuel().unwrap_or(0);
-        let instance = linker.instantiate_async(&mut store, &component).await?;
-        let initialization = spent(&store, before);
-        let (store, times, used, first_used) = call(store, instance).await?;
-        if metered {
-            warm_fuel = Some(used);
-            initialization_fuel = Some(initialization);
-            invocation_fuel = Some(first_used);
-            memory = Some(store.data().memory.bytes);
-            initial_memory = Some(store.data().memory.initial.unwrap_or(0));
-        } else {
-            let mut ms: Vec<f64> = times.iter().map(|t| t.as_secs_f64() * 1000.0).collect();
-            ms.sort_by(f64::total_cmp);
-            milliseconds = ms.get(ms.len() / 2).copied();
-        }
-    }
+fn component_row(workload: &str, compiled: &perry_wit::Compiled) -> Result<Row> {
     Ok(Row {
         workload: workload.into(),
-        bytes: Some(bytes.len()),
+        bytes: Some(component_bytes(compiled)?.len()),
         core_bytes: Some(stripped_core_size(&compiled.core)?),
         defined_functions: Some(defined_functions(&compiled.core)?),
         helper_functions: Some(helper_functions(&compiled.allocation_report)?),
         optimization: Some(optimization_statistics(&compiled.allocation_report)?),
-        initialization_fuel,
-        invocation_fuel,
-        warm_fuel,
-        memory,
-        milliseconds,
-        initial_memory,
         ..Row::default()
     })
 }
 
-/// Fuel spent by `store` since `before`, or 0 without metering.
-fn spent(store: &Store<Host>, before: u64) -> u64 {
-    store.get_fuel().map_or(0, |after| before - after)
+fn component_bytes(compiled: &perry_wit::Compiled) -> Result<&[u8]> {
+    Ok(&compiled
+        .component
+        .as_ref()
+        .context("missing compiled component")?
+        .stripped)
 }
 
 macro_rules! timed {
@@ -294,6 +183,44 @@ macro_rules! timed {
     }};
 }
 
+/// Resolve the export once per instance so timing includes only the checked invocation.
+async fn measure<P: ComponentNamedList + Lower, R: ComponentNamedList + Lift>(
+    workload: &str,
+    compiled: &perry_wit::Compiled,
+    root: Option<&std::path::Path>,
+    export: &str,
+    call: impl AsyncFn(&mut Store<Host>, TypedFunc<P, R>) -> Result<()>,
+) -> Result<Row> {
+    let mut row = component_row(workload, compiled)?;
+    for metered in [true, false] {
+        let engine = engine(metered)?;
+        let component = Component::new(&engine, component_bytes(compiled)?)?;
+        let linker = wasi_host::linker(&engine)?;
+        let mut store = store(&engine, root, metered)?;
+        let before = store.get_fuel().unwrap_or(0);
+        let instance = linker.instantiate_async(&mut store, &component).await?;
+        let initialization = spent(&store, before);
+        let run = instance.get_typed_func(&mut store, export)?;
+        let (mut times, warm, first) = timed!(store, SAMPLES, call(&mut store, run).await?);
+        if metered {
+            row.initialization_fuel = Some(initialization);
+            row.invocation_fuel = Some(first);
+            row.warm_fuel = Some(warm);
+            row.initial_memory = Some(store.data().memory.initial.unwrap_or(0));
+            row.memory = Some(store.data().memory.peak);
+        } else {
+            times.sort_unstable();
+            row.milliseconds = Some(times[SAMPLES / 2].as_secs_f64() * 1000.0);
+        }
+    }
+    Ok(row)
+}
+
+/// Fuel spent by `store` since `before`, or 0 without metering.
+fn spent(store: &Store<Host>, before: u64) -> u64 {
+    store.get_fuel().map_or(0, |after| before - after)
+}
+
 async fn components() -> Result<Vec<Row>> {
     let mut rows = Vec::new();
 
@@ -310,16 +237,10 @@ async fn components() -> Result<Vec<Row>> {
     let input = "abcdefghijklmnopqrstuvwxyz0123456789".repeat(128)[..4096].to_owned();
     let expected = format!("{input}{}", "!".repeat(64));
     rows.push(
-        measure("text", &text, None, |mut store, instance| {
-            let (input, expected) = (input.clone(), expected.clone());
-            async move {
-                let run = instance.get_typed_func::<(&str,), (String,)>(&mut store, "run-task")?;
-                let (times, used, first_used) = timed!(store, SAMPLES, {
-                    let (result,) = run.call_async(&mut store, (input.as_str(),)).await?;
-                    ensure!(result == expected, "text result");
-                });
-                Ok((store, times, used, first_used))
-            }
+        measure("text", &text, None, "run-task", async |store, run| {
+            let (result,): (String,) = run.call_async(store, (input.as_str(),)).await?;
+            ensure!(result == expected, "text result");
+            Ok(())
         })
         .await?,
     );
@@ -343,17 +264,11 @@ export async function runTask(path: string): Promise<string> {
             "io (64 KiB)",
             &io,
             Some(directory.path()),
-            |mut store, instance| {
-                let data = data.clone();
-                async move {
-                    let run =
-                        instance.get_typed_func::<(&str,), (String,)>(&mut store, "run-task")?;
-                    let (times, used, first_used) = timed!(store, SAMPLES, {
-                        let (result,) = run.call_async(&mut store, ("/input",)).await?;
-                        ensure!(result == data, "io result");
-                    });
-                    Ok((store, times, used, first_used))
-                }
+            "run-task",
+            async |store, run| {
+                let (result,): (String,) = run.call_async(store, ("/input",)).await?;
+                ensure!(result == data, "io result");
+                Ok(())
             },
         )
         .await?,
@@ -384,25 +299,19 @@ export async function runTask(path: string): Promise<string> {
             "incoming-stream (4 MiB)",
             &stream,
             None,
-            |mut store, instance| {
-                let payload = payload.clone();
-                async move {
-                    let run = instance
-                        .get_typed_func::<(StreamReader<u8>,), (f64,)>(&mut store, "run")?;
-                    let (times, used, first_used) = timed!(store, SAMPLES, {
-                        let input = StreamReader::new(&mut store, payload.clone())?;
-                        let (result,) = run.call_async(&mut store, (input,)).await?;
-                        ensure!(result == sum, "stream sum");
-                    });
-                    Ok((store, times, used, first_used))
-                }
+            "run",
+            async |store, run| {
+                let input = StreamReader::new(&mut *store, payload.clone())?;
+                let (result,): (f64,) = run.call_async(store, (input,)).await?;
+                ensure!(result == sum, "stream sum");
+                Ok(())
             },
         )
         .await?,
     );
 
     // HTTP: a 4 MiB body read with a bound (exact and one byte over) and whole.
-    let url = "http://benchmark.test/body".to_owned();
+    let url = "http://benchmark.test/body";
     let http_wit = "package test:bench; world task { include wasi:cli/imports@0.3.0; import wasi:http/client@0.3.0; export run: async func(url: string, limit: f64) -> f64; }";
     let bounded = component(
         &format!(
@@ -436,18 +345,10 @@ export async function run(url: string, limit: number): Promise<number> {{
         ("unbounded-http-bytes (4 MiB)", &whole, 0, MIB4 as f64),
     ] {
         rows.push(
-            measure(workload, bytes, None, |mut store, instance| {
-                let url = url.clone();
-                async move {
-                    let run = instance.get_typed_func::<(&str, f64), (f64,)>(&mut store, "run")?;
-                    let (times, used, first_used) = timed!(store, SAMPLES, {
-                        let (result,) = run
-                            .call_async(&mut store, (url.as_str(), limit as f64))
-                            .await?;
-                        ensure!(result == expected, "{workload}: {result}");
-                    });
-                    Ok((store, times, used, first_used))
-                }
+            measure(workload, bytes, None, "run", async |store, run| {
+                let (result,): (f64,) = run.call_async(store, (url, limit as f64)).await?;
+                ensure!(result == expected, "{workload}: {result}");
+                Ok(())
             })
             .await?,
         );
@@ -539,7 +440,7 @@ export function run(n: number) {
             }
             let instance = wasmtime::Instance::new(&mut store, &module, &[])?;
             if metered {
-                row.initial_memory = Some(store.data().bytes);
+                row.initial_memory = Some(store.data().peak);
                 row.initialization_fuel = Some(u64::MAX - store.get_fuel()?);
             }
             let run = instance
@@ -570,8 +471,8 @@ export function run(n: number) {
             if metered {
                 row.invocation_fuel = Some(before - store.get_fuel()?);
                 let memory = instance.get_memory(&mut store, "memory");
-                row.memory = Some(memory.map_or(store.data().bytes, |m| {
-                    m.data_size(&store).max(store.data().bytes)
+                row.memory = Some(memory.map_or(store.data().peak, |m| {
+                    m.data_size(&store).max(store.data().peak)
                 }));
             } else {
                 row.milliseconds = Some(elapsed.as_secs_f64() * 1000.0);
@@ -682,21 +583,7 @@ fn examples() -> Result<Vec<Row>> {
         let world = resolve.select_world(&[package], Some(world))?;
         let source_text = std::fs::read_to_string(source)?;
         let compiled = compile_for_world(&source_text, source, &resolve, world, true)?;
-        rows.push(Row {
-            workload: workload.into(),
-            bytes: Some(
-                compiled
-                    .component
-                    .context("example compilation did not produce a component")?
-                    .stripped
-                    .len(),
-            ),
-            core_bytes: Some(stripped_core_size(&compiled.core)?),
-            defined_functions: Some(defined_functions(&compiled.core)?),
-            helper_functions: Some(helper_functions(&compiled.allocation_report)?),
-            optimization: Some(optimization_statistics(&compiled.allocation_report)?),
-            ..Row::default()
-        });
+        rows.push(component_row(workload, &compiled)?);
     }
     Ok(rows)
 }
@@ -832,17 +719,16 @@ async fn optimization_fixtures() -> Result<Vec<Row>> {
             "async frame liveness",
             &asynchronous,
             None,
-            |mut store, instance| async move {
-                let run = instance.get_typed_func::<(f64,), (f64,)>(&mut store, "run")?;
-                let (times, used, first_used) = timed!(store, SAMPLES, {
-                    let (result,) = run.call_async(&mut store, (4.0,)).await?;
-                    ensure!(result == 17.0, "async frame result");
-                });
-                Ok((store, times, used, first_used))
+            "run",
+            async |store, run| {
+                let (result,): (f64,) = run.call_async(store, (4.0,)).await?;
+                ensure!(result == 17.0, "async frame result");
+                Ok(())
             },
         )
         .await?,
     );
+
     Ok(rows)
 }
 
@@ -876,25 +762,12 @@ fn measure_core(
     };
     ensure!(correct, "{workload}: wrong result {:?}", results[0]);
     Ok(Row {
-        workload: workload.into(),
-        bytes: Some(
-            compiled
-                .component
-                .as_ref()
-                .with_context(|| format!("{workload}: compiler did not produce a component"))?
-                .stripped
-                .len(),
-        ),
-        core_bytes: Some(stripped_core_size(&compiled.core)?),
-        defined_functions: Some(defined_functions(&compiled.core)?),
-        helper_functions: Some(helper_functions(&compiled.allocation_report)?),
-        optimization: Some(optimization_statistics(&compiled.allocation_report)?),
         initialization_fuel: Some(u64::MAX - before),
         invocation_fuel: Some(fuel),
         initial_memory: Some(store.data().initial.unwrap_or(0)),
-        memory: Some(store.data().bytes),
+        memory: Some(store.data().peak),
         milliseconds: Some(milliseconds),
-        ..Row::default()
+        ..component_row(workload, compiled)?
     })
 }
 
