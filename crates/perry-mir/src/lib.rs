@@ -97,7 +97,9 @@ where
     seen
 }
 
-pub use aggregates::{function_values, functions, operations, reachable_functions};
+pub use aggregates::{
+    block_operations, function_values, functions, operations, reachable_functions,
+};
 pub use attrs::{
     Absence, BinaryKind, CompareKind, ErrorKind, ErrorStatuses, FieldOrder, NumericConstant, Tier,
 };

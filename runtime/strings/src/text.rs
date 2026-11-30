@@ -78,6 +78,21 @@ fn substring(view: &View, start: u64, end: u64) -> *mut u8 {
     unsafe { crate::runtime::string_view(view.string, from as u32, to as u32) }
 }
 
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn std_string_array_join(
+    array: &perry_rt_sys::layout::array::Header,
+    separator: *mut u8,
+) -> *mut u8 {
+    let parts = (0..array.len).map(|i| unsafe {
+        if perry_rt_sys::layout::array::is_hole(array.holes, i) {
+            &[][..]
+        } else {
+            bytes(*array.data.add(i as usize) as *mut u8)
+        }
+    });
+    unsafe { crate::runtime::Buffer::join(parts, bytes(separator)).into_string() }
+}
+
 fn literal_matches<'a>(
     text: &'a [u8],
     needle: &'a [u8],

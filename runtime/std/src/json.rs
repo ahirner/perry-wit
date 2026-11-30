@@ -510,10 +510,6 @@ fn key_bytes(member: Json) -> &'static [u8] {
 /// Return an object view with its members in ECMAScript property order: ascending array-index
 /// keys followed by remaining keys in creation order, where a repeated key keeps its first
 /// position and takes its last value. Reordered members are allocated in a fresh traced object.
-fn canonical(object: *mut u8) -> *mut u8 {
-    ordered_strings(object, false)
-}
-
 fn ordered_strings(object: *mut u8, hidden: bool) -> *mut u8 {
     unsafe {
         if object.is_null() || word(object, CANONICAL) != 0 {
@@ -531,7 +527,7 @@ fn ordered_strings(object: *mut u8, hidden: bool) -> *mut u8 {
             core::ptr::write_bytes(data, 0, words);
             core::slice::from_raw_parts_mut(data, words)
         };
-        // Each entry keeps its first insertion position and its final member node.
+        // Equal keys keep their insertion position and their last member node.
         let (entries, table) = scratch.split_at_mut(count * 2);
         let entries = entries.as_chunks_mut::<2>().0;
         let mut unique = 0;
@@ -551,7 +547,7 @@ fn ordered_strings(object: *mut u8, hidden: bool) -> *mut u8 {
                 match table[at] {
                     0 => {
                         table[at] = unique as u32 + 1;
-                        entries[unique] = [unique as u32, address(child)];
+                        entries[unique] = [array_index(key).unwrap_or(u32::MAX), address(child)];
                         unique += 1;
                         break;
                     }
@@ -564,16 +560,30 @@ fn ordered_strings(object: *mut u8, hidden: bool) -> *mut u8 {
                 }
             }
         }
-        let entries = &mut entries[..unique];
-        let order = |entry: [u32; 2]| match array_index(key_bytes(node(entry[1]))) {
-            Some(index) => (0, index),
-            None => (1, entry[0]),
-        };
-        if !entries
-            .windows(2)
-            .all(|pair| order(pair[0]) <= order(pair[1]))
-        {
-            heap_sort(entries, |a, b| order(*a).cmp(&order(*b)));
+        let mut entries = &mut entries[..unique];
+        if !entries.is_sorted_by_key(|entry| entry[0]) {
+            // Merge by array index. Equal ranks retain the creation order of string keys.
+            let mut scratch = &mut table.as_chunks_mut::<2>().0[..unique];
+            let mut width = 1;
+            while width < unique {
+                for (run, output) in entries.chunks(width * 2).zip(scratch.chunks_mut(width * 2)) {
+                    let middle = width.min(run.len());
+                    let (mut left, mut right) = (0, middle);
+                    for slot in output {
+                        let next = if left < middle
+                            && (right == run.len() || run[left][0] <= run[right][0])
+                        {
+                            &mut left
+                        } else {
+                            &mut right
+                        };
+                        *slot = run[*next];
+                        *next += 1;
+                    }
+                }
+                core::mem::swap(&mut entries, &mut scratch);
+                width *= 2;
+            }
             changed = true;
         }
         if !changed {
@@ -586,29 +596,6 @@ fn ordered_strings(object: *mut u8, hidden: bool) -> *mut u8 {
         }
         set_word(ordered, CANONICAL, u32::from(!hidden));
         ordered
-    }
-}
-
-fn heap_sort<T>(items: &mut [T], compare: impl Fn(&T, &T) -> core::cmp::Ordering) {
-    let sift = |items: &mut [T], mut root: usize| {
-        while root < items.len() / 2 {
-            let mut child = root * 2 + 1;
-            if child + 1 < items.len() && compare(&items[child], &items[child + 1]).is_lt() {
-                child += 1;
-            }
-            if !compare(&items[root], &items[child]).is_lt() {
-                break;
-            }
-            items.swap(root, child);
-            root = child;
-        }
-    };
-    for root in (0..items.len() / 2).rev() {
-        sift(items, root);
-    }
-    for end in (1..items.len()).rev() {
-        items.swap(0, end);
-        sift(&mut items[..end], 0);
     }
 }
 

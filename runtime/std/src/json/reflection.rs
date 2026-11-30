@@ -288,11 +288,11 @@ macro_rules! arithmetic {
         pub(crate) extern "C" fn $name(left: Json, right: Json) -> *mut u8 {
             let (left, right) = (primitive(left), primitive(right));
             if $concat && [left, right].into_iter().any(|v| tag(v) == STRING) {
-                let mut text = crate::runtime::Buffer::new();
-                for v in [left, right] {
-                    text.extend_from_slice(unsafe { crate::runtime::bytes(std_json_display(v)) });
-                }
-                return unsafe { std_json_from_string(text.into_string()) };
+                let parts =
+                    [left, right].map(|v| unsafe { crate::runtime::bytes(std_json_display(v)) });
+                return unsafe {
+                    std_json_from_string(crate::runtime::Buffer::join(parts, b"").into_string())
+                };
             }
             match (bigint(left), bigint(right)) {
                 (Some(a), Some(b)) => scalar_node(BIGINT, $integer(a, b) as u32),

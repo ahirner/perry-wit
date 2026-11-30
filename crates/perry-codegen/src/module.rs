@@ -327,7 +327,7 @@ pub(crate) fn lower(
         json_copy_plans: HashMap::new(),
         json_result: None,
         retains_json: functions.iter().any(|function| {
-            perry_mir::operations(ctx, function).into_iter().any(|op| {
+            perry_mir::block_operations(ctx, function).any(|(_, op)| {
                 if Operation::get_op::<perry_mir::FieldSetOp>(op, ctx)
                     .is_some_and(|set| set.updates_order(ctx))
                 {
@@ -427,7 +427,7 @@ pub(crate) fn lower(
         || perry_mir::functions(state.wasm.get_operation(), ctx)
             .iter()
             .any(|function| {
-                perry_mir::operations(ctx, function).into_iter().any(|op| {
+                perry_mir::block_operations(ctx, function).any(|(_, op)| {
                     perry_mir::is_any::<(pliron_wasm::ops::LoadOp, pliron_wasm::ops::StoreOp)>(
                         ctx, op,
                     )

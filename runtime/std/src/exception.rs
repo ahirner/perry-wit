@@ -71,12 +71,7 @@ pub(crate) extern "C" fn std_exception_display(exception: *mut u8) -> *mut u8 {
             return name;
         }
         let name = crate::runtime::bytes(name);
-        let mut text = crate::runtime::Buffer::new();
-        text.reserve(name.len() + 2 + message.len());
-        text.extend_from_slice(name);
-        text.extend_from_slice(b": ");
-        text.extend_from_slice(message);
-        text.into_string()
+        crate::runtime::Buffer::join([name, message], b": ").into_string()
     }
 }
 

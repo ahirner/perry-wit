@@ -164,22 +164,19 @@ pub(crate) extern "C" fn std_json_array_join(array: *mut u8, separator: *mut u8)
         return null_mut();
     }
     let length = to_length(array);
-    let mut text = Buffer::new();
     let separator = if separator.is_null() {
         b",".as_slice()
     } else {
         unsafe { bytes(std_json_display(separator)) }
     };
-    for index in 0..length {
-        if index != 0 {
-            text.extend_from_slice(separator);
-        }
+    let parts = (0..length).map(|index| {
         let item = std_json_index(array, index as f64);
-        if !matches!(tag(item), NULL | UNDEFINED | ABSENT) {
-            text.extend_from_slice(unsafe { bytes(std_json_display(item)) });
+        match tag(item) {
+            NULL | UNDEFINED | ABSENT => &[][..],
+            _ => unsafe { bytes(std_json_display(item)) },
         }
-    }
-    unsafe { text.into_string() }
+    });
+    unsafe { Buffer::join(parts, separator).into_string() }
 }
 
 pub(super) fn bytes_length(value: Json) -> Option<u32> {

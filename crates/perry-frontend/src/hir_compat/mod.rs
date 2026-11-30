@@ -332,21 +332,14 @@ pub(crate) fn literal_properties(
         .collect()
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum ErrorClass {
-    Any,
-    Type,
-    Range,
-    Reference,
-    Syntax,
-}
-pub(crate) fn error_class(code: u32) -> Result<ErrorClass> {
+pub(crate) fn error_class(code: u32) -> Result<perry_mir::ErrorKind> {
+    use perry_mir::ErrorKind::*;
     Ok(match code {
-        0 => ErrorClass::Any,
-        1 => ErrorClass::Type,
-        2 => ErrorClass::Range,
-        3 => ErrorClass::Reference,
-        4 => ErrorClass::Syntax,
+        0 => Any,
+        1 => TypeError,
+        2 => RangeError,
+        3 => ReferenceError,
+        4 => SyntaxError,
         _ => bail_internal!("unsupported Error constructor kind {code}"),
     })
 }

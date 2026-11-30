@@ -1,6 +1,6 @@
 //! Built-in methods whose arguments feed one intrinsic in source order.
 use super::super::*;
-use Argument::{Number, Padding, SearchString};
+use Argument::{Number, Padding};
 
 pub(super) enum Argument {
     Number(f64),
@@ -8,9 +8,8 @@ pub(super) enum Argument {
     Constant(f64),
     Dynamic,
     Missing,
-    SearchString,
     Padding,
-    Required(Kind, &'static str),
+    Text(&'static str),
 }
 
 pub(super) enum Return {
@@ -53,20 +52,10 @@ impl IntrinsicCall {
                     Some(expr) => builder.condition(ctx, expr)?,
                     None => builder.boolean(ctx, false),
                 },
-                SearchString => builder.typed_operand(
+                Argument::Text(description) => builder.typed_operand(
                     ctx,
-                    expr.ok_or_else(|| {
-                        Diagnostic::new(codes::TYPE_MISMATCH, "a search string is required")
-                    })?,
+                    expr.ok_or_else(|| diag!(codes::TYPE_MISMATCH, "{description} is required"))?,
                     Kind::String,
-                    "a search string",
-                )?,
-                Argument::Required(kind, description) => builder.typed_operand(
-                    ctx,
-                    expr.ok_or_else(|| {
-                        Diagnostic::new(codes::TYPE_MISMATCH, "a method argument is required")
-                    })?,
-                    *kind,
                     description,
                 )?,
                 Padding => match expr {

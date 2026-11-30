@@ -73,7 +73,7 @@ impl IrPotential {
                     .filter(|arg| crate::optional_value(ctx, arg.get_type(ctx)).is_some())
                     .count();
             }
-            for op in crate::aggregates::operations(ctx, &f) {
+            for (_, op) in crate::block_operations(ctx, &f) {
                 p.total_ops += 1;
                 p.cast_depth += op
                     .deref(ctx)
@@ -178,17 +178,19 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     bounds.add_pass(FnPass("reuse-unwraps", crate::unwraps::reuse_unwraps));
     bounds.add_pass(FnPass("prove-bounds", |root, ctx, analyses| {
         use pliron::graph::dominance::DomInfo;
-        analyses.get_analysis::<crate::facts::ProgramFacts>(root, ctx)?;
-        analyses.get_analysis::<DomInfo>(root, ctx)?;
-        let numeric = analyses
-            .try_get_analysis::<crate::facts::ProgramFacts>(root)
-            .expect("numeric analysis");
-        let mut dominance = analyses
-            .try_get_analysis_mut::<DomInfo>(root)
-            .expect("dominance");
         let mut result = PassResult::default();
-        result.ir_changed = crate::ranges::prove_bounds(root, ctx, &numeric, &mut dominance)?;
         result.set_preserved::<DomInfo>();
+        loop {
+            let (changed, retry) = {
+                let (facts, mut dom) = crate::facts::guards::analyses(root, ctx, analyses)?;
+                crate::ranges::prove_bounds(root, ctx, &facts, &mut dom)?
+            };
+            result.ir_changed |= changed;
+            if !retry {
+                break;
+            }
+            analyses.retain_preserved(&result);
+        }
         Ok(result)
     }));
     bounds.run(root, ctx, &mut analyses)?;

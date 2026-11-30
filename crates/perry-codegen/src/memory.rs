@@ -126,7 +126,7 @@ pub(super) fn explain_tiers(
         let mut sites = 0;
         let mut frames = 0;
         let mut leases = 0;
-        for op in perry_mir::operations(ctx, function) {
+        for (_, op) in perry_mir::block_operations(ctx, function) {
             leases += usize::from(state.leased.contains(&op));
             sites += usize::from(perry_mir::allocates(ctx, op));
             frames += usize::from(
@@ -152,24 +152,19 @@ impl FunctionLowering<'_, '_> {
         ctx: &mut Context,
         function: &pliron::builtin::ops::FuncOp,
     ) -> Result<()> {
-        use pliron::{
-            builtin::op_interfaces::{OneRegionInterface, OneResultInterface},
-            linked_list::ContainsLinkedList,
-        };
+        use pliron::builtin::op_interfaces::OneResultInterface;
         let mut bytes = 0;
-        for block in function.get_region(ctx).deref(ctx).iter(ctx) {
-            for op in block.deref(ctx).iter(ctx) {
-                if let Some(allocation) = Operation::get_op::<perry_mir::AllocOp>(op, ctx)
-                    && allocation.tier(ctx) == perry_mir::Tier::Frame
-                {
-                    let record = TypedHandle::<RecordType>::from_handle(
-                        allocation.get_result(ctx).get_type(ctx),
-                        ctx,
-                    )
-                    .to_diag(ctx)?;
-                    self.frame_slots.insert(op, bytes);
-                    bytes += self.state.record_layouts.get(ctx, record)?.size;
-                }
+        for (_, op) in perry_mir::block_operations(ctx, function) {
+            if let Some(allocation) = Operation::get_op::<perry_mir::AllocOp>(op, ctx)
+                && allocation.tier(ctx) == perry_mir::Tier::Frame
+            {
+                let record = TypedHandle::<RecordType>::from_handle(
+                    allocation.get_result(ctx).get_type(ctx),
+                    ctx,
+                )
+                .to_diag(ctx)?;
+                self.frame_slots.insert(op, bytes);
+                bytes += self.state.record_layouts.get(ctx, record)?.size;
             }
         }
         if bytes != 0 {

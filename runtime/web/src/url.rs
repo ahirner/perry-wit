@@ -189,12 +189,7 @@ pub(crate) extern "C" fn web_url_get(value: *mut u8, field: f64) -> *mut u8 {
         7 => host,
         8 => &host[..port],
         9 => host.get(port + 1..).unwrap_or_default(),
-        10 => {
-            let mut origin = Buffer::new();
-            origin.extend_from_slice(&href[..p.scheme + 3]);
-            origin.extend_from_slice(host);
-            return view(origin.as_slice());
-        }
+        10 => return super::join_bytes(&[&href[..p.scheme + 3], host]),
         _ => return from_static(perry_rt_sys::static_text!("")),
     })
 }

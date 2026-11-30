@@ -85,6 +85,9 @@ shrink.findLast((_v, _i, arr) => {
   return false;
 });
 console.log("find-last-shrink", shrinkCalls);
+const sparseWords: string[] = ["", "skip", "é", "猫"];
+delete sparseWords[1];
+console.log(sparseWords.join("💬"), sparseWords.join(undefined), sparseWords.join(""));
 console.log("copies", nums.toReversed().join(","), nums.join(","), nums.slice(1, -1).join(","), nums.slice(NaN).join(","), nums.slice(0, NaN).length, [1, 2, 3, 4].slice(-1.5).join(","), [1, 2, 3].reverse().join(","));
 const nested: number[][] = [[1, 2], [], [3]];
 console.log("flat", nested.flat().join(","));

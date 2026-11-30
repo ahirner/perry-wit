@@ -7,7 +7,7 @@ use perry_mir::DatePart;
 
 mod intrinsic;
 use intrinsic::{
-    Argument::{Constant, Dynamic, Missing, Number, Padding, Required, SearchString, Truthy},
+    Argument::{Constant, Dynamic, Missing, Number, Padding, Text, Truthy},
     IntrinsicCall, Return,
 };
 

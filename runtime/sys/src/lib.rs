@@ -524,6 +524,19 @@ impl Buffer {
         }
     }
 
+    pub fn join<'a>(parts: impl IntoIterator<Item = &'a [u8]>, separator: &[u8]) -> Self {
+        let mut result = Self::new();
+        for (index, part) in parts.into_iter().enumerate() {
+            if index != 0 && !separator.is_empty() {
+                result.extend_from_slice(separator);
+            }
+            if !part.is_empty() {
+                result.extend_from_slice(part);
+            }
+        }
+        result
+    }
+
     /// Create a buffer of repeated typed entries with unused capacity zeroed before tracing.
     ///
     /// # Safety

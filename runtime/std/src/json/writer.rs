@@ -24,9 +24,22 @@ pub(super) fn append_number(text: &mut Buffer, number: Number) {
 
 /// Append a JSON string literal, quotes included.
 pub(super) fn quote(text: &mut Buffer, bytes: &[u8]) {
-    text.push(b'"');
-    perry_rt_sys::json::quote_contents(bytes, |part| text.extend_from_slice(part));
-    text.push(b'"');
+    let prefix = perry_rt_sys::json::unescaped_prefix(bytes);
+    text.reserve(prefix.checked_add(2).expect("JSON string length overflow"));
+    let (out, _) = text.spare();
+    // The reservation covers both quotes and the prefix. Input strings never alias the output.
+    unsafe {
+        out.write(b'"');
+        core::ptr::copy_nonoverlapping(bytes.as_ptr(), out.add(1), prefix);
+        out.add(prefix + 1).write(b'"');
+    }
+    if prefix == bytes.len() {
+        text.advance(prefix + 2);
+    } else {
+        text.advance(prefix + 1);
+        perry_rt_sys::json::quote_contents(&bytes[prefix..], |part| text.extend_from_slice(part));
+        text.push(b'"');
+    }
 }
 
 /// Write a scalar JSON node (`Number`, `null`, `boolean`, `string`, or `BigInt` error).
@@ -87,7 +100,7 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
                     ARRAY | OBJECT if stack.is_full() => return false,
                     kind @ (ARRAY | OBJECT) => {
                         if kind == OBJECT {
-                            current = canonical(current);
+                            current = ordered_strings(current, false);
                         }
                         text.push(if kind == ARRAY { b'[' } else { b'{' });
                         stack.push(Open {

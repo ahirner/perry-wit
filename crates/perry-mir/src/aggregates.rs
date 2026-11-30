@@ -66,21 +66,25 @@ pub fn reachable_functions(
         .filter_map(entry)
         .filter_map(|name| by_name.get(&name).copied());
     let active = crate::reachable(roots, |func| {
-        operations(ctx, &func)
-            .into_iter()
-            .filter_map(|op| by_name.get(&crate::calls::callee(ctx, op)?).copied())
+        block_operations(ctx, &func)
+            .filter_map(|(_, op)| by_name.get(&crate::calls::callee(ctx, op)?).copied())
     });
     functions.retain(|func| active.contains(func));
     functions
 }
 
+pub fn block_operations<'c>(
+    ctx: &'c Context,
+    function: &FuncOp,
+) -> impl Iterator<Item = (Ptr<BasicBlock>, Ptr<Operation>)> + use<'c> {
+    function
+        .get_region(ctx)
+        .iter(ctx)
+        .flat_map(move |block| block.iter(ctx).map(move |op| (block, op)))
+}
+
 pub fn operations(ctx: &Context, function: &FuncOp) -> Vec<Ptr<Operation>> {
-    let region = function.get_region(ctx);
-    let mut operations = Vec::new();
-    for block in region.deref(ctx).iter(ctx) {
-        operations.extend(block.deref(ctx).iter(ctx));
-    }
-    operations
+    block_operations(ctx, function).map(|(_, op)| op).collect()
 }
 
 pub fn function_values<C: Default + Extend<Value>>(ctx: &Context, function: &FuncOp) -> C {

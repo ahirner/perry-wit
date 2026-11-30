@@ -70,8 +70,8 @@
   },
   {
     "workload": "bounded-http-exact (4 MiB)",
-    "bytes": 64810,
-    "core_bytes": 58452,
+    "bytes": 64736,
+    "core_bytes": 58378,
     "defined_functions": 143,
     "helper_functions": 135,
     "optimization": {
@@ -93,8 +93,8 @@
   },
   {
     "workload": "bounded-http-overflow",
-    "bytes": 64810,
-    "core_bytes": 58452,
+    "bytes": 64736,
+    "core_bytes": 58378,
     "defined_functions": 143,
     "helper_functions": 135,
     "optimization": {
@@ -116,8 +116,8 @@
   },
   {
     "workload": "unbounded-http-bytes (4 MiB)",
-    "bytes": 63598,
-    "core_bytes": 56516,
+    "bytes": 63524,
+    "core_bytes": 56442,
     "defined_functions": 152,
     "helper_functions": 141,
     "optimization": {

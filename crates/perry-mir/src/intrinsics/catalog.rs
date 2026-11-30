@@ -410,6 +410,7 @@ macro_rules! intrinsic_catalog {
                 StdStringReplace = "std_string_replace" [StringReplace = "string_replace" (String, String, String) -> (String), Pure, Atomic;];
                 StdStringReplaceAll = "std_string_replace_all" [StringReplaceAll = "string_replace_all" (String, String, String) -> (String), Pure, Atomic;];
                 StdStringSlice = "std_string_slice" [StringSlice = "string_slice" (String, Number, Number) -> (String), Pure, Atomic;];
+                StringArrayJoin = "std_string_array_join" [StringArrayJoin = "string_array_join" (StringArray, String) -> (String), Effectful, Atomic;];
                 StdStringSplit = "std_string_split" [StringSplit = "string_split" (String, String) -> (StringArray), Pure, Atomic;];
                 StdStringStartsWith = "std_string_starts_with" [StringStartsWith = "string_starts_with" (String, String, Number) -> (Bool), Pure, None;];
                 StdStringSubstring = "std_string_substring" [StringSubstring = "string_substring" (String, Number, Number) -> (String), Pure, Atomic;];

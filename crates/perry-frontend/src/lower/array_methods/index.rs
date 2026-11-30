@@ -17,10 +17,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         separator: Option<&'s Expr>,
     ) -> Result<Value> {
         let separator = match separator {
-            Some(expr) => self.dynamic_operand(ctx, expr)?,
-            None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
+            None | Some(Expr::Undefined) => self.string(ctx, ","),
+            Some(expr) => self.expression(ctx, expr)?,
         };
-        Ok(self.intrinsic(ctx, Intrinsic::JsonArrayJoin, vec![array, separator]))
+        let join = if array.get_type(ctx) == perry_mir::SignatureType::StringArray.canonical(ctx)
+            && separator.get_type(ctx).deref(ctx).is::<StringType>()
+        {
+            Intrinsic::StringArrayJoin
+        } else {
+            Intrinsic::JsonArrayJoin
+        };
+        Ok(self.intrinsic(ctx, join, vec![array, separator]))
     }
 
     fn normalize_slice_bound(

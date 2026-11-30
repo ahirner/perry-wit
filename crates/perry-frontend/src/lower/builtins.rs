@@ -94,23 +94,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         message: &'s Expr,
         options: &'s Expr,
     ) -> Result<Value> {
-        let error_class = match hir_compat::error_class(error_kind)? {
-            hir_compat::ErrorClass::Any => ErrorKind::Any,
-            hir_compat::ErrorClass::Type => ErrorKind::TypeError,
-            hir_compat::ErrorClass::Range => ErrorKind::RangeError,
-            hir_compat::ErrorClass::Reference => ErrorKind::ReferenceError,
-            hir_compat::ErrorClass::Syntax => ErrorKind::SyntaxError,
-        };
+        let error_class = hir_compat::error_class(error_kind)?;
         let message = self.string_operand(ctx, message)?;
         let options = self.expression(ctx, options)?;
         let cause = match kind(ctx, options)? {
             Kind::Record => FieldGetOp::new(ctx, options, "cause".into())
                 .ok()
                 .map(|op| self.emit_value(op, ctx)),
-            Kind::Json => {
-                let field = self.string(ctx, "cause");
-                Some(self.intrinsic(ctx, Intrinsic::JsonMember, vec![options, field]))
-            }
+            Kind::Json => Some(self.json_get(ctx, options, "cause")),
             _ => None,
         };
         let error = self.emit_value(ErrorNewOp::new(ctx, error_class, message), ctx);

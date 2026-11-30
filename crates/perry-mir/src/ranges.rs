@@ -42,14 +42,13 @@ use crate::{
 };
 use pliron::{
     builtin::{
-        op_interfaces::{OneOpdInterface, OneRegionInterface, OneResultInterface},
+        op_interfaces::{OneOpdInterface, OneResultInterface},
         ops::FuncOp,
         types::{FP64Type, IntegerType, Signedness},
     },
     context::{Context, Ptr},
     graph::dominance::DomInfo,
     irbuild::IRStatus,
-    linked_list::ContainsLinkedList,
     op::Op,
     operation::Operation,
     result::Result,
@@ -98,19 +97,16 @@ pub(crate) fn prove_bounds(
     ctx: &mut Context,
     numeric: &crate::facts::ProgramFacts,
     dominance: &mut DomInfo,
-) -> Result<IRStatus> {
+) -> Result<(IRStatus, bool)> {
+    let mut proved_store = false;
+    let mut deferred_read = false;
     let mut status = IRStatus::Unchanged;
     for function in functions(root, ctx) {
         let mut intervals = GuardedFacts::new(ctx, numeric, &function);
         let mut lengths = Vec::new();
         let mut accesses = Vec::new();
         let mut always_true = Vec::new();
-        let region = function.get_region(ctx);
-        for (block, op) in region
-            .deref(ctx)
-            .iter(ctx)
-            .flat_map(|block| block.deref(ctx).iter(ctx).map(move |op| (block, op)))
-        {
+        for (block, op) in crate::block_operations(ctx, &function) {
             if Operation::get_op::<ArrayLenOp>(op, ctx).is_some() {
                 lengths.push(op);
                 continue;
@@ -139,6 +135,7 @@ pub(crate) fn prove_bounds(
             };
             if crate::is_any::<(ArrayGetOp, ArrayPresentOp)>(ctx, op) {
                 if !numeric.array_is_dense(ctx, object) {
+                    deferred_read = true;
                     continue;
                 }
                 let array = TypedHandle::<ArrayType>::from_handle(object.get_type(ctx), ctx)?;
@@ -181,6 +178,7 @@ pub(crate) fn prove_bounds(
                                 && stable_length(ctx, numeric, &function, kind, read, op)
                         }));
             if proven {
+                proved_store |= Operation::is_op::<ArraySetOp>(op, ctx);
                 accesses.push((op, object, index, kind));
             }
         }
@@ -213,7 +211,7 @@ pub(crate) fn prove_bounds(
             }
         }
     }
-    Ok(status)
+    Ok((status, proved_store && deferred_read))
 }
 
 /// Array shrinking and byte detachment invalidate the length observed by a branch.
@@ -258,34 +256,23 @@ fn unchecked(
         Operation::erase(op, ctx);
         return Ok(());
     }
-    if kind == Object::String {
-        let read = IntrinsicOp::new(ctx, Intrinsic::StringCharAtIndex, vec![object, index])
-            .get_operation();
-        read.insert_before(ctx, op);
-        let mut character = read.deref(ctx).get_result(0);
-        let result = op.deref(ctx).get_result(0);
-        if crate::optional::optional_value(ctx, result.get_type(ctx)).is_some() {
-            let wrap = WrapOp::new(ctx, character);
-            wrap.get_operation().insert_before(ctx, op);
-            character = wrap.get_result(ctx);
-        }
-        result.replace_all_uses_with(ctx, &character);
-        Operation::erase(op, ctx);
-        return Ok(());
-    }
-    let read = if kind == Object::Bytes {
-        IntrinsicOp::new(ctx, Intrinsic::BytesAt, vec![object, index]).get_operation()
-    } else {
-        ArrayAtOp::new(ctx, object, index)?.get_operation()
+    let read_intrinsic = |ctx: &mut Context, intrinsic| {
+        IntrinsicOp::new(ctx, intrinsic, vec![object, index]).get_operation()
+    };
+    let read = match kind {
+        Object::Array => ArrayAtOp::new(ctx, object, index)?.get_operation(),
+        Object::Bytes => read_intrinsic(ctx, Intrinsic::BytesAt),
+        Object::String => read_intrinsic(ctx, Intrinsic::StringCharAtIndex),
     };
     read.insert_before(ctx, op);
-    let element = read.deref(ctx).get_result(0);
-    let wrap = WrapOp::new(ctx, element);
-    let wrap_op = wrap.get_operation();
-    wrap_op.insert_before(ctx, op);
-    let wrapped = wrap.get_result(ctx);
     let result = op.deref(ctx).get_result(0);
-    result.replace_all_uses_with(ctx, &wrapped);
+    let mut value = read.deref(ctx).get_result(0);
+    if crate::optional::optional_value(ctx, result.get_type(ctx)).is_some() {
+        let wrap = WrapOp::new(ctx, value);
+        wrap.get_operation().insert_before(ctx, op);
+        value = wrap.get_result(ctx);
+    }
+    result.replace_all_uses_with(ctx, &value);
     Operation::erase(op, ctx);
     Ok(())
 }

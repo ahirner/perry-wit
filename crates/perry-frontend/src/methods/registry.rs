@@ -82,11 +82,11 @@ macro_rules! method_catalog {
                 StringPadEnd "padEnd" Always Method [args:rest] => intrinsic(StringPadEnd, args, [Number(0.0), Padding], Value), "accepts method arguments";
                 StringSlice "slice" Always Method [args:rest] => intrinsic(StringSlice, args, [Number(0.0), Number(f64::INFINITY)], Value), "accepts method arguments";
                 StringSubstring "substring" Upstream Method [args:rest] => intrinsic(StringSubstring, args, [Number(0.0), Number(f64::INFINITY)], Value), "accepts method arguments";
-                StringIndexOf "indexOf" Upstream Method [args:rest] => intrinsic(StringIndexOf, args, [SearchString, Number(0.0)], Value), "accepts method arguments";
-                StringLastIndexOf "lastIndexOf" Always Method [args:rest] => intrinsic(StringLastIndexOf, args, [SearchString, Number(f64::INFINITY)], Value), "accepts method arguments";
-                StringIncludes "includes" Always Method [args:rest] => intrinsic(StringIndexOf, args, [SearchString, Number(0.0)], Found), "accepts method arguments";
-                StringStartsWith "startsWith" Upstream Method [args:rest] => intrinsic(StringStartsWith, args, [SearchString, Number(0.0)], Value), "accepts method arguments";
-                StringEndsWith "endsWith" Upstream Method [args:rest] => intrinsic(StringEndsWith, args, [SearchString, Number(f64::INFINITY)], Value), "accepts method arguments";
+                StringIndexOf "indexOf" Upstream Method [args:rest] => intrinsic(StringIndexOf, args, [Text("a search string"), Number(0.0)], Value), "accepts method arguments";
+                StringLastIndexOf "lastIndexOf" Always Method [args:rest] => intrinsic(StringLastIndexOf, args, [Text("a search string"), Number(f64::INFINITY)], Value), "accepts method arguments";
+                StringIncludes "includes" Always Method [args:rest] => intrinsic(StringIndexOf, args, [Text("a search string"), Number(0.0)], Found), "accepts method arguments";
+                StringStartsWith "startsWith" Upstream Method [args:rest] => intrinsic(StringStartsWith, args, [Text("a search string"), Number(0.0)], Value), "accepts method arguments";
+                StringEndsWith "endsWith" Upstream Method [args:rest] => intrinsic(StringEndsWith, args, [Text("a search string"), Number(f64::INFINITY)], Value), "accepts method arguments";
                 StringTrim "trim" Upstream Method [args:rest] => intrinsic(StringTrim, args, [], Value), "accepts method arguments";
                 StringTrimStart "trimStart" | "trimLeft" Always Method [args:rest] => intrinsic(StringTrimStart, args, [], Value), "accepts method arguments";
                 StringTrimEnd "trimEnd" | "trimRight" Always Method [args:rest] => intrinsic(StringTrimEnd, args, [], Value), "accepts method arguments";
@@ -178,8 +178,8 @@ macro_rules! method_catalog {
                 UrlString "toString" | "toJSON" Upstream Method [args:rest] => intrinsic(UrlGet, args, [Constant(0.0)], Value), "accepts method arguments";
             }
             Receiver::Value(Kind::SearchParams), "method" {
-                SearchParamsGet "get" Upstream Method [name] => intrinsic(ParamsGet, [name], [SearchString], Value), "needs a name";
-                SearchParamsGetAll "getAll" Upstream Method [name] => intrinsic(ParamsGetAll, [name], [SearchString], Value), "needs a name";
+                SearchParamsGet "get" Upstream Method [name] => intrinsic(ParamsGet, [name], [Text("a search string")], Value), "needs a name";
+                SearchParamsGetAll "getAll" Upstream Method [name] => intrinsic(ParamsGetAll, [name], [Text("a search string")], Value), "needs a name";
                 SearchParamsAppend "append" -> [] Upstream Method [name, value] => value(search_params_append(name, value)), "needs a name and value";
             }
             Receiver::Value(Kind::Abort), "method" {
@@ -239,11 +239,11 @@ macro_rules! method_catalog {
                 TemporalSubtract "subtract" -> Receiver Upstream Method [duration, options:optional] => optional(temporal_add(duration, options, true)), "takes a duration object and optional options";
             }
             Receiver::Value(Kind::Headers), "Headers" {
-                HeadersAppend "append" Upstream Method [name, value] => intrinsic(HeadersAppend, [name, value], [Required(Kind::String, "a string"), Required(Kind::String, "a string")], Undefined), "requires 2 string arguments";
-                HeadersSet "set" Upstream Method [name, value] => intrinsic(HeadersSet, [name, value], [Required(Kind::String, "a string"), Required(Kind::String, "a string")], Undefined), "requires 2 string arguments";
-                HeadersDelete "delete" Upstream Method [name] => intrinsic(HeadersDelete, [name], [Required(Kind::String, "a string")], Undefined), "requires 1 string arguments";
-                HeadersGet "get" Upstream Method [name] => intrinsic(HeadersGet, [name], [Required(Kind::String, "a string")], Value), "requires 1 string arguments";
-                HeadersHas "has" Upstream Method [name] => intrinsic(HeadersHas, [name], [Required(Kind::String, "a string")], Value), "requires 1 string arguments";
+                HeadersAppend "append" Upstream Method [name, value] => intrinsic(HeadersAppend, [name, value], [Text("a string"), Text("a string")], Undefined), "requires 2 string arguments";
+                HeadersSet "set" Upstream Method [name, value] => intrinsic(HeadersSet, [name, value], [Text("a string"), Text("a string")], Undefined), "requires 2 string arguments";
+                HeadersDelete "delete" Upstream Method [name] => intrinsic(HeadersDelete, [name], [Text("a string")], Undefined), "requires 1 string arguments";
+                HeadersGet "get" Upstream Method [name] => intrinsic(HeadersGet, [name], [Text("a string")], Value), "requires 1 string arguments";
+                HeadersHas "has" Upstream Method [name] => intrinsic(HeadersHas, [name], [Text("a string")], Value), "requires 1 string arguments";
             }
             Receiver::Value(Kind::Response), "Response" {
                 ResponseStatus "status" Upstream Property [] => intrinsic(ResponseStatus), "takes no arguments";

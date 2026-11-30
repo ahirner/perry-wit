@@ -11,7 +11,6 @@ use pliron::{
     },
     context::{Context, Ptr},
     graph::traversals::region::sccs_in_topological_order,
-    linked_list::ContainsLinkedList,
     op::{Op, op_cast},
     operation::Operation,
     result::Result,
@@ -319,112 +318,110 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
             .filter(|component| component.is_cyclic)
             .flat_map(|component| component.nodes)
             .collect();
-        for block in function.get_region(ctx).deref(ctx).iter(ctx) {
-            for op in block.deref(ctx).iter(ctx) {
-                let callee = callee(ctx, op);
-                let target = callee.as_ref().and_then(|name| indices.get(name)).copied();
-                if crate::exceptions::is_handled(ctx, op) {
-                    local[index].handled.insert(op);
-                }
-                let kind = OperationKind::classify(ctx, op);
-                let allocation = allocation(ctx, op);
-                let intrinsic = match kind {
-                    OperationKind::Intrinsic(i) => Some(i),
-                    _ => None,
+        for (block, op) in crate::block_operations(ctx, function) {
+            let callee = callee(ctx, op);
+            let target = callee.as_ref().and_then(|name| indices.get(name)).copied();
+            if crate::exceptions::is_handled(ctx, op) {
+                local[index].handled.insert(op);
+            }
+            let kind = OperationKind::classify(ctx, op);
+            let allocation = allocation(ctx, op);
+            let intrinsic = match kind {
+                OperationKind::Intrinsic(i) => Some(i),
+                _ => None,
+            };
+            let call = kind
+                == OperationKind::Call {
+                    asynchronous: false,
                 };
-                let call = kind
-                    == OperationKind::Call {
-                        asynchronous: false,
-                    };
-                let async_call = kind == OperationKind::Call { asynchronous: true };
-                let wait = kind == OperationKind::Await;
-                let foreign = matches!(kind, OperationKind::Foreign(_));
-                if atomic {
-                    let closed = callee.is_none()
-                        || target.is_some_and(|i| local[i].effects.atomic_construction);
-                    let unsafe_effect =
-                        allocation == Allocation::Conservative || async_call || wait || foreign;
-                    if !closed || unsafe_effect {
-                        let operation = intrinsic.map_or_else(
-                            || Operation::get_opid(op, ctx).to_string(),
-                            |i| i.name().to_owned(),
-                        );
-                        return pliron::verify_err!(
-                            Operation::get_op_dyn(op, ctx).loc(ctx),
-                            AtomicConstructionError {
-                                function: names[index].to_string(),
-                                operation
-                            }
-                        );
-                    }
+            let async_call = kind == OperationKind::Call { asynchronous: true };
+            let wait = kind == OperationKind::Await;
+            let foreign = matches!(kind, OperationKind::Foreign(_));
+            if atomic {
+                let closed = callee.is_none()
+                    || target.is_some_and(|i| local[i].effects.atomic_construction);
+                let unsafe_effect =
+                    allocation == Allocation::Conservative || async_call || wait || foreign;
+                if !closed || unsafe_effect {
+                    let operation = intrinsic.map_or_else(
+                        || Operation::get_opid(op, ctx).to_string(),
+                        |i| i.name().to_owned(),
+                    );
+                    return pliron::verify_err!(
+                        Operation::get_op_dyn(op, ctx).loc(ctx),
+                        AtomicConstructionError {
+                            function: names[index].to_string(),
+                            operation
+                        }
+                    );
                 }
-                let writes_record = matches!(kind, OperationKind::Mutate(Mutation::Field { .. }));
-                effects.writes_record |= writes_record;
-                effects.writes_state |= matches!(kind, OperationKind::Mutate(_)) || foreign;
-                effects.shrinks_arrays |= kind == OperationKind::Mutate(Mutation::Truncate);
-                effects.writes_operands |= writes_operands(ctx, op, kind);
-                let operation = op.deref(ctx);
-                effects.task_state |= intrinsic
-                    .is_some_and(|i| i.policy().effect != crate::intrinsics::ServiceEffect::Pure)
-                    || operation
-                        .operands()
-                        .chain(operation.results())
-                        .any(|value| {
-                            crate::types::is_reference(ctx, value.get_type(ctx))
-                                && value
-                                    .defining_op()
-                                    .is_none_or(|def| !Operation::is_op::<StringConstOp>(def, ctx))
-                        });
-                if !call && !wait && crate::intrinsics::may_throw(ctx, op) {
-                    let escapes = !Operation::get_op::<crate::UnwrapOp>(op, ctx)
-                        .is_some_and(|unwrap| unwrap.proven_present(ctx));
-                    effects.failure = local[index].fail(effects.failure, op, escapes);
+            }
+            let writes_record = matches!(kind, OperationKind::Mutate(Mutation::Field { .. }));
+            effects.writes_record |= writes_record;
+            effects.writes_state |= matches!(kind, OperationKind::Mutate(_)) || foreign;
+            effects.shrinks_arrays |= kind == OperationKind::Mutate(Mutation::Truncate);
+            effects.writes_operands |= writes_operands(ctx, op, kind);
+            let operation = op.deref(ctx);
+            effects.task_state |= intrinsic
+                .is_some_and(|i| i.policy().effect != crate::intrinsics::ServiceEffect::Pure)
+                || operation
+                    .operands()
+                    .chain(operation.results())
+                    .any(|value| {
+                        crate::types::is_reference(ctx, value.get_type(ctx))
+                            && value
+                                .defining_op()
+                                .is_none_or(|def| !Operation::is_op::<StringConstOp>(def, ctx))
+                    });
+            if !call && !wait && crate::intrinsics::may_throw(ctx, op) {
+                let escapes = !Operation::get_op::<crate::UnwrapOp>(op, ctx)
+                    .is_some_and(|unwrap| unwrap.proven_present(ctx));
+                effects.failure = local[index].fail(effects.failure, op, escapes);
+            }
+            effects.unhandled_await |= wait && !local[index].handled.contains(&op);
+            let allocates = allocation != Allocation::None || async_call;
+            effects.allocates |= allocates;
+            if cyclic_blocks.contains(&block) {
+                effects.repeated_allocations |= allocates;
+                if callee.is_some() {
+                    local[index].loop_calls.insert(op);
                 }
-                effects.unhandled_await |= wait && !local[index].handled.contains(&op);
-                let allocates = allocation != Allocation::None || async_call;
-                effects.allocates |= allocates;
-                if cyclic_blocks.contains(&block) {
-                    effects.repeated_allocations |= allocates;
-                    if callee.is_some() {
-                        local[index].loop_calls.insert(op);
-                    }
-                }
-                effects.may_collect |= !atomic && allocation != Allocation::None;
-                effects.may_suspend |= wait || async_call;
-                effects.may_reenter |= foreign;
-                effects.host_work |= kind == OperationKind::Foreign(crate::foreign::Phase::Start)
-                    || kind == OperationKind::Timer
-                    || intrinsic.is_some()
-                        && operation.results().any(|value| {
-                            value
-                                .get_type(ctx)
-                                .deref(ctx)
-                                .is::<crate::types::PromiseType>()
-                        });
-                effects.unknown_helper_bound |= foreign
-                    || intrinsic.is_some_and(|i| i.policy().allocation == Allocation::Conservative)
-                    || matches!(kind, OperationKind::Stringify | OperationKind::JsonDecode);
-                if let Some(target) = target {
-                    callees[index].push(target);
-                } else if callee.is_some() {
-                    // An unknown callee may do anything but break atomic construction.
-                    effects = Effects {
-                        allocates: true,
-                        may_collect: true,
-                        may_suspend: true,
-                        may_reenter: true,
-                        host_work: true,
-                        writes_record: true,
-                        writes_state: true,
-                        shrinks_arrays: true,
-                        writes_operands: true,
-                        task_state: true,
-                        unknown_helper_bound: true,
-                        ..effects
-                    };
-                    if call {
-                        effects.failure = local[index].fail(effects.failure, op, true);
-                    }
+            }
+            effects.may_collect |= !atomic && allocation != Allocation::None;
+            effects.may_suspend |= wait || async_call;
+            effects.may_reenter |= foreign;
+            effects.host_work |= kind == OperationKind::Foreign(crate::foreign::Phase::Start)
+                || kind == OperationKind::Timer
+                || intrinsic.is_some()
+                    && operation.results().any(|value| {
+                        value
+                            .get_type(ctx)
+                            .deref(ctx)
+                            .is::<crate::types::PromiseType>()
+                    });
+            effects.unknown_helper_bound |= foreign
+                || intrinsic.is_some_and(|i| i.policy().allocation == Allocation::Conservative)
+                || matches!(kind, OperationKind::Stringify | OperationKind::JsonDecode);
+            if let Some(target) = target {
+                callees[index].push(target);
+            } else if callee.is_some() {
+                // An unknown callee may do anything but break atomic construction.
+                effects = Effects {
+                    allocates: true,
+                    may_collect: true,
+                    may_suspend: true,
+                    may_reenter: true,
+                    host_work: true,
+                    writes_record: true,
+                    writes_state: true,
+                    shrinks_arrays: true,
+                    writes_operands: true,
+                    task_state: true,
+                    unknown_helper_bound: true,
+                    ..effects
+                };
+                if call {
+                    effects.failure = local[index].fail(effects.failure, op, true);
                 }
             }
         }
