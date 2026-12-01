@@ -697,6 +697,9 @@ export function run() {
  if(JSON.stringify({a:1,b:2}, (key,value) => key === "b" ? 4 : value) !== '{"a":1,"b":4}') return 9;
  if(JSON.stringify({"1":1,"2":2,a:3}, [2,"a",1,2]) !== '{"2":2,"a":3,"1":1}') return 10;
  if(JSON.stringify([1,2], []) !== '[1,2]') return 11;
+ const parsed:any = JSON.parse('{"a":[1,{"b":2},"x"],"c":3}');
+ if(JSON.stringify(parsed, (key,value) => key === "c" ? undefined : value) !== '{"a":[1,{"b":2},"x"]}') return 11;
+ if(JSON.stringify(parsed, JSON.parse('["a","b","a"]')) !== '{"a":[1,{"b":2},"x"]}') return 11;
  const dictionary:Record<string,string> = {a:"A",b:"B"};
  if(JSON.stringify(dictionary,["b"]) !== '{"b":"B"}') return 12;
  const tuple:[number,string] = [1,"one"];
