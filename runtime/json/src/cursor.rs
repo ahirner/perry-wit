@@ -277,7 +277,7 @@ pub(crate) unsafe extern "C" fn json_cursor_key(
                     .last()
                     .map_or(core::ptr::null_mut(), |up| up.archetype);
                 // SAFETY: archetypes are layouts of graphs this cursor finished.
-                frame.graph = unsafe { object::building(archetype) };
+                frame.graph = unsafe { object::building(archetype, core::ptr::null_mut()) };
                 while frame.order != 0 {
                     let field = (frame.order & 15) - 1;
                     // A compiled field name is a string, so it is its own key node.

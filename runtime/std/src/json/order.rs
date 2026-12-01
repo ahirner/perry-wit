@@ -1,7 +1,6 @@
 //! Record headers carry compact field order or a graph retaining interleaved extra keys.
 use super::{
-    Entry, address, members, new_node, node, pointer, set_word, std_json_assign, string_bytes,
-    string_node, word,
+    Entry, address, members, new_node, node, pointer, set_word, std_json_assign, string_bytes, word,
 };
 use perry_rt_sys::json::{
     PACKED_FIELDS, PROTOTYPE_OFFSET, append_field, field_index, field_name, key_cmp, kind::OBJECT,
@@ -97,8 +96,7 @@ pub(super) unsafe fn order_graph(native: *mut u8, table: *const u32, count: u32)
         }
         let graph = new_node(OBJECT);
         for index in native_fields(native, count) {
-            let key = crate::runtime::bytes(field_name(table, count, index));
-            native_member(graph, string_node(key));
+            native_member(graph, field_name(table, count, index));
         }
         graph
     }
@@ -170,7 +168,6 @@ pub(crate) unsafe extern "C" fn std_json_record_field(
             return;
         }
         let graph = perry_rt_sys::json::object::copy(graph);
-        let key = string_node(name);
         if present == 0 {
             super::properties::std_json_delete(graph, key);
         } else {

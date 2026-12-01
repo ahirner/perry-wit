@@ -180,6 +180,7 @@ macro_rules! intrinsic_catalog {
                 JsonClosure = "std_json_closure" [JsonClosure = "json_closure" (Index, Reference, Index, Json, Index) -> (Json), Effectful, Atomic;];
                 JsonConstructReceiver = "std_json_construct_receiver" [JsonConstructReceiver = "json_construct_receiver" (Json) -> (Json), Throws, Conservative;];
                 JsonConstructResult = "std_json_construct_result" [JsonConstructResult = "json_construct_result" (Json, Json) -> (Json), Pure, None;];
+                JsonConstructFinish = "std_json_construct_finish" [JsonConstructFinish = "json_construct_finish" (Json, Json) -> (), Effectful, Conservative;];
                 JsonHasProperty = "std_json_has_property" [JsonHasProperty = "json_has_property" (Json, Json, Bool) -> (Bool), Throws, Conservative;];
                 JsonPropertyWrite = "std_json_property_write" [JsonPropertyWrite = "json_property_write" (Json, Json, Json, Bool) -> (Json), Throws, Conservative;];
                 JsonPropertyRead = "std_json_property_read" [JsonPropertyRead = "json_property_read" (Json, Json, Bool) -> (Json), Throws, Conservative;];

@@ -111,6 +111,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mode = self.boolean(ctx, construct);
         let index = self.intrinsic(ctx, Intrinsic::JsonFunctionIndex, vec![callee, mode]);
         let argc = self.array_length(ctx, packed);
+        // `new` creates the receiver; a super call constructs one already begun.
+        let creates = construct && receiver.is_none();
         let receiver = match receiver {
             Some(value) => self.box_json(ctx, value),
             None if construct => {
@@ -126,6 +128,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 None,
             )?
             .ok_or_else(|| internal!("missing dynamic result"))?;
+        if creates {
+            self.intrinsic_void(ctx, Intrinsic::JsonConstructFinish, vec![callee, receiver]);
+        }
         Ok(if construct {
             self.intrinsic(ctx, Intrinsic::JsonConstructResult, vec![value, receiver])
         } else {

@@ -30,6 +30,44 @@ pub fn node(address: u32) -> *mut u8 {
     address as usize as *mut u8
 }
 
+/// A string node naming a property the runtime installs, shared by every object instead of
+/// allocated per use. It is no [ATOM]: a module's compiled atom of the same name is another node.
+#[repr(transparent)]
+pub struct StaticKey(core::cell::UnsafeCell<crate::layout::string::Header>);
+
+// SAFETY: the single guest thread owns the runtime; reads only update the header's cursors.
+unsafe impl Sync for StaticKey {}
+
+impl StaticKey {
+    const fn new(name: &'static str) -> Self {
+        Self(core::cell::UnsafeCell::new(
+            crate::layout::string::Header::new(
+                name.as_ptr().cast_mut(),
+                name.len() as u32,
+                perry_abi::utf8::scalars_length(name.as_bytes()),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                0,
+            ),
+        ))
+    }
+
+    pub fn node(&'static self) -> *mut u8 {
+        self.0.get().cast()
+    }
+}
+
+/// Property names the runtime installs.
+pub mod keys {
+    use super::StaticKey;
+    pub static CONSTRUCTOR: StaticKey = StaticKey::new("constructor");
+    pub static GLOBAL_THIS: StaticKey = StaticKey::new("globalThis");
+    pub static LENGTH: StaticKey = StaticKey::new("length");
+    pub static PROTOTYPE: StaticKey = StaticKey::new("prototype");
+    pub static TAG: StaticKey = StaticKey::new("tag");
+    pub static VAL: StaticKey = StaticKey::new("val");
+}
+
 pub fn address(node: *mut u8) -> u32 {
     node as usize as u32
 }
@@ -40,7 +78,13 @@ pub fn new_node(kind: u32) -> *mut u8 {
     use self::kind::*;
     let shape: &'static [u32] = match kind {
         STRING => &[0, 1, 8],
-        FUNCTION => &[0, 2, 16, function::PROPERTIES as u32],
+        FUNCTION => &[
+            0,
+            3,
+            function::ENVIRONMENT as u32,
+            function::PROPERTIES as u32,
+            function::ARCHETYPE as u32,
+        ],
         OBJECT => return object::new_object(core::ptr::null_mut()),
         ARRAY => return object::container(ARRAY, 0),
         EXCEPTION | VIEW | BIGINT | MEMBER | SYMBOL => &[0, 2, 8, 16],

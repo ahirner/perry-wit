@@ -3,7 +3,7 @@ use core::ptr::{NonNull, null_mut};
 use core::sync::atomic::{AtomicPtr, Ordering::Relaxed};
 pub(super) use perry_rt_sys::json::object::{Key, Name};
 use perry_rt_sys::json::{
-    PROTOTYPE_OFFSET,
+    PROTOTYPE_OFFSET, keys,
     member::{self, ACCESSOR, ENUMERABLE, NATIVE_FIELD, PERMANENT, READ_ONLY},
     object::{self, Member},
 };
@@ -124,7 +124,7 @@ pub(crate) unsafe extern "C" fn std_json_install_prototypes(
         set_word(object, PROTOTYPE_OFFSET, address(new_node(NULL)));
     }
     let global = new_node(OBJECT);
-    put_member(global, string_node(b"globalThis"), global, 0);
+    put_member(global, keys::GLOBAL_THIS.node(), global, 0);
     let proto = |name| builtin_prototype(unsafe { crate::runtime::bytes(name) });
     std_json_set_prototype(proto(child), proto(parent));
     global
@@ -142,14 +142,8 @@ pub(crate) unsafe extern "C" fn std_json_install_builtin(
     let object = if home.is_empty() {
         if unsafe { word(value, function::CONSTRUCTIBLE) } != 0 {
             let proto = builtin_prototype(string_bytes(name));
-            std_json_define(
-                value,
-                string_node(b"prototype"),
-                proto,
-                null_mut(),
-                PERMANENT,
-            );
-            put_member(proto, string_node(b"constructor"), value, 0);
+            std_json_define(value, keys::PROTOTYPE.node(), proto, null_mut(), PERMANENT);
+            put_member(proto, keys::CONSTRUCTOR.node(), value, 0);
         }
         global
     } else if let Some(name) = home.strip_suffix(b".prototype") {

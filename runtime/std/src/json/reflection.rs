@@ -3,7 +3,7 @@ use super::*;
 use core::ptr::null_mut;
 use perry_rt_sys::static_text;
 use perry_rt_sys::{
-    json::{function, kind::*},
+    json::{function, keys, kind::*},
     layout::{descriptor, exception::*},
     number::Number,
 };
@@ -54,7 +54,7 @@ pub(crate) extern "C" fn std_json_to_object(value: Json) -> Json {
         }
         properties::put_member(
             object,
-            string_node(b"length"),
+            keys::LENGTH.node(),
             std_json_from_number(f64::from(len)),
             member::READ_ONLY | member::PERMANENT,
         );
@@ -209,15 +209,15 @@ pub(super) fn function_properties(value: Json, prototype: Json) -> Json {
         let object = new_node(OBJECT);
         set_word(value, function::PROPERTIES, address(object));
         let length = std_json_from_number(f64::from(word(value, function::LENGTH)));
-        properties::put_member(object, string_node(b"length"), length, member::READ_ONLY);
+        properties::put_member(object, keys::LENGTH.node(), length, member::READ_ONLY);
         if word(value, function::CONSTRUCTIBLE) != 0 {
             let proto = if prototype.is_null() {
                 new_node(OBJECT)
             } else {
                 prototype
             };
-            properties::put_member(object, string_node(b"prototype"), proto, 0);
-            properties::put_member(proto, string_node(b"constructor"), value, 0);
+            properties::put_member(object, keys::PROTOTYPE.node(), proto, 0);
+            properties::put_member(proto, keys::CONSTRUCTOR.node(), value, 0);
         }
         object
     }
@@ -231,7 +231,22 @@ pub(crate) extern "C" fn std_json_construct_receiver(callee: Json) -> Json {
     }
     let properties = properties::storage(callee);
     let prototype = object_member(properties, b"prototype");
-    properties::new_object(std_json_construct_result(prototype, null_mut()))
+    let prototype = std_json_construct_result(prototype, null_mut());
+    // SAFETY: a function's archetype is null or a shared layout, and the prototype an object.
+    unsafe { object::building(pointer(callee, function::ARCHETYPE), prototype) }
+}
+
+/// After the outermost constructor of `new callee` returned: the receiver's layout, shared,
+/// becomes the archetype the next instance follows.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_construct_finish(callee: Json, receiver: Json) {
+    if tag(callee) == FUNCTION && tag(receiver) == OBJECT {
+        // SAFETY: a live object begun by `std_json_construct_receiver` and a live function.
+        unsafe {
+            let archetype = object::finish(receiver);
+            set_word(callee, function::ARCHETYPE, address(archetype));
+        }
+    }
 }
 
 #[unsafe(no_mangle)]

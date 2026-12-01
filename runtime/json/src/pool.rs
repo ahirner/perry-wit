@@ -220,7 +220,7 @@ impl GraphStorage for Pooled<'_> {
         let shape = *self.shapes.at(depth);
         Ok(if object {
             // SAFETY: archetypes are layouts of objects this parse finished.
-            unsafe { object::building(shape.archetype) }
+            unsafe { object::building(shape.archetype, core::ptr::null_mut()) }
         } else {
             object::with_capacity(shape.length)
         } as usize)

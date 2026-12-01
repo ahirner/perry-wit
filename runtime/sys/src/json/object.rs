@@ -1,8 +1,9 @@
 //! Objects as an archetype layout plus their own slots, and arrays as an element array.
 //!
 //! An `OBJECT` node points to a layout of its keys and to a slot array of its values. Objects
-//! built alike share one immutable layout (an archetype); the first key or attribute change
-//! gives an object its own copy. Layout entries are in ECMAScript property order: array-index
+//! built alike share one immutable layout (an archetype): sibling objects of a parsed document,
+//! and instances of one constructor, which begin from the layout of its previous instance. The
+//! first key or attribute change gives an object its own copy. Layout entries are in ECMAScript property order: array-index
 //! keys ascending, then string keys, then symbol keys, each in creation order. Every key appears
 //! once, so lookup stops at the first match. An `ARRAY` node points to its element array, where
 //! a hole is the static `ABSENT` node. Parents hold children only through these traced arrays,
@@ -370,6 +371,9 @@ unsafe fn position(layout: *mut u8, count: u32, key: Key) -> u32 {
 /// node; `value` is a live node or null.
 pub unsafe fn insert(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8) -> Member {
     unsafe {
+        if let Some(member) = follow(object, key, attributes, value) {
+            return member;
+        }
         let layout = own_layout(object, 1);
         let count = word(object, COUNT);
         let name = Name::of(key);
@@ -460,19 +464,46 @@ pub unsafe fn put(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8
     }
 }
 
-/// Begin an object built member by member, following `archetype` while its keys arrive in the
-/// archetype's order.
+/// Begin an object with `prototype`, built member by member, following `archetype` while its
+/// keys arrive in the archetype's order.
 ///
 /// # Safety
-/// `archetype` is null or a live shared layout.
-pub unsafe fn building(archetype: *mut u8) -> *mut u8 {
+/// `archetype` is null or a live shared layout; `prototype` is null or a live object.
+pub unsafe fn building(archetype: *mut u8, prototype: *mut u8) -> *mut u8 {
     if archetype.is_null() {
-        return new_object(core::ptr::null_mut());
+        return new_object(prototype);
     }
     unsafe {
         let object = container(OBJECT, word(archetype, 0));
         set_word(object, LAYOUT, address(archetype));
+        set_word(object, super::PROTOTYPE_OFFSET, address(prototype));
         object
+    }
+}
+
+/// Add `key` as the next member of an object begun with [building] when the archetype names it
+/// next with the same attributes: only its slot fills, and the layout stays shared.
+///
+/// # Safety
+/// As [insert].
+unsafe fn follow(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8) -> Option<Member> {
+    unsafe {
+        let count = word(object, COUNT);
+        let layout = pointer(object, LAYOUT);
+        if layout.is_null() || word(layout, 8) & SHARED == 0 || count >= word(layout, 0) {
+            return None;
+        }
+        let at = HEADER + 8 * count as usize;
+        let stored = pointer(layout, at + 4);
+        let flags = |bits: u32| bits & 0x3f & !member::SYMBOL_KEY;
+        if !(stored == key || Key::of(key).names(stored))
+            || flags(word(layout, at)) != flags(attributes)
+        {
+            return None;
+        }
+        set_word(pointer(object, SLOTS), 4 * count as usize, address(value));
+        set_word(object, COUNT, count + 1);
+        Some(Member(count))
     }
 }
 
@@ -483,19 +514,9 @@ pub unsafe fn building(archetype: *mut u8) -> *mut u8 {
 /// As [put]; an object following an archetype is unfinished.
 pub unsafe fn build(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8) {
     unsafe {
-        let count = word(object, COUNT);
-        let layout = pointer(object, LAYOUT);
-        if !layout.is_null() && word(layout, 8) & SHARED != 0 && count < word(layout, 0) {
-            let stored = pointer(layout, HEADER + 8 * count as usize + 4);
-            if (stored == key || Key::of(key).names(stored))
-                && word(layout, HEADER + 8 * count as usize) & 0x3f == attributes & 0x3f
-            {
-                set_word(pointer(object, SLOTS), 4 * count as usize, address(value));
-                set_word(object, COUNT, count + 1);
-                return;
-            }
+        if follow(object, key, attributes, value).is_none() {
+            put(object, key, attributes, value);
         }
-        put(object, key, attributes, value);
     }
 }
 

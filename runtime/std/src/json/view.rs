@@ -2,7 +2,7 @@
 use super::*;
 use crate::runtime::{Buffer, bytes};
 use core::ptr::null_mut;
-use perry_rt_sys::json::METADATA;
+use perry_rt_sys::json::{METADATA, keys};
 use perry_rt_sys::layout::{array, descriptor as d, record, variant};
 
 fn read_slot(origin: *mut u8, offset: u32, schema: *mut u8) -> *mut u8 {
@@ -149,7 +149,7 @@ pub(crate) unsafe extern "C" fn std_json_array_push(array: *mut u8, args: &array
         if schema.is_none() && word(array, 0) != ARRAY {
             properties::std_json_property_write(
                 array,
-                string_node(b"length"),
+                keys::LENGTH.node(),
                 std_json_from_number(length),
                 false,
             );
@@ -391,9 +391,9 @@ pub(super) unsafe fn key_graph(value: Json) -> *mut u8 {
                     return null_mut();
                 };
                 let graph = new_node(OBJECT);
-                append(graph, null_mut(), string_node(b"tag"));
+                append(graph, null_mut(), keys::TAG.node());
                 if word(case, 4) != 0 {
-                    append(graph, null_mut(), string_node(b"val"));
+                    append(graph, null_mut(), keys::VAL.node());
                 }
                 let extra = variant_graph(origin, schema);
                 for entry in members(extra) {
