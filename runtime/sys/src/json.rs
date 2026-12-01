@@ -41,14 +41,8 @@ pub fn new_node(kind: u32) -> *mut u8 {
     let shape: &'static [u32] = match kind {
         STRING => &[0, 1, 8],
         FUNCTION => &[0, 2, 16, function::PROPERTIES as u32],
-        OBJECT => &[
-            0,
-            3,
-            object::LAYOUT as u32,
-            PROTOTYPE_OFFSET as u32,
-            object::SLOTS as u32,
-        ],
-        ARRAY => &[0, 1, object::SLOTS as u32],
+        OBJECT => return object::new_object(core::ptr::null_mut()),
+        ARRAY => return object::container(ARRAY, 0),
         EXCEPTION | VIEW | BIGINT | MEMBER | SYMBOL => &[0, 2, 8, 16],
         _ => &[0, 0],
     };

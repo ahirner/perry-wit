@@ -442,9 +442,9 @@ export function scalar(n:number) {
 #[test]
 fn typed_json_fuel_and_allocations_scale_linearly() {
     // Bound graph parsing by main's fuel and retain the linear scaling gate. Each row retains a
-    // traced graph for its undeclared member: a node and slots for the row graph, the nested
-    // object and the nested array, beside the native record.
-    let cases = [(256, 5_500_000, 2067), (1024, 21_000_000, 8215)];
+    // traced graph for its undeclared member: the row graph, the nested object and the nested
+    // array, each with inline slots, beside the native record and its string.
+    let cases = [(256, 5_500_000, 1300), (1024, 21_000_000, 5144)];
     let mut fuel = Vec::new();
     for (count, fuel_limit, baseline_allocations) in cases {
         let source = row_benchmark(count);

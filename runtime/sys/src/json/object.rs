@@ -5,8 +5,9 @@
 //! gives an object its own copy. Layout entries are in ECMAScript property order: array-index
 //! keys ascending, then string keys, then symbol keys, each in creation order. Every key appears
 //! once, so lookup stops at the first match. An `ARRAY` node points to its element array, where
-//! a hole is the static `ABSENT` node. Parents hold children only through these traced arrays.
-use super::{address, kind::*, member, pointer, set_word, word};
+//! a hole is the static `ABSENT` node. Parents hold children only through these traced arrays,
+//! which start inline after the node and move out when they outgrow it.
+use super::{NODE_BYTES, address, kind::*, member, pointer, set_word, word};
 
 /// `OBJECT`: its layout. `ARRAY`: the capacity of its element array.
 pub const LAYOUT: usize = 8;
@@ -16,16 +17,30 @@ pub const SLOTS: usize = 16;
 pub const COUNT: usize = super::MEMBER_COUNT;
 /// An `ARRAY`'s element capacity.
 const ARRAY_CAPACITY: usize = 8;
+/// The capacity of the slots or elements stored inline after the node.
+const INLINE: usize = 24;
+/// Nodes trace their layout, prototype and out-of-line slots, then every inline slot.
+static OBJECT_SHAPE: [u32; 5] = [
+    crate::TAIL | NODE_BYTES,
+    3,
+    LAYOUT as u32,
+    super::PROTOTYPE_OFFSET as u32,
+    SLOTS as u32,
+];
+static ARRAY_SHAPE: [u32; 3] = [crate::TAIL | NODE_BYTES, 1, SLOTS as u32];
 
 /// A layout shared by several objects; it never changes.
 const SHARED: u32 = 1 << 31;
 /// Layout header: `[count, 0, capacity | SHARED, 0]`, then entries `[meta, key]` where `meta` is
-/// the key's 24-bit hash above its attribute byte. The stride traces each entry's key.
+/// the key's byte length above its attribute byte. The stride traces each entry's key.
 const HEADER: usize = 16;
 static LAYOUT_SHAPE: [u32; 3] = [8, 1, 4];
 static POINTERS: [u32; 3] = [4, 1, 0];
-/// Attribute byte bit of a canonical array-index key.
+/// Attribute byte bits of a canonical array-index key and of an atom key.
 const INDEX: u32 = 1 << 6;
+const ATOM: u32 = 1 << 7;
+/// Key lengths a layout entry records; longer keys compare their bytes.
+const LENGTHS: u32 = 0x00ff_ffff;
 
 /// The static `ABSENT` node marking an array hole.
 #[repr(C, align(8))]
@@ -58,11 +73,11 @@ impl<'a> Key<'a> {
         }
     }
 
-    /// The key's 24-bit hash, stored beside it in layouts.
-    fn hash(self) -> u32 {
+    /// The length a layout entry records for the key.
+    fn length(self) -> u32 {
         match self {
-            Self::String(bytes) => super::key_hash(bytes),
-            Self::Symbol(id) => super::fold_hash(id.wrapping_mul(0x9e37_79b9) ^ 0x5bd1_e995),
+            Self::String(bytes) => u32::try_from(bytes.len()).map_or(LENGTHS, |n| n.min(LENGTHS)),
+            Self::Symbol(_) => 0,
         }
     }
 
@@ -87,13 +102,15 @@ impl<'a> Key<'a> {
     }
 }
 
-/// A key with its hash and node, derived once per property access: a compiled property name
-/// carries its hash, and a layout holding the same node matches by address.
+/// A key with its node, derived once per property access. A layout entry holding the same node
+/// matches by address; an atom differs from every other atom entry, and other entries match
+/// only with the same recorded length and bytes.
 #[derive(Clone, Copy)]
 pub struct Name<'a> {
     key: Key<'a>,
     node: *mut u8,
-    hash: u32,
+    /// The entry meta bits that rule a key out: its length field mismatching, or both atoms.
+    meta: u32,
 }
 
 impl Name<'static> {
@@ -102,12 +119,25 @@ impl Name<'static> {
     pub unsafe fn of(node: *mut u8) -> Self {
         unsafe {
             let key = Key::of(node);
-            let stored = word(node, super::HASH);
-            let hash = match key {
-                Key::String(_) if stored & super::HASHED != 0 => stored & !super::HASHED,
-                _ => key.hash(),
-            };
-            Self { key, node, hash }
+            Self {
+                key,
+                node,
+                meta: key.length() << 8 | atom(node),
+            }
+        }
+    }
+}
+
+/// [ATOM] for a compiled property name.
+///
+/// # Safety
+/// `node` is a live `STRING` or `SYMBOL` node.
+unsafe fn atom(node: *mut u8) -> u32 {
+    unsafe {
+        if word(node, 0) == STRING && word(node, super::STRING_FLAGS) & super::ATOM != 0 {
+            ATOM
+        } else {
+            0
         }
     }
 }
@@ -123,7 +153,7 @@ impl<'a> From<Key<'a>> for Name<'a> {
         Self {
             key,
             node: core::ptr::null_mut(),
-            hash: key.hash(),
+            meta: key.length() << 8,
         }
     }
 }
@@ -220,9 +250,12 @@ pub unsafe fn find(object: *mut u8, name: Name) -> Option<Member> {
         let layout = pointer(object, LAYOUT);
         (0..word(object, COUNT)).map(Member).find(|member| {
             let at = HEADER + 8 * member.0 as usize;
-            word(layout, at) >> 8 == name.hash && {
-                let stored = pointer(layout, at + 4);
-                stored == name.node || name.key.names(stored)
+            let stored = pointer(layout, at + 4);
+            stored == name.node || {
+                let meta = word(layout, at);
+                meta >> 8 == name.meta >> 8
+                    && meta & name.meta & ATOM == 0
+                    && name.key.names(stored)
             }
         })
     }
@@ -243,15 +276,23 @@ unsafe fn own_layout(object: *mut u8, extra: u32) -> *mut u8 {
         }
         let capacity = needed.max(4).next_power_of_two();
         let fresh = new_layout(capacity);
-        let slots = new_pointers(capacity);
+        let old = pointer(object, SLOTS);
+        let slots = if word(object, INLINE) >= capacity {
+            inline(object)
+        } else {
+            new_pointers(capacity)
+        };
         if count != 0 {
             core::ptr::copy_nonoverlapping(
                 layout.add(HEADER),
                 fresh.add(HEADER),
                 8 * count as usize,
             );
-            core::ptr::copy_nonoverlapping(pointer(object, SLOTS), slots, 4 * count as usize);
+            if slots != old {
+                core::ptr::copy_nonoverlapping(old, slots, 4 * count as usize);
+            }
         }
+        abandon(object, old, slots, count);
         set_word(fresh, 0, count);
         set_word(object, LAYOUT, address(fresh));
         set_word(object, SLOTS, address(slots));
@@ -310,7 +351,7 @@ pub unsafe fn insert(object: *mut u8, key: *mut u8, attributes: u32, value: *mut
             slots.add(4 * (at as usize + 1)),
             4 * (count - at) as usize,
         );
-        let meta = name.hash << 8 | (attributes & 0x3f & !member::SYMBOL_KEY) | name.key.bits();
+        let meta = name.meta | (attributes & 0x3f & !member::SYMBOL_KEY) | name.key.bits();
         set_word(entries, 8 * at as usize, meta);
         set_word(entries, 8 * at as usize + 4, address(key));
         set_word(slots, 4 * at as usize, address(value));
@@ -358,7 +399,7 @@ pub unsafe fn set_attributes(object: *mut u8, member: Member, attributes: u32) {
         let layout = own_layout(object, 0);
         let at = HEADER + 8 * member.0 as usize;
         let meta = word(layout, at);
-        let derived = meta & (INDEX | member::SYMBOL_KEY);
+        let derived = meta & (INDEX | ATOM | member::SYMBOL_KEY);
         set_word(
             layout,
             at,
@@ -390,15 +431,14 @@ pub unsafe fn put(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8
 /// # Safety
 /// `archetype` is null or a live shared layout.
 pub unsafe fn building(archetype: *mut u8) -> *mut u8 {
-    let object = new_object(core::ptr::null_mut());
-    if !archetype.is_null() {
-        unsafe {
-            let slots = new_pointers(word(archetype, 0));
-            set_word(object, LAYOUT, address(archetype));
-            set_word(object, SLOTS, address(slots));
-        }
+    if archetype.is_null() {
+        return new_object(core::ptr::null_mut());
     }
-    object
+    unsafe {
+        let object = container(OBJECT, word(archetype, 0));
+        set_word(object, LAYOUT, address(archetype));
+        object
+    }
 }
 
 /// Set a member of an object begun with [building]: the archetype's next key with the same
@@ -442,9 +482,42 @@ pub unsafe fn finish(object: *mut u8) -> *mut u8 {
     }
 }
 
-/// A fresh object with the given prototype and no members.
+/// A fresh zeroed `OBJECT` or `ARRAY` node with room for `capacity` inline slots.
+pub(super) fn container(kind: u32, capacity: u32) -> *mut u8 {
+    let shape: &'static [u32] = if kind == OBJECT {
+        &OBJECT_SHAPE
+    } else {
+        &ARRAY_SHAPE
+    };
+    let node = allocate(NODE_BYTES, capacity, 4, shape);
+    unsafe {
+        set_word(node, 0, kind);
+        if capacity != 0 {
+            set_word(node, SLOTS, address(inline(node)));
+            set_word(node, INLINE, capacity);
+        }
+    }
+    node
+}
+
+/// The slots stored inline after a node.
+fn inline(node: *mut u8) -> *mut u8 {
+    node.wrapping_add(NODE_BYTES as usize)
+}
+
+/// Clear the `count` inline slots a node left for `slots`, so they retain nothing.
+///
+/// # Safety
+/// `node` is a live `OBJECT` or `ARRAY` node whose slots were `old`.
+unsafe fn abandon(node: *mut u8, old: *mut u8, slots: *mut u8, count: u32) {
+    if old == inline(node) && slots != old {
+        unsafe { core::ptr::write_bytes(old, 0, 4 * count as usize) };
+    }
+}
+
+/// A fresh object with the given prototype and no members yet, with inline room for four.
 pub fn new_object(prototype: *mut u8) -> *mut u8 {
-    let object = super::new_node(OBJECT);
+    let object = container(OBJECT, 4);
     unsafe { set_word(object, super::PROTOTYPE_OFFSET, address(prototype)) };
     object
 }
@@ -455,20 +528,19 @@ pub fn new_object(prototype: *mut u8) -> *mut u8 {
 /// The keys are distinct live `STRING` nodes that name no array index, so their order is
 /// property order; the values are live nodes or null.
 pub unsafe fn literal<const N: usize>(members: [(*mut u8, *mut u8); N]) -> *mut u8 {
-    let object = new_object(core::ptr::null_mut());
     let count = N as u32;
+    let object = container(OBJECT, count);
     let layout = new_layout(count);
-    let slots = new_pointers(count);
+    let slots = inline(object);
     unsafe {
         for (i, (key, value)) in members.into_iter().enumerate() {
-            let meta = Key::of(key).hash() << 8 | member::ENUMERABLE;
+            let meta = Key::of(key).length() << 8 | member::ENUMERABLE;
             set_word(layout, HEADER + 8 * i, meta);
             set_word(layout, HEADER + 8 * i + 4, address(key));
             set_word(slots, 4 * i, address(value));
         }
         set_word(layout, 0, count);
         set_word(object, LAYOUT, address(layout));
-        set_word(object, SLOTS, address(slots));
         set_word(object, COUNT, count);
     }
     object
@@ -494,14 +566,21 @@ pub unsafe fn share(object: *mut u8) -> *mut u8 {
 /// `object` is a live, finished `OBJECT` node.
 pub unsafe fn copy(object: *mut u8) -> *mut u8 {
     unsafe {
-        let copy = new_object(pointer(object, super::PROTOTYPE_OFFSET));
         let count = word(object, COUNT);
-        let slots = new_pointers(count);
+        let copy = container(OBJECT, count);
+        set_word(
+            copy,
+            super::PROTOTYPE_OFFSET,
+            word(object, super::PROTOTYPE_OFFSET),
+        );
         if count != 0 {
-            core::ptr::copy_nonoverlapping(pointer(object, SLOTS), slots, 4 * count as usize);
+            core::ptr::copy_nonoverlapping(
+                pointer(object, SLOTS),
+                inline(copy),
+                4 * count as usize,
+            );
         }
         set_word(copy, LAYOUT, address(share(object)));
-        set_word(copy, SLOTS, address(slots));
         set_word(copy, COUNT, count);
         copy
     }
@@ -509,11 +588,8 @@ pub unsafe fn copy(object: *mut u8) -> *mut u8 {
 
 /// An empty array with room for `capacity` elements.
 pub fn with_capacity(capacity: u32) -> *mut u8 {
-    let array = super::new_node(ARRAY);
-    unsafe {
-        set_word(array, ARRAY_CAPACITY, capacity);
-        set_word(array, SLOTS, address(new_pointers(capacity)));
-    }
+    let array = container(ARRAY, capacity);
+    unsafe { set_word(array, ARRAY_CAPACITY, capacity) };
     array
 }
 
@@ -557,13 +633,11 @@ pub unsafe fn set_element(array: *mut u8, index: u32, value: *mut u8) {
             if needed > capacity {
                 let grown = needed.max(capacity.saturating_mul(2)).max(4);
                 let elements = new_pointers(grown);
+                let old = pointer(array, SLOTS);
                 if length != 0 {
-                    core::ptr::copy_nonoverlapping(
-                        pointer(array, SLOTS),
-                        elements,
-                        4 * length as usize,
-                    );
+                    core::ptr::copy_nonoverlapping(old, elements, 4 * length as usize);
                 }
+                abandon(array, old, elements, length);
                 set_word(array, ARRAY_CAPACITY, grown);
                 set_word(array, SLOTS, address(elements));
             }

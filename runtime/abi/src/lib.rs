@@ -19,6 +19,10 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
     core::arch::wasm32::unreachable()
 }
 
+/// A shape stride flag: the offsets are traced once, then every pointer word from the stride's
+/// low bits to the end of the payload, so a node can carry a variable tail of references.
+pub const TAIL: u32 = 1 << 30;
+
 /// Callback events and copy results of the canonical ABI.
 pub const EVENT_SUBTASK: u32 = 1;
 pub const EVENT_STREAM_READ: u32 = 2;
