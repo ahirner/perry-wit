@@ -42,13 +42,48 @@ const ATOM: u32 = 1 << 7;
 /// Key lengths a layout entry records; longer keys compare their bytes.
 const LENGTHS: u32 = 0x00ff_ffff;
 
-/// The static `ABSENT` node marking an array hole.
+/// Immutable shared nodes: the `ABSENT` node marking an array hole, and the booleans.
 #[repr(C, align(8))]
-struct Hole([u32; 8]);
-static HOLE: Hole = Hole([ABSENT, 0, 0, 0, 0, 0, 0, 0]);
+struct Static([u32; 8]);
+static HOLE: Static = Static([ABSENT, 0, 0, 0, 0, 0, 0, 0]);
+static BOOLEANS: [Static; 2] = [
+    Static([BOOLEAN, 0, 0, 0, 0, 0, 0, 0]),
+    Static([BOOLEAN, 0, 1, 0, 0, 0, 0, 0]),
+];
 
 pub fn hole() -> *mut u8 {
     (&raw const HOLE).cast::<u8>().cast_mut()
+}
+
+/// Shared nodes of the integers below 256, zeroed (so they take no data) until first used.
+static mut INTEGERS: [Static; 256] = [const { Static([0; 8]) }; 256];
+
+/// The shared node of a small non-negative integer, which nothing writes.
+pub fn small_integer(value: f64) -> Option<*mut u8> {
+    let index = value as u32;
+    if index >= 256 || f64::from(index).to_bits() != value.to_bits() {
+        return None;
+    }
+    // SAFETY: the index is in bounds, and the single guest thread fills a node before sharing
+    // it, with the value its position fixes.
+    unsafe {
+        let node = (&raw mut INTEGERS)
+            .cast::<Static>()
+            .add(index as usize)
+            .cast::<u8>();
+        if word(node, 0) == 0 {
+            node.add(8).cast::<u64>().write(value.to_bits());
+            set_word(node, 0, NUMBER);
+        }
+        Some(node)
+    }
+}
+
+/// The shared node of a boolean, which nothing writes.
+pub fn boolean(value: bool) -> *mut u8 {
+    (&raw const BOOLEANS[usize::from(value)])
+        .cast::<u8>()
+        .cast_mut()
 }
 
 /// A property key: string bytes or a symbol's identity.

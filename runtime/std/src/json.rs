@@ -58,6 +58,11 @@ fn json_number(value: *mut u8) -> Option<Number> {
 }
 
 fn numeric_node(number: Number) -> *mut u8 {
+    if let Number::Float(value) = number
+        && let Some(node) = object::small_integer(value)
+    {
+        return node;
+    }
     let kind = match number {
         Number::Float(_) => NUMBER,
         Number::Signed(_) => INT64,
@@ -579,9 +584,12 @@ pub(crate) unsafe extern "C" fn std_json_from_string(value: *mut u8) -> *mut u8 
     string_node_counted(bytes, scalars)
 }
 
-/// A scalar or reference node with a single-word payload.
+/// A scalar or reference node with a single-word payload; booleans are shared.
 #[unsafe(export_name = "std_json_from_scalar")]
 pub(crate) extern "C" fn scalar_node(kind: u32, payload: u32) -> Json {
+    if kind == BOOLEAN {
+        return object::boolean(payload != 0);
+    }
     let node = new_node(kind);
     unsafe { set_word(node, 8, payload) };
     node
