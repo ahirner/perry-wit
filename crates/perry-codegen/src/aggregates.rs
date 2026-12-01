@@ -208,15 +208,8 @@ impl FunctionLowering<'_, '_> {
             )
         } else {
             let (sources, mark) = if self.state.collectible {
-                let mark = self.publish_roots(ctx, &operands);
-                let stack = self.runtime(ctx, Runtime::RootsState, vec![]);
-                let data = self.load(ctx, MemKind::I32, stack, perry_abi::layout::roots::DATA);
-                let two = self.i32_const(ctx, 2);
-                let offset = self.num(ctx, NumOpcode::I32Shl, vec![mark, two]);
-                (
-                    self.num(ctx, NumOpcode::I32Add, vec![data, offset]),
-                    Some(mark),
-                )
+                let mark = self.publish_roots(ctx, &operands)?;
+                (mark, Some(mark))
             } else {
                 let size = self.i32_const(ctx, (operands.len() * 4) as i32);
                 let sources = self.alloc(ctx, size);

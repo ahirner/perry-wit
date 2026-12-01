@@ -35,7 +35,7 @@ impl FunctionLowering<'_, '_> {
         let mark = self.root_mark(ctx);
         for (mir, value) in operands.iter().zip(&values) {
             if repr(ctx, mir.get_type(ctx))? == Repr::Ref {
-                self.publish_roots(ctx, &[value.scalar()?]);
+                self.publish_root(ctx, value.scalar()?);
             }
         }
         self.begin_resources(
@@ -99,7 +99,7 @@ impl FunctionLowering<'_, '_> {
                 .map(|(scope, _)| scope)
                 .unwrap_or_else(|| self.i32_const(ctx, 0));
             self.store(ctx, MemKind::I32, transfer, transfer::SCOPE, scope);
-            self.publish_roots(ctx, &[transfer]);
+            self.publish_root(ctx, transfer);
             Some(transfer)
         } else {
             None

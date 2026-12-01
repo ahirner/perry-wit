@@ -311,9 +311,9 @@ pub mod foreign {
 }
 
 pub mod roots {
-    pub const DATA: u32 = 0;
-    pub const LENGTH: u32 = 4;
-    pub const CAPACITY: u32 = 8;
+    pub const TOP: u32 = 0;
+    pub const BOTTOM: u32 = 4;
+    pub const LIMIT: u32 = 8;
 }
 
 /// Native storage descriptors shared by cause reflection and JSON.

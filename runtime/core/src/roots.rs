@@ -1,9 +1,9 @@
-//! Precise roots at generated safe points. Callers keep a stack segment while a callee can
-//! collect, and suspended operations hold independent pin tokens until acknowledgement.
+//! Precise roots at generated safe points. Each compiled activation keeps its references in a
+//! root frame, and suspended operations hold independent pin tokens until acknowledgement.
 use crate::collectible::Collector;
 use crate::instance::instance_state;
 use alloc::{boxed::Box, vec::Vec};
-use core::ptr;
+use core::{ops::Range, ptr};
 
 struct Pin {
     object: *mut u8,
@@ -12,77 +12,174 @@ struct Pin {
 
 #[cfg(target_arch = "wasm32")]
 const _: () = {
-    use crate::layout::roots::{CAPACITY, DATA, LENGTH};
-    assert!(core::mem::offset_of!(RootStack, data) == DATA as usize);
-    assert!(core::mem::offset_of!(RootStack, length) == LENGTH as usize);
-    assert!(core::mem::offset_of!(RootStack, capacity) == CAPACITY as usize);
+    use crate::layout::roots::{BOTTOM, LIMIT, TOP};
+    assert!(core::mem::offset_of!(RootStack, top) == TOP as usize);
+    assert!(core::mem::offset_of!(RootStack, bottom) == BOTTOM as usize);
+    assert!(core::mem::offset_of!(RootStack, limit) == LIMIT as usize);
 };
 
-/// Stable header prefix read by generated Wasm, with backing storage kept private to the runtime.
+/// Slots of the first chunk. Each later chunk doubles, for up to eight doublings, and a larger
+/// frame gets a chunk of its own size.
+const FIRST_CHUNK: usize = 256;
+
+/// Root slots in chunks that never move, so a frame's address stays valid while nested calls
+/// reserve more. Generated code reads the descriptor prefix: it reserves `[top, top + n)` in
+/// place when that range lies within `[bottom, limit)`, restores `top` to release, and calls
+/// [perry_roots_frame] otherwise. Released frames lower `top` without switching chunks, so
+/// `top` may lie in an earlier chunk than the descriptor until the next reservation.
 #[repr(C)]
 pub struct RootStack {
-    data: *mut *mut u8,
-    length: u32,
-    capacity: u32,
+    top: *mut *mut u8,
+    bottom: *mut *mut u8,
+    limit: *mut *mut u8,
+    /// Chunks up to the one described by `bottom` and `limit`.
+    chunks: Vec<Chunk>,
+    /// The lowest chunk released above `top`, kept to avoid reallocating at a chunk boundary.
+    spare: Option<Chunk>,
+}
+
+struct Chunk {
+    slots: Box<[*mut u8]>,
+    /// Slots reserved when a later chunk became current.
+    frozen: usize,
+}
+
+impl Chunk {
+    /// The chunk after `below` others, holding at least `count` slots.
+    fn new(below: usize, count: usize) -> Self {
+        let size = count.max(FIRST_CHUNK << below.min(8));
+        Self {
+            slots: alloc::vec![ptr::null_mut(); size].into_boxed_slice(),
+            frozen: 0,
+        }
+    }
+
+    /// The slot offset of `address` in this chunk, including the end.
+    fn offset(&self, address: *mut *mut u8) -> Option<usize> {
+        let used = (address as usize).checked_sub(self.slots.as_ptr() as usize)?
+            / core::mem::size_of::<*mut u8>();
+        (used <= self.slots.len()).then_some(used)
+    }
+
+    /// Zero `count` slots at offset `used`; returns their address and the chunk bounds.
+    fn reserve(&mut self, used: usize, count: usize) -> (*mut *mut u8, Range<*mut *mut u8>) {
+        self.slots
+            .iter_mut()
+            .skip(used)
+            .take(count)
+            .for_each(|slot| *slot = ptr::null_mut());
+        let bounds = self.slots.as_mut_ptr_range();
+        (bounds.start.wrapping_add(used), bounds)
+    }
 }
 
 impl RootStack {
     const fn new() -> Self {
         Self {
-            data: ptr::null_mut(),
-            length: 0,
-            capacity: 0,
+            top: ptr::null_mut(),
+            bottom: ptr::null_mut(),
+            limit: ptr::null_mut(),
+            chunks: Vec::new(),
+            spare: None,
         }
     }
 
-    fn reserve(&mut self, additional: u32) {
-        let required = self
-            .length
-            .checked_add(additional)
-            .expect("root stack overflow");
-        if required <= self.capacity {
-            return;
+    /// The chunk holding `top` and its reserved slots, searching down from the current chunk.
+    /// A null `top` is the empty stack.
+    fn locate(&self) -> Option<(usize, usize)> {
+        if self.top.is_null() {
+            return None;
         }
-        let capacity = required
-            .checked_next_power_of_two()
-            .expect("root stack overflow")
-            .max(4);
-        let layout = Self::layout(capacity);
-        // SAFETY: only this descriptor owns its buffer; reallocation never collects.
-        let data = unsafe {
-            if self.capacity == 0 {
-                alloc::alloc::alloc(layout)
-            } else {
-                alloc::alloc::realloc(self.data.cast(), Self::layout(self.capacity), layout.size())
+        let located = self
+            .chunks
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, chunk)| Some((index, chunk.offset(self.top)?)));
+        assert!(located.is_some(), "root stack top outside its chunks");
+        located
+    }
+
+    /// Reserve `count` zeroed slots at `top`, or at the start of the next chunk when they do
+    /// not fit in the chunk holding `top`.
+    fn frame(&mut self, count: u32) -> *mut *mut u8 {
+        let count = count as usize;
+        let (holding, used) = self
+            .locate()
+            .map_or((0, 0), |(index, used)| (index + 1, used));
+        while self.chunks.len() > holding {
+            self.spare = self.chunks.pop();
+        }
+        let (base, bounds) = match self.chunks.last_mut() {
+            Some(chunk) if used + count <= chunk.slots.len() => chunk.reserve(used, count),
+            last => {
+                if let Some(chunk) = last {
+                    chunk.frozen = used;
+                }
+                let mut chunk = match self.spare.take() {
+                    Some(spare) if count <= spare.slots.len() => spare,
+                    _ => Chunk::new(self.chunks.len(), count),
+                };
+                let reserved = chunk.reserve(0, count);
+                self.chunks.push(chunk);
+                reserved
             }
         };
-        if data.is_null() {
-            alloc::alloc::handle_alloc_error(layout);
-        }
-        self.data = data.cast();
-        self.capacity = capacity;
+        self.bottom = bounds.start;
+        self.limit = bounds.end;
+        self.top = base.wrapping_add(count);
+        base
     }
 
-    /// Compute the layout for an allocated `capacity` of slots.
-    fn layout(capacity: u32) -> core::alloc::Layout {
-        core::alloc::Layout::array::<*mut u8>(capacity as usize).expect("root stack overflow")
+    /// Each chunk with its reserved slots: frozen frames of earlier chunks, then the chunk
+    /// holding `top`.
+    fn reserved(&self) -> impl Iterator<Item = (&Chunk, usize)> {
+        let (holding, used) = self
+            .locate()
+            .map_or((0, 0), |(index, used)| (index + 1, used));
+        self.chunks
+            .iter()
+            .take(holding)
+            .enumerate()
+            .map(move |(index, chunk)| {
+                let reserved = if index + 1 == holding {
+                    used
+                } else {
+                    chunk.frozen
+                };
+                (chunk, reserved)
+            })
     }
 
-    fn live(&self) -> &[*mut u8] {
-        if self.length == 0 {
-            return &[];
-        }
-        // SAFETY: generated code initializes every slot before publishing length.
-        unsafe { core::slice::from_raw_parts(self.data, self.length as usize) }
+    fn live(&self) -> impl Iterator<Item = *mut u8> {
+        self.reserved()
+            .flat_map(|(chunk, reserved)| chunk.slots.iter().take(reserved).copied())
     }
-}
 
-impl Drop for RootStack {
-    fn drop(&mut self) {
-        if self.capacity != 0 {
-            // SAFETY: this descriptor exclusively owns this allocation and its layout.
-            unsafe { alloc::alloc::dealloc(self.data.cast(), Self::layout(self.capacity)) };
-        }
+    /// Slots reserved since `mark`, an earlier `top`; a null mark is the bottom of the stack.
+    fn since(&self, mark: *mut *mut u8) -> impl Iterator<Item = *mut u8> {
+        let start = if mark.is_null() {
+            Some((0, 0))
+        } else {
+            self.reserved()
+                .enumerate()
+                .find_map(|(index, (chunk, reserved))| {
+                    Some((
+                        index,
+                        chunk.offset(mark).filter(|&offset| offset <= reserved)?,
+                    ))
+                })
+        };
+        let Some((first, offset)) = start else {
+            panic!("root mark outside the reserved slots");
+        };
+        self.reserved()
+            .skip(first)
+            .enumerate()
+            .flat_map(move |(index, (chunk, reserved))| {
+                let skip = if index == 0 { offset } else { 0 };
+                chunk.slots.iter().take(reserved).skip(skip).copied()
+            })
     }
 }
 
@@ -170,7 +267,7 @@ impl Roots {
 
     unsafe fn collect(&mut self) {
         self.snapshot.clear();
-        self.snapshot.extend_from_slice(self.stack.live());
+        self.snapshot.extend(self.stack.live());
         // SAFETY: compiled module cells are static, pointer-typed storage.
         self.snapshot
             .extend(self.globals.iter().map(|slot| unsafe { **slot }));
@@ -261,16 +358,17 @@ pub(crate) unsafe extern "C" fn perry_frame_free(frame: *mut u8) {
     unsafe { roots().heap.release_frame(frame) };
 }
 
-/// The descriptor stays at one address even when nested calls grow its backing storage.
+/// The descriptor stays at one address for the instance lifetime.
 #[unsafe(no_mangle)]
 pub extern "C" fn perry_roots_state() -> *mut RootStack {
     &raw mut roots().stack
 }
 
-/// Grow the root stack without collecting. Generated code publishes slots afterward.
+/// Reserve `count` zeroed root slots without collecting; they stay in place until generated
+/// code restores `top` to the returned address.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_roots_reserve(additional: u32) {
-    roots().stack.reserve(additional);
+pub(crate) extern "C" fn perry_roots_frame(count: u32) -> *mut *mut u8 {
+    roots().stack.frame(count)
 }
 
 /// Collect at a generated safe point when allocation volume reaches the live-size threshold.
@@ -284,15 +382,6 @@ pub(crate) unsafe extern "C" fn perry_gc_check() {
         // SAFETY: the caller established a safe point.
         unsafe { roots.collect() };
     }
-}
-
-/// Test the existing collection policy before publishing roots for an atomic helper.
-/// This function neither allocates nor collects.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_gc_due() -> u32 {
-    // SAFETY: the single guest thread owns the state; an absent heap cannot require GC.
-    let roots = unsafe { (*roots_state()).as_ref() };
-    u32::from(roots.is_some_and(|roots| roots.force_collection || roots.heap.due()))
 }
 
 /// Collect at a component return boundary, with output owners pinned for canonical lifting.
@@ -313,7 +402,7 @@ pub(crate) unsafe extern "C" fn perry_gc_boundary() {
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn perry_gc_task_end() {
     let roots = roots();
-    if roots.stack.length == 0
+    if roots.stack.live().next().is_none()
         && roots.pins.iter().all(|p| p.object.is_null())
         && roots.tasks.is_empty()
         && (roots.force_collection
@@ -409,8 +498,8 @@ pub extern "C" fn perry_gc_debug(flags: u32) {
 }
 
 /// Read collector telemetry counters. Indices 0–6 report allocations, collections, live bytes,
-/// reserved bytes, transfer-copy bytes, active pins, and roots. Compiled wrappers supply root
-/// publications at index 7, indices 8–10 report in-place growths, copy fallbacks, and
+/// reserved bytes, transfer-copy bytes, active pins, and roots. Compiled wrappers supply
+/// reserved root slots at index 7, indices 8–10 report in-place growths, copy fallbacks, and
 /// growth-copy bytes, and index 11 counts live WebAssembly address-lookup tables.
 #[unsafe(no_mangle)]
 pub extern "C" fn perry_gc_counter(index: u32) -> u64 {
@@ -423,7 +512,7 @@ pub extern "C" fn perry_gc_counter(index: u32) -> u64 {
         3 => counters.reserved_bytes as u64,
         4 => roots.transfer_copied_bytes,
         5 => roots.pins.iter().filter(|p| !p.object.is_null()).count() as u64,
-        6 => u64::from(roots.stack.length),
+        6 => roots.stack.live().count() as u64,
         8 => roots.growth_metrics.as_ref().map_or(0, |m| m.in_place),
         9 => roots.growth_metrics.as_ref().map_or(0, |m| m.fallback),
         10 => roots.growth_metrics.as_ref().map_or(0, |m| m.copied),
@@ -437,20 +526,22 @@ pub(crate) fn transfer_copied(bytes: u32) {
     roots().transfer_copied_bytes += u64::from(bytes);
 }
 
-/// Copy one temporary root segment into collectible owner storage for suspension.
+/// Copy the root slots reserved since `mark` into collectible owner storage for suspension.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_roots_capture(mark: u32) -> *mut u8 {
-    const STRIDE: u32 = core::mem::size_of::<*mut u8>() as u32;
-    static SHAPE: [u32; 3] = [STRIDE, 1, 0];
+pub(crate) extern "C" fn perry_roots_capture(mark: *mut *mut u8) -> *mut u8 {
+    const STRIDE: usize = core::mem::size_of::<*mut u8>();
+    static SHAPE: [u32; 3] = [STRIDE as u32, 1, 0];
     let roots = roots();
-    let segment = &roots.stack.live()[mark as usize..];
-    let bytes = core::mem::size_of_val(segment);
-    // SAFETY: exact pointer slots, no internal collection, and disjoint newly allocated storage.
+    let count = roots.stack.since(mark).count();
+    // SAFETY: exact pointer slots, no internal collection, and newly allocated storage that
+    // holds `count` slots.
     unsafe {
         let owner = roots
             .heap
-            .allocate(bytes.max(STRIDE as usize), SHAPE.as_ptr());
-        ptr::copy_nonoverlapping(segment.as_ptr().cast::<u8>(), owner, bytes);
+            .allocate((count * STRIDE).max(STRIDE), SHAPE.as_ptr());
+        for (index, slot) in roots.stack.since(mark).enumerate() {
+            owner.cast::<*mut u8>().add(index).write(slot);
+        }
         owner
     }
 }

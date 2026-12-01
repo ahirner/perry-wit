@@ -38,6 +38,14 @@ impl<'a> LiveSet<'a> {
     pub fn contains(self, value: &Value) -> bool {
         self.values().any(|live| live == *value)
     }
+
+    /// Values whose last use in this block is at this position: after an operation, the
+    /// operands it uses last.
+    pub fn ending(self) -> impl Iterator<Item = Value> + 'a {
+        self.intervals
+            .iter()
+            .filter_map(move |(value, range)| (range.end == self.position).then_some(*value))
+    }
 }
 
 impl LiveValues {

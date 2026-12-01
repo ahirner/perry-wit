@@ -660,15 +660,9 @@ fn arguments_of(ctx: &Context, blocks: &[Ptr<BasicBlock>]) -> Option<Vec<Value>>
     }
     let passed = crossing
         .iter()
-        .filter(|value| !is_constant(ctx, value))
+        .filter(|value| !crate::is_constant(ctx, value))
         .count();
     (passed <= ARGUMENTS).then_some(crossing)
-}
-
-fn is_constant(ctx: &Context, value: &Value) -> bool {
-    value
-        .defining_op()
-        .is_some_and(|op| Operation::get_op::<ConstantOp>(op, ctx).is_some())
 }
 
 /// A new function after `function` taking `leading` and the non-constant `crossing` values,
@@ -684,7 +678,7 @@ fn new_part(
 ) -> (FuncOp, Vec<Value>, IrMapping) {
     let mut parameters = leading;
     for &value in crossing {
-        if !is_constant(ctx, &value) && !parameters.contains(&value) {
+        if !crate::is_constant(ctx, &value) && !parameters.contains(&value) {
             parameters.push(value);
         }
     }
@@ -702,7 +696,7 @@ fn new_part(
     }
     let constants: Vec<Ptr<Operation>> = crossing
         .iter()
-        .filter(|v| is_constant(ctx, v))
+        .filter(|v| crate::is_constant(ctx, v))
         .filter_map(Value::defining_op)
         .collect();
     for op in constants {

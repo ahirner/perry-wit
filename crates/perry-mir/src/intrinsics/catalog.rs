@@ -227,7 +227,6 @@ macro_rules! intrinsic_catalog {
                 GcAlloc = "perry_gc_alloc" (I32, I32) -> I32;
                 GcBoundary = "perry_gc_boundary" ();
                 GcCheck = "perry_gc_check" ();
-                GcDue = "perry_gc_due" () -> I32;
                 GcCounter = "perry_gc_counter" (I32) -> I64;
                 GcDebug = "perry_gc_debug" (I32);
                 GcGlobal = "perry_gc_global" (I32);
@@ -253,7 +252,7 @@ macro_rules! intrinsic_catalog {
                 ResourceScopeNew = "perry_resource_scope_new" () -> I32;
                 ResourceTaskReturn = "perry_resource_task_return" ();
                 RootsCapture = "perry_roots_capture" (I32) -> I32;
-                RootsReserve = "perry_roots_reserve" (I32);
+                RootsFrame = "perry_roots_frame" (I32) -> I32;
                 RootsState = "perry_roots_state" () -> I32;
                 Status = "perry_status" () -> I32;
                 StringScalarConcat = "perry_string_scalar_concat" [StringScalarConcat = "string_scalar_concat" (String, Scalar) -> (String), Pure, Atomic;];

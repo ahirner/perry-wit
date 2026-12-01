@@ -180,7 +180,6 @@ pub(crate) struct ModuleState<'e> {
     pub(crate) live: &'e perry_mir::LiveValues,
     /// Whether to count compiled roots published at [DATA_BASE] for [Exports::RawChecked].
     pub(crate) count_roots: bool,
-    pub(crate) root_helpers: BTreeSet<usize>,
     pub(crate) memory_checks: bool,
     /// Address and slot type of each module binding.
     pub(crate) globals: HashMap<Identifier, (u32, TypeHandle)>,
@@ -355,7 +354,6 @@ pub(crate) fn lower(
         memory_checks,
         program_facts: &effects,
         live: &live,
-        root_helpers: BTreeSet::new(),
         count_roots: matches!(exports, Exports::RawChecked),
         record_layouts: &layouts,
         wit_slots: Default::default(),
