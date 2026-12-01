@@ -45,14 +45,14 @@ pub(crate) extern "C" fn std_json_to_object(value: Json) -> Json {
     if tag(value) == STRING {
         let len = scalars_length(string_bytes(value));
         for i in 0..len {
-            properties::append_member(
+            properties::put_member(
                 object,
                 unsafe { std_json_from_string(index_text(i)) },
                 std_json_index(value, f64::from(i)),
                 member::ENUMERABLE | member::READ_ONLY | member::PERMANENT,
             );
         }
-        properties::append_member(
+        properties::put_member(
             object,
             string_node(b"length"),
             std_json_from_number(f64::from(len)),
@@ -156,7 +156,7 @@ pub(crate) extern "C" fn std_symbol_intern(registry: Json, key: Json, registered
         return entry;
     }
     let value = symbol(text, registered);
-    properties::append_member(registry, unsafe { std_json_from_string(text) }, value, 0);
+    properties::put_member(registry, unsafe { std_json_from_string(text) }, value, 0);
     value
 }
 
@@ -209,15 +209,15 @@ pub(super) fn function_properties(value: Json, prototype: Json) -> Json {
         let object = new_node(OBJECT);
         set_word(value, function::PROPERTIES, address(object));
         let length = std_json_from_number(f64::from(word(value, function::LENGTH)));
-        properties::append_member(object, string_node(b"length"), length, member::READ_ONLY);
+        properties::put_member(object, string_node(b"length"), length, member::READ_ONLY);
         if word(value, function::CONSTRUCTIBLE) != 0 {
             let proto = if prototype.is_null() {
                 new_node(OBJECT)
             } else {
                 prototype
             };
-            properties::append_member(object, string_node(b"prototype"), proto, 0);
-            properties::append_member(proto, string_node(b"constructor"), value, 0);
+            properties::put_member(object, string_node(b"prototype"), proto, 0);
+            properties::put_member(proto, string_node(b"constructor"), value, 0);
         }
         object
     }

@@ -1,7 +1,7 @@
 //! Record headers carry compact field order or a graph retaining interleaved extra keys.
 use super::{
-    address, children, key_bytes, new_node, node, pointer, set_word, std_json_assign, string_node,
-    word,
+    Entry, address, members, new_node, node, pointer, set_word, std_json_assign, string_bytes,
+    string_node, word,
 };
 use perry_rt_sys::json::{
     PACKED_FIELDS, PROTOTYPE_OFFSET, append_field, field_index, field_name, key_cmp, kind::OBJECT,
@@ -34,7 +34,7 @@ pub(super) unsafe fn field_present(native: *mut u8, count: u32, index: u32, key:
         if graph.is_null() {
             return native_fields(native, count).any(|field| field == index);
         }
-        !super::properties::own(graph, super::Key::String(key)).is_null()
+        super::properties::own(graph, super::Key::String(key)).is_some()
     }
 }
 
@@ -55,11 +55,15 @@ pub(crate) unsafe extern "C" fn std_json_record_retain(
             Some(0)
         } else if count as usize <= PACKED_FIELDS && word(graph, PROTOTYPE_OFFSET) == 0 {
             use perry_rt_sys::json::member::{ENUMERABLE, NATIVE_FIELD};
-            children(graph).try_fold(0, |order, child| {
-                if super::properties::flags(child) & !NATIVE_FIELD != ENUMERABLE {
+            members(graph).try_fold(0, |order, entry| {
+                let Entry::Member(_, member) = entry else {
+                    return None;
+                };
+                if entry.attributes() & !NATIVE_FIELD != ENUMERABLE {
                     return None;
                 }
-                let index = lookup_field(table, count, key_bytes(child));
+                let key = string_bytes(perry_rt_sys::json::object::key(graph, member));
+                let index = lookup_field(table, count, key);
                 (index < count).then(|| append_field(order, index))
             })
         } else {
@@ -76,7 +80,7 @@ pub(crate) unsafe extern "C" fn std_json_record_retain(
 
 fn native_member(graph: *mut u8, key: *mut u8) {
     use perry_rt_sys::json::{kind::UNDEFINED, member};
-    super::properties::append_member(
+    super::properties::put_member(
         graph,
         key,
         new_node(UNDEFINED),
@@ -129,7 +133,7 @@ pub(crate) unsafe extern "C" fn std_json_record_spread(
         }
         let base = order_graph(target, table, count);
         let source = order_graph(source, source_table, source_count);
-        let graph = super::properties::copy_storage(base);
+        let graph = perry_rt_sys::json::object::copy(base);
         std_json_assign(graph, source);
         std_json_record_retain(target, graph, table, count);
     }
@@ -161,10 +165,10 @@ pub(crate) unsafe extern "C" fn std_json_record_field(
             return;
         }
         let graph = order_graph(native, table, count);
-        if present != 0 && !super::properties::own(graph, super::Key::String(name)).is_null() {
+        if present != 0 && super::properties::own(graph, super::Key::String(name)).is_some() {
             return;
         }
-        let graph = super::properties::copy_storage(graph);
+        let graph = perry_rt_sys::json::object::copy(graph);
         let key = string_node(name);
         if present == 0 {
             super::properties::std_json_delete(graph, key);

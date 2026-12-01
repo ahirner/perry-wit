@@ -308,8 +308,9 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
         let (origin, schema) = (pointer(value, 8), pointer(value, 12));
         let count = word(schema, 4);
         let graph_member = |graph| {
-            let entry = member_node(graph, name);
-            (!entry.is_null() && word(data(entry), 0) != ABSENT).then(|| member_value(entry))
+            member_entry(graph, name)
+                .filter(|entry| tag(entry.data()) != ABSENT)
+                .map(Entry::value)
         };
         match word(schema, 0) {
             d::RECORD => {
@@ -394,8 +395,15 @@ pub(super) unsafe fn key_graph(value: Json) -> *mut u8 {
                 if word(case, 4) != 0 {
                     append(graph, null_mut(), string_node(b"val"));
                 }
-                for entry in children(variant_graph(origin, schema)) {
-                    append(graph, entry, pointer(entry, perry_rt_sys::json::KEY));
+                let extra = variant_graph(origin, schema);
+                for entry in members(extra) {
+                    if let Entry::Member(_, member) = entry {
+                        properties::copy_member(
+                            graph,
+                            entry,
+                            perry_rt_sys::json::object::key(extra, member),
+                        );
+                    }
                 }
                 graph
             }

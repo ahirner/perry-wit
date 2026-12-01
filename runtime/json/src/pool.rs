@@ -1,7 +1,11 @@
 //! Pooled graph storage for dynamic JSON and undeclared typed members.
-use super::{Error, reader::Reader, storage::GraphStorage};
+use super::{
+    Error, MAX_DEPTH,
+    reader::Reader,
+    storage::{Depth, GraphStorage},
+};
 use perry_rt_sys as runtime;
-use perry_rt_sys::json::{NODE_BYTES, kind, set_word};
+use perry_rt_sys::json::{NODE_BYTES, kind, member::ENUMERABLE, object, set_word};
 
 #[derive(Clone, Copy)]
 pub(super) struct Text<'a> {
@@ -166,13 +170,42 @@ pub(super) fn json_text(value: Text<'_>, residue: &mut Residue) -> *mut u8 {
     node
 }
 
-pub(super) struct Pooled<'a>(pub(super) &'a mut Residue);
+/// The shape of the containers last closed at one depth, which the next ones there take: an
+/// object follows the archetype layout until a key differs, so objects at one depth share a
+/// layout, and an array reserves the length.
+#[derive(Clone, Copy)]
+struct Shape {
+    archetype: *mut u8,
+    length: u32,
+}
+
+/// The [Shape] at each depth.
+pub(super) struct Shapes([Shape; MAX_DEPTH]);
+impl Shapes {
+    pub(super) const fn new() -> Self {
+        Self(
+            [Shape {
+                archetype: core::ptr::null_mut(),
+                length: 0,
+            }; MAX_DEPTH],
+        )
+    }
+    fn at(&mut self, depth: Depth) -> &mut Shape {
+        &mut self.0[depth.index()]
+    }
+}
+
+/// Graph storage for `JSON.parse`: leaves in the residue, arrays and objects on the traced heap.
+pub(super) struct Pooled<'a> {
+    pub(super) residue: &'a mut Residue,
+    pub(super) shapes: &'a mut Shapes,
+}
 impl GraphStorage for Pooled<'_> {
     const STORE: bool = true;
     fn reserve(&mut self, size: usize, alignment: usize) -> Result<usize, Error> {
         let size = u32::try_from(size).map_err(|_| Error::Capacity)?;
         let alignment = u32::try_from(alignment).map_err(|_| Error::Capacity)?;
-        let node = self.0.alloc(size, alignment);
+        let node = self.residue.alloc(size, alignment);
         unsafe { core::ptr::write_bytes(node, 0, size as usize) };
         Ok(node as usize)
     }
@@ -180,22 +213,70 @@ impl GraphStorage for Pooled<'_> {
         unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), position as *mut u8, bytes.len()) };
         Ok(())
     }
-    fn address(&self, position: usize) -> Result<u32, Error> {
-        u32::try_from(position).map_err(|_| Error::Capacity)
-    }
     fn string(&mut self, reader: &mut Reader<'_>) -> Result<usize, Error> {
         let value = text::<true>(reader)?;
-        Ok(json_text(value, self.0) as usize)
+        Ok(json_text(value, self.residue) as usize)
+    }
+    fn open(&mut self, object: bool, depth: Depth) -> Result<usize, Error> {
+        let shape = *self.shapes.at(depth);
+        Ok(if object {
+            // SAFETY: archetypes are layouts of objects this parse finished.
+            unsafe { object::building(shape.archetype) }
+        } else {
+            object::with_capacity(shape.length)
+        } as usize)
+    }
+    fn add(&mut self, container: usize, key: Option<usize>, value: usize) -> Result<(), Error> {
+        let (container, value) = (container as *mut u8, value as *mut u8);
+        // SAFETY: the parser adds parsed nodes to the containers it opened and has not closed.
+        unsafe {
+            match key {
+                Some(key) => object::build(container, key as *mut u8, ENUMERABLE, value),
+                None => object::push(container, value),
+            }
+        }
+        Ok(())
+    }
+    fn close(&mut self, container: usize, object: bool, depth: Depth) -> Result<(), Error> {
+        let shape = self.shapes.at(depth);
+        // SAFETY: as in `add`.
+        unsafe {
+            if object {
+                shape.archetype = object::finish(container as *mut u8);
+            } else {
+                shape.length = object::length(container as *mut u8);
+            }
+        }
+        Ok(())
     }
 }
 
 pub(super) fn raise_error(input: &str, error: Error) {
-    let offset = match error {
+    let message = runtime::json_syntax_message(input.as_bytes(), error_offset(error) as u32);
+    runtime::raise_string(runtime::SYNTAX_ERROR, message);
+}
+
+/// Parse a Perry string into a traced graph for `Response.json()`: the root, or a set high
+/// word with the byte offset of the failure.
+///
+/// # Safety
+/// `string` is a live Perry string with immutable UTF-8 bytes.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn json_parse_text(string: *mut u8) -> u64 {
+    let input = unsafe { core::str::from_utf8_unchecked(runtime::bytes(string)) };
+    let mut residue = Residue::new(input);
+    let mut shapes = Shapes::new();
+    match super::parse::pooled(input, 0, true, 0, &mut residue, &mut shapes) {
+        Ok((value, _)) => u64::from(value),
+        Err(error) => 1 << 32 | u64::from(error_offset(error) as u32),
+    }
+}
+
+fn error_offset(error: Error) -> usize {
+    match error {
         Error::Syntax(i) | Error::UnpairedSurrogate(i) | Error::Depth(i) => i,
         Error::Capacity => 0,
-    };
-    let message = runtime::json_syntax_message(input.as_bytes(), offset as u32);
-    runtime::raise_string(runtime::SYNTAX_ERROR, message);
+    }
 }
 
 /// # Safety
@@ -204,7 +285,8 @@ pub(super) fn raise_error(input: &str, error: Error) {
 pub(crate) unsafe extern "C" fn json_parse_string(string: *mut u8) -> u32 {
     let input = unsafe { core::str::from_utf8_unchecked(runtime::bytes(string)) };
     let mut residue = Residue::new(input);
-    match super::parse::pooled(input, 0, true, 0, &mut residue) {
+    let mut shapes = Shapes::new();
+    match super::parse::pooled(input, 0, true, 0, &mut residue, &mut shapes) {
         Ok((value, _)) => value,
         Err(error) => {
             raise_error(input, error);

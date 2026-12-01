@@ -1,86 +1,80 @@
-use super::{Error, Kind, NODE_BYTES, reader::Reader};
+use super::{Error, MAX_DEPTH, NODE_BYTES, reader::Reader};
 
-/// Caller-owned graph storage. `STORE` selects measurement or writing at compile time,
-/// so measuring validates and counts without executing the storage operations.
-pub(super) struct Storage<'a, const STORE: bool> {
-    pub(super) bytes: &'a mut [u8],
-    pub(super) length: usize,
-    pub(super) base: u32,
+/// A container nesting depth below [MAX_DEPTH], the bound the parser enforces.
+#[derive(Clone, Copy)]
+pub(super) struct Depth(usize);
+
+impl Depth {
+    pub(super) fn new(depth: usize) -> Option<Self> {
+        (depth < MAX_DEPTH).then_some(Self(depth))
+    }
+
+    pub(super) fn index(self) -> usize {
+        self.0
+    }
 }
 
-/// Storage policy for the shared JSON graph traversal.
+/// Validation without storage: counts the bytes a graph's leaf nodes and string data take.
+pub(super) struct Measure {
+    pub(super) length: usize,
+}
+
+/// Storage policy for the shared JSON graph traversal. Leaves (strings, numbers and literals)
+/// are reserved and written as nodes; arrays and objects are built through the container calls.
 pub(super) trait GraphStorage {
     const STORE: bool;
     fn reserve(&mut self, size: usize, alignment: usize) -> Result<usize, Error>;
     fn write(&mut self, position: usize, bytes: &[u8]) -> Result<(), Error>;
-    fn address(&self, position: usize) -> Result<u32, Error>;
     fn string(&mut self, reader: &mut Reader<'_>) -> Result<usize, Error>;
+    /// Open an array or object at `depth`.
+    fn open(&mut self, object: bool, depth: Depth) -> Result<usize, Error>;
+    /// Add a parsed value to an open container: an object member also takes its key node.
+    fn add(&mut self, container: usize, key: Option<usize>, value: usize) -> Result<(), Error>;
+    /// Close a container opened at `depth`.
+    fn close(&mut self, container: usize, object: bool, depth: Depth) -> Result<(), Error>;
 }
 
-impl<const STORE: bool> Storage<'_, STORE> {
-    /// Append fully initialized bytes without first clearing their destination.
-    pub(super) fn append(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        let end = self
-            .length
-            .checked_add(bytes.len())
-            .ok_or(Error::Capacity)?;
+impl Measure {
+    fn grow(&mut self, size: usize) -> Result<(), Error> {
+        let end = self.length.checked_add(size).ok_or(Error::Capacity)?;
         u32::try_from(end).map_err(|_| Error::Capacity)?;
-        if STORE {
-            self.bytes
-                .get_mut(self.length..end)
-                .ok_or(Error::Capacity)?
-                .copy_from_slice(bytes);
-        }
         self.length = end;
         Ok(())
     }
 }
 
-impl<const STORE: bool> GraphStorage for Storage<'_, STORE> {
-    const STORE: bool = STORE;
+impl GraphStorage for Measure {
+    const STORE: bool = false;
     fn reserve(&mut self, size: usize, alignment: usize) -> Result<usize, Error> {
         let start = self
             .length
             .checked_add(alignment - 1)
             .ok_or(Error::Capacity)?
             & !(alignment - 1);
-        let end = start.checked_add(size).ok_or(Error::Capacity)?;
-        u32::try_from(end).map_err(|_| Error::Capacity)?;
-        if STORE {
-            self.bytes
-                .get_mut(self.length..end)
-                .ok_or(Error::Capacity)?
-                .fill(0);
-        }
-        self.length = end;
+        self.length = start;
+        self.grow(size)?;
         Ok(start)
     }
 
-    fn write(&mut self, position: usize, bytes: &[u8]) -> Result<(), Error> {
-        if !STORE {
-            return Ok(());
-        }
-        let end = position.checked_add(bytes.len()).ok_or(Error::Capacity)?;
-        self.bytes
-            .get_mut(position..end)
-            .ok_or(Error::Capacity)?
-            .copy_from_slice(bytes);
+    fn write(&mut self, _: usize, _: &[u8]) -> Result<(), Error> {
         Ok(())
     }
 
-    fn address(&self, position: usize) -> Result<u32, Error> {
-        self.base
-            .checked_add(u32::try_from(position).map_err(|_| Error::Capacity)?)
-            .ok_or(Error::Capacity)
-    }
     fn string(&mut self, reader: &mut Reader<'_>) -> Result<usize, Error> {
         let node = self.reserve(NODE_BYTES, 8)?;
-        let start = self.reserve(0, 1)?;
-        let facts = reader.string::<STORE>(|bytes| self.append(bytes))?;
-        self.write(node, &(Kind::String as u32).to_le_bytes())?;
-        self.write(node + 8, &self.address(start)?.to_le_bytes())?;
-        self.write(node + 12, &facts.bytes.to_le_bytes())?;
-        self.write(node + 16, &facts.scalars.unwrap_or(0).to_le_bytes())?;
+        reader.string::<false>(|bytes| self.grow(bytes.len()))?;
         Ok(node)
+    }
+
+    fn open(&mut self, _: bool, _: Depth) -> Result<usize, Error> {
+        Ok(0)
+    }
+
+    fn add(&mut self, _: usize, _: Option<usize>, _: usize) -> Result<(), Error> {
+        Ok(())
+    }
+
+    fn close(&mut self, _: usize, _: bool, _: Depth) -> Result<(), Error> {
+        Ok(())
     }
 }

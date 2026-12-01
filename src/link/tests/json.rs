@@ -1,5 +1,4 @@
 use anyhow::Result;
-use perry_json as json;
 use wasmtime::{
     Engine, Global, GlobalType, Instance, Linker, Memory, MemoryType, Module, Mutability, Store,
     Val, ValType,
@@ -11,7 +10,6 @@ use crate::link::{
 };
 
 const INPUT: u32 = 262_144;
-const GRAPH: u32 = 327_680;
 
 #[test]
 fn descriptor_readers_link_only_their_input_mechanism() -> Result<()> {
@@ -43,8 +41,8 @@ fn descriptor_readers_link_only_their_input_mechanism() -> Result<()> {
             "std_json_require_number",
             "std_json_require_object",
             "std_json_member",
-            "std_json_first",
-            "std_json_next",
+            "std_json_length",
+            "std_json_element",
             "std_json_keys",
         ] {
             assert_eq!(
@@ -86,11 +84,9 @@ fn linked_json_helpers_share_a_measured_layout_with_the_guest_heap() -> Result<(
     let core = wat::parse_str(
         r#"(module
         (import "__perry_helper" "json_measure" (func $measure (param i32 i32) (result i64)))
-        (import "__perry_helper" "json_populate" (func $populate (param i32 i32 i32 i32) (result i64)))
         (memory (export "memory") 8 8)
         (data (i32.const 59000) "keep")
-        (export "json_measure" (func $measure))
-        (export "json_populate" (func $populate)))"#,
+        (export "json_measure" (func $measure)))"#,
     )?;
     let linked = link::link_helpers(core)?;
     let engine = Engine::default();
@@ -114,10 +110,7 @@ fn linked_json_helpers_share_a_measured_layout_with_the_guest_heap() -> Result<(
             .memory
             .write(&mut guest.store, heap as usize, input.as_bytes())?;
         let size = guest.measure(heap, input.len() as u32)?;
-        assert_eq!(size >> 32, 0);
-        let root = guest.populate(heap, input.len() as u32, GRAPH, size as u32)?;
-        assert_eq!(root >> 32, 0);
-        assert_eq!(guest.graph(size), host_graph(&input), "{input}");
+        assert_eq!(size >> 32, 0, "{input}");
     }
     assert_eq!(
         &guest.memory.data(&guest.store)[59_004..59_004 + helper_data.len()],
@@ -129,15 +122,8 @@ fn linked_json_helpers_share_a_measured_layout_with_the_guest_heap() -> Result<(
     Ok(())
 }
 
-/// The graph the host JSON codec populates at `GRAPH`.
-fn host_graph(input: &str) -> Vec<u8> {
-    let mut graph = vec![0; json::measure(input).unwrap()];
-    json::populate(input, &mut graph, GRAPH).unwrap();
-    graph
-}
-
 #[test]
-fn guest_adapter_populates_like_the_host_in_disjoint_memory_without_growing() -> Result<()> {
+fn guest_adapter_measures_valid_documents_without_growing() -> Result<()> {
     let mut guest = GuestJson::new()?;
     let mut inputs = vec![
         r#"{"2":"two","1":"one","b":1,"a":2,"b":3,"__proto__":[null,true,false]}"#.to_string(),
@@ -161,21 +147,8 @@ fn guest_adapter_populates_like_the_host_in_disjoint_memory_without_growing() ->
             guest
                 .memory
                 .write(&mut guest.store, INPUT as usize, input.as_bytes())?;
-            let length = input.len() as u32;
-            let size = guest.measure(INPUT, length)?;
-            assert_eq!(size >> 32, 0);
-            let root = guest.populate(INPUT, length, GRAPH, size as u32)?;
-            assert_eq!(root >> 32, 0);
-            assert_eq!(guest.graph(size), host_graph(input), "{input}");
-            let root = guest
-                .instance
-                .get_typed_func::<(u32, u32, u32, u32), u64>(
-                    &mut guest.store,
-                    "json_populate_measured",
-                )?
-                .call(&mut guest.store, (INPUT, length, GRAPH, size as u32))?;
-            assert_eq!(root >> 32, 0);
-            assert_eq!(guest.graph(size), host_graph(input), "measured {input}");
+            let size = guest.measure(INPUT, input.len() as u32)?;
+            assert_eq!(size >> 32, 0, "{input}");
         }
     }
     assert_eq!(guest.memory.size(&guest.store), 8);
@@ -183,29 +156,17 @@ fn guest_adapter_populates_like_the_host_in_disjoint_memory_without_growing() ->
 }
 
 #[test]
-fn guest_adapter_rejects_ranges_overlap_utf8_and_invalid_json_before_writing() -> Result<()> {
+fn guest_adapter_rejects_ranges_utf8_and_invalid_json() -> Result<()> {
     let mut guest = GuestJson::new()?;
     guest
         .memory
         .write(&mut guest.store, INPUT as usize, b"[true]")?;
-    let sentinel = vec![0xA5; 128];
-    guest
-        .memory
-        .write(&mut guest.store, GRAPH as usize, &sentinel)?;
     for (pointer, length) in [(0, 1), (524_288, 1), (u32::MAX, 2), (INPUT, 0x8000_0000)] {
         assert_eq!(guest.measure(pointer, length)?, 6 << 32);
-        assert_eq!(guest.populate(pointer, length, GRAPH, 128)?, 6 << 32);
     }
     for (pointer, length) in [(0, 0), (524_288, 0)] {
         assert_eq!(guest.measure(pointer, length)? >> 32, 1);
     }
-    for output in [INPUT, INPUT + 1, INPUT - 1] {
-        assert_eq!(guest.populate(INPUT, 6, output, 128)?, 6 << 32);
-    }
-    for (output, length) in [(0, 1), (524_288, 1), (u32::MAX, 2)] {
-        assert_eq!(guest.populate(INPUT, 6, output, length)?, 6 << 32);
-    }
-    assert_eq!(guest.populate(INPUT, 6, GRAPH, 1)?, 4 << 32);
     let deep = format!("{}0{}", "[".repeat(128), "]".repeat(128));
     for (input, error) in [
         (b"[1,]".as_slice(), 1),
@@ -219,16 +180,7 @@ fn guest_adapter_rejects_ranges_overlap_utf8_and_invalid_json_before_writing() -
             .memory
             .write(&mut guest.store, INPUT as usize, input)?;
         assert_eq!(guest.measure(INPUT, input.len() as u32)? >> 32, error);
-        assert_eq!(
-            guest.populate(INPUT, input.len() as u32, GRAPH, 128)? >> 32,
-            error
-        );
     }
-    let mut unchanged = vec![0; 128];
-    guest
-        .memory
-        .read(&guest.store, GRAPH as usize, &mut unchanged)?;
-    assert_eq!(unchanged, sentinel);
     Ok(())
 }
 
@@ -278,23 +230,10 @@ impl GuestJson {
         })
     }
 
-    /// The `size` bytes of graph storage at `GRAPH`.
-    fn graph(&self, size: u64) -> Vec<u8> {
-        let start = GRAPH as usize;
-        self.memory.data(&self.store)[start..start + size as u32 as usize].to_vec()
-    }
-
     fn measure(&mut self, pointer: u32, length: u32) -> Result<u64> {
         Ok(self
             .instance
             .get_typed_func::<(u32, u32), u64>(&mut self.store, "json_measure")?
             .call(&mut self.store, (pointer, length))?)
-    }
-
-    fn populate(&mut self, pointer: u32, length: u32, output: u32, capacity: u32) -> Result<u64> {
-        Ok(self
-            .instance
-            .get_typed_func::<(u32, u32, u32, u32), u64>(&mut self.store, "json_populate")?
-            .call(&mut self.store, (pointer, length, output, capacity))?)
     }
 }

@@ -701,19 +701,15 @@ pub fn reject_native(
         }
         node
     }
-    let cause = json::new_node(json::kind::OBJECT);
-    for (key, value) in [
-        ("code", code.as_bytes()),
-        ("category", category.as_bytes()),
-        (location_key, location),
-    ] {
-        let member = string(value);
-        let key = json::address(string(key.as_bytes()));
-        unsafe {
-            json::set_word(member, json::KEY, key);
-            json::link_child(cause, member);
-        }
-    }
+    let member = |key: &str, value: &[u8]| (string(key.as_bytes()), string(value));
+    // SAFETY: distinct fresh keys, none an array index.
+    let cause = unsafe {
+        json::object::literal([
+            member("code", code.as_bytes()),
+            member("category", category.as_bytes()),
+            member(location_key, location),
+        ])
+    };
     unsafe {
         imports::perry_raise_with_cause(kind, message, cause);
         imports::perry_status();

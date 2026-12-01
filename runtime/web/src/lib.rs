@@ -37,13 +37,7 @@ pub(crate) mod helper {
         pub(crate) fn fetch_url(input: *const u8, len: u32, output: *mut u8, cap: u32) -> u32;
         pub(crate) fn fetch_url_value(input: *const u8, len: u32, output: *mut u8, cap: u32)
         -> u32;
-        pub(crate) fn json_measure(input: *const u8, len: u32) -> u64;
-        pub(crate) fn json_populate_measured(
-            input: *const u8,
-            len: u32,
-            output: *mut u8,
-            cap: u32,
-        ) -> u64;
+        pub(crate) fn json_parse_text(string: *mut u8) -> u64;
     }
 }
 

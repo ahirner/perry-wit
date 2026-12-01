@@ -99,13 +99,10 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
                     }
                     ARRAY | OBJECT if stack.is_full() => return false,
                     kind @ (ARRAY | OBJECT) => {
-                        if kind == OBJECT {
-                            current = ordered_strings(current, false);
-                        }
                         text.push(if kind == ARRAY { b'[' } else { b'{' });
                         stack.push(Open {
                             node: current,
-                            next: word(current, 16),
+                            next: 0,
                             written: false,
                         });
                     }
@@ -118,11 +115,23 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
                     return true;
                 };
                 let object = word(container.node, 0) == OBJECT;
-                let mut member = container.next;
-                while object && member != 0 && omitted(node(member)) {
-                    member = word(node(member), 4);
+                let count = word(container.node, MEMBER_COUNT);
+                let mut next = container.next;
+                // Only enumerable string-keyed members with a serializable value are written.
+                let written = |index| {
+                    let Some(member) = perry_rt_sys::json::object::member(container.node, index)
+                    else {
+                        return false;
+                    };
+                    let entry = Entry::Member(container.node, member);
+                    entry.attributes() & (member::ENUMERABLE | member::SYMBOL_KEY)
+                        == member::ENUMERABLE
+                        && !omitted(entry.data())
+                };
+                while object && next < count && !written(next) {
+                    next += 1;
                 }
-                if member == 0 {
+                if next >= count {
                     text.push(if object { b'}' } else { b']' });
                     stack.pop();
                     continue;
@@ -130,13 +139,18 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
                 if container.written {
                     text.push(b',');
                 }
-                if object {
-                    quote(text, string_bytes(pointer(node(member), 24)));
+                current = if let Some(member) =
+                    perry_rt_sys::json::object::member(container.node, next).filter(|_| object)
+                {
+                    let key = perry_rt_sys::json::object::key(container.node, member);
+                    quote(text, string_bytes(key));
                     text.push(b':');
-                }
-                container.next = word(node(member), 4);
+                    Entry::Member(container.node, member).data()
+                } else {
+                    data(perry_rt_sys::json::object::element(container.node, next))
+                };
+                container.next = next + 1;
                 container.written = true;
-                current = data(node(member));
                 break;
             }
         }

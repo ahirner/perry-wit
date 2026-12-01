@@ -1,6 +1,6 @@
 //! Raw-pointer access to runtime JSON nodes.
 pub use perry_abi::json::*;
-const TAIL: usize = 8;
+pub mod object;
 
 /// Read a 32-bit word at `offset` bytes from `node`.
 ///
@@ -39,11 +39,18 @@ pub fn address(node: *mut u8) -> u32 {
 pub fn new_node(kind: u32) -> *mut u8 {
     use self::kind::*;
     let shape: &'static [u32] = match kind {
-        STRING => &[0, 3, 4, 8, 24],
-        FUNCTION => &[0, 4, 4, 16, function::PROPERTIES as u32, 24],
-        OBJECT => &[0, 5, 4, 8, PROTOTYPE_OFFSET as u32, 16, 24],
-        EXCEPTION | VIEW | BIGINT | ARRAY | MEMBER | SYMBOL => &[0, 4, 4, 8, 16, 24],
-        _ => &[0, 2, 4, 24],
+        STRING => &[0, 1, 8],
+        FUNCTION => &[0, 2, 16, function::PROPERTIES as u32],
+        OBJECT => &[
+            0,
+            3,
+            object::LAYOUT as u32,
+            PROTOTYPE_OFFSET as u32,
+            object::SLOTS as u32,
+        ],
+        ARRAY => &[0, 1, object::SLOTS as u32],
+        EXCEPTION | VIEW | BIGINT | MEMBER | SYMBOL => &[0, 2, 8, 16],
+        _ => &[0, 0],
     };
     allocate_node(kind, shape)
 }
@@ -96,22 +103,4 @@ pub unsafe fn field_name(table: *const u32, count: u32, index: u32) -> *mut u8 {
             .find(|entry| entry[1] == index)
             .expect("record field in schema")[0],
     )
-}
-
-/// Append an unlinked child to a JSON container under construction.
-///
-/// # Safety
-/// Both pointers and the container's existing tail must address live, aligned `NODE_BYTES`
-/// blocks in Wasm32 memory. The caller owns the container and child's link fields.
-pub unsafe fn link_child(container: *mut u8, child: *mut u8) {
-    unsafe {
-        let last = word(container, TAIL);
-        if last == 0 {
-            set_word(container, FIRST, address(child));
-        } else {
-            set_word(node(last), NEXT, address(child));
-        }
-        set_word(container, TAIL, address(child));
-        set_word(container, MEMBER_COUNT, word(container, MEMBER_COUNT) + 1);
-    }
 }

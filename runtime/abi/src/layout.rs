@@ -3,10 +3,6 @@
 #[path = "layout/time.rs"]
 pub mod time;
 
-pub mod json {
-    pub const NEXT: usize = 4;
-}
-
 pub mod record {
     pub const PACKED_FIELDS: usize = 8;
     pub const ORDER: u32 = 0;

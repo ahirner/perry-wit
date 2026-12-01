@@ -10,7 +10,6 @@ pub(super) struct Reader<'a> {
 pub(super) struct StringFacts {
     pub(super) bytes: u32,
     pub(super) scalars: Option<u32>,
-    #[cfg(target_arch = "wasm32")]
     pub(super) escaped: bool,
 }
 
@@ -25,14 +24,12 @@ impl<'a> Reader<'a> {
         let (literal, negative) = self.scan_number::<false>()?;
         literal.float(negative).ok_or(Error::Syntax(self.position))
     }
-    #[cfg(target_arch = "wasm32")]
     pub(super) fn signed_integer(&mut self) -> Result<Option<i64>, Error> {
         let (literal, negative) = self.scan_number::<true>()?;
         Ok(literal
             .decimal
             .finish_i64(literal.mantissa, negative, literal.exponent))
     }
-    #[cfg(target_arch = "wasm32")]
     pub(super) fn unsigned_integer(&mut self) -> Result<Option<u64>, Error> {
         let (literal, negative) = self.scan_number::<true>()?;
         Ok(literal
@@ -56,7 +53,6 @@ impl<'a> Reader<'a> {
         self.expect(b'"')?;
         let mut byte_length = 0u32;
         let mut scalar_length = 0u32;
-        #[cfg(target_arch = "wasm32")]
         let mut escaped = false;
         loop {
             let scalar = match self.peek() {
@@ -65,7 +61,6 @@ impl<'a> Reader<'a> {
                     break;
                 }
                 Some(b'\\') => {
-                    #[cfg(target_arch = "wasm32")]
                     {
                         escaped = true;
                     }
@@ -136,7 +131,6 @@ impl<'a> Reader<'a> {
         Ok(StringFacts {
             bytes: byte_length,
             scalars: COUNT.then_some(scalar_length),
-            #[cfg(target_arch = "wasm32")]
             escaped,
         })
     }

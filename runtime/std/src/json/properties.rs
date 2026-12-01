@@ -1,40 +1,55 @@
 use super::*;
 use core::ptr::{NonNull, null_mut};
 use core::sync::atomic::{AtomicPtr, Ordering::Relaxed};
+pub(super) use perry_rt_sys::json::object::Key;
 use perry_rt_sys::json::{
-    KEY, PROTOTYPE_OFFSET,
-    member::{self, ACCESSOR, ENUMERABLE, NATIVE_FIELD, PERMANENT, READ_ONLY, SYMBOL_KEY},
+    PROTOTYPE_OFFSET,
+    member::{self, ACCESSOR, ENUMERABLE, NATIVE_FIELD, PERMANENT, READ_ONLY},
+    object::{self, Member},
 };
 
+/// A found property: a member of a property object, or a value a builtin derives.
 #[derive(Clone, Copy)]
-pub(super) enum Key<'a> {
-    String(&'a [u8]),
-    Symbol(u32),
+pub(super) enum Entry {
+    Member(Json, Member),
+    Derived(Json),
 }
 
-impl Key<'_> {
-    unsafe fn matches(self, member: Json) -> bool {
-        unsafe {
-            let key = pointer(member, KEY);
-            match self {
-                Self::String(name) => word(key, 0) == STRING && string_bytes(key) == name,
-                Self::Symbol(id) => word(key, 0) == SYMBOL && word(key, 8) == id,
-            }
+impl Entry {
+    pub(super) fn attributes(self) -> u32 {
+        match self {
+            Self::Member(object, member) => unsafe { object::attributes(object, member) },
+            Self::Derived(_) => ENUMERABLE,
         }
+    }
+
+    /// The stored value; for an accessor, its getter.
+    pub(super) fn data(self) -> Json {
+        match self {
+            Self::Member(object, member) => data(unsafe { object::slot(object, member) }),
+            Self::Derived(value) => value,
+        }
+    }
+
+    /// An accessor's setter, or null.
+    pub(super) fn setter(self) -> Json {
+        match self {
+            Self::Member(object, member) => setter(unsafe { object::slot(object, member) }),
+            Self::Derived(_) => null_mut(),
+        }
+    }
+
+    /// The value as a property read sees it: absent and `undefined` read as null.
+    pub(super) fn value(self) -> Json {
+        member_value(self.data())
     }
 }
 
-pub(super) fn own(object: Json, key: Key) -> Json {
-    if let Some(object) = NonNull::new(object) {
-        let tail = unsafe { pointer(object.as_ptr(), 8) };
-        if !tail.is_null() && unsafe { key.matches(tail) } {
-            return tail;
-        }
-    }
-    children(object)
-        .filter(|&child| unsafe { key.matches(child) })
-        .last()
-        .unwrap_or_default()
+/// The member of a property object named `key`.
+pub(super) fn own(object: Json, key: Key) -> Option<Member> {
+    (tag(object) == OBJECT)
+        .then(|| unsafe { object::find(object, key) })
+        .flatten()
 }
 
 pub(super) fn storage(value: Json) -> Json {
@@ -92,8 +107,8 @@ fn builtin_prototype(name: &[u8]) -> Json {
     if !stored.is_null() {
         return stored;
     }
-    let result = new_node(OBJECT);
-    append_member(registry, string_node(name), result, 0);
+    let result = object::new_object(null_mut());
+    put_member(registry, string_node(name), result, 0);
     result
 }
 
@@ -109,7 +124,7 @@ pub(crate) unsafe extern "C" fn std_json_install_prototypes(
         set_word(object, PROTOTYPE_OFFSET, address(new_node(NULL)));
     }
     let global = new_node(OBJECT);
-    append_member(global, string_node(b"globalThis"), global, 0);
+    put_member(global, string_node(b"globalThis"), global, 0);
     let proto = |name| builtin_prototype(unsafe { crate::runtime::bytes(name) });
     std_json_set_prototype(proto(child), proto(parent));
     global
@@ -134,7 +149,7 @@ pub(crate) unsafe extern "C" fn std_json_install_builtin(
                 null_mut(),
                 PERMANENT,
             );
-            append_member(proto, string_node(b"constructor"), value, 0);
+            put_member(proto, string_node(b"constructor"), value, 0);
         }
         global
     } else if let Some(name) = home.strip_suffix(b".prototype") {
@@ -227,13 +242,7 @@ pub(crate) extern "C" fn std_json_generator(
     object
 }
 
-pub(super) fn new_object(parent: Json) -> Json {
-    let object = new_node(OBJECT);
-    unsafe {
-        set_word(object, PROTOTYPE_OFFSET, address(parent));
-    }
-    object
-}
+pub(super) use object::new_object;
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_create(parent: Json, descriptors: Json) -> Json {
@@ -256,19 +265,22 @@ pub(crate) extern "C" fn std_json_define_properties(object: Json, descriptors: J
     object
 }
 
+/// A slot's value; for an accessor pair, its getter.
 #[unsafe(export_name = "std_json_data")]
-pub(super) extern "C" fn data(member: Json) -> Json {
-    if tag(member) == MEMBER {
-        unsafe { pointer(member, member::VALUE) }
+pub(super) extern "C" fn data(slot: Json) -> Json {
+    if tag(slot) == MEMBER {
+        unsafe { pointer(slot, member::VALUE) }
     } else {
-        member
+        slot
     }
 }
 
-pub(super) fn flags(entry: Json) -> u32 {
-    match tag(entry) {
-        MEMBER => unsafe { word(entry, member::FLAGS) },
-        _ => ENUMERABLE,
+/// An accessor pair's setter, or null.
+fn setter(slot: Json) -> Json {
+    if tag(slot) == MEMBER {
+        unsafe { pointer(slot, member::SETTER) }
+    } else {
+        null_mut()
     }
 }
 
@@ -276,54 +288,57 @@ pub(super) fn materialized(data: Json) -> Json {
     NonNull::new(data).map_or_else(|| new_node(UNDEFINED), NonNull::as_ptr)
 }
 
-pub(super) fn append_member(object: Json, key: Json, value: Json, flags: u32) -> Json {
-    store_member(object, null_mut(), key, value, null_mut(), flags)
+/// Define `key` on `object` with `flags`, replacing an existing member in its position.
+pub(super) fn put_member(object: Json, key: Json, value: Json, flags: u32) {
+    let prior = unsafe { object::find(object, Key::of(key)) };
+    store(object, prior, key, value, null_mut(), flags);
 }
 
-pub(super) unsafe fn copy_storage(object: Json) -> Json {
-    let out = new_node(OBJECT);
-    unsafe {
-        set_word(out, PROTOTYPE_OFFSET, word(object, PROTOTYPE_OFFSET));
-        for entry in children(object) {
-            copy_member(out, entry, pointer(entry, KEY));
-        }
-    }
-    out
+pub(super) fn copy_member(object: Json, entry: Entry, key: Json) {
+    let prior = unsafe { object::find(object, Key::of(key)) };
+    store(
+        object,
+        prior,
+        key,
+        entry.data(),
+        entry.setter(),
+        entry.attributes(),
+    );
 }
 
-pub(super) fn copy_member(object: Json, entry: Json, key: Json) {
-    let flags = flags(entry);
-    let setter = accessor(entry, true);
-    store_member(object, null_mut(), key, data(entry), setter, flags);
-}
-
-fn store_member(
+/// Store a member's value, or for an accessor its getter and setter, with `flags`.
+fn store(
     object: Json,
-    prior: Json,
+    prior: Option<Member>,
     key: Json,
     value: Json,
     setter: Json,
     flags: u32,
-) -> Json {
+) -> Member {
+    let slot = if flags & ACCESSOR != 0 {
+        let pair = new_node(MEMBER);
+        unsafe {
+            set_word(pair, member::VALUE, address(value));
+            set_word(pair, member::SETTER, address(setter));
+        }
+        pair
+    } else {
+        value
+    };
     unsafe {
-        let entry = if tag(prior) == MEMBER {
-            prior
-        } else {
-            let entry = new_node(MEMBER);
-            set_word(entry, KEY, address(key));
-            link_child(object, entry);
-            entry
-        };
-        let symbol = u32::from(tag(key) == SYMBOL) * SYMBOL_KEY;
-        set_word(entry, member::FLAGS, flags | symbol);
-        set_word(entry, member::VALUE, address(materialized(value)));
-        set_word(entry, member::SETTER, address(setter));
-        set_word(object, CANONICAL, 0);
-        entry
+        match prior {
+            Some(member) => {
+                object::set_attributes(object, member, flags);
+                object::set_slot(object, member, slot);
+                member
+            }
+            None => object::insert(object, key, flags, slot),
+        }
     }
 }
 
-fn destination(value: Json, key: Json) -> Option<(Json, Json, Json)> {
+/// The property object of `value` and its own member named `name`, if writable at all.
+fn target(value: Json, name: Key) -> Option<(Json, Option<Member>)> {
     if !checked(value) {
         return None;
     }
@@ -336,8 +351,13 @@ fn destination(value: Json, key: Json) -> Option<(Json, Json, Json)> {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot define property");
         return None;
     }
+    Some((object, own(object, name)))
+}
+
+fn destination(value: Json, key: Json) -> Option<(Json, Json, Option<Member>)> {
     let key = unsafe { std_json_property_key(key) };
-    Some((object, key, own(object, key_from(key))))
+    let (object, prior) = target(value, key_from(key))?;
+    Some((object, key, prior))
 }
 
 #[unsafe(no_mangle)]
@@ -351,17 +371,15 @@ pub(crate) extern "C" fn std_json_define(
     let Some((object, key, prior)) = destination(value, key) else {
         return;
     };
-    let merge = flags & self::flags(prior) & ACCESSOR != 0;
-    let preserve = |value: Json, offset| {
-        if merge && value.is_null() {
-            unsafe { pointer(prior, offset) }
-        } else {
-            value
-        }
+    let entry = prior.map(|member| Entry::Member(object, member));
+    let merge = entry.is_some_and(|entry| flags & entry.attributes() & ACCESSOR != 0);
+    let preserve = |value: Json, stored: fn(Entry) -> Json| match entry {
+        Some(entry) if merge && value.is_null() => stored(entry),
+        _ => value,
     };
-    let getter = preserve(data, member::VALUE);
-    let setter = preserve(setter, member::SETTER);
-    store_member(object, prior, key, getter, setter, flags);
+    let getter = preserve(data, Entry::data);
+    let setter = preserve(setter, Entry::setter);
+    store(object, prior, key, getter, setter, flags);
 }
 
 #[unsafe(no_mangle)]
@@ -372,7 +390,7 @@ pub(crate) extern "C" fn std_json_define_property(object: Json, key: Json, desc:
     if !checked(desc) {
         return object;
     }
-    let field = |name| lookup(desc, Key::String(name), true).map(member_value);
+    let field = |name| lookup(desc, Key::String(name), true).map(Entry::value);
     let get = field(b"get");
     let set = field(b"set");
     let value = field(b"value");
@@ -387,11 +405,8 @@ pub(crate) extern "C" fn std_json_define_property(object: Json, key: Json, desc:
         perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid property descriptor");
         return object;
     }
-    let mut attributes = if prior.is_null() {
-        READ_ONLY | PERMANENT
-    } else {
-        flags(prior)
-    };
+    let entry = prior.map(|member| Entry::Member(target, member));
+    let mut attributes = entry.map_or(READ_ONLY | PERMANENT, Entry::attributes);
     for (field, flag, invert) in [
         (field(b"enumerable"), ENUMERABLE, false),
         (field(b"configurable"), PERMANENT, true),
@@ -405,29 +420,28 @@ pub(crate) extern "C" fn std_json_define_property(object: Json, key: Json, desc:
             }
         }
     }
-    let was_accessor = flags(prior) & ACCESSOR != 0;
+    let was_accessor = entry.is_some_and(|entry| entry.attributes() & ACCESSOR != 0);
     let is_accessor = defines_accessor || was_accessor && value.is_none() && writable.is_none();
-    let prior_value = if was_accessor == is_accessor {
-        member_value(prior)
-    } else {
-        null_mut()
+    let prior_value = match entry {
+        Some(entry) if was_accessor == is_accessor => entry.value(),
+        _ => null_mut(),
     };
     let (data, setter) = if is_accessor {
         attributes |= ACCESSOR;
         (
             get.unwrap_or(prior_value),
-            set.unwrap_or_else(|| accessor(prior, true)),
+            set.unwrap_or_else(|| entry.map_or(null_mut(), |entry| member_value(entry.setter()))),
         )
     } else {
         attributes &= !ACCESSOR;
         (value.unwrap_or(prior_value), null_mut())
     };
-    store_member(target, prior, key, data, setter, attributes);
+    store(target, prior, key, data, setter, attributes);
     object
 }
 
 /// A present property can hold the null pointer used to represent undefined.
-pub(super) fn lookup(mut value: Json, key: Key, inherited: bool) -> Option<Json> {
+pub(super) fn lookup(mut value: Json, key: Key, inherited: bool) -> Option<Entry> {
     if !checked(value) {
         return None;
     }
@@ -435,17 +449,17 @@ pub(super) fn lookup(mut value: Json, key: Key, inherited: bool) -> Option<Json>
         let native = tag(value) == VIEW;
         let function_field =
             tag(value) == FUNCTION && matches!(key, Key::String(b"length" | b"prototype"));
-        let member = own(property_storage(value, function_field), key);
-        if !member.is_null()
-            && tag(data(member)) != ABSENT
-            && (!native || tag(member) == MEMBER && flags(member) & NATIVE_FIELD == 0)
-        {
-            return Some(member);
+        let storage = property_storage(value, function_field);
+        if let Some(member) = own(storage, key) {
+            let entry = Entry::Member(storage, member);
+            if tag(entry.data()) != ABSENT && (!native || entry.attributes() & NATIVE_FIELD == 0) {
+                return Some(entry);
+            }
         }
         if let Key::String(name) = key
             && let Some(value) = builtin_property(value, name)
         {
-            return Some(value);
+            return Some(Entry::Derived(value));
         }
         if !inherited {
             break;
@@ -465,14 +479,7 @@ pub(crate) unsafe extern "C" fn std_json_property_key(key: Json) -> Json {
 }
 
 fn key_from(value: Json) -> Key<'static> {
-    unsafe {
-        let key = std_json_property_key(value);
-        if tag(key) == SYMBOL {
-            Key::Symbol(word(key, 8))
-        } else {
-            Key::String(string_bytes(key))
-        }
-    }
+    unsafe { Key::of(std_json_property_key(value)) }
 }
 
 #[unsafe(no_mangle)]
@@ -485,10 +492,13 @@ pub(crate) extern "C" fn std_json_property_write(
     let key = unsafe { std_json_property_key(key) };
     let name = key_from(key);
     if let Some(entry) = lookup(object, name, true)
-        && flags(entry) & (READ_ONLY | ACCESSOR) != 0
+        && entry.attributes() & (READ_ONLY | ACCESSOR) != 0
     {
-        if resolve && !accessor(entry, true).is_null() {
-            return entry;
+        if resolve
+            && let Entry::Member(storage, member) = entry
+            && !member_value(entry.setter()).is_null()
+        {
+            return unsafe { object::slot(storage, member) };
         }
         perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot write property");
         return value;
@@ -503,8 +513,10 @@ pub(crate) extern "C" fn std_json_property_write(
             set_array_item(object, index, Some(value));
         }
     } else if let Some((target, key, prior)) = destination(object, key) {
-        let attributes = flags(prior) & !NATIVE_FIELD;
-        store_member(target, prior, key, value, null_mut(), attributes);
+        let attributes = prior.map_or(ENUMERABLE, |member| unsafe {
+            object::attributes(target, member) & !NATIVE_FIELD
+        });
+        store(target, prior, key, value, null_mut(), attributes);
     }
     value
 }
@@ -521,19 +533,26 @@ pub(super) fn read(value: Json, key: Key, resolve: bool) -> Json {
             .map_or(null_mut(), |s| unsafe { std_json_from_string(s.as_ptr()) });
     }
     match lookup(value, key, true) {
-        Some(entry) if flags(entry) & ACCESSOR == 0 => member_value(entry),
-        Some(entry) if resolve && !accessor(entry, false).is_null() => entry,
+        Some(entry) if entry.attributes() & ACCESSOR == 0 => entry.value(),
+        Some(Entry::Member(storage, member)) if resolve => {
+            let pair = unsafe { object::slot(storage, member) };
+            if accessor(pair, false).is_null() {
+                null_mut()
+            } else {
+                pair
+            }
+        }
         _ => null_mut(),
     }
 }
 
+/// The getter (or with `write`, the setter) of an accessor pair a resolved access returned.
 #[unsafe(export_name = "std_json_accessor")]
-pub(crate) extern "C" fn accessor(entry: Json, write: bool) -> Json {
-    if flags(entry) & ACCESSOR == 0 {
+pub(crate) extern "C" fn accessor(pair: Json, write: bool) -> Json {
+    if tag(pair) != MEMBER {
         return null_mut();
     }
-    let slot = if write { member::SETTER } else { member::VALUE };
-    member_value(unsafe { pointer(entry, slot) })
+    member_value(if write { setter(pair) } else { data(pair) })
 }
 
 #[unsafe(no_mangle)]
@@ -561,7 +580,7 @@ pub(crate) extern "C" fn std_json_is_extensible(value: Json) -> bool {
 pub(crate) extern "C" fn std_json_descriptors(value: Json) -> Json {
     let result = new_node(OBJECT);
     for key in own_keys(value, Keys::All).values() {
-        append_member(result, key, std_json_descriptor(value, key), ENUMERABLE);
+        put_member(result, key, std_json_descriptor(value, key), ENUMERABLE);
     }
     result
 }
@@ -572,7 +591,7 @@ pub(crate) extern "C" fn std_json_descriptor(value: Json, key: Json) -> Json {
     let Some(entry) = lookup(value, name, false) else {
         return null_mut();
     };
-    let mut attrs = flags(entry);
+    let mut attrs = entry.attributes();
     if crate::weak::is_frozen(value) || unsafe { word(value, 0) } == STRING {
         attrs |= READ_ONLY | PERMANENT;
     }
@@ -582,15 +601,15 @@ pub(crate) extern "C" fn std_json_descriptor(value: Json, key: Json) -> Json {
         attrs = (attrs & !ENUMERABLE) | PERMANENT;
     }
     let result = new_node(OBJECT);
-    let write = |key: &[u8], v| append_member(result, string_node(key), v, ENUMERABLE);
+    let write = |key: &[u8], v| put_member(result, string_node(key), v, ENUMERABLE);
     let boolean = |test| scalar_node(BOOLEAN, u32::from(test));
     write(b"enumerable", boolean(attrs & ENUMERABLE != 0));
     write(b"configurable", boolean(attrs & PERMANENT == 0));
     if attrs & ACCESSOR != 0 {
-        write(b"get", member_value(entry));
-        write(b"set", accessor(entry, true));
+        write(b"get", entry.value());
+        write(b"set", member_value(entry.setter()));
     } else {
-        write(b"value", member_value(entry));
+        write(b"value", entry.value());
         write(b"writable", boolean(attrs & READ_ONLY == 0));
     }
     result
@@ -598,7 +617,7 @@ pub(crate) extern "C" fn std_json_descriptor(value: Json, key: Json) -> Json {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_enumerable_property(object: Json, key: Json) -> bool {
-    lookup(object, key_from(key), false).is_some_and(|entry| flags(entry) & ENUMERABLE != 0)
+    lookup(object, key_from(key), false).is_some_and(|entry| entry.attributes() & ENUMERABLE != 0)
 }
 
 #[unsafe(no_mangle)]
@@ -620,7 +639,7 @@ pub(crate) extern "C" fn std_json_delete(value: Json, key: Json) -> bool {
         if let Some(index) = array_index(name).filter(|i| *i < len) {
             unsafe {
                 if word(value, 0) == ARRAY {
-                    set_array_item(value, index, None);
+                    object::set_element(value, index, object::hole());
                 } else {
                     let schema = pointer(value, 12);
                     if word(schema, 0) == descriptor::ARRAY {
@@ -632,28 +651,11 @@ pub(crate) extern "C" fn std_json_delete(value: Json, key: Json) -> bool {
         return true;
     }
     let object = storage(value);
-    let mut previous: Json = null_mut();
-    for child in children(object) {
-        unsafe {
-            if key.matches(child) {
-                if flags(child) & PERMANENT != 0 {
-                    return false;
-                }
-                let next = word(child, perry_rt_sys::json::NEXT);
-                if previous.is_null() {
-                    set_word(object, perry_rt_sys::json::FIRST, next);
-                } else {
-                    set_word(previous, perry_rt_sys::json::NEXT, next);
-                }
-                if next == 0 {
-                    set_word(object, 8, address(previous));
-                }
-                set_word(object, MEMBER_COUNT, word(object, MEMBER_COUNT) - 1);
-                set_word(object, CANONICAL, 0);
-            } else {
-                previous = child;
-            }
+    if let Some(member) = own(object, key) {
+        if unsafe { object::attributes(object, member) } & PERMANENT != 0 {
+            return false;
         }
+        unsafe { object::remove(object, member) };
     }
     true
 }
