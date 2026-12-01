@@ -326,6 +326,10 @@ pub(crate) fn contract() -> Contract {
             "mixed-function-write",
             "const a:any[]=[];a.push(1);function mutate():void{a.push('text');}mutate();console.log(JSON.stringify(a));",
         ),
+        (
+            "reassigned-alias",
+            "const a:any[]=[];let alias=a;a.push('s');alias=[2];alias.push(3);console.log(JSON.stringify(a),JSON.stringify(alias));",
+        ),
     ] {
         witnesses.push((partition, Case::command(source)));
     }
@@ -348,8 +352,8 @@ pub(crate) fn contract() -> Contract {
             "const a:any[]=[];a.push(1);const mutate=()=>{a.push('bad');};mutate();",
         ),
         (
-            "reassigned-alias",
-            "const a:any[]=[];let alias=a;a.push(1);alias=[2];alias.push(3);",
+            "reassigned-typed-alias",
+            "const a:any[]=[];let alias=a;a.push(1);const other:string[]=['s'];alias=other;alias.push(2);",
         ),
         (
             "stored-alias",
@@ -364,7 +368,10 @@ pub(crate) fn contract() -> Contract {
             "const a:any[]=[];console.log(JSON.stringify(a));",
         ),
     ] {
-        let diagnostic = if partition == "mutable-element-alias" {
+        let diagnostic = if matches!(
+            partition,
+            "mutable-element-alias" | "reassigned-typed-alias"
+        ) {
             "differs from the expected type"
         } else {
             REQUIRES_ELEMENT_TYPE

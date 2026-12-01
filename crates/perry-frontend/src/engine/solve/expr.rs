@@ -267,7 +267,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             let joined = self.escaping_type(s.inst, joined);
                             self.write_local_value(s, lidx, joined)?;
                         } else if let TyKind::Cell { loc, kind } = self.types.kind(existing) {
-                            if kind == CellKind::Array {
+                            if kind.is_array() {
                                 let (def, _) = self.types.strip_nullish(val_ty);
                                 match self.types.kind(def) {
                                     TyKind::Array(elem) => self.write_cell(loc, elem),
@@ -285,7 +285,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                             }
                         } else if flags.is_explicit()
                             && !flags.contains(LocalFlags::PARAM)
-                            && self.types.is_open(self.index.locals.rows[lidx].declared)
+                            && [Ty::OPEN, Ty::DYNAMIC]
+                                .contains(&self.index.locals.rows[lidx].declared)
                         {
                             // An `any` or `unknown` binding keeps its first value's type until a
                             // write of another type makes it hold dynamic values.
