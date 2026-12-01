@@ -421,7 +421,7 @@ pub(crate) fn hir_intrinsic<'h>(
     let (op, inputs) = recipes! {
         Expr::NativeMethodCall { module, method, args, .. }
             if module == "util/types" && method == "isArrayBufferView" && args.len() == 1
-            => JsonIsView(json(&args[0]));
+            => JsonIsView(Dynamic(args.first()));
         Expr::New { class_name, args, .. } if builtin && matches!(class_name.as_str(), "WeakMap" | "WeakSet") && args.is_empty()
             => WeakNew();
         Expr::New { class_name, args, .. } if builtin && class_name == "ArrayBuffer"

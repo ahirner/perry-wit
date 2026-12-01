@@ -224,3 +224,6 @@ const indexed: any = JSON.parse('[1,2]');
 const indexKey: any = "1";
 indexed[indexKey] = 5;
 console.log(JSON.stringify(indexed));
+let widened: any = 0;
+for (let i = 0; i < 3; i++) widened = { a: i, b: widened };
+console.log(JSON.stringify(widened));

@@ -312,8 +312,10 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     pub(super) fn write_file(&mut self, ctx: &mut Context, args: &'s [Expr]) -> Result<Value> {
         let path = self.fs_path(ctx, args)?;
-        ensure_unsupported!(args.len() == 2, "writeFile options are not supported yet");
-        let data = self.defined_operand(ctx, &args[1])?;
+        let [_, data] = args else {
+            bail_unsupported!("writeFile options are not supported yet");
+        };
+        let data = self.defined_operand(ctx, data)?;
         let intrinsic = match kind(ctx, data)? {
             Kind::String => Intrinsic::FsWriteText,
             Kind::Bytes => Intrinsic::FsWriteBytes,

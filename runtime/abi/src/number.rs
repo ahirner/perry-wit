@@ -328,8 +328,10 @@ pub fn string_to_number(bytes: &[u8]) -> f64 {
     if trimmed.is_empty() {
         return 0.0;
     }
-    if trimmed.len() > 2 && trimmed[0] == b'0' {
-        let radix = match trimmed[1] {
+    if let [b'0', prefix, digits @ ..] = trimmed
+        && !digits.is_empty()
+    {
+        let radix = match prefix {
             b'x' | b'X' => Some(16u32),
             b'o' | b'O' => Some(8u32),
             b'b' | b'B' => Some(2u32),
@@ -337,7 +339,7 @@ pub fn string_to_number(bytes: &[u8]) -> f64 {
         };
         if let Some(radix) = radix {
             let mut value = 0.0f64;
-            for &byte in &trimmed[2..] {
+            for &byte in digits {
                 let Some(digit) = ascii_digit(byte, radix) else {
                     return f64::NAN;
                 };

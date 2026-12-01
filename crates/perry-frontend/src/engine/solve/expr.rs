@@ -283,6 +283,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                             } else {
                                 self.write_loc(loc, Ty::OPEN);
                             }
+                        } else if flags.is_explicit()
+                            && !flags.contains(LocalFlags::PARAM)
+                            && self.types.is_open(self.index.locals.rows[lidx].declared)
+                        {
+                            // An `any` or `unknown` binding keeps its first value's type until a
+                            // write of another type makes it hold dynamic values.
+                            if val_ty != Ty::BOTTOM
+                                && self.types.widened(val_ty) != self.types.widened(existing)
+                            {
+                                self.write_local_value(s, lidx, Ty::DYNAMIC)?;
+                            }
                         } else if (!flags.is_explicit()
                             && flags.intersects(LocalFlags::DEFERRED_OR_NULLISH))
                             || (flags.contains(LocalFlags::PARAM)
