@@ -37,6 +37,10 @@ pub mod member {
 }
 pub const MAX_DEPTH: u32 = 128;
 pub const MEMBER_COUNT: usize = 20;
+/// A `STRING` node's key hash with [HASHED] set, which compiled property names carry; zero
+/// when lookups compute it.
+pub const HASH: usize = 4;
+pub const HASHED: u32 = 1 << 31;
 pub const METADATA: usize = 28;
 pub const NODE_BYTES: u32 = 32;
 pub use crate::layout::record::PACKED_FIELDS;
@@ -78,6 +82,19 @@ pub fn remove_field(mut order: u32, field: u32) -> u32 {
         order >>= 4;
     }
     kept
+}
+
+/// The 24-bit hash of a string key, stored beside the key in object layouts.
+pub fn key_hash(bytes: &[u8]) -> u32 {
+    let full = bytes.iter().fold(0x811c_9dc5u32, |hash, &byte| {
+        (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+    });
+    fold_hash(full)
+}
+
+/// A 32-bit hash folded to the 24 bits a layout entry keeps.
+pub fn fold_hash(full: u32) -> u32 {
+    (full ^ (full >> 24)) & 0x00ff_ffff
 }
 
 /// The array index a key names (a canonical decimal below 2³² − 1), if any.

@@ -24,8 +24,8 @@
   },
   {
     "workload": "io (64 KiB)",
-    "bytes": 48268,
-    "core_bytes": 41739,
+    "bytes": 48313,
+    "core_bytes": 41784,
     "defined_functions": 122,
     "helper_functions": 111,
     "optimization": {
@@ -70,8 +70,8 @@
   },
   {
     "workload": "bounded-http-exact (4 MiB)",
-    "bytes": 65506,
-    "core_bytes": 59148,
+    "bytes": 65551,
+    "core_bytes": 59193,
     "defined_functions": 141,
     "helper_functions": 133,
     "optimization": {
@@ -93,8 +93,8 @@
   },
   {
     "workload": "bounded-http-overflow",
-    "bytes": 65506,
-    "core_bytes": 59148,
+    "bytes": 65551,
+    "core_bytes": 59193,
     "defined_functions": 141,
     "helper_functions": 133,
     "optimization": {
@@ -116,8 +116,8 @@
   },
   {
     "workload": "unbounded-http-bytes (4 MiB)",
-    "bytes": 64293,
-    "core_bytes": 57211,
+    "bytes": 64338,
+    "core_bytes": 57256,
     "defined_functions": 150,
     "helper_functions": 139,
     "optimization": {

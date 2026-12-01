@@ -116,7 +116,7 @@ pub(crate) extern "C" fn std_json_new_error(message: Json, options: Json) -> Jso
     };
     let error = crate::runtime::error(text);
     if is_object(options) {
-        let cause = properties::read(options, Key::String(b"cause"), false);
+        let cause = properties::read(options, Key::String(b"cause").into(), false);
         unsafe { set_word(error, CAUSE as usize, address(cause)) };
     }
     std_json_from_exception(error)

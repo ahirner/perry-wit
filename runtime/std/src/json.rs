@@ -128,7 +128,7 @@ fn checked(value: *mut u8) -> bool {
 pub(crate) unsafe extern "C" fn std_json_member(value: *mut u8, name: *mut u8) -> *mut u8 {
     properties::read(
         value,
-        Key::String(unsafe { crate::runtime::bytes(name) }),
+        Key::String(unsafe { crate::runtime::bytes(name) }).into(),
         false,
     )
 }
@@ -193,7 +193,7 @@ fn members(object: Json) -> impl Iterator<Item = Entry> {
 
 /// The own member named `name` of a property object.
 fn member_entry(object: *mut u8, name: &[u8]) -> Option<Entry> {
-    properties::own(object, Key::String(name)).map(|member| Entry::Member(object, member))
+    properties::own(object, Key::String(name).into()).map(|member| Entry::Member(object, member))
 }
 
 fn object_member(object: *mut u8, name: &[u8]) -> *mut u8 {
@@ -211,7 +211,7 @@ pub(crate) unsafe extern "C" fn std_json_field(value: *mut u8, name: *mut u8) ->
     let entry = if tag(value) == OBJECT {
         member_entry(value, name)
     } else {
-        properties::lookup(value, Key::String(name), false)
+        properties::lookup(value, Key::String(name).into(), false)
     };
     entry.map_or(core::ptr::null_mut(), |entry| {
         properties::materialized(entry.data())
@@ -237,7 +237,7 @@ pub(crate) extern "C" fn std_json_index(value: *mut u8, index: f64) -> *mut u8 {
         if word(value, 0) != ARRAY {
             let mut text = [0; 40];
             let len = crate::runtime::number_format(index, &mut text);
-            return properties::read(value, Key::String(&text[..len]), false);
+            return properties::read(value, Key::String(&text[..len]).into(), false);
         }
         if !(index >= 0.0
             && libm::trunc(index) == index

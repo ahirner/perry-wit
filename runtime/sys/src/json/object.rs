@@ -59,14 +59,11 @@ impl<'a> Key<'a> {
     }
 
     /// The key's 24-bit hash, stored beside it in layouts.
-    pub fn hash(self) -> u32 {
-        let full = match self {
-            Self::String(bytes) => bytes.iter().fold(0x811c_9dc5u32, |hash, &byte| {
-                (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
-            }),
-            Self::Symbol(id) => id.wrapping_mul(0x9e37_79b9) ^ 0x5bd1_e995,
-        };
-        (full ^ (full >> 24)) & 0x00ff_ffff
+    fn hash(self) -> u32 {
+        match self {
+            Self::String(bytes) => super::key_hash(bytes),
+            Self::Symbol(id) => super::fold_hash(id.wrapping_mul(0x9e37_79b9) ^ 0x5bd1_e995),
+        }
     }
 
     /// # Safety
@@ -86,6 +83,47 @@ impl<'a> Key<'a> {
             Self::Symbol(_) => member::SYMBOL_KEY,
             Self::String(bytes) if super::array_index(bytes).is_some() => INDEX,
             Self::String(_) => 0,
+        }
+    }
+}
+
+/// A key with its hash and node, derived once per property access: a compiled property name
+/// carries its hash, and a layout holding the same node matches by address.
+#[derive(Clone, Copy)]
+pub struct Name<'a> {
+    key: Key<'a>,
+    node: *mut u8,
+    hash: u32,
+}
+
+impl Name<'static> {
+    /// # Safety
+    /// `node` is a live `STRING` or `SYMBOL` node.
+    pub unsafe fn of(node: *mut u8) -> Self {
+        unsafe {
+            let key = Key::of(node);
+            let stored = word(node, super::HASH);
+            let hash = match key {
+                Key::String(_) if stored & super::HASHED != 0 => stored & !super::HASHED,
+                _ => key.hash(),
+            };
+            Self { key, node, hash }
+        }
+    }
+}
+
+impl<'a> Name<'a> {
+    pub fn key(self) -> Key<'a> {
+        self.key
+    }
+}
+
+impl<'a> From<Key<'a>> for Name<'a> {
+    fn from(key: Key<'a>) -> Self {
+        Self {
+            key,
+            node: core::ptr::null_mut(),
+            hash: key.hash(),
         }
     }
 }
@@ -177,13 +215,15 @@ pub unsafe fn set_slot(object: *mut u8, member: Member, value: *mut u8) {
 ///
 /// # Safety
 /// `object` is a live `OBJECT` node.
-pub unsafe fn find(object: *mut u8, key: Key) -> Option<Member> {
+pub unsafe fn find(object: *mut u8, name: Name) -> Option<Member> {
     unsafe {
         let layout = pointer(object, LAYOUT);
-        let hash = key.hash();
         (0..word(object, COUNT)).map(Member).find(|member| {
             let at = HEADER + 8 * member.0 as usize;
-            word(layout, at) >> 8 == hash && key.names(pointer(layout, at + 4))
+            word(layout, at) >> 8 == name.hash && {
+                let stored = pointer(layout, at + 4);
+                stored == name.node || name.key.names(stored)
+            }
         })
     }
 }
@@ -256,8 +296,8 @@ pub unsafe fn insert(object: *mut u8, key: *mut u8, attributes: u32, value: *mut
     unsafe {
         let layout = own_layout(object, 1);
         let count = word(object, COUNT);
-        let name = Key::of(key);
-        let at = position(layout, count, name);
+        let name = Name::of(key);
+        let at = position(layout, count, name.key);
         let entries = layout.add(HEADER);
         let slots = pointer(object, SLOTS);
         core::ptr::copy(
@@ -270,7 +310,7 @@ pub unsafe fn insert(object: *mut u8, key: *mut u8, attributes: u32, value: *mut
             slots.add(4 * (at as usize + 1)),
             4 * (count - at) as usize,
         );
-        let meta = name.hash() << 8 | (attributes & 0x3f & !member::SYMBOL_KEY) | name.bits();
+        let meta = name.hash << 8 | (attributes & 0x3f & !member::SYMBOL_KEY) | name.key.bits();
         set_word(entries, 8 * at as usize, meta);
         set_word(entries, 8 * at as usize + 4, address(key));
         set_word(slots, 4 * at as usize, address(value));
@@ -333,7 +373,7 @@ pub unsafe fn set_attributes(object: *mut u8, member: Member, attributes: u32) {
 /// As [insert], except that `object` may already have the member.
 pub unsafe fn put(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8) -> Member {
     unsafe {
-        match find(object, Key::of(key)) {
+        match find(object, Name::of(key)) {
             Some(member) => {
                 set_attributes(object, member, attributes);
                 set_slot(object, member, value);

@@ -35,7 +35,7 @@ fn member_at(value: *mut u8, index: u32, key: &[u8]) -> *mut u8 {
     if tag(value) == ARRAY {
         member_value(unsafe { perry_rt_sys::json::object::element(value, index) })
     } else {
-        properties::read(value, Key::String(key), false)
+        properties::read(value, Key::String(key).into(), false)
     }
 }
 

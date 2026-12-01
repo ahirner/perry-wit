@@ -214,9 +214,10 @@ impl FunctionLowering<'_, '_> {
                 })?;
                 let text: &str = text.as_ref();
                 let payload = self.state.data.string(text) + perry_abi::layout::string::SIZE;
+                // Interned, so a property name is one node per module, and it carries its key hash.
                 self.state.data.words([
                     perry_abi::json::kind::STRING,
-                    0,
+                    perry_abi::json::key_hash(text.as_bytes()) | perry_abi::json::HASHED,
                     payload,
                     text.len() as u32,
                     text.chars().count() as u32,

@@ -102,7 +102,7 @@ pub(super) fn array_length(value: Json) -> Option<u32> {
 
 pub(super) fn to_length(value: Json) -> u64 {
     indexed_length(value).map(u64::from).unwrap_or_else(|| {
-        let length = properties::read(value, Key::String(b"length"), false);
+        let length = properties::read(value, Key::String(b"length").into(), false);
         (unsafe { std_json_to_number(length) } as u64).min((1 << 53) - 1)
     })
 }
