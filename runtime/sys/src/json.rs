@@ -60,12 +60,18 @@ impl StaticKey {
 /// Property names the runtime installs.
 pub mod keys {
     use super::StaticKey;
+    pub static CONFIGURABLE: StaticKey = StaticKey::new("configurable");
     pub static CONSTRUCTOR: StaticKey = StaticKey::new("constructor");
+    pub static ENUMERABLE: StaticKey = StaticKey::new("enumerable");
+    pub static GET: StaticKey = StaticKey::new("get");
     pub static GLOBAL_THIS: StaticKey = StaticKey::new("globalThis");
     pub static LENGTH: StaticKey = StaticKey::new("length");
     pub static PROTOTYPE: StaticKey = StaticKey::new("prototype");
+    pub static SET: StaticKey = StaticKey::new("set");
     pub static TAG: StaticKey = StaticKey::new("tag");
     pub static VAL: StaticKey = StaticKey::new("val");
+    pub static VALUE: StaticKey = StaticKey::new("value");
+    pub static WRITABLE: StaticKey = StaticKey::new("writable");
 }
 
 pub fn address(node: *mut u8) -> u32 {
@@ -77,7 +83,7 @@ pub fn address(node: *mut u8) -> u32 {
 pub fn new_node(kind: u32) -> *mut u8 {
     use self::kind::*;
     let shape: &'static [u32] = match kind {
-        STRING => &[0, 1, 8],
+        STRING => panic!("a string node is a header the string runtime makes"),
         FUNCTION => &[
             0,
             3,
@@ -86,7 +92,7 @@ pub fn new_node(kind: u32) -> *mut u8 {
             function::ARCHETYPE as u32,
         ],
         OBJECT => return object::new_object(core::ptr::null_mut()),
-        ARRAY => return object::container(ARRAY, 0),
+        ARRAY => return object::with_capacity(0),
         EXCEPTION | VIEW | BIGINT | MEMBER | SYMBOL => &[0, 2, 8, 16],
         _ => &[0, 0],
     };

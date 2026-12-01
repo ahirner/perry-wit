@@ -400,10 +400,12 @@ pub fn reject_with(promise: *mut u8, kind: u32, message: *mut u8) {
     }
 }
 
+/// Mark element `index` of a live array a hole, extending the array with holes through it.
+///
 /// # Safety
-/// The index is within a live array with this element representation.
-pub unsafe fn array_hole(array: *mut u8, index: u32, elements: u32) {
-    unsafe { imports::perry_array_hole(array, index, elements) }
+/// `array` is a live array whose element representation `references` names.
+pub unsafe fn array_hole(array: *mut u8, index: u32, references: u32) {
+    unsafe { imports::perry_array_hole(array, index, references) }
 }
 
 /// An exclusively owned dense array of guest references, traced through its live storage.

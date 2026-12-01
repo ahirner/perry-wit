@@ -4,7 +4,7 @@ use super::{
     storage::{Depth, GraphStorage, Measure},
 };
 use arrayvec::ArrayVec;
-use perry_rt_sys::json::{METADATA, address, kind};
+use perry_rt_sys::json::{address, kind};
 
 /// Validates a document and computes the storage its leaf nodes and string data take.
 #[cfg(target_arch = "wasm32")]
@@ -127,7 +127,6 @@ impl<S: GraphStorage> Parser<'_, S> {
             _ => {}
         }
         let node = self.output.reserve(NODE_BYTES, 8)?;
-        self.word(node + METADATA, 0)?;
         match self.reader.peek() {
             Some(b'n') => {
                 self.reader.keyword(b"null")?;

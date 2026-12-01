@@ -465,14 +465,15 @@ impl FunctionLowering<'_, '_> {
             return Ok(());
         };
         for value in values {
-            if !self.root_frame.holds(value) {
+            let Some(slot) = self.root_frame.slot(value) else {
                 continue;
-            }
+            };
             let reference = self.mapped(ctx, *value)?;
-            let constant = reference
+            if !reference
                 .defining_op()
-                .is_some_and(|op| Operation::is_op::<pliron::builtin::ops::ConstantOp>(op, ctx));
-            if !constant && let Some(slot) = self.root_frame.define(value) {
+                .is_some_and(|op| Operation::is_op::<pliron::builtin::ops::ConstantOp>(op, ctx))
+            {
+                self.root_frame.define(slot);
                 self.store(ctx, MemKind::I32, base, slot * 4, reference);
             }
         }
@@ -484,7 +485,7 @@ impl FunctionLowering<'_, '_> {
         let Some(base) = self.root_base else {
             return;
         };
-        let stale: Vec<_> = self.root_frame.flush().collect();
+        let stale = self.root_frame.flush();
         if !stale.is_empty() {
             let null = self.i32_const(ctx, 0);
             for slot in stale {

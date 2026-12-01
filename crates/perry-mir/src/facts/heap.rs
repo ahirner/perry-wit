@@ -8,6 +8,7 @@ use crate::{
     optional::{OptionalCastOp, UnwrapOp, WrapOp},
     types::{ArrayType, RecordType},
 };
+use std::collections::HashSet;
 use std::ops::Bound::{Excluded, Unbounded};
 
 mod operations;
@@ -30,6 +31,8 @@ struct Object {
     ty: TypeHandle,
     contents: Contents,
     open: bool,
+    /// Its layout reaches itself through its children.
+    recursive: bool,
     containers: BTreeSet<usize>,
 }
 
@@ -57,26 +60,45 @@ pub(super) struct HeapFacts {
     cells: Vec<Cell>,
     objects: Vec<Object>,
     summaries: HashMap<TypeHandle, usize>,
-    recursive_layouts: HashMap<TypeHandle, bool>,
     globals: HashMap<Identifier, usize>,
 }
 
-impl HeapFacts {
-    fn reaches_recursive_layout(&mut self, ctx: &Context, ty: TypeHandle) -> bool {
+/// Whether the aggregate layout of `ty` reaches a recursive layout through its children: one
+/// that reaches itself, or one whose fields are not yet resolved.
+fn reaches_recursive_layout(ctx: &Context, ty: TypeHandle) -> bool {
+    /// Depth-first over `path`; `acyclic` holds layouts already explored without a cycle.
+    fn visit(
+        ctx: &Context,
+        ty: TypeHandle,
+        path: &mut Vec<TypeHandle>,
+        acyclic: &mut HashSet<TypeHandle>,
+    ) -> bool {
         let ty = payload(ctx, ty);
-        if !aggregate(ctx, ty) {
+        if !aggregate(ctx, ty) || acyclic.contains(&ty) {
             return false;
         }
-        if let Some(&cyclic) = self.recursive_layouts.get(&ty) {
-            return cyclic;
+        if path.contains(&ty) {
+            return true;
         }
-        self.recursive_layouts.insert(ty, true);
-        let cyclic = crate::types::type_children(&*ty.deref(ctx))
-            .is_none_or(|mut types| types.any(|ty| self.reaches_recursive_layout(ctx, ty)));
-        self.recursive_layouts.insert(ty, cyclic);
+        let Some(children) = crate::types::type_children(&*ty.deref(ctx))
+            .map(|children| children.collect::<Vec<_>>())
+        else {
+            return true;
+        };
+        path.push(ty);
+        let cyclic = children
+            .into_iter()
+            .any(|child| visit(ctx, child, path, acyclic));
+        path.pop();
+        if !cyclic {
+            acyclic.insert(ty);
+        }
         cyclic
     }
+    visit(ctx, ty, &mut Vec::new(), &mut HashSet::new())
+}
 
+impl HeapFacts {
     fn length(&self, base: usize) -> Range {
         self.cells[base]
             .objects
@@ -239,6 +261,7 @@ impl Solver {
             ty,
             contents,
             open,
+            recursive: reaches_recursive_layout(ctx, ty),
             containers: BTreeSet::new(),
         });
         for index in 0..slots {
@@ -554,10 +577,10 @@ impl Solver {
                 self.mark_open(obj);
             }
         }
-        if objects.iter().any(|&id| {
-            let ty = self.analysis.heap.objects[id].ty;
-            self.analysis.heap.reaches_recursive_layout(ctx, ty)
-        }) {
+        if objects
+            .iter()
+            .any(|&id| self.analysis.heap.objects[id].recursive)
+        {
             self.link_recursive_slots(ctx, cell, &objects);
         }
         if objects.len() <= 1 {

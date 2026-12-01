@@ -40,7 +40,7 @@ pub mod member {
 pub const MAX_DEPTH: u32 = 128;
 pub const MEMBER_COUNT: usize = 20;
 /// A `STRING` node's flags word.
-pub const STRING_FLAGS: usize = 4;
+pub const STRING_FLAGS: usize = crate::layout::string::FLAGS as usize;
 /// String flag of a compiled property name: one node per name and module, so two atoms with
 /// different addresses name different keys.
 pub const ATOM: u32 = 1;

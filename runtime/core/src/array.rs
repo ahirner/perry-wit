@@ -137,7 +137,11 @@ unsafe fn concat_holes(
 /// # Safety
 /// `array` is live with the given element representation and `index >= length`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn perry_array_extend_index(array: *mut u8, index: u32, references: u32) {
+pub(crate) unsafe extern "C" fn perry_array_extend_index(
+    array: *mut u8,
+    index: u32,
+    references: u32,
+) {
     unsafe { prepare_slot(array.cast(), index, Elements::decode(references), false) }
 }
 

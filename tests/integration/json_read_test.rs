@@ -475,7 +475,8 @@ fn typed_json_fuel_and_allocations_scale_linearly() {
 }
 
 /// Source of the typed `Row[]` decode benchmark over `count` rows, each carrying an unknown
-/// nested field the decoder must skip; `run` returns the sum of ids and name lengths.
+/// nested field the decoder retains as a traced graph; `run` returns the sum of ids and name
+/// lengths.
 fn row_benchmark(count: u32) -> String {
     let text = serde_json::to_string(
         &(0..count)
@@ -698,8 +699,8 @@ export function run() {
  if(JSON.stringify({"1":1,"2":2,a:3}, [2,"a",1,2]) !== '{"2":2,"a":3,"1":1}') return 10;
  if(JSON.stringify([1,2], []) !== '[1,2]') return 11;
  const parsed:any = JSON.parse('{"a":[1,{"b":2},"x"],"c":3}');
- if(JSON.stringify(parsed, (key,value) => key === "c" ? undefined : value) !== '{"a":[1,{"b":2},"x"]}') return 11;
- if(JSON.stringify(parsed, JSON.parse('["a","b","a"]')) !== '{"a":[1,{"b":2},"x"]}') return 11;
+ if(JSON.stringify(parsed, (key,value) => key === "c" ? undefined : value) !== '{"a":[1,{"b":2},"x"]}') return 24;
+ if(JSON.stringify(parsed, JSON.parse('["a","b","a"]')) !== '{"a":[1,{"b":2},"x"]}') return 25;
  const dictionary:Record<string,string> = {a:"A",b:"B"};
  if(JSON.stringify(dictionary,["b"]) !== '{"b":"B"}') return 12;
  const tuple:[number,string] = [1,"one"];

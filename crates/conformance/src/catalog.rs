@@ -359,7 +359,7 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
     ),
     cli(
         "ecma.command.prototypes",
-        "Symbol identity, own properties and prototype mutation",
+        "Symbol identity, own properties, prototype mutation and dynamic values through generators, closures and parsed arrays",
     ),
     cli(
         "ecma.command.dispose",
@@ -583,7 +583,7 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
         "ecma.array.inferred_storage",
         "Fresh empty arrays infer uniform or finite mixed elements from visible writes",
         "https://www.typescriptlang.org/docs/handbook/type-inference.html",
-        "Up to seven writes and four aliases over numbers, strings, booleans, records and nested arrays; annotations versus alias chains, branches, loops, temporaries, helper-return chains and indexed appends; three calls compare exact serialized contents and evaluation traces; finite mixed writes and returned arrays preserve values; unresolved writes remain rejected through temporaries and control flow; conservative escape boundaries",
+        "Up to seven writes and four aliases over numbers, strings, booleans, records and nested arrays; annotations versus alias chains, branches, loops, temporaries, helper-return chains and indexed appends; three calls compare exact serialized contents and evaluation traces; finite mixed writes and returned arrays preserve values; dynamic writes widen elements to `any` through temporaries and control flow; conservative escape boundaries",
         &[
             "uniform-records-and-aliases",
             "dependent-arrays",

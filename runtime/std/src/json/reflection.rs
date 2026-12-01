@@ -8,8 +8,7 @@ use perry_rt_sys::{
     number::Number,
 };
 
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_from_exception(exception: *mut u8) -> Json {
+pub(crate) fn std_json_from_exception(exception: *mut u8) -> Json {
     // A catch binding boxes primitive throws as exceptions; JS still observes the primitive.
     unsafe {
         if word(exception, KIND as usize) == THROWN_VALUE {
@@ -19,7 +18,7 @@ pub(crate) extern "C" fn std_json_from_exception(exception: *mut u8) -> Json {
                 TAG_NULL => return new_node(NULL),
                 TAG_BOOLEAN => return scalar_node(BOOLEAN, bits as u32),
                 TAG_NUMBER => return std_json_from_number(f64::from_bits(bits)),
-                TAG_STRING => return std_json_from_string(node(bits as u32)),
+                TAG_STRING => return node(bits as u32),
                 TAG_BIGINT => return scalar_node(BIGINT, bits as u32),
                 TAG_JSON => return node(bits as u32),
                 _ => {}
@@ -47,7 +46,7 @@ pub(crate) extern "C" fn std_json_to_object(value: Json) -> Json {
         for i in 0..len {
             properties::put_member(
                 object,
-                unsafe { std_json_from_string(index_text(i)) },
+                index_text(i),
                 std_json_index(value, f64::from(i)),
                 member::ENUMERABLE | member::READ_ONLY | member::PERMANENT,
             );
@@ -156,7 +155,7 @@ pub(crate) extern "C" fn std_symbol_intern(registry: Json, key: Json, registered
         return entry;
     }
     let value = symbol(text, registered);
-    properties::put_member(registry, unsafe { std_json_from_string(text) }, value, 0);
+    properties::put_member(registry, text, value, 0);
     value
 }
 
@@ -290,7 +289,7 @@ fn bigint(value: Json) -> Option<&'static crate::integers::Integer> {
 
 fn primitive(value: Json) -> Json {
     if is_object(value) {
-        unsafe { std_json_from_string(std_json_display(value)) }
+        std_json_display(value)
     } else {
         value
     }
@@ -304,9 +303,7 @@ macro_rules! arithmetic {
             if $concat && [left, right].into_iter().any(|v| tag(v) == STRING) {
                 let parts =
                     [left, right].map(|v| unsafe { crate::runtime::bytes(std_json_display(v)) });
-                return unsafe {
-                    std_json_from_string(crate::runtime::Buffer::join(parts, b"").into_string())
-                };
+                return unsafe { crate::runtime::Buffer::join(parts, b"").into_string() };
             }
             match (bigint(left), bigint(right)) {
                 (Some(a), Some(b)) => scalar_node(BIGINT, $integer(a, b) as u32),
@@ -527,7 +524,7 @@ pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
                     numeric_node(Number::Unsigned((bits << shift) >> shift))
                 }
             }
-            descriptor::STRING => std_json_from_string(node(bits as u32)),
+            descriptor::STRING => node(bits as u32),
             descriptor::RECORD
             | descriptor::JSON_TUPLE
             | descriptor::ARRAY

@@ -137,8 +137,6 @@ fn witness_context_types_empty_list_returns() -> Result<()> {
     Ok(())
 }
 
-/// Records the largest linear memory the guest asks for.
-
 #[test]
 fn included_worlds_share_types_and_preserve_selected_exports() -> Result<()> {
     let wit = r#"
@@ -472,7 +470,7 @@ impl Instance {
             Standard.component(wit, "boundary", "boundary.ts", source)?,
         )?;
         let mut store = Store::new(&engine, Memory::default());
-        store.limiter(|peak| peak);
+        store.limiter(|memory| memory);
         let instance = Linker::new(&engine).instantiate(&mut store, &component)?;
         Ok(Instance { store, instance })
     }

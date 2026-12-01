@@ -77,11 +77,11 @@ pub struct AggregateCase {
     aliases: u8,
     form: Form,
     #[serde(default)]
-    dynamic_write: Option<UnresolvedWrite>,
+    dynamic_write: Option<DynamicWrite>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-enum UnresolvedWrite {
+enum DynamicWrite {
     Push,
     Index,
     Conditional,
@@ -109,7 +109,7 @@ impl AggregateCase {
         self.emit(self.form, self.dynamic_write)
     }
 
-    fn emit(&self, form: Form, conflict: Option<UnresolvedWrite>) -> String {
+    fn emit(&self, form: Form, dynamic: Option<DynamicWrite>) -> String {
         let mut e = Emitter::default();
         e.line(format_args!(
             "function mark(trace:number[],n:number):number {{trace.push(n);return n;}}"
@@ -121,7 +121,7 @@ impl AggregateCase {
             format_args!("export function run(x:number):{{value:number,trace:number[]}}"),
             |e| {
                 e.line(format_args!("const trace:number[]=[];"));
-                let ty = if form == Form::Annotated && conflict.is_none() {
+                let ty = if form == Form::Annotated && dynamic.is_none() {
                     self.element.ty()
                 } else {
                     "any"
@@ -186,16 +186,16 @@ impl AggregateCase {
                         len += 1;
                     }
                 }
-                if let Some(conflict) = conflict {
+                if let Some(dynamic) = dynamic {
                     let receiver = if self.aliases == 0 {
                         "values".into()
                     } else {
                         format!("alias{}", self.aliases - 1)
                     };
                     let bad = "JSON.parse('{\"incompatible\":true}')";
-                    let value = match conflict {
-                        UnresolvedWrite::Push | UnresolvedWrite::Index => bad.into(),
-                        UnresolvedWrite::Conditional => format!(
+                    let value = match dynamic {
+                        DynamicWrite::Push | DynamicWrite::Index => bad.into(),
+                        DynamicWrite::Conditional => format!(
                             "x<0?{}:{bad}",
                             self.element.value(&self.seed.to_string())
                         ),
@@ -205,10 +205,10 @@ impl AggregateCase {
                     } else {
                         (String::new(), value)
                     };
-                    let statement = match (self.storage, conflict) {
+                    let statement = match (self.storage, dynamic) {
                         (Storage::Dictionary, _) => format!("{prefix}{receiver}['field_0']={value};"),
-                        (Storage::Array, UnresolvedWrite::Push | UnresolvedWrite::Conditional) => format!("{prefix}{receiver}.push({value});"),
-                        (Storage::Array, UnresolvedWrite::Index) => format!("{prefix}{receiver}[0]={value};"),
+                        (Storage::Array, DynamicWrite::Push | DynamicWrite::Conditional) => format!("{prefix}{receiver}.push({value});"),
+                        (Storage::Array, DynamicWrite::Index) => format!("{prefix}{receiver}[0]={value};"),
                     };
                     statements.push(statement);
                 }
@@ -270,19 +270,19 @@ fn strategy(storage: Storage) -> BoxedStrategy<Case> {
         prop::collection::vec((-20i16..=20, prop::option::of(any::<u8>())), 0..=6),
         1..=4u8,
         prop::option::of(prop_oneof![
-            Just(UnresolvedWrite::Push),
-            Just(UnresolvedWrite::Index),
-            Just(UnresolvedWrite::Conditional)
+            Just(DynamicWrite::Push),
+            Just(DynamicWrite::Index),
+            Just(DynamicWrite::Conditional)
         ]),
     )
-        .prop_map(move |(element, seed, writes, aliases, conflict)| {
+        .prop_map(move |(element, seed, writes, aliases, dynamic_write)| {
             Case::InferredAggregate(AggregateCase {
                 storage,
                 element,
                 seed,
                 aliases,
                 form: Form::Annotated,
-                dynamic_write: conflict,
+                dynamic_write,
                 writes: writes
                     .into_iter()
                     .map(|(value, index)| Write { value, index })
@@ -388,7 +388,7 @@ pub(crate) fn contract() -> Contract {
             writes: vec![],
             aliases: 1,
             form: Form::Annotated,
-            dynamic_write: Some(UnresolvedWrite::Conditional),
+            dynamic_write: Some(DynamicWrite::Conditional),
         }),
     ));
 

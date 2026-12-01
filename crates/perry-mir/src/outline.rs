@@ -254,8 +254,8 @@ impl Tree {
         }
     }
 
-    /// Where control leaves the subtree of `root`, if it leaves only by returning or only to
-    /// one block.
+    /// How control leaves the subtree of `root`, if it can be outlined: only by returning, to
+    /// one block, or to a few blocks with scalar arguments, besides rethrowing to a handler.
     fn outcome(&self, root: usize) -> Option<Leave> {
         let (handlers, targets): (Vec<usize>, Vec<usize>) = self.exits[root]
             .as_deref()?
@@ -408,10 +408,11 @@ impl Part {
 }
 
 /// Cut blocks longer than two pieces into a chain of blocks, never between a throwing operation
-/// and the [CaughtOp] that must follow it.
-fn chain_blocks(ctx: &mut Context, function: &FuncOp) {
+/// and the [CaughtOp] that must follow it; whether any block was cut.
+fn chain_blocks(ctx: &mut Context, function: &FuncOp) -> bool {
     let blocks: Vec<Ptr<BasicBlock>> = function.get_region(ctx).deref(ctx).iter(ctx).collect();
     let mut rewriter = IRRewriter::<DummyListener>::default();
+    let mut cut = false;
     for mut block in blocks {
         loop {
             let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
@@ -433,13 +434,15 @@ fn chain_blocks(ctx: &mut Context, function: &FuncOp) {
                 .get_operation()
                 .insert_at_back(block, ctx);
             block = next;
+            cut = true;
         }
     }
+    cut
 }
 
 /// Split one function; whether it changed.
 fn split(ctx: &mut Context, function: &FuncOp) -> Result<bool> {
-    chain_blocks(ctx, function);
+    let chained = chain_blocks(ctx, function);
     let tree = Tree::of(ctx, function);
     let count = tree.blocks.len();
     let mut size: Vec<usize> = tree
@@ -515,7 +518,7 @@ fn split(ctx: &mut Context, function: &FuncOp) -> Result<bool> {
         }
     }
     if parts.is_empty() {
-        return Ok(false);
+        return Ok(chained);
     }
     let returned = TypedHandle::<FunctionType>::from_handle(function.get_type(ctx), ctx)?
         .deref(ctx)
@@ -543,12 +546,7 @@ fn split(ctx: &mut Context, function: &FuncOp) -> Result<bool> {
             Exit::Closed => (returned.clone(), Continue::Return),
             &Exit::To(target) => {
                 let target = tree.blocks[target];
-                let types = target
-                    .deref(ctx)
-                    .arguments()
-                    .map(|argument| argument.get_type(ctx))
-                    .collect();
-                (types, Continue::Exit(target))
+                (arguments_types(ctx, target), Continue::Exit(target))
             }
             Exit::Select(targets) => {
                 let targets: Vec<Ptr<BasicBlock>> =
@@ -750,12 +748,7 @@ fn new_part(
         }
     };
     if let Some(handler) = target.handler {
-        let types = handler
-            .deref(ctx)
-            .arguments()
-            .map(|argument| argument.get_type(ctx))
-            .collect();
-        let rethrowing = BasicBlock::new(ctx, None, types);
+        let rethrowing = BasicBlock::new(ctx, None, arguments_types(ctx, handler));
         rethrowing.insert_at_back(part.get_region(ctx), ctx);
         let status = rethrowing.deref(ctx).get_argument(0);
         RethrowOp::new(ctx, status)

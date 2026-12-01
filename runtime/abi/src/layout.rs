@@ -476,6 +476,21 @@ pub struct Integer {
     pub magnitude: u64,
 }
 
+/// Field offsets of [Integer] for generated code.
+pub mod bigint {
+    use super::Integer;
+    pub const NEGATIVE: u32 = core::mem::offset_of!(Integer, negative) as u32;
+    pub const EXTRA_LEN: u32 = core::mem::offset_of!(Integer, extra_len) as u32;
+    pub const MAGNITUDE: u32 = core::mem::offset_of!(Integer, magnitude) as u32;
+    pub const SIZE: u32 = core::mem::size_of::<Integer>() as u32;
+}
+
+/// A module cell: the value, then whether it is initialized and whether the collector knows it.
+pub mod cell {
+    pub const INITIALIZED: u32 = 8;
+    pub const REGISTERED: u32 = 12;
+}
+
 impl Integer {
     pub fn is_zero(&self) -> bool {
         self.magnitude == 0 && self.extra_len == 0

@@ -385,7 +385,7 @@ pub(crate) unsafe extern "C" fn json_cursor_tail(value: u32, graph: *mut u8, sta
         return graph as usize as u32;
     }
     let graph = if graph.is_null() {
-        let g = object::new_array(0);
+        let g = object::with_capacity(0);
         unsafe { set_word(g, METADATA, start) };
         g
     } else {

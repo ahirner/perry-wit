@@ -236,7 +236,7 @@ pub(crate) extern "C" fn std_json_generator(
     object
 }
 
-pub(super) use object::new_object;
+use object::new_object;
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_create(parent: Json, descriptors: Json) -> Json {
@@ -468,7 +468,7 @@ pub(crate) unsafe extern "C" fn std_json_property_key(key: Json) -> Json {
     if matches!(tag(key), STRING | SYMBOL) {
         key
     } else {
-        unsafe { std_json_from_string(reflection::std_json_display(key)) }
+        reflection::std_json_display(key)
     }
 }
 
@@ -504,7 +504,7 @@ pub(crate) extern "C" fn std_json_property_write(
         if crate::weak::is_frozen(object) {
             perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot write a frozen property");
         } else {
-            set_array_item(object, index, Some(value));
+            unsafe { object::set_element(object, index, element_value(value)) };
         }
     } else if let Some((target, key, prior)) = destination(object, key) {
         let attributes = prior.map_or(ENUMERABLE, |member| unsafe {
@@ -523,8 +523,7 @@ pub(crate) extern "C" fn std_json_property_read(value: Json, key: Json, resolve:
 pub(super) fn read(value: Json, name: Name, resolve: bool) -> Json {
     if matches!(name.key(), Key::String(b"description")) && tag(value) == SYMBOL {
         let text = reflection::std_symbol_description(value);
-        return NonNull::new(text)
-            .map_or(null_mut(), |s| unsafe { std_json_from_string(s.as_ptr()) });
+        return NonNull::new(text).map_or(null_mut(), |s| s.as_ptr());
     }
     match lookup(value, name, true) {
         Some(entry) if entry.attributes() & ACCESSOR == 0 => entry.value(),
@@ -595,16 +594,18 @@ pub(crate) extern "C" fn std_json_descriptor(value: Json, key: Json) -> Json {
         attrs = (attrs & !ENUMERABLE) | PERMANENT;
     }
     let result = new_node(OBJECT);
-    let write = |key: &[u8], v| put_member(result, string_node(key), v, ENUMERABLE);
+    let write = |key: &'static perry_rt_sys::json::StaticKey, v| {
+        put_member(result, key.node(), v, ENUMERABLE)
+    };
     let boolean = |test| scalar_node(BOOLEAN, u32::from(test));
-    write(b"enumerable", boolean(attrs & ENUMERABLE != 0));
-    write(b"configurable", boolean(attrs & PERMANENT == 0));
+    write(&keys::ENUMERABLE, boolean(attrs & ENUMERABLE != 0));
+    write(&keys::CONFIGURABLE, boolean(attrs & PERMANENT == 0));
     if attrs & ACCESSOR != 0 {
-        write(b"get", entry.value());
-        write(b"set", member_value(entry.setter()));
+        write(&keys::GET, entry.value());
+        write(&keys::SET, member_value(entry.setter()));
     } else {
-        write(b"value", entry.value());
-        write(b"writable", boolean(attrs & READ_ONLY == 0));
+        write(&keys::VALUE, entry.value());
+        write(&keys::WRITABLE, boolean(attrs & READ_ONLY == 0));
     }
     result
 }

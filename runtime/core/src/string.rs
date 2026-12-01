@@ -21,7 +21,6 @@ const _: () = {
     assert!(core::mem::size_of::<Str>() == SIZE as usize);
     assert!(core::mem::offset_of!(Str, kind) == KIND as usize);
     assert!(core::mem::offset_of!(Str, flags) == FLAGS as usize);
-    assert!(FLAGS as usize == perry_abi::json::STRING_FLAGS);
     assert!(core::mem::offset_of!(Str, len) == LEN as usize);
     assert!(core::mem::offset_of!(Str, scalars) == SCALARS as usize);
     assert!(core::mem::offset_of!(Str, data) == DATA as usize);

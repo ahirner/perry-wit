@@ -11,11 +11,11 @@
 use super::{NODE_BYTES, address, kind::*, member, pointer, set_word, word};
 
 /// `OBJECT`: its layout. `ARRAY`: the capacity of its element array.
-pub const LAYOUT: usize = 8;
+const LAYOUT: usize = 8;
 /// `OBJECT`: its slots. `ARRAY`: its elements.
-pub const SLOTS: usize = 16;
+const SLOTS: usize = 16;
 /// `OBJECT`: its member count. `ARRAY`: its length.
-pub const COUNT: usize = super::MEMBER_COUNT;
+const COUNT: usize = super::MEMBER_COUNT;
 /// An `ARRAY`'s element capacity.
 const ARRAY_CAPACITY: usize = 8;
 /// The capacity of the slots or elements stored inline after the node.
@@ -99,12 +99,12 @@ impl<'a> Key<'a> {
     ///
     /// # Safety
     /// `key` is a live `STRING` or `SYMBOL` node.
-    pub unsafe fn of(key: *mut u8) -> Key<'static> {
+    unsafe fn of(key: *mut u8) -> Key<'static> {
         unsafe {
             if word(key, 0) == SYMBOL {
                 Key::Symbol(word(key, 8))
             } else {
-                Key::String(string_bytes(key))
+                Key::String(crate::bytes(key))
             }
         }
     }
@@ -122,7 +122,7 @@ impl<'a> Key<'a> {
     unsafe fn names(self, key: *mut u8) -> bool {
         unsafe {
             match self {
-                Self::String(name) => word(key, 0) == STRING && string_bytes(key) == name,
+                Self::String(name) => word(key, 0) == STRING && crate::bytes(key) == name,
                 Self::Symbol(id) => word(key, 0) == SYMBOL && word(key, 8) == id,
             }
         }
@@ -194,12 +194,6 @@ impl<'a> From<Key<'a>> for Name<'a> {
     }
 }
 
-/// # Safety
-/// `node` is a live `STRING` node.
-unsafe fn string_bytes(node: *mut u8) -> &'static [u8] {
-    unsafe { core::slice::from_raw_parts(pointer(node, 8), word(node, 12) as usize) }
-}
-
 /// A member position of one object, valid until that object's keys change.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Member(u32);
@@ -221,9 +215,6 @@ fn new_layout(capacity: u32) -> *mut u8 {
 }
 
 fn new_pointers(capacity: u32) -> *mut u8 {
-    if capacity == 0 {
-        return core::ptr::null_mut();
-    }
     allocate(0, capacity, 4, &POINTERS)
 }
 
@@ -277,7 +268,7 @@ pub unsafe fn set_slot(object: *mut u8, member: Member, value: *mut u8) {
     }
 }
 
-/// The member named `key`, if any.
+/// The member `name` names, if any.
 ///
 /// # Safety
 /// `object` is a live `OBJECT` node.
@@ -349,7 +340,7 @@ unsafe fn position(layout: *mut u8, count: u32, key: Key) -> u32 {
                 .find(|&i| {
                     bits(i) & INDEX == 0
                         || unsafe {
-                            super::array_index(string_bytes(pointer(
+                            super::array_index(crate::bytes(pointer(
                                 layout,
                                 HEADER + 8 * i as usize + 4,
                             )))
@@ -390,7 +381,7 @@ pub unsafe fn insert(object: *mut u8, key: *mut u8, attributes: u32, value: *mut
             slots.add(4 * (at as usize + 1)),
             4 * (count - at) as usize,
         );
-        let meta = name.meta | (attributes & 0x3f & !member::SYMBOL_KEY) | name.key.bits();
+        let meta = name.meta | stored(attributes) | name.key.bits();
         set_word(entries, 8 * at as usize, meta);
         set_word(entries, 8 * at as usize + 4, address(key));
         set_word(slots, 4 * at as usize, address(value));
@@ -426,24 +417,25 @@ pub unsafe fn remove(object: *mut u8, member: Member) {
     }
 }
 
+/// The member flags an entry stores of `attributes`; whether a key is a symbol comes from it.
+fn stored(attributes: u32) -> u32 {
+    attributes & 0x3f & !member::SYMBOL_KEY
+}
+
 /// Replace a member's attributes, keeping its key-derived bits.
 ///
 /// # Safety
 /// As [remove].
 pub unsafe fn set_attributes(object: *mut u8, member: Member, attributes: u32) {
     unsafe {
-        if self::attributes(object, member) == attributes & 0x3f {
+        if stored(self::attributes(object, member)) == stored(attributes) {
             return;
         }
         let layout = own_layout(object, 0);
         let at = HEADER + 8 * member.0 as usize;
         let meta = word(layout, at);
         let derived = meta & (INDEX | ATOM | member::SYMBOL_KEY);
-        set_word(
-            layout,
-            at,
-            meta & !0xff | derived | (attributes & 0x3f & !member::SYMBOL_KEY),
-        );
+        set_word(layout, at, meta & !0xff | derived | stored(attributes));
     }
 }
 
@@ -451,7 +443,7 @@ pub unsafe fn set_attributes(object: *mut u8, member: Member, attributes: u32) {
 ///
 /// # Safety
 /// As [insert], except that `object` may already have the member.
-pub unsafe fn put(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8) -> Member {
+unsafe fn put(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8) -> Member {
     unsafe {
         match find(object, Name::of(key)) {
             Some(member) => {
@@ -494,10 +486,9 @@ unsafe fn follow(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8)
             return None;
         }
         let at = HEADER + 8 * count as usize;
-        let stored = pointer(layout, at + 4);
-        let flags = |bits: u32| bits & 0x3f & !member::SYMBOL_KEY;
-        if !(stored == key || Key::of(key).names(stored))
-            || flags(word(layout, at)) != flags(attributes)
+        let named = pointer(layout, at + 4);
+        if !(named == key || Key::of(key).names(named))
+            || stored(word(layout, at)) != stored(attributes)
         {
             return None;
         }
@@ -539,7 +530,7 @@ pub unsafe fn finish(object: *mut u8) -> *mut u8 {
 }
 
 /// A fresh zeroed `OBJECT` or `ARRAY` node with room for `capacity` inline slots.
-pub(super) fn container(kind: u32, capacity: u32) -> *mut u8 {
+fn container(kind: u32, capacity: u32) -> *mut u8 {
     let shape: &'static [u32] = if kind == OBJECT {
         &OBJECT_SHAPE
     } else {
@@ -606,7 +597,7 @@ pub unsafe fn literal<const N: usize>(members: [(*mut u8, *mut u8); N]) -> *mut 
 ///
 /// # Safety
 /// `object` is a live `OBJECT` node.
-pub unsafe fn share(object: *mut u8) -> *mut u8 {
+unsafe fn share(object: *mut u8) -> *mut u8 {
     unsafe {
         let layout = pointer(object, LAYOUT);
         if !layout.is_null() {
@@ -646,19 +637,6 @@ pub unsafe fn copy(object: *mut u8) -> *mut u8 {
 pub fn with_capacity(capacity: u32) -> *mut u8 {
     let array = container(ARRAY, capacity);
     unsafe { set_word(array, ARRAY_CAPACITY, capacity) };
-    array
-}
-
-/// A fresh array of `length` elements, all holes until set.
-pub fn new_array(length: u32) -> *mut u8 {
-    let array = with_capacity(length);
-    unsafe {
-        let elements = pointer(array, SLOTS);
-        for i in 0..length as usize {
-            set_word(elements, 4 * i, address(hole()));
-        }
-        set_word(array, COUNT, length);
-    }
     array
 }
 

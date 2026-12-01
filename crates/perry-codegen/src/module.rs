@@ -178,7 +178,7 @@ pub(crate) struct ModuleState<'e> {
     pub(crate) collectible: bool,
     pub(crate) program_facts: &'e perry_mir::ProgramFacts,
     pub(crate) live: &'e perry_mir::LiveValues,
-    /// Whether to count compiled roots published at [DATA_BASE] for [Exports::RawChecked].
+    /// Whether to count reserved root slots at [DATA_BASE] for [Exports::RawChecked].
     pub(crate) count_roots: bool,
     pub(crate) memory_checks: bool,
     /// Address and slot type of each module binding.

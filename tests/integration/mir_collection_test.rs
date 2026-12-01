@@ -1,5 +1,5 @@
 //! Collector behaviour of compiled core modules: reclamation, forced collection with
-//! poisoning, retained roots across suspension, and allocation and root-publication counts.
+//! poisoning, retained roots across suspension, and allocation and root-slot counts.
 use crate::core_program::{Counter, Program};
 
 mod arrays;
@@ -454,7 +454,7 @@ export function run(n: number) {
 }
 
 #[test]
-fn allocation_free_calls_do_not_collect_or_publish_roots() {
+fn allocation_free_calls_do_not_collect_or_reserve_root_slots() {
     let mut program = Program::checked(
         r#"
 function leaf(n: number) { if (n < 0) return -n; return n + 1; }

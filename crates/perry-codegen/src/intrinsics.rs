@@ -341,15 +341,10 @@ impl FunctionLowering<'_, '_> {
             )),
             // The null address is the JSON `undefined`.
             Intrinsic::JsonUndefined => Some(self.i32_const(ctx, 0)),
-            Intrinsic::JsonFromBool | Intrinsic::JsonNull => {
-                // Node kinds of the JSON graph: 1 null, 2 boolean.
-                let null = intrinsic == Intrinsic::JsonNull;
-                let kind = self.i32_const(ctx, if null { 1 } else { 2 });
-                let truth = match args.first() {
-                    Some(&truth) => truth,
-                    None => self.i32_const(ctx, 0),
-                };
-                Some(self.runtime(ctx, Runtime::StdJsonFromScalar, vec![kind, truth]))
+            Intrinsic::JsonNull => {
+                let kind = self.i32_const(ctx, perry_abi::json::kind::NULL as i32);
+                let payload = self.i32_const(ctx, 0);
+                Some(self.runtime(ctx, Runtime::StdJsonFromScalar, vec![kind, payload]))
             }
             Intrinsic::WritableStdout | Intrinsic::WritableStderr => {
                 let (interface, fd) = if intrinsic == Intrinsic::WritableStdout {

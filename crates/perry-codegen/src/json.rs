@@ -205,25 +205,9 @@ impl FunctionLowering<'_, '_> {
     }
 
     pub(super) fn json_stringify(&mut self, ctx: &mut Context, op: Ptr<Operation>) -> Result<()> {
-        if let Some(literal) =
-            Operation::get_op::<perry_mir::JsonBoxOp>(op, ctx).and_then(|b| b.string_literal(ctx))
-        {
-            // A static string is its own JSON string node.
-            let address = {
-                let text = literal.get_attr_perry_string_value(ctx).ok_or_else(|| {
-                    perry_wit_diagnostics::internal!("string constant without value")
-                })?;
-                self.state.data.string(text.as_ref())
-            };
-            let value = self.i32_const(ctx, address as i32);
-            self.define(ctx, op, value);
-            return Ok(());
-        }
         let input = op.deref(ctx).get_operand(0);
         let ty = input.get_type(ctx);
-        if Operation::is_op::<perry_mir::JsonBoxOp>(op, ctx)
-            && ty.deref(ctx).is::<perry_mir::StringType>()
-        {
+        if Operation::get_op::<perry_mir::JsonBoxOp>(op, ctx).is_some_and(|b| b.boxes_string(ctx)) {
             // A string header is its JSON string node.
             let value = self.mapped(ctx, input)?;
             self.define(ctx, op, value);

@@ -1,7 +1,7 @@
 //! Checked adapter from owned guest byte ranges to the safe JSON codec.
 //!
 //! Results pack an error code in the high word and a value/offset in the low word.
-//! Codes: 0 success, 1 syntax, 2 surrogate, 3 depth, 4 capacity, 6 memory range/overlap,
+//! Codes: 0 success, 1 syntax, 2 surrogate, 3 depth, 4 capacity, 6 memory range,
 //! 7 malformed UTF-8.
 
 use crate::{Error, parse::measure};
@@ -10,7 +10,7 @@ use core::str;
 use memory::GuestRange;
 use perry_rt_sys::guest_memory as memory;
 
-/// Validate strict UTF-8 JSON and return its required graph storage size in bytes.
+/// Validate strict UTF-8 JSON.
 ///
 /// # Safety
 /// Nonempty inputs must be initialized guest-owned memory outside the library's

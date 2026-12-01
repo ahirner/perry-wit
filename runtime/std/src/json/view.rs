@@ -348,7 +348,7 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
             d::JSON_VARIANT => {
                 let case = variant_case(origin, schema)?;
                 match name {
-                    b"tag" => Some(std_json_from_string(pointer(case, 0))),
+                    b"tag" => Some(pointer(case, 0)),
                     b"val" if word(case, 4) != 0 => {
                         Some(read_slot(origin, variant::VALUE, pointer(case, 4)))
                     }
@@ -373,7 +373,7 @@ unsafe fn dictionary_graph(origin: *mut u8, schema: *mut u8, values: bool) -> Js
                 } else {
                     null_mut()
                 };
-                (value, std_json_from_string(key))
+                (value, key)
             }),
         )
     }
@@ -449,10 +449,7 @@ pub(crate) extern "C" fn std_date_iso(date: *const f64) -> *mut u8 {
 pub(super) fn to_json(value: Json) -> Json {
     #[cfg(target_arch = "wasm32")]
     if native_schema(value, &[d::JSON_DATE]).is_some() {
-        return unsafe {
-            date_text(pointer(value, 8).cast())
-                .map_or_else(|| new_node(NULL), |s| std_json_from_string(s))
-        };
+        return unsafe { date_text(pointer(value, 8).cast()).unwrap_or_else(|| new_node(NULL)) };
     }
     value
 }
@@ -508,7 +505,7 @@ pub(crate) extern "C" fn std_json_snapshot(value: Json) -> *mut u8 {
             return snapshot(
                 ARRAY,
                 (0..length).map(|i| {
-                    let item = indexed_slot(origin, schema, i).unwrap_or_else(|| new_node(ABSENT));
+                    let item = indexed_slot(origin, schema, i).unwrap_or_else(object::hole);
                     (item, null_mut())
                 }),
             );
@@ -518,7 +515,7 @@ pub(crate) extern "C" fn std_json_snapshot(value: Json) -> *mut u8 {
             OBJECT,
             own_keys(value, Keys::Enumerable).values().map(|name| {
                 let value = property(value, bytes(name)).unwrap_or_default();
-                (value, std_json_from_string(name))
+                (value, name)
             }),
         )
     }

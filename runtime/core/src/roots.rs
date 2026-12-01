@@ -473,7 +473,9 @@ pub(crate) extern "C" fn perry_gc_unpin(token: u32) {
 pub(crate) unsafe extern "C" fn perry_gc_global(cell: *mut u8) {
     // SAFETY: the compiler allocates sixteen static bytes for each module cell.
     unsafe {
-        let registered = cell.add(12).cast::<u32>();
+        let registered = cell
+            .add(crate::layout::cell::REGISTERED as usize)
+            .cast::<u32>();
         if *registered == 0 {
             roots().globals.push(cell.cast());
             *registered = 1;

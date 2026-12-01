@@ -25,7 +25,8 @@ pub(super) fn append_number(text: &mut Buffer, number: Number) {
 /// Append a JSON string literal, quotes included.
 pub(super) fn quote(text: &mut Buffer, bytes: &[u8]) {
     let prefix = perry_rt_sys::json::unescaped_prefix(bytes);
-    text.reserve(prefix.checked_add(2).expect("JSON string length overflow"));
+    // The prefix lies within a slice, so adding the quotes cannot overflow.
+    text.reserve(prefix + 2);
     let (out, _) = text.spare();
     // The reservation covers both quotes and the prefix. Input strings never alias the output.
     unsafe {
@@ -139,9 +140,12 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
                 if container.written {
                     text.push(b',');
                 }
-                current = if let Some(member) =
-                    perry_rt_sys::json::object::member(container.node, next).filter(|_| object)
-                {
+                let member = if object {
+                    perry_rt_sys::json::object::member(container.node, next)
+                } else {
+                    None
+                };
+                current = if let Some(member) = member {
                     let key = perry_rt_sys::json::object::key(container.node, member);
                     quote(text, string_bytes(key));
                     text.push(b':');
@@ -162,8 +166,7 @@ pub(crate) extern "C" fn std_json_stringify(bits: u64, tag: i32, schema: *mut u8
     std_json_serialize(reflection::box_slot(bits, tag, schema))
 }
 
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_serialize(value: Json) -> *mut u8 {
+pub(crate) fn std_json_serialize(value: Json) -> *mut u8 {
     if omitted(value) {
         return core::ptr::null_mut();
     }

@@ -46,28 +46,29 @@ impl RootFrame {
         for &block in &blocks {
             for op in block.deref(ctx).iter(ctx).filter(|&op| safe(op)) {
                 for value in live.before(op).values() {
-                    if rooted(value)? {
+                    if !needed.contains(&value) && rooted(value)? {
                         needed.insert(value);
                     }
                 }
             }
         }
         let mut frame = Self::default();
-        let mut held = Vec::new();
-        for &block in blocks.iter().filter(|_| !needed.is_empty()) {
-            let ops: Vec<_> = block.deref(ctx).iter(ctx).collect();
+        if needed.is_empty() {
+            return Ok(frame);
+        }
+        let (mut held, mut defined) = (Vec::new(), Vec::new());
+        for &block in &blocks {
             // Block arguments are defined before the first op, and every block ends in one.
-            let arguments = ops
-                .first()
-                .map(|&first| (live.before(first), block.deref(ctx).arguments().collect()));
-            let results = ops
-                .iter()
-                .map(|&op| (live.after(op), op.deref(ctx).results().collect::<Vec<_>>()));
-            for (live, defined) in arguments.into_iter().chain(results) {
-                let defined: Vec<_> = defined.into_iter().filter(|v| needed.contains(v)).collect();
-                if !defined.is_empty() {
-                    frame.assign(live, &defined, &mut held)?;
-                }
+            let Some(first) = block.deref(ctx).get_head() else {
+                continue;
+            };
+            defined.clear();
+            defined.extend(block.deref(ctx).arguments().filter(|v| needed.contains(v)));
+            frame.assign(live.before(first), &defined, &mut held)?;
+            for op in block.deref(ctx).iter(ctx) {
+                defined.clear();
+                defined.extend(op.deref(ctx).results().filter(|v| needed.contains(v)));
+                frame.assign(live.after(op), &defined, &mut held)?;
             }
         }
         Ok(frame)
@@ -80,6 +81,9 @@ impl RootFrame {
 
     /// Give each of `defined` the lowest slot that no other value in `live` holds.
     fn assign(&mut self, live: LiveSet<'_>, defined: &[Value], held: &mut Vec<bool>) -> Result<()> {
+        if defined.is_empty() {
+            return Ok(());
+        }
         held.clear();
         held.resize(self.size as usize, false);
         for value in live.values().filter(|value| !defined.contains(value)) {
@@ -137,16 +141,14 @@ impl RootFrame {
         }
     }
 
-    /// Whether `value` has a slot.
-    pub(crate) fn holds(&self, value: &Value) -> bool {
-        self.slots.contains_key(value)
+    /// The slot of `value`, if it needs one.
+    pub(crate) fn slot(&self, value: &Value) -> Option<u32> {
+        self.slots.get(value).copied()
     }
 
-    /// The slot of `value`, just defined, which now holds a live reference.
-    pub(crate) fn define(&mut self, value: &Value) -> Option<u32> {
-        let slot = *self.slots.get(value)?;
+    /// `slot` now holds a live reference, just defined.
+    pub(crate) fn define(&mut self, slot: u32) {
         self.stale.retain(|&stale| stale != slot);
-        Some(slot)
     }
 
     /// After an op, at `after`: the references it used last leave stale slots.
@@ -159,7 +161,7 @@ impl RootFrame {
     }
 
     /// At a safe point or before a terminator: the stale slots to zero.
-    pub(crate) fn flush(&mut self) -> std::vec::Drain<'_, u32> {
-        self.stale.drain(..)
+    pub(crate) fn flush(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.stale)
     }
 }

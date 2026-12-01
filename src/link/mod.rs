@@ -593,6 +593,8 @@ pub(crate) fn link_helpers_with(
     if let Some(data) = core.data.take() {
         for (index, segment) in data.into_iter().enumerate() {
             let segment = segment.map_err(wasm_err)?;
+            // Only the first segment drops its zero runs: a later one may overwrite earlier
+            // bytes, and a segment past the initial memory must keep its out-of-bounds trap.
             if index == 0
                 && core.data_count.is_none()
                 && let wasmparser::DataKind::Active {
@@ -728,7 +730,7 @@ fn initialized_data(section: &mut wasm_encoder::DataSection, base: u32, contents
 const ZERO_RUN_SPLIT: usize = 8;
 
 /// Offsets and bytes of `contents` without its leading and trailing zeros, split at zero runs
-/// longer than [ZERO_RUN_SPLIT]. Library data lands in fresh linear memory, which is zeroed.
+/// longer than [ZERO_RUN_SPLIT]. Data that lands first in fresh linear memory needs no zeros.
 fn nonzero_runs(contents: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
     let mut positions = contents
         .iter()

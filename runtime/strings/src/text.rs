@@ -3,7 +3,7 @@ mod normalize;
 pub(crate) mod pattern;
 use crate::runtime::{bytes, from_static, scalars_length};
 
-pub(crate) use perry_rt_sys::number::{integer, relative};
+use perry_rt_sys::number::{integer, relative};
 
 fn clamp(value: f64, len: u64) -> u64 {
     integer(value).clamp(0, len as i64) as u64

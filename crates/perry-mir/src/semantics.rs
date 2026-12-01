@@ -201,7 +201,7 @@ primitive_semantics! { _ctx, _this;
         ConcatSegmentsOp => OperationKind::Concat { depth: 2 };
         CallableEnvironmentOp, NativeJsonOp, VariantNewOp => OperationKind::Unknown;
     }
-    (if _this.string_literal(_ctx).is_some() { Allocation::None } else { Allocation::Atomic }, None, false) {
+    (if _this.boxes_string(_ctx) { Allocation::None } else { Allocation::Atomic }, None, false) {
         JsonBoxOp => OperationKind::Unknown;
     }
     (if _this.updates_order(_ctx) { Allocation::Atomic } else { Allocation::None }, None, true) {

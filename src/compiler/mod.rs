@@ -258,7 +258,6 @@ fn lower(
     limits: perry_mir::FactLimits,
 ) -> Result<(pliron::builtin::ops::ModuleOp, AnalysisManager)> {
     let mir = perry_frontend::lower_sources(ctx, source, file_name, modules, foreign)?;
-
     let analyses = optimize(ctx, &mir, limits)?;
     Ok((mir, analyses))
 }
@@ -378,7 +377,7 @@ pub fn compile_core(source: &str, file_name: &str) -> Result<Vec<u8>, crate::Com
 /// `__perry_gc_counter(index)`. Flags enable forced safe-point collection (1) and poisoning
 /// (2), plus buffer-growth counters (4). Counter indices are allocations (0), collections (1),
 /// live bytes (2), reserved bytes (3), transfer-copy bytes (4), active pins (5), active roots (6),
-/// compiled root publications (7), in-place growths (8), copy fallbacks (9), and growth-copy
+/// reserved root slots (7), in-place growths (8), copy fallbacks (9), and growth-copy
 /// bytes (10). Canonical production components omit these exports.
 pub fn compile_core_with_memory_checks(
     source: &str,
