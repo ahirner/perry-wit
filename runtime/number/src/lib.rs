@@ -45,14 +45,17 @@ pub(crate) extern "C" fn number_to_fixed(value: f64, digits: f64) -> *mut u8 {
         );
         return core::ptr::null_mut();
     };
-    let mut buffer = ryu_js::Buffer::new();
+    let (mut fixed, mut buffer) = (
+        [0; perry_rt_sys::number::FIXED_CAPACITY],
+        ryu_js::Buffer::new(),
+    );
     // From 1e21 on, and for NaN and infinities, the result is the number's string.
     let text = if value.abs() < 1e21 {
-        buffer.format_to_fixed(value, digits)
+        perry_rt_sys::number::to_fixed(value, digits, &mut fixed)
     } else {
-        buffer.format(value)
+        buffer.format(value).as_bytes()
     };
-    perry_rt_sys::from_bytes(text.as_bytes())
+    perry_rt_sys::from_bytes(text)
 }
 
 #[cfg(test)]

@@ -365,6 +365,67 @@ pub fn string_to_number(bytes: &[u8]) -> f64 {
     literal.float(negative).unwrap_or(f64::NAN)
 }
 
+/// Bytes [to_fixed] may write: a sign, 21 integer digits, a point and 100 fraction digits.
+pub const FIXED_CAPACITY: usize = 123;
+
+/// `Number.prototype.toFixed` for a finite `value` below 1e21 in magnitude and `digits` up to
+/// 100: the decimal nearest the exact binary value, a tie taking the larger magnitude.
+pub fn to_fixed(value: f64, digits: u8, out: &mut [u8; FIXED_CAPACITY]) -> &[u8] {
+    let bits = value.abs().to_bits();
+    let (exponent, fraction) = ((bits >> 52) as i32, bits & ((1 << 52) - 1));
+    let (mantissa, power) = if exponent == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | 1 << 52, exponent - 1075)
+    };
+    // Below 2^70 · 10^100, so 16 limbs hold every scaled value.
+    let mut scaled = Big::<16>::from_u64(mantissa);
+    for _ in 0..digits {
+        scaled.mul_add(10, 0);
+    }
+    if power >= 0 {
+        scaled.shl(power.unsigned_abs());
+    } else {
+        // Keep the first discarded bit, then round on it.
+        let mut shift = power.unsigned_abs() - 1;
+        while shift > 0 {
+            let step = shift.min(31);
+            scaled.div_rem_u32(1 << step);
+            shift -= step;
+        }
+        if scaled.div_rem_u32(2) != 0 {
+            scaled.mul_add(1, 1);
+        }
+    }
+    let mut reversed = [0u8; FIXED_CAPACITY];
+    let mut count = 0;
+    for slot in &mut reversed {
+        *slot = b'0' + scaled.div_rem_u32(10) as u8;
+        count += 1;
+        if scaled.is_zero() {
+            break;
+        }
+    }
+    let fraction = usize::from(digits);
+    let total = count.max(fraction + 1);
+    let body = core::iter::repeat_n(b'0', total - count)
+        .chain(reversed[..count].iter().rev().copied())
+        .enumerate()
+        .flat_map(|(index, digit)| {
+            (fraction > 0 && index == total - fraction)
+                .then_some(b'.')
+                .into_iter()
+                .chain(core::iter::once(digit))
+        });
+    let text = (value < 0.0).then_some(b'-').into_iter().chain(body);
+    let len = out
+        .iter_mut()
+        .zip(text)
+        .map(|(slot, byte)| *slot = byte)
+        .count();
+    &out[..len]
+}
+
 /// ECMAScript `ToIntegerOrInfinity`, saturated to `i64`.
 pub fn integer(value: f64) -> i64 {
     if value.is_nan() {
