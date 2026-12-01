@@ -192,6 +192,7 @@ macro_rules! intrinsic_catalog {
                 JsonDelete = "std_json_delete" [JsonDelete = "json_delete" (Json, Json) -> (Bool), Throws, Conservative;];
                 JsonAccessor = "std_json_accessor" [JsonAccessor = "json_accessor" (Json, Bool) -> (Json), Pure, None;];
                 NumberFormat = "number_format" (F64, I32) -> I32;
+                NumberToFixed = "number_to_fixed" [NumberToFixed = "number_to_fixed" (Number, Number) -> (String), Throws, Atomic => NumberOnly;];
                 // Further runtime and standard-library functions, by name.
                 FsPending = "fs_pending" () -> I32;
                 FsClose = "fs_close" () -> I32;

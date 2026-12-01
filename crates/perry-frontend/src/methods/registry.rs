@@ -197,6 +197,9 @@ macro_rules! method_catalog {
             Receiver::Value(Kind::Number | Kind::BigInt), "method" {
                 NumberToString "toString" -> [String] Arguments Method [radix:optional] => optional(number_to_string(radix)), "accepts at most one radix";
             }
+            Receiver::Value(Kind::Number), "number" {
+                NumberToFixed "toFixed" -> [String] Always Method [digits:optional] => value(number_to_fixed(digits)), "accepts at most one digit count";
+            }
             Receiver::Value(Kind::Bytes), "method" {
                 BytesSet "set" -> [] Upstream Method [args:rest] => optional(bytes_set(args)), "needs a source and optional offset";
             }

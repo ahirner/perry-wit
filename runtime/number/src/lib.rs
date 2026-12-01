@@ -31,6 +31,30 @@ pub(crate) unsafe extern "C" fn number_format(value: f64, output: *mut u8) -> u3
     text.len() as u32
 }
 
+/// `Number.prototype.toFixed`: `value` with `digits` fraction digits, or null after raising a
+/// `RangeError` when `digits` is not between 0 and 100.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn number_to_fixed(value: f64, digits: f64) -> *mut u8 {
+    let Some(digits) = u8::try_from(perry_rt_sys::number::integer(digits))
+        .ok()
+        .filter(|&digits| digits <= 100)
+    else {
+        perry_rt_sys::raise_static!(
+            perry_rt_sys::RANGE_ERROR,
+            "toFixed() digits argument must be between 0 and 100"
+        );
+        return core::ptr::null_mut();
+    };
+    let mut buffer = ryu_js::Buffer::new();
+    // From 1e21 on, and for NaN and infinities, the result is the number's string.
+    let text = if value.abs() < 1e21 {
+        buffer.format_to_fixed(value, digits)
+    } else {
+        buffer.format(value)
+    };
+    perry_rt_sys::from_bytes(text.as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
