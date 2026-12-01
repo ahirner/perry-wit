@@ -5,7 +5,7 @@ use super::{
     storage::{Depth, GraphStorage},
 };
 use perry_rt_sys as runtime;
-use perry_rt_sys::json::{NODE_BYTES, kind, member::ENUMERABLE, object, set_word};
+use perry_rt_sys::json::{member::ENUMERABLE, object, set_word};
 
 #[derive(Clone, Copy)]
 pub(super) struct Text<'a> {
@@ -143,26 +143,25 @@ impl Residue {
         out
     }
 }
-pub(super) fn json_node(kind: u32, residue: &mut Residue) -> *mut u8 {
-    let node = residue.alloc(NODE_BYTES, 8);
-    unsafe {
-        core::ptr::write_bytes(node, 0, NODE_BYTES as usize);
-        set_word(node, 0, kind);
-    }
-    node
-}
+/// A string in the residue: its header, followed by its bytes when they were escaped, and
+/// otherwise over the input, which the residue then retains.
 pub(super) fn json_text(value: Text<'_>, residue: &mut Residue) -> *mut u8 {
-    let size = NODE_BYTES
+    const HEADER: u32 = runtime::layout::string::SIZE;
+    let size = HEADER
         .checked_add(if value.escaped { value.bytes } else { 0 })
         .expect("string size");
     let node = residue.alloc(size, 8);
-    let data = value.data_in(|_| unsafe { node.add(NODE_BYTES as usize) });
+    let data = value.data_in(|_| unsafe { node.add(HEADER as usize) });
+    let header = runtime::layout::string::Header::new(
+        data,
+        value.bytes,
+        value.scalar_count(),
+        core::ptr::null_mut(),
+        data,
+        0,
+    );
     unsafe {
-        core::ptr::write_bytes(node, 0, NODE_BYTES as usize);
-        set_word(node, 0, kind::STRING);
-        set_word(node, 8, data as usize as u32);
-        set_word(node, 12, value.bytes);
-        set_word(node, 16, value.scalar_count());
+        node.cast::<runtime::layout::string::Header>().write(header);
         if !value.escaped && value.bytes != 0 {
             set_word(residue.data, 0, residue.input as usize as u32);
         }

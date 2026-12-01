@@ -172,12 +172,19 @@ mod tests {
         });
     }
 
+    fn header(string: *mut u8) -> crate::layout::string::Header {
+        unsafe { *string.cast::<crate::layout::string::Header>() }
+    }
+
     fn text(string: *mut u8) -> &'static str {
+        let header = header(string);
         unsafe {
-            let len = *(string as *const u32);
-            let data = *(string.add(8) as *const *const u8);
-            core::str::from_utf8(core::slice::from_raw_parts(data, len as usize)).unwrap()
+            core::str::from_utf8(core::slice::from_raw_parts(
+                header.data,
+                header.len as usize,
+            ))
         }
+        .unwrap()
     }
 
     #[test]
@@ -188,7 +195,7 @@ mod tests {
             let x = unsafe { string::perry_string_adopt(x.as_mut_ptr(), 1) };
             let mut emoji = String::from("é🙂");
             let emoji = unsafe { string::perry_string_adopt(emoji.as_mut_ptr(), 6) };
-            assert_eq!(unsafe { *(emoji.add(4) as *const u32) }, 2);
+            assert_eq!(header(emoji).scalars, 2);
             let mut text_value = unsafe { string::perry_string_concat(x, x) };
             let first = text_value;
             for _ in 0..1000 {
@@ -200,7 +207,7 @@ mod tests {
             let branch = unsafe { string::perry_string_concat(first, emoji) };
             assert_eq!(text(branch), "xxé🙂");
             assert_eq!(&text(text_value)[..3], "xxx");
-            assert_eq!(unsafe { *(branch.add(4) as *const u32) }, 4);
+            assert_eq!(header(branch).scalars, 4);
             let chunks_before = chunk_counts().0;
             for _ in 0..100_000 {
                 text_value = unsafe { string::perry_string_concat(text_value, x) };

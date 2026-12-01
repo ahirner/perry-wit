@@ -14,7 +14,7 @@ mod writer;
 use perry_rt_sys::{number::Number, static_text};
 pub(crate) use reflection::std_json_display;
 
-use crate::runtime::{TYPE_ERROR, adopt, from_static, raise, scalars_length};
+use crate::runtime::{TYPE_ERROR, from_static, raise, scalars_length};
 
 use perry_rt_sys::json::{
     MEMBER_COUNT, address, array_index, function, kind::*, new_node, node, pointer, set_word, word,
@@ -102,13 +102,8 @@ fn string_node(bytes: &[u8]) -> *mut u8 {
 }
 
 fn string_node_counted(bytes: &[u8], scalars: u32) -> *mut u8 {
-    let node = new_node(STRING);
-    unsafe {
-        set_word(node, 8, bytes.as_ptr() as usize as u32);
-        set_word(node, 12, bytes.len() as u32);
-        set_word(node, 16, scalars);
-    }
-    node
+    // SAFETY: the header's owner retains the immutable payload.
+    unsafe { perry_rt_sys::adopt_counted(bytes.as_ptr().cast_mut(), bytes.len() as u32, scalars) }
 }
 
 fn string_bytes(node: *mut u8) -> &'static [u8] {
@@ -442,9 +437,8 @@ pub(crate) extern "C" fn std_json_to_string(value: *mut u8) -> *mut u8 {
     if !expected(value, STRING, static_text!("JSON value is not a string")) {
         return from_static(static_text!(""));
     }
-    let bytes = string_bytes(value);
-    // SAFETY: the parser validated the UTF-8; the bytes live in the task region.
-    unsafe { adopt(bytes.as_ptr() as *mut u8, bytes.len() as u32) }
+    // A JSON string node is its string header.
+    value
 }
 
 /// A JSON boolean used as `boolean`.
@@ -578,10 +572,8 @@ pub(crate) extern "C" fn std_json_from_number(value: f64) -> *mut u8 {
 /// `value` must be a string.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_from_string(value: *mut u8) -> *mut u8 {
-    // SAFETY: guaranteed by the caller; strings live in the task region.
-    let bytes = unsafe { crate::runtime::bytes(value) };
-    let scalars = unsafe { (*value.cast::<perry_rt_sys::layout::string::Header>()).scalars };
-    string_node_counted(bytes, scalars)
+    // A string header is its JSON string node.
+    value
 }
 
 /// A scalar or reference node with a single-word payload; booleans are shared.

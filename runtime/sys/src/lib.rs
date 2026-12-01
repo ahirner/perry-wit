@@ -689,19 +689,8 @@ pub fn reject_native(
     location_key: &str,
     location: &[u8],
 ) {
-    #[inline(never)]
-    fn string(bytes: &[u8]) -> *mut u8 {
-        let data = alloc(bytes.len() as u32);
-        let node = json::new_node(json::kind::STRING);
-        unsafe {
-            ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
-            json::set_word(node, 8, data as usize as u32);
-            json::set_word(node, 12, bytes.len() as u32);
-            json::set_word(node, 16, scalars_length(bytes));
-        }
-        node
-    }
-    let member = |key: &str, value: &[u8]| (string(key.as_bytes()), string(value));
+    // A string is its own JSON string node.
+    let member = |key: &str, value: &[u8]| (from_bytes(key.as_bytes()), from_bytes(value));
     // SAFETY: distinct fresh keys, none an array index.
     let cause = unsafe {
         json::object::literal([

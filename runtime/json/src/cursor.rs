@@ -10,7 +10,7 @@ use arrayvec::ArrayVec;
 use core::mem::offset_of;
 use perry_rt_sys as runtime;
 use perry_rt_sys::json::{
-    METADATA, PACKED_FIELDS, append_field, field_index, field_name, kind, member, object, set_word,
+    METADATA, PACKED_FIELDS, append_field, field_index, field_name, member, object, set_word,
 };
 
 /// The first-byte class a scalar decoder accepts.
@@ -280,14 +280,9 @@ pub(crate) unsafe extern "C" fn json_cursor_key(
                 frame.graph = unsafe { object::building(archetype) };
                 while frame.order != 0 {
                     let field = (frame.order & 15) - 1;
-                    let name = pool::json_node(kind::STRING, &mut c.residue);
-                    let bytes = unsafe { runtime::bytes(field_name(table, count, field)) };
-                    unsafe {
-                        set_word(name, 8, bytes.as_ptr() as usize as u32);
-                        set_word(name, 12, bytes.len() as u32);
-                        set_word(name, 16, runtime::scalars_length(bytes));
-                        object::build(frame.graph, name, declared, core::ptr::null_mut());
-                    }
+                    // A compiled field name is a string, so it is its own key node.
+                    let name = unsafe { field_name(table, count, field) };
+                    unsafe { object::build(frame.graph, name, declared, core::ptr::null_mut()) };
                     frame.order >>= 4;
                 }
             }

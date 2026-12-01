@@ -98,16 +98,20 @@ pub mod variant {
     pub const RETAINED_SIZE: u32 = SIZE + 8;
 }
 
-/// String headers shared by runtime libraries and generated Wasm code.
+/// String headers shared by runtime libraries and generated Wasm code. A string header is also
+/// the JSON `STRING` node of its value: it starts with that kind, and its data, length and
+/// scalar count sit where JSON nodes keep them, so boxing and unboxing a string are the identity.
 pub mod string {
-    pub const LEN: u32 = 0;
-    pub const SCALARS: u32 = 4;
+    pub const KIND: u32 = 0;
+    pub const FLAGS: u32 = 4;
     pub const DATA: u32 = 8;
-    pub const BUFFER: u32 = 12;
-    pub const OWNER: u32 = 16;
-    pub const CURSOR_SCALAR: u32 = 24;
-    pub const CURSOR_BYTE: u32 = 28;
-    pub const SIZE: u32 = 32;
+    pub const LEN: u32 = 12;
+    pub const SCALARS: u32 = 16;
+    pub const BUFFER: u32 = 20;
+    pub const OWNER: u32 = 24;
+    pub const CURSOR_SCALAR: u32 = 32;
+    pub const CURSOR_BYTE: u32 = 36;
+    pub const SIZE: u32 = 40;
 
     #[repr(C)]
     pub struct AppendBuffer {
@@ -118,14 +122,43 @@ pub mod string {
     #[derive(Clone, Copy)]
     #[repr(C)]
     pub struct Header {
+        /// [crate::json::kind::STRING].
+        pub kind: u32,
+        /// [crate::json::ATOM] for a compiled property name.
+        pub flags: u32,
+        pub data: *mut u8,
         pub len: u32,
         pub scalars: u32,
-        pub data: *mut u8,
         pub buffer: *mut AppendBuffer,
         pub owner: *mut u8,
         pub offset: u32,
         pub cursor_scalar: u32,
         pub cursor_byte: u32,
+    }
+
+    impl Header {
+        /// A header for `len` bytes with `scalars` scalars at `data`, kept alive by `owner`.
+        pub const fn new(
+            data: *mut u8,
+            len: u32,
+            scalars: u32,
+            buffer: *mut AppendBuffer,
+            owner: *mut u8,
+            offset: u32,
+        ) -> Self {
+            Self {
+                kind: crate::json::kind::STRING,
+                flags: 0,
+                data,
+                len,
+                scalars,
+                buffer,
+                owner,
+                offset,
+                cursor_scalar: 0,
+                cursor_byte: 0,
+            }
+        }
     }
 }
 

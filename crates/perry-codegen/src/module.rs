@@ -64,6 +64,7 @@ pub(crate) struct Data {
 
 impl Data {
     /// A static string object followed by its bytes (layout of [perry_abi::layout::string]).
+    /// Interned, so it is the module's one atom for its text when used as a property name.
     pub(crate) fn string(&mut self, text: &str) -> u32 {
         if let Some(&address) = self.strings.get(text) {
             return address;
@@ -71,9 +72,11 @@ impl Data {
         let address = self.align(8);
         let scalars = text.chars().count() as u32;
         for word in [
+            perry_abi::json::kind::STRING,
+            perry_abi::json::ATOM,
+            address + perry_abi::layout::string::SIZE,
             text.len() as u32,
             scalars,
-            address + perry_abi::layout::string::SIZE,
             0,
             0,
             0,
