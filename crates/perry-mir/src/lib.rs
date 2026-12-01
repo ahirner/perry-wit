@@ -30,6 +30,7 @@ use pliron_control::liveness;
 mod locals;
 mod operation_schema;
 mod optional;
+mod outline;
 mod pipeline;
 mod ranges;
 mod receivers;

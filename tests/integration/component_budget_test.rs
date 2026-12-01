@@ -108,3 +108,66 @@ fn small_components_preserve_size_and_initial_memory() -> Result<()> {
     }
     Ok(())
 }
+
+/// An oversized function goes to the Wasm engine in parts: a loop over a 200-case `switch`
+/// inside `try`, whose cases throw or update a loop variable, keeps its result while no compiled
+/// function holds more than a fifth of the code.
+#[test]
+fn oversized_functions_split_into_parts_with_their_behavior() -> Result<()> {
+    let cases: String = (0..200)
+        .map(|k| {
+            if k % 25 == 24 {
+                format!("case {k}: if (acc >= 0) throw new Error('case'); acc += 1; break;\n")
+            } else {
+                format!(
+                    "case {k}: acc = (acc * 31 + {k}) % 1000003; acc = (acc + table[{k}]) % 1000003; \
+                     acc = (acc * 3 + table[{k} + 1]) % 1000003; acc = (acc + table[{k} * 2]) % 1000003; break;\n"
+                )
+            }
+        })
+        .collect();
+    let source = format!(
+        "const table: number[] = [];
+for (let k = 0; k < 400; k++) table.push(k * 7 % 13);
+export function run(n: number): number {{
+  let acc = 1;
+  for (let i = 0; i < n; i++) {{
+    try {{ switch (i % 200) {{ {cases} }} }}
+    catch (e) {{ acc = (acc + 7) % 1000003; }}
+  }}
+  return acc;
+}}"
+    );
+    let wasm = perry_wit::compile_core(&source, "oversized.ts")?;
+    let mut bodies = Vec::new();
+    for payload in Parser::new(0).parse_all(&wasm) {
+        if let Payload::CodeSectionEntry(body) = payload? {
+            bodies.push(body.range().end - body.range().start);
+        }
+    }
+    let total: u64 = bodies.iter().sum();
+    let largest = bodies.iter().copied().max().unwrap_or(total);
+    assert!(
+        largest * 5 < total,
+        "largest function body {largest} of {total} bytes"
+    );
+    let table = |k: i64| k * 7 % 13;
+    let mut acc = 1i64;
+    for i in 0..900 {
+        let k = i % 200;
+        acc = if k % 25 == 24 {
+            (acc + 7) % 1_000_003
+        } else {
+            let acc = (acc * 31 + k) % 1_000_003;
+            let acc = (acc + table(k)) % 1_000_003;
+            let acc = (acc * 3 + table(k + 1)) % 1_000_003;
+            (acc + table(k * 2)) % 1_000_003
+        };
+    }
+    let mut program = crate::core_program::Program::from_wasm(wasm);
+    assert_eq!(
+        program.outcome("run", &[wasmtime::Val::F64(900f64.to_bits())]),
+        (acc as f64, 0)
+    );
+    Ok(())
+}
