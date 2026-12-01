@@ -360,9 +360,8 @@ macro_rules! intrinsic_catalog {
                 JsonArrayJoin = "std_json_array_join" [JsonArrayJoin = "json_array_join" (Json, Json) -> (String), Throws, Conservative;];
                 JsonIterationBound = "std_json_iteration_bound" [JsonIterationBound = "json_iteration_bound" (Json, Bool) -> (Number), Throws, Conservative;];
                 JsonIteratorNext = "std_json_iterator_next" [JsonIteratorNext = "json_iterator_next" (Json, Number, JsonArray, Number) -> (Number), Throws, Conservative;];
-                StdJsonMember = "std_json_member" [JsonMember = "json_member" (Json, String) -> (Json), Throws, Conservative;];
                 StdJsonObject = "std_json_object" [JsonObject = "json_object" () -> (Json), Effectful, Atomic;];
-                StdJsonSet = "std_json_set" [JsonSet = "json_set" (Json, String, Json) -> (), Effectful, Conservative;];
+                StdJsonSet = "std_json_set" [JsonSet = "json_set" (Json, Json, Json) -> (), Effectful, Conservative;];
                 StdJsonToNumber = "std_json_to_number" [JsonToNumber = "json_to_number" (Json) -> (Number), Throws, Conservative;];
                 StdJsonTruthy = "std_json_truthy" [JsonTruthy = "json_truthy" (Json) -> (Bool), Pure, None;];
                 StdJsonDisplay = "std_json_display" [JsonDisplay = "json_display" (Json) -> (String), Effectful, Conservative;];

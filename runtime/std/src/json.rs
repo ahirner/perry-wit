@@ -120,7 +120,7 @@ fn checked(value: *mut u8) -> bool {
     true
 }
 
-/// `value[name]`: the member, or `undefined`. Duplicate keys resolve to the last one.
+/// `value[name]` for the typed decoder: the member, or `undefined`.
 ///
 /// # Safety
 /// `name` must be a string.
@@ -555,11 +555,9 @@ pub(crate) extern "C" fn std_json_assign(object: *mut u8, source: *mut u8) {
 /// `key: value` in an object literal with spreads.
 ///
 /// # Safety
-/// `key` must be a string.
+/// `key` must be a `STRING` node.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_set(object: *mut u8, key: *mut u8, value: *mut u8) {
-    // SAFETY: guaranteed by the caller; strings live in the task region.
-    let key = string_node(unsafe { crate::runtime::bytes(key) });
     append(object, value, key);
 }
 

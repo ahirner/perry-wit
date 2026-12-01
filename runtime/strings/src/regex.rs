@@ -622,7 +622,12 @@ unsafe fn match_array(
     if let Some(names) = unsafe { names(program) } {
         groups = unsafe { std_json_object() };
         for (index, bytes) in names {
-            let key = unsafe { runtime::adopt(bytes.as_ptr() as *mut u8, bytes.len() as u32) };
+            let key = unsafe {
+                std_json_from_string(runtime::adopt(
+                    bytes.as_ptr() as *mut u8,
+                    bytes.len() as u32,
+                ))
+            };
             let value = slots[index] as *mut u8;
             let value = if value.is_null() {
                 value
