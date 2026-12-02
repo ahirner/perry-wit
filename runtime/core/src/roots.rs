@@ -3,16 +3,39 @@
 use crate::collectible::Collector;
 use crate::instance::instance_state;
 use alloc::{boxed::Box, vec::Vec};
-use core::{ops::Range, ptr};
+use core::ptr::{self, NonNull};
 
-struct Pin {
-    object: *mut u8,
-    task: *mut crate::region::Task,
+/// A pin table entry: an owner pinned for a task, or a free entry. A free entry is a null
+/// owner, so an entry takes two words.
+#[derive(Clone, Copy)]
+enum Pin {
+    Held {
+        object: NonNull<u8>,
+        task: *mut crate::region::Task,
+    },
+    /// Links the free entries: the token of the next one, or 0.
+    Free { next: u32 },
+}
+
+impl Pin {
+    fn object(&self) -> Option<*mut u8> {
+        match *self {
+            Pin::Held { object, .. } => Some(object.as_ptr()),
+            Pin::Free { .. } => None,
+        }
+    }
+
+    /// Free the entry with `token`, ahead of the free list that `free` starts.
+    fn release(&mut self, token: u32, free: &mut u32) {
+        *self = Pin::Free { next: *free };
+        *free = token;
+    }
 }
 
 #[cfg(target_arch = "wasm32")]
 const _: () = {
     use crate::layout::roots::{BOTTOM, LIMIT, TOP};
+    assert!(core::mem::size_of::<Pin>() == 2 * core::mem::size_of::<usize>());
     assert!(core::mem::offset_of!(RootStack, top) == TOP as usize);
     assert!(core::mem::offset_of!(RootStack, bottom) == BOTTOM as usize);
     assert!(core::mem::offset_of!(RootStack, limit) == LIMIT as usize);
@@ -21,6 +44,8 @@ const _: () = {
 /// Slots of the first chunk. Each later chunk doubles, for up to eight doublings, and a larger
 /// frame gets a chunk of its own size.
 const FIRST_CHUNK: usize = 256;
+/// Chunks of a root stack: more slots than the guest's native stack has room for frames.
+const CHUNKS: usize = 24;
 
 /// Root slots in chunks that never move, so a frame's address stays valid while nested calls
 /// reserve more. Generated code reads the descriptor prefix: it reserves `[top, top + n)` in
@@ -32,45 +57,61 @@ pub struct RootStack {
     top: *mut *mut u8,
     bottom: *mut *mut u8,
     limit: *mut *mut u8,
-    /// Chunks up to the one described by `bottom` and `limit`.
-    chunks: Vec<Chunk>,
-    /// The lowest chunk released above `top`, kept to avoid reallocating at a chunk boundary.
-    spare: Option<Chunk>,
+    /// The chunk `bottom` and `limit` describe.
+    current: usize,
+    /// Chunks in stack order. Those after `current` hold no frames and wait for reuse.
+    chunks: [Chunk; CHUNKS],
 }
 
+/// The slots `[start, end)` of one allocation, or none yet. The allocation has one more slot
+/// past `end`, so no other chunk starts at `end` and each address lies in at most one chunk's
+/// `[start, end]`.
+#[derive(Clone, Copy)]
 struct Chunk {
-    slots: Box<[*mut u8]>,
-    /// Slots reserved when a later chunk became current.
-    frozen: usize,
+    start: *mut *mut u8,
+    end: *mut *mut u8,
+    /// End of the frames reserved here when a later chunk became current.
+    frozen: *mut *mut u8,
 }
 
 impl Chunk {
-    /// The chunk after `below` others, holding at least `count` slots.
-    fn new(below: usize, count: usize) -> Self {
-        let size = count.max(FIRST_CHUNK << below.min(8));
-        Self {
-            slots: alloc::vec![ptr::null_mut(); size].into_boxed_slice(),
-            frozen: 0,
+    const NONE: Self = Self {
+        start: ptr::null_mut(),
+        end: ptr::null_mut(),
+        frozen: ptr::null_mut(),
+    };
+
+    fn holds(&self, address: *mut *mut u8) -> bool {
+        self.start <= address && address <= self.end
+    }
+
+    /// Make this the chunk at stack position `index`, with room for at least `count` slots.
+    fn provide(&mut self, index: usize, count: usize) {
+        let capacity = (self.end as usize - self.start as usize) / core::mem::size_of::<*mut u8>();
+        if count <= capacity {
+            return;
         }
+        if !self.start.is_null() {
+            // SAFETY: the slots came from the boxed slice below, and no frame lies in them.
+            drop(unsafe { Box::from_raw(ptr::slice_from_raw_parts_mut(self.start, capacity + 1)) });
+        }
+        let size = count.max(FIRST_CHUNK << index.min(8));
+        let start =
+            Box::leak(alloc::vec![ptr::null_mut(); size + 1].into_boxed_slice()).as_mut_ptr();
+        *self = Self {
+            start,
+            end: start.wrapping_add(size),
+            frozen: start,
+        };
     }
+}
 
-    /// The slot offset of `address` in this chunk, including the end.
-    fn offset(&self, address: *mut *mut u8) -> Option<usize> {
-        let used = (address as usize).checked_sub(self.slots.as_ptr() as usize)?
-            / core::mem::size_of::<*mut u8>();
-        (used <= self.slots.len()).then_some(used)
-    }
-
-    /// Zero `count` slots at offset `used`; returns their address and the chunk bounds.
-    fn reserve(&mut self, used: usize, count: usize) -> (*mut *mut u8, Range<*mut *mut u8>) {
-        self.slots
-            .iter_mut()
-            .skip(used)
-            .take(count)
-            .for_each(|slot| *slot = ptr::null_mut());
-        let bounds = self.slots.as_mut_ptr_range();
-        (bounds.start.wrapping_add(used), bounds)
-    }
+/// The slots from `from` to `to`.
+///
+/// # Safety
+/// `from <= to` lie in one chunk's `[start, end]`.
+unsafe fn slots<'a>(from: *mut *mut u8, to: *mut *mut u8) -> &'a [*mut u8] {
+    unsafe { core::slice::from_raw_parts(from, to.offset_from_unsigned(from)) }
 }
 
 impl RootStack {
@@ -79,107 +120,85 @@ impl RootStack {
             top: ptr::null_mut(),
             bottom: ptr::null_mut(),
             limit: ptr::null_mut(),
-            chunks: Vec::new(),
-            spare: None,
+            current: 0,
+            chunks: [Chunk::NONE; CHUNKS],
         }
-    }
-
-    /// The chunk holding `top` and its reserved slots, searching down from the current chunk.
-    /// A null `top` is the empty stack.
-    fn locate(&self) -> Option<(usize, usize)> {
-        if self.top.is_null() {
-            return None;
-        }
-        let located = self
-            .chunks
-            .iter()
-            .enumerate()
-            .rev()
-            .find_map(|(index, chunk)| Some((index, chunk.offset(self.top)?)));
-        assert!(located.is_some(), "root stack top outside its chunks");
-        located
     }
 
     /// Reserve `count` zeroed slots at `top`, or at the start of the next chunk when they do
-    /// not fit in the chunk holding `top`.
+    /// not fit in the chunk holding `top`. A chunk without frames is replaced in place instead,
+    /// so every chunk below the one holding `top` holds frames.
     fn frame(&mut self, count: u32) -> *mut *mut u8 {
         let count = count as usize;
-        let (holding, used) = self
-            .locate()
-            .map_or((0, 0), |(index, used)| (index + 1, used));
-        while self.chunks.len() > holding {
-            self.spare = self.chunks.pop();
-        }
-        let (base, bounds) = match self.chunks.last_mut() {
-            Some(chunk) if used + count <= chunk.slots.len() => chunk.reserve(used, count),
-            last => {
-                if let Some(chunk) = last {
-                    chunk.frozen = used;
-                }
-                let mut chunk = match self.spare.take() {
-                    Some(spare) if count <= spare.slots.len() => spare,
-                    _ => Chunk::new(self.chunks.len(), count),
-                };
-                let reserved = chunk.reserve(0, count);
-                self.chunks.push(chunk);
-                reserved
+        let top = self.top;
+        let holding = self
+            .chunks
+            .iter_mut()
+            .take(self.current + 1)
+            .enumerate()
+            .find(|(_, chunk)| !top.is_null() && chunk.holds(top));
+        let (index, base) = match holding {
+            Some((index, chunk)) if top.wrapping_add(count) <= chunk.end => (index, Some(top)),
+            Some((index, chunk)) if top == chunk.start => (index, None),
+            Some((index, chunk)) => {
+                chunk.frozen = top;
+                (index + 1, None)
+            }
+            None => {
+                assert!(top.is_null(), "root stack top outside its chunks");
+                (0, None)
             }
         };
-        self.bottom = bounds.start;
-        self.limit = bounds.end;
+        let Some(chunk) = self.chunks.get_mut(index) else {
+            panic!("root stack exhausted");
+        };
+        let base = base.unwrap_or_else(|| {
+            chunk.provide(index, count);
+            chunk.start
+        });
+        // SAFETY: the `count` slots at `base` lie in the chunk.
+        unsafe { ptr::write_bytes(base, 0, count) };
+        self.bottom = chunk.start;
+        self.limit = chunk.end;
+        self.current = index;
         self.top = base.wrapping_add(count);
         base
     }
 
-    /// Each chunk with its reserved slots: frozen frames of earlier chunks, then the chunk
-    /// holding `top`.
-    fn reserved(&self) -> impl Iterator<Item = (&Chunk, usize)> {
-        let (holding, used) = self
-            .locate()
-            .map_or((0, 0), |(index, used)| (index + 1, used));
-        self.chunks
-            .iter()
-            .take(holding)
-            .enumerate()
-            .map(move |(index, chunk)| {
-                let reserved = if index + 1 == holding {
-                    used
+    /// Whether no frame holds a slot. A chunk below the one holding `top` holds frames, so
+    /// only the first chunk needs a look.
+    fn is_empty(&self) -> bool {
+        let [first, ..] = &self.chunks;
+        self.top.is_null() || self.top == first.start
+    }
+
+    /// Append the slots reserved since `mark`, an earlier `top`, to `roots`, bottom first; a
+    /// null mark is the bottom of the stack.
+    fn copy_since(&self, mark: *mut *mut u8, roots: &mut Vec<*mut u8>) {
+        let top = self.top;
+        let mut reached = mark.is_null();
+        if !top.is_null() {
+            for chunk in self.chunks.iter().take(self.current + 1) {
+                let holding = chunk.holds(top);
+                let end = if holding { top } else { chunk.frozen };
+                let from = if reached {
+                    Some(chunk.start)
                 } else {
-                    chunk.frozen
+                    (chunk.start <= mark && mark <= end).then_some(mark)
                 };
-                (chunk, reserved)
-            })
-    }
-
-    fn live(&self) -> impl Iterator<Item = *mut u8> {
-        self.reserved()
-            .flat_map(|(chunk, reserved)| chunk.slots.iter().take(reserved).copied())
-    }
-
-    /// Slots reserved since `mark`, an earlier `top`; a null mark is the bottom of the stack.
-    fn since(&self, mark: *mut *mut u8) -> impl Iterator<Item = *mut u8> {
-        let start = if mark.is_null() {
-            Some((0, 0))
-        } else {
-            self.reserved()
-                .enumerate()
-                .find_map(|(index, (chunk, reserved))| {
-                    Some((
-                        index,
-                        chunk.offset(mark).filter(|&offset| offset <= reserved)?,
-                    ))
-                })
-        };
-        let Some((first, offset)) = start else {
-            panic!("root mark outside the reserved slots");
-        };
-        self.reserved()
-            .skip(first)
-            .enumerate()
-            .flat_map(move |(index, (chunk, reserved))| {
-                let skip = if index == 0 { offset } else { 0 };
-                chunk.slots.iter().take(reserved).skip(skip).copied()
-            })
+                if let Some(from) = from {
+                    reached = true;
+                    // SAFETY: a chunk up to the current one was current once, so its frames
+                    // end at `frozen`, or at `top` in the chunk holding it, and `mark` lies
+                    // within them.
+                    roots.extend_from_slice(unsafe { slots(from, end) });
+                }
+                if holding {
+                    break;
+                }
+            }
+        }
+        assert!(reached, "root mark outside the reserved slots");
     }
 }
 
@@ -209,12 +228,13 @@ pub(crate) unsafe fn resize_buffer(
     );
     let roots = roots();
     if !old.is_null() {
-        let pinned = roots.pins.len() != roots.free_pins.len()
+        let pinned = !roots.pins.is_empty()
             && roots.heap.allocation_size(old).is_some_and(|size| {
                 roots
                     .pins
                     .iter()
-                    .any(|pin| (pin.object as usize).wrapping_sub(old as usize) < size)
+                    .filter_map(Pin::object)
+                    .any(|object| (object as usize).wrapping_sub(old as usize) < size)
             });
         if !pinned && unsafe { roots.heap.grow_in_place(old, new_size as usize) } {
             if let Some(metrics) = &mut roots.growth_metrics {
@@ -240,8 +260,10 @@ pub(crate) struct Roots {
     heap: Collector,
     stack: RootStack,
     pins: Vec<Pin>,
+    /// Token of the first free pin entry, or 0.
+    free_pin: u32,
     tasks: Vec<*mut crate::region::Task>,
-    free_pins: Vec<u32>,
+    /// Roots gathered for one collection or capture, empty in between.
     snapshot: Vec<*mut u8>,
     globals: Vec<*mut *mut u8>,
     force_collection: bool,
@@ -255,8 +277,8 @@ impl Roots {
             heap: Collector::new(),
             stack: RootStack::new(),
             pins: Vec::new(),
+            free_pin: 0,
             tasks: Vec::new(),
-            free_pins: Vec::new(),
             snapshot: Vec::new(),
             globals: Vec::new(),
             force_collection: false,
@@ -267,12 +289,12 @@ impl Roots {
 
     unsafe fn collect(&mut self) {
         self.snapshot.clear();
-        self.snapshot.extend(self.stack.live());
+        self.stack.copy_since(ptr::null_mut(), &mut self.snapshot);
         // SAFETY: compiled module cells are static, pointer-typed storage.
         self.snapshot
             .extend(self.globals.iter().map(|slot| unsafe { **slot }));
         self.snapshot
-            .extend(self.pins.iter().map(|p| p.object).filter(|p| !p.is_null()));
+            .extend(self.pins.iter().filter_map(Pin::object));
         for &task in &self.tasks {
             // SAFETY: tasks register on entry and unregister before their storage is released.
             unsafe { (*task).trace_roots(&mut self.snapshot) };
@@ -293,34 +315,33 @@ impl Roots {
         self.snapshot.clear();
     }
 
-    fn pin(&mut self, object: *mut u8) -> u32 {
-        let pin = Pin {
-            object,
-            task: crate::region::perry_task_current(),
+    /// Pin `object` for `task`; returns the token that releases it.
+    fn pin(&mut self, object: *mut u8, task: *mut crate::region::Task) -> u32 {
+        let Some(object) = NonNull::new(object) else {
+            panic!("a pin needs an owner");
         };
-        assert!(!object.is_null(), "a pin needs an owner");
-        let index = if let Some(index) = self.free_pins.pop() {
-            self.pins[index as usize] = pin;
-            index
-        } else {
-            let index = u32::try_from(self.pins.len()).expect("too many pins");
-            self.pins.push(pin);
-            index
-        };
-        index + 1
+        let held = Pin::Held { object, task };
+        let token = self.free_pin;
+        // Token 0 wraps to an index no pin table reaches.
+        if let Some(entry) = self.pins.get_mut(token.wrapping_sub(1) as usize) {
+            let Pin::Free { next } = core::mem::replace(entry, held) else {
+                panic!("the free pin list reaches a held pin");
+            };
+            self.free_pin = next;
+            return token;
+        }
+        self.pins.push(held);
+        u32::try_from(self.pins.len()).expect("too many pins")
     }
 
     fn unpin(&mut self, token: u32) {
         // Token 0 wraps to an index no pin table reaches.
-        let index = token.wrapping_sub(1);
-        let pinned = self
+        let pin = self
             .pins
-            .get_mut(index as usize)
+            .get_mut(token.wrapping_sub(1) as usize)
             .expect("invalid pin token");
-        assert!(!pinned.object.is_null(), "pin released twice");
-        pinned.object = ptr::null_mut();
-        pinned.task = ptr::null_mut();
-        self.free_pins.push(index);
+        assert!(pin.object().is_some(), "pin released twice");
+        pin.release(token, &mut self.free_pin);
     }
 }
 
@@ -402,8 +423,8 @@ pub(crate) unsafe extern "C" fn perry_gc_boundary() {
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn perry_gc_task_end() {
     let roots = roots();
-    if roots.stack.live().next().is_none()
-        && roots.pins.iter().all(|p| p.object.is_null())
+    if roots.stack.is_empty()
+        && roots.pins.iter().all(|pin| pin.object().is_none())
         && roots.tasks.is_empty()
         && (roots.force_collection
             || roots.heap.due()
@@ -436,10 +457,9 @@ pub(crate) extern "C" fn perry_gc_task_leave() {
     };
     let roots = roots();
     roots.tasks.retain(|&active| active != task);
-    for index in 0..roots.pins.len() {
-        let pin = &roots.pins[index];
-        if pin.task == task && !pin.object.is_null() {
-            roots.unpin(index as u32 + 1);
+    for (token, pin) in (1..).zip(&mut roots.pins) {
+        if matches!(*pin, Pin::Held { task: owner, .. } if owner == task) {
+            pin.release(token, &mut roots.free_pin);
         }
     }
 }
@@ -447,16 +467,13 @@ pub(crate) extern "C" fn perry_gc_task_leave() {
 /// Pin an owner independently of the current task's activation stack.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn perry_gc_pin(owner: *mut u8) -> u32 {
-    roots().pin(owner)
+    roots().pin(owner, crate::region::perry_task_current())
 }
 
 /// Pin an allocation during canonical lowering outside a guest task until its owner releases the pin on lift.
 #[cfg(feature = "collectible")]
 pub(crate) fn pin_external(owner: *mut u8) -> u32 {
-    let roots = roots();
-    let token = roots.pin(owner);
-    roots.pins[token as usize - 1].task = ptr::null_mut();
-    token
+    roots().pin(owner, ptr::null_mut())
 }
 
 /// Release a pin after the host acknowledged completion or cancellation.
@@ -513,8 +530,13 @@ pub extern "C" fn perry_gc_counter(index: u32) -> u64 {
         2 => counters.live_bytes as u64,
         3 => counters.reserved_bytes as u64,
         4 => roots.transfer_copied_bytes,
-        5 => roots.pins.iter().filter(|p| !p.object.is_null()).count() as u64,
-        6 => roots.stack.live().count() as u64,
+        5 => roots.pins.iter().filter_map(Pin::object).count() as u64,
+        6 => {
+            roots.stack.copy_since(ptr::null_mut(), &mut roots.snapshot);
+            let count = roots.snapshot.len() as u64;
+            roots.snapshot.clear();
+            count
+        }
         8 => roots.growth_metrics.as_ref().map_or(0, |m| m.in_place),
         9 => roots.growth_metrics.as_ref().map_or(0, |m| m.fallback),
         10 => roots.growth_metrics.as_ref().map_or(0, |m| m.copied),
@@ -534,18 +556,19 @@ pub(crate) extern "C" fn perry_roots_capture(mark: *mut *mut u8) -> *mut u8 {
     const STRIDE: usize = core::mem::size_of::<*mut u8>();
     static SHAPE: [u32; 3] = [STRIDE as u32, 1, 0];
     let roots = roots();
-    let count = roots.stack.since(mark).count();
+    roots.stack.copy_since(mark, &mut roots.snapshot);
+    let count = roots.snapshot.len();
     // SAFETY: exact pointer slots, no internal collection, and newly allocated storage that
     // holds `count` slots.
-    unsafe {
+    let owner = unsafe {
         let owner = roots
             .heap
             .allocate((count * STRIDE).max(STRIDE), SHAPE.as_ptr());
-        for (index, slot) in roots.stack.since(mark).enumerate() {
-            owner.cast::<*mut u8>().add(index).write(slot);
-        }
+        ptr::copy_nonoverlapping(roots.snapshot.as_ptr(), owner.cast(), count);
         owner
-    }
+    };
+    roots.snapshot.clear();
+    owner
 }
 
 #[cfg(test)]
@@ -585,8 +608,8 @@ mod tests {
             unsafe {
                 let first = roots.heap.allocate(128, ptr::null());
                 let second = roots.heap.allocate(256, ptr::null());
-                let pin_first = roots.pin(first);
-                let pin_second = roots.pin(second);
+                let pin_first = roots.pin(first, ptr::null_mut());
+                let pin_second = roots.pin(second, ptr::null_mut());
                 roots.collect();
                 assert_eq!(roots.heap.counters().live_bytes, 384);
                 roots.unpin(pin_first);
@@ -594,7 +617,7 @@ mod tests {
                 assert_eq!(roots.heap.counters().live_bytes, 256);
                 assert!(roots.snapshot.is_empty());
                 let next = roots.heap.allocate(128, ptr::null());
-                assert_eq!(roots.pin(next), pin_first);
+                assert_eq!(roots.pin(next, ptr::null_mut()), pin_first);
                 roots.unpin(pin_first);
                 roots.unpin(pin_second);
                 roots.collect();
