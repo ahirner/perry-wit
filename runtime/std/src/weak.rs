@@ -1,6 +1,6 @@
 use core::{ptr, slice};
 use perry_rt_sys::{
-    TYPE_ERROR, alloc_shaped,
+    TYPE_ERROR, alloc_shaped, alloc_zeroed,
     ephemeron::{Entry, SHAPE},
     json::{kind::SYMBOL, word},
     object, raise_static,
@@ -65,8 +65,7 @@ impl Collection {
         };
         const STRIDE: usize = size_of::<*mut Entry>();
         self.buckets =
-            unsafe { alloc_shaped((capacity * STRIDE) as u32, &[STRIDE as u32, 1, 0]).cast() };
-        unsafe { ptr::write_bytes(self.buckets, 0, capacity) };
+            unsafe { alloc_zeroed((capacity * STRIDE) as u32, &[STRIDE as u32, 1, 0]).cast() };
         self.capacity = capacity;
         self.count = 0;
         for &head in previous {

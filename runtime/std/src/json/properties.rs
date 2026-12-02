@@ -301,14 +301,7 @@ pub(super) fn copy_member(object: Json, entry: Entry, key: Json) {
 }
 
 /// Store a member's value, or for an accessor its getter and setter, with `flags`.
-fn store(
-    object: Json,
-    prior: Option<Member>,
-    key: Json,
-    value: Json,
-    setter: Json,
-    flags: u32,
-) -> Member {
+fn store(object: Json, prior: Option<Member>, key: Json, value: Json, setter: Json, flags: u32) {
     let slot = if flags & ACCESSOR != 0 {
         let pair = new_node(MEMBER);
         unsafe {
@@ -319,16 +312,7 @@ fn store(
     } else {
         value
     };
-    unsafe {
-        match prior {
-            Some(member) => {
-                object::set_attributes(object, member, flags);
-                object::set_slot(object, member, slot);
-                member
-            }
-            None => object::insert(object, key, flags, slot),
-        }
-    }
+    unsafe { object::put(object, prior, key, flags, slot) }
 }
 
 /// The property object of `value` and its own member named `name`, if writable at all.

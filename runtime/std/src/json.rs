@@ -122,19 +122,6 @@ fn checked(value: *mut u8) -> bool {
     true
 }
 
-/// `value[name]` for the typed decoder: the member, or `undefined`.
-///
-/// # Safety
-/// `name` must be a string.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn std_json_member(value: *mut u8, name: *mut u8) -> *mut u8 {
-    properties::read(
-        value,
-        Key::String(unsafe { crate::runtime::bytes(name) }).into(),
-        false,
-    )
-}
-
 fn builtin_property(value: *mut u8, name: &[u8]) -> Option<*mut u8> {
     unsafe {
         Some(match word(value, 0) {
@@ -181,13 +168,13 @@ fn builtin_property(value: *mut u8, name: &[u8]) -> Option<*mut u8> {
     }
 }
 
-/// The members of a property object, in property order; none for null.
-fn members(object: Json) -> impl Iterator<Item = Entry> {
+/// The members of a property object with their entries, in property order; none for null.
+fn members(object: Json) -> impl Iterator<Item = (object::Member, Entry)> {
     core::ptr::NonNull::new(object)
         .into_iter()
         // SAFETY: a non-null property object is a live `OBJECT` node.
         .flat_map(|object| unsafe { object::members(object.as_ptr()) })
-        .map(move |member| Entry::Member(object, member))
+        .map(move |member| (member, Entry::Member(object, member)))
 }
 
 /// The own member named `name` of a property object.
@@ -199,8 +186,8 @@ fn object_member(object: *mut u8, name: &[u8]) -> *mut u8 {
     member_entry(object, name).map_or(core::ptr::null_mut(), Entry::value)
 }
 
-/// `std_json_member` for typed decoding: a present `undefined` member stays an `UNDEFINED`
-/// node, so the decoder can tell it from an omitted one.
+/// A member read for typed decoding: a present `undefined` member stays an `UNDEFINED` node,
+/// so the decoder can tell it from an omitted one.
 ///
 /// # Safety
 /// `name` must be a string.
@@ -332,10 +319,7 @@ fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
             word(graph, MEMBER_COUNT)
         };
         let mut out = crate::runtime::ReferenceArray::with_capacity(count);
-        for entry in members(graph) {
-            let Entry::Member(_, member) = entry else {
-                continue;
-            };
+        for (member, entry) in members(graph) {
             let key = object::key(graph, member);
             let flags = entry.attributes();
             let listed = !enumerable || flags & member::ENUMERABLE != 0;

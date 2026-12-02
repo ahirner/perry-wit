@@ -149,6 +149,18 @@ pub unsafe fn alloc_shaped(size: u32, shape: &'static [u32]) -> *mut u8 {
     unsafe { imports::perry_alloc_shaped(size, shape.as_ptr()) }
 }
 
+/// [alloc_shaped], zeroed in task regions too.
+///
+/// # Safety
+/// As [alloc_shaped].
+pub unsafe fn alloc_zeroed(size: u32, shape: &'static [u32]) -> *mut u8 {
+    unsafe {
+        let block = alloc_shaped(size, shape);
+        core::ptr::write_bytes(block, 0, size as usize);
+        block
+    }
+}
+
 /// Allocate a runtime-library object, tracing the listed pointer or Buffer fields.
 #[macro_export]
 macro_rules! object {

@@ -263,12 +263,17 @@ pub(super) fn raise_error(input: &str, error: Error) {
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_parse_text(string: *mut u8) -> u64 {
     let input = unsafe { core::str::from_utf8_unchecked(runtime::bytes(string)) };
-    let mut residue = Residue::new(input);
-    let mut shapes = Shapes::new();
-    match super::parse::pooled(input, 0, true, 0, &mut residue, &mut shapes) {
-        Ok((value, _)) => u64::from(value),
+    match document(input) {
+        Ok(value) => u64::from(value),
         Err(error) => 1 << 32 | u64::from(error_offset(error) as u32),
     }
+}
+
+/// A complete document parsed into a traced graph: its root.
+fn document(input: &str) -> Result<u32, Error> {
+    let mut residue = Residue::new(input);
+    let mut shapes = Shapes::new();
+    super::parse::pooled(input, 0, true, 0, &mut residue, &mut shapes).map(|(root, _)| root)
 }
 
 fn error_offset(error: Error) -> usize {
@@ -283,13 +288,8 @@ fn error_offset(error: Error) -> usize {
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_parse_string(string: *mut u8) -> u32 {
     let input = unsafe { core::str::from_utf8_unchecked(runtime::bytes(string)) };
-    let mut residue = Residue::new(input);
-    let mut shapes = Shapes::new();
-    match super::parse::pooled(input, 0, true, 0, &mut residue, &mut shapes) {
-        Ok((value, _)) => value,
-        Err(error) => {
-            raise_error(input, error);
-            0
-        }
-    }
+    document(input).unwrap_or_else(|error| {
+        raise_error(input, error);
+        0
+    })
 }

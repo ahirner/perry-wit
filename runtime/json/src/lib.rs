@@ -2,8 +2,6 @@
 #![no_std]
 
 mod cursor;
-#[cfg(target_arch = "wasm32")]
-mod guest;
 mod parse;
 mod pool;
 mod reader;

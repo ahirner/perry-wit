@@ -396,14 +396,9 @@ pub(super) unsafe fn key_graph(value: Json) -> *mut u8 {
                     append(graph, null_mut(), keys::VAL.node());
                 }
                 let extra = variant_graph(origin, schema);
-                for entry in members(extra) {
-                    if let Entry::Member(_, member) = entry {
-                        properties::copy_member(
-                            graph,
-                            entry,
-                            perry_rt_sys::json::object::key(extra, member),
-                        );
-                    }
+                for (member, entry) in members(extra) {
+                    let key = perry_rt_sys::json::object::key(extra, member);
+                    properties::copy_member(graph, entry, key);
                 }
                 graph
             }

@@ -1,22 +1,10 @@
 use super::reader::Reader;
 use super::{
     Error, MAX_DEPTH, NODE_BYTES,
-    storage::{Depth, GraphStorage, Measure},
+    storage::{Depth, GraphStorage, Skip},
 };
 use arrayvec::ArrayVec;
 use perry_rt_sys::json::{address, kind};
-
-/// Validates a document and computes the storage its leaf nodes and string data take.
-#[cfg(target_arch = "wasm32")]
-pub(super) fn measure(input: &str) -> Result<usize, Error> {
-    let mut parser = Parser {
-        reader: Reader::new(input),
-        initial_depth: 0,
-        output: Measure { length: 0 },
-    };
-    parser.document(true)?;
-    Ok(parser.output.length)
-}
 
 pub(super) fn skip(input: &str, start: usize, initial_depth: usize) -> Result<usize, Error> {
     let mut reader = Reader::new(input);
@@ -24,7 +12,7 @@ pub(super) fn skip(input: &str, start: usize, initial_depth: usize) -> Result<us
     let mut parser = Parser {
         reader,
         initial_depth,
-        output: Measure { length: 0 },
+        output: Skip,
     };
     parser.document(false)?;
     Ok(parser.reader.position)

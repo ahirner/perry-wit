@@ -101,12 +101,11 @@ pub fn new_node(kind: u32) -> *mut u8 {
 
 #[inline(never)]
 fn allocate_node(kind: u32, shape: &'static [u32]) -> *mut u8 {
-    let node = unsafe { crate::alloc_shaped(NODE_BYTES, shape) };
     unsafe {
-        core::ptr::write_bytes(node, 0, NODE_BYTES as usize);
+        let node = crate::alloc_zeroed(NODE_BYTES, shape);
         set_word(node, 0, kind);
+        node
     }
-    node
 }
 
 /// Look up a field in the compiler's table sorted by UTF-8 length, then bytes.

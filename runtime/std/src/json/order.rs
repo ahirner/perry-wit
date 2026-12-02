@@ -1,6 +1,6 @@
 //! Record headers carry compact field order or a graph retaining interleaved extra keys.
 use super::{
-    Entry, address, members, new_node, node, pointer, set_word, std_json_assign, string_bytes, word,
+    address, members, new_node, node, pointer, set_word, std_json_assign, string_bytes, word,
 };
 use perry_rt_sys::json::{
     PACKED_FIELDS, PROTOTYPE_OFFSET, append_field, field_index, field_name, key_cmp, kind::OBJECT,
@@ -54,10 +54,7 @@ pub(crate) unsafe extern "C" fn std_json_record_retain(
             Some(0)
         } else if count as usize <= PACKED_FIELDS && word(graph, PROTOTYPE_OFFSET) == 0 {
             use perry_rt_sys::json::member::{ENUMERABLE, NATIVE_FIELD};
-            members(graph).try_fold(0, |order, entry| {
-                let Entry::Member(_, member) = entry else {
-                    return None;
-                };
+            members(graph).try_fold(0, |order, (member, entry)| {
                 if entry.attributes() & !NATIVE_FIELD != ENUMERABLE {
                     return None;
                 }

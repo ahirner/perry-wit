@@ -23,7 +23,7 @@
   (import "__perry_helper" "std_json_require_object" (func $graph-object (param i32)))
   (import "__perry_helper" "std_json_length" (func $graph-length (param i32) (result i32)))
   (import "__perry_helper" "std_json_element" (func $graph-element (param i32 i32) (result i32)))
-  (import "__perry_helper" "std_json_member" (func $graph-member (param i32 i32) (result i32)))
+  (import "__perry_helper" "std_json_property_read" (func $graph-member (param i32 i32 i32) (result i32)))
   (import "__perry_helper" "std_json_field" (func $graph-field (param i32 i32) (result i32)))
   (import "__perry_helper" "std_json_keys" (func $graph-keys (param i32) (result i32)))
   (import "__perry_helper" "std_json_type_of" (func $graph-type (param i32) (result i32)))
@@ -576,7 +576,7 @@
     (local.set $tag (i32.load (local.get $source)))
     @input.END_NATIVE@
     @input.GRAPH@
-    (local.set $tag (call $graph-string (call $graph-member (local.get $source) (i32.load (local.get $table)))))
+    (local.set $tag (call $graph-string (call $graph-member (local.get $source) (i32.load (local.get $table)) (i32.const 0))))
     (local.set $failed (call $status))
     (if (local.get $failed) (then (return (i64.const 0) (local.get $failed) (i32.const 0))))
     @input.END_GRAPH@
@@ -594,7 +594,7 @@
         local.set $tag local.set $bits
         @input.END_NATIVE@
         @input.GRAPH@
-        (local.set $bits (i64.extend_i32_u (call $graph-member (local.get $source) (i32.load offset=8 (local.get $table)))))
+        (local.set $bits (i64.extend_i32_u (call $graph-member (local.get $source) (i32.load offset=8 (local.get $table)) (i32.const 0))))
         (local.set $tag (i32.const 0))
         @input.END_GRAPH@
         (call $decode (local.get $child) (local.get $bits) (local.get $plan) (local.get $tag) (i32.const 1))

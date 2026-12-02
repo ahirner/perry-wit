@@ -1,4 +1,4 @@
-use super::{Error, MAX_DEPTH, NODE_BYTES, reader::Reader};
+use super::{Error, MAX_DEPTH, reader::Reader};
 
 /// A container nesting depth below [MAX_DEPTH], the bound the parser enforces.
 #[derive(Clone, Copy)]
@@ -14,10 +14,8 @@ impl Depth {
     }
 }
 
-/// Validation without storage: counts the bytes a graph's leaf nodes and string data take.
-pub(super) struct Measure {
-    pub(super) length: usize,
-}
+/// Validation without storage, to skip a value.
+pub(super) struct Skip;
 
 /// Storage policy for the shared JSON graph traversal. Leaves (strings, numbers and literals)
 /// are reserved and written as nodes; arrays and objects are built through the container calls.
@@ -34,26 +32,10 @@ pub(super) trait GraphStorage {
     fn close(&mut self, container: usize, object: bool, depth: Depth) -> Result<(), Error>;
 }
 
-impl Measure {
-    fn grow(&mut self, size: usize) -> Result<(), Error> {
-        let end = self.length.checked_add(size).ok_or(Error::Capacity)?;
-        u32::try_from(end).map_err(|_| Error::Capacity)?;
-        self.length = end;
-        Ok(())
-    }
-}
-
-impl GraphStorage for Measure {
+impl GraphStorage for Skip {
     const STORE: bool = false;
-    fn reserve(&mut self, size: usize, alignment: usize) -> Result<usize, Error> {
-        let start = self
-            .length
-            .checked_add(alignment - 1)
-            .ok_or(Error::Capacity)?
-            & !(alignment - 1);
-        self.length = start;
-        self.grow(size)?;
-        Ok(start)
+    fn reserve(&mut self, _: usize, _: usize) -> Result<usize, Error> {
+        Ok(0)
     }
 
     fn write(&mut self, _: usize, _: &[u8]) -> Result<(), Error> {
@@ -61,9 +43,8 @@ impl GraphStorage for Measure {
     }
 
     fn string(&mut self, reader: &mut Reader<'_>) -> Result<usize, Error> {
-        let node = self.reserve(NODE_BYTES, 8)?;
-        reader.string::<false>(|bytes| self.grow(bytes.len()))?;
-        Ok(node)
+        reader.string::<false>(|_| Ok(()))?;
+        Ok(0)
     }
 
     fn open(&mut self, _: bool, _: Depth) -> Result<usize, Error> {

@@ -203,9 +203,7 @@ pub struct Member(u32);
 fn allocate(header: u32, count: u32, stride: u32, shape: &'static [u32]) -> *mut u8 {
     let size = count.saturating_mul(stride).saturating_add(header);
     // SAFETY: the static shapes describe the pointer words of layouts and pointer arrays.
-    let block = unsafe { crate::alloc_shaped(size, shape) };
-    unsafe { core::ptr::write_bytes(block, 0, size as usize) };
-    block
+    unsafe { crate::alloc_zeroed(size, shape) }
 }
 
 fn new_layout(capacity: u32) -> *mut u8 {
@@ -258,7 +256,7 @@ pub unsafe fn slot(object: *mut u8, member: Member) -> *mut u8 {
 
 /// # Safety
 /// As [key]; `value` is a live node or null.
-pub unsafe fn set_slot(object: *mut u8, member: Member, value: *mut u8) {
+unsafe fn set_slot(object: *mut u8, member: Member, value: *mut u8) {
     unsafe {
         set_word(
             pointer(object, SLOTS),
@@ -303,26 +301,21 @@ unsafe fn own_layout(object: *mut u8, extra: u32) -> *mut u8 {
         }
         let capacity = needed.max(4).next_power_of_two();
         let fresh = new_layout(capacity);
-        let old = pointer(object, SLOTS);
-        let slots = if word(object, INLINE) >= capacity {
-            inline(object)
-        } else {
-            new_pointers(capacity)
-        };
         if count != 0 {
             core::ptr::copy_nonoverlapping(
                 layout.add(HEADER),
                 fresh.add(HEADER),
                 8 * count as usize,
             );
-            if slots != old {
-                core::ptr::copy_nonoverlapping(old, slots, 4 * count as usize);
-            }
         }
-        abandon(object, old, slots, count);
+        let slots = if word(object, INLINE) >= capacity {
+            inline(object)
+        } else {
+            new_pointers(capacity)
+        };
+        move_slots(object, slots, count);
         set_word(fresh, 0, count);
         set_word(object, LAYOUT, address(fresh));
-        set_word(object, SLOTS, address(slots));
         fresh
     }
 }
@@ -360,34 +353,36 @@ unsafe fn position(layout: *mut u8, count: u32, key: Key) -> u32 {
 /// # Safety
 /// `object` is a live `OBJECT` node without a member named by `key`, a live `STRING` or `SYMBOL`
 /// node; `value` is a live node or null.
-pub unsafe fn insert(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8) -> Member {
+unsafe fn insert(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8) {
     unsafe {
-        if let Some(member) = follow(object, key, attributes, value) {
-            return member;
+        if follow(object, key, attributes, value).is_some() {
+            return;
         }
         let layout = own_layout(object, 1);
         let count = word(object, COUNT);
         let name = Name::of(key);
-        let at = position(layout, count, name.key);
+        let at = position(layout, count, name.key) as usize;
         let entries = layout.add(HEADER);
         let slots = pointer(object, SLOTS);
-        core::ptr::copy(
-            entries.add(8 * at as usize),
-            entries.add(8 * (at as usize + 1)),
-            8 * (count - at) as usize,
-        );
-        core::ptr::copy(
-            slots.add(4 * at as usize),
-            slots.add(4 * (at as usize + 1)),
-            4 * (count - at) as usize,
-        );
+        shift(entries, slots, at, at + 1, count as usize - at);
         let meta = name.meta | stored(attributes) | name.key.bits();
-        set_word(entries, 8 * at as usize, meta);
-        set_word(entries, 8 * at as usize + 4, address(key));
-        set_word(slots, 4 * at as usize, address(value));
+        set_word(entries, 8 * at, meta);
+        set_word(entries, 8 * at + 4, address(key));
+        set_word(slots, 4 * at, address(value));
         set_word(layout, 0, count + 1);
         set_word(object, COUNT, count + 1);
-        Member(at)
+    }
+}
+
+/// Move `moved` members at index `from` to index `to`, keys and slots alike.
+///
+/// # Safety
+/// `entries` and `slots` are an object's own layout entries and slots, with room for both
+/// ranges.
+unsafe fn shift(entries: *mut u8, slots: *mut u8, from: usize, to: usize, moved: usize) {
+    unsafe {
+        core::ptr::copy(entries.add(8 * from), entries.add(8 * to), 8 * moved);
+        core::ptr::copy(slots.add(4 * from), slots.add(4 * to), 4 * moved);
     }
 }
 
@@ -400,17 +395,12 @@ pub unsafe fn remove(object: *mut u8, member: Member) {
         let layout = own_layout(object, 0);
         let count = word(object, COUNT);
         let at = member.0 as usize;
-        let entries = layout.add(HEADER);
-        let slots = pointer(object, SLOTS);
-        core::ptr::copy(
-            entries.add(8 * (at + 1)),
-            entries.add(8 * at),
-            8 * (count as usize - at - 1),
-        );
-        core::ptr::copy(
-            slots.add(4 * (at + 1)),
-            slots.add(4 * at),
-            4 * (count as usize - at - 1),
+        shift(
+            layout.add(HEADER),
+            pointer(object, SLOTS),
+            at + 1,
+            at,
+            count as usize - at - 1,
         );
         set_word(layout, 0, count - 1);
         set_word(object, COUNT, count - 1);
@@ -426,7 +416,7 @@ fn stored(attributes: u32) -> u32 {
 ///
 /// # Safety
 /// As [remove].
-pub unsafe fn set_attributes(object: *mut u8, member: Member, attributes: u32) {
+unsafe fn set_attributes(object: *mut u8, member: Member, attributes: u32) {
     unsafe {
         if stored(self::attributes(object, member)) == stored(attributes) {
             return;
@@ -439,17 +429,23 @@ pub unsafe fn set_attributes(object: *mut u8, member: Member, attributes: u32) {
     }
 }
 
-/// Set the member named by `key`, adding it in property order when absent.
+/// Set the member named by `key`, which [find] gives as `prior`, adding it in property order
+/// when absent.
 ///
 /// # Safety
-/// As [insert], except that `object` may already have the member.
-unsafe fn put(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8) -> Member {
+/// As [insert], except that `object` may already have the member, as `prior`.
+pub unsafe fn put(
+    object: *mut u8,
+    prior: Option<Member>,
+    key: *mut u8,
+    attributes: u32,
+    value: *mut u8,
+) {
     unsafe {
-        match find(object, Name::of(key)) {
+        match prior {
             Some(member) => {
                 set_attributes(object, member, attributes);
                 set_slot(object, member, value);
-                member
             }
             None => insert(object, key, attributes, value),
         }
@@ -506,7 +502,7 @@ unsafe fn follow(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8)
 pub unsafe fn build(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8) {
     unsafe {
         if follow(object, key, attributes, value).is_none() {
-            put(object, key, attributes, value);
+            put(object, find(object, Name::of(key)), key, attributes, value);
         }
     }
 }
@@ -552,13 +548,21 @@ fn inline(node: *mut u8) -> *mut u8 {
     node.wrapping_add(NODE_BYTES as usize)
 }
 
-/// Clear the `count` inline slots a node left for `slots`, so they retain nothing.
+/// Move a node's first `count` slots to `slots`. Inline slots left behind are cleared, so they
+/// retain nothing.
 ///
 /// # Safety
-/// `node` is a live `OBJECT` or `ARRAY` node whose slots were `old`.
-unsafe fn abandon(node: *mut u8, old: *mut u8, slots: *mut u8, count: u32) {
-    if old == inline(node) && slots != old {
-        unsafe { core::ptr::write_bytes(old, 0, 4 * count as usize) };
+/// `node` is a live `OBJECT` or `ARRAY` node with `count` slots; `slots` has room for them.
+unsafe fn move_slots(node: *mut u8, slots: *mut u8, count: u32) {
+    unsafe {
+        let old = pointer(node, SLOTS);
+        if slots != old {
+            core::ptr::copy_nonoverlapping(old, slots, 4 * count as usize);
+            if old == inline(node) {
+                core::ptr::write_bytes(old, 0, 4 * count as usize);
+            }
+        }
+        set_word(node, SLOTS, address(slots));
     }
 }
 
@@ -569,7 +573,8 @@ pub fn new_object(prototype: *mut u8) -> *mut u8 {
     object
 }
 
-/// A fresh object with `members`, enumerable and in order, and no prototype.
+/// A fresh object with `members`, enumerable and in order, and no prototype: a builder that
+/// leaves the general [put] path out of modules that only build such objects.
 ///
 /// # Safety
 /// The keys are distinct live `STRING` nodes that name no array index, so their order is
@@ -666,14 +671,8 @@ pub unsafe fn set_element(array: *mut u8, index: u32, value: *mut u8) {
             let capacity = word(array, ARRAY_CAPACITY);
             if needed > capacity {
                 let grown = needed.max(capacity.saturating_mul(2)).max(4);
-                let elements = new_pointers(grown);
-                let old = pointer(array, SLOTS);
-                if length != 0 {
-                    core::ptr::copy_nonoverlapping(old, elements, 4 * length as usize);
-                }
-                abandon(array, old, elements, length);
+                move_slots(array, new_pointers(grown), length);
                 set_word(array, ARRAY_CAPACITY, grown);
-                set_word(array, SLOTS, address(elements));
             }
             let elements = pointer(array, SLOTS);
             for i in length..index {

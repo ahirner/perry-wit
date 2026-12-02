@@ -9,7 +9,7 @@ const OUTPUT: u32 = 458_752;
 const MEMORY_END: u32 = 524_288;
 
 #[test]
-fn linked_time_and_json_share_memory_and_keep_exact_immutable_values() -> Result<()> {
+fn linked_time_and_normalization_share_memory_and_keep_exact_immutable_values() -> Result<()> {
     let mut guest = GuestTime::new()?;
     let parse = guest
         .instance
@@ -20,9 +20,9 @@ fn linked_time_and_json_share_memory_and_keep_exact_immutable_values() -> Result
     let milliseconds = guest
         .instance
         .get_typed_func::<(u32, u32), u64>(&mut guest.store, "time_instant_ms")?;
-    let json = guest
+    let normalize = guest
         .instance
-        .get_typed_func::<(u32, u32), u64>(&mut guest.store, "json_measure")?;
+        .get_typed_func::<(u32, u32, u32, u32), u64>(&mut guest.store, "str_normalize")?;
     let reserved = guest.memory.data(&guest.store)[..INPUT as usize].to_vec();
     for _ in 0..256 {
         for (source, expected, nanos, millis) in [
@@ -71,12 +71,15 @@ fn linked_time_and_json_share_memory_and_keep_exact_immutable_values() -> Result
         guest
             .memory
             .write(&mut guest.store, INPUT as usize, b"[1,true]")?;
-        assert_eq!(json.call(&mut guest.store, (INPUT, 8))? >> 32, 0);
+        assert_eq!(
+            normalize.call(&mut guest.store, (INPUT, 8, 0, 0))?,
+            8 << 32 | 8
+        );
     }
     // Shadow-stack contents may change; static data and its preceding guest data may not.
     let mut placement = libraries::HelperMemory::new(59_004);
     placement.place(
-        &libraries::Library::parse(libraries::LibraryId::Json.bytes())?,
+        &libraries::Library::parse(libraries::LibraryId::Normalization.bytes())?,
         None,
     )?;
     placement.place(
@@ -315,7 +318,7 @@ impl GuestTime {
             (import "__perry_helper" "time_plain_part" (func $part (param i32 i32 i32) (result i64)))
             (import "__perry_helper" "time_plain_until_part" (func $until (param i32 i32 i32 i32 i32) (result i64)))
             (import "__perry_helper" "time_plain_format" (func $plain_format (param i32 i32 i32) (result i64)))
-            (import "__perry_helper" "json_measure" (func $json (param i32 i32) (result i64)))
+            (import "__perry_helper" "str_normalize" (func $normalize (param i32 i32 i32 i32) (result i64)))
             (memory (export "memory") 8 8)
             (data (i32.const 59000) "keep")
             (export "time_instant_parse" (func $instant_parse))
@@ -327,7 +330,7 @@ impl GuestTime {
             (export "time_plain_part" (func $part))
             (export "time_plain_until_part" (func $until))
             (export "time_plain_format" (func $plain_format))
-            (export "json_measure" (func $json)))"#,
+            (export "str_normalize" (func $normalize)))"#,
         )?;
         let linked = link::link_helpers(core)?;
         let engine = Engine::default();
