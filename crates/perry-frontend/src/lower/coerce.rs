@@ -451,7 +451,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Kind::String => value,
             Kind::Exception => self.intrinsic(ctx, Intrinsic::ExceptionDisplay, vec![value]),
-            Kind::Json => self.intrinsic(ctx, Intrinsic::JsonDisplay, vec![value]),
             Kind::Number => self.intrinsic(
                 ctx,
                 match mode {
@@ -466,10 +465,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 |b, ctx| Ok(b.string(ctx, "true")),
                 |b, ctx| Ok(b.string(ctx, "false")),
             )?,
-            _ => {
-                let value = self.fit(ctx, value, JsonType::get(ctx).into())?;
-                self.intrinsic(ctx, Intrinsic::JsonDisplay, vec![value])
-            }
+            _ => self.intrinsic(ctx, Intrinsic::JsonDisplay, vec![value]),
         })
     }
 

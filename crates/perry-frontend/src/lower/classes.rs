@@ -206,10 +206,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         };
                         self.json_get(ctx, env, &field.name)
                     }
-                    None => {
-                        let text = self.string(ctx, &field.name);
-                        self.box_json(ctx, text)
-                    }
+                    None => self.string(ctx, &field.name),
                 };
                 let value = match &field.init {
                     Some(init) => self.dynamic_operand(ctx, init)?,

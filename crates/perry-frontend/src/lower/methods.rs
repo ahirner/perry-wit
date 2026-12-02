@@ -316,17 +316,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         })
     }
 
-    fn number_to_fixed(
-        &mut self,
-        ctx: &mut Context,
-        number: Value,
-        digits: Option<&'s Expr>,
-    ) -> Result<Value> {
-        let number = self.arithmetic(ctx, number);
-        let digits = self.number_or(ctx, digits, 0.0)?;
-        Ok(self.intrinsic(ctx, Intrinsic::NumberToFixed, vec![number, digits]))
-    }
-
     fn bytes_set(
         &mut self,
         ctx: &mut Context,

@@ -157,9 +157,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                     | "ArrayBuffer"
                     | "SharedArrayBuffer"
             ) {
-                let object = self.fit(ctx, value, JsonType::get(ctx).into())?;
                 let name = self.string(ctx, ty);
-                return Ok(self.intrinsic(ctx, Intrinsic::JsonInstanceOf, vec![object, name]));
+                return Ok(self.intrinsic(ctx, Intrinsic::JsonInstanceOf, vec![value, name]));
             }
             bail_unsupported!("instanceof {ty} is not supported yet");
         };
@@ -179,10 +178,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(match kind(ctx, value)? {
             Kind::BigInt => value,
             Kind::Number => self.intrinsic(ctx, Intrinsic::BigIntFromNumber, vec![value]),
-            _ => {
-                let boxed = self.box_json(ctx, value);
-                self.intrinsic(ctx, Intrinsic::JsonToBigInt, vec![boxed])
-            }
+            _ => self.intrinsic(ctx, Intrinsic::JsonToBigInt, vec![value]),
         })
     }
 

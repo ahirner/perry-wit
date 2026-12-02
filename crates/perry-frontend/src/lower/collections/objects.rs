@@ -148,7 +148,6 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let key = self.expression(ctx, prop_expr)?;
         let object = self.defined_operand(ctx, obj_expr)?;
-        let object = self.fit(ctx, object, JsonType::get(ctx).into())?;
         let inherited = self.boolean(ctx, true);
         Ok(self.intrinsic(
             ctx,

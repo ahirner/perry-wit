@@ -556,10 +556,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let absolute = self.intrinsic(ctx, Intrinsic::MathAbs, vec![value]);
                 Ok(self.compare(ctx, CompareKind::Gt, absolute, zero))
             }
-            Kind::Json => Ok(self.intrinsic(ctx, Intrinsic::JsonTruthy, vec![value])),
-            Kind::ValueUnion | Kind::BigInt => {
-                let json = self.fit(ctx, value, JsonType::get(ctx).into())?;
-                Ok(self.intrinsic(ctx, Intrinsic::JsonTruthy, vec![json]))
+            Kind::Json | Kind::ValueUnion | Kind::BigInt => {
+                Ok(self.intrinsic(ctx, Intrinsic::JsonTruthy, vec![value]))
             }
             _ => Ok(self.boolean(ctx, true)),
         }

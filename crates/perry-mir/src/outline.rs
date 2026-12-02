@@ -17,26 +17,26 @@
 //! takes only the status rethrow it instead, and the call observes it to branch there.
 use crate::{
     aggregates::{functions, operations},
-    attrs::CompareKind,
     calls::{CallOp, is_atomic_construction},
-    control::{BrOp, BrTableOp, CondBrOp, ReturnOp},
-    exceptions::{CaughtOp, RaiseOp, RethrowOp},
+    control::{BrOp, BrTableOp, ReturnOp},
+    exceptions::{CaughtOp, RaiseOp, RethrowOp, branch_on_throw},
     locals::LocalOp,
-    scalar::CompareOp,
     semantics::OperationKind,
 };
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
         attributes::FPDoubleAttr,
-        op_interfaces::{
-            BranchOpInterface, OneRegionInterface, OneResultInterface, SymbolOpInterface,
-        },
+        op_interfaces::{OneRegionInterface, OneResultInterface, SymbolOpInterface},
         ops::{ConstantOp, FuncOp},
         type_interfaces::FunctionTypeInterface,
         types::{FP64Type, FunctionType, IntegerType, Signedness},
     },
     context::{Context, Ptr},
+    graph::{
+        dominance::compute_dominator_tree,
+        walkers::{Direction, interruptible::walk_advance},
+    },
     identifier::{Identifier, Legaliser},
     irbuild::{
         IRStatus,
@@ -46,14 +46,18 @@ use pliron::{
         rewriter::{IRRewriter, Rewriter},
     },
     linked_list::ContainsLinkedList,
-    op::{Op, op_cast},
+    op::Op,
     operation::Operation,
     pass::PassResult,
     result::Result,
     r#type::{TypeHandle, Typed, TypedHandle},
     value::Value,
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    cmp::Reverse,
+    collections::{HashMap, HashSet},
+    ops::{Index, IndexMut},
+};
 
 /// Functions above this many operations are split.
 const LIMIT: usize = 1536;
@@ -84,23 +88,42 @@ pub(crate) fn split_functions(
     Ok(result)
 }
 
-/// A function's reachable blocks in reverse post-order, with their dominator tree.
+/// A block's position in its [Tree], minted only by [Tree::of].
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct Id(usize);
+
+/// A function's reachable blocks in dominator-tree preorder, so the subtree of a block, it and
+/// the blocks it dominates, is the `span` of blocks from it.
 struct Tree {
-    blocks: Vec<Ptr<BasicBlock>>,
-    index: HashMap<Ptr<BasicBlock>, usize>,
-    idom: Vec<usize>,
-    children: Vec<Vec<usize>>,
-    /// Preorder number in the dominator tree, deeper blocks after their dominators.
-    preorder: Vec<usize>,
-    /// The blocks control leaves each subtree for, sorted (none if too many), and whether it
-    /// returns from inside it.
-    exits: Vec<Option<Vec<usize>>>,
-    returns: Vec<bool>,
-    /// Blocks with only scalar arguments, which a part can continue at by index.
-    scalar: Vec<bool>,
-    /// Exception handlers: blocks whose one argument every edge passes from a [CaughtOp] or a
-    /// [RaiseOp].
-    handler: Vec<bool>,
+    nodes: Vec<Node>,
+}
+
+struct Node {
+    block: Ptr<BasicBlock>,
+    /// The immediate dominator; the entry's own position.
+    parent: Id,
+    span: usize,
+    /// The blocks the branch table ending this block selects, in table order; none for other
+    /// terminators.
+    table: Vec<Id>,
+    /// The blocks control leaves the subtree for, sorted, or none if more than [EXITS].
+    exits: Option<Vec<Id>>,
+    /// Whether the subtree returns from inside it.
+    returns: bool,
+    /// Whether the block takes only scalar arguments, so a part can continue at it by index.
+    scalar: bool,
+    /// Whether the block is an exception handler, see [catches].
+    handler: bool,
+    /// Operations of the subtree that stay inline: the block's own at first, then those left
+    /// after the parts chosen below it.
+    size: usize,
+    /// Whether the block roots a chosen part.
+    chosen: bool,
+    /// Whether the block moved into a part.
+    removed: bool,
+    /// Blocks a part's call adds after this block's stub, which move with any part enclosing
+    /// the stub.
+    added: Vec<Ptr<BasicBlock>>,
 }
 
 /// Where control leaves a subtree other than by returning or throwing: nowhere, one block, or
@@ -108,159 +131,139 @@ struct Tree {
 #[derive(Clone, PartialEq, Eq)]
 enum Exit {
     Closed,
-    To(usize),
-    Select(Vec<usize>),
+    To(Id),
+    Select(Vec<Id>),
 }
 
 /// How control leaves a subtree: its exit, and the exception handler it branches to, if any.
 #[derive(Clone, PartialEq, Eq)]
 struct Leave {
     exit: Exit,
-    handler: Option<usize>,
+    handler: Option<Id>,
 }
 
 /// The distinct blocks outside a subtree that control reaches from inside it; more than this
 /// many count as too many to outline the subtree, or any enclosing one.
 const EXITS: usize = 8;
 
-/// Reverse post-order number of a block whose immediate dominator is not yet known.
-const UNKNOWN: usize = usize::MAX;
+impl Index<Id> for Tree {
+    type Output = Node;
+    fn index(&self, id: Id) -> &Node {
+        &self.nodes[id.0]
+    }
+}
+
+impl IndexMut<Id> for Tree {
+    fn index_mut(&mut self, id: Id) -> &mut Node {
+        &mut self.nodes[id.0]
+    }
+}
 
 impl Tree {
     fn of(ctx: &Context, function: &FuncOp) -> Self {
-        let entry = function.get_entry_block(ctx);
-        let mut post = Vec::new();
-        let mut seen = HashSet::from([entry]);
-        let mut stack = vec![(entry, 0)];
-        while let Some((block, next)) = stack.pop() {
-            let successors: Vec<_> = terminator_successors(ctx, block);
-            if let Some(&successor) = successors.get(next) {
-                stack.push((block, next + 1));
-                if seen.insert(successor) {
-                    stack.push((successor, 0));
-                }
-            } else {
-                post.push(block);
-            }
+        let region = function.get_region(ctx);
+        // Preorder, each node below the innermost one still open.
+        let mut walk = (Vec::new(), Vec::new());
+        let _ = compute_dominator_tree(ctx, &region).walk(
+            &mut walk,
+            Direction::Forward,
+            |(nodes, open): &mut (Vec<Node>, Vec<usize>), block| {
+                let parent = Id(open.last().copied().unwrap_or(nodes.len()));
+                open.push(nodes.len());
+                nodes.push(Node::new(ctx, block, parent));
+                walk_advance::<()>()
+            },
+            |(_, open), _| {
+                open.pop();
+                walk_advance()
+            },
+        );
+        let mut tree = Self { nodes: walk.0 };
+        // Children before parents: a subtree spans its children's.
+        for id in tree.ids().skip(1).rev() {
+            let (parent, span) = (tree[id].parent, tree[id].span);
+            tree[parent].span += span;
         }
-        post.reverse();
-        let blocks = post;
-        let index: HashMap<_, _> = blocks.iter().enumerate().map(|(i, &b)| (b, i)).collect();
-        let successors: Vec<Vec<usize>> = blocks
-            .iter()
-            .map(|&block| {
-                terminator_successors(ctx, block)
-                    .iter()
-                    .filter_map(|successor| index.get(successor).copied())
+        // The one map from blocks to positions.
+        let index: HashMap<Ptr<BasicBlock>, Id> =
+            tree.ids().map(|id| (tree[id].block, id)).collect();
+        // Children before parents.
+        for id in tree.ids().rev() {
+            let terminator = tree[id].block.deref(ctx).get_terminator(ctx);
+            let successors: Vec<Id> = terminator.map_or_else(Vec::new, |terminator| {
+                let terminator = terminator.deref(ctx);
+                terminator
+                    .successors()
+                    .filter_map(|successor| index.get(&successor).copied())
                     .collect()
-            })
-            .collect();
-        let mut predecessors = vec![Vec::new(); blocks.len()];
-        for (block, targets) in successors.iter().enumerate() {
-            for &target in targets {
-                predecessors[target].push(block);
-            }
-        }
-        // Cooper, Harvey and Kennedy's iteration over reverse post-order numbers: every
-        // block after the entry has a predecessor before it, so each round resolves it.
-        let mut idom = vec![UNKNOWN; blocks.len()];
-        idom[0] = 0;
-        let mut changed = true;
-        while changed {
-            changed = false;
-            for block in 1..blocks.len() {
-                let dominator = predecessors[block]
+            });
+            if terminator.is_some_and(|t| Operation::get_op::<BrTableOp>(t, ctx).is_some()) {
+                let mut seen = HashSet::new();
+                tree[id].table = successors
                     .iter()
                     .copied()
-                    .filter(|&p| idom[p] != UNKNOWN)
-                    .reduce(|d, p| intersect(&idom, d, p));
-                if let Some(dominator) = dominator
-                    && idom[block] != dominator
-                {
-                    idom[block] = dominator;
-                    changed = true;
-                }
+                    .filter(|&t| seen.insert(t))
+                    .collect();
             }
-        }
-        let mut children = vec![Vec::new(); blocks.len()];
-        for (block, &dominator) in idom.iter().enumerate().skip(1) {
-            children[dominator].push(block);
-        }
-        let mut preorder = vec![0; blocks.len()];
-        let mut span = vec![1; blocks.len()];
-        let mut order = Vec::with_capacity(blocks.len());
-        let mut stack = vec![0];
-        while let Some(block) = stack.pop() {
-            preorder[block] = order.len();
-            order.push(block);
-            stack.extend(children[block].iter().rev());
-        }
-        for &block in order.iter().rev() {
-            span[block] += children[block].iter().map(|&c| span[c]).sum::<usize>();
-        }
-        // A block lies in the subtree of `root` exactly when its preorder number is in the
-        // subtree's interval.
-        let inside = |root: usize, block: usize| {
-            (preorder[root]..preorder[root] + span[root]).contains(&preorder[block])
-        };
-        let mut exits: Vec<Option<Vec<usize>>> = vec![Some(Vec::new()); blocks.len()];
-        let mut returns: Vec<bool> = blocks
-            .iter()
-            .map(|&block| {
-                block
-                    .deref(ctx)
-                    .get_terminator(ctx)
-                    .is_some_and(|terminator| {
-                        Operation::get_op::<ReturnOp>(terminator, ctx).is_some()
-                    })
-            })
-            .collect();
-        for &block in order.iter().rev() {
-            let mut joined: Option<Vec<usize>> = Some(successors[block].clone());
-            for &child in &children[block] {
-                returns[block] |= returns[child];
-                joined = joined.zip(exits[child].clone()).map(|(mut all, more)| {
-                    all.extend(more);
-                    all
-                });
+            let mut returns =
+                terminator.is_some_and(|t| Operation::get_op::<ReturnOp>(t, ctx).is_some());
+            let mut exits = Some(successors);
+            for child in tree.children(id) {
+                returns |= tree[child].returns;
+                exits = exits
+                    .zip(tree[child].exits.as_ref())
+                    .map(|(mut all, more)| {
+                        all.extend(more);
+                        all
+                    });
             }
-            exits[block] = joined.and_then(|mut all| {
-                all.retain(|&target| !inside(block, target));
+            tree[id].returns = returns;
+            tree[id].exits = exits.and_then(|mut all| {
+                all.retain(|&target| !tree.contains(id, target));
                 all.sort_unstable();
                 all.dedup();
                 (all.len() <= EXITS).then_some(all)
             });
         }
-        let scalar = blocks
-            .iter()
-            .map(|&block| {
-                block
-                    .deref(ctx)
-                    .arguments()
-                    .all(|argument| is_scalar(ctx, argument.get_type(ctx)))
-            })
-            .collect();
-        let handler = blocks.iter().map(|&block| catches(ctx, block)).collect();
-        Self {
-            blocks,
-            index,
-            idom,
-            children,
-            preorder,
-            exits,
-            returns,
-            scalar,
-            handler,
-        }
+        tree
+    }
+
+    fn ids(&self) -> impl DoubleEndedIterator<Item = Id> + ExactSizeIterator + use<> {
+        (0..self.nodes.len()).map(Id)
+    }
+
+    /// Whether `block` lies in the subtree of `root`.
+    fn contains(&self, root: Id, block: Id) -> bool {
+        (root.0..root.0 + self[root].span).contains(&block.0)
+    }
+
+    /// `root` and the blocks it dominates.
+    fn subtree(&self, root: Id) -> impl Iterator<Item = Id> + use<> {
+        (root.0..root.0 + self[root].span).map(Id)
+    }
+
+    /// The blocks `id` immediately dominates: each subtree follows the one before it.
+    fn children(&self, id: Id) -> impl Iterator<Item = Id> + '_ {
+        let end = id.0 + self[id].span;
+        let first = Some(id.0 + 1).filter(|&first| first < end);
+        std::iter::successors(first, move |&child| {
+            Some(child + self[Id(child)].span).filter(|&next| next < end)
+        })
+        .map(Id)
+    }
+
+    fn blocks(&self, ids: impl IntoIterator<Item = Id>) -> Vec<Ptr<BasicBlock>> {
+        ids.into_iter().map(|id| self[id].block).collect()
     }
 
     /// How control leaves the subtree of `root`, if it can be outlined: only by returning, to
     /// one block, or to a few blocks with scalar arguments, besides rethrowing to a handler.
-    fn outcome(&self, root: usize) -> Option<Leave> {
-        let (handlers, targets): (Vec<usize>, Vec<usize>) = self.exits[root]
+    fn outcome(&self, root: Id) -> Option<Leave> {
+        let (handlers, targets): (Vec<Id>, Vec<Id>) = self[root]
+            .exits
             .as_deref()?
             .iter()
-            .partition(|&&target| self.handler[target]);
+            .partition(|&&target| self[target].handler);
         let handler = match handlers[..] {
             [] => None,
             [handler] => Some(handler),
@@ -268,74 +271,78 @@ impl Tree {
         };
         let exit = match targets[..] {
             [] => Exit::Closed,
-            _ if self.returns[root] => return None,
+            _ if self[root].returns => return None,
             [target] => Exit::To(target),
-            _ if targets.iter().all(|&target| self.scalar[target]) => Exit::Select(targets),
+            _ if targets.iter().all(|&target| self[target].scalar) => Exit::Select(targets),
             _ => return None,
         };
         Some(Leave { exit, handler })
     }
 
-    fn pointers(&self, blocks: &[usize]) -> Vec<Ptr<BasicBlock>> {
-        blocks.iter().map(|&block| self.blocks[block]).collect()
-    }
-
-    /// `root` and the blocks it dominates.
-    fn subtree(&self, root: usize) -> Vec<usize> {
-        let mut blocks = Vec::new();
-        let mut stack = vec![root];
-        while let Some(block) = stack.pop() {
-            blocks.push(block);
-            stack.extend(self.children[block].iter().rev());
+    /// Choose `part` when its blocks can take the values crossing into them as arguments: its
+    /// call leaves two operations of its `weight` inline at `block`.
+    fn choose(
+        &mut self,
+        ctx: &Context,
+        block: Id,
+        part: Part,
+        weight: usize,
+        parts: &mut Vec<Part>,
+    ) {
+        let blocks = self.blocks(part.roots().flat_map(|root| self.subtree(root)));
+        if arguments_of(ctx, &blocks).is_some() {
+            self[block].size -= weight - 2;
+            for root in part.roots() {
+                self[root].chosen = true;
+            }
+            parts.push(part);
         }
-        blocks
     }
 }
 
-/// The nearest common dominator of two blocks whose dominators are known.
-fn intersect(idom: &[usize], mut a: usize, mut b: usize) -> usize {
-    while a != b {
-        while a > b {
-            a = idom[a];
-        }
-        while b > a {
-            b = idom[b];
+impl Node {
+    fn new(ctx: &Context, block: Ptr<BasicBlock>, parent: Id) -> Self {
+        Self {
+            block,
+            parent,
+            span: 1,
+            table: Vec::new(),
+            exits: None,
+            returns: false,
+            scalar: block
+                .deref(ctx)
+                .arguments()
+                .all(|argument| is_scalar(ctx, argument.get_type(ctx))),
+            handler: catches(ctx, block),
+            size: block.deref(ctx).iter(ctx).count(),
+            chosen: false,
+            removed: false,
+            added: Vec::new(),
         }
     }
-    a
 }
 
 /// Whether `block` takes one argument, which every edge to it passes from a [CaughtOp] or a
 /// [RaiseOp]: an exception status with its exception pending.
 fn catches(ctx: &Context, block: Ptr<BasicBlock>) -> bool {
-    if block.deref(ctx).arguments().count() != 1 {
+    let block_ref = block.deref(ctx);
+    let mut arguments = block_ref.arguments();
+    let (Some(status), None) = (arguments.next(), arguments.next()) else {
         return false;
-    }
-    let sources: Vec<Ptr<Operation>> = block
-        .uses(ctx)
-        .into_iter()
-        .map(|edge| edge.user_op())
-        .collect();
+    };
+    let sources: Vec<Ptr<Operation>> = block.uses(ctx).iter().map(|edge| edge.user_op()).collect();
     !sources.is_empty()
         && sources.into_iter().all(|source| {
-            let dynamic = Operation::get_op_dyn(source, ctx);
-            let Some(branch) = op_cast::<dyn BranchOpInterface>(&*dynamic) else {
-                return false;
-            };
-            let successors: Vec<_> = source.deref(ctx).successors().collect();
-            successors
-                .into_iter()
-                .enumerate()
-                .filter(|&(_, successor)| successor == block)
-                .all(|(arm, _)| {
-                    branch
-                        .successor_operands(ctx, arm)
-                        .first()
-                        .and_then(Value::defining_op)
-                        .is_some_and(|op| {
-                            Operation::get_op::<CaughtOp>(op, ctx).is_some()
-                                || Operation::get_op::<RaiseOp>(op, ctx).is_some()
-                        })
+            let mut forwarded = pliron_control::forwarded_arguments(ctx, source)
+                .filter(|&(_, argument)| argument == status)
+                .peekable();
+            forwarded.peek().is_some()
+                && forwarded.all(|(position, _)| {
+                    source
+                        .deref(ctx)
+                        .get_operand(position)
+                        .defining_op()
+                        .is_some_and(|op| crate::is_any::<(CaughtOp, RaiseOp)>(ctx, op))
                 })
         })
 }
@@ -366,44 +373,34 @@ fn arguments_types(ctx: &Context, block: Ptr<BasicBlock>) -> Vec<TypeHandle> {
         .collect()
 }
 
-fn terminator_successors(ctx: &Context, block: Ptr<BasicBlock>) -> Vec<Ptr<BasicBlock>> {
-    block
-        .deref(ctx)
-        .get_terminator(ctx)
-        .map(|terminator| terminator.deref(ctx).successors().collect())
-        .unwrap_or_default()
+/// Point the edges of `terminator` that `to` maps there elsewhere.
+fn redirect(
+    ctx: &mut Context,
+    terminator: Ptr<Operation>,
+    to: impl Fn(Ptr<BasicBlock>) -> Option<Ptr<BasicBlock>>,
+) {
+    let successors: Vec<Ptr<BasicBlock>> = terminator.deref(ctx).successors().collect();
+    for (position, successor) in successors.into_iter().enumerate() {
+        if let Some(block) = to(successor) {
+            Operation::replace_successor(terminator, ctx, position, block);
+        }
+    }
 }
 
-/// A region to outline: a subtree at its root, or subtrees a branch table selects, which the new
-/// function selects among with its own table; with where control leaves them.
-enum Part {
-    Tail(usize, Leave),
-    Arms {
-        table: usize,
-        arms: Vec<usize>,
-        leave: Leave,
-    },
+/// A region to outline, with where control leaves it: the subtree of one root, entered at the
+/// root, or the subtrees of roots a branch table selects, which the new function selects among
+/// with its own table.
+struct Part {
+    table: Option<Id>,
+    root: Id,
+    /// Further roots the table selects.
+    arms: Vec<Id>,
+    leave: Leave,
 }
 
 impl Part {
-    fn first(&self) -> usize {
-        match self {
-            Self::Tail(root, _) => *root,
-            Self::Arms { arms, .. } => arms[0],
-        }
-    }
-
-    fn roots(&self) -> &[usize] {
-        match self {
-            Self::Tail(root, _) => core::slice::from_ref(root),
-            Self::Arms { arms, .. } => arms,
-        }
-    }
-
-    fn leave(&self) -> &Leave {
-        match self {
-            Self::Tail(_, leave) | Self::Arms { leave, .. } => leave,
-        }
+    fn roots(&self) -> impl Iterator<Item = Id> + '_ {
+        std::iter::once(self.root).chain(self.arms.iter().copied())
     }
 }
 
@@ -419,17 +416,22 @@ fn chain_blocks(ctx: &mut Context, function: &FuncOp) -> bool {
             if ops.len() <= 2 * PIECE {
                 break;
             }
-            let Some(at) = (PIECE..ops.len() - 1)
-                .find(|&at| Operation::get_op::<CaughtOp>(ops[at], ctx).is_none())
+            // The cut keeps a piece before it and an operation after it, which is no CaughtOp.
+            let Some(before) = ops
+                .windows(2)
+                .skip(PIECE - 1)
+                .take(ops.len() - 1 - PIECE)
+                .find_map(|pair| match *pair {
+                    [before, after] if Operation::get_op::<CaughtOp>(after, ctx).is_none() => {
+                        Some(before)
+                    }
+                    _ => None,
+                })
             else {
                 break;
             };
-            let next = rewriter.split_block(
-                ctx,
-                block,
-                OpInsertionPoint::AfterOperation(ops[at - 1]),
-                None,
-            );
+            let after = OpInsertionPoint::AfterOperation(before);
+            let next = rewriter.split_block(ctx, block, after, None);
             BrOp::new(ctx, next, vec![])
                 .get_operation()
                 .insert_at_back(block, ctx);
@@ -443,77 +445,77 @@ fn chain_blocks(ctx: &mut Context, function: &FuncOp) -> bool {
 /// Split one function; whether it changed.
 fn split(ctx: &mut Context, function: &FuncOp) -> Result<bool> {
     let chained = chain_blocks(ctx, function);
-    let tree = Tree::of(ctx, function);
-    let count = tree.blocks.len();
-    let mut size: Vec<usize> = tree
-        .blocks
-        .iter()
-        .map(|&block| block.deref(ctx).iter(ctx).count())
-        .collect();
-    let mut chosen = vec![false; count];
+    let mut tree = Tree::of(ctx, function);
+    let mut parts = Vec::new();
     // Children before parents: a block's remaining size counts its subtree after the parts
     // already chosen below it.
-    let mut order = tree.subtree(0);
-    order.reverse();
-    let mut parts = Vec::new();
-    for &block in &order {
-        size[block] += tree.children[block].iter().map(|&c| size[c]).sum::<usize>();
+    for block in tree.ids().rev() {
+        let below: usize = tree.children(block).map(|child| tree[child].size).sum();
+        tree[block].size += below;
         // A part above the limit would only move the oversized code.
-        let mut candidates: Vec<(usize, Leave)> = tree.children[block]
-            .iter()
-            .filter(|&&c| (MINIMUM..=LIMIT).contains(&size[c]))
-            .filter_map(|&c| Some((c, tree.outcome(c)?)))
+        let mut candidates: Vec<(Id, Leave)> = tree
+            .children(block)
+            .filter(|&child| (MINIMUM..=LIMIT).contains(&tree[child].size))
+            .filter_map(|child| Some((child, tree.outcome(child)?)))
             .collect();
-        candidates.sort_by_key(|&(c, _)| std::cmp::Reverse(size[c]));
+        candidates.sort_by_key(|&(child, _)| Reverse(tree[child].size));
         for (child, leave) in candidates {
-            if size[block] <= TARGET {
+            if tree[block].size <= TARGET {
                 break;
             }
-            if arguments_of(ctx, &tree.pointers(&tree.subtree(child))).is_some() {
-                size[block] -= size[child] - 2;
-                chosen[child] = true;
-                parts.push(Part::Tail(child, leave));
-            }
+            let part = Part {
+                table: None,
+                root: child,
+                arms: Vec::new(),
+                leave,
+            };
+            let weight = tree[child].size;
+            tree.choose(ctx, block, part, weight, &mut parts);
         }
-        if size[block] <= TARGET {
+        if tree[block].size <= TARGET {
             continue;
         }
         // Many small arms of a branch table go in groups of arms that leave alike.
-        let mut arms: Vec<(usize, Leave)> = table_targets(ctx, &tree, block)
-            .into_iter()
-            .filter(|&arm| !chosen[arm] && size[arm] <= TARGET && tree.idom[arm] == block)
-            .filter_map(|arm| Some((arm, tree.outcome(arm)?)))
+        let mut arms: Vec<(Id, Leave)> = tree[block]
+            .table
+            .iter()
+            .filter(|&&arm| {
+                let node = &tree[arm];
+                !node.chosen && node.size <= TARGET && node.parent == block && arm != block
+            })
+            .filter_map(|&arm| Some((arm, tree.outcome(arm)?)))
             .collect();
-        arms.sort_by_key(|(_, leave)| match &leave.exit {
-            Exit::To(target) => *target,
-            Exit::Select(targets) => targets[0],
-            Exit::Closed => usize::MAX,
+        arms.sort_by_key(|(_, leave)| {
+            let first = match &leave.exit {
+                Exit::To(target) => Some(*target),
+                Exit::Select(targets) => targets.first().copied(),
+                Exit::Closed => None,
+            };
+            (first.is_none(), first)
         });
-        let mut groups: Vec<(Vec<usize>, Leave, usize)> = Vec::new();
+        let mut groups: Vec<(Part, usize)> = Vec::new();
         for (arm, leave) in arms {
+            let size = tree[arm].size;
             match groups.last_mut() {
-                Some((group, same, total)) if *same == leave && *total + size[arm] <= TARGET => {
-                    group.push(arm);
-                    *total += size[arm];
+                Some((group, total)) if group.leave == leave && *total + size <= TARGET => {
+                    group.arms.push(arm);
+                    *total += size;
                 }
-                _ => groups.push((vec![arm], leave, size[arm])),
+                _ => {
+                    let table = Some(block);
+                    let part = Part {
+                        table,
+                        root: arm,
+                        arms: Vec::new(),
+                        leave,
+                    };
+                    groups.push((part, size));
+                }
             }
         }
-        for (group, leave, weight) in groups {
-            if size[block] <= TARGET || weight < MINIMUM {
-                continue;
-            }
-            let blocks: Vec<usize> = group.iter().flat_map(|&arm| tree.subtree(arm)).collect();
-            if arguments_of(ctx, &tree.pointers(&blocks)).is_some() {
-                size[block] -= weight - 2;
-                for &arm in &group {
-                    chosen[arm] = true;
-                }
-                parts.push(Part::Arms {
-                    table: block,
-                    arms: group,
-                    leave,
-                });
+        for (part, weight) in groups {
+            if tree[block].size > TARGET && weight >= MINIMUM {
+                tree.choose(ctx, block, part, weight, &mut parts);
             }
         }
     }
@@ -524,102 +526,60 @@ fn split(ctx: &mut Context, function: &FuncOp) -> Result<bool> {
         .deref(ctx)
         .res_types();
     let name = function.get_symbol_name(ctx);
-    let mut removed = vec![false; count];
-    // Blocks a part's call adds after its stub, which move with any part enclosing the stub.
-    let mut added: Vec<Vec<Ptr<BasicBlock>>> = vec![Vec::new(); count];
     // Deeper parts first: each leaves a stub inside any enclosing part.
-    parts.sort_by_key(|part| std::cmp::Reverse(tree.preorder[part.first()]));
+    parts.sort_by_key(|part| Reverse(part.root));
     for (number, part) in parts.into_iter().enumerate() {
-        let blocks: Vec<usize> = part
+        let blocks: Vec<Id> = part
             .roots()
-            .iter()
-            .flat_map(|&root| tree.subtree(root))
-            .filter(|&b| !removed[b])
+            .flat_map(|root| tree.subtree(root))
+            .filter(|&block| !tree[block].removed)
             .collect();
-        let mut originals = tree.pointers(&blocks);
-        originals.extend(blocks.iter().flat_map(|&b| added[b].iter().copied()));
+        let mut originals = tree.blocks(blocks.iter().copied());
+        originals.extend(
+            blocks
+                .iter()
+                .flat_map(|&block| tree[block].added.iter().copied()),
+        );
         let Some(crossing) = arguments_of(ctx, &originals) else {
             continue;
         };
-        let leave = part.leave();
-        let (results, exit) = match &leave.exit {
-            Exit::Closed => (returned.clone(), Continue::Return),
-            &Exit::To(target) => {
-                let target = tree.blocks[target];
-                (arguments_types(ctx, target), Continue::Exit(target))
-            }
+        let results = match &part.leave.exit {
+            Exit::Closed => returned.clone(),
+            &Exit::To(target) => arguments_types(ctx, tree[target].block),
             Exit::Select(targets) => {
-                let targets: Vec<Ptr<BasicBlock>> =
-                    targets.iter().map(|&t| tree.blocks[t]).collect();
                 let mut types = vec![FP64Type::get(ctx).into()];
-                for &target in &targets {
-                    types.extend(arguments_types(ctx, target));
+                for &target in targets {
+                    types.extend(arguments_types(ctx, tree[target].block));
                 }
-                (types, Continue::Select(targets))
+                types
             }
         };
         let target = Target {
             callee: Legaliser::default().legalise(&format!("{name}__part{number}")),
             results,
-            exit,
-            handler: leave.handler.map(|handler| tree.blocks[handler]),
+            leave: &part.leave,
         };
-        match part {
-            Part::Tail(root, _) => {
-                let created = outline_tail(ctx, function, &originals, &crossing, &target)?;
-                for &block in &blocks[1..] {
-                    removed[block] = true;
-                }
-                added[root] = created;
-            }
-            Part::Arms { table, arms, .. } => {
-                let arms: Vec<_> = arms.iter().map(|&arm| tree.blocks[arm]).collect();
-                let stub = tree.blocks[table];
-                let created =
-                    outline_arms(ctx, function, stub, &arms, &originals, &crossing, &target)?;
-                for &block in &blocks {
-                    removed[block] = true;
-                }
-                added[table].extend(created);
+        let created = outline(ctx, function, &tree, &part, &originals, &crossing, &target)?;
+        for &block in &blocks {
+            tree[block].removed = true;
+        }
+        match part.table {
+            Some(table) => tree[table].added.extend(created),
+            // A subtree's root stays as the stub its call follows.
+            None => {
+                tree[part.root].removed = false;
+                tree[part.root].added = created;
             }
         }
     }
     Ok(true)
 }
 
-/// The function a part becomes: its name, its results, where control continues after it, and
-/// the exception handler its throws branch to.
-struct Target {
+/// The function a part becomes: its name, its results, and how control leaves it.
+struct Target<'a> {
     callee: Identifier,
     results: Vec<TypeHandle>,
-    exit: Continue,
-    handler: Option<Ptr<BasicBlock>>,
-}
-
-/// Where control continues after a part's call: returning its results, at a block taking
-/// them, or at the block among several whose index it returns first, taking its slots.
-enum Continue {
-    Return,
-    Exit(Ptr<BasicBlock>),
-    Select(Vec<Ptr<BasicBlock>>),
-}
-
-/// The blocks the branch table ending `block` selects, in table order.
-fn table_targets(ctx: &Context, tree: &Tree, block: usize) -> Vec<usize> {
-    let block = tree.blocks[block];
-    let Some(terminator) = block.deref(ctx).get_terminator(ctx) else {
-        return Vec::new();
-    };
-    if Operation::get_op::<BrTableOp>(terminator, ctx).is_none() {
-        return Vec::new();
-    }
-    let mut seen = HashSet::new();
-    terminator
-        .deref(ctx)
-        .successors()
-        .filter_map(|target| tree.index.get(&target).copied())
-        .filter(|&target| seen.insert(target))
-        .collect()
+    leave: &'a Leave,
 }
 
 /// The values the blocks use from outside them, in first use order, when the blocks neither
@@ -664,11 +624,13 @@ fn arguments_of(ctx: &Context, blocks: &[Ptr<BasicBlock>]) -> Option<Vec<Value>>
 }
 
 /// A new function after `function` taking `leading` and the non-constant `crossing` values,
-/// with the constants among them recreated and `blocks` cloned into it, their edges to the exit
-/// returning its arguments; returns it, the values it takes and the clone mapping.
+/// with the constants among them recreated and `blocks` cloned into it, their edges leaving the
+/// part returning what its caller continues with, or rethrowing; returns it, the values it takes
+/// and the clone mapping.
 fn new_part(
     ctx: &mut Context,
     function: &FuncOp,
+    tree: &Tree,
     leading: Vec<Value>,
     blocks: &[Ptr<BasicBlock>],
     crossing: &[Value],
@@ -701,39 +663,38 @@ fn new_part(
         let copy = clone_operation(op, ctx, &mut rewriter, &mut mapper);
         copy.insert_at_back(entry, ctx);
     }
-    clone_blocks_into(
-        blocks,
-        part.get_region(ctx),
-        ctx,
-        &mut rewriter,
-        &mut mapper,
-    );
-    // Edges leaving the part return what its caller continues with, or rethrow.
-    let mut exits: Vec<(Ptr<BasicBlock>, Ptr<BasicBlock>)> = match &target.exit {
-        Continue::Return => Vec::new(),
-        &Continue::Exit(exit) => {
-            let returning = BasicBlock::new(ctx, None, target.results.clone());
-            returning.insert_at_back(part.get_region(ctx), ctx);
+    let region = part.get_region(ctx);
+    clone_blocks_into(blocks, region, ctx, &mut rewriter, &mut mapper);
+    // A block of the part taking `types`, which its edges to `exit` go to instead.
+    let mut exits: Vec<(Ptr<BasicBlock>, Ptr<BasicBlock>)> = Vec::new();
+    let mut exit_block = |ctx: &mut Context, exit: Ptr<BasicBlock>, types| {
+        let block = BasicBlock::new(ctx, None, types);
+        block.insert_at_back(region, ctx);
+        exits.push((exit, block));
+        block
+    };
+    match &target.leave.exit {
+        Exit::Closed => {}
+        &Exit::To(exit) => {
+            let returning = exit_block(ctx, tree[exit].block, target.results.clone());
             let values = returning.deref(ctx).arguments().collect();
             ReturnOp::new(ctx, values)
                 .get_operation()
                 .insert_at_back(returning, ctx);
-            vec![(exit, returning)]
         }
-        Continue::Select(targets) => {
-            let mut exits = Vec::new();
+        Exit::Select(targets) => {
             for (index, &exit) in targets.iter().enumerate() {
-                let returning = BasicBlock::new(ctx, None, arguments_types(ctx, exit));
-                returning.insert_at_back(part.get_region(ctx), ctx);
+                let exit = tree[exit].block;
+                let returning = exit_block(ctx, exit, arguments_types(ctx, exit));
                 let selected = ConstantOp::new(ctx, Box::new(FPDoubleAttr::from(index as f64)));
                 selected.get_operation().insert_at_back(returning, ctx);
                 let mut values = vec![selected.get_result(ctx)];
-                for (other, &slot) in targets.iter().enumerate() {
-                    if other == index {
+                for (position, &other) in targets.iter().enumerate() {
+                    if position == index {
                         values.extend(returning.deref(ctx).arguments());
                         continue;
                     }
-                    for ty in arguments_types(ctx, slot) {
+                    for ty in arguments_types(ctx, tree[other].block) {
                         let filler = zero(ctx, ty);
                         filler.get_operation().insert_at_back(returning, ctx);
                         values.push(filler.get_result(ctx));
@@ -742,35 +703,29 @@ fn new_part(
                 ReturnOp::new(ctx, values)
                     .get_operation()
                     .insert_at_back(returning, ctx);
-                exits.push((exit, returning));
             }
-            exits
         }
-    };
-    if let Some(handler) = target.handler {
-        let rethrowing = BasicBlock::new(ctx, None, arguments_types(ctx, handler));
-        rethrowing.insert_at_back(part.get_region(ctx), ctx);
+    }
+    if let Some(handler) = target.leave.handler {
+        let handler = tree[handler].block;
+        let rethrowing = exit_block(ctx, handler, arguments_types(ctx, handler));
         let status = rethrowing.deref(ctx).get_argument(0);
         RethrowOp::new(ctx, status)
             .get_operation()
             .insert_at_back(rethrowing, ctx);
-        exits.push((handler, rethrowing));
     }
-    if !exits.is_empty() {
-        let copies: Vec<Ptr<BasicBlock>> = blocks
-            .iter()
-            .filter_map(|&block| mapper.lookup_block(block))
-            .collect();
-        for copy in copies {
-            let Some(terminator) = copy.deref(ctx).get_terminator(ctx) else {
-                continue;
-            };
-            let successors: Vec<Ptr<BasicBlock>> = terminator.deref(ctx).successors().collect();
-            for (position, successor) in successors.into_iter().enumerate() {
-                if let Some(&(_, returning)) = exits.iter().find(|(exit, _)| *exit == successor) {
-                    Operation::replace_successor(terminator, ctx, position, returning);
-                }
-            }
+    for copy in blocks
+        .iter()
+        .filter_map(|&block| mapper.lookup_block(block))
+    {
+        let terminator = copy.deref(ctx).get_terminator(ctx);
+        if let Some(terminator) = terminator {
+            redirect(ctx, terminator, |successor| {
+                exits
+                    .iter()
+                    .find(|(exit, _)| *exit == successor)
+                    .map(|&(_, block)| block)
+            });
         }
     }
     (part, parameters, mapper)
@@ -781,10 +736,11 @@ fn new_part(
 fn call_part(
     ctx: &mut Context,
     function: &FuncOp,
+    tree: &Tree,
     mut block: Ptr<BasicBlock>,
     parameters: Vec<Value>,
     target: &Target,
-) -> Vec<Ptr<BasicBlock>> {
+) -> Result<Vec<Ptr<BasicBlock>>> {
     let mut created = Vec::new();
     let call = CallOp::new(
         ctx,
@@ -794,46 +750,47 @@ fn call_part(
     );
     call.get_operation().insert_at_back(block, ctx);
     let values: Vec<Value> = call.get_operation().deref(ctx).results().collect();
-    if let Some(handler) = target.handler {
-        let caught = CaughtOp::new(ctx);
-        caught.get_operation().insert_at_back(block, ctx);
-        let status = caught.get_result(ctx);
-        let zero = crate::integer_constant(ctx, 32, 0);
-        zero.get_operation().insert_at_back(block, ctx);
-        let failed = CompareOp::new(ctx, CompareKind::Ne, status, zero.get_result(ctx));
-        failed.get_operation().insert_at_back(block, ctx);
+    let mut new_block = |ctx: &mut Context| {
         let next = BasicBlock::new(ctx, None, vec![]);
         next.insert_at_back(function.get_region(ctx), ctx);
-        let failed = failed.get_result(ctx);
-        CondBrOp::new(ctx, failed, handler, vec![status], next, vec![])
-            .get_operation()
-            .insert_at_back(block, ctx);
         created.push(next);
+        next
+    };
+    if let Some(handler) = target.leave.handler {
+        let next = new_block(ctx);
+        branch_on_throw(ctx, block, tree[handler].block, next);
         block = next;
     }
-    let next = match &target.exit {
-        Continue::Return => ReturnOp::new(ctx, values).get_operation(),
-        &Continue::Exit(exit) => BrOp::new(ctx, exit, values).get_operation(),
-        Continue::Select(targets) => {
+    let next = match &target.leave.exit {
+        Exit::Closed => ReturnOp::new(ctx, values).get_operation(),
+        &Exit::To(exit) => BrOp::new(ctx, tree[exit].block, values).get_operation(),
+        Exit::Select(targets) => {
+            let Some((&index, mut slots)) = values.split_first() else {
+                return lost("a selecting part returns no index");
+            };
             // Each exit takes its own slots after the index.
-            let mut offset = 1;
             let mut bridges = Vec::new();
             for &exit in targets {
+                let exit = tree[exit].block;
                 let count = exit.deref(ctx).arguments().count();
-                let bridge = BasicBlock::new(ctx, None, vec![]);
-                bridge.insert_at_back(function.get_region(ctx), ctx);
-                BrOp::new(ctx, exit, values[offset..offset + count].to_vec())
+                let Some((taken, rest)) = slots.split_at_checked(count) else {
+                    return lost("a selecting part returns too few slots");
+                };
+                slots = rest;
+                let bridge = new_block(ctx);
+                BrOp::new(ctx, exit, taken.to_vec())
                     .get_operation()
                     .insert_at_back(bridge, ctx);
-                offset += count;
                 bridges.push(bridge);
             }
-            created.extend(bridges.iter().copied());
-            BrTableOp::new(ctx, values[0], bridges.clone(), bridges[0]).get_operation()
+            let Some(&default) = bridges.first() else {
+                return lost("a selecting part has no exits");
+            };
+            BrTableOp::new(ctx, index, bridges, default).get_operation()
         }
     };
     next.insert_at_back(block, ctx);
-    created
+    Ok(created)
 }
 
 fn erase_blocks(ctx: &mut Context, blocks: &[Ptr<BasicBlock>]) {
@@ -849,90 +806,92 @@ fn lost<T>(what: &'static str) -> Result<T> {
     pliron::input_err_noloc!(perry_wit_diagnostics::Diagnostic::internal(what))
 }
 
-/// Move a subtree (its root first) into the part; the root stays as the stub its predecessors
-/// branch to, passing its block arguments on.
-fn outline_tail(
+/// Move a part's blocks, its root's subtree first, into a new function and call it from a
+/// stub. A subtree's root stays as the stub its predecessors branch to, passing its block
+/// arguments on; the edges of a branch table to the roots go to a new stub, passing the table's
+/// index, which the new function selects among the roots with. Returns the blocks the call
+/// adds, a new stub first.
+fn outline(
     ctx: &mut Context,
     function: &FuncOp,
+    tree: &Tree,
+    part: &Part,
     blocks: &[Ptr<BasicBlock>],
     crossing: &[Value],
     target: &Target,
 ) -> Result<Vec<Ptr<BasicBlock>>> {
-    let root = blocks[0];
-    let leading: Vec<Value> = root.deref(ctx).arguments().collect();
-    let roots = leading.len();
-    let (part, parameters, mapper) = new_part(ctx, function, leading, blocks, crossing, target);
-    let Some(copied) = mapper.lookup_block(root) else {
+    let root = tree[part.root].block;
+    let table = match part.table {
+        Some(table) => match tree[table].block.deref(ctx).get_terminator(ctx) {
+            Some(terminator) => Some(terminator),
+            None => return lost("an outlined branch table lost its terminator"),
+        },
+        None => None,
+    };
+    let leading: Vec<Value> = match table {
+        Some(table) => vec![table.deref(ctx).get_operand(0)],
+        None => root.deref(ctx).arguments().collect(),
+    };
+    let forwarded = leading.len();
+    let (callee, parameters, mapper) =
+        new_part(ctx, function, tree, leading, blocks, crossing, target);
+    let Some(copy) = mapper.lookup_block(root) else {
         return lost("an outlined part lost its root");
     };
-    let entry = part.get_entry_block(ctx);
-    let forwarded = (0..roots)
+    let entry = callee.get_entry_block(ctx);
+    let arguments: Vec<Value> = (0..forwarded)
         .map(|index| entry.deref(ctx).get_argument(index))
         .collect();
-    BrOp::new(ctx, copied, forwarded)
-        .get_operation()
-        .insert_at_back(entry, ctx);
-    let terminator = root.deref(ctx).get_terminator(ctx);
-    if let Some(terminator) = terminator {
-        Operation::erase(terminator, ctx);
-    }
-    erase_blocks(ctx, &blocks[1..]);
-    let remaining: Vec<_> = root.deref(ctx).iter(ctx).collect();
-    for op in remaining.into_iter().rev() {
-        Operation::erase(op, ctx);
-    }
-    Ok(call_part(ctx, function, root, parameters, target))
-}
-
-/// Move the `arms` a branch table selects, with the `blocks` they dominate, into the part,
-/// which selects among them with its own table; the table's edges to them go to a stub.
-fn outline_arms(
-    ctx: &mut Context,
-    function: &FuncOp,
-    table: Ptr<BasicBlock>,
-    arms: &[Ptr<BasicBlock>],
-    blocks: &[Ptr<BasicBlock>],
-    crossing: &[Value],
-    target: &Target,
-) -> Result<Vec<Ptr<BasicBlock>>> {
-    let Some(terminator) = table.deref(ctx).get_terminator(ctx) else {
-        return lost("an outlined branch table lost its terminator");
+    let Some(table) = table else {
+        BrOp::new(ctx, copy, arguments)
+            .get_operation()
+            .insert_at_back(entry, ctx);
+        let terminator = root.deref(ctx).get_terminator(ctx);
+        if let Some(terminator) = terminator {
+            Operation::erase(terminator, ctx);
+        }
+        let Some((_, dominated)) = blocks.split_first() else {
+            return lost("an outlined part lost its root");
+        };
+        erase_blocks(ctx, dominated);
+        let remaining: Vec<_> = root.deref(ctx).iter(ctx).collect();
+        for op in remaining.into_iter().rev() {
+            Operation::erase(op, ctx);
+        }
+        return call_part(ctx, function, tree, root, parameters, target);
     };
-    let index = terminator.deref(ctx).get_operand(0);
-    let (part, parameters, mapper) = new_part(ctx, function, vec![index], blocks, crossing, target);
-    let copies: Option<Vec<Ptr<BasicBlock>>> =
-        arms.iter().map(|&arm| mapper.lookup_block(arm)).collect();
+    let arms = tree.blocks(part.roots());
+    let copies: Option<Vec<(Ptr<BasicBlock>, Ptr<BasicBlock>)>> = arms
+        .iter()
+        .map(|&arm| Some((arm, mapper.lookup_block(arm)?)))
+        .collect();
     let Some(copies) = copies else {
         return lost("an outlined branch table lost an arm");
     };
-    // Indices of other arms never reach the part: they take its first arm.
-    let mut successors: Vec<Ptr<BasicBlock>> = terminator
+    // Indices of other arms never reach the part: they take its first root.
+    let mut successors: Vec<Ptr<BasicBlock>> = table
         .deref(ctx)
         .successors()
         .map(|successor| {
-            arms.iter()
-                .position(|&arm| arm == successor)
-                .map_or(copies[0], |at| copies[at])
+            copies
+                .iter()
+                .find(|&&(arm, _)| arm == successor)
+                .map_or(copy, |&(_, arm)| arm)
         })
         .collect();
-    let Some(default) = successors.pop() else {
+    let (Some(default), Some(&index)) = (successors.pop(), arguments.first()) else {
         return lost("a branch table without a default");
     };
-    let entry = part.get_entry_block(ctx);
-    let selected = entry.deref(ctx).get_argument(0);
-    BrTableOp::new(ctx, selected, successors, default)
+    BrTableOp::new(ctx, index, successors, default)
         .get_operation()
         .insert_at_back(entry, ctx);
     let stub = BasicBlock::new(ctx, None, vec![]);
     stub.insert_at_back(function.get_region(ctx), ctx);
-    let targets: Vec<Ptr<BasicBlock>> = terminator.deref(ctx).successors().collect();
-    for (position, successor) in targets.into_iter().enumerate() {
-        if arms.contains(&successor) {
-            Operation::replace_successor(terminator, ctx, position, stub);
-        }
-    }
+    redirect(ctx, table, |successor| {
+        arms.contains(&successor).then_some(stub)
+    });
     erase_blocks(ctx, blocks);
     let mut created = vec![stub];
-    created.extend(call_part(ctx, function, stub, parameters, target));
+    created.extend(call_part(ctx, function, tree, stub, parameters, target)?);
     Ok(created)
 }

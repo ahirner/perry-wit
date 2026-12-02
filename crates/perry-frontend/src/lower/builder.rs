@@ -312,16 +312,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         if !throws {
             return;
         }
-        let caught = CaughtOp::new(ctx);
-        self.ins.append_op(ctx, &caught);
-        let status = caught.get_result(ctx);
-        let zero = self.i32(ctx, 0);
-        let failed = MirCompare::new(ctx, CompareKind::Ne, status, zero);
-        self.ins.append_op(ctx, &failed);
-        let failed = failed.get_result(ctx);
         let next = self.new_block(ctx, "caught");
-        let branch = CondBrOp::new(ctx, failed, handler, vec![status], next, vec![]);
-        self.ins.append_op(ctx, &branch);
+        perry_mir::branch_on_throw(ctx, self.block, handler, next);
         self.switch_to(next);
     }
 
