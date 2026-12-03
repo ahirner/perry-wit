@@ -54,16 +54,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             && let Some(pattern) = self.frame.pattern(source)
         {
             let position = self.load(ctx, pattern.position)?;
-            let current = self.intrinsic(
-                ctx,
-                Intrinsic::JsonIteratorNext,
-                vec![
-                    pattern.input.source,
-                    position,
-                    pattern.input.output,
-                    pattern.input.bound,
-                ],
-            );
+            let current = self.dynamic_step(ctx, pattern.input, position);
             let one = self.number(ctx, 1.0);
             let next = self.binary(ctx, BinaryKind::Add, current, one);
             self.store(ctx, pattern.position, next);
@@ -216,10 +207,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 ..
             } => self.expression(ctx, value)?,
             Expr::ClassEnvGet { index, .. } | Expr::ClassEnvSet { index, .. } => {
-                let (_, env) = self
-                    .frame
-                    .class_environment
-                    .ok_or_else(|| internal!("missing class environment"))?;
+                let env = self.frame.class_env()?;
                 self.class_slot(ctx, env, &index.to_string(), expr)?
             }
             Expr::LinkGeneratorPrototype {
@@ -548,10 +536,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .frame
                     .this_slot
                     .ok_or_else(|| internal!("missing super receiver"))?;
-                let (_, env) = self
-                    .frame
-                    .class_environment
-                    .ok_or_else(|| internal!("missing class environment"))?;
+                let env = self.frame.class_env()?;
                 let base = self.json_get(ctx, env, "parent");
                 let this = self.load(ctx, slot)?;
                 let packed = self.pack_arguments(ctx, args)?;
@@ -565,10 +550,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let home = self.dynamic_operand(ctx, home)?;
                     self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![home])
                 } else {
-                    let (_, env) = self
-                        .frame
-                        .class_environment
-                        .ok_or_else(|| internal!("missing method environment"))?;
+                    let env = self.frame.class_env()?;
                     let parent = self.json_get(ctx, env, "parent");
                     self.json_get(ctx, parent, "prototype")
                 };

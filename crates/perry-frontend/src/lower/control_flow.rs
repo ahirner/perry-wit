@@ -34,6 +34,22 @@ pub(super) enum LoopBound {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
+    /// The position after `position` in a dynamic iterable, `Infinity` once it is done.
+    pub(super) fn dynamic_step(
+        &mut self,
+        ctx: &mut Context,
+        input: DynamicInput,
+        position: Value,
+    ) -> Value {
+        let DynamicInput {
+            source,
+            output,
+            bound,
+        } = input;
+        let operands = vec![source, position, output, bound];
+        self.intrinsic(ctx, Intrinsic::JsonIteratorNext, operands)
+    }
+
     pub(super) fn enter_case(&mut self, ctx: &mut Context, test: Value) -> Ptr<BasicBlock> {
         let matched = self.new_block(ctx, "case");
         let next = self.new_block(ctx, "next");
@@ -379,16 +395,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let mut current = self.load(ctx, index)?;
                 let limit = match bound {
                     LoopBound::Fixed(limit) => limit,
-                    LoopBound::Dynamic(DynamicInput {
-                        source: value,
-                        output,
-                        bound,
-                    }) => {
-                        current = self.intrinsic(
-                            ctx,
-                            Intrinsic::JsonIteratorNext,
-                            vec![value, current, output, bound],
-                        );
+                    LoopBound::Dynamic(input) => {
+                        current = self.dynamic_step(ctx, input, current);
                         self.store(ctx, index, current);
                         self.number(ctx, f64::INFINITY)
                     }

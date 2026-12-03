@@ -113,8 +113,10 @@ impl Shapes<'_, Preparing<'_>> {
                 .iter()
                 .map(|&member| self.project_type(ctx, member, visiting).map(|b| b.carrier))
                 .collect::<Result<Vec<_>>>()?;
-            if carriers.iter().all(|&ty| ty == carriers[0]) {
-                return Ok(carriers[0]);
+            if let Some((&first, rest)) = carriers.split_first()
+                && rest.iter().all(|&ty| ty == first)
+            {
+                return Ok(first);
             }
             if carriers.iter().all(|&ty| {
                 ty.deref(ctx).is::<ArrayType>() || self.collection_box(ctx, ty).is_some()

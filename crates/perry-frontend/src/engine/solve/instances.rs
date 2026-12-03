@@ -282,29 +282,27 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             Some(_) => self.types.number_literal(args.len() as f64),
         };
-        let mut widened = std::borrow::Cow::Borrowed(args);
-        for (i, &ty) in args.iter().enumerate() {
-            let value = self.shared_array_argument(ty);
-            let wide = self.types.widened(value);
-            let value = if wide != value
-                && view
+        let index = self.index;
+        // Switch parameters keep their literal arguments; others take the widened type.
+        let widened: Vec<Ty> = args
+            .iter()
+            .enumerate()
+            .map(|(i, &ty)| {
+                let value = self.shared_array_argument(ty);
+                let wide = self.types.widened(value);
+                let switch = view
                     .params
                     .get(i)
-                    .and_then(|p| self.index.local_idx(p.id))
+                    .and_then(|p| index.local_idx(p.id))
                     .is_some_and(|id| {
-                        self.index.locals.rows[id]
+                        index.locals.rows[id]
                             .flags
                             .contains(LocalFlags::SWITCH_PARAMETER)
-                    }) {
-                value
-            } else {
-                wide
-            };
-            if value != ty {
-                widened.to_mut()[i] = value;
-            }
-        }
-        let args = widened.as_ref();
+                    });
+                if wide != value && switch { value } else { wide }
+            })
+            .collect();
+        let args = widened.as_slice();
         let is_monomorphic_plain = matches!(view.kind, TemplateKind::Function)
             && !args.iter().any(|&ty| self.types.widened(ty) != ty)
             && view.type_params.is_empty()

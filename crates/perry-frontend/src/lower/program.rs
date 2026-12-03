@@ -254,7 +254,7 @@ pub(crate) fn build_module<'r>(
             };
             if param.is_rest
                 && declaration.argc != Some(param.id)
-                && declaration.params[idx + 1..].iter().any(|p| {
+                && declaration.params.iter().skip(idx + 1).any(|p| {
                     Some(p.id) != declaration.argc && declaration.class_capture(p.id).is_none()
                 })
             {
@@ -388,12 +388,8 @@ pub(crate) fn build_module<'r>(
     // Module initialization of named built-in imports (`Writable` from `node:stream`) has
     // nothing to run (calls lower it to nothing); without other statements there is no main
     // function.
-    let has_init = specialization.instances.boxed.iter().any(|(_, arm)| {
-        matches!(
-            specialization.templates[arm.identity.template].kind,
-            crate::engine::boundary::TemplateKind::Builtin(..)
-        )
-    }) || !specialization.resources.is_empty()
+    let has_init = specialization.builtin_arms().next().is_some()
+        || !specialization.resources.is_empty()
         || !bodies.static_fields.is_empty()
         || bodies.init.iter().any(|statement| {
             !matches!(statement, Stmt::Expr(Expr::Call { callee, .. })

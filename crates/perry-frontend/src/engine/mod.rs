@@ -174,6 +174,19 @@ pub(crate) struct Specialization<'s> {
 }
 
 impl<'s> Specialization<'s> {
+    /// The live boxed arms that call builtins.
+    pub(crate) fn builtin_arms(
+        &self,
+    ) -> impl Iterator<Item = (types::BoxedId, solve::DispatchArm, &'s boundary::Builtin)> + '_
+    {
+        self.instances.boxed.iter().filter_map(|&(id, arm)| {
+            match self.templates[arm.identity.template].kind {
+                boundary::TemplateKind::Builtin(builtin) => Some((id, arm, builtin)),
+                _ => None,
+            }
+        })
+    }
+
     /// Calls `write` with each local that `owner` assigns while it runs `body` or `tests`.
     pub(crate) fn written<'t>(
         &self,

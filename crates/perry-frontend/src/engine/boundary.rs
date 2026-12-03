@@ -309,7 +309,10 @@ impl Regions {
     ) {
         if !body.is_empty() {
             let key = (body.as_ptr(), body.len());
-            found(*super::plans::lookup(&self.bodies, key).expect("indexed statement body"));
+            let Some(&region) = super::plans::lookup(&self.bodies, key) else {
+                panic!("every statement body is indexed");
+            };
+            found(region);
         }
         for test in tests {
             if let Some(&region) = expressions
