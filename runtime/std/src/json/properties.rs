@@ -12,14 +12,14 @@ use perry_rt_sys::json::{
 #[derive(Clone, Copy)]
 pub(super) enum Entry {
     Member(Json, Member),
-    Derived(Json),
+    Derived(Json, u32),
 }
 
 impl Entry {
     pub(super) fn attributes(self) -> u32 {
         match self {
             Self::Member(object, member) => unsafe { object::attributes(object, member) },
-            Self::Derived(_) => ENUMERABLE,
+            Self::Derived(_, flags) => flags,
         }
     }
 
@@ -27,7 +27,7 @@ impl Entry {
     pub(super) fn data(self) -> Json {
         match self {
             Self::Member(object, member) => data(unsafe { object::slot(object, member) }),
-            Self::Derived(value) => value,
+            Self::Derived(value, _) => value,
         }
     }
 
@@ -35,7 +35,7 @@ impl Entry {
     pub(super) fn setter(self) -> Json {
         match self {
             Self::Member(object, member) => setter(unsafe { object::slot(object, member) }),
-            Self::Derived(_) => null_mut(),
+            Self::Derived(..) => null_mut(),
         }
     }
 
@@ -404,6 +404,9 @@ pub(crate) extern "C" fn std_json_define_property(object: Json, key: Json, desc:
         Some(entry) if was_accessor == is_accessor => entry.value(),
         _ => null_mut(),
     };
+    if defines_accessor || value.is_some() {
+        attributes &= !NATIVE_FIELD;
+    }
     let (data, setter) = if is_accessor {
         attributes |= ACCESSOR;
         (
@@ -428,16 +431,20 @@ pub(super) fn lookup(mut value: Json, name: Name, inherited: bool) -> Option<Ent
         let function_field =
             tag(value) == FUNCTION && matches!(name.key(), Key::String(b"length" | b"prototype"));
         let storage = property_storage(value, function_field);
+        let mut attributes = ENUMERABLE;
         if let Some(member) = own(storage, name) {
             let entry = Entry::Member(storage, member);
-            if tag(entry.data()) != ABSENT && (!native || entry.attributes() & NATIVE_FIELD == 0) {
-                return Some(entry);
+            if tag(entry.data()) != ABSENT {
+                if !native || entry.attributes() & NATIVE_FIELD == 0 {
+                    return Some(entry);
+                }
+                attributes = entry.attributes();
             }
         }
         if let Key::String(bytes) = name.key()
             && let Some(value) = builtin_property(value, bytes)
         {
-            return Some(Entry::Derived(value));
+            return Some(Entry::Derived(value, attributes));
         }
         if !inherited {
             break;

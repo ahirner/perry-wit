@@ -3,8 +3,10 @@ use super::{
     address, members, new_node, node, pointer, set_word, std_json_assign, string_bytes, word,
 };
 use perry_rt_sys::json::{
-    PACKED_FIELDS, PROTOTYPE_OFFSET, append_field, field_index, field_name, key_cmp, kind::OBJECT,
-    remove_field,
+    PACKED_FIELDS, PROTOTYPE_OFFSET, append_field, field_index, field_name, key_cmp,
+    kind::OBJECT,
+    member::{self, ENUMERABLE, NATIVE_FIELD},
+    object, remove_field,
 };
 use perry_rt_sys::layout::record;
 
@@ -41,46 +43,72 @@ pub(super) unsafe fn lookup_field(table: *const u32, count: u32, key: &[u8]) -> 
     unsafe { field_index(table, count, |name| key_cmp(key, name)) }
 }
 
-/// A fully decoded small record can discard its graph when every key is declared.
+unsafe fn packed_order(
+    graph: *mut u8,
+    table: *const u32,
+    count: u32,
+    decoded: bool,
+) -> Option<u32> {
+    unsafe {
+        if graph.is_null() {
+            return Some(0);
+        }
+        if count as usize > PACKED_FIELDS || word(graph, PROTOTYPE_OFFSET) != 0 {
+            return None;
+        }
+        members(graph).try_fold(0, |order, (member, entry)| {
+            let flags = entry.attributes();
+            if flags != (ENUMERABLE | NATIVE_FIELD) && !(decoded && flags == ENUMERABLE) {
+                return None;
+            }
+            let key = string_bytes(object::key(graph, member));
+            let index = lookup_field(table, count, key);
+            (index < count).then(|| append_field(order, index))
+        })
+    }
+}
+
+/// A decoded record owns its property graph. Declared data properties retain their
+/// positions and attributes, with their values supplied by the decoded native slots.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_record_retain(
     native: *mut u8,
-    graph: *mut u8,
+    source: *mut u8,
     table: *const u32,
     count: u32,
 ) {
     unsafe {
-        let order = if graph.is_null() {
-            Some(0)
-        } else if count as usize <= PACKED_FIELDS && word(graph, PROTOTYPE_OFFSET) == 0 {
-            use perry_rt_sys::json::member::{ENUMERABLE, NATIVE_FIELD};
-            members(graph).try_fold(0, |order, (member, entry)| {
-                if entry.attributes() & !NATIVE_FIELD != ENUMERABLE {
-                    return None;
-                }
-                let key = string_bytes(perry_rt_sys::json::object::key(graph, member));
-                let index = lookup_field(table, count, key);
-                (index < count).then(|| append_field(order, index))
-            })
-        } else {
-            None
-        };
-        if let Some(order) = order {
+        if let Some(order) = packed_order(source, table, count, true) {
             set_word(native, record::ORDER as usize, order);
             set_word(native, record::JSON as usize, 0);
-        } else {
-            set_word(native, record::JSON as usize, address(graph));
+            return;
         }
+        let graph = object::copy(source);
+        for (member, entry) in members(source) {
+            let flags = entry.attributes();
+            if flags & (member::SYMBOL_KEY | member::ACCESSOR) == 0 {
+                let key = object::key(source, member);
+                if lookup_field(table, count, string_bytes(key)) < count {
+                    object::put(
+                        graph,
+                        Some(member),
+                        key,
+                        flags | NATIVE_FIELD,
+                        core::ptr::null_mut(),
+                    );
+                }
+            }
+        }
+        set_word(native, record::JSON as usize, address(graph));
     }
 }
 
 fn native_member(graph: *mut u8, key: *mut u8) {
-    use perry_rt_sys::json::{kind::UNDEFINED, member};
     super::properties::put_member(
         graph,
         key,
-        new_node(UNDEFINED),
-        member::ENUMERABLE | member::NATIVE_FIELD,
+        core::ptr::null_mut(),
+        ENUMERABLE | NATIVE_FIELD,
     );
 }
 
@@ -170,6 +198,11 @@ pub(crate) unsafe extern "C" fn std_json_record_field(
         } else {
             native_member(graph, key);
         }
-        std_json_record_retain(native, graph, table, count);
+        if let Some(order) = packed_order(graph, table, count, false) {
+            set_word(native, record::ORDER as usize, order);
+            set_word(native, record::JSON as usize, 0);
+        } else {
+            set_word(native, record::JSON as usize, address(graph));
+        }
     }
 }
