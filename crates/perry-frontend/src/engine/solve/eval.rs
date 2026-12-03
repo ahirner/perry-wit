@@ -800,14 +800,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             live_helpers.insert(id.index());
         });
         let writes = self.write_effects(init_inst, &live_instances);
-        let (locations, self_nested_locs, escaping_env_templates) = self.facts.finish();
+        let facts = self.facts.finish();
         Solved {
             writes,
             resources: self.resources,
             init_inst,
             instances: self.instances,
             class_insts: self.class_insts,
-            locations,
+            locations: facts.locations,
             field_locs: self.field_locs,
             boxed: self.boxed,
             boxed_templates: self.boxed_templates,
@@ -817,12 +817,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             inst_sites: self.inst_sites,
             live_instances,
             live_helpers,
-            escaping_env_templates,
-
-            boxed_locals: self.facts.boxed_locals,
-
+            escaping_env_templates: facts.escaping_env_templates,
+            boxed_locals: facts.boxed_locals,
             dict_reads: self.dict_reads,
-            self_nested_locs,
+            self_nested_locs: facts.self_nested_locs,
             sparse_writes: self.sparse_writes,
         }
     }
