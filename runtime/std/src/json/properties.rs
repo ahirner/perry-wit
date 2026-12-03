@@ -287,18 +287,6 @@ pub(super) fn put_member(object: Json, key: Json, value: Json, flags: u32) {
     store(object, prior, key, value, null_mut(), flags);
 }
 
-pub(super) fn copy_member(object: Json, entry: Entry, key: Json) {
-    let prior = unsafe { object::find(object, Name::of(key)) };
-    store(
-        object,
-        prior,
-        key,
-        entry.data(),
-        entry.setter(),
-        entry.attributes,
-    );
-}
-
 /// Store a member's value, or for an accessor its getter and setter, with `flags`.
 fn store(object: Json, prior: Option<Member>, key: Json, value: Json, setter: Json, flags: u32) {
     let slot = if flags & ACCESSOR != 0 {
@@ -312,6 +300,28 @@ fn store(object: Json, prior: Option<Member>, key: Json, value: Json, setter: Js
         value
     };
     unsafe { object::put(object, prior, key, flags, slot) }
+}
+
+/// Store a reflective write to `owner`. A declared field of a typed record keeps its value in
+/// its native slot, where compiled reads find it, and its member stays `NATIVE_FIELD`.
+fn store_own(
+    owner: Json,
+    (object, key, prior): (Json, Json, Option<Member>),
+    value: Json,
+    setter: Json,
+    flags: u32,
+) {
+    let Some(index) = view::declared_field(owner, key) else {
+        return store(object, prior, key, value, setter, flags);
+    };
+    if flags & ACCESSOR != 0 {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot define an accessor for a declared field");
+    } else if flags & NATIVE_FIELD == 0 && !view::store_field(owner, index, value) {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid value for a declared field");
+    } else {
+        let (undefined, flags) = (new_node(UNDEFINED), flags | NATIVE_FIELD);
+        store(object, prior, key, undefined, null_mut(), flags);
+    }
 }
 
 /// The property object of `value` and its own member named `name`, if writable at all.
@@ -345,7 +355,7 @@ pub(crate) extern "C" fn std_json_define(
     setter: Json,
     flags: u32,
 ) {
-    let Some((object, key, prior)) = destination(value, key) else {
+    let Some(place @ (object, _, prior)) = destination(value, key) else {
         return;
     };
     let entry = prior.map(|member| Entry::member(object, member));
@@ -356,12 +366,12 @@ pub(crate) extern "C" fn std_json_define(
     };
     let getter = preserve(data, Entry::data);
     let setter = preserve(setter, Entry::setter);
-    store(object, prior, key, getter, setter, flags);
+    store_own(value, place, getter, setter, flags);
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_define_property(object: Json, key: Json, desc: Json) -> Json {
-    let Some((target, key, prior)) = destination(object, key) else {
+    let Some(place @ (target, _, prior)) = destination(object, key) else {
         return object;
     };
     if !checked(desc) {
@@ -416,7 +426,7 @@ pub(crate) extern "C" fn std_json_define_property(object: Json, key: Json, desc:
         attributes &= !ACCESSOR;
         (value.unwrap_or(prior_value), null_mut())
     };
-    store(target, prior, key, data, setter, attributes);
+    store_own(object, place, data, setter, attributes);
     object
 }
 
@@ -496,11 +506,11 @@ pub(crate) extern "C" fn std_json_property_write(
         } else {
             unsafe { object::set_element(object, index, element_value(value)) };
         }
-    } else if let Some((target, key, prior)) = destination(object, key) {
+    } else if let Some(place @ (target, _, prior)) = destination(object, key) {
         let attributes = prior.map_or(ENUMERABLE, |member| unsafe {
             object::attributes(target, member) & !NATIVE_FIELD
         });
-        store(target, prior, key, value, null_mut(), attributes);
+        store_own(object, place, value, null_mut(), attributes);
     }
     value
 }

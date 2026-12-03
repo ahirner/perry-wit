@@ -94,6 +94,12 @@ export function run() {
     if (child.x !== 42 || child.extra !== 2) return 19;
     Object.defineProperty(row, 'x', {value: 23});
     if (child.x !== 23 || child.extra !== 2) return 20;
+    const reflected: Pair = {z: 1, a: 2};
+    Object.defineProperty(reflected, 'a', {value: 5});
+    Object.assign(reflected, {z: 6, missing: 4});
+    const loose: any = reflected;
+    if (reflected.a !== 5 || loose.a !== 5 || reflected.z !== 6 || reflected.missing !== 4) return 21;
+    if (JSON.stringify(reflected) !== '{"z":6,"a":5,"missing":4}') return 22;
     const tuple = JSON.parse<[number,number]>('[1,2]');
     if (Object.keys(tuple).join(',') !== '0,1') return 16;
     const partial = JSON.parse<{a:unknown,b:unknown}>('{"b":2}');
