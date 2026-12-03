@@ -545,7 +545,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     continue;
                 }
                 let index = (param.position - prefix + usize::from(next_only)) as f64;
-                let value = if param.is_rest {
+                let value = if param.is_rest() {
                     let element = Self::rest_element_type(ctx, param.binding.carrier)?;
                     let pos = self.number(ctx, index);
                     self.slice_between(ctx, packed, pos, argc, Some(element))?

@@ -285,10 +285,20 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut widened = std::borrow::Cow::Borrowed(args);
         for (i, &ty) in args.iter().enumerate() {
             let value = self.shared_array_argument(ty);
-            let value = if self.index.literal_params[template].contains(i) {
+            let wide = self.types.widened(value);
+            let value = if wide != value
+                && view
+                    .params
+                    .get(i)
+                    .and_then(|p| self.index.local_idx(p.id))
+                    .is_some_and(|id| {
+                        self.index.locals.rows[id]
+                            .flags
+                            .contains(LocalFlags::SWITCH_PARAMETER)
+                    }) {
                 value
             } else {
-                self.types.widened(value)
+                wide
             };
             if value != ty {
                 widened.to_mut()[i] = value;

@@ -295,7 +295,6 @@ pub(super) struct SourceRegion {
 /// Source regions whose writes end narrowing guards. Statement slices refer to the indexed HIR.
 #[derive(Default)]
 pub(crate) struct Regions {
-    pub(super) rows: IdxVec<RegionId, SourceRegion>,
     bodies: Vec<((*const Stmt, usize), RegionId)>,
     tests: SiteRows<RegionId>,
 }
@@ -351,14 +350,14 @@ fn reads_arguments_value(expr: &Expr, local: LocalId) -> bool {
 #[derive(Default)]
 pub(crate) struct ModuleIndex<'h> {
     pub(super) regions: Regions,
+    pub(super) source_regions: IdxVec<RegionId, SourceRegion>,
     /// Whether each arm of an `if` statement falls through, by the statement's condition.
     arms: SiteRows<[bool; 2]>,
     pub(super) type_slots: HashMap<(GenericOwner, crate::shapes::TypeName), usize>,
-    pub(super) external_uses: Vec<(TemplateId, LocalId)>,
+    external_uses: Vec<(TemplateId, LocalId)>,
     pub(super) expressions: super::plans::Expressions<'h>,
     pub(crate) views: IdxVec<TemplateId, TemplateView<'h>>,
     pub(super) functions: Vec<Option<TemplateId>>,
-    pub(super) literal_params: IdxVec<TemplateId, BitSet>,
     layouts: IdxVec<TemplateId, TemplateLayout>,
     pub(super) events: Vec<((TemplateId, ExprIdx), &'h Expr)>,
     promises: Pool<super::types::PromiseSpan, (ExprIdx, TemplateId, TemplateId)>,
@@ -398,13 +397,6 @@ impl<'h> ModuleIndex<'h> {
         })
     }
 
-    fn test_parameter(&mut self, owner: TemplateId, expr: &Expr) {
-        if let Expr::LocalGet(local) = expr
-            && let Some(i) = self.view(owner).params.iter().position(|p| p.id == *local)
-        {
-            self.literal_params[owner].insert(i);
-        }
-    }
     pub(crate) fn closure_owner(&self, t: TemplateId) -> Option<TemplateId> {
         self.layouts[t].closure_owner
     }
@@ -500,7 +492,6 @@ impl<'h> ModuleIndex<'h> {
         {
             view.argc = Some(hidden.id);
         }
-        self.literal_params.push(BitSet::default());
         self.layouts.push(TemplateLayout {
             exits: FALLTHROUGH,
             ..TemplateLayout::default()
@@ -627,7 +618,7 @@ impl<'h> ModuleIndex<'h> {
 
     fn record_region(&mut self, template: TemplateId, start: ExprIdx) -> RegionId {
         let sites = start..self.expressions.end();
-        self.regions.rows.push(SourceRegion { template, sites })
+        self.source_regions.push(SourceRegion { template, sites })
     }
 
     fn scan_stmts(
@@ -779,7 +770,14 @@ impl<'h> ModuleIndex<'h> {
                     cases,
                     ..
                 } => {
-                    self.test_parameter(owner, discriminant);
+                    if let Expr::LocalGet(id) = discriminant
+                        && let Some(local) = self.local_idx(*id)
+                    {
+                        let local = &mut self.locals.rows[local];
+                        if local.owner == owner && local.flags.contains(LocalFlags::PARAM) {
+                            local.flags.insert(LocalFlags::SWITCH_PARAMETER);
+                        }
+                    }
                     self.scan_expr(scan, discriminant, owner);
                     let mut branches = FALLTHROUGH;
                     let mut has_default = false;

@@ -405,7 +405,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         implicit: impl Iterator<Item = Value>,
         args: impl IntoIterator<Item = (&'s Expr, bool)>,
     ) -> Result<Vec<Value>> {
-        let (fixed, rest) = signature.parameters();
+        let program::CallParameters {
+            fixed,
+            rest,
+            argc,
+            class_environment,
+        } = signature.parameters();
         let rest_element = rest
             .map(|p| Self::rest_element_type(ctx, p.binding.carrier))
             .transpose()?;
@@ -454,7 +459,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                             let source = self.fit(ctx, source, ty)?;
                             self.emit(perry_mir::ArrayExtendOp::new(ctx, array, source), ctx);
                         }
-                        if signature.argc {
+                        if argc {
                             let len = self.array_length(ctx, source);
                             variable_count = Some(match variable_count {
                                 Some(prior) => self.binary(ctx, BinaryKind::Add, prior, len),
@@ -512,14 +517,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.emit_value(ArrayNewOp::new(ctx, element, rest_values), ctx)
             }));
         }
-        if signature.argc {
+        if argc {
             let fixed = self.number(ctx, known_count as f64);
             values.push(match variable_count {
                 Some(extra) => self.binary(ctx, BinaryKind::Add, fixed, extra),
                 None => fixed,
             });
         }
-        if let Some(id) = signature.class_environment {
+        if let Some(id) = class_environment {
             values.push(self.shared_class_environment(ctx, id.0)?);
         }
         Ok(values)

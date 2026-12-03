@@ -17,13 +17,16 @@ pub(super) struct ParamSig<'s> {
     /// Position before erasing function-valued arguments, including the implicit prefix.
     pub(super) position: usize,
     pub(super) origin: Parameter<'s>,
-    pub(super) is_rest: bool,
     pub(super) is_never: bool,
     pub(super) binding: BindingType,
     pub(super) base: BindingType,
 }
 
 impl<'s> ParamSig<'s> {
+    pub(super) fn is_rest(&self) -> bool {
+        matches!(self.origin, Parameter::Source(_, p) | Parameter::Capture(p, _) if p.is_rest)
+    }
+
     pub(super) fn class_capture(&self) -> bool {
         matches!(
             self.origin,
@@ -55,7 +58,6 @@ impl<'s> ParamSig<'s> {
             binding,
             base: binding,
             is_never,
-            is_rest: false,
         })
     }
 }
@@ -82,10 +84,15 @@ pub(super) struct Signature<'s> {
     pub(super) is_async: bool,
     pub(super) await_initialization: bool,
     pub(super) params: Vec<ParamSig<'s>>,
-    pub(super) argc: bool,
-    pub(super) class_environment: Option<crate::source::ClassId>,
     pub(super) returns_never: bool,
     pub(super) result: Option<BindingType>,
+}
+
+pub(super) struct CallParameters<'a, 's> {
+    pub(super) fixed: &'a [ParamSig<'s>],
+    pub(super) rest: Option<&'a ParamSig<'s>>,
+    pub(super) argc: bool,
+    pub(super) class_environment: Option<crate::source::ClassId>,
 }
 
 impl<'s> Signature<'s> {
@@ -94,8 +101,6 @@ impl<'s> Signature<'s> {
             name: identifier(&function.name)?,
             body: Body::Native(&function.body),
             await_initialization: false,
-            argc: false,
-            class_environment: None,
             returns_never: false,
             is_async: function.is_async,
             params: function
@@ -115,12 +120,26 @@ impl<'s> Signature<'s> {
         }
     }
 
-    pub(super) fn parameters(&self) -> (&[ParamSig<'_>], Option<&ParamSig<'_>>) {
-        let implicit = usize::from(self.argc) + usize::from(self.class_environment.is_some());
-        let params = &self.params[..self.params.len() - implicit];
-        match params.split_last() {
-            Some((last, fixed)) if last.is_rest => (fixed, Some(last)),
+    pub(super) fn parameters(&self) -> CallParameters<'_, 's> {
+        let (params, class_environment) = match self.params.split_last() {
+            Some((param, rest)) if let Parameter::ClassEnvironment(id) = param.origin => {
+                (rest, Some(id))
+            }
+            _ => (self.params.as_slice(), None),
+        };
+        let (params, argc) = match params.split_last() {
+            Some((param, rest)) if matches!(param.origin, Parameter::Count(_)) => (rest, true),
+            _ => (params, false),
+        };
+        let (fixed, rest) = match params.split_last() {
+            Some((last, fixed)) if last.is_rest() => (fixed, Some(last)),
             _ => (params, None),
+        };
+        CallParameters {
+            fixed,
+            rest,
+            argc,
+            class_environment,
         }
     }
 
@@ -129,7 +148,7 @@ impl<'s> Signature<'s> {
         prefix: usize,
         values: &[Value],
     ) -> impl Iterator<Item = Value> {
-        let (fixed, rest) = self.parameters();
+        let CallParameters { fixed, rest, .. } = self.parameters();
         let trailing = rest
             .and_then(|p| values.get(p.position - prefix..))
             .unwrap_or_default();
@@ -283,7 +302,6 @@ pub(crate) fn build_module<'r>(
             };
             params.push(ParamSig {
                 position: prefix + idx,
-                is_rest: param.is_rest && declaration.argc != Some(param.id),
                 origin: if declaration.argc == Some(param.id) {
                     Parameter::Count(param)
                 } else if let Some(index) = declaration.class_capture(param.id) {
@@ -296,9 +314,6 @@ pub(crate) fn build_module<'r>(
                 base,
             });
         }
-        let argc = params
-            .last()
-            .is_some_and(|p| matches!(p.origin, Parameter::Count(_)));
         let class_environment = declaration.class_environment().or_else(|| {
             let class = class.filter(|c| {
                 c.runtime_parent() || c.declaration.fields.iter().any(|f| f.key_expr.is_some())
@@ -348,8 +363,6 @@ pub(crate) fn build_module<'r>(
                 && declarations.has_top_level_await,
             name: identifier(&function.name)?,
             params,
-            argc,
-            class_environment,
             returns_never,
             result,
         });
@@ -404,8 +417,6 @@ pub(crate) fn build_module<'r>(
             is_async: !persistent || async_init,
             await_initialization: false,
             params: vec![],
-            argc: false,
-            class_environment: None,
             returns_never: false,
             result: (!persistent || async_init).then_some(settled),
         }];
@@ -416,8 +427,6 @@ pub(crate) fn build_module<'r>(
                 is_async: true,
                 await_initialization: async_init,
                 params: vec![],
-                argc: false,
-                class_environment: None,
                 returns_never: false,
                 result: Some(settled),
             });
