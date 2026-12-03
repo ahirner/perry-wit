@@ -43,11 +43,8 @@ struct Cursor {
     scalar_failed: bool,
 }
 impl Cursor {
-    fn text(&self) -> &'static str {
-        self.text
-    }
     fn reader(&self) -> Reader<'static> {
-        let mut reader = Reader::new(self.text());
+        let mut reader = Reader::new(self.text);
         reader.position = self.position;
         reader
     }
@@ -106,7 +103,7 @@ impl Cursor {
         if self.error.is_some() {
             return;
         }
-        match super::parse::skip(self.text(), self.position, self.containers.len()) {
+        match super::parse::skip(self.text, self.position, self.containers.len()) {
             Ok(end) => self.position = end,
             Err(error) => self.fail(error),
         }
@@ -116,7 +113,7 @@ impl Cursor {
             return core::ptr::null_mut();
         }
         match super::parse::pooled(
-            self.text(),
+            self.text,
             self.position,
             false,
             self.containers.len(),
@@ -125,7 +122,7 @@ impl Cursor {
         ) {
             Ok((value, end)) => {
                 self.position = end;
-                value as usize as *mut u8
+                value
             }
             Err(error) => {
                 self.fail(error);
@@ -358,7 +355,7 @@ pub(crate) unsafe extern "C" fn json_cursor_finish(value: u32, failed: u32) {
         }
     }
     if let Some(error) = c.error {
-        pool::raise_error(c.text(), error);
+        pool::raise_error(c.text, error);
     } else if failed != 0 {
         perry_rt_sys::raise_static!(
             runtime::TYPE_ERROR,

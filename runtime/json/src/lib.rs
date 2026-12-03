@@ -7,8 +7,7 @@ mod pool;
 mod reader;
 mod storage;
 
-const NODE_BYTES: usize = 32;
-const MAX_DEPTH: usize = 128;
+const MAX_DEPTH: usize = perry_rt_sys::json::MAX_DEPTH as usize;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Error {

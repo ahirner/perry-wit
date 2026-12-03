@@ -1,10 +1,9 @@
 use super::reader::Reader;
 use super::{
-    Error, MAX_DEPTH, NODE_BYTES,
+    Error, MAX_DEPTH,
     storage::{Depth, GraphStorage, Skip},
 };
 use arrayvec::ArrayVec;
-use perry_rt_sys::json::{address, kind};
 
 pub(super) fn skip(input: &str, start: usize, initial_depth: usize) -> Result<usize, Error> {
     let mut reader = Reader::new(input);
@@ -27,35 +26,29 @@ struct Parser<'a, S> {
 /// An array or object being parsed: its node, its depth and (objects) the key node of the
 /// member being parsed.
 #[derive(Clone, Copy)]
-struct Open {
-    node: usize,
+struct Open<N> {
+    node: N,
     depth: Depth,
-    key: usize,
-    object: bool,
+    key: Option<N>,
 }
 
 impl<S: GraphStorage> Parser<'_, S> {
     /// Iterative loop over values using a fixed-capacity stack of open containers so the
     /// linker can bound the shadow stack of programs that parse JSON.
-    fn document(&mut self, complete: bool) -> Result<usize, Error> {
-        let mut stack = ArrayVec::<Open, MAX_DEPTH>::new();
+    fn document(&mut self, complete: bool) -> Result<S::Node, Error> {
+        let mut stack = ArrayVec::<Open<S::Node>, MAX_DEPTH>::new();
         loop {
             let (mut node, opened) = self.value(self.initial_depth + stack.len())?;
             if let Some((object, depth)) = opened {
                 let end = if object { b'}' } else { b']' };
                 self.reader.whitespace();
                 if self.reader.peek() != Some(end) {
-                    let key = if object { self.key()? } else { 0 };
-                    stack.push(Open {
-                        node,
-                        depth,
-                        key,
-                        object,
-                    });
+                    let key = object.then(|| self.key()).transpose()?;
+                    stack.push(Open { node, depth, key });
                     continue;
                 }
                 self.reader.position += 1;
-                self.output.close(node, object, depth)?;
+                self.output.close(node, object, depth);
             }
             // `node` is complete: add it to its container, closing containers it ends.
             loop {
@@ -66,22 +59,21 @@ impl<S: GraphStorage> Parser<'_, S> {
                     }
                     return Ok(node);
                 };
-                self.output
-                    .add(open.node, open.object.then_some(open.key), node)?;
+                self.output.add(open.node, open.key, node);
                 self.reader.whitespace();
-                let end = if open.object { b'}' } else { b']' };
+                let end = if open.key.is_some() { b'}' } else { b']' };
                 if self.reader.peek() == Some(end) {
                     self.reader.position += 1;
                     let closed = *open;
                     stack.pop();
                     self.output
-                        .close(closed.node, closed.object, closed.depth)?;
+                        .close(closed.node, closed.key.is_some(), closed.depth);
                     node = closed.node;
                     continue;
                 }
                 self.reader.expect(b',')?;
-                if open.object {
-                    open.key = self.key()?;
+                if open.key.is_some() {
+                    open.key = Some(self.key()?);
                 }
                 break;
             }
@@ -89,7 +81,7 @@ impl<S: GraphStorage> Parser<'_, S> {
     }
 
     /// An object member's key and colon: the key's string node.
-    fn key(&mut self) -> Result<usize, Error> {
+    fn key(&mut self) -> Result<S::Node, Error> {
         self.reader.whitespace();
         let key = self.output.string(&mut self.reader)?;
         self.reader.whitespace();
@@ -100,49 +92,30 @@ impl<S: GraphStorage> Parser<'_, S> {
     /// Parse a scalar value, or open an array or object and consume its opening bracket so
     /// [Parser::document] can parse its members. Returns the node and, for a container,
     /// whether it is an object and its depth.
-    fn value(&mut self, depth: usize) -> Result<(usize, Option<(bool, Depth)>), Error> {
+    fn value(&mut self, depth: usize) -> Result<(S::Node, Option<(bool, Depth)>), Error> {
         self.reader.whitespace();
-        let Some(depth) = Depth::new(depth) else {
-            return Err(Error::Depth(self.reader.position));
-        };
-        match self.reader.peek() {
-            Some(b'"') => return Ok((self.output.string(&mut self.reader)?, None)),
+        let depth = Depth::new(depth).ok_or(Error::Depth(self.reader.position))?;
+        let node = match self.reader.peek() {
+            Some(b'"') => self.output.string(&mut self.reader)?,
             Some(open @ (b'[' | b'{')) => {
                 let object = open == b'{';
                 self.reader.position += 1;
-                return Ok((self.output.open(object, depth)?, Some((object, depth))));
+                return Ok((self.output.open(object, depth), Some((object, depth))));
             }
-            _ => {}
-        }
-        let node = self.output.reserve(NODE_BYTES, 8)?;
-        match self.reader.peek() {
             Some(b'n') => {
                 self.reader.keyword(b"null")?;
-                self.word(node, kind::NULL)?;
+                self.output.literal(None)
             }
-            Some(b't') | Some(b'f') => {
-                let truth = self.reader.peek() == Some(b't');
+            Some(byte @ (b't' | b'f')) => {
+                let truth = byte == b't';
                 self.reader
                     .keyword(if truth { b"true" } else { b"false" })?;
-                self.word(node, kind::BOOLEAN)?;
-                self.word(node + 8, u32::from(truth))?;
+                self.output.literal(Some(truth))
             }
-            Some(b'-' | b'0'..=b'9') => {
-                self.word(node, kind::NUMBER)?;
-                if S::STORE {
-                    let value = self.reader.numeric()?;
-                    self.output.write(node + 8, &value.to_le_bytes())?;
-                } else {
-                    self.reader.number()?;
-                }
-            }
+            Some(b'-' | b'0'..=b'9') => self.output.number(&mut self.reader)?,
             _ => return Err(Error::Syntax(self.reader.position)),
-        }
+        };
         Ok((node, None))
-    }
-
-    fn word(&mut self, position: usize, word: u32) -> Result<(), Error> {
-        self.output.write(position, &word.to_le_bytes())
     }
 }
 
@@ -153,7 +126,7 @@ pub(super) fn pooled(
     initial_depth: usize,
     residue: &mut super::pool::Residue,
     shapes: &mut super::pool::Shapes,
-) -> Result<(u32, usize), Error> {
+) -> Result<(*mut u8, usize), Error> {
     let mut reader = Reader::new(input);
     reader.position = start;
     let mut parser = Parser {
@@ -162,5 +135,5 @@ pub(super) fn pooled(
         output: super::pool::Pooled { residue, shapes },
     };
     let root = parser.document(complete)?;
-    Ok((address(root as *mut u8), parser.reader.position))
+    Ok((root, parser.reader.position))
 }

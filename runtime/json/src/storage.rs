@@ -17,45 +17,29 @@ impl Depth {
 /// Validation without storage, to skip a value.
 pub(super) struct Skip;
 
-/// Storage policy for the shared JSON graph traversal. Leaves (strings, numbers and literals)
-/// are reserved and written as nodes; arrays and objects are built through the container calls.
+/// The grammar produces traced nodes when building a graph and unit when skipping a value.
 pub(super) trait GraphStorage {
-    const STORE: bool;
-    fn reserve(&mut self, size: usize, alignment: usize) -> Result<usize, Error>;
-    fn write(&mut self, position: usize, bytes: &[u8]) -> Result<(), Error>;
-    fn string(&mut self, reader: &mut Reader<'_>) -> Result<usize, Error>;
-    /// Open an array or object at `depth`.
-    fn open(&mut self, object: bool, depth: Depth) -> Result<usize, Error>;
-    /// Add a parsed value to an open container: an object member also takes its key node.
-    fn add(&mut self, container: usize, key: Option<usize>, value: usize) -> Result<(), Error>;
-    /// Close a container opened at `depth`.
-    fn close(&mut self, container: usize, object: bool, depth: Depth) -> Result<(), Error>;
+    type Node: Copy;
+
+    fn literal(&mut self, value: Option<bool>) -> Self::Node;
+    fn number(&mut self, reader: &mut Reader<'_>) -> Result<Self::Node, Error>;
+    fn string(&mut self, reader: &mut Reader<'_>) -> Result<Self::Node, Error>;
+    fn open(&mut self, object: bool, depth: Depth) -> Self::Node;
+    fn add(&mut self, container: Self::Node, key: Option<Self::Node>, value: Self::Node);
+    fn close(&mut self, container: Self::Node, object: bool, depth: Depth);
 }
 
 impl GraphStorage for Skip {
-    const STORE: bool = false;
-    fn reserve(&mut self, _: usize, _: usize) -> Result<usize, Error> {
-        Ok(0)
-    }
+    type Node = ();
 
-    fn write(&mut self, _: usize, _: &[u8]) -> Result<(), Error> {
-        Ok(())
+    fn literal(&mut self, _: Option<bool>) {}
+    fn number(&mut self, reader: &mut Reader<'_>) -> Result<(), Error> {
+        reader.number()
     }
-
-    fn string(&mut self, reader: &mut Reader<'_>) -> Result<usize, Error> {
-        reader.string::<false>(|_| Ok(()))?;
-        Ok(0)
+    fn string(&mut self, reader: &mut Reader<'_>) -> Result<(), Error> {
+        reader.string::<false>(|_| Ok(())).map(|_| ())
     }
-
-    fn open(&mut self, _: bool, _: Depth) -> Result<usize, Error> {
-        Ok(0)
-    }
-
-    fn add(&mut self, _: usize, _: Option<usize>, _: usize) -> Result<(), Error> {
-        Ok(())
-    }
-
-    fn close(&mut self, _: usize, _: bool, _: Depth) -> Result<(), Error> {
-        Ok(())
-    }
+    fn open(&mut self, _: bool, _: Depth) {}
+    fn add(&mut self, _: (), _: Option<()>, _: ()) {}
+    fn close(&mut self, _: (), _: bool, _: Depth) {}
 }
