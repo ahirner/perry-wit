@@ -410,32 +410,27 @@ fn chain_blocks(ctx: &mut Context, function: &FuncOp) -> bool {
     let blocks: Vec<Ptr<BasicBlock>> = function.get_region(ctx).deref(ctx).iter(ctx).collect();
     let mut rewriter = IRRewriter::<DummyListener>::default();
     let mut cut = false;
-    for mut block in blocks {
-        loop {
-            let ops: Vec<Ptr<Operation>> = block.deref(ctx).iter(ctx).collect();
-            if ops.len() <= 2 * PIECE {
-                break;
-            }
-            // The cut keeps a piece before it and an operation after it, which is no CaughtOp.
-            let Some(before) = ops
-                .windows(2)
-                .skip(PIECE - 1)
-                .take(ops.len() - 1 - PIECE)
-                .find_map(|pair| match *pair {
-                    [before, after] if Operation::get_op::<CaughtOp>(after, ctx).is_none() => {
-                        Some(before)
-                    }
-                    _ => None,
-                })
+    for block in blocks {
+        let ops: Vec<_> = block.deref(ctx).iter(ctx).collect();
+        let mut remaining = ops.as_slice();
+        let mut cuts = Vec::new();
+        while remaining.len() > 2 * PIECE {
+            let Some(offset) = remaining[PIECE..remaining.len() - 1]
+                .iter()
+                .position(|&op| Operation::get_op::<CaughtOp>(op, ctx).is_none())
             else {
                 break;
             };
-            let after = OpInsertionPoint::AfterOperation(before);
-            let next = rewriter.split_block(ctx, block, after, None);
+            remaining = &remaining[PIECE + offset..];
+            cuts.push(remaining[0]);
+        }
+        // split_block moves the suffix. Cutting from the tail moves each original op once.
+        for first in cuts.into_iter().rev() {
+            let next =
+                rewriter.split_block(ctx, block, OpInsertionPoint::BeforeOperation(first), None);
             BrOp::new(ctx, next, vec![])
                 .get_operation()
                 .insert_at_back(block, ctx);
-            block = next;
             cut = true;
         }
     }
