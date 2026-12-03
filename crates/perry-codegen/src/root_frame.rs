@@ -18,16 +18,16 @@ use pliron::{
     operation::Operation,
     value::Value,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(crate) struct RootFrame {
-    /// The slot of each value that needs one, assigned while planning: the one map from values
-    /// to positions.
-    slots: HashMap<Value, Option<u32>>,
+    slots: HashMap<Value, u32>,
     size: u32,
     /// Slots that may hold a dead reference at the lowering position, in ascending order.
     stale: Vec<u32>,
+    /// Rooted last uses in the current block, with the next operation at the end.
+    last_uses: Vec<(usize, u32)>,
 }
 
 impl RootFrame {
@@ -44,41 +44,39 @@ impl RootFrame {
         let blocks: Vec<_> = pliron::graph::traversals::region::DFSTraversal::new(ctx, &region)
             .reverse_post_order()
             .collect();
-        let mut frame = Self::default();
+        let mut required = HashSet::new();
         for &block in &blocks {
             for op in block.deref(ctx).iter(ctx).filter(|&op| safe(op)) {
                 for value in live.before(op).values() {
-                    if !frame.slots.contains_key(&value) && rooted(value)? {
-                        frame.slots.insert(value, None);
+                    if !required.contains(&value) && rooted(value)? {
+                        required.insert(value);
                     }
                 }
             }
         }
-        if frame.slots.is_empty() {
+        let mut frame = Self::default();
+        if required.is_empty() {
             return Ok(frame);
         }
-        let (mut held, mut defined) = (Vec::new(), Vec::new());
+        let mut held = Vec::new();
         for &block in &blocks {
             // Block arguments are defined before the first op, and every block ends in one.
             let Some(first) = block.deref(ctx).get_head() else {
                 continue;
             };
-            defined.clear();
-            defined.extend(
-                block
-                    .deref(ctx)
-                    .arguments()
-                    .filter(|v| frame.slots.contains_key(v)),
-            );
-            frame.assign(live.before(first), &defined, &mut held)?;
-            for op in block.deref(ctx).iter(ctx) {
-                defined.clear();
-                defined.extend(
-                    op.deref(ctx)
-                        .results()
-                        .filter(|v| frame.slots.contains_key(v)),
-                );
-                frame.assign(live.after(op), &defined, &mut held)?;
+            let args = block.deref(ctx);
+            frame.assign(
+                live.before(first),
+                args.arguments().filter(|v| required.contains(v)),
+                &mut held,
+            )?;
+            for op in args.iter(ctx) {
+                let operation = op.deref(ctx);
+                frame.assign(
+                    live.after(op),
+                    operation.results().filter(|v| required.contains(v)),
+                    &mut held,
+                )?;
             }
         }
         Ok(frame)
@@ -90,13 +88,19 @@ impl RootFrame {
     }
 
     /// Give each of `defined` the lowest slot that no other value in `live` holds.
-    fn assign(&mut self, live: LiveSet<'_>, defined: &[Value], held: &mut Vec<bool>) -> Result<()> {
-        if defined.is_empty() {
+    fn assign(
+        &mut self,
+        live: LiveSet<'_>,
+        defined: impl Iterator<Item = Value>,
+        held: &mut Vec<bool>,
+    ) -> Result<()> {
+        let mut defined = defined.peekable();
+        if defined.peek().is_none() {
             return Ok(());
         }
         held.clear();
         held.resize(self.size as usize, false);
-        for value in live.values().filter(|value| !defined.contains(value)) {
+        for value in live.values() {
             if let Some(taken) = self
                 .slot(&value)
                 .and_then(|slot| held.get_mut(slot as usize))
@@ -104,17 +108,21 @@ impl RootFrame {
                 *taken = true;
             }
         }
-        for &value in defined {
-            let index = held.iter().position(|&taken| !taken).unwrap_or(held.len());
-            match held.get_mut(index) {
-                Some(taken) => *taken = true,
-                None => held.push(true),
-            }
-            let Ok(slot) = u32::try_from(index) else {
-                bail_internal!("a root frame exceeds {} slots", u32::MAX);
+        let mut available = (0..self.size)
+            .zip(held.iter())
+            .filter_map(|(slot, &taken)| (!taken).then_some(slot));
+        for value in defined {
+            let slot = if let Some(slot) = available.next() {
+                slot
+            } else {
+                let slot = self.size;
+                let Some(size) = self.size.checked_add(1) else {
+                    bail_internal!("a root frame exceeds {} slots", u32::MAX);
+                };
+                self.size = size;
+                slot
             };
-            self.size = self.size.max(slot + 1);
-            self.slots.insert(value, Some(slot));
+            self.slots.insert(value, slot);
         }
         Ok(())
     }
@@ -135,6 +143,12 @@ impl RootFrame {
         if self.slots.is_empty() {
             return;
         }
+        self.last_uses.clear();
+        self.last_uses.extend(
+            live.last_uses(block)
+                .filter_map(|(index, value)| Some((index, *self.slots.get(&value)?))),
+        );
+        self.last_uses.sort_unstable_by(|a, b| b.cmp(a));
         let entry = live.before(first);
         for predecessor in block.preds(ctx) {
             let Some(terminator) = predecessor.deref(ctx).get_tail() else {
@@ -152,7 +166,7 @@ impl RootFrame {
 
     /// The slot of `value`, if it needs one.
     pub(crate) fn slot(&self, value: &Value) -> Option<u32> {
-        self.slots.get(value).copied().flatten()
+        self.slots.get(value).copied()
     }
 
     /// `slot` now holds a live reference, just defined.
@@ -160,15 +174,10 @@ impl RootFrame {
         self.stale.retain(|&stale| stale != slot);
     }
 
-    /// After an op, at `after`: the references it used last leave stale slots.
-    pub(crate) fn retire(&mut self, after: LiveSet<'_>) {
-        if self.slots.is_empty() {
-            return;
-        }
-        for value in after.ending() {
-            if let Some(slot) = self.slot(&value) {
-                self.mark_stale(slot);
-            }
+    /// Mark the slots whose final use is at this operation.
+    pub(crate) fn retire(&mut self, index: usize) {
+        while let Some((_, slot)) = self.last_uses.pop_if(|(end, _)| *end == index) {
+            self.mark_stale(slot);
         }
     }
 

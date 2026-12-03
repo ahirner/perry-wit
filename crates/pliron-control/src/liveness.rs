@@ -38,14 +38,6 @@ impl<'a> LiveSet<'a> {
     pub fn contains(self, value: &Value) -> bool {
         self.values().any(|live| live == *value)
     }
-
-    /// Values whose last use in this block is at this position: after an operation, the
-    /// operands it uses last.
-    pub fn ending(self) -> impl Iterator<Item = Value> + 'a {
-        self.intervals
-            .iter()
-            .filter_map(move |(value, range)| (range.end == self.position).then_some(*value))
-    }
 }
 
 impl LiveValues {
@@ -54,6 +46,15 @@ impl LiveValues {
             intervals: &self.intervals[self.spans[block].clone()],
             position,
         }
+    }
+
+    /// Values that die in `block` paired with the zero-based operation index of their last use.
+    pub fn last_uses(&self, block: Ptr<BasicBlock>) -> impl Iterator<Item = (usize, Value)> + '_ {
+        let intervals = self.at(self.blocks[&block], 0).intervals;
+        intervals
+            .iter()
+            .filter(|(_, range)| range.end != u32::MAX)
+            .map(|(value, range)| ((range.end - 2) as usize, *value))
     }
 
     pub fn after(&self, operation: Ptr<Operation>) -> LiveSet<'_> {

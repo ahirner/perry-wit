@@ -17,7 +17,7 @@ use pliron::{
         types::FunctionType,
     },
     context::{Context, Ptr},
-    linked_list::ContainsLinkedList,
+    linked_list::{ContainsLinkedList, LinkedList},
     operation::Operation,
     region::Region,
     r#type::{TypeHandle, Typed},
@@ -175,27 +175,24 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
         for mir_block in mir_blocks {
             self.block = self.blocks[&mir_block];
             let args: Vec<_> = mir_block.deref(ctx).arguments().collect();
-            let ops: Vec<_> = mir_block.deref(ctx).iter(ctx).collect();
             self.root_frame.enter(ctx, live, mir_block);
             self.spill(ctx, &args)?;
             let mut index = 0;
-            while index < ops.len() {
-                let op = ops[index];
+            let mut next = mir_block.deref(ctx).get_head();
+            while let Some(op) = next {
+                next = op.deref(ctx).get_next();
                 if Operation::get_op::<perry_mir::AwaitOp>(op, ctx).is_some() {
                     self.clear_dead_frame_slots(ctx, live.before(op));
                 }
                 self.safe_point(ctx, op);
-                let terminator = index + 1 == ops.len();
+                let terminator = next.is_none();
                 if terminator {
                     // Leave the block with no stale root slot; its operands die here.
-                    self.root_frame.retire(live.after(op));
+                    self.root_frame.retire(index);
                     self.zero_stale_roots(ctx);
                 }
                 // `op; status = perry.caught`: route the exception of `op` to `status`.
-                let caught = ops
-                    .get(index + 1)
-                    .copied()
-                    .filter(|next| Operation::get_op::<CaughtOp>(*next, ctx).is_some());
+                let caught = next.filter(|&op| Operation::is_op::<CaughtOp>(op, ctx));
                 if caught.is_some() {
                     let mir_types: Vec<_> =
                         op.deref(ctx).results().map(|r| r.get_type(ctx)).collect();
@@ -231,13 +228,14 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
                     _ => None,
                 };
                 if !terminator {
-                    self.root_frame.retire(live.after(op));
+                    self.root_frame.retire(index);
                 }
                 self.spill(ctx, &results)?;
                 if let Some((caught, status)) = caught {
                     self.define(ctx, caught, status);
                     let results: Vec<_> = caught.deref(ctx).results().collect();
                     self.spill(ctx, &results)?;
+                    next = caught.deref(ctx).get_next();
                     index += 1;
                 }
                 index += 1;
