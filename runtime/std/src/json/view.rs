@@ -292,14 +292,31 @@ pub(super) unsafe fn record_storage(value: Json, create: bool) -> *mut u8 {
             return null_mut();
         }
         let origin = pointer(value, 8);
-        let graph = pointer(origin, record::JSON as usize);
-        if !graph.is_null() || !create {
-            return graph;
+        if !create {
+            return pointer(origin, record::JSON as usize);
         }
         let count = word(schema, 4);
-        let graph = order::order_graph(origin, field_table(schema, count), count);
-        set_word(origin, record::JSON as usize, address(graph));
-        graph
+        order::owned_graph(origin, field_table(schema, count), count)
+    }
+}
+
+/// Whether a record's graph member yields to its native slot: a member marked native, or a
+/// declared data member of a borrowed graph.
+pub(super) fn reads_natively(value: Json, key: Key, attributes: u32) -> bool {
+    use perry_rt_sys::json::member::{ACCESSOR, NATIVE_FIELD};
+    if attributes & NATIVE_FIELD != 0 {
+        return true;
+    }
+    let Key::String(name) = key else {
+        return false;
+    };
+    unsafe {
+        let (origin, schema) = (pointer(value, 8), pointer(value, 12));
+        let count = word(schema, 4);
+        attributes & ACCESSOR == 0
+            && word(schema, 0) == d::RECORD
+            && order::borrows(origin)
+            && order::lookup_field(field_table(schema, count), count, name) < count
     }
 }
 

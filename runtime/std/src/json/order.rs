@@ -43,11 +43,22 @@ pub(super) unsafe fn lookup_field(table: *const u32, count: u32, key: &[u8]) -> 
     unsafe { field_index(table, count, |name| key_cmp(key, name)) }
 }
 
+/// The record order of a record that borrows its graph from the value it was decoded from. Its
+/// declared data members read from native slots, and a write copies the graph first. Compact
+/// orders and order addresses never take this value.
+const BORROWED: u32 = u32::MAX;
+
+pub(super) unsafe fn borrows(native: *mut u8) -> bool {
+    unsafe { word(native, record::ORDER as usize) == BORROWED }
+}
+
+/// The compact order of a graph holding only declared enumerable data members. A borrowed graph
+/// leaves those members unmarked.
 unsafe fn packed_order(
     graph: *mut u8,
     table: *const u32,
     count: u32,
-    decoded: bool,
+    borrowed: bool,
 ) -> Option<u32> {
     unsafe {
         if graph.is_null() {
@@ -58,7 +69,7 @@ unsafe fn packed_order(
         }
         members(graph).try_fold(0, |order, (member, entry)| {
             let flags = entry.attributes;
-            if flags != (ENUMERABLE | NATIVE_FIELD) && !(decoded && flags == ENUMERABLE) {
+            if flags != (ENUMERABLE | NATIVE_FIELD) && !(borrowed && flags == ENUMERABLE) {
                 return None;
             }
             let key = string_bytes(object::key(graph, member));
@@ -68,38 +79,48 @@ unsafe fn packed_order(
     }
 }
 
-/// A decoded record owns its property graph. Declared data properties retain their
-/// positions and attributes, with their values supplied by the decoded native slots.
+/// A record decoded from a property object borrows its graph for key order and extra members.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_record_retain(
     native: *mut u8,
-    source: *mut u8,
+    graph: *mut u8,
     table: *const u32,
     count: u32,
 ) {
     unsafe {
-        if let Some(order) = packed_order(source, table, count, true) {
-            set_word(native, record::ORDER as usize, order);
-            set_word(native, record::JSON as usize, 0);
-            return;
-        }
-        let graph = object::copy(source);
-        for (member, entry) in members(source) {
-            let flags = entry.attributes;
-            if flags & (member::SYMBOL_KEY | member::ACCESSOR) == 0 {
-                let key = object::key(source, member);
-                if lookup_field(table, count, string_bytes(key)) < count {
-                    object::put(
-                        graph,
-                        Some(member),
-                        key,
-                        flags | NATIVE_FIELD,
-                        core::ptr::null_mut(),
-                    );
+        let (order, graph) = match packed_order(graph, table, count, true) {
+            Some(order) => (order, core::ptr::null_mut()),
+            None => (BORROWED, graph),
+        };
+        set_word(native, record::ORDER as usize, order);
+        set_word(native, record::JSON as usize, address(graph));
+    }
+}
+
+/// The graph a write may change. A borrowed graph is copied first, with its declared data
+/// members marked native.
+pub(super) unsafe fn owned_graph(native: *mut u8, table: *const u32, count: u32) -> *mut u8 {
+    unsafe {
+        let graph = order_graph(native, table, count);
+        let owned = if borrows(native) {
+            let owned = object::copy(graph);
+            for (member, entry) in members(graph) {
+                let flags = entry.attributes;
+                let key = object::key(graph, member);
+                if flags & (member::SYMBOL_KEY | member::ACCESSOR) == 0
+                    && lookup_field(table, count, string_bytes(key)) < count
+                {
+                    let native = flags | NATIVE_FIELD;
+                    object::put(owned, Some(member), key, native, core::ptr::null_mut());
                 }
             }
-        }
-        set_word(native, record::JSON as usize, address(graph));
+            set_word(native, record::ORDER as usize, 0);
+            owned
+        } else {
+            graph
+        };
+        set_word(native, record::JSON as usize, address(owned));
+        owned
     }
 }
 
@@ -193,7 +214,7 @@ pub(crate) unsafe extern "C" fn std_json_record_field(
         } else {
             native_member(graph, key);
         }
-        if let Some(order) = packed_order(graph, table, count, false) {
+        if let Some(order) = packed_order(graph, table, count, borrows(native)) {
             set_word(native, record::ORDER as usize, order);
             set_word(native, record::JSON as usize, 0);
         } else {

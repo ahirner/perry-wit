@@ -93,7 +93,7 @@ export function run() {
     const child = Object.create(row);
     if (child.x !== 42 || child.extra !== 2) return 19;
     Object.defineProperty(row, 'x', {value: 23});
-    if (child.x !== 23) return 20;
+    if (child.x !== 23 || child.extra !== 2) return 20;
     const tuple = JSON.parse<[number,number]>('[1,2]');
     if (Object.keys(tuple).join(',') !== '0,1') return 16;
     const partial = JSON.parse<{a:unknown,b:unknown}>('{"b":2}');
