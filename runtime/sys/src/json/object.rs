@@ -393,17 +393,15 @@ unsafe fn shift(entries: *mut u8, slots: *mut u8, from: usize, to: usize, moved:
 pub unsafe fn remove(object: *mut u8, member: Member) {
     unsafe {
         let layout = own_layout(object, 0);
-        let count = word(object, COUNT);
+        let last = word(object, COUNT) - 1;
+        let entries = layout.add(HEADER);
+        let slots = pointer(object, SLOTS);
         let at = member.0 as usize;
-        shift(
-            layout.add(HEADER),
-            pointer(object, SLOTS),
-            at + 1,
-            at,
-            count as usize - at - 1,
-        );
-        set_word(layout, 0, count - 1);
-        set_word(object, COUNT, count - 1);
+        shift(entries, slots, at + 1, at, last as usize - at);
+        set_word(entries, 8 * last as usize + 4, 0);
+        set_word(slots, 4 * last as usize, 0);
+        set_word(layout, 0, last);
+        set_word(object, COUNT, last);
     }
 }
 
