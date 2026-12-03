@@ -44,6 +44,9 @@ const _: () = {
 /// Slots of the first chunk. Each later chunk doubles, for up to eight doublings, and a larger
 /// frame gets a chunk of its own size.
 const FIRST_CHUNK: usize = 256;
+/// Chunks of a root stack: more slots than the guest's native stack has room for frames.
+const CHUNKS: usize = 24;
+
 /// Root slots in chunks that never move, so a frame's address stays valid while nested calls
 /// reserve more. Generated code reads the descriptor prefix: it reserves `[top, top + n)` in
 /// place when that range lies within `[bottom, limit)`, restores `top` to release, and calls
@@ -54,28 +57,60 @@ pub struct RootStack {
     top: *mut *mut u8,
     bottom: *mut *mut u8,
     limit: *mut *mut u8,
-    /// Chunks in stack order. Those beyond the one holding `top` wait for reuse.
-    chunks: Vec<Chunk>,
+    /// Chunks in stack order. Those beyond the one holding `top` hold no frames and no saved
+    /// marks, and wait for reuse.
+    chunks: [Chunk; CHUNKS],
 }
 
-/// One extra slot separates this chunk's end mark from any other chunk's start.
+/// The slots `[start, end)` of one allocation, or none yet. The allocation has one more slot
+/// past `end`, so no other chunk starts at `end` and each address lies in at most one chunk's
+/// `[start, end]`.
 struct Chunk {
-    slots: Vec<*mut u8>,
+    start: *mut *mut u8,
+    end: *mut *mut u8,
     /// End of the frames reserved here when a later chunk became current.
     frozen: *mut *mut u8,
 }
 
 impl Chunk {
-    fn start(&self) -> *mut *mut u8 {
-        self.slots.as_ptr().cast_mut()
-    }
+    const NONE: Self = Self {
+        start: ptr::null_mut(),
+        end: ptr::null_mut(),
+        frozen: ptr::null_mut(),
+    };
 
-    fn end(&self) -> *mut *mut u8 {
-        self.start().wrapping_add(self.slots.len() - 1)
+    fn capacity(&self) -> usize {
+        (self.end as usize - self.start as usize) / core::mem::size_of::<*mut u8>()
     }
 
     fn holds(&self, address: *mut *mut u8) -> bool {
-        self.start() <= address && address <= self.end()
+        self.start <= address && address <= self.end
+    }
+
+    /// Make this the chunk at stack position `index`, with room for at least `count` slots.
+    fn provide(&mut self, index: usize, count: usize) {
+        if count <= self.capacity() {
+            return;
+        }
+        let size = count.max(FIRST_CHUNK << index.min(8));
+        let start =
+            Box::leak(alloc::vec![ptr::null_mut(); size + 1].into_boxed_slice()).as_mut_ptr();
+        // The replaced chunk drops, which frees its slots.
+        *self = Self {
+            start,
+            end: start.wrapping_add(size),
+            frozen: start,
+        };
+    }
+}
+
+impl Drop for Chunk {
+    fn drop(&mut self) {
+        if !self.start.is_null() {
+            let slots = ptr::slice_from_raw_parts_mut(self.start, self.capacity() + 1);
+            // SAFETY: `provide` leaked these slots as a boxed slice.
+            drop(unsafe { Box::from_raw(slots) });
+        }
     }
 }
 
@@ -93,71 +128,58 @@ impl RootStack {
             top: ptr::null_mut(),
             bottom: ptr::null_mut(),
             limit: ptr::null_mut(),
-            chunks: Vec::new(),
+            chunks: [const { Chunk::NONE }; CHUNKS],
         }
     }
 
-    /// A mark may point at an empty chunk's start. Only chunks beyond the one holding
-    /// `top` can be replaced when a reservation needs more space.
+    /// Reserve `count` zeroed slots at `top`, or at the start of the next chunk when they do
+    /// not fit in the chunk holding `top`. That chunk keeps its slots even without frames,
+    /// since a saved mark may point at its start.
     fn frame(&mut self, count: u32) -> *mut *mut u8 {
         let count = count as usize;
         let top = self.top;
-        let (index, offset) = if top.is_null() {
-            (0, 0)
-        } else {
-            let (index, chunk) = self
-                .chunks
-                .iter_mut()
-                .enumerate()
-                .find(|(_, chunk)| chunk.holds(top))
-                .expect("root stack top outside its chunks");
-            // SAFETY: top lies within the chunk, including its extra slot.
-            let used = unsafe { top.offset_from_unsigned(chunk.start()) };
-            if count < chunk.slots.len() - used {
-                (index, used)
-            } else {
+        let holding = self
+            .chunks
+            .iter_mut()
+            .enumerate()
+            .find(|(_, chunk)| !top.is_null() && chunk.holds(top));
+        let (index, base) = match holding {
+            Some((index, chunk)) if top.wrapping_add(count) <= chunk.end => (index, Some(top)),
+            Some((index, chunk)) => {
                 chunk.frozen = top;
-                (index + 1, 0)
+                (index + 1, None)
+            }
+            None => {
+                assert!(top.is_null(), "root stack top outside its chunks");
+                (0, None)
             }
         };
-        if index == self.chunks.len() {
-            self.chunks.push(Chunk {
-                slots: Vec::new(),
-                frozen: ptr::null_mut(),
-            });
-        }
-        let chunk = &mut self.chunks[index];
-        if count >= chunk.slots.len() {
-            let size = count.max(FIRST_CHUNK << index.min(8));
-            chunk.slots = alloc::vec![ptr::null_mut(); size + 1];
-        }
-        let start = chunk.slots.as_mut_ptr();
-        let base = start.wrapping_add(offset);
-        // SAFETY: the count slots at base lie in the chunk.
+        let Some(chunk) = self.chunks.get_mut(index) else {
+            panic!("root stack exhausted");
+        };
+        let base = base.unwrap_or_else(|| {
+            chunk.provide(index, count);
+            chunk.start
+        });
+        // SAFETY: the `count` slots at `base` lie in the chunk.
         unsafe { ptr::write_bytes(base, 0, count) };
-        self.bottom = start;
-        self.limit = chunk.end();
+        self.bottom = chunk.start;
+        self.limit = chunk.end;
         self.top = base.wrapping_add(count);
         base
     }
 
+    /// Whether no frame holds a slot. A chunk that froze without frames below `top` reads as
+    /// holding one, which only defers task-end collection.
     fn is_empty(&self) -> bool {
-        if self.top.is_null() {
-            return true;
-        }
-        for chunk in &self.chunks {
-            if chunk.holds(self.top) {
-                return self.top == chunk.start();
-            }
-            if chunk.frozen != chunk.start() {
-                return false;
-            }
-        }
-        unreachable!("root stack top outside its chunks")
+        let [first, ..] = &self.chunks;
+        self.top.is_null() || self.top == first.start
     }
 
     /// Append the slots reserved since `mark`, an earlier `top`, to `roots`, bottom first; a
     /// null mark is the bottom of the stack.
+    // One copy serves every collector.
+    #[inline(never)]
     fn copy_since(&self, mark: *mut *mut u8, roots: &mut Vec<*mut u8>) {
         let top = self.top;
         let mut reached = mark.is_null();
@@ -166,9 +188,9 @@ impl RootStack {
                 let holding = chunk.holds(top);
                 let end = if holding { top } else { chunk.frozen };
                 let from = if reached {
-                    Some(chunk.start())
+                    Some(chunk.start)
                 } else {
-                    (chunk.start() <= mark && mark <= end).then_some(mark)
+                    (chunk.start <= mark && mark <= end).then_some(mark)
                 };
                 if let Some(from) = from {
                     reached = true;
@@ -572,8 +594,6 @@ mod tests {
         stack.copy_since(mark, &mut roots);
         assert_eq!(roots.len(), FIRST_CHUNK + 1);
         assert_eq!(roots[0], object);
-        stack.top = nested;
-        assert!(stack.is_empty());
         stack.top = mark;
         assert_eq!(stack.frame(1), mark);
         assert!(!stack.is_empty());
