@@ -325,40 +325,41 @@ unsafe fn own_layout(object: *mut u8, extra: u32) -> *mut u8 {
 /// # Safety
 /// `layout` holds `count` entries.
 unsafe fn position(layout: *mut u8, count: u32, key: Key) -> u32 {
-    let bits = |i: u32| unsafe { word(layout, HEADER + 8 * i as usize) };
+    if count == 0 {
+        return 0;
+    }
+    let entries = unsafe {
+        core::slice::from_raw_parts(layout.add(HEADER).cast::<[u32; 2]>(), count as usize)
+    };
     match key {
         Key::Symbol(_) => count,
         Key::String(bytes) => match super::array_index(bytes) {
-            Some(index) => (0..count)
-                .find(|&i| {
-                    bits(i) & INDEX == 0
-                        || unsafe {
-                            super::array_index(crate::bytes(pointer(
-                                layout,
-                                HEADER + 8 * i as usize + 4,
-                            )))
-                        }
-                        .is_some_and(|other| other > index)
-                })
-                .unwrap_or(count),
-            None => (0..count)
-                .find(|&i| bits(i) & member::SYMBOL_KEY != 0)
-                .unwrap_or(count),
+            Some(index) => entries.partition_point(|&[meta, key]| {
+                meta & INDEX != 0
+                    && unsafe { super::array_index(crate::bytes(super::node(key))) }
+                        .is_some_and(|other| other < index)
+            }) as u32,
+            None if entries[count as usize - 1][0] & member::SYMBOL_KEY == 0 => count,
+            None => entries.partition_point(|entry| entry[0] & member::SYMBOL_KEY == 0) as u32,
         },
     }
 }
 
-/// Insert a member at `at`, moving later members one place forward.
+/// Insert a member in property order, or append it for a parser that orders at close.
 ///
 /// # Safety
-/// `object` is a live object with at least `at` members, `key` is a live string or symbol,
+/// `object` is a live object, `key` is a live string or symbol,
 /// and `value` is a live node or null.
-unsafe fn insert(object: *mut u8, at: u32, key: *mut u8, attributes: u32, value: *mut u8) {
+unsafe fn insert(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8, append: bool) {
     unsafe {
         let layout = own_layout(object, 1);
         let count = word(object, COUNT);
         let name = Name::of(key);
-        let at = at as usize;
+        let at = if append {
+            count
+        } else {
+            position(layout, count, name.key)
+        } as usize;
         let entries = layout.add(HEADER);
         let slots = pointer(object, SLOTS);
         shift(entries, slots, at, at + 1, count as usize - at);
@@ -444,8 +445,7 @@ pub unsafe fn put(
                 set_slot(object, member, value);
             }
             None if follow(object, key, attributes, value).is_none() => {
-                let at = position(pointer(object, LAYOUT), word(object, COUNT), Key::of(key));
-                insert(object, at, key, attributes, value);
+                insert(object, key, attributes, value, false);
             }
             None => {}
         }
@@ -510,7 +510,7 @@ pub unsafe fn build(object: *mut u8, key: *mut u8, attributes: u32, value: *mut 
         if count < SMALL_OBJECT {
             put(object, find(object, Name::of(key)), key, attributes, value);
         } else {
-            insert(object, count, key, attributes, value);
+            insert(object, key, attributes, value, true);
         }
     }
 }
