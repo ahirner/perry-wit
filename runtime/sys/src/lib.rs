@@ -342,13 +342,6 @@ pub fn raise_string(kind: u32, message: *mut u8) {
     unsafe { imports::perry_raise(kind, message) }
 }
 
-/// Take and clear the pending runtime status when returning it directly to compiled code.
-#[allow(unused_unsafe)]
-pub fn take_status() -> u32 {
-    // SAFETY: the runtime owns the current task's status.
-    unsafe { imports::perry_status() }
-}
-
 /// Format `value` into `output` according to ECMAScript `Number::toString`, returning the byte length.
 pub fn number_format(value: f64, output: &mut [u8; 40]) -> usize {
     // SAFETY: the number helper writes at most 40 bytes.

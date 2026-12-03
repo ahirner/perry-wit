@@ -327,7 +327,10 @@ impl Roots {
             return token;
         }
         self.pins.push(held);
-        u32::try_from(self.pins.len()).expect("too many pins")
+        let Ok(token) = u32::try_from(self.pins.len()) else {
+            panic!("too many pins");
+        };
+        token
     }
 
     fn unpin(&mut self, token: u32) {
