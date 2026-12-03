@@ -129,8 +129,9 @@ fn oversized_functions_split_into_parts_with_their_behavior() -> Result<()> {
     let source = format!(
         "const table: number[] = [];
 for (let k = 0; k < 400; k++) table.push(k * 7 % 13);
+function run__part0(n: number): number {{ return n <= 0 ? 1 : run__part0(n - 1); }}
 export function run(n: number): number {{
-  let acc = 1;
+  let acc = run__part0(n % 3);
   for (let i = 0; i < n; i++) {{
     try {{ switch (i % 200) {{ {cases} }} }}
     catch (e) {{ acc = (acc + 7) % 1000003; }}

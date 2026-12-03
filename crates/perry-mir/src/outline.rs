@@ -37,7 +37,7 @@ use pliron::{
         dominance::compute_dominator_tree,
         walkers::{Direction, interruptible::walk_advance},
     },
-    identifier::{Identifier, Legaliser},
+    identifier::Identifier,
     irbuild::{
         IRStatus,
         cloning::{IrMapping, clone_blocks_into, clone_operation},
@@ -50,6 +50,7 @@ use pliron::{
     operation::Operation,
     pass::PassResult,
     result::Result,
+    symbol_table::SymbolTableCollection,
     r#type::{TypeHandle, Typed, TypedHandle},
     value::Value,
 };
@@ -77,11 +78,12 @@ pub(crate) fn split_functions(
     _: &mut pliron::pass::AnalysisManager,
 ) -> Result<PassResult> {
     let mut result = PassResult::default();
+    let mut symbols = SymbolTableCollection::new();
     for function in functions(root, ctx) {
         if is_atomic_construction(ctx, &function) || operations(ctx, &function).len() <= LIMIT {
             continue;
         }
-        if split(ctx, &function)? {
+        if split(ctx, &function, &mut symbols)? {
             result.ir_changed = IRStatus::Changed;
         }
     }
@@ -438,7 +440,11 @@ fn chain_blocks(ctx: &mut Context, function: &FuncOp) -> bool {
 }
 
 /// Split one function; whether it changed.
-fn split(ctx: &mut Context, function: &FuncOp) -> Result<bool> {
+fn split(
+    ctx: &mut Context,
+    function: &FuncOp,
+    symbols: &mut SymbolTableCollection,
+) -> Result<bool> {
     let chained = chain_blocks(ctx, function);
     let mut tree = Tree::of(ctx, function);
     let mut parts = Vec::new();
@@ -523,7 +529,8 @@ fn split(ctx: &mut Context, function: &FuncOp) -> Result<bool> {
     let name = function.get_symbol_name(ctx);
     // Deeper parts first: each leaves a stub inside any enclosing part.
     parts.sort_by_key(|part| Reverse(part.root));
-    for (number, part) in parts.into_iter().enumerate() {
+    let mut number = 0;
+    for part in parts {
         let blocks: Vec<Id> = part
             .roots()
             .flat_map(|root| tree.subtree(root))
@@ -549,8 +556,18 @@ fn split(ctx: &mut Context, function: &FuncOp) -> Result<bool> {
                 types
             }
         };
+        let callee = loop {
+            let candidate = Identifier::try_new(format!("{name}__part{number}"))?;
+            number += 1;
+            if symbols
+                .lookup_symbol_in_nearest_table(ctx, function.get_operation(), &candidate)
+                .is_none()
+            {
+                break candidate;
+            }
+        };
         let target = Target {
-            callee: Legaliser::default().legalise(&format!("{name}__part{number}")),
+            callee,
             results,
             leave: &part.leave,
         };
