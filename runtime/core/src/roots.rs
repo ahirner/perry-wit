@@ -5,6 +5,7 @@ use crate::instance::instance_state;
 use alloc::{boxed::Box, vec::Vec};
 use core::{
     cell::Cell,
+    mem::MaybeUninit,
     ptr::{self, NonNull},
 };
 
@@ -67,7 +68,8 @@ pub struct RootStack {
 
 /// The final slot separates adjacent allocations so each saved top belongs to exactly one chunk.
 struct Chunk {
-    slots: Box<[Cell<*mut u8>]>,
+    // Only the reserved prefix is initialized and traced.
+    slots: Box<[Cell<MaybeUninit<*mut u8>>]>,
     /// End of the frames reserved here when a later chunk became current.
     frozen: *mut *mut u8,
 }
@@ -76,7 +78,7 @@ impl Chunk {
     fn new(index: usize, count: usize) -> Self {
         let size = count.max(FIRST_CHUNK << index.min(8));
         Self {
-            slots: alloc::vec![Cell::new(ptr::null_mut()); size.saturating_add(1)]
+            slots: alloc::vec![Cell::new(MaybeUninit::uninit()); size.saturating_add(1)]
                 .into_boxed_slice(),
             frozen: ptr::null_mut(),
         }
@@ -154,20 +156,24 @@ impl RootStack {
         base
     }
 
-    /// Whether all chunks up to the restored top have zero occupied slots.
+    /// The reserved range in each chunk up to the restored top.
+    fn occupied(&self) -> impl Iterator<Item = (*mut *mut u8, *mut *mut u8)> {
+        let mut finished = self.top.is_null();
+        self.chunks.iter().map_while(move |entry| {
+            if finished {
+                return None;
+            }
+            let chunk = entry.as_ref()?;
+            finished = chunk.holds(self.top);
+            Some((
+                chunk.start(),
+                if finished { self.top } else { chunk.frozen },
+            ))
+        })
+    }
+
     fn is_empty(&self) -> bool {
-        if self.top.is_null() {
-            return true;
-        }
-        for chunk in self.chunks.iter().map_while(Option::as_ref) {
-            if chunk.holds(self.top) {
-                return self.top == chunk.start();
-            }
-            if chunk.frozen != chunk.start() {
-                return false;
-            }
-        }
-        false
+        self.occupied().all(|(start, end)| start == end)
     }
 
     /// Append the slots reserved since `mark`, an earlier `top`, to `roots`, bottom first; a
@@ -175,28 +181,18 @@ impl RootStack {
     // One copy serves every collector.
     #[inline(never)]
     fn copy_since(&self, mark: *mut *mut u8, roots: &mut Vec<*mut u8>) {
-        let top = self.top;
         let mut reached = mark.is_null();
-        if !top.is_null() {
-            for chunk in self.chunks.iter().map_while(Option::as_ref) {
-                let holding = chunk.holds(top);
-                let end = if holding { top } else { chunk.frozen };
-                let from = if reached {
-                    Some(chunk.start())
-                } else {
-                    (chunk.start() <= mark && mark <= end).then_some(mark)
-                };
-                if let Some(from) = from {
-                    reached = true;
-                    // SAFETY: a chunk up to the current one was current once, so its frames
-                    // end at `frozen`, or at `top` in the chunk holding it, and `mark` lies
-                    // within them.
-                    roots.extend_from_slice(unsafe { slots(from, end) });
-                }
-                if holding {
-                    break;
-                }
-            }
+        for (start, end) in self.occupied() {
+            let from = if reached {
+                start
+            } else if start <= mark && mark <= end {
+                reached = true;
+                mark
+            } else {
+                continue;
+            };
+            // SAFETY: this reserved range is initialized and contains `from`.
+            roots.extend_from_slice(unsafe { slots(from, end) });
         }
         assert!(reached, "root mark outside the reserved slots");
     }
