@@ -428,7 +428,8 @@ unsafe fn set_attributes(object: *mut u8, member: Member, attributes: u32) {
 /// when absent.
 ///
 /// # Safety
-/// As [insert], except that `object` may already have the member, as `prior`.
+/// `object` is a live object, `key` is a string or symbol and `prior` is its position if
+/// present. `value` is a live node or null.
 pub unsafe fn put(
     object: *mut u8,
     prior: Option<Member>,
@@ -522,6 +523,33 @@ struct ParsedMember {
     value: u32,
 }
 
+/// Iterative heapsort keeps the guest parser's scratch stack statically bounded.
+fn sort_members(members: &mut [ParsedMember]) {
+    if members.is_sorted_by_key(|member| member.order) {
+        return;
+    }
+    let sift = |heap: &mut [ParsedMember], mut root: usize| {
+        while 2 * root + 1 < heap.len() {
+            let mut child = 2 * root + 1;
+            if child + 1 < heap.len() && heap[child + 1].order > heap[child].order {
+                child += 1;
+            }
+            if heap[root].order >= heap[child].order {
+                break;
+            }
+            heap.swap(root, child);
+            root = child;
+        }
+    };
+    for root in (0..members.len() / 2).rev() {
+        sift(members, root);
+    }
+    for end in (1..members.len()).rev() {
+        members.swap(0, end);
+        sift(&mut members[..end], 0);
+    }
+}
+
 /// Compact a wide object's entries. The index maps equal UTF-8 keys to their first position.
 /// Array indices rank below every string position in the final enumeration order.
 ///
@@ -578,9 +606,7 @@ unsafe fn order_parsed(object: *mut u8, layout: *mut u8, count: u32) {
             }
         }
         let members = core::slice::from_raw_parts_mut(scratch, unique);
-        if !members.is_sorted_by_key(|member| member.order) {
-            members.sort_unstable_by_key(|member| member.order);
-        }
+        sort_members(members);
         for (i, member) in members.iter().enumerate() {
             set_word(layout, HEADER + 8 * i, member.meta);
             set_word(layout, HEADER + 8 * i + 4, member.key);
