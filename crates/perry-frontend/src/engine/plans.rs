@@ -3,7 +3,6 @@ use super::{
     solve::{SiteEntry, SiteResolution, Solved},
     types::{DeclaredId, IdxVec, InstanceId, LocalIdx, LocalPlanSpan, PlanSpan, Pool},
 };
-use crate::source::{BuiltinConstructor, ConstructorSites};
 use perry_hir::{ir::Expr, types::FuncId};
 use std::collections::HashMap;
 
@@ -66,7 +65,6 @@ pub(crate) struct Expressions<'h> {
     pub(super) static_fields: SiteRows<LocalIdx>,
     pub(super) literals: SiteRows<&'h [perry_hir::ir::ClassField]>,
     pub(super) controls: SiteRows<ExprIdx>,
-    constructors: SiteRows<BuiltinConstructor>,
     pub(super) tuple_positions: SiteRows<usize>,
     pub(super) annotations: SiteRows<super::types::Ty>,
     pub(super) receivers: SiteRows<crate::wit::MemberGroupId>,
@@ -118,13 +116,7 @@ impl<'h> Expressions<'h> {
         *self
             .sites
             .entry(std::ptr::from_ref(expr))
-            .or_insert_with(|| {
-                let site = self.source.push(SourcePlan::LowerHir);
-                if let Some(constructor) = crate::source::Constructors.constructor(expr) {
-                    self.constructors.set(site, constructor);
-                }
-                site
-            })
+            .or_insert_with(|| self.source.push(SourcePlan::LowerHir))
     }
 
     pub(super) fn declare(&mut self, site: ExprIdx, value: SiteResolution) {
@@ -151,18 +143,6 @@ impl<'h> Expressions<'h> {
 
     pub(super) fn index(&self, expr: &Expr) -> Option<ExprIdx> {
         self.sites.get(&std::ptr::from_ref(expr)).copied()
-    }
-}
-
-impl ConstructorSites for Expressions<'_> {
-    fn constructor(&self, expr: &Expr) -> Option<BuiltinConstructor> {
-        self.constructors.get(self.index(expr)?).copied()
-    }
-}
-
-impl ConstructorSites for super::InstancePlans<'_> {
-    fn constructor(&self, expr: &Expr) -> Option<BuiltinConstructor> {
-        self.decisions.expressions.constructor(expr)
     }
 }
 

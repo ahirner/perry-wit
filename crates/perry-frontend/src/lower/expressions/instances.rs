@@ -2,7 +2,7 @@
 use super::*;
 use crate::engine::solve::{SiteEntry, SiteResolution};
 use crate::engine::types::Ty;
-use crate::source::ConstructorSites;
+use crate::source::constructors;
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(in crate::lower) fn site(&self, expr: &Expr) -> Result<SiteEntry> {
@@ -142,12 +142,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         required: bool,
     ) -> Result<Option<Value>> {
         use SiteResolution::*;
-        let plans = &self.shapes.specialization.instances;
         let result = match (site, expr) {
             (Literal(value), _) => return self.source_operand(ctx, value, expected, required),
             (Regex(literal), _) => {
+                let args = constructors::regexp(expr);
                 if literal.is_none()
-                    && let Some(args) = plans.regexp(expr)
+                    && let Some(args) = args
                     && args.flags.is_none()
                     && let Some(pattern) = args.pattern
                 {
@@ -166,11 +166,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let literal = literal.ok_or_else(|| {
                     unsupported!("RegExp construction is unsupported; use a bounded regex literal")
                 })?;
-                for arg in plans
-                    .regexp(expr)
-                    .into_iter()
-                    .flat_map(|args| args.operands())
-                {
+                for arg in args.into_iter().flat_map(|args| args.operands()) {
                     self.effect(ctx, arg)?;
                 }
                 literal.parsed(ctx)?;

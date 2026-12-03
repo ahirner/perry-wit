@@ -125,7 +125,7 @@ pub(crate) fn lower<'s, 'r>(
         let unresolved = SyntaxContext::empty().apply_mark(unresolved);
         locations.collect(&ast);
         timers::check_imports(&ast, &locations)?;
-        crate::source::Constructors::bind(&mut ast, unresolved, &locations)?;
+        crate::source::constructors::bind(&mut ast, unresolved, &locations)?;
         streams::preserve_options(&mut ast, unresolved, &locations)?;
         Ok::<_, Diagnostic>((
             witnesses::resolve(&ast, &loaded.exports, world, &mut locations, unresolved)?,
@@ -238,7 +238,7 @@ pub(crate) fn is_import_initializer(callee: &Expr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::ConstructorSites;
+    use crate::source::constructors;
     use perry_hir::types::Type as HirType;
 
     #[test]
@@ -258,7 +258,7 @@ function builtin() { return new Set<string>(); }
             };
             if function.name == "builtin" {
                 assert!(matches!(
-                    crate::source::Constructors.collection(expr),
+                    constructors::collection(expr),
                     Some(crate::source::Constructor {
                         kind: crate::source::CollectionKind::Set,
                         types: [HirType::String],
@@ -267,7 +267,7 @@ function builtin() { return new Set<string>(); }
                     })
                 ));
             } else {
-                assert!(crate::source::Constructors.collection(expr).is_none());
+                assert!(constructors::collection(expr).is_none());
                 let args = match expr {
                     Expr::New { args, .. } | Expr::NewDynamic { args, .. } => args,
                     other => panic!("unexpected shadowed constructor: {other:?}"),

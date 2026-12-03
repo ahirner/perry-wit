@@ -8,7 +8,7 @@ use super::*;
 use crate::collections::Yield;
 use crate::lower::control_flow::Input;
 pub(super) use crate::source::CollectionKind;
-use crate::source::ConstructorSites;
+use crate::source::constructors;
 use perry_mir::RecordKind;
 
 mod keyed;
@@ -367,7 +367,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         expr: &'s Expr,
         expected: Option<TypeHandle>,
     ) -> Result<Option<Value>> {
-        if let Some(constructor) = self.shapes.specialization.instances.collection(expr) {
+        if let Some(constructor) = constructors::collection(expr) {
             return self
                 .new_collection(ctx, constructor.kind, constructor.init, expected)
                 .map(Some);

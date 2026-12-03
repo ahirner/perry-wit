@@ -9,7 +9,7 @@ use super::types::{
 };
 use crate::completion::FALLTHROUGH;
 use crate::hir_compat;
-use crate::source::{CallerKind, ConstructorSites, MemberKind};
+use crate::source::{CallerKind, MemberKind, constructors};
 use perry_hir::{
     ir::{Expr, Function, Param, Stmt},
     types::{FuncId, LocalId},
@@ -913,7 +913,7 @@ impl<'h> ModuleIndex<'h> {
                 .expressions
                 .annotations
                 .set(site, scan.types.intern_hir(scan.ctx, ty, true)),
-            _ if let Some(constructor) = self.expressions.collection(expr)
+            _ if let Some(constructor) = constructors::collection(expr)
                 && !constructor.types.is_empty() =>
             {
                 let args: Vec<_> = constructor
@@ -938,7 +938,7 @@ impl<'h> ModuleIndex<'h> {
             let literal = perry_mir::RegexLiteral::intern(scan.ctx, pattern.clone(), flags.clone());
             self.expressions
                 .declare(site, SiteResolution::Regex(Some(literal)));
-        } else if let Some(args) = self.expressions.regexp(expr) {
+        } else if let Some(args) = constructors::regexp(expr) {
             scan.regex_constructors.push((site, args));
         }
         match expr {

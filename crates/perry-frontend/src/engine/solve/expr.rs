@@ -2,7 +2,7 @@
 use super::*;
 use crate::engine::types::LocalStorage;
 use crate::methods::MethodResult;
-use crate::source::ConstructorSites;
+use crate::source::constructors;
 
 impl<'h, 'a> Solver<'h, 'a> {
     fn static_field_loc(&self, site: &Expr) -> Option<LocId> {
@@ -150,7 +150,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.eval_value(s, value);
         }
         if let Some(SiteResolution::Regex(literal)) = declared {
-            if let Some(args) = self.index.expressions.regexp(expr) {
+            if let Some(args) = constructors::regexp(expr) {
                 let mut operands = args.operands();
                 let pattern = operands
                     .next()
@@ -178,7 +178,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .unwrap_or_default();
             return Ok(self.types.regex(shape));
         }
-        if let Some(constructor) = self.index.expressions.collection(expr) {
+        if let Some(constructor) = constructors::collection(expr) {
             return self.eval_collection_constructor(s, expr, constructor);
         }
         if let Some(decision) = declared
