@@ -162,6 +162,9 @@ impl RootFrame {
 
     /// After an op, at `after`: the references it used last leave stale slots.
     pub(crate) fn retire(&mut self, after: LiveSet<'_>) {
+        if self.slots.is_empty() {
+            return;
+        }
         for value in after.ending() {
             if let Some(slot) = self.slot(&value) {
                 self.mark_stale(slot);
