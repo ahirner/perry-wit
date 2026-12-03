@@ -1,6 +1,7 @@
 //! Worklist monomorphization and storage-join solver over dense indices.
 use crate::source::{Arguments, MemberKind, SourceCall, SourceModule};
 mod array_layouts;
+mod arrays;
 mod callbacks;
 mod calls;
 mod escape;
