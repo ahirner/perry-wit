@@ -40,7 +40,7 @@
   (import "__perry_helper" "json_cursor_string" (func $cursor-string (param i32) (result i32)))
   (import "__perry_helper" "json_cursor_discard" (func $cursor-discard (param i32)))
   (import "__perry_helper" "json_cursor_value" (func $cursor-value (param i32) (result i32)))
-  (import "__perry_helper" "json_cursor_member" (func $cursor-member (param i32 i32) (result i32)))
+  (import "__perry_helper" "json_cursor_graph" (func $cursor-graph (param i32) (result i32)))
   (import "__perry_helper" "json_cursor_extra" (func $cursor-extra (param i32)))
   (import "__perry_helper" "json_cursor_record" (func $cursor-record (param i32 i32)))
   (import "__perry_helper" "json_cursor_tail" (func $cursor-tail (param i32 i32 i32) (result i32)))
@@ -545,7 +545,7 @@
                 drop local.set $failed local.set $bits
                 (local.set $cached (local.get $case)))
               (else
-                (local.set $residue (call $cursor-member (local.get $source) (local.get $residue)))
+                (call $cursor-extra (local.get $source))
                 (if (i32.eq (local.get $key) (i32.const 1))
                   (then (local.set $cached (i32.const 0)) (local.set $bits (i64.const 0)) (local.set $failed (i32.const 0))))))))
         (br_if $close (i32.eq (call $cursor-byte (local.get $source)) (i32.const 125)))
@@ -569,6 +569,7 @@
                     drop local.set $failed local.set $bits)))))
           (else (local.set $bits (i64.const 0)) (local.set $failed (i32.const 0)))))
       (else (local.set $failed (i32.const 1))))
+    (local.set $residue (call $cursor-graph (local.get $source)))
     (call $cursor-consume (local.get $source) (i32.const 125))
     @input.END_CURSOR@
     @input.IMMEDIATE@

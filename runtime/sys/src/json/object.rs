@@ -348,20 +348,17 @@ unsafe fn position(layout: *mut u8, count: u32, key: Key) -> u32 {
     }
 }
 
-/// Add a member that `object` does not have yet, in property order.
+/// Insert a member at `at`, moving later members one place forward.
 ///
 /// # Safety
-/// `object` is a live `OBJECT` node without a member named by `key`, a live `STRING` or `SYMBOL`
-/// node; `value` is a live node or null.
-unsafe fn insert(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8) {
+/// `object` is a live object with at least `at` members, `key` is a live string or symbol,
+/// and `value` is a live node or null.
+unsafe fn insert(object: *mut u8, at: u32, key: *mut u8, attributes: u32, value: *mut u8) {
     unsafe {
-        if follow(object, key, attributes, value).is_some() {
-            return;
-        }
         let layout = own_layout(object, 1);
         let count = word(object, COUNT);
         let name = Name::of(key);
-        let at = position(layout, count, name.key) as usize;
+        let at = at as usize;
         let entries = layout.add(HEADER);
         let slots = pointer(object, SLOTS);
         shift(entries, slots, at, at + 1, count as usize - at);
@@ -445,7 +442,11 @@ pub unsafe fn put(
                 set_attributes(object, member, attributes);
                 set_slot(object, member, value);
             }
-            None => insert(object, key, attributes, value),
+            None if follow(object, key, attributes, value).is_none() => {
+                let at = position(pointer(object, LAYOUT), word(object, COUNT), Key::of(key));
+                insert(object, at, key, attributes, value);
+            }
+            None => {}
         }
     }
 }
@@ -492,16 +493,122 @@ unsafe fn follow(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8)
     }
 }
 
-/// Set a member of an object begun with [building]: the archetype's next key with the same
-/// attributes only fills its slot, and any other key gives the object its own layout.
-///
+/// Small objects stay ordered as they are built. Larger parsed objects append any unmatched
+/// keys and resolve their order and duplicates together at the closing brace.
+const SMALL_OBJECT: u32 = 16;
+
 /// # Safety
-/// As [put]; an object following an archetype is unfinished.
+/// `object` is an unpublished parser object, `key` is a string and `value` is a node or null.
+/// The parser must call [finish_parsed] before exposing the object's members.
 pub unsafe fn build(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8) {
     unsafe {
-        if follow(object, key, attributes, value).is_none() {
-            put(object, find(object, Name::of(key)), key, attributes, value);
+        if follow(object, key, attributes, value).is_some() {
+            return;
         }
+        let count = word(object, COUNT);
+        if count < SMALL_OBJECT {
+            put(object, find(object, Name::of(key)), key, attributes, value);
+        } else {
+            insert(object, count, key, attributes, value);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ParsedMember {
+    order: u64,
+    key: u32,
+    meta: u32,
+    value: u32,
+}
+
+/// Compact a wide object's entries. The index maps equal UTF-8 keys to their first position.
+/// Array indices rank below every string position in the final enumeration order.
+///
+/// # Safety
+/// `layout` is the private layout of a parser object, with `count` initialized entries.
+unsafe fn order_parsed(object: *mut u8, layout: *mut u8, count: u32) {
+    unsafe {
+        let buckets = (count * 2).next_power_of_two() as usize;
+        let size = (count as usize)
+            .checked_mul(size_of::<ParsedMember>())
+            .and_then(|bytes| bytes.checked_add(buckets * 4))
+            .and_then(|bytes| u32::try_from(bytes).ok())
+            .expect("JSON object too large");
+        // Scratch contains only integers and no collection runs inside a parse.
+        let scratch = crate::alloc(size).cast::<ParsedMember>();
+        let table = scratch.add(count as usize).cast::<u32>();
+        core::ptr::write_bytes(table, 0, buckets);
+        let table = core::slice::from_raw_parts_mut(table, buckets);
+        let slots = pointer(object, SLOTS);
+        let mut unique = 0usize;
+        for i in 0..count as usize {
+            let at = HEADER + 8 * i;
+            let key = pointer(layout, at + 4);
+            let name = crate::bytes(key);
+            let hash = name.iter().fold(0x811c_9dc5u32, |hash, &byte| {
+                (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+            });
+            let mut bucket = hash as usize & (buckets - 1);
+            let value = word(slots, 4 * i);
+            let meta = word(layout, at);
+            loop {
+                let found = table[bucket];
+                if found == 0 {
+                    let order = super::array_index(name).map_or((1u64 << 32) + i as u64, u64::from);
+                    scratch.add(unique).write(ParsedMember {
+                        order,
+                        key: address(key),
+                        meta,
+                        value,
+                    });
+                    unique += 1;
+                    table[bucket] = unique as u32;
+                    break;
+                }
+                let previous = &mut *scratch.add(found as usize - 1);
+                if crate::bytes(super::node(previous.key)) == name {
+                    previous.value = value;
+                    // Keep the new key and its matching atom and attribute bits.
+                    previous.key = address(key);
+                    previous.meta = meta;
+                    break;
+                }
+                bucket = (bucket + 1) & (buckets - 1);
+            }
+        }
+        let members = core::slice::from_raw_parts_mut(scratch, unique);
+        if !members.is_sorted_by_key(|member| member.order) {
+            members.sort_unstable_by_key(|member| member.order);
+        }
+        for (i, member) in members.iter().enumerate() {
+            set_word(layout, HEADER + 8 * i, member.meta);
+            set_word(layout, HEADER + 8 * i + 4, member.key);
+            set_word(slots, 4 * i, member.value);
+        }
+        core::ptr::write_bytes(
+            layout.add(HEADER + 8 * unique),
+            0,
+            8 * (count as usize - unique),
+        );
+        core::ptr::write_bytes(slots.add(4 * unique), 0, 4 * (count as usize - unique));
+        set_word(layout, 0, unique as u32);
+        set_word(object, COUNT, unique as u32);
+    }
+}
+
+/// Finish a parsed object and return its canonical layout for subsequent siblings.
+///
+/// # Safety
+/// `object` was populated exclusively through [build].
+pub unsafe fn finish_parsed(object: *mut u8) -> *mut u8 {
+    unsafe {
+        let count = word(object, COUNT);
+        let layout = pointer(object, LAYOUT);
+        if count > SMALL_OBJECT && word(layout, 8) & SHARED == 0 {
+            order_parsed(object, layout, count);
+        }
+        finish(object)
     }
 }
 

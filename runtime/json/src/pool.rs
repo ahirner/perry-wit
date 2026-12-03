@@ -241,7 +241,7 @@ impl GraphStorage for Pooled<'_> {
         // SAFETY: as in `add`.
         unsafe {
             if object {
-                shape.archetype = object::finish(container as *mut u8);
+                shape.archetype = object::finish_parsed(container as *mut u8);
             } else {
                 shape.length = object::length(container as *mut u8);
             }

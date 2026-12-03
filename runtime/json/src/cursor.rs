@@ -298,37 +298,44 @@ pub(crate) unsafe extern "C" fn json_cursor_key(
 /// Consume an undeclared record member into its frame's ordered graph.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_extra(value: u32) {
-    let graph = unsafe { cursor(value) }
-        .containers
-        .last()
-        .expect("record frame")
-        .graph;
-    let graph = unsafe { json_cursor_member(value, graph) };
-    unsafe { cursor(value) }
-        .containers
-        .last_mut()
-        .expect("record frame")
-        .graph = graph as usize as *mut u8;
+    let c = unsafe { cursor(value) };
+    let key = c.key;
+    let item = c.value();
+    if c.error.is_some() {
+        return;
+    }
+    let key = pool::json_text(key.expect("successful current member key"), &mut c.residue);
+    let frame = c.containers.last_mut().expect("object frame");
+    if frame.graph.is_null() {
+        frame.graph = object::new_object(core::ptr::null_mut());
+    }
+    unsafe { object::build(frame.graph, key, member::ENUMERABLE, item) };
 }
 
-/// Transfer metadata before the closing brace pops this record's frame. A finished graph's
-/// layout is the archetype of the next record graph in the same container.
+/// Finish this record or variant's extra properties before its closing brace pops the frame.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn json_cursor_graph(value: u32) -> *mut u8 {
+    let c = unsafe { cursor(value) };
+    let (frame, outer) = c.containers.split_last_mut().expect("object frame");
+    if !frame.graph.is_null() {
+        let archetype = unsafe { object::finish_parsed(frame.graph) };
+        if let Some(up) = outer.last_mut() {
+            up.archetype = archetype;
+        }
+    }
+    frame.graph
+}
+
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_record(value: u32, native: *mut u8) {
-    let c = unsafe { cursor(value) };
-    let (frame, outer) = c.containers.split_last_mut().expect("record frame");
     unsafe {
-        if !frame.graph.is_null() {
-            let archetype = object::finish(frame.graph);
-            if let Some(up) = outer.last_mut() {
-                up.archetype = archetype;
-            }
-        }
+        let graph = json_cursor_graph(value);
+        let frame = cursor(value).containers.last().expect("record frame");
         set_word(native, runtime::layout::record::ORDER as usize, frame.order);
         set_word(
             native,
             runtime::layout::record::JSON as usize,
-            frame.graph as usize as u32,
+            graph as usize as u32,
         );
     }
 }
@@ -339,24 +346,6 @@ pub(crate) unsafe extern "C" fn json_cursor_value(value: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_discard(value: u32) {
     unsafe { cursor(value) }.discard();
-}
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn json_cursor_member(value: u32, graph: *mut u8) -> u32 {
-    let c = unsafe { cursor(value) };
-    let key = c.key;
-    let item = c.value();
-    if c.error.is_some() {
-        return graph as usize as u32;
-    }
-    let key = pool::json_text(key.expect("successful current member key"), &mut c.residue);
-    let graph = if graph.is_null() {
-        object::new_object(core::ptr::null_mut())
-    } else {
-        graph
-    };
-    // The cursor owns this unpublished graph; a repeated key keeps its last value.
-    unsafe { object::build(graph, key, member::ENUMERABLE, item) };
-    graph as usize as u32
 }
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_finish(value: u32, failed: u32) {

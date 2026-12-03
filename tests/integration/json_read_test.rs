@@ -625,6 +625,29 @@ export function write() {{ const rows=JSON.parse({input});let size=0;for(let i=0
 }
 
 #[test]
+fn parsing_distinct_object_keys_scales_with_width() {
+    let parse = |count| {
+        let members = (0..count)
+            .map(|i| format!(r#""key{i}":{i}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let source = format!(
+            "export function run() {{ const row: any = JSON.parse('{{{members}}}'); return row.key255; }}"
+        );
+        let mut program = Program::checked(&source, "wide-object.ts");
+        let (result, fuel) = program.call("run", &[]);
+        assert_eq!(result[0].unwrap_f64(), 255.0);
+        fuel
+    };
+    let small = parse(256);
+    let large = parse(1024);
+    assert!(
+        large < small * 6,
+        "256 keys used {small} fuel, 1024 used {large}"
+    );
+}
+
+#[test]
 fn immutable_json_lookup_preserves_duplicates_keys_and_copied_container_owners() {
     let members = (0..40)
         .map(|i| format!("\"k{i}\":{i}"))
