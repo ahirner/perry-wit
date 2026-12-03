@@ -415,6 +415,13 @@ export function scalar(n:number) {
  if(n===0 && saved!==42 || n===1 && saved!=='é' || n===2 && saved!=='')return 1;
  return 0;
 }
+export function remove(n:number):number {
+ saved=JSON.parse('{}');
+ const key='x'.repeat(n);
+ saved[key]=new Uint8Array(n);
+ delete saved[key];
+ return Object.keys(saved).length;
+}
 "#;
     let mut program = Program::checked(source, "retained-json.ts");
     program.stress_collection(true);
@@ -434,6 +441,11 @@ export function scalar(n:number) {
             "scalar graphs must release unused input storage"
         );
     }
+    assert_eq!(program.throwing("remove", 32768.0), (0.0, 0));
+    assert!(
+        program.counter(Counter::LiveBytes) < 4096,
+        "an empty object must release its deleted key and value"
+    );
     assert_eq!(program.counter(Counter::Roots), 0);
     assert_eq!(program.counter(Counter::Pins), 0);
     assert!(program.memory_bytes() <= 1024 * 1024);
