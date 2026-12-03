@@ -339,8 +339,12 @@ unsafe fn position(layout: *mut u8, count: u32, key: Key) -> u32 {
                     && unsafe { super::array_index(crate::bytes(super::node(key))) }
                         .is_some_and(|other| other < index)
             }) as u32,
-            None if entries[count as usize - 1][0] & member::SYMBOL_KEY == 0 => count,
-            None => entries.partition_point(|entry| entry[0] & member::SYMBOL_KEY == 0) as u32,
+            None => match entries.last() {
+                Some(&[meta, _]) if meta & member::SYMBOL_KEY != 0 => {
+                    entries.partition_point(|&[meta, _]| meta & member::SYMBOL_KEY == 0) as u32
+                }
+                _ => count,
+            },
         },
     }
 }
@@ -515,109 +519,136 @@ pub unsafe fn build(object: *mut u8, key: *mut u8, attributes: u32, value: *mut 
     }
 }
 
+/// A member of a wide parsed object while the closing brace orders it. Its rank is first its
+/// position, then its rank in property order.
 #[derive(Clone, Copy)]
 struct ParsedMember {
-    order: u64,
+    rank: u32,
     key: u32,
     meta: u32,
     value: u32,
 }
 
-/// Iterative heapsort keeps the guest parser's scratch stack statically bounded.
-fn sort_members(members: &mut [ParsedMember]) {
-    if members.is_sorted_by_key(|member| member.order) {
-        return;
+/// An order of parsed members.
+#[derive(Clone, Copy)]
+enum Sort {
+    /// Equal keys together, the first occurrence first.
+    ByKey,
+    /// Property order: array indices ascending, then string keys in creation order.
+    Property,
+}
+
+impl ParsedMember {
+    fn key(&self) -> &'static [u8] {
+        // SAFETY: a parsed member's key is a live string node.
+        unsafe { crate::bytes(super::node(self.key)) }
     }
-    let sift = |heap: &mut [ParsedMember], mut root: usize| {
-        while 2 * root + 1 < heap.len() {
-            let mut child = 2 * root + 1;
-            if child + 1 < heap.len() && heap[child + 1].order > heap[child].order {
-                child += 1;
+
+    // One copy serves both orders.
+    #[inline(never)]
+    fn before(&self, other: &Self, sort: Sort) -> bool {
+        match sort {
+            Sort::ByKey => (self.key(), self.rank) < (other.key(), other.rank),
+            Sort::Property => {
+                (self.meta & INDEX == 0, self.rank) < (other.meta & INDEX == 0, other.rank)
             }
-            if heap[root].order >= heap[child].order {
-                break;
-            }
-            heap.swap(root, child);
-            root = child;
         }
-    };
-    for root in (0..members.len() / 2).rev() {
-        sift(members, root);
-    }
-    for end in (1..members.len()).rev() {
-        members.swap(0, end);
-        sift(&mut members[..end], 0);
     }
 }
 
-/// Compact a wide object's entries. The index maps equal UTF-8 keys to their first position.
-/// Array indices rank below every string position in the final enumeration order.
+/// Move the member at `root` down until no child sorts after it. Both heapsort passes share
+/// one copy.
+#[inline(never)]
+fn sift(heap: &mut [ParsedMember], mut root: usize, sort: Sort) {
+    loop {
+        let left = 2 * root + 1;
+        let child = match (heap.get(left), heap.get(left + 1)) {
+            (Some(first), Some(second)) if first.before(second, sort) => left + 1,
+            (Some(_), _) => left,
+            (None, _) => return,
+        };
+        match (heap.get(root), heap.get(child)) {
+            (Some(parent), Some(larger)) if parent.before(larger, sort) => heap.swap(root, child),
+            _ => return,
+        }
+        root = child;
+    }
+}
+
+/// Heapsort keeps the guest parser's stack use bounded.
+fn heapsort(members: &mut [ParsedMember], sort: Sort) {
+    for root in (0..members.len() / 2).rev() {
+        sift(members, root, sort);
+    }
+    for end in (1..members.len()).rev() {
+        members.swap(0, end);
+        if let Some(heap) = members.get_mut(..end) {
+            sift(heap, 0, sort);
+        }
+    }
+}
+
+/// Merge a wide object's repeated keys and put its members in property order. Sorting by key
+/// brings repeats together, and each keeps its first position with its last key and value.
 ///
 /// # Safety
 /// `layout` is the private layout of a parser object, with `count` initialized entries.
 unsafe fn order_parsed(object: *mut u8, layout: *mut u8, count: u32) {
     unsafe {
-        let buckets = (count * 2).next_power_of_two() as usize;
-        let size = (count as usize)
-            .checked_mul(size_of::<ParsedMember>())
-            .and_then(|bytes| bytes.checked_add(buckets * 4))
-            .and_then(|bytes| u32::try_from(bytes).ok())
-            .expect("JSON object too large");
-        // Scratch contains only integers and no collection runs inside a parse.
+        let Some(size) = count.checked_mul(size_of::<ParsedMember>() as u32) else {
+            panic!("JSON object too large");
+        };
+        // Scratch holds integers only, and no collection runs inside a parse.
         let scratch = crate::alloc(size).cast::<ParsedMember>();
-        let table = scratch.add(count as usize).cast::<u32>();
-        core::ptr::write_bytes(table, 0, buckets);
-        let table = core::slice::from_raw_parts_mut(table, buckets);
         let slots = pointer(object, SLOTS);
-        let mut unique = 0usize;
-        for i in 0..count as usize {
-            let at = HEADER + 8 * i;
-            let key = pointer(layout, at + 4);
-            let name = crate::bytes(key);
-            let hash = name.iter().fold(0x811c_9dc5u32, |hash, &byte| {
-                (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        for i in 0..count {
+            let at = HEADER + 8 * i as usize;
+            scratch.add(i as usize).write(ParsedMember {
+                rank: i,
+                key: word(layout, at + 4),
+                meta: word(layout, at),
+                value: word(slots, 4 * i as usize),
             });
-            let mut bucket = hash as usize & (buckets - 1);
-            let value = word(slots, 4 * i);
-            let meta = word(layout, at);
-            loop {
-                let found = table[bucket];
-                if found == 0 {
-                    let order = super::array_index(name).map_or((1u64 << 32) + i as u64, u64::from);
-                    scratch.add(unique).write(ParsedMember {
-                        order,
-                        key: address(key),
-                        meta,
-                        value,
-                    });
+        }
+        let members = core::slice::from_raw_parts_mut(scratch, count as usize);
+        heapsort(members, Sort::ByKey);
+        let mut unique = 0usize;
+        for read in 0..members.len() {
+            let Some(&member) = members.get(read) else {
+                break;
+            };
+            match unique.checked_sub(1).and_then(|last| members.get_mut(last)) {
+                Some(kept) if kept.key() == member.key() => {
+                    *kept = ParsedMember {
+                        rank: kept.rank,
+                        ..member
+                    };
+                }
+                _ => {
+                    if let Some(kept) = members.get_mut(unique) {
+                        *kept = member;
+                    }
                     unique += 1;
-                    table[bucket] = unique as u32;
-                    break;
                 }
-                let previous = &mut *scratch.add(found as usize - 1);
-                if crate::bytes(super::node(previous.key)) == name {
-                    previous.value = value;
-                    // Keep the new key and its matching atom and attribute bits.
-                    previous.key = address(key);
-                    previous.meta = meta;
-                    break;
-                }
-                bucket = (bucket + 1) & (buckets - 1);
             }
         }
         let members = core::slice::from_raw_parts_mut(scratch, unique);
-        sort_members(members);
+        for member in members.iter_mut() {
+            if member.meta & INDEX != 0
+                && let Some(index) = super::array_index(member.key())
+            {
+                member.rank = index;
+            }
+        }
+        heapsort(members, Sort::Property);
         for (i, member) in members.iter().enumerate() {
             set_word(layout, HEADER + 8 * i, member.meta);
             set_word(layout, HEADER + 8 * i + 4, member.key);
             set_word(slots, 4 * i, member.value);
         }
-        core::ptr::write_bytes(
-            layout.add(HEADER + 8 * unique),
-            0,
-            8 * (count as usize - unique),
-        );
-        core::ptr::write_bytes(slots.add(4 * unique), 0, 4 * (count as usize - unique));
+        let removed = count as usize - unique;
+        core::ptr::write_bytes(layout.add(HEADER + 8 * unique), 0, 8 * removed);
+        core::ptr::write_bytes(slots.add(4 * unique), 0, 4 * removed);
         set_word(layout, 0, unique as u32);
         set_word(object, COUNT, unique as u32);
     }
