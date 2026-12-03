@@ -104,12 +104,7 @@ pub(crate) unsafe extern "C" fn std_json_record_retain(
 }
 
 fn native_member(graph: *mut u8, key: *mut u8) {
-    super::properties::put_member(
-        graph,
-        key,
-        core::ptr::null_mut(),
-        ENUMERABLE | NATIVE_FIELD,
-    );
+    super::properties::put_member(graph, key, core::ptr::null_mut(), ENUMERABLE | NATIVE_FIELD);
 }
 
 /// Materialize keys only when a record outgrows compact order or carries extra members.
