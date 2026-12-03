@@ -4,7 +4,7 @@ use super::{
 };
 use perry_rt_sys::json::{
     PACKED_FIELDS, PROTOTYPE_OFFSET, append_field, field_index, field_name, key_cmp,
-    kind::OBJECT,
+    kind::{OBJECT, UNDEFINED},
     member::{self, ENUMERABLE, NATIVE_FIELD},
     object, remove_field,
 };
@@ -43,22 +43,11 @@ pub(super) unsafe fn lookup_field(table: *const u32, count: u32, key: &[u8]) -> 
     unsafe { field_index(table, count, |name| key_cmp(key, name)) }
 }
 
-/// The record order of a record that borrows its graph from the value it was decoded from. Its
-/// declared data members read from native slots, and a write copies the graph first. Compact
-/// orders and order addresses never take this value.
-const BORROWED: u32 = u32::MAX;
-
-pub(super) unsafe fn borrows(native: *mut u8) -> bool {
-    unsafe { word(native, record::ORDER as usize) == BORROWED }
-}
-
-/// The compact order of a graph holding only declared enumerable data members. A borrowed graph
-/// leaves those members unmarked.
 unsafe fn packed_order(
     graph: *mut u8,
     table: *const u32,
     count: u32,
-    borrowed: bool,
+    decoded: bool,
 ) -> Option<u32> {
     unsafe {
         if graph.is_null() {
@@ -69,7 +58,7 @@ unsafe fn packed_order(
         }
         members(graph).try_fold(0, |order, (member, entry)| {
             let flags = entry.attributes;
-            if flags != (ENUMERABLE | NATIVE_FIELD) && !(borrowed && flags == ENUMERABLE) {
+            if flags != (ENUMERABLE | NATIVE_FIELD) && !(decoded && flags == ENUMERABLE) {
                 return None;
             }
             let key = string_bytes(object::key(graph, member));
@@ -79,53 +68,46 @@ unsafe fn packed_order(
     }
 }
 
-/// A record decoded from a property object borrows its graph for key order and extra members.
+/// A decoded record owns its property graph. Declared data properties retain their
+/// positions and attributes, with their values supplied by the decoded native slots.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_record_retain(
     native: *mut u8,
-    graph: *mut u8,
+    source: *mut u8,
     table: *const u32,
     count: u32,
 ) {
-    unsafe {
-        let (order, graph) = match packed_order(graph, table, count, true) {
-            Some(order) => (order, core::ptr::null_mut()),
-            None => (BORROWED, graph),
-        };
-        set_word(native, record::ORDER as usize, order);
-        set_word(native, record::JSON as usize, address(graph));
-    }
+    unsafe { adopt(native, source, table, count, true) }
 }
 
-/// The graph a write may change. A borrowed graph is copied first, with its declared data
-/// members marked native.
-pub(super) unsafe fn owned_graph(native: *mut u8, table: *const u32, count: u32) -> *mut u8 {
+/// Keep the key order of `graph` for a record: as compact order when it holds only declared
+/// fields, else as the record's own graph with its declared data members marked native, copied
+/// first when `graph` is shared.
+unsafe fn adopt(native: *mut u8, graph: *mut u8, table: *const u32, count: u32, shared: bool) {
     unsafe {
-        let graph = order_graph(native, table, count);
-        let owned = if borrows(native) {
-            let owned = object::copy(graph);
-            for (member, entry) in members(graph) {
-                let flags = entry.attributes;
-                let key = object::key(graph, member);
-                if flags & (member::SYMBOL_KEY | member::ACCESSOR) == 0
-                    && lookup_field(table, count, string_bytes(key)) < count
-                {
-                    let native = flags | NATIVE_FIELD;
-                    object::put(owned, Some(member), key, native, core::ptr::null_mut());
-                }
+        if let Some(order) = packed_order(graph, table, count, true) {
+            set_word(native, record::ORDER as usize, order);
+            set_word(native, record::JSON as usize, 0);
+            return;
+        }
+        let owned = if shared { object::copy(graph) } else { graph };
+        for (member, entry) in members(graph) {
+            let flags = entry.attributes;
+            let key = object::key(graph, member);
+            if flags & (member::SYMBOL_KEY | member::ACCESSOR) == 0
+                && lookup_field(table, count, string_bytes(key)) < count
+            {
+                let native = flags | NATIVE_FIELD;
+                object::put(owned, Some(member), key, native, new_node(UNDEFINED));
             }
-            set_word(native, record::ORDER as usize, 0);
-            owned
-        } else {
-            graph
-        };
+        }
         set_word(native, record::JSON as usize, address(owned));
-        owned
     }
 }
 
+/// A member whose value a record's native slot holds. Its own slot holds `undefined`.
 fn native_member(graph: *mut u8, key: *mut u8) {
-    super::properties::put_member(graph, key, core::ptr::null_mut(), ENUMERABLE | NATIVE_FIELD);
+    super::properties::put_member(graph, key, new_node(UNDEFINED), ENUMERABLE | NATIVE_FIELD);
 }
 
 /// Materialize keys only when a record outgrows compact order or carries extra members.
@@ -172,9 +154,9 @@ pub(crate) unsafe extern "C" fn std_json_record_spread(
         }
         let base = order_graph(target, table, count);
         let source = order_graph(source, source_table, source_count);
-        let graph = perry_rt_sys::json::object::copy(base);
+        let graph = object::copy(base);
         std_json_assign(graph, source);
-        std_json_record_retain(target, graph, table, count);
+        adopt(target, graph, table, count, false);
     }
 }
 
@@ -214,7 +196,7 @@ pub(crate) unsafe extern "C" fn std_json_record_field(
         } else {
             native_member(graph, key);
         }
-        if let Some(order) = packed_order(graph, table, count, borrows(native)) {
+        if let Some(order) = packed_order(graph, table, count, false) {
             set_word(native, record::ORDER as usize, order);
             set_word(native, record::JSON as usize, 0);
         } else {

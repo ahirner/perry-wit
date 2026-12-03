@@ -434,7 +434,7 @@ pub(super) fn lookup(mut value: Json, name: Name, inherited: bool) -> Option<Ent
         if let Some(member) = own(storage, name) {
             let entry = Entry::member(storage, member);
             if tag(entry.slot) != ABSENT {
-                if !native || !view::reads_natively(value, name.key(), entry.attributes) {
+                if !native || entry.attributes & NATIVE_FIELD == 0 {
                     return Some(entry);
                 }
                 attributes = entry.attributes;
