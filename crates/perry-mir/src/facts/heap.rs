@@ -66,36 +66,11 @@ pub(super) struct HeapFacts {
 /// Whether the aggregate layout of `ty` reaches a recursive layout through its children: one
 /// that reaches itself, or one whose fields are not yet resolved.
 fn reaches_recursive_layout(ctx: &Context, ty: TypeHandle) -> bool {
-    /// Depth-first over `path`; `acyclic` holds layouts already explored without a cycle.
-    fn visit(
-        ctx: &Context,
-        ty: TypeHandle,
-        path: &mut Vec<TypeHandle>,
-        acyclic: &mut HashSet<TypeHandle>,
-    ) -> bool {
+    let leaf = |ty| {
         let ty = payload(ctx, ty);
-        if !aggregate(ctx, ty) || acyclic.contains(&ty) {
-            return false;
-        }
-        if path.contains(&ty) {
-            return true;
-        }
-        let Some(children) = crate::types::type_children(&*ty.deref(ctx))
-            .map(|children| children.collect::<Vec<_>>())
-        else {
-            return true;
-        };
-        path.push(ty);
-        let cyclic = children
-            .into_iter()
-            .any(|child| visit(ctx, child, path, acyclic));
-        path.pop();
-        if !cyclic {
-            acyclic.insert(ty);
-        }
-        cyclic
-    }
-    visit(ctx, ty, &mut Vec::new(), &mut HashSet::new())
+        (ty, (!aggregate(ctx, ty)).then_some(false))
+    };
+    crate::types::reaches_cycle(ctx, ty, &leaf, &mut Vec::new(), &mut HashSet::new())
 }
 
 impl HeapFacts {

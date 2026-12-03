@@ -127,8 +127,8 @@ impl Index<&ExitSpan> for ExitPool {
 
 struct Node {
     block: Ptr<BasicBlock>,
-    /// The immediate dominator; the entry's own position.
-    parent: Id,
+    /// The immediate dominator, none for the entry.
+    parent: Option<Id>,
     span: usize,
     /// The blocks control leaves the subtree for, sorted, or none if more than [EXITS].
     exits: Option<ExitSpan>,
@@ -145,6 +145,8 @@ struct Node {
     chosen: bool,
     /// Whether the block moved into a part.
     removed: bool,
+    /// Stub blocks created while outlining that this block owns.
+    stubs: Vec<Ptr<BasicBlock>>,
 }
 
 /// Where control leaves a subtree other than by returning or throwing: nowhere, one block, or
@@ -189,7 +191,7 @@ impl Tree {
             &mut walk,
             Direction::Forward,
             |(nodes, open): &mut (Vec<Node>, Vec<usize>), block| {
-                let parent = Id(open.last().copied().unwrap_or(nodes.len()));
+                let parent = open.last().copied().map(Id);
                 open.push(nodes.len());
                 nodes.push(Node::new(ctx, block, parent));
                 walk_advance::<()>()
@@ -210,9 +212,10 @@ impl Tree {
             ids_by_block,
             exits: ExitPool::default(),
         };
-        for id in tree.ids().skip(1).rev() {
-            let (parent, span) = (tree[id].parent, tree[id].span);
-            tree[parent].span += span;
+        for id in tree.ids().rev() {
+            if let (Some(parent), span) = (tree[id].parent, tree[id].span) {
+                tree[parent].span += span;
+            }
         }
         let mut exits = Vec::new();
         // Children before parents.
@@ -220,12 +223,7 @@ impl Tree {
             let terminator = tree[id].block.deref(ctx).get_terminator(ctx);
             exits.clear();
             if let Some(terminator) = terminator {
-                exits.extend(
-                    terminator
-                        .deref(ctx)
-                        .successors()
-                        .filter_map(|s| tree.ids_by_block.get(&s)),
-                );
+                exits.extend(terminator.deref(ctx).successors().map(|s| tree.id(s)));
             }
             let mut returns = terminator.is_some_and(|t| Operation::is_op::<ReturnOp>(t, ctx));
             let bounded = tree.children(id).all(|child| {
@@ -251,6 +249,14 @@ impl Tree {
 
     fn ids(&self) -> impl DoubleEndedIterator<Item = Id> + ExactSizeIterator + use<> {
         (0..self.nodes.len()).map(Id)
+    }
+
+    /// The position of `block`, a successor of a reachable block.
+    fn id(&self, block: Ptr<BasicBlock>) -> Id {
+        let Some(&id) = self.ids_by_block.get(&block) else {
+            panic!("a reachable block's successor lies outside the dominator tree");
+        };
+        id
     }
 
     /// Whether `block` lies in the subtree of `root`.
@@ -324,7 +330,7 @@ impl Tree {
 }
 
 impl Node {
-    fn new(ctx: &Context, block: Ptr<BasicBlock>, parent: Id) -> Self {
+    fn new(ctx: &Context, block: Ptr<BasicBlock>, parent: Option<Id>) -> Self {
         Self {
             block,
             parent,
@@ -339,6 +345,7 @@ impl Node {
             size: block.deref(ctx).iter(ctx).count(),
             chosen: false,
             removed: false,
+            stubs: Vec::new(),
         }
     }
 }
@@ -515,28 +522,33 @@ fn split(
         else {
             continue;
         };
-        let mut seen = HashSet::new();
-        let mut arms: Vec<(Id, Leave)> = table
+        let mut arms: Vec<(usize, Id, Leave)> = table
             .get_operation()
             .deref(ctx)
             .successors()
-            .filter_map(|s| tree.ids_by_block.get(&s))
-            .filter(|&&id| seen.insert(id))
-            .filter(|&&arm| {
+            .map(|s| tree.id(s))
+            .enumerate()
+            .filter(|&(_, arm)| {
                 let node = &tree[arm];
-                !node.chosen && node.size <= TARGET && node.parent == block && arm != block
+                !node.chosen && node.size <= TARGET && node.parent == Some(block)
             })
-            .filter_map(|&arm| Some((arm, tree.outcome(arm)?)))
+            .filter_map(|(position, arm)| Some((position, arm, tree.outcome(arm)?)))
             .collect();
-        arms.sort_by_key(|(_, leave)| {
+        // Each arm once, at its first position, then arms that leave alike next to each other.
+        arms.sort_by_key(|&(position, arm, _)| (arm, position));
+        arms.dedup_by_key(|&mut (_, arm, _)| arm);
+        arms.sort_by_key(|(position, _, leave)| {
             let first = match &leave.exit {
                 Exit::To(target) => Some(*target),
                 Exit::Select(targets) => targets.first().copied(),
                 Exit::Closed => None,
             };
-            (first.is_none(), first)
+            (first.is_none(), first, *position)
         });
-        let mut arms = arms.into_iter().peekable();
+        let mut arms = arms
+            .into_iter()
+            .map(|(_, arm, leave)| (arm, leave))
+            .peekable();
         while let Some((root, leave)) = arms.next() {
             if tree[block].size <= TARGET {
                 break;
@@ -572,8 +584,6 @@ fn split(
     let name = function.get_symbol_name(ctx);
     // Deeper parts first: each leaves a stub inside any enclosing part.
     parts.sort_by_key(|part| Reverse(part.root));
-    // Extra stub blocks created while outlining, grouped by the original block that owns them.
-    let mut added = HashMap::<Id, Vec<Ptr<BasicBlock>>>::new();
     let mut number = 0;
     for part in parts {
         let blocks: Vec<Id> = part
@@ -585,9 +595,7 @@ fn split(
         originals.extend(
             blocks
                 .iter()
-                .filter_map(|block| added.get(block))
-                .flatten()
-                .copied(),
+                .flat_map(|&block| tree[block].stubs.iter().copied()),
         );
         let Some(crossing) = arguments_of(ctx, &originals) else {
             continue;
@@ -620,17 +628,15 @@ fn split(
         };
         let created = outline(ctx, function, &tree, &part, &originals, &crossing, &target)?;
         for &block in &blocks {
-            added.remove(&block);
+            tree[block].stubs.clear();
             tree[block].removed = true;
         }
         match part.table {
-            Some(table) => added.entry(table.block).or_default().extend(created),
+            Some(table) => tree[table.block].stubs.extend(created),
             // A subtree's root stays as the stub its call follows.
             None => {
                 tree[part.root].removed = false;
-                if !created.is_empty() {
-                    added.insert(part.root, created);
-                }
+                tree[part.root].stubs = created;
             }
         }
     }
