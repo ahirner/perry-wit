@@ -38,18 +38,27 @@ impl<S: GraphStorage> Parser<'_, S> {
     fn document(&mut self, complete: bool) -> Result<S::Node, Error> {
         let mut stack = ArrayVec::<Open<S::Node>, MAX_DEPTH>::new();
         loop {
-            let (mut node, opened) = self.value(self.initial_depth + stack.len())?;
-            if let Some((object, depth)) = opened {
-                let end = if object { b'}' } else { b']' };
-                self.reader.whitespace();
-                if self.reader.peek() != Some(end) {
-                    let key = object.then(|| self.key()).transpose()?;
-                    stack.push(Open { node, depth, key });
-                    continue;
+            self.reader.whitespace();
+            let depth = Depth::new(self.initial_depth + stack.len())
+                .ok_or(Error::Depth(self.reader.position))?;
+            let mut node = match self.reader.peek() {
+                Some(open @ (b'[' | b'{')) => {
+                    let object = open == b'{';
+                    self.reader.position += 1;
+                    let node = self.output.open(object, depth);
+                    let end = if object { b'}' } else { b']' };
+                    self.reader.whitespace();
+                    if self.reader.peek() != Some(end) {
+                        let key = object.then(|| self.key()).transpose()?;
+                        stack.push(Open { node, depth, key });
+                        continue;
+                    }
+                    self.reader.position += 1;
+                    self.output.close(node, object, depth);
+                    node
                 }
-                self.reader.position += 1;
-                self.output.close(node, object, depth);
-            }
+                byte => self.scalar(byte)?,
+            };
             // `node` is complete: add it to its container, closing containers it ends.
             loop {
                 let Some(open) = stack.last_mut() else {
@@ -89,19 +98,9 @@ impl<S: GraphStorage> Parser<'_, S> {
         Ok(key)
     }
 
-    /// Parse a scalar value, or open an array or object and consume its opening bracket so
-    /// [Parser::document] can parse its members. Returns the node and, for a container,
-    /// whether it is an object and its depth.
-    fn value(&mut self, depth: usize) -> Result<(S::Node, Option<(bool, Depth)>), Error> {
-        self.reader.whitespace();
-        let depth = Depth::new(depth).ok_or(Error::Depth(self.reader.position))?;
-        let node = match self.reader.peek() {
+    fn scalar(&mut self, byte: Option<u8>) -> Result<S::Node, Error> {
+        Ok(match byte {
             Some(b'"') => self.output.string(&mut self.reader)?,
-            Some(open @ (b'[' | b'{')) => {
-                let object = open == b'{';
-                self.reader.position += 1;
-                return Ok((self.output.open(object, depth), Some((object, depth))));
-            }
             Some(b'n') => {
                 self.reader.keyword(b"null")?;
                 self.output.literal(None)
@@ -114,8 +113,7 @@ impl<S: GraphStorage> Parser<'_, S> {
             }
             Some(b'-' | b'0'..=b'9') => self.output.number(&mut self.reader)?,
             _ => return Err(Error::Syntax(self.reader.position)),
-        };
-        Ok((node, None))
+        })
     }
 }
 
