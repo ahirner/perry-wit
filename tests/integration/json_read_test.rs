@@ -632,7 +632,7 @@ fn parsing_distinct_object_keys_scales_with_width() {
             .collect::<Vec<_>>()
             .join(",");
         let source = format!(
-            "export function run() {{ const row: any = JSON.parse('{{{members}}}'); return row.key255; }}"
+            "export function run(): number {{ const row: any = JSON.parse('{{{members}}}'); return row.key255; }}"
         );
         let mut program = Program::checked(&source, "wide-object.ts");
         let (result, fuel) = program.call("run", &[]);
