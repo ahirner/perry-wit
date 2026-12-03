@@ -819,7 +819,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             live_helpers,
             escaping_env_templates,
 
-            boxed_locals: self.boxed_locals,
+            boxed_locals: self.facts.boxed_locals,
 
             dict_reads: self.dict_reads,
             self_nested_locs,

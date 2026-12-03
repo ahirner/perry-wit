@@ -25,6 +25,7 @@ pub(super) struct Facts {
     parents: IdxVec<LocId, LocId>,
     pub(super) dirty: [BitSet; 3],
     pub(super) escaping: BitSet,
+    pub(super) boxed_locals: BitSet,
     pub(super) dynamic: BitSet,
     declared: BitSet,
     pub(super) self_nested: BitSet,

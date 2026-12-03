@@ -522,39 +522,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         FunctionTarget::Boxed(self.intern_helper(HelperSpec::BoxedDispatcher(args), offset))
     }
 
-    /// A value that reaches a dynamic slot: its functions become dynamic objects where they
-    /// are created, so every later use sees one `FUNCTION` value with one identity.
-    pub(super) fn make_dynamic(&mut self, ty: Ty) {
-        if let TyKind::Union(span) = self.types.kind(ty) {
-            for member in self.types.ty_slice(span).to_vec() {
-                self.make_dynamic(member);
-            }
-            return;
-        }
-        if let Some(props) = self.types.closed_record(ty) {
-            for field in self.types.object_slice(props).to_vec() {
-                self.make_dynamic(field.ty);
-            }
-        }
-        self.mark_escaping_env(ty);
-        let class = match self.types.kind(ty) {
-            TyKind::ClassInst(id) => Some(self.class_insts[id].class),
-            TyKind::ClassConstructor(id) => Some(id),
-            _ => None,
-        }
-        .and_then(|id| self.index.class(id).identity_template());
-        for template in self
-            .types
-            .func_members(&ty)
-            .map(|id| id.template)
-            .chain(class)
-        {
-            if self.facts.dynamic.insert(template.index()) {
-                self.facts.mark(Fact::Dynamic(template));
-            }
-        }
-    }
-
     pub(super) fn is_dynamic(&mut self, template: TemplateId, reader: InstanceId) -> bool {
         self.subscriptions.read(reader, Fact::Dynamic(template));
         self.facts.dynamic.contains(template.index())
