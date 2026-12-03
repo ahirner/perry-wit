@@ -174,12 +174,12 @@ fn members(object: Json) -> impl Iterator<Item = (object::Member, Entry)> {
         .into_iter()
         // SAFETY: a non-null property object is a live `OBJECT` node.
         .flat_map(|object| unsafe { object::members(object.as_ptr()) })
-        .map(move |member| (member, Entry::Member(object, member)))
+        .map(move |member| (member, Entry::member(object, member)))
 }
 
 /// The own member named `name` of a property object.
 fn member_entry(object: *mut u8, name: &[u8]) -> Option<Entry> {
-    properties::own(object, Key::String(name).into()).map(|member| Entry::Member(object, member))
+    properties::own(object, Key::String(name).into()).map(|member| Entry::member(object, member))
 }
 
 fn object_member(object: *mut u8, name: &[u8]) -> *mut u8 {
@@ -321,7 +321,7 @@ fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
         let mut out = crate::runtime::ReferenceArray::with_capacity(count);
         for (member, entry) in members(graph) {
             let key = object::key(graph, member);
-            let flags = entry.attributes();
+            let flags = entry.attributes;
             let listed = !enumerable || flags & member::ENUMERABLE != 0;
             if flags & member::SYMBOL_KEY != 0 {
                 if listed && (keys == Keys::Symbols || property_keys) {

@@ -124,8 +124,8 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
                     else {
                         return false;
                     };
-                    let entry = Entry::Member(container.node, member);
-                    entry.attributes() & (member::ENUMERABLE | member::SYMBOL_KEY)
+                    let entry = Entry::member(container.node, member);
+                    entry.attributes & (member::ENUMERABLE | member::SYMBOL_KEY)
                         == member::ENUMERABLE
                         && !omitted(entry.data())
                 };
@@ -149,7 +149,7 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
                     let key = perry_rt_sys::json::object::key(container.node, member);
                     quote(text, string_bytes(key));
                     text.push(b':');
-                    Entry::Member(container.node, member).data()
+                    Entry::member(container.node, member).data()
                 } else {
                     data(perry_rt_sys::json::object::element(container.node, next))
                 };

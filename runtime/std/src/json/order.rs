@@ -57,7 +57,7 @@ unsafe fn packed_order(
             return None;
         }
         members(graph).try_fold(0, |order, (member, entry)| {
-            let flags = entry.attributes();
+            let flags = entry.attributes;
             if flags != (ENUMERABLE | NATIVE_FIELD) && !(decoded && flags == ENUMERABLE) {
                 return None;
             }
@@ -85,7 +85,7 @@ pub(crate) unsafe extern "C" fn std_json_record_retain(
         }
         let graph = object::copy(source);
         for (member, entry) in members(source) {
-            let flags = entry.attributes();
+            let flags = entry.attributes;
             if flags & (member::SYMBOL_KEY | member::ACCESSOR) == 0 {
                 let key = object::key(source, member);
                 if lookup_field(table, count, string_bytes(key)) < count {

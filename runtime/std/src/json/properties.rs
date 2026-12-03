@@ -8,40 +8,35 @@ use perry_rt_sys::json::{
     object::{self, Member},
 };
 
-/// A found property: a member of a property object, or a value a builtin derives.
+/// A resolved property's data or accessor slot and its descriptor flags.
 #[derive(Clone, Copy)]
-pub(super) enum Entry {
-    Member(Json, Member),
-    Derived(Json, u32),
+pub(super) struct Entry {
+    slot: Json,
+    pub(super) attributes: u32,
 }
 
 impl Entry {
-    pub(super) fn attributes(self) -> u32 {
-        match self {
-            Self::Member(object, member) => unsafe { object::attributes(object, member) },
-            Self::Derived(_, flags) => flags,
+    pub(super) fn member(object: Json, member: Member) -> Self {
+        unsafe {
+            Self {
+                slot: object::slot(object, member),
+                attributes: object::attributes(object, member),
+            }
         }
     }
 
     /// The stored value; for an accessor, its getter.
     pub(super) fn data(self) -> Json {
-        match self {
-            Self::Member(object, member) => data(unsafe { object::slot(object, member) }),
-            Self::Derived(value, _) => value,
-        }
+        data(self.slot)
     }
 
-    /// An accessor's setter, or null.
-    pub(super) fn setter(self) -> Json {
-        match self {
-            Self::Member(object, member) => setter(unsafe { object::slot(object, member) }),
-            Self::Derived(..) => null_mut(),
-        }
+    fn setter(self) -> Json {
+        setter(self.slot)
     }
 
     /// The value as a property read sees it: absent and `undefined` read as null.
     pub(super) fn value(self) -> Json {
-        member_value(self.data())
+        member_value(self.slot)
     }
 }
 
@@ -164,7 +159,11 @@ fn prototype(value: Json) -> Json {
     if matches!(tag(value), NULL | UNDEFINED | ABSENT) {
         return null_mut();
     }
-    NonNull::new(property_storage(value, false))
+    prototype_from_storage(value, property_storage(value, false))
+}
+
+fn prototype_from_storage(value: Json, storage: Json) -> Json {
+    NonNull::new(storage)
         .and_then(|object| NonNull::new(unsafe { pointer(object.as_ptr(), PROTOTYPE_OFFSET) }))
         .map_or_else(|| builtin_prototype(brand(value)), NonNull::as_ptr)
 }
@@ -296,7 +295,7 @@ pub(super) fn copy_member(object: Json, entry: Entry, key: Json) {
         key,
         entry.data(),
         entry.setter(),
-        entry.attributes(),
+        entry.attributes,
     );
 }
 
@@ -349,8 +348,8 @@ pub(crate) extern "C" fn std_json_define(
     let Some((object, key, prior)) = destination(value, key) else {
         return;
     };
-    let entry = prior.map(|member| Entry::Member(object, member));
-    let merge = entry.is_some_and(|entry| flags & entry.attributes() & ACCESSOR != 0);
+    let entry = prior.map(|member| Entry::member(object, member));
+    let merge = entry.is_some_and(|entry| flags & entry.attributes & ACCESSOR != 0);
     let preserve = |value: Json, stored: fn(Entry) -> Json| match entry {
         Some(entry) if merge && value.is_null() => stored(entry),
         _ => value,
@@ -383,8 +382,8 @@ pub(crate) extern "C" fn std_json_define_property(object: Json, key: Json, desc:
         perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid property descriptor");
         return object;
     }
-    let entry = prior.map(|member| Entry::Member(target, member));
-    let mut attributes = entry.map_or(READ_ONLY | PERMANENT, Entry::attributes);
+    let entry = prior.map(|member| Entry::member(target, member));
+    let mut attributes = entry.map_or(READ_ONLY | PERMANENT, |entry| entry.attributes);
     for (field, flag, invert) in [
         (field(b"enumerable"), ENUMERABLE, false),
         (field(b"configurable"), PERMANENT, true),
@@ -398,7 +397,7 @@ pub(crate) extern "C" fn std_json_define_property(object: Json, key: Json, desc:
             }
         }
     }
-    let was_accessor = entry.is_some_and(|entry| entry.attributes() & ACCESSOR != 0);
+    let was_accessor = entry.is_some_and(|entry| entry.attributes & ACCESSOR != 0);
     let is_accessor = defines_accessor || was_accessor && value.is_none() && writable.is_none();
     let prior_value = match entry {
         Some(entry) if was_accessor == is_accessor => entry.value(),
@@ -433,23 +432,26 @@ pub(super) fn lookup(mut value: Json, name: Name, inherited: bool) -> Option<Ent
         let storage = property_storage(value, function_field);
         let mut attributes = ENUMERABLE;
         if let Some(member) = own(storage, name) {
-            let entry = Entry::Member(storage, member);
-            if tag(entry.data()) != ABSENT {
-                if !native || entry.attributes() & NATIVE_FIELD == 0 {
+            let entry = Entry::member(storage, member);
+            if tag(entry.slot) != ABSENT {
+                if !native || entry.attributes & NATIVE_FIELD == 0 {
                     return Some(entry);
                 }
-                attributes = entry.attributes();
+                attributes = entry.attributes;
             }
         }
         if let Key::String(bytes) = name.key()
             && let Some(value) = builtin_property(value, bytes)
         {
-            return Some(Entry::Derived(value, attributes));
+            return Some(Entry {
+                slot: value,
+                attributes,
+            });
         }
         if !inherited {
             break;
         }
-        value = prototype(value);
+        value = prototype_from_storage(value, storage);
     }
     None
 }
@@ -477,13 +479,10 @@ pub(crate) extern "C" fn std_json_property_write(
     let key = unsafe { std_json_property_key(key) };
     let name = key_from(key);
     if let Some(entry) = lookup(object, name, true)
-        && entry.attributes() & (READ_ONLY | ACCESSOR) != 0
+        && entry.attributes & (READ_ONLY | ACCESSOR) != 0
     {
-        if resolve
-            && let Entry::Member(storage, member) = entry
-            && !member_value(entry.setter()).is_null()
-        {
-            return unsafe { object::slot(storage, member) };
+        if resolve && entry.attributes & ACCESSOR != 0 && !member_value(entry.setter()).is_null() {
+            return entry.slot;
         }
         perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot write property");
         return value;
@@ -517,9 +516,9 @@ pub(super) fn read(value: Json, name: Name, resolve: bool) -> Json {
         return NonNull::new(text).map_or(null_mut(), |s| s.as_ptr());
     }
     match lookup(value, name, true) {
-        Some(entry) if entry.attributes() & ACCESSOR == 0 => entry.value(),
-        Some(Entry::Member(storage, member)) if resolve => {
-            let pair = unsafe { object::slot(storage, member) };
+        Some(entry) if entry.attributes & ACCESSOR == 0 => entry.value(),
+        Some(entry) if resolve => {
+            let pair = entry.slot;
             if accessor(pair, false).is_null() {
                 null_mut()
             } else {
@@ -575,7 +574,7 @@ pub(crate) extern "C" fn std_json_descriptor(value: Json, key: Json) -> Json {
     let Some(entry) = lookup(value, name, false) else {
         return null_mut();
     };
-    let mut attrs = entry.attributes();
+    let mut attrs = entry.attributes;
     if crate::weak::is_frozen(value) || unsafe { word(value, 0) } == STRING {
         attrs |= READ_ONLY | PERMANENT;
     }
@@ -603,7 +602,7 @@ pub(crate) extern "C" fn std_json_descriptor(value: Json, key: Json) -> Json {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_enumerable_property(object: Json, key: Json) -> bool {
-    lookup(object, key_from(key), false).is_some_and(|entry| entry.attributes() & ENUMERABLE != 0)
+    lookup(object, key_from(key), false).is_some_and(|entry| entry.attributes & ENUMERABLE != 0)
 }
 
 #[unsafe(no_mangle)]
