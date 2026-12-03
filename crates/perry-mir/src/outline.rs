@@ -404,7 +404,8 @@ fn redirect(
     terminator: Ptr<Operation>,
     to: impl Fn(Ptr<BasicBlock>) -> Option<Ptr<BasicBlock>>,
 ) {
-    for position in 0..terminator.deref(ctx).get_num_successors() {
+    let count = terminator.deref(ctx).get_num_successors();
+    for position in 0..count {
         let successor = terminator.deref(ctx).get_successor(position);
         if let Some(block) = to(successor) {
             Operation::replace_successor(terminator, ctx, position, block);
