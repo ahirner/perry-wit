@@ -416,15 +416,24 @@ fn chain_blocks(ctx: &mut Context, function: &FuncOp) -> bool {
         let ops: Vec<_> = block.deref(ctx).iter(ctx).collect();
         let mut remaining = ops.as_slice();
         let mut cuts = Vec::new();
+        // A cut keeps a piece before it and the terminator after it, and lands on no CaughtOp.
         while remaining.len() > 2 * PIECE {
-            let Some(offset) = remaining[PIECE..remaining.len() - 1]
-                .iter()
-                .position(|&op| Operation::get_op::<CaughtOp>(op, ctx).is_none())
+            let Some(rest) = remaining
+                .get(PIECE..remaining.len() - 1)
+                .and_then(|candidates| {
+                    candidates
+                        .iter()
+                        .position(|&op| Operation::get_op::<CaughtOp>(op, ctx).is_none())
+                })
+                .and_then(|offset| remaining.get(PIECE + offset..))
             else {
                 break;
             };
-            remaining = &remaining[PIECE + offset..];
-            cuts.push(remaining[0]);
+            let Some(&first) = rest.first() else {
+                break;
+            };
+            cuts.push(first);
+            remaining = rest;
         }
         // split_block moves the suffix. Cutting from the tail moves each original op once.
         for first in cuts.into_iter().rev() {
