@@ -884,7 +884,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn static_call(
         &mut self,
         ctx: &mut Context,
-        method: crate::methods::StaticMethod,
+        method: crate::methods::StaticMethod<'_>,
         args: &'s [Expr],
     ) -> Result<Value> {
         use crate::methods::StaticMethod::*;
@@ -931,9 +931,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 })?;
                 Ok(self.emit_value(op, ctx))
             }
-            Unsupported(id) => Err(Diagnostic::unsupported(
-                self.shapes.types.source.name_str(id).to_owned(),
-            )),
+            Unsupported(class, method) => {
+                bail_unsupported!("{class}.{method} is not supported yet")
+            }
+            UnsupportedTemporal(class, method) => bail_unsupported!(
+                "Temporal.{class}.{method} is not supported; use Instant.from, Instant.fromEpochMilliseconds, PlainDate.from, PlainDate.compare, PlainDateTime.from or Temporal.Now"
+            ),
             Temporal(factory) => self.temporal_factory(ctx, factory, args),
         }
     }
@@ -956,12 +959,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mut promised = None;
         let mut first = None;
         for item in items {
-            if matches!(
-                self.site(item)?.resolution,
-                Some(crate::engine::solve::SiteResolution::Static(
-                    crate::methods::StaticMethod::Reject
-                ))
-            ) && let Some(([reason], _)) = hir_compat::call_arguments(item)
+            if let Some((crate::methods::StaticMethod::Reject, [reason])) =
+                crate::methods::StaticMethod::call(item)
             {
                 inputs.push(CombinatorInput::Reject(self.expression(ctx, reason)?));
             } else {

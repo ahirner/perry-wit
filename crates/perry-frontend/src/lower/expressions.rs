@@ -316,9 +316,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 byte_offset,
                 ..
             } => {
-                return self
-                    .call(ctx, callee, args, *byte_offset)
-                    .map_err(|error| self.shapes.annotate_call(error, *byte_offset));
+                return match crate::methods::StaticMethod::call(expr) {
+                    Some((method, args)) => self.static_call(ctx, method, args).map(Some),
+                    None => self.call(ctx, callee, args, *byte_offset),
+                }
+                .map_err(|error| self.shapes.annotate_call(error, *byte_offset));
             }
             Expr::StaticMethodCall {
                 class_name,

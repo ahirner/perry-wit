@@ -276,7 +276,6 @@ pub(crate) enum SiteResolution {
     Call(CallTarget),
     FuncTypeOf(Option<Ty>),
     ResourceCall(crate::wit::MemberId),
-    Static(crate::methods::StaticMethod),
     Builtin(crate::methods::Method),
     Regex(Option<perry_mir::RegexLiteral>),
     ReadMember(InstanceId),

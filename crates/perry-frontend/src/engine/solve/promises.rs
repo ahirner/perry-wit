@@ -5,7 +5,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_static_call(
         &mut self,
         s: &mut EvalState<'h>,
-        method: crate::methods::StaticMethod,
+        method: crate::methods::StaticMethod<'_>,
         args: &'h [Expr],
     ) -> Result<Ty> {
         use crate::methods::StaticMethod::*;
@@ -45,7 +45,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(builtins::native_ty(self.ctx, self.types, factory.result()));
             }
             PerformanceNow => return Ok(Ty::NUMBER),
-            Unsupported(_) => return Ok(Ty::OPEN),
+            Unsupported(..) | UnsupportedTemporal(..) => return Ok(Ty::OPEN),
         };
         Ok(self.types.promise(settled))
     }

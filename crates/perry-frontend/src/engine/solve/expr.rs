@@ -174,25 +174,20 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(constructor) = constructors::collection(expr) {
             return self.eval_collection_constructor(s, expr, constructor);
         }
-        if let Some(decision) = declared
+        if let Some(SiteResolution::ResourceCall(id)) = declared
             && let Some((args, _)) = hir_compat::call_arguments(expr)
         {
-            match decision {
-                SiteResolution::Static(method) => return self.eval_static_call(s, method, args),
-                SiteResolution::ResourceCall(id) => {
-                    let types = self.eval_args(s, args)?;
-                    return Ok(
-                        if types.contains(&Ty::BOTTOM)
-                            && matches!(expr, Expr::StaticMethodCall { .. })
-                        {
-                            Ty::BOTTOM
-                        } else {
-                            self.resource_result(id)
-                        },
-                    );
-                }
-                _ => {}
-            }
+            let types = self.eval_args(s, args)?;
+            return Ok(
+                if types.contains(&Ty::BOTTOM) && matches!(expr, Expr::StaticMethodCall { .. }) {
+                    Ty::BOTTOM
+                } else {
+                    self.resource_result(id)
+                },
+            );
+        }
+        if let Some((method, args)) = crate::methods::StaticMethod::call(expr) {
+            return self.eval_static_call(s, method, args);
         }
         if let Some(cb_ty) = self.try_eval_callback_intrinsic(s, expr)? {
             return Ok(cb_ty);

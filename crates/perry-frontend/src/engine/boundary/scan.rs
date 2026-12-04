@@ -324,10 +324,6 @@ impl<'h> ModuleIndex<'h> {
             Expr::NativeMethodCall { .. } => self.locals.index_iterator_value(expr),
             _ => {}
         }
-        if let Some(method) = crate::methods::StaticMethod::select(expr, scan.types) {
-            self.expressions
-                .declare(site, SiteResolution::Static(method));
-        }
         if let Expr::RegExp { pattern, flags } = expr {
             let literal = perry_mir::RegexLiteral::intern(scan.ctx, pattern.clone(), flags.clone());
             self.expressions

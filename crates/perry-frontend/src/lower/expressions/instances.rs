@@ -365,7 +365,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             ) => {
                 return self.builtin_call(ctx, receiver, selected, Some(method), args, None);
             }
-            (Static(method), Expr::Call { args, .. }) => self.static_call(ctx, method, args)?,
             (UsingCheck, _) if !required => return Ok(None),
             (ResourceCall(id), _) => {
                 let (args, _) = hir_compat::call_arguments(expr)
