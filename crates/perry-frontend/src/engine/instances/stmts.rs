@@ -1,21 +1,33 @@
 //! Local storage and statement contexts for each solved instance.
 use super::*;
+use crate::engine::{Storage, types::LocalIdx};
 
 impl<'h> InstancePlanner<'h, '_, '_> {
-    pub(super) fn prepare_bindings(&mut self, instance: InstanceId) -> Result<()> {
-        let template = self.solved.state.instances[instance].template;
-        for binding in self.index.bindings(template) {
-            self.prepare_local(instance, binding)?;
+    pub(super) fn prepare_bindings(
+        &mut self,
+        owner: InstanceId,
+        mut rows: Vec<(LocalIdx, Storage)>,
+    ) -> Result<()> {
+        for binding in self
+            .index
+            .bindings(self.solved.state.instances[owner].template)
+        {
+            if let Some(storage) = self.local_storage(owner, binding)? {
+                rows.push((binding.local, storage));
+            }
         }
+        rows.reverse();
+        rows.sort_by_key(|row| row.0);
+        rows.dedup_by_key(|row| row.0);
+        self.plans.frames[owner] = self.plans.locals.extend(rows);
         Ok(())
     }
 
-    pub(super) fn prepare_local(
-        &mut self,
+    fn local_storage(
+        &self,
         inst_id: InstanceId,
         binding: &crate::engine::boundary::SourceLocal<'_>,
-    ) -> Result<()> {
-        use crate::engine::Storage;
+    ) -> Result<Option<Storage>> {
         let local = self.index.locals.rows[binding.local];
         let id = local.id;
         let name = binding.name;
@@ -33,8 +45,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 if let TyKind::Func(identity) = self.types.kind(t)
                     && !self.is_env_template(identity.template) =>
             {
-                self.locals[inst_id].push((binding.local, Storage::ErasedFunction(None)));
-                return Ok(());
+                return Ok(Some(Storage::ErasedFunction(None)));
             }
             Some(t)
                 if self.is_resolved(t)
@@ -94,17 +105,12 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             }
             _ => None,
         };
-        let storage = match self.cell_init(binding.local) {
-            Some(init) => Storage::Boxed {
+        Ok(match self.cell_init(binding.local) {
+            Some(init) => Some(Storage::Boxed {
                 ty: solved.unwrap_or(local.declared),
                 init,
-            },
-            None => match solved {
-                Some(ty) => Storage::Value(ty),
-                None => return Ok(()),
-            },
-        };
-        self.locals[inst_id].push((binding.local, storage));
-        Ok(())
+            }),
+            None => solved.map(Storage::Value),
+        })
     }
 }

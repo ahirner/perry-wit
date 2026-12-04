@@ -140,7 +140,8 @@ pub(crate) struct InstancePlans {
     pub(crate) origins: boundary::Origins,
     pub(crate) dispatcher: Option<solve::FunctionTarget>,
     pub(crate) boxed: Vec<(types::BoxedId, solve::DispatchArm)>,
-    decisions: plans::Decisions,
+    frames: types::IdxVec<InstanceId, types::LocalPlanSpan>,
+    locals: types::Pool<types::LocalPlanSpan, (types::LocalIdx, Storage)>,
     pub(crate) targets: CallTargets<perry_hir::types::FuncId>,
     pub(crate) environment_fields: types::Pool<types::EnvFieldSpan, EnvironmentField>,
     pub(crate) environments: indexmap::IndexMap<types::FuncIdentity, Environment>,
@@ -344,9 +345,8 @@ impl<'s> Specialization<'s> {
         owner: InstanceId,
         id: perry_hir::types::LocalId,
     ) -> Option<Storage> {
-        self.instances
-            .decisions
-            .storage(owner, self.index.locals.index(id)?)
+        let frame = &self.instances.locals[self.instances.frames[owner]];
+        plans::lookup(frame, self.index.locals.index(id)?).copied()
     }
 
     pub(crate) fn local(&self, id: perry_hir::types::LocalId) -> Result<&types::LocalInfo<'s>> {

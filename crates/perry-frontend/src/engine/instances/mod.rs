@@ -48,32 +48,17 @@ pub(super) fn build<'h, 'r>(
         native: Default::default(),
         plans: super::InstancePlans {
             origins: index.views.filled(Vec::new()),
+            frames: solved.state.instances.filled(Default::default()),
             targets: super::CallTargets {
                 instances: solved.state.instances.filled(None),
                 helpers: solved.state.helpers.filled(None),
             },
             ..Default::default()
         },
-        locals: solved.state.instances.filled(Default::default()),
     };
     let (bodies, exports) = planner.build_all(exports)?;
     planner.prepare_environments()?;
-    let InstancePlanner {
-        mut plans,
-        mut locals,
-        ..
-    } = planner;
-    for instance in solved.state.instances.ids() {
-        let mut bindings = std::mem::take(&mut locals[instance]);
-        bindings.reverse();
-        bindings.sort_by_key(|row| row.0);
-        bindings.dedup_by_key(|row| row.0);
-        plans
-            .decisions
-            .bindings
-            .push(plans.decisions.locals.extend(bindings));
-    }
-    Ok((bodies, plans, exports))
+    Ok((bodies, planner.plans, exports))
 }
 
 struct InstancePlanner<'h, 'a, 's> {
@@ -87,7 +72,6 @@ struct InstancePlanner<'h, 'a, 's> {
 
     native: Vec<(FuncId, super::NativeFunction)>,
     plans: super::InstancePlans,
-    locals: IdxVec<InstanceId, Vec<(super::types::LocalIdx, super::Storage)>>,
 }
 
 impl<'h> InstancePlanner<'h, '_, '_> {
@@ -121,7 +105,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         roots: Witnesses<'r, super::solve::ExportRoot>,
     ) -> Result<(InstanceBodies<'h>, Witnesses<'r, FuncId>)> {
         let init_inst = self.solved.init_inst;
-        self.prepare_bindings(init_inst)?;
+        self.prepare_bindings(init_inst, Vec::new())?;
 
         let mut new_functions = indexmap::IndexMap::new();
         for (inst_id, inst) in self.solved.state.instances.iter_enumerated() {
@@ -305,7 +289,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         if let Some(init) = own_init
             && cinst.ctor_inst.is_some()
         {
-            self.prepare_bindings(init)?;
+            self.prepare_bindings(init, Vec::new())?;
         }
         if cls.reflective {
             cls.members
@@ -395,6 +379,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             _ => None,
         };
 
+        let mut parameters = Vec::with_capacity(view.params.len());
         for (param, param_loc) in view.params.iter().zip(inst.activation.locations()) {
             let local = self.index.param_local(param)?;
             let param_ty = self.solved.state.facts[param_loc];
@@ -403,7 +388,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     .types
                     .erased_function(param_ty, &self.solved.state.facts.escaping)
             {
-                self.locals[inst_id].push((
+                parameters.push((
                     local,
                     super::Storage::ErasedFunction(Some(self.index.view(ident.template).func_id)),
                 ));
@@ -430,7 +415,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             } else {
                 super::Storage::Value(ty)
             };
-            self.locals[inst_id].push((local, storage));
+            parameters.push((local, storage));
         }
 
         let ret_ty = self.solved.state.facts[inst.return_loc];
@@ -464,7 +449,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         } else {
             super::InstanceResult::Source
         };
-        self.prepare_bindings(inst_id)?;
+        self.prepare_bindings(inst_id, parameters)?;
         if !inst.is_witness
             && let Some(caller) = inst.caller
         {
