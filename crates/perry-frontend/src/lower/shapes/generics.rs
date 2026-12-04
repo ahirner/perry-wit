@@ -11,6 +11,9 @@ impl<'h> Shapes<'h, Preparing<'_>> {
         written: InstanceKey,
         declaration: Option<Declaration<'h>>,
     ) -> Result<TypeHandle> {
+        if self.decls.symbol(written.0).is_some_and(|s| s.reflective) {
+            return Ok(perry_mir::JsonType::get(ctx).into());
+        }
         let mut resolver = Resolver::new(ctx, self.decls, self.types.source);
         let (base, args) = written;
         let base = base.get(ctx).as_str();

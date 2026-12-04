@@ -106,28 +106,15 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn mark_escaping_env(&mut self, ty: Ty) {
-        for ident in self.types.func_members(&ty) {
-            let tid = ident.template;
-            if ident.capture_owner.is_none()
-                && self.index.capture_free_templates.contains(tid.index())
-            {
-                continue;
-            }
-            if !self.facts.escaping.insert(tid.index()) {
-                continue;
-            }
-            self.facts.mark(Fact::Escape(tid));
-            for &cap_id in self.index.template_captures(tid) {
-                if let Some(lidx) = self.index.local_idx(cap_id) {
-                    let flags = self.index.locals.rows[lidx].flags;
-                    if !flags.contains(LocalFlags::MODULE)
-                        && flags.intersects(LocalFlags::BOXED_TRIGGER)
-                    {
-                        self.boxed_locals.insert(lidx.index());
-                    }
-                }
-            }
+        for identity in self.types.func_members(&ty) {
+            self.facts.escape(self.index, identity);
         }
+    }
+
+    /// Functions reachable through a dynamic value must be boxed at their definitions.
+    pub(super) fn make_dynamic(&mut self, ty: Ty) {
+        self.facts
+            .make_dynamic(self.types, self.index, &self.class_insts, ty);
     }
 
     pub(super) fn record_operand_use(&mut self, inst_id: InstanceId, expr: &Expr, c: OperandUse) {
@@ -169,10 +156,20 @@ impl<'h, 'a> Solver<'h, 'a> {
             for a in args {
                 self.record_operand_use(inst_id, a, OperandUse::Value(ValueCoercion::Zero));
             }
-        } else if self.is_tagged_func_union_in(elem_ty, inst_id) {
-            for (a, &at) in args.iter().zip(arg_tys) {
-                self.record_coercion(inst_id, a, at, elem_ty);
-            }
+        } else {
+            self.coerce_arguments(inst_id, args, arg_tys, elem_ty);
+        }
+    }
+
+    pub(super) fn coerce_arguments(
+        &mut self,
+        inst: InstanceId,
+        args: &[Expr],
+        types: &[Ty],
+        destination: Ty,
+    ) {
+        for (expr, &ty) in args.iter().zip(types) {
+            self.record_coercion(inst, expr, ty, destination);
         }
     }
 
@@ -183,21 +180,35 @@ impl<'h, 'a> Solver<'h, 'a> {
         src_ty: Ty,
         dst_ty: Ty,
     ) {
-        if src_ty == Ty::BOTTOM || !matches!(self.types.kind(dst_ty), TyKind::Union(_)) {
-            return;
+        if let Some(id) = self.index.expressions.index(expr)
+            && let Some(entry) = self.inst_sites[inst_id].get_mut(id)
+            && matches!(entry.operand, Some(OperandUse::Value(_)))
+        {
+            entry.operand = None;
         }
-        if matches!(expr, Expr::Conditional { .. } | Expr::Logical { .. }) {
+        if dst_ty == Ty::DYNAMIC
+            && let TyKind::Cell { loc, kind } = self.types.kind(src_ty)
+            && kind.is_array()
+        {
+            self.write_cell(loc, Ty::DYNAMIC);
+        }
+        if src_ty == Ty::BOTTOM
+            || !(dst_ty == Ty::DYNAMIC || matches!(self.types.kind(dst_ty), TyKind::Union(_)))
+        {
             return;
         }
         self.track_function_escapes(dst_ty, inst_id);
         self.track_function_escapes(src_ty, inst_id);
-        if let Some(conversion) = ValueCoercion::into_union(
+        if dst_ty == Ty::DYNAMIC {
+            self.make_dynamic(src_ty);
+        } else if let Some(conversion) = ValueCoercion::into_union(
             self.types,
             src_ty,
             dst_ty,
             &self.index.capture_free_templates,
             &self.facts.escaping,
-        ) {
+        ) && !matches!(expr, Expr::Conditional { .. } | Expr::Logical { .. })
+        {
             self.record_operand_use(inst_id, expr, OperandUse::Value(conversion));
         }
     }
@@ -238,27 +249,80 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.annotate_inst_error(s.inst, err, byte_offset, s.current_span)
     }
 
-    pub(super) fn check_escaping_func(
-        &mut self,
-        inst_id: InstanceId,
-        ty: Ty,
-        byte_offset: u32,
-        span: Option<swc_common::Span>,
-    ) -> Result<()> {
+    pub(super) fn escaping_type(&mut self, reader: InstanceId, ty: Ty) -> Ty {
         self.mark_escaping_env(ty);
-        if let TyKind::Union(u_span) = self.types.kind(ty)
-            && self
-                .types
-                .ty_slice(u_span)
+        let alternatives = self.types.alternatives(&ty);
+        let mixed_class = alternatives
+            .iter()
+            .any(|&t| matches!(self.types.kind(t), TyKind::ClassInst(_)))
+            && alternatives
                 .iter()
-                .any(|&m| matches!(self.types.kind(m), TyKind::Func(_)))
-            && !self.is_tagged_func_union_in(ty, inst_id)
+                .filter(|&&t| t != Ty::NULL && t != Ty::VOID)
+                .count()
+                > 1;
+        if mixed_class
+            || (matches!(self.types.kind(ty), TyKind::Union(_))
+                && self.types.has_func(ty)
+                && !self.is_tagged_func_union_in(ty, reader))
         {
-            let err = Diagnostic::unsupported(
-                "joining function values with non-function values is not supported yet",
-            );
-            return Err(self.annotate_inst_error(inst_id, err, byte_offset, span));
+            self.make_dynamic(ty);
+            Ty::DYNAMIC
+        } else {
+            ty
         }
-        Ok(())
+    }
+}
+
+impl Facts {
+    fn escape(&mut self, index: &ModuleIndex<'_>, identity: FuncIdentity) {
+        let template = identity.template;
+        if identity.capture_owner.is_none()
+            && index.capture_free_templates.contains(template.index())
+            || !self.escaping.insert(template.index())
+        {
+            return;
+        }
+        self.mark(Fact::Escape(template));
+        for &id in index.template_captures(template) {
+            if let Some(local) = index.local_idx(id) {
+                let flags = index.locals.rows[local].flags;
+                if !flags.contains(LocalFlags::MODULE)
+                    && flags.intersects(LocalFlags::BOXED_TRIGGER)
+                {
+                    self.boxed_locals.insert(local.index());
+                }
+            }
+        }
+    }
+
+    fn make_dynamic(
+        &mut self,
+        types: &TypeTable,
+        index: &ModuleIndex<'_>,
+        classes: &IdxVec<ClassInstId, ClassInst>,
+        ty: Ty,
+    ) {
+        for &alternative in types.alternatives(&ty) {
+            let template = match types.kind(alternative) {
+                TyKind::Object { props, index: None } => {
+                    for field in types.object_slice(props) {
+                        self.make_dynamic(types, index, classes, field.ty);
+                    }
+                    continue;
+                }
+                TyKind::Func(identity) => {
+                    self.escape(index, identity);
+                    Some(identity.template)
+                }
+                TyKind::ClassInst(id) => index.class(classes[id].class).identity_template(),
+                TyKind::ClassConstructor(id) => index.class(id).identity_template(),
+                _ => continue,
+            };
+            if let Some(template) = template
+                && self.dynamic.insert(template.index())
+            {
+                self.mark(Fact::Dynamic(template));
+            }
+        }
     }
 }

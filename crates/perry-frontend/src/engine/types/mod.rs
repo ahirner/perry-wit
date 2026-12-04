@@ -1,5 +1,6 @@
 //! Interned solver types, canonical unions, and monotone joins.
 mod idx;
+mod literals;
 mod rewrite;
 pub(super) use rewrite::TypeContext;
 mod wit;
@@ -141,9 +142,6 @@ impl TypeTable {
     pub(crate) fn regex(&mut self, shape: perry_mir::RegexShape) -> Ty {
         self.intern_kind(TyKind::Regex(shape))
     }
-    pub(crate) fn literal(&mut self, ctx: &Context, value: &str) -> Ty {
-        self.intern_kind(TyKind::Literal(shapes::TypeName::new(ctx, value.into())))
-    }
     pub(crate) fn array(&mut self, element: Ty) -> Ty {
         self.intern_kind(TyKind::Array(element))
     }
@@ -159,6 +157,10 @@ impl TypeTable {
     pub(crate) fn func(&mut self, identity: FuncIdentity) -> Ty {
         self.intern_kind(TyKind::Func(identity))
     }
+    pub(crate) fn class_constructor(&mut self, id: crate::source::ClassId) -> Ty {
+        self.intern_kind(TyKind::ClassConstructor(id))
+    }
+
     pub(crate) fn class_inst(&mut self, inst: ClassInstId) -> Ty {
         self.intern_kind(TyKind::ClassInst(inst))
     }
@@ -206,6 +208,15 @@ impl TypeTable {
         } else if flat.contains(&Ty::DYNAMIC) {
             Ty::DYNAMIC
         } else {
+            for wide in [Ty::NUMBER, Ty::BOOLEAN] {
+                let mut members = flat.iter().copied().filter(|&t| self.widened(t) == wide);
+                if let Some(first) = members.next()
+                    && members.any(|t| t != first)
+                {
+                    flat.retain(|&t| self.widened(t) != wide);
+                    flat.push(wide);
+                }
+            }
             let mut regex: Option<perry_mir::RegexShape> = None;
             flat.retain(|&ty| {
                 if let TyKind::Regex(shape) = self.kind(ty) {
@@ -281,6 +292,22 @@ impl TypeTable {
             Ty::OPEN
         } else if a == Ty::DYNAMIC || b == Ty::DYNAMIC {
             Ty::DYNAMIC
+        } else if let (Some(left), Some(right)) = (self.closed_record(a), self.closed_record(b))
+            && let (left, right) = (self.object_slice(left), self.object_slice(right))
+            && left.len() == right.len()
+            && left.iter().zip(right).all(|(l, r)| {
+                l.name == r.name
+                    && l.optional == r.optional
+                    && l.readonly == r.readonly
+                    && (l.ty == r.ty || l.ty == Ty::DYNAMIC || r.ty == Ty::DYNAMIC)
+            })
+        {
+            let props = left
+                .iter()
+                .zip(right)
+                .map(|(l, r)| if l.ty == Ty::DYNAMIC { *l } else { *r })
+                .collect::<Vec<_>>();
+            self.object(&props, None)
         } else {
             self.union(&[a, b])
         }
@@ -332,7 +359,8 @@ impl TypeTable {
 
     fn normalize_atom(&self, ctx: &Context, decls: &shapes::Declarations<'_>, ty: Ty) -> Ty {
         match self.kind(ty) {
-            TyKind::Int32 => Ty::NUMBER,
+            TyKind::BooleanLiteral(_) => Ty::BOOLEAN,
+            TyKind::Int32 | TyKind::NumberLiteral(_) => Ty::NUMBER,
             TyKind::Literal(_) => Ty::STRING,
             _ if self
                 .integer_domain(ctx, decls, ty)
@@ -363,6 +391,11 @@ impl TypeTable {
         let res = self.intern_sorted_union(&flat);
         self.scratch = flat;
         res
+    }
+
+    pub(crate) fn may_be_undefined(&self, ty: Ty) -> bool {
+        matches!(ty, Ty::DYNAMIC | Ty::OPEN | Ty::BOTTOM)
+            || self.alternatives(&ty).contains(&Ty::VOID)
     }
 
     pub(crate) fn strip_nullish(&mut self, ty: Ty) -> (Ty, Option<Absence>) {
@@ -915,7 +948,7 @@ impl TypeTable {
             return false;
         }
         match self.kind(ty) {
-            TyKind::Bottom | TyKind::Open | TyKind::Dynamic | TyKind::TypeVar(_) => true,
+            TyKind::Bottom | TyKind::Open | TyKind::TypeVar(_) => true,
             TyKind::Tuple(s) => {
                 let items = self.ty_slice(s);
                 (nested && items.windows(2).any(|w| matches!(w, [a, b] if a != b)))

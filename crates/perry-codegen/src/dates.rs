@@ -1,5 +1,5 @@
 //! Boxed UTC dates and their calendar helper calls.
-use crate::{function::FunctionLowering, repr::i32_type, runtime::Runtime};
+use crate::{function::FunctionLowering, runtime::Runtime};
 use perry_mir::Intrinsic;
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::bail_internal;
@@ -59,31 +59,6 @@ impl FunctionLowering<'_, '_> {
                 let updated = self.runtime(ctx, Runtime::TimeDateSet, values);
                 self.store(ctx, MemKind::F64, date, 0, updated);
                 updated
-            }
-            Intrinsic::DateIso | Intrinsic::DateJson => {
-                let size = self.i32_const(ctx, 32);
-                let out = self.alloc(ctx, size);
-                let capacity = self.i32_const(ctx, 32);
-                let time = self.load(ctx, MemKind::F64, args[0], 0);
-                let packed = self.runtime(ctx, Runtime::TimeDateIso, vec![time, out, capacity]);
-                let thirty_two = self.i64_const(ctx, 32);
-                let error = self.num(ctx, NumOpcode::I64ShrU, vec![packed, thirty_two]);
-                let error = self.num(ctx, NumOpcode::I32WrapI64, vec![error]);
-                let formatted = self.enter_if(ctx, error);
-                let merged_type = i32_type(ctx);
-                let merged = self.new_block(ctx, vec![merged_type]);
-                if intrinsic == Intrinsic::DateIso {
-                    let status = self.runtime(ctx, Runtime::StdRaiseInvalidDate, vec![]);
-                    let (target, throw_args) = self.throw_target(ctx, status);
-                    self.br(ctx, target, throw_args);
-                } else {
-                    let null = self.i32_const(ctx, 1);
-                    self.br(ctx, merged, vec![null]);
-                }
-                self.block = formatted;
-                let len = self.num(ctx, NumOpcode::I32WrapI64, vec![packed]);
-                let text = self.runtime(ctx, Runtime::StringAdopt, vec![out, len]);
-                self.join_value(ctx, merged, text)
             }
             other => bail_internal!("{other:?} is not a date intrinsic"),
         })

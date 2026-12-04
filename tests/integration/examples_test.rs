@@ -1,19 +1,16 @@
 //! Execute checked-in sources against their checked-in WIT contracts.
 use anyhow::Result;
 use http_body_util::{BodyExt, Full};
-use std::{
-    future::Future,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 use wasmtime::error::Context as _;
 use wasmtime::{
     Engine, Store,
     component::{Component, ComponentType, Lift, Linker},
 };
-use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttpHooks};
+use wasmtime_wasi_http::{RequestOptions, WasiBody, WasiHttpHooks};
 
 use crate::engine::async_engine;
 use crate::wasi_host::{self, Host};
@@ -38,18 +35,8 @@ impl WasiHttpHooks for Documents {
         &mut self,
         request: http::Request<WasiBody>,
         _: Option<RequestOptions>,
-        _: Box<dyn Future<Output = Result<(), Error>> + Send>,
-    ) -> Box<
-        dyn Future<
-                Output = Result<
-                    (
-                        http::Response<WasiBody>,
-                        Box<dyn Future<Output = Result<(), Error>> + Send>,
-                    ),
-                    Error,
-                >,
-            > + Send,
-    > {
+        _: wasi_host::HttpFuture,
+    ) -> wasi_host::ResponseFuture {
         if request.uri().path() == "/pending" {
             self.started.fetch_add(1, Ordering::SeqCst);
             let pending = PendingRequest(self.cancelled.clone());
@@ -77,7 +64,7 @@ impl WasiHttpHooks for Documents {
                 .boxed_unsync();
             Ok((
                 http::Response::builder().status(status).body(body).unwrap(),
-                Box::new(async { Ok(()) }) as Box<dyn Future<Output = _> + Send>,
+                Box::new(async { Ok(()) }) as wasi_host::HttpFuture,
             ))
         })
     }

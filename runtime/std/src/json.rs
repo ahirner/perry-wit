@@ -1,40 +1,51 @@
 //! JSON values (`JSON.parse`) and the writer behind typed `JSON.stringify`.
 //!
-//! Parsed values are nodes of the JSON codec's graph: `kind: u32` at
-//! 0, `next: u32` at 4, the payload at 8 (a number, a boolean, or a string's data and byte
-//! length), `first: u32` at 16, `count: u32` at 20, and `key: u32` at 24 (a string node). The
-//! null address represents `undefined`.
-//!
-//! Object spreads (`{ ...a, ...b, k: v }`) build new objects whose members are shallow
-//! copies of the sources (values are immutable, so copies share their children). Members
-//! retain source listing order during construction, and ECMAScript property order (ascending
-//! array-index keys followed by remaining keys in creation order, with duplicate keys keeping
-//! their first position and last value) is applied when serializing or enumerating ([canonical]).
-//! Already ordered objects are marked to skip subsequent checks. Parsed objects go through
-//! the same step so duplicate and numeric keys match Node semantics.
+//! Objects keep their members in an archetype layout plus their own slots, and arrays their
+//! elements, in property order (see `perry_rt_sys::json::object`).
+mod properties;
+use perry_rt_sys::json::{keys, member, object};
+use properties::{Entry, Key, data};
 mod order;
-mod reflection;
+pub(crate) mod reflection;
 mod replacer;
 mod view;
 mod writer;
 
-use perry_rt_sys::number::Number;
-pub(crate) use reflection::{std_json_display, std_json_strict_equal};
+use perry_rt_sys::{number::Number, static_text};
+pub(crate) use reflection::std_json_display;
 
-use crate::runtime::{TYPE_ERROR, adopt, from_static, raise, scalars_length};
+use crate::runtime::{TYPE_ERROR, from_static, raise, scalars_length};
 
 use perry_rt_sys::json::{
-    MEMBER_COUNT, METADATA as CANONICAL, NODE_BYTES, address, array_index, kind::*, link_child,
-    new_node, node, set_word, word,
+    MEMBER_COUNT, address, array_index, function, kind::*, new_node, node, pointer, set_word, word,
 };
 use perry_rt_sys::layout::descriptor;
 
+/// A guest graph node. A null pointer represents JavaScript `undefined`.
+type Json = *mut u8;
+
+fn tag(value: *mut u8) -> u32 {
+    if value.is_null() {
+        UNDEFINED
+    } else {
+        unsafe { word(value, 0) }
+    }
+}
+
+pub(crate) fn identity(value: Json) -> Json {
+    match tag(value) {
+        VIEW | EXCEPTION | SYMBOL => unsafe { pointer(value, 8) },
+        _ => value,
+    }
+}
+
+pub(crate) fn is_object(value: *mut u8) -> bool {
+    matches!(tag(value), OBJECT | ARRAY | FUNCTION | VIEW | EXCEPTION)
+}
+
 /// Graph nodes carry the same three numeric representations as generated code.
 fn json_number(value: *mut u8) -> Option<Number> {
-    if value.is_null() {
-        return None;
-    }
-    let tag = match unsafe { word(value, 0) } {
+    let tag = match tag(value) {
         NUMBER => perry_rt_sys::layout::numeric::Tag::Float,
         INT64 => perry_rt_sys::layout::numeric::Tag::Signed,
         UINT64 => perry_rt_sys::layout::numeric::Tag::Unsigned,
@@ -47,6 +58,11 @@ fn json_number(value: *mut u8) -> Option<Number> {
 }
 
 fn numeric_node(number: Number) -> *mut u8 {
+    if let Number::Float(value) = number
+        && let Some(node) = object::small_integer(value)
+    {
+        return node;
+    }
     let kind = match number {
         Number::Float(_) => NUMBER,
         Number::Signed(_) => INT64,
@@ -59,159 +75,138 @@ fn numeric_node(number: Number) -> *mut u8 {
     node
 }
 
-fn json_integer<T: TryFrom<i64> + TryFrom<u64>>(value: *mut u8) -> Option<T> {
-    match json_number(value)? {
-        Number::Signed(value) => T::try_from(value).ok(),
-        Number::Unsigned(value) => T::try_from(value).ok(),
-        Number::Float(value)
-            if value.abs() <= (1u64 << 53) as f64 && (value as i64) as f64 == value =>
-        {
-            T::try_from(value as i64).ok()
-        }
-        Number::Float(_) => None,
-    }
+fn json_integer<T: TryFrom<i64> + TryFrom<u64> + Default>(value: Json) -> T {
+    json_number(value)
+        .and_then(|value| match value {
+            Number::Signed(value) => T::try_from(value).ok(),
+            Number::Unsigned(value) => T::try_from(value).ok(),
+            Number::Float(value)
+                if value.abs() <= (1u64 << 53) as f64 && (value as i64) as f64 == value =>
+            {
+                T::try_from(value as i64).ok()
+            }
+            Number::Float(_) => None,
+        })
+        .unwrap_or_else(|| {
+            perry_rt_sys::raise_static!(
+                TYPE_ERROR,
+                "JSON value does not match the declared schema"
+            );
+            T::default()
+        })
 }
 
 /// A string node retaining its immutable UTF-8 payload through the exact pointer map.
 fn string_node(bytes: &[u8]) -> *mut u8 {
-    string_node_counted(bytes, scalars_length(bytes))
-}
-
-fn string_node_counted(bytes: &[u8], scalars: u32) -> *mut u8 {
-    let node = new_node(STRING);
+    // SAFETY: the header's owner retains the immutable payload.
     unsafe {
-        set_word(node, 8, bytes.as_ptr() as usize as u32);
-        set_word(node, 12, bytes.len() as u32);
-        set_word(node, 16, scalars);
+        perry_rt_sys::adopt_counted(
+            bytes.as_ptr().cast_mut(),
+            bytes.len() as u32,
+            scalars_length(bytes),
+        )
     }
-    node
 }
 
 fn string_bytes(node: *mut u8) -> &'static [u8] {
-    // SAFETY: string nodes hold a data address and byte length.
-    unsafe { core::slice::from_raw_parts(self::node(word(node, 8)), word(node, 12) as usize) }
+    // SAFETY: callers pass string nodes, which are string headers.
+    unsafe { crate::runtime::bytes(node) }
 }
 
 /// Reading a property of `undefined` or `null` throws, as in ECMAScript.
 fn checked(value: *mut u8) -> bool {
-    if value.is_null() || unsafe { word(value, 0) } == NULL {
+    if matches!(tag(value), NULL | UNDEFINED | ABSENT) {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot read properties of undefined or null");
         return false;
     }
     true
 }
 
-/// `value[name]`: the member, or `undefined`. Duplicate keys resolve to the last one.
-///
-/// # Safety
-/// `name` must be a string.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn std_json_member(value: *mut u8, name: *mut u8) -> *mut u8 {
-    // SAFETY: guaranteed by the caller.
-    property(value, unsafe { crate::runtime::bytes(name) })
-}
-
-fn property(value: *mut u8, name: &[u8]) -> *mut u8 {
-    if !checked(value) {
-        return core::ptr::null_mut();
-    }
+fn builtin_property(value: *mut u8, name: &[u8]) -> Option<*mut u8> {
     unsafe {
-        match word(value, 0) {
-            NATIVE | VIEW => return view::property(value, name),
+        Some(match word(value, 0) {
+            VIEW => return view::property(value, name),
             EXCEPTION => {
-                let error = node(word(value, 8));
-                return match name {
-                    b"name" => std_json_from_string(crate::exception::std_exception_name(error)),
-                    b"message" => std_json_from_string(crate::runtime::exception_message(error)),
+                let error = pointer(value, 8);
+                match name {
+                    b"name" => crate::exception::std_exception_name(error),
+                    b"message" => crate::runtime::exception_message(error),
                     b"error" => crate::exception::std_suppressed_error(error),
                     b"suppressed" => crate::exception::std_suppressed_prior(error),
-                    b"cause" => {
-                        *(error.add(crate::runtime::layout::exception::CAUSE as usize)
-                            as *const *mut u8)
-                    }
-                    _ => core::ptr::null_mut(),
-                };
+                    b"cause" => *error
+                        .add(crate::runtime::layout::exception::CAUSE as usize)
+                        .cast(),
+                    _ => return None,
+                }
+            }
+            ARRAY if name == b"length" => {
+                std_json_from_number(f64::from(word(value, MEMBER_COUNT)))
             }
             ARRAY => {
-                if name == b"length" {
-                    return std_json_from_number(f64::from(word(value, MEMBER_COUNT)));
+                let index = array_index(name)?;
+                if index >= object::length(value) {
+                    return None;
                 }
-                return array_index(name)
-                    .map_or(core::ptr::null_mut(), |index| array_element(value, index));
+                let element = object::element(value, index);
+                if tag(element) == ABSENT {
+                    return None;
+                }
+                element
+            }
+            STRING if name == b"length" => {
+                std_json_from_number(f64::from(scalars_length(string_bytes(value))))
             }
             STRING => {
                 let bytes = string_bytes(value);
-                if name == b"length" {
-                    return std_json_from_number(f64::from(scalars_length(bytes)));
-                }
-                // SAFETY: JSON string nodes contain validated UTF-8.
-                let text = core::str::from_utf8_unchecked(bytes);
-                return array_index(name)
-                    .and_then(|index| text.char_indices().nth(index as usize))
-                    .map_or(core::ptr::null_mut(), |(start, scalar)| {
-                        string_node(&bytes[start..start + scalar.len_utf8()])
-                    });
+                let (start, scalar) = core::str::from_utf8_unchecked(bytes)
+                    .char_indices()
+                    .nth(array_index(name)? as usize)?;
+                string_node(&bytes[start..start + scalar.len_utf8()])
             }
-            OBJECT => {}
-            _ => return core::ptr::null_mut(),
-        }
-    }
-    object_member(value, name)
-}
-
-/// Iterate child node handles of a JSON array or object container.
-fn children(container: *mut u8) -> impl Iterator<Item = u32> {
-    let mut next = if container.is_null() {
-        0
-    } else {
-        unsafe { word(container, 16) }
-    };
-    core::iter::from_fn(move || {
-        let current = next;
-        if current == 0 {
-            return None;
-        }
-        next = unsafe { word(node(current), 4) };
-        Some(current)
-    })
-}
-
-/// The last member node named `name`, including absent and `undefined` placeholders.
-fn member_node(value: *mut u8, name: &[u8]) -> *mut u8 {
-    unsafe {
-        children(value)
-            .filter(|&child| string_bytes(node(word(node(child), 24))) == name)
-            .last()
-            .map_or(core::ptr::null_mut(), node)
+            _ => return None,
+        })
     }
 }
 
-fn object_member(value: *mut u8, name: &[u8]) -> *mut u8 {
-    member_value(member_node(value, name))
+/// The members of a property object with their entries, in property order; none for null.
+fn members(object: Json) -> impl Iterator<Item = (object::Member, Entry)> {
+    core::ptr::NonNull::new(object)
+        .into_iter()
+        // SAFETY: a non-null property object is a live `OBJECT` node.
+        .flat_map(|object| unsafe { object::members(object.as_ptr()) })
+        .map(move |member| (member, Entry::member(object, member)))
 }
 
-/// `std_json_member` for typed decoding: a present `undefined` member stays an `UNDEFINED`
-/// node, so the decoder can tell it from an omitted one.
+/// The own member named `name` of a property object.
+fn member_entry(object: *mut u8, name: &[u8]) -> Option<Entry> {
+    properties::own(object, Key::String(name).into()).map(|member| Entry::member(object, member))
+}
+
+fn object_member(object: *mut u8, name: &[u8]) -> *mut u8 {
+    member_entry(object, name).map_or(core::ptr::null_mut(), Entry::value)
+}
+
+/// A member read for typed decoding: a present `undefined` member stays an `UNDEFINED` node,
+/// so the decoder can tell it from an omitted one.
 ///
 /// # Safety
 /// `name` must be a string.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_field(value: *mut u8, name: *mut u8) -> *mut u8 {
-    // SAFETY: guaranteed by the caller.
     let name = unsafe { crate::runtime::bytes(name) };
-    if value.is_null() || unsafe { word(value, 0) } != OBJECT {
-        return property(value, name);
-    }
-    let member = member_node(value, name);
-    if !member.is_null() && unsafe { word(member, 0) } == ABSENT {
-        core::ptr::null_mut()
+    let entry = if tag(value) == OBJECT {
+        member_entry(value, name)
     } else {
-        member
-    }
+        properties::lookup(value, Key::String(name).into(), false)
+    };
+    entry.map_or(core::ptr::null_mut(), |entry| {
+        properties::materialized(entry.data())
+    })
 }
 
 fn member_value(value: *mut u8) -> *mut u8 {
-    if !value.is_null() && matches!(unsafe { word(value, 0) }, ABSENT | UNDEFINED) {
+    let value = data(value);
+    if matches!(tag(value), ABSENT | UNDEFINED) {
         core::ptr::null_mut()
     } else {
         value
@@ -228,7 +223,7 @@ pub(crate) extern "C" fn std_json_index(value: *mut u8, index: f64) -> *mut u8 {
         if word(value, 0) != ARRAY {
             let mut text = [0; 40];
             let len = crate::runtime::number_format(index, &mut text);
-            return property(value, &text[..len]);
+            return properties::read(value, Key::String(&text[..len]).into(), false);
         }
         if !(index >= 0.0
             && libm::trunc(index) == index
@@ -241,96 +236,142 @@ pub(crate) extern "C" fn std_json_index(value: *mut u8, index: f64) -> *mut u8 {
 }
 
 fn array_element(value: *mut u8, index: u32) -> *mut u8 {
-    unsafe {
-        if index >= word(value, MEMBER_COUNT) {
-            return core::ptr::null_mut();
-        }
-        let mut child = word(value, 16);
-        for _ in 0..index {
-            child = word(node(child), 4);
-        }
-        member_value(node(child))
+    member_value(unsafe { object::element(value, index) })
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Keys {
+    Enumerable,
+    EnumerableProperties,
+    Names,
+    Symbols,
+    All,
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_enumerable_keys(value: *mut u8) -> *mut u8 {
+    if value.is_null() || std_json_is_null(value) != 0 {
+        crate::runtime::ReferenceArray::with_capacity(0).finish()
+    } else {
+        own_keys(value, Keys::EnumerableProperties).finish()
     }
 }
 
-/// Own enumerable keys of an immutable JSON snapshot, in ECMAScript property order.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_keys(value: *mut u8) -> *mut u8 {
-    if !checked(value) {
-        return crate::runtime::array([]);
-    }
-    unsafe {
-        if word(value, 0) == VIEW || view::array_length(value).is_some() {
-            return view::keys(value);
-        }
-        let value = view::std_json_snapshot(value);
-        if word(value, 0) == OBJECT {
-            let value = canonical(value);
-            return crate::runtime::array(
-                children(value)
-                    .filter(|&child| word(node(child), 0) != ABSENT)
-                    .map(|child| std_json_to_string(node(word(node(child), 24)))),
-            );
-        }
-        let count = match word(value, 0) {
-            ARRAY => word(value, MEMBER_COUNT),
-            STRING => scalars_length(string_bytes(value)),
-            _ => 0,
-        };
-        index_keys(count)
-    }
+    own_keys(value, Keys::Enumerable).finish()
 }
-
-fn index_keys(count: u32) -> *mut u8 {
-    crate::runtime::array((0..count).map(index_text))
-}
-
-/// `value.length`: a string's Unicode scalar count or an array's count, else `undefined` (bits).
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_length(value: *mut u8) -> u64 {
+pub(crate) extern "C" fn std_json_names(value: *mut u8) -> *mut u8 {
+    own_keys(value, Keys::Names).finish()
+}
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_symbols(value: *mut u8) -> *mut u8 {
+    own_keys(value, Keys::Symbols).finish()
+}
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_own_keys(value: *mut u8) -> *mut u8 {
+    own_keys(value, Keys::All).finish()
+}
+
+fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
+    let enumerable = matches!(keys, Keys::Enumerable | Keys::EnumerableProperties);
+    let property_keys = matches!(keys, Keys::All | Keys::EnumerableProperties);
     if !checked(value) {
-        return 0;
+        return crate::runtime::ReferenceArray::with_capacity(0);
     }
     unsafe {
-        match word(value, 0) {
-            VIEW => view::array_length(value)
-                .map_or(crate::runtime::UNDEFINED_BITS, |n| f64::from(n).to_bits()),
-            STRING => f64::from(scalars_length(string_bytes(value))).to_bits(),
-            ARRAY => f64::from(word(value, MEMBER_COUNT)).to_bits(),
-            NATIVE
-                if matches!(
-                    word(node(word(value, 12)), 0),
-                    descriptor::ARRAY | descriptor::JSON_DICTIONARY
-                ) =>
-            {
-                f64::from(word(node(word(value, 8)), 0)).to_bits()
-            }
-            _ => crate::runtime::UNDEFINED_BITS,
+        let kind = word(value, 0);
+        if keys == Keys::All && !is_object(value) {
+            perry_rt_sys::raise_static!(TYPE_ERROR, "Reflect.ownKeys requires an object");
+            return crate::runtime::ReferenceArray::with_capacity(0);
         }
+        if let Some(len) = view::indexed_length(value) {
+            let mut out = crate::runtime::ReferenceArray::with_capacity(len);
+            if keys == Keys::Symbols {
+                return out;
+            }
+            let mut push = |name| out.push(name);
+            let sparse = view::native_schema(value, &[descriptor::ARRAY]).is_some();
+            for i in 0..len {
+                let present = if kind == ARRAY {
+                    tag(object::element(value, i)) != ABSENT
+                } else {
+                    !sparse || view::array_present(pointer(value, 8), i)
+                };
+                if present {
+                    push(index_text(i));
+                }
+            }
+            if !enumerable && view::bytes_length(value).is_none() {
+                push(keys::LENGTH.node());
+            }
+            return out;
+        }
+        let graph = if kind == VIEW {
+            view::key_graph(value)
+        } else {
+            properties::storage(value)
+        };
+        let count = if graph.is_null() {
+            0
+        } else {
+            word(graph, MEMBER_COUNT)
+        };
+        let mut out = crate::runtime::ReferenceArray::with_capacity(count);
+        for (member, entry) in members(graph) {
+            let key = object::key(graph, member);
+            let flags = entry.attributes;
+            let listed = !enumerable || flags & member::ENUMERABLE != 0;
+            if flags & member::SYMBOL_KEY != 0 {
+                if listed && (keys == Keys::Symbols || property_keys) {
+                    out.push(key);
+                }
+            } else if listed && keys != Keys::Symbols && tag(entry.data()) != ABSENT {
+                out.push(key);
+            }
+        }
+        out
     }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_array_constructor_length(value: *mut u8) -> f64 {
+    let Some(length) = json_number(value).map(Number::as_f64) else {
+        return -1.0;
+    };
+    if length != f64::from(length as u32) {
+        perry_rt_sys::raise_static!(crate::runtime::RANGE_ERROR, "Invalid array length");
+    }
+    length
 }
 
 fn expected(value: *mut u8, kind: u32, what: perry_rt_sys::StaticText) -> bool {
-    if value.is_null() || unsafe { word(value, 0) } != kind {
+    if tag(value) != kind {
         raise(TYPE_ERROR, what);
         return false;
     }
     true
 }
 
-/// Coerce a JSON value to `number`: applies ECMAScript `ToNumber` for numbers, `null` (`0`),
-/// booleans, and `undefined` (`NaN`), and throws `TypeError` for strings, arrays, and objects.
+perry_rt_sys::wasm_imports!("__perry_helper";
+    fn std_string_to_number(string: *mut u8) -> f64 => {
+        perry_rt_sys::number::string_to_number(unsafe { crate::runtime::bytes(string) })
+    };
+);
+
+/// ECMAScript numeric coercion of JSON primitives.
 /// # Safety
 /// `value` must be a JSON node or null.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_to_number(value: *mut u8) -> f64 {
-    if value.is_null() {
-        return f64::NAN;
-    }
     if let Some(number) = json_number(value) {
         return number.as_f64();
     }
-    match unsafe { word(value, 0) } {
+    match tag(value) {
+        UNDEFINED | ABSENT => f64::NAN,
+        STRING => unsafe { std_string_to_number(std_json_to_string(value)) },
+        BIGINT => unsafe { crate::integers::std_bigint_to_number(pointer(value, 8).cast()) },
         NULL => 0.0,
         BOOLEAN => f64::from(unsafe { word(value, 8) }),
         _ => {
@@ -353,81 +394,51 @@ pub(crate) unsafe extern "C" fn std_json_require_number(value: *mut u8) -> f64 {
     0.0
 }
 
-/// A checked signed 64-bit integer at a typed JSON boundary.
-///
-/// # Safety
-/// `value` is null (undefined) or a live JSON node.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn std_json_to_i64(value: *mut u8) -> i64 {
-    if let Some(integer) = json_integer(value) {
-        return integer;
-    }
-    perry_rt_sys::raise_static!(TYPE_ERROR, "JSON value does not match the declared schema");
-    0
+pub(crate) extern "C" fn std_json_to_i64(value: Json) -> i64 {
+    json_integer(value)
 }
 
-/// A checked unsigned 64-bit integer at a typed JSON boundary.
-///
-/// # Safety
-/// `value` is null (undefined) or a live JSON node.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn std_json_to_u64(value: *mut u8) -> u64 {
-    if let Some(integer) = json_integer(value) {
-        return integer;
-    }
-    perry_rt_sys::raise_static!(TYPE_ERROR, "JSON value does not match the declared schema");
-    0
+pub(crate) extern "C" fn std_json_to_u64(value: Json) -> u64 {
+    json_integer(value)
 }
 
 /// A JSON string used as `string`.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_to_string(value: *mut u8) -> *mut u8 {
-    if !expected(
-        value,
-        STRING,
-        perry_rt_sys::static_text!("JSON value is not a string"),
-    ) {
-        return from_static(perry_rt_sys::static_text!(""));
+    if !expected(value, STRING, static_text!("JSON value is not a string")) {
+        return from_static(static_text!(""));
     }
-    let bytes = string_bytes(value);
-    // SAFETY: the parser validated the UTF-8; the bytes live in the task region.
-    unsafe { adopt(bytes.as_ptr() as *mut u8, bytes.len() as u32) }
+    // A JSON string node is its string header.
+    value
 }
 
 /// A JSON boolean used as `boolean`.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_to_bool(value: *mut u8) -> u32 {
-    if !expected(
-        value,
-        BOOLEAN,
-        perry_rt_sys::static_text!("JSON value is not a boolean"),
-    ) {
+    if !expected(value, BOOLEAN, static_text!("JSON value is not a boolean")) {
         return 0;
     }
     unsafe { word(value, 8) }
 }
 
-/// ECMAScript truthiness within the immutable JSON value domain.
+/// ECMAScript truthiness of a dynamic value.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_truthy(value: *mut u8) -> u32 {
-    if value.is_null() {
-        return 0;
-    }
     unsafe {
-        match word(value, 0) {
+        match tag(value) {
             ABSENT | UNDEFINED | NULL => 0,
             BOOLEAN => word(value, 8),
-            NUMBER => {
-                let bits = u64::from(word(value, 8)) | (u64::from(word(value, 12)) << 32);
-                let number = f64::from_bits(bits);
-                u32::from(number != 0.0 && !number.is_nan())
+            NUMBER | INT64 | UINT64 => {
+                let n = std_json_to_number(value);
+                u32::from(n != 0.0 && !n.is_nan())
             }
-            INT64 | UINT64 => u32::from(word(value, 8) != 0 || word(value, 12) != 0),
             STRING => u32::from(word(value, 12) != 0),
             BIGINT => {
-                u32::from(!(&*node(word(value, 8)).cast::<crate::integers::Integer>()).is_zero())
+                u32::from(!(&*pointer(value, 8).cast::<crate::integers::Integer>()).is_zero())
             }
-            ARRAY | OBJECT | EXCEPTION | NATIVE | VIEW => 1,
+            ARRAY | OBJECT | EXCEPTION | VIEW | FUNCTION | SYMBOL => 1,
             _ => unreachable!("JSON tag"),
         }
     }
@@ -436,15 +447,15 @@ pub(crate) extern "C" fn std_json_truthy(value: *mut u8) -> u32 {
 /// `typeof value`.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_type_of(value: *mut u8) -> *mut u8 {
-    if value.is_null() {
-        return from_static(perry_rt_sys::static_text!("undefined"));
-    }
-    from_static(match unsafe { word(value, 0) } {
-        BOOLEAN => perry_rt_sys::static_text!("boolean"),
-        NUMBER | INT64 | UINT64 => perry_rt_sys::static_text!("number"),
-        STRING => perry_rt_sys::static_text!("string"),
-        BIGINT => perry_rt_sys::static_text!("bigint"),
-        _ => perry_rt_sys::static_text!("object"),
+    from_static(match tag(value) {
+        ABSENT | UNDEFINED => static_text!("undefined"),
+        FUNCTION => static_text!("function"),
+        SYMBOL => static_text!("symbol"),
+        BOOLEAN => static_text!("boolean"),
+        NUMBER | INT64 | UINT64 => static_text!("number"),
+        STRING => static_text!("string"),
+        BIGINT => static_text!("bigint"),
+        _ => static_text!("object"),
     })
 }
 
@@ -456,132 +467,24 @@ pub(crate) extern "C" fn std_json_is_array(value: *mut u8) -> u32 {
 /// Whether a JSON node is the explicit `null` value, distinct from an absent property.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_is_null(value: *mut u8) -> u32 {
-    u32::from(!value.is_null() && unsafe { word(value, 0) } == NULL)
+    u32::from(tag(value) == NULL)
 }
 
-fn key_bytes(member: u32) -> &'static [u8] {
-    string_bytes(node(unsafe { word(node(member), 24) }))
-}
-
-/// Return an object view with its members in ECMAScript property order: ascending array-index
-/// keys followed by remaining keys in creation order, where a repeated key keeps its first
-/// position and takes its last value. Reordered members are allocated in a fresh traced object.
-fn canonical(object: *mut u8) -> *mut u8 {
-    unsafe {
-        if object.is_null() || word(object, CANONICAL) != 0 {
-            return object;
-        }
-        let count = word(object, MEMBER_COUNT) as usize;
-        if count < 2 {
-            set_word(object, CANONICAL, 1);
-            return object;
-        }
-        let size = (count * 2).next_power_of_two();
-        let words = count * 2 + size;
-        let mut local = [0u32; 128];
-        let scratch = if words <= local.len() {
-            &mut local[..words]
-        } else {
-            let data = crate::runtime::alloc((words * 4) as u32) as *mut u32;
-            // SAFETY: a fresh block of `words` words, with no collection during canonicalization.
-            core::ptr::write_bytes(data, 0, words);
-            core::slice::from_raw_parts_mut(data, words)
-        };
-        // Each entry keeps its first insertion position and its final member node.
-        let (entries, table) = scratch.split_at_mut(count * 2);
-        let entries = entries.as_chunks_mut::<2>().0;
-        let mut unique = 0;
-        let mut changed = false;
-        for child in children(object) {
-            let key = key_bytes(child);
-            let mut hash = 0x811c_9dc5u32;
-            for &byte in key {
-                hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
-            }
-            let mut at = hash as usize & (size - 1);
-            loop {
-                match table[at] {
-                    0 => {
-                        table[at] = unique as u32 + 1;
-                        entries[unique] = [unique as u32, child];
-                        unique += 1;
-                        break;
-                    }
-                    slot if key_bytes(entries[slot as usize - 1][1]) == key => {
-                        entries[slot as usize - 1][1] = child;
-                        changed = true;
-                        break;
-                    }
-                    _ => at = (at + 1) & (size - 1),
-                }
-            }
-        }
-        let entries = &mut entries[..unique];
-        let order = |entry: [u32; 2]| match array_index(key_bytes(entry[1])) {
-            Some(index) => (0, index),
-            None => (1, entry[0]),
-        };
-        if !entries
-            .windows(2)
-            .all(|pair| order(pair[0]) <= order(pair[1]))
-        {
-            heap_sort(entries, |a, b| order(*a).cmp(&order(*b)));
-            changed = true;
-        }
-        if !changed {
-            set_word(object, CANONICAL, 1);
-            return object;
-        }
-        let ordered = new_node(OBJECT);
-        for &[_, member] in entries.iter() {
-            append(ordered, node(member), node(word(node(member), 24)));
-        }
-        set_word(ordered, CANONICAL, 1);
-        ordered
+/// Add a value under `key` to an object, or append it to an array.
+fn append(container: *mut u8, value: *mut u8, key: *mut u8) {
+    if tag(container) == OBJECT {
+        properties::put_member(container, key, value, member::ENUMERABLE);
+    } else {
+        unsafe { object::push(container, element_value(value)) }
     }
 }
 
-/// Iterative bounded-stack heapsort.
-fn heap_sort<T>(items: &mut [T], compare: impl Fn(&T, &T) -> core::cmp::Ordering) {
-    let sift = |items: &mut [T], mut root: usize| {
-        while root < items.len() / 2 {
-            let mut child = root * 2 + 1;
-            if child + 1 < items.len() && compare(&items[child], &items[child + 1]).is_lt() {
-                child += 1;
-            }
-            if !compare(&items[root], &items[child]).is_lt() {
-                break;
-            }
-            items.swap(root, child);
-            root = child;
-        }
-    };
-    for root in (0..items.len() / 2).rev() {
-        sift(items, root);
-    }
-    for end in (1..items.len()).rev() {
-        items.swap(0, end);
-        sift(&mut items[..end], 0);
-    }
-}
-
-/// Append a shallow copy of `value` (or an `undefined` member) under `key` to an object
-/// under construction, updating word 8 to track its last member.
-fn append(object: *mut u8, value: *mut u8, key: *mut u8) {
-    unsafe {
-        let copy = if value.is_null() {
-            new_node(UNDEFINED)
-        } else {
-            let copy = new_node(word(value, 0));
-            // SAFETY: both are `NODE_BYTES` blocks.
-            core::ptr::copy_nonoverlapping(value, copy, NODE_BYTES as usize);
-            set_word(copy, 4, 0);
-            copy
-        };
-        set_word(copy, 24, address(key));
-        // Both nodes are owned, and the shallow copy's next link is clear.
-        link_child(object, copy);
-        set_word(object, CANONICAL, 0);
+/// An array element for `value`: the hole node for an absent value.
+fn element_value(value: Json) -> Json {
+    if tag(value) == ABSENT {
+        object::hole()
+    } else {
+        data(value)
     }
 }
 
@@ -593,151 +496,84 @@ fn index_text(index: u32) -> *mut u8 {
     crate::runtime::from_bytes(index_digits(index, &mut [0; 66]))
 }
 
-fn index_key(index: u32) -> *mut u8 {
-    let mut digits = [0; 66];
-    let bytes = index_digits(index, &mut digits);
-    let owned = crate::runtime::copy_bytes(bytes);
-    string_node_counted(owned, bytes.len() as u32)
-}
-
-/// `{}`: the object a spread literal starts from.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_object() -> *mut u8 {
     new_node(OBJECT)
 }
 
-/// Apply `...source` in an object literal by copying an object's members, an array's elements,
-/// or a string's characters under their indices, ignoring other value kinds.
+/// Copy enumerable own properties into an object literal, in ECMAScript key order.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_assign(object: *mut u8, source: *mut u8) {
-    if source.is_null() {
+    if source.is_null() || std_json_is_null(source) != 0 {
         return;
     }
-    unsafe {
-        let source = view::std_json_snapshot(source);
-        match word(source, 0) {
-            OBJECT => {
-                for child in children(source) {
-                    if word(node(child), 0) != ABSENT {
-                        append(object, node(child), node(word(node(child), 24)));
-                    }
-                }
-            }
-            ARRAY => {
-                for (index, child) in children(source).enumerate() {
-                    if word(node(child), 0) != ABSENT {
-                        append(object, node(child), index_key(index as u32));
-                    }
-                }
-            }
-            STRING => {
-                let text = string_bytes(source);
-                let (mut at, mut index) = (0, 0);
-                // SAFETY: JSON string nodes contain validated UTF-8.
-                for character in core::str::from_utf8_unchecked(text).chars() {
-                    let width = character.len_utf8();
-                    append(object, string_node(&text[at..at + width]), index_key(index));
-                    at += width;
-                    index += 1;
-                }
-            }
-            _ => {}
-        }
+    for key in own_keys(source, Keys::EnumerableProperties).values() {
+        let value = properties::std_json_property_read(source, key, false);
+        properties::std_json_define(
+            object,
+            key,
+            value,
+            core::ptr::null_mut(),
+            member::ENUMERABLE,
+        );
     }
 }
 
 /// `key: value` in an object literal with spreads.
 ///
 /// # Safety
-/// `key` must be a string.
+/// `key` must be a `STRING` node.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_set(object: *mut u8, key: *mut u8, value: *mut u8) {
-    // SAFETY: guaranteed by the caller; strings live in the task region.
-    let key = string_node(unsafe { crate::runtime::bytes(key) });
     append(object, value, key);
 }
 
-/// Remove a key from a JSON residue object graph.
-///
-/// # Safety
-/// `key` must be a valid string pointer when `graph` is non-null.
-unsafe fn exclude_key(graph: *mut u8, key: *mut u8) -> *mut u8 {
-    unsafe {
-        if graph.is_null() || word(graph, 0) != OBJECT {
-            return graph;
-        }
-        let target = crate::runtime::bytes(key);
-        let out = new_node(OBJECT);
-        for child in children(graph) {
-            let member = node(child);
-            let k = node(word(member, 24));
-            if string_bytes(k) != target {
-                append(out, member, k);
-            }
-        }
-        if word(out, 16) == 0 {
-            core::ptr::null_mut()
-        } else {
-            out
-        }
-    }
-}
-
 /// A number as a JSON value.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_from_number(value: f64) -> *mut u8 {
+pub(crate) fn std_json_from_number(value: f64) -> *mut u8 {
     numeric_node(Number::Float(value))
 }
 
-/// A string as a JSON value.
-///
-/// # Safety
-/// `value` must be a string.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn std_json_from_string(value: *mut u8) -> *mut u8 {
-    // SAFETY: guaranteed by the caller; strings live in the task region.
-    let bytes = unsafe { crate::runtime::bytes(value) };
-    let scalars = unsafe { (*value.cast::<perry_rt_sys::layout::string::Header>()).scalars };
-    string_node_counted(bytes, scalars)
+/// A scalar or reference node with a single-word payload; booleans are shared.
+#[unsafe(export_name = "std_json_from_scalar")]
+pub(crate) extern "C" fn scalar_node(kind: u32, payload: u32) -> Json {
+    if kind == BOOLEAN {
+        return object::boolean(payload != 0);
+    }
+    let node = new_node(kind);
+    unsafe { set_word(node, 8, payload) };
+    node
 }
 
-/// A boolean (`kind` 2) or `null` (`kind` 1) as a JSON value.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_from_scalar(kind: u32, truth: u32) -> *mut u8 {
-    let node = new_node(kind);
-    unsafe { set_word(node, 8, truth) };
-    node
+pub(crate) extern "C" fn std_json_check_object(value: *mut u8) {
+    if !is_object(value) {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
+    }
 }
 
 /// Check the container before a closed schema reads its declared fields.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_require_object(value: *mut u8) {
-    expected(
-        value,
-        OBJECT,
-        perry_rt_sys::static_text!("JSON value is not an object"),
-    );
+    expected(value, OBJECT, static_text!("JSON value is not an object"));
 }
 
-/// Start linear traversal of a checked JSON array.
+/// The length of a checked JSON array, for indexed traversal; 0 after a type error.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_first(value: *mut u8) -> *mut u8 {
-    if !expected(
-        value,
-        ARRAY,
-        perry_rt_sys::static_text!("JSON value is not an array"),
-    ) {
-        return core::ptr::null_mut();
+pub(crate) extern "C" fn std_json_length(value: *mut u8) -> u32 {
+    if !expected(value, ARRAY, static_text!("JSON value is not an array")) {
+        return 0;
     }
-    node(unsafe { word(value, 16) })
+    unsafe { object::length(value) }
 }
 
-/// Advance a checked array traversal along node links, returning null at the end.
+/// Element `index` of an array, null past its end: a hole is the `ABSENT` node and a
+/// present `undefined` an `UNDEFINED` node, so decoders can read every element's kind.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_next(value: *mut u8) -> *mut u8 {
-    if value.is_null() {
-        core::ptr::null_mut()
-    } else {
-        node(unsafe { word(value, 4) })
+pub(crate) extern "C" fn std_json_element(value: *mut u8, index: u32) -> *mut u8 {
+    unsafe {
+        if index >= object::length(value) {
+            return core::ptr::null_mut();
+        }
+        properties::materialized(object::element(value, index))
     }
 }

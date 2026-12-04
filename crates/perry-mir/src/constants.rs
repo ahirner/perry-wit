@@ -23,6 +23,19 @@ use pliron::{
 };
 use std::cmp::Ordering::{Equal, Greater, Less};
 
+/// Whether `value` comes from a constant op: an immediate or static data that any function can
+/// recreate and the collector never needs to find.
+pub fn is_constant(ctx: &Context, value: &pliron::value::Value) -> bool {
+    value.defining_op().is_some_and(|op| {
+        crate::is_any::<(
+            ConstantOp,
+            crate::StringConstOp,
+            crate::RegexConstOp,
+            crate::BigIntConstOp,
+        )>(ctx, op)
+    })
+}
+
 #[op_interface_impl]
 impl ConstFoldInterface for BinaryOp {
     fn check_fold(&self, ctx: &Context, operands: &[Option<AttrObj>]) -> Vec<Option<AttrObj>> {

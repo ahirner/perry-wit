@@ -359,7 +359,7 @@ impl Solver {
                     }
                 }
             }
-            OperationKind::Intrinsic(Intrinsic::JsonSpread | Intrinsic::JsonOrderCopy) => {
+            OperationKind::Intrinsic(Intrinsic::JsonSpread) => {
                 if let (Some(to), Some(from)) = (
                     self.heap_value(ctx, id, operation.get_operand(0)),
                     self.heap_value(ctx, id, operation.get_operand(1)),
@@ -376,9 +376,7 @@ impl Solver {
                     }
                 }
             }
-            OperationKind::None
-            | OperationKind::Stringify
-            | OperationKind::Intrinsic(Intrinsic::JsonExclude | Intrinsic::JsonInsert) => {}
+            OperationKind::None | OperationKind::Stringify => {}
             _ => {
                 // Unmodelled storage may retain aliases or mutate reachable objects.
                 for value in operation.operands() {

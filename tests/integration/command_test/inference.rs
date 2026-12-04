@@ -846,6 +846,21 @@ await main();
 "#,
             "cda 42 later 30 boom forwarded reaction sync-fail 13 ok bad f1,f2 false 3 true imm user 10 17\n",
         ),
+        (
+            "completion_follows_folded_and_infinite_control_flow",
+            r#"
+const STRICT = true, FAIL = true;
+function code(kind: string) { switch (kind) { case "a": return 1; case "b": return 2; } }
+function size(text?: string) { if (text === undefined) { if (STRICT) return -1; } return text.length; }
+function check(n: number) { if (FAIL) throw new Error("bad " + n); }
+function run() { try { check(1); return "returned"; } catch (e) { return (e as Error).message; } }
+function pick(n: number) { if (n > 0) return n; throw new RangeError("negative"); return; }
+function serve(n: number) { let i = 0; while (true) { if (++i === n) return i; } console.log("never"); }
+function spin(limit: number) { let i = 0; do { if (++i >= limit) return i; } while (true); }
+console.log(code("a").toFixed(1), code("z") === undefined, size("hello"), size(), run(), pick(7) * 2, serve(3), spin(4) + 1);
+"#,
+            "1.0 true 5 -1 bad 1 14 3 5\n",
+        ),
     ];
     for &(name, source, expected) in cases {
         let run = execute(source)

@@ -123,8 +123,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             let id = self.shapes.static_field(object, class_name, property)?;
             return self.update(ctx, id, op, prefix);
         }
-        let object = self.expression(ctx, object)?;
-        let object = self.defined(ctx, object)?;
+        let object = self.defined_operand(ctx, object)?;
+        if kind(ctx, object)? == Kind::Json {
+            let key = self.string(ctx, property);
+            let previous = self.dynamic_property(ctx, object, key, None)?;
+            let number = self.intrinsic(ctx, Intrinsic::JsonToNumber, vec![previous]);
+            let (old, next) = self.numeric_update(ctx, number, op)?;
+            self.dynamic_property(ctx, object, key, Some(next))?;
+            return Ok(if prefix { next } else { old });
+        }
         let (read, write) = match (get, set) {
             (None, None) => {
                 let field = Member::field(ctx, object, property, None)?;
@@ -152,7 +159,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
-    /// `object.property`, by the kind of `object`.
+    pub(in crate::lower) fn member_key(
+        &mut self,
+        ctx: &mut Context,
+        key: hir_compat::MemberKey<'s>,
+    ) -> Result<Value> {
+        match key {
+            hir_compat::MemberKey::Named(name, _) => Ok(self.string(ctx, name)),
+            hir_compat::MemberKey::Computed(expr, _) => self.dynamic_operand(ctx, expr),
+        }
+    }
+
     pub(in crate::lower) fn read_member(
         &mut self,
         ctx: &mut Context,
@@ -180,6 +197,76 @@ impl<'s> FunctionBuilder<'s, '_> {
         result.map_err(|e| self.shapes.annotate_member(e, key.offset()))
     }
 
+    pub(in crate::lower) fn dynamic_property(
+        &mut self,
+        ctx: &mut Context,
+        object: Value,
+        key: Value,
+        assigned: Option<Value>,
+    ) -> Result<Value> {
+        let object = self.box_json(ctx, object);
+        let key = self.box_json(ctx, key);
+        let assigned = assigned.map(|v| self.box_json(ctx, v));
+        let mut operands = vec![object, key];
+        operands.extend(assigned);
+        let access = if assigned.is_some() {
+            Intrinsic::JsonPropertyWrite
+        } else {
+            Intrinsic::JsonPropertyRead
+        };
+        if self.shapes.specialization.instances.dispatcher.is_none() {
+            operands.push(self.boolean(ctx, false));
+            return Ok(self.intrinsic(ctx, access, operands));
+        }
+        let json = JsonType::get(ctx).into();
+        let name = identifier(&format!("__perry_{}", access.name()))?;
+        let call = self.emit(CallOp::new(ctx, name, operands, vec![json]), ctx);
+        self.invalidate_global_guards();
+        Ok(call.get_operation().deref(ctx).get_result(0))
+    }
+
+    pub(in crate::lower) fn property_body(
+        &mut self,
+        ctx: &mut Context,
+        access: Intrinsic,
+        operands: &[Value],
+    ) -> Result<()> {
+        let (&object, assigned) = match operands {
+            [object, _] => (object, None),
+            [object, _, assigned] => (object, Some(*assigned)),
+            _ => bail_internal!("invalid property helper signature"),
+        };
+        let mut args = operands.to_vec();
+        args.push(self.boolean(ctx, true));
+        let value = self.intrinsic(ctx, access, args);
+        let setter = self.boolean(ctx, assigned.is_some());
+        let accessor = self.intrinsic(ctx, Intrinsic::JsonAccessor, vec![value, setter]);
+        let present = self.truthy(ctx, accessor)?;
+        let value = self.choose(
+            ctx,
+            JsonType::get(ctx).into(),
+            present,
+            |b, ctx| {
+                let args = b.packed_values(ctx, assigned.as_slice());
+                let result = b.dispatch_packed(ctx, accessor, Some(object), args, false)?;
+                Ok(assigned.unwrap_or(result))
+            },
+            |_, _| Ok(value),
+        )?;
+        self.emit(ReturnOp::new(ctx, vec![value]), ctx);
+        Ok(())
+    }
+
+    pub(in crate::lower) fn named_property(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        name: &str,
+    ) -> Result<Value> {
+        let key = self.string(ctx, name);
+        self.dynamic_property(ctx, value, key, None)
+    }
+
     fn property_of_value(
         &mut self,
         ctx: &mut Context,
@@ -200,22 +287,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let key = self.string(ctx, field);
                 self.kv_get(ctx, value, key, k_ty, v_ty)?
             }
-            (Kind::Array, "groups" | "index" | "input") => {
-                let intrinsic = match property {
-                    "groups" => Intrinsic::RegexGroups,
-                    "index" => Intrinsic::RegexIndex,
-                    _ => Intrinsic::RegexInput,
-                };
-                let span = self.shapes.locations.member_span(byte_offset);
-                self.located_intrinsic(ctx, intrinsic, vec![value], span)
-            }
             (Kind::Array, "length") => self.array_length(ctx, value),
             (Kind::Array, "size") => self.collection_size(ctx, value)?,
-            (Kind::Json, "length") => self.intrinsic(ctx, Intrinsic::JsonLength, vec![value]),
-            (Kind::Json, name) => {
-                let name = self.string(ctx, name);
-                self.intrinsic(ctx, Intrinsic::JsonMember, vec![value, name])
-            }
             (Kind::Settled, field) => {
                 let field = match field {
                     "status" => SettledField::Status,
@@ -274,7 +347,14 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// The value of a record field read: `undefined` normalized, 64-bit integers as bigint.
     pub(crate) fn field_read(&mut self, ctx: &mut Context, op: FieldGetOp) -> Result<Value> {
         let loaded = self.emit_value(op, ctx);
-        let loaded = self.normalize_optional_read(ctx, loaded)?;
+        let ty = loaded.get_type(ctx);
+        let loaded = if optional_value(ctx, ty).is_some() && admits_undefined(ctx, ty) {
+            let is_undef = self.emit_value(IsUndefinedOp::new(ctx, loaded), ctx);
+            let undef = self.emit_value(UndefinedOp::with_type(ctx, ty), ctx);
+            self.choose(ctx, ty, is_undef, |_, _| Ok(undef), |_, _| Ok(loaded))?
+        } else {
+            loaded
+        };
         Ok(self.bigint_view(ctx, loaded))
     }
 
@@ -290,19 +370,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             Kind::Bytes => {
                 let index = self.number_operand(ctx, index)?;
                 Ok(self.intrinsic(ctx, Intrinsic::BytesGet, vec![array, index]))
-            }
-            Kind::Json => {
-                let index = self.expression(ctx, index)?;
-                let index = self.defined(ctx, index)?;
-                let intrinsic = match kind(ctx, index)? {
-                    Kind::String => Intrinsic::JsonMember,
-                    Kind::Number => Intrinsic::JsonIndex,
-                    _ => bail_diag!(
-                        codes::TYPE_MISMATCH,
-                        "JSON lookup requires a string or number key"
-                    ),
-                };
-                Ok(self.intrinsic(ctx, intrinsic, vec![array, index]))
             }
             Kind::Record if self.shapes.collection(ctx, ty).is_some() => {
                 let idx = self.number_operand(ctx, index)?;
@@ -323,7 +390,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         let Some(rec) = perry_mir::typed::<RecordType>(ctx, ty) else {
                             bail_internal!("expected a record for dynamic index");
                         };
-                        let key = self.string_operand(ctx, index)?;
+                        let key = self.dynamic_operand(ctx, index)?;
                         return self.record_dynamic_get(ctx, array, key, rec);
                     }
                 };

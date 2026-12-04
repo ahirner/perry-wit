@@ -1,6 +1,5 @@
 //! Dynamic numeric helpers (`parseInt`, `Number.prototype.toString`).
 
-use crate::text::view;
 use perry_rt_sys::layout::numeric;
 use perry_rt_sys::number::{Number, parse_integer};
 
@@ -157,12 +156,16 @@ fn format_float_radix(abs: f64, neg: bool, radix: u32) -> *mut u8 {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_number_to_string_radix(tag: i32, bits: u64, radix: f64) -> *mut u8 {
-    let r = crate::text::integer(radix);
+    checked_radix(radix).map_or_else(core::ptr::null_mut, |r| format_number(number(tag, bits), r))
+}
+
+pub(super) fn checked_radix(radix: f64) -> Option<u32> {
+    let r = perry_rt_sys::number::integer(radix);
     if !(2..=36).contains(&r) {
         perry_rt_sys::raise_static!(crate::runtime::RANGE_ERROR, "Invalid radix");
-        return crate::runtime::from_static(perry_rt_sys::static_text!(""));
+        return None;
     }
-    format_number(number(tag, bits), r as u32)
+    Some(r as u32)
 }
 
 #[unsafe(no_mangle)]
@@ -173,7 +176,11 @@ pub(crate) extern "C" fn std_parse_int(
     output: *mut u64,
 ) -> i32 {
     let radix = number(radix_tag, radix_bits);
-    let (tag, bits) = parse_integer(view(string).text, radix).into_numeric();
+    let (tag, bits) = parse_integer(
+        unsafe { core::str::from_utf8_unchecked(perry_rt_sys::bytes(string)) },
+        radix,
+    )
+    .into_numeric();
     unsafe { *output = bits };
     tag
 }

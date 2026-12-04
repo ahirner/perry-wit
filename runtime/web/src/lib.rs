@@ -37,13 +37,7 @@ pub(crate) mod helper {
         pub(crate) fn fetch_url(input: *const u8, len: u32, output: *mut u8, cap: u32) -> u32;
         pub(crate) fn fetch_url_value(input: *const u8, len: u32, output: *mut u8, cap: u32)
         -> u32;
-        pub(crate) fn json_measure(input: *const u8, len: u32) -> u64;
-        pub(crate) fn json_populate_measured(
-            input: *const u8,
-            len: u32,
-            output: *mut u8,
-            cap: u32,
-        ) -> u64;
+        pub(crate) fn json_parse_text(string: *mut u8) -> u64;
     }
 }
 
@@ -52,11 +46,7 @@ mod url;
 const INVALID: u32 = u32::MAX;
 
 pub(crate) fn join_bytes(parts: &[&[u8]]) -> *mut u8 {
-    let mut message = Buffer::new();
-    for part in parts {
-        message.extend_from_slice(part);
-    }
-    from_bytes(message.as_slice())
+    unsafe { Buffer::join(parts.iter().copied(), b"").into_string() }
 }
 
 /// Throw `TypeError` with `parts` concatenated.

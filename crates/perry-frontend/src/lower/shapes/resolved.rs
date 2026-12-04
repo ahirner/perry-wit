@@ -124,8 +124,10 @@ impl Shapes<'_, Preparing<'_>> {
             TyKind::Integer(domain) => return Ok(BindingType::integer(ctx, domain)),
             TyKind::BigInt => perry_mir::BigIntType::get(ctx).into(),
             TyKind::String => StringType::get(ctx).into(),
-            TyKind::Boolean => IntegerType::get(ctx, 1, Signedness::Signless).into(),
-            TyKind::Dynamic => perry_mir::JsonType::get(ctx).into(),
+            TyKind::Boolean | TyKind::BooleanLiteral(_) => {
+                IntegerType::get(ctx, 1, Signedness::Signless).into()
+            }
+            TyKind::ClassConstructor(_) | TyKind::Dynamic => perry_mir::JsonType::get(ctx).into(),
             TyKind::Timer => {
                 if let Some(timer) = self.types.timer {
                     timer
@@ -152,9 +154,14 @@ impl Shapes<'_, Preparing<'_>> {
                 let cases = self.types.source.variant_cases(span).to_vec();
                 self.variant_layout(ctx, cases, visiting)?
             }
-            TyKind::Symbol => {
-                bail_diag!(codes::UNSUPPORTED_TYPE, "type Symbol is not supported yet")
+            TyKind::Symbol => perry_mir::JsonType::get(ctx).into(),
+            TyKind::Named(id) | TyKind::Generic { base: id, .. }
+                if matches!(id.get(ctx).as_str(), "WeakMap" | "WeakSet")
+                    && self.decls.symbol(id).is_none() =>
+            {
+                perry_mir::WeakCollectionType::get(ctx).into()
             }
+            TyKind::NumberLiteral(_) => FP64Type::get(ctx).into(),
             TyKind::Literal(_) => StringType::get(ctx).into(),
             TyKind::Signature { .. } => bail_diag!(
                 codes::UNSUPPORTED_TYPE,

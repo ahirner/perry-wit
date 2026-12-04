@@ -8,7 +8,7 @@ use pliron::{
         attributes::{IdentifierAttr, IntegerAttr, StringAttr, TypeAttr, VecAttr},
         op_interfaces::{
             NOpdsInterface, NRegionsInterface, NResultsInterface, OneResultInterface,
-            SymbolOpInterface,
+            SymbolOpInterface, SymbolUserOpInterface,
         },
         ops::FuncOp,
         type_interfaces::FunctionTypeInterface,
@@ -277,13 +277,8 @@ impl Verify for ImportFuncOp {
     }
 }
 
-/// The signature of a callable symbol (a `builtin.func` or a [ImportFuncOp]) visible from `op`.
-fn callee_type(
-    ctx: &Context,
-    op: Ptr<Operation>,
-    callee: &Identifier,
-) -> Option<TypedHandle<FunctionType>> {
-    let symbol = pliron_control::enclosing_symbols(ctx, op, callee).next()?;
+/// The signature of callable `symbol` (a `builtin.func` or an [ImportFuncOp]).
+fn callee_type(ctx: &Context, symbol: Ptr<Operation>) -> Option<TypedHandle<FunctionType>> {
     let ty = match Operation::get_op::<FuncOp>(symbol, ctx) {
         Some(function) => function.get_type(ctx),
         None => return Operation::get_op::<ImportFuncOp>(symbol, ctx)?.signature(ctx),
@@ -320,9 +315,33 @@ impl CallOp {
 }
 
 impl Verify for CallOp {
-    fn verify(&self, ctx: &Context) -> Result<()> {
-        let callee = self.callee(ctx);
-        let Some(ty) = callee_type(ctx, self.get_operation(), &callee) else {
+    fn verify(&self, _: &Context) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[op_interface_impl]
+impl SymbolUserOpInterface for CallOp {
+    fn used_symbols(&self, ctx: &Context) -> Vec<Identifier> {
+        self.get_attr_wasm_callee(ctx)
+            .map(|attr| attr.as_ref().clone())
+            .into_iter()
+            .collect()
+    }
+
+    fn verify_symbol_uses(
+        &self,
+        ctx: &Context,
+        tables: &mut pliron::symbol_table::SymbolTableCollection,
+    ) -> Result<()> {
+        let Some(attribute) = self.get_attr_wasm_callee(ctx) else {
+            return verify_err!(self.loc(ctx), OpErr::UnknownCallee("<missing>".into()));
+        };
+        let callee = attribute.as_ref();
+        let Some(ty) = tables
+            .lookup_symbol_in_nearest_table(ctx, self.get_operation(), callee)
+            .and_then(|op| callee_type(ctx, op.get_operation()))
+        else {
             return verify_err!(self.loc(ctx), OpErr::UnknownCallee(callee.to_string()));
         };
         let ty = ty.deref(ctx);

@@ -2,6 +2,34 @@ use crate::core_program::Program;
 use crate::node_oracle::assert_numbers;
 
 #[test]
+fn derived_constructors_initialize_the_receiver_in_heritage_order() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+let steps = "";
+function mark(s: string, n: number) { steps += s; return n; }
+class Base {
+    value = mark("a", 1);
+    constructor(n: number) { steps += "b"; this.value = n; }
+    read() { return this.value; }
+}
+const Middle = class extends Base { extra = mark("c", 2); };
+class Leaf extends Middle {
+    leaf = mark("d", 3);
+    constructor(n: number) { super(mark("x", n)); steps += "e"; }
+    read() { return super.read() + this.extra + this.leaf; }
+}
+class Last extends Leaf { last = mark("f", 4); }
+function readBase(value: Base) { return value.read(); }
+export function run(): number {
+    const item = new Last(37);
+    return steps === "xabcdef" && item instanceof Base && item instanceof Leaf ? readBase(item) : -1;
+}
+"#,
+        &[("run", &[], 42.0)],
+    )
+}
+
+#[test]
 fn constructor_assignment_types_private_fields() -> anyhow::Result<()> {
     assert_numbers(
         "class Counter { #value; constructor(n) { this.#value=n; } next() { this.#value+=1; return this.#value; } }
@@ -67,7 +95,14 @@ export function partialCounter(flag:number) {
     const next = counter.next();
     return Number.isNaN(next) ? 0 : next;
 }
+const Item = class {
+    value: number;
+    constructor(value: number) { this.value = value; }
+};
+const Alias = Item;
+function makeItem(value: number) { return new Alias(value); }
 export function constructorOrder() {
+    if (makeItem(42).value !== 42 || typeof Alias !== "function" || Item !== Alias) return 14;
     const fields = new Fields();
     if (fields.first !== "" || fields.second !== "first" || fields.keys() !== "first,second,later") return 13;
     step=0;

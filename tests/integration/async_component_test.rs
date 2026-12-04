@@ -342,11 +342,15 @@ async fn timers_and_awaits_cross_host_suspensions() -> Result<()> {
         store.assert_concurrent_state_empty();
         assert!(store.data().table.is_empty(), "host resources leaked");
         if round == 2 {
-            store.data_mut().peak = 0;
+            store.data_mut().memory.peak = 0;
         }
     }
     // Tasks release their regions: memory stops growing after warm-up.
-    assert_eq!(store.data().peak, 0, "memory grew across async tasks");
+    assert_eq!(
+        store.data().memory.peak,
+        0,
+        "memory grew across async tasks"
+    );
 
     // Overlapping calls on one instance: each task keeps its own frames and subtasks.
     let (a, b, c) = store
@@ -372,15 +376,15 @@ async fn timers_and_awaits_cross_host_suspensions() -> Result<()> {
         .await??;
     assert_eq!((a, b), (200_016, 100_016));
     assert!(
-        store.data().peak <= 768 * 1024,
+        store.data().memory.peak <= 768 * 1024,
         "async pressure grew to {} bytes",
-        store.data().peak
+        store.data().memory.peak
     );
-    store.data_mut().peak = 0;
+    store.data_mut().memory.peak = 0;
     let (total,) = pressure.call_async(&mut store, (400_000,)).await?;
     assert_eq!(total, 400_016);
     assert_eq!(
-        store.data().peak,
+        store.data().memory.peak,
         0,
         "longer async workload grew after warm-up"
     );

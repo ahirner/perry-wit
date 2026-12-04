@@ -132,6 +132,36 @@ impl RegexLiteral {
         ))
     }
 
+    pub fn flags(self, ctx: &Context) -> String {
+        let flags = self.0.get(ctx).spelling.1.as_str();
+        "dgimsuvy".chars().filter(|c| flags.contains(*c)).collect()
+    }
+
+    pub fn source(self, ctx: &Context) -> String {
+        let pattern = self.0.get(ctx).spelling.0.as_str();
+        if pattern.is_empty() {
+            return "(?:)".into();
+        }
+        let mut escaped = false;
+        let mut in_class = false;
+        let mut source = String::new();
+        for ch in pattern.chars() {
+            match ch {
+                '/' if !escaped && !in_class => source.push_str(r"\/"),
+                '\n' => source.push_str(if escaped { "n" } else { r"\n" }),
+                '\r' => source.push_str(if escaped { "r" } else { r"\r" }),
+                '\u{2028}' => source.push_str(if escaped { "u2028" } else { r"\u2028" }),
+                '\u{2029}' => source.push_str(if escaped { "u2029" } else { r"\u2029" }),
+                _ => source.push(ch),
+            }
+            if !escaped && matches!(ch, '[' | ']') {
+                in_class = ch == '[';
+            }
+            escaped = ch == '\\' && !escaped;
+        }
+        source
+    }
+
     pub fn global(self, ctx: &Context) -> bool {
         self.0.get(ctx).spelling.1.as_str().contains('g')
     }

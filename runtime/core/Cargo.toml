@@ -8,6 +8,7 @@ description = "Runtime linked into perry-wit components"
 
 [features]
 collectible = ["talc/counters"]
+ephemerons = ["collectible"]
 
 [dependencies]
 perry-abi.workspace = true
@@ -20,5 +21,6 @@ workspace = true
 [package.metadata.perry]
 artifacts = [
   { name = "runtime", profile = "compact" },
+  { name = "runtime-ephemerons", profile = "release", features = ["ephemerons"] },
   { name = "runtime-collectible", profile = "release", features = ["collectible"] },
 ]

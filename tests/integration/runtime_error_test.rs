@@ -2,7 +2,7 @@ use crate::core_program::Program;
 use crate::world::Compiler::{MemoryChecked, Standard};
 use crate::{output_capture, wasi_host};
 use anyhow::Result;
-use std::{future::Future, time::Duration};
+use std::time::Duration;
 use wasmtime::component::{Component, ComponentType, Instance, Lift, Linker};
 use wasmtime::{Engine, Store};
 use wasmtime_wasi::WasiCtx;
@@ -147,18 +147,8 @@ impl WasiHttpHooks for HttpFailure {
         &mut self,
         _: http::Request<WasiBody>,
         _: Option<wasmtime_wasi_http::RequestOptions>,
-        _: Box<dyn Future<Output = Result<(), wasmtime_wasi_http::Error>> + Send>,
-    ) -> Box<
-        dyn Future<
-                Output = Result<
-                    (
-                        http::Response<WasiBody>,
-                        Box<dyn Future<Output = Result<(), wasmtime_wasi_http::Error>> + Send>,
-                    ),
-                    wasmtime_wasi_http::Error,
-                >,
-            > + Send,
-    > {
+        _: wasi_host::HttpFuture,
+    ) -> wasi_host::ResponseFuture {
         let error = std::mem::replace(&mut self.0, wasmtime_wasi_http::Error::ConnectionRefused);
         Box::new(async { Err(error) })
     }

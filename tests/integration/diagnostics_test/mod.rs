@@ -74,11 +74,7 @@ fn diagnostics_locate_imported_modules_and_multibyte_columns() -> anyhow::Result
         assert_eq!((span.start_line, span.start_column), (3, 9));
     }
 
-    for expression in [
-        "(value as any)(1)",
-        "(value as any).byteLength",
-        "(value as any)[0]",
-    ] {
+    for expression in ["(value as any).byteLength", "(value as any)[0]"] {
         let helper = format!(
             "export function helper(value:number):number {{\r\n 'é🙂'; return {expression};\r\n}}"
         );
@@ -378,7 +374,7 @@ fn type_errors_preserve_source_spans_and_field_names() {
     );
 
     let shape_err = perry_wit::compile_core(
-        "interface Bad { count: WeakMap<object, number> }\nexport function run(x: Bad): number { return 0; }",
+        "interface Bad { count: WeakRef<object> }\nexport function run(x: Bad): number { return 0; }",
         "shape.ts",
     )
     .unwrap_err();
@@ -478,27 +474,21 @@ fn unsupported_forms_have_exact_diagnostics() {
         (iteration("new Headers()"), "case.ts:1:8: error[unsupported-construct]: synchronous for...of requires a dense typed array or string; this receiver has no supported iterator".into()),
         (iteration("new URLSearchParams()"), "case.ts:1:8: error[unsupported-construct]: synchronous for...of requires a dense typed array or string; URLSearchParams iteration is unsupported".into()),
         ("export function run(): string { return 'a'.replaceAll(/a/, 'b'); }".into(), "case.ts:1:40: error[unsupported-construct]: String.prototype.replaceAll called with a non-global RegExp argument".into()),
-        ("class A {} class B extends A {} export function run(): number { return 0; }".into(), "error[unsupported-construct]: class B extends A: class inheritance is not supported yet".into()),
         ("export function run(change: boolean): string { let pattern = /a/; if (change) pattern = /(a)/; return 'a'.replace(pattern, () => 'x'); }".into(), "case.ts:1:103: error[unsupported-construct]: replacement callbacks require statically known capture arity".into()),
         ("function match(s: string) { return s.match(/x/g); } export function run(s: string) { const hit = match(s); return hit ? hit.index : 0; }".into(), "case.ts:1:121: error[unsupported-construct]: regex result metadata requires an exec result or a non-global match result".into()),
         ("export function run(s: string) { let hit = /x/.exec(s); if (!hit) return 0; let copy = hit; let n = 0; for (let i = 0; i < 2; i++) { n += copy.index; copy = copy.slice(); } return n; }".into(), "case.ts:1:139: error[unsupported-construct]: regex result metadata requires an exec result or a non-global match result".into()),
-        (regex("/a/g"), "case.ts:1:55: error[unsupported-construct]: Regex search supports only the u and s flags".into()),
         (regex("/\\u{61}/"), format!("{REGEX_CONST}Braced Unicode regex escapes require the u flag")),
         (regex("/(?=a)/"), format!("{REGEX_CONST}Regex lookaround and inline flags are unsupported")),
         ("export function run(input: string): string { return input.replace(/(?=x)/, () => 'x'); }".into(), format!("{REGEX_CONST}Regex lookaround and inline flags are unsupported")),
         (regex("/(a)\\1/"), format!("{REGEX_CONST}Unsupported regex escape: \\1")),
         (regex("/(a)(b)(c)(d)(e)(f)(g)(h)(i)/"), format!("{REGEX_CONST}Regex has 9 capture groups; at most 8 are supported")),
         (regex("/(a{300})/"), format!("{REGEX_CONST}Regex capture program exceeds 256 states")),
-        (regex("(input === 'x' ? /a/g : /a/)"), "case.ts:1:55: error[unsupported-construct]: regex flags must be statically known; use a regex literal or a local assigned only literals with the same g flag".into()),
         (regex("/\\uD800/u"), format!("{REGEX_CONST}Unpaired surrogate in regex escape")),
         (regex("new RegExp(input)"), "case.ts:1:55: error[unsupported-construct]: RegExp construction is unsupported; use a bounded regex literal".into()),
-        ("export function test(): boolean { return /a/ === /a/; }".into(), "case.ts:1:42: error[unsupported-construct]: regex object identity is outside the literal matching profile".into()),
         ("export function run(x: number): number { return x ** (2 ** x); }".into(), "case.ts:1:55: error[unsupported-operator]: operator Pow is not supported yet".into()),
-        ("function* count(): Generator<number> { yield 1; } export function run(x: number): number { return x; }".into(), "case.ts:1:1: error[unsupported-construct]: generator function count is not supported yet".into()),
-        ("export function run(x: number): number { const d: WeakMap<object, number> = null as any; return x; }".into(), "case.ts:1:48: error[unsupported-type]: unresolved generic type WeakMap is not supported yet".into()),
-        ("export function run(cb: number): number {\n  return (cb as any)(1);\n}".into(), "case.ts:2:10: error[type-mismatch]: expression is not callable".into()),
+        ("export function run(x: number): number { const d: WeakRef<object> = null as any; return x; }".into(), "case.ts:1:48: error[unsupported-type]: unresolved generic type WeakRef is not supported yet".into()),
         ("export function run(s: string): number {\n  return (s as any).byteLength;\n}".into(), "case.ts:2:10: error[unsupported-construct]: property byteLength is not supported on string yet".into()),
-        ("export function run(a: bigint, b: bigint): bigint {\n  return a ** b;\n}".into(), "case.ts:2:10: error[unsupported-operator]: operator Pow on bigint and bigint is not supported yet".into()),
+        ("export function run(a: bigint, b: bigint): bigint {\n  return a >>> b;\n}".into(), "case.ts:2:10: error[unsupported-operator]: operator UShr on bigint and bigint is not supported yet".into()),
         ("export function f(): string { return Temporal.ZonedDateTime.from('2024-01-01T00:00:00[UTC]').toString(); }".into(), "case.ts:1:38: error[unsupported-construct]: Temporal.ZonedDateTime.from is not supported; use Instant.from, Instant.fromEpochMilliseconds, PlainDate.from, PlainDate.compare, PlainDateTime.from or Temporal.Now".into()),
         ("export function f(s: string): string { return Temporal.PlainDate.from(s).add({ hours: 1 }).toString(); }".into(), "case.ts:1:47: error[unsupported-construct]: Temporal add duration field hours is not supported; use years, months, weeks, or days".into()),
         ("export function f(s: string): number { return Temporal.PlainDate.from(s).hour; }".into(), "case.ts:1:47: error[unsupported-construct]: property hour is not supported on Temporal.PlainDate yet".into()),

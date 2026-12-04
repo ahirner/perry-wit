@@ -6,8 +6,22 @@
 macro_rules! method_catalog {
     ($consumer:ident) => {
         $consumer! {
+            Receiver::Weak(_), "weak collection" {
+                WeakHas "has" Always Method [args:rest] => intrinsic(WeakHas, args, [Dynamic], Value), "accepts a key";
+                WeakDelete "delete" Always Method [args:rest] => intrinsic(WeakDelete, args, [Dynamic], Value), "accepts a key";
+            }
+            Receiver::Weak($crate::source::CollectionKind::Map), "WeakMap" {
+                WeakGet "get" Always Method [args:rest] => intrinsic(WeakGet, args, [Dynamic], Value), "accepts a key";
+                WeakSet "set" Always Method [args:rest] => intrinsic(WeakSet, args, [Dynamic, Dynamic], Receiver), "accepts a key and value";
+            }
+            Receiver::Weak($crate::source::CollectionKind::Set), "WeakSet" {
+                WeakAdd "add" Always Method [args:rest] => intrinsic(WeakSet, args, [Dynamic, Missing], Receiver), "accepts a key";
+            }
             Receiver::Value(Kind::Array), "array" {
-                ArrayPush "push" -> [Number] Push Method [args:rest] => value(push_values(args)), "accepts values";
+                RegexGroups "groups" Upstream Property [] => intrinsic(RegexGroups), "takes no arguments";
+                RegexInput "input" Upstream Property [] => intrinsic(RegexInput), "takes no arguments";
+                RegexIndex "index" Upstream Property [] => intrinsic(RegexIndex), "takes no arguments";
+                ArrayPush "push" -> [Number] Always Method [args:rest] => value(push_values(args)), "accepts values";
                 ArrayConcat "concat" -> Receiver Always Method [args:rest] => value(concat_values(args)), "accepts values";
                 ArrayMap "map" -> Mapped Upstream Method callback(Elements) [callback] => value(array_transform(callback, Transform::Map)), "requires one static callback";
                 ArrayFilter "filter" -> Receiver Upstream Method callback(Elements) [callback] => value(array_transform(callback, Transform::Filter)), "requires one static callback";
@@ -24,12 +38,14 @@ macro_rules! method_catalog {
                 ArrayReduce "reduce" -> Reduced Always Method callback(Fold) [callback, initial:optional] => value(array_reduce(callback, initial, Direction::Forward)), "requires a callback and optional initial value";
                 ArrayReduceRight "reduceRight" -> Reduced Always Method callback(Fold) [callback, initial:optional] => value(array_reduce(callback, initial, Direction::Reverse)), "requires a callback and optional initial value";
                 ArrayJoin "join" -> [String] Always Method [separator:optional] => value(array_join(separator)), "accepts at most one separator";
+                ArraySplice "splice" -> Receiver Always Method [args:rest] => value(array_splice(args)), "accepts bounds and replacement values";
                 ArraySlice "slice" -> Receiver Always Method [start:optional, end:optional] => value(array_slice(start, end)), "accepts at most two bounds";
                 ArrayReverse "reverse" -> Receiver Always Method [] => value(array_reverse(Mutation::InPlace)), "takes no arguments";
                 ArrayToReversed "toReversed" -> Receiver Always Method [] => value(array_reverse(Mutation::Copy)), "takes no arguments";
                 ArrayFlat "flat" -> Flat Always Method [depth:optional] => value(array_flat(depth)), "accepts at most one depth argument";
                 ArrayAt "at" -> At Always Method [index:optional] => value(array_at(index)), "accepts at most one index";
-                ArrayPop "pop" -> Element Always Method [] => value(array_pop()), "takes no arguments";
+                ArrayPop "pop" -> Element Always Method [] => value(array_take(false)), "takes no arguments";
+                ArrayShift "shift" -> Element Always Method [] => value(array_take(true)), "takes no arguments";
                 ArrayWith "with" -> Receiver Always Method [index, value] => value(array_with(index, value)), "requires index and value arguments";
                 ArrayIncludes "includes" -> [Bool] Upstream Method [value, from:optional] => value(array_search(Search::Includes(value, from))), "requires a value and optional starting index";
                 ArrayIndexOf "indexOf" -> [Number] Upstream Method [value, from:optional] => value(array_search(Search::Index(value, from, Direction::Forward))), "requires a value and optional starting index";
@@ -66,11 +82,11 @@ macro_rules! method_catalog {
                 StringPadEnd "padEnd" Always Method [args:rest] => intrinsic(StringPadEnd, args, [Number(0.0), Padding], Value), "accepts method arguments";
                 StringSlice "slice" Always Method [args:rest] => intrinsic(StringSlice, args, [Number(0.0), Number(f64::INFINITY)], Value), "accepts method arguments";
                 StringSubstring "substring" Upstream Method [args:rest] => intrinsic(StringSubstring, args, [Number(0.0), Number(f64::INFINITY)], Value), "accepts method arguments";
-                StringIndexOf "indexOf" Upstream Method [args:rest] => intrinsic(StringIndexOf, args, [SearchString, Number(0.0)], Value), "accepts method arguments";
-                StringLastIndexOf "lastIndexOf" Always Method [args:rest] => intrinsic(StringLastIndexOf, args, [SearchString, Number(f64::INFINITY)], Value), "accepts method arguments";
-                StringIncludes "includes" Always Method [args:rest] => intrinsic(StringIndexOf, args, [SearchString, Number(0.0)], Found), "accepts method arguments";
-                StringStartsWith "startsWith" Upstream Method [args:rest] => intrinsic(StringStartsWith, args, [SearchString, Number(0.0)], Value), "accepts method arguments";
-                StringEndsWith "endsWith" Upstream Method [args:rest] => intrinsic(StringEndsWith, args, [SearchString, Number(f64::INFINITY)], Value), "accepts method arguments";
+                StringIndexOf "indexOf" Upstream Method [args:rest] => intrinsic(StringIndexOf, args, [Text("a search string"), Number(0.0)], Value), "accepts method arguments";
+                StringLastIndexOf "lastIndexOf" Always Method [args:rest] => intrinsic(StringLastIndexOf, args, [Text("a search string"), Number(f64::INFINITY)], Value), "accepts method arguments";
+                StringIncludes "includes" Always Method [args:rest] => intrinsic(StringIndexOf, args, [Text("a search string"), Number(0.0)], Found), "accepts method arguments";
+                StringStartsWith "startsWith" Upstream Method [args:rest] => intrinsic(StringStartsWith, args, [Text("a search string"), Number(0.0)], Value), "accepts method arguments";
+                StringEndsWith "endsWith" Upstream Method [args:rest] => intrinsic(StringEndsWith, args, [Text("a search string"), Number(f64::INFINITY)], Value), "accepts method arguments";
                 StringTrim "trim" Upstream Method [args:rest] => intrinsic(StringTrim, args, [], Value), "accepts method arguments";
                 StringTrimStart "trimStart" | "trimLeft" Always Method [args:rest] => intrinsic(StringTrimStart, args, [], Value), "accepts method arguments";
                 StringTrimEnd "trimEnd" | "trimRight" Always Method [args:rest] => intrinsic(StringTrimEnd, args, [], Value), "accepts method arguments";
@@ -80,7 +96,9 @@ macro_rules! method_catalog {
             }
             Receiver::Value(Kind::DataView), "DataView" {
                 DataViewGetU32 "getUint32" Upstream Method [args:rest] => intrinsic(DataViewGetU32, args, [Number(0.0), Truthy], Value), "accepts an offset and optional endianness";
+                DataViewGetI32 "getInt32" Upstream Method [args:rest] => intrinsic(DataViewGetI32, args, [Number(0.0), Truthy], Value), "accepts an offset and optional endianness";
                 DataViewSetU32 "setUint32" Upstream Method [args:rest] => intrinsic(DataViewSetU32, args, [Number(0.0), Number(0.0), Truthy], Undefined), "accepts an offset, value and optional endianness";
+                DataViewSetF64 "setFloat64" Upstream Method [args:rest] => intrinsic(DataViewSetF64, args, [Number(0.0), Number(0.0), Truthy], Undefined), "accepts an offset, value and optional endianness";
                 DataViewBuffer "buffer" Upstream Property [] => intrinsic(DataViewBuffer), "takes no arguments";
                 DataViewOffset "byteOffset" Upstream Property [] => intrinsic(DataViewOffset), "takes no arguments";
                 DataViewLength "byteLength" Upstream Property [] => intrinsic(DataViewLength), "takes no arguments";
@@ -139,6 +157,9 @@ macro_rules! method_catalog {
                 StringToString "toString" -> [String] Upstream Method [args:rest] => receiver(args), "accepts method arguments";
             }
             Receiver::Value(Kind::Regex), "method" {
+                RegexSource "source" Upstream Property [] => intrinsic(RegexSource), "takes no arguments";
+                RegexFlags "flags" Upstream Property [] => intrinsic(RegexFlags), "takes no arguments";
+                RegexLastIndex "lastIndex" Upstream Property [] => intrinsic(RegexLastIndex), "takes no arguments";
                 RegexTest "test" -> [Bool] Upstream Method [text] => located(regex_test_text(text)), "requires one string";
                 RegexExec "exec" -> [NullOptStringArray] Always Method [text] => optional(regex_exec(text)), "requires one string";
             }
@@ -157,8 +178,8 @@ macro_rules! method_catalog {
                 UrlString "toString" | "toJSON" Upstream Method [args:rest] => intrinsic(UrlGet, args, [Constant(0.0)], Value), "accepts method arguments";
             }
             Receiver::Value(Kind::SearchParams), "method" {
-                SearchParamsGet "get" Upstream Method [name] => intrinsic(ParamsGet, [name], [SearchString], Value), "needs a name";
-                SearchParamsGetAll "getAll" Upstream Method [name] => intrinsic(ParamsGetAll, [name], [SearchString], Value), "needs a name";
+                SearchParamsGet "get" Upstream Method [name] => intrinsic(ParamsGet, [name], [Text("a search string")], Value), "needs a name";
+                SearchParamsGetAll "getAll" Upstream Method [name] => intrinsic(ParamsGetAll, [name], [Text("a search string")], Value), "needs a name";
                 SearchParamsAppend "append" -> [] Upstream Method [name, value] => value(search_params_append(name, value)), "needs a name and value";
             }
             Receiver::Value(Kind::Abort), "method" {
@@ -173,8 +194,11 @@ macro_rules! method_catalog {
                 ExceptionName "name" Upstream Property [] => intrinsic(ExceptionName), "takes no arguments";
                 ExceptionMessage "message" -> [String] Upstream Property [] => value(exception_message()), "takes no arguments";
             }
-            Receiver::Value(Kind::Number), "method" {
+            Receiver::Value(Kind::Number | Kind::BigInt), "method" {
                 NumberToString "toString" -> [String] Arguments Method [radix:optional] => optional(number_to_string(radix)), "accepts at most one radix";
+            }
+            Receiver::Value(Kind::Number), "number" {
+                NumberToFixed "toFixed" -> [String] Always Method [args:rest] => intrinsic(NumberToFixed, args, [Number(0.0)], Value), "accepts method arguments";
             }
             Receiver::Value(Kind::Bytes), "method" {
                 BytesSet "set" -> [] Upstream Method [args:rest] => optional(bytes_set(args)), "needs a source and optional offset";
@@ -183,6 +207,9 @@ macro_rules! method_catalog {
                 CollectionKeys "keys" Upstream Method [] => value(iterator_method(IteratorMethod::Keys)), "takes no arguments";
                 CollectionValues "values" Upstream Method [] => value(iterator_method(IteratorMethod::Values)), "takes no arguments";
                 CollectionEntries "entries" Upstream Method [] => value(iterator_method(IteratorMethod::Entries)), "takes no arguments";
+            }
+            Receiver::Iterator, "iterator" {
+                IteratorNext "next" -> IteratorNext Upstream Method [] => value(iterator_next()), "takes no arguments";
             }
             Receiver::Value(Kind::Instant), "Temporal" {
                 InstantEpochMs "epochMilliseconds" Upstream Property [] => intrinsic(InstantMs), "takes no arguments";
@@ -215,11 +242,11 @@ macro_rules! method_catalog {
                 TemporalSubtract "subtract" -> Receiver Upstream Method [duration, options:optional] => optional(temporal_add(duration, options, true)), "takes a duration object and optional options";
             }
             Receiver::Value(Kind::Headers), "Headers" {
-                HeadersAppend "append" Upstream Method [name, value] => intrinsic(HeadersAppend, [name, value], [Required(Kind::String, "a string"), Required(Kind::String, "a string")], Undefined), "requires 2 string arguments";
-                HeadersSet "set" Upstream Method [name, value] => intrinsic(HeadersSet, [name, value], [Required(Kind::String, "a string"), Required(Kind::String, "a string")], Undefined), "requires 2 string arguments";
-                HeadersDelete "delete" Upstream Method [name] => intrinsic(HeadersDelete, [name], [Required(Kind::String, "a string")], Undefined), "requires 1 string arguments";
-                HeadersGet "get" Upstream Method [name] => intrinsic(HeadersGet, [name], [Required(Kind::String, "a string")], Value), "requires 1 string arguments";
-                HeadersHas "has" Upstream Method [name] => intrinsic(HeadersHas, [name], [Required(Kind::String, "a string")], Value), "requires 1 string arguments";
+                HeadersAppend "append" Upstream Method [name, value] => intrinsic(HeadersAppend, [name, value], [Text("a string"), Text("a string")], Undefined), "requires 2 string arguments";
+                HeadersSet "set" Upstream Method [name, value] => intrinsic(HeadersSet, [name, value], [Text("a string"), Text("a string")], Undefined), "requires 2 string arguments";
+                HeadersDelete "delete" Upstream Method [name] => intrinsic(HeadersDelete, [name], [Text("a string")], Undefined), "requires 1 string arguments";
+                HeadersGet "get" Upstream Method [name] => intrinsic(HeadersGet, [name], [Text("a string")], Value), "requires 1 string arguments";
+                HeadersHas "has" Upstream Method [name] => intrinsic(HeadersHas, [name], [Text("a string")], Value), "requires 1 string arguments";
             }
             Receiver::Value(Kind::Response), "Response" {
                 ResponseStatus "status" Upstream Property [] => intrinsic(ResponseStatus), "takes no arguments";

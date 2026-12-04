@@ -28,10 +28,7 @@ pub(crate) fn reuse_unwraps(
     ctx: &mut Context,
     analyses: &mut AnalysisManager,
 ) -> Result<PassResult> {
-    analyses.get_analysis::<DomInfo>(root, ctx)?;
-    let mut dominance = analyses
-        .try_get_analysis_mut::<DomInfo>(root)
-        .expect("dominance");
+    let mut dominance = analyses.get_analysis_mut::<DomInfo>(root, ctx)?;
     let mut rewriter = IRRewriter::<DummyListener>::default();
     let mut result = PassResult::default();
     for function in functions(root, ctx) {

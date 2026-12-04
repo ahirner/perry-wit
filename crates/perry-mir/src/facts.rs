@@ -210,7 +210,7 @@ impl Body {
         let signature = wit_function_type(ctx, &function)?;
         let exported = crate::calls::is_exported(ctx, &function);
         let mut has_integer_constraints = !exported && signature.is_some();
-        for op in crate::aggregates::operations(ctx, &function) {
+        for (_, op) in crate::block_operations(ctx, &function) {
             let index = constraints.len();
             let kind = OperationKind::classify(ctx, op);
             if kind == OperationKind::JsonDecode && Operation::is_op::<crate::JsonCopyOp>(op, ctx) {
@@ -738,9 +738,11 @@ impl Analysis for ProgramFacts {
                 range_widenings: 0,
                 heap: heap::HeapFacts::default(),
                 has_array_holes: functions.iter().any(|function| {
-                    crate::operations(ctx, function)
-                        .iter()
-                        .any(|&op| Operation::is_op::<crate::ArrayHoleOp>(op, ctx))
+                    crate::block_operations(ctx, function).any(|(_, op)| {
+                        Operation::is_op::<crate::ArrayHoleOp>(op, ctx)
+                            || Operation::get_op::<crate::IntrinsicOp>(op, ctx)
+                                .is_some_and(|op| op.intrinsic(ctx) == crate::Intrinsic::JsonDelete)
+                    })
                 }),
             },
             contexts: HashMap::new(),

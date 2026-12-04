@@ -1,0 +1,863 @@
+//! Objects as an archetype layout plus their own slots, and arrays as an element array.
+//!
+//! An `OBJECT` node points to a layout of its keys and to a slot array of its values. Objects
+//! built alike share one immutable layout (an archetype): sibling objects of a parsed document,
+//! and instances of one constructor, which begin from the layout of its previous instance. The
+//! first key or attribute change gives an object its own copy. Layout entries are in ECMAScript property order: array-index
+//! keys ascending, then string keys, then symbol keys, each in creation order. Every key appears
+//! once, so lookup stops at the first match. An `ARRAY` node points to its element array, where
+//! a hole is the static `ABSENT` node. Parents hold children only through these traced arrays,
+//! which start inline after the node and move out when they outgrow it.
+use super::{NODE_BYTES, address, kind::*, member, pointer, set_word, word};
+
+/// `OBJECT`: its layout. `ARRAY`: the capacity of its element array.
+const LAYOUT: usize = 8;
+/// `OBJECT`: its slots. `ARRAY`: its elements.
+const SLOTS: usize = 16;
+/// `OBJECT`: its member count. `ARRAY`: its length.
+const COUNT: usize = super::MEMBER_COUNT;
+/// An `ARRAY`'s element capacity.
+const ARRAY_CAPACITY: usize = 8;
+/// The capacity of the slots or elements stored inline after the node.
+const INLINE: usize = 24;
+/// Nodes trace their layout, prototype and out-of-line slots, then every inline slot.
+static OBJECT_SHAPE: [u32; 5] = [
+    crate::TAIL | NODE_BYTES,
+    3,
+    LAYOUT as u32,
+    super::PROTOTYPE_OFFSET as u32,
+    SLOTS as u32,
+];
+static ARRAY_SHAPE: [u32; 3] = [crate::TAIL | NODE_BYTES, 1, SLOTS as u32];
+
+/// A layout shared by several objects; it never changes.
+const SHARED: u32 = 1 << 31;
+/// Layout header: `[count, 0, capacity | SHARED, 0]`, then entries `[meta, key]` where `meta` is
+/// the key's byte length above its attribute byte. The stride traces each entry's key.
+const HEADER: usize = 16;
+static LAYOUT_SHAPE: [u32; 3] = [8, 1, 4];
+static POINTERS: [u32; 3] = [4, 1, 0];
+/// Attribute byte bits of a canonical array-index key and of an atom key.
+const INDEX: u32 = 1 << 6;
+const ATOM: u32 = 1 << 7;
+/// Key lengths a layout entry records; longer keys compare their bytes.
+const LENGTHS: u32 = 0x00ff_ffff;
+
+/// Immutable shared nodes: the `ABSENT` node marking an array hole, and the booleans.
+#[repr(C, align(8))]
+struct Static([u32; 8]);
+static HOLE: Static = Static([ABSENT, 0, 0, 0, 0, 0, 0, 0]);
+static BOOLEANS: [Static; 2] = [
+    Static([BOOLEAN, 0, 0, 0, 0, 0, 0, 0]),
+    Static([BOOLEAN, 0, 1, 0, 0, 0, 0, 0]),
+];
+
+pub fn hole() -> *mut u8 {
+    (&raw const HOLE).cast::<u8>().cast_mut()
+}
+
+/// Shared nodes of the integers below 256, zeroed (so they take no data) until first used.
+static mut INTEGERS: [Static; 256] = [const { Static([0; 8]) }; 256];
+
+/// The shared node of a small non-negative integer, which nothing writes.
+pub fn small_integer(value: f64) -> Option<*mut u8> {
+    let index = value as u32;
+    if index >= 256 || f64::from(index).to_bits() != value.to_bits() {
+        return None;
+    }
+    // SAFETY: the index is in bounds, and the single guest thread fills a node before sharing
+    // it, with the value its position fixes.
+    unsafe {
+        let node = (&raw mut INTEGERS)
+            .cast::<Static>()
+            .add(index as usize)
+            .cast::<u8>();
+        if word(node, 0) == 0 {
+            node.add(8).cast::<u64>().write(value.to_bits());
+            set_word(node, 0, NUMBER);
+        }
+        Some(node)
+    }
+}
+
+/// The shared node of a boolean, which nothing writes.
+pub fn boolean(value: bool) -> *mut u8 {
+    (&raw const BOOLEANS[usize::from(value)])
+        .cast::<u8>()
+        .cast_mut()
+}
+
+/// A property key: string bytes or a symbol's identity.
+#[derive(Clone, Copy)]
+pub enum Key<'a> {
+    String(&'a [u8]),
+    Symbol(u32),
+}
+
+impl<'a> Key<'a> {
+    /// The key a `STRING` or `SYMBOL` node names.
+    ///
+    /// # Safety
+    /// `key` is a live `STRING` or `SYMBOL` node.
+    unsafe fn of(key: *mut u8) -> Key<'static> {
+        unsafe {
+            if word(key, 0) == SYMBOL {
+                Key::Symbol(word(key, 8))
+            } else {
+                Key::String(crate::bytes(key))
+            }
+        }
+    }
+
+    /// The length a layout entry records for the key.
+    fn length(self) -> u32 {
+        match self {
+            Self::String(bytes) => u32::try_from(bytes.len()).map_or(LENGTHS, |n| n.min(LENGTHS)),
+            Self::Symbol(_) => 0,
+        }
+    }
+
+    /// # Safety
+    /// `key` is a live `STRING` or `SYMBOL` node.
+    unsafe fn names(self, key: *mut u8) -> bool {
+        unsafe {
+            match self {
+                Self::String(name) => word(key, 0) == STRING && crate::bytes(key) == name,
+                Self::Symbol(id) => word(key, 0) == SYMBOL && word(key, 8) == id,
+            }
+        }
+    }
+
+    /// The attribute bits a layout derives from the key itself.
+    fn bits(self) -> u32 {
+        match self {
+            Self::Symbol(_) => member::SYMBOL_KEY,
+            Self::String(bytes) if super::array_index(bytes).is_some() => INDEX,
+            Self::String(_) => 0,
+        }
+    }
+}
+
+/// A key with its node, derived once per property access. A layout entry holding the same node
+/// matches by address; an atom differs from every other atom entry, and other entries match
+/// only with the same recorded length and bytes.
+#[derive(Clone, Copy)]
+pub struct Name<'a> {
+    key: Key<'a>,
+    node: *mut u8,
+    /// The entry meta bits that rule a key out: its length field mismatching, or both atoms.
+    meta: u32,
+}
+
+impl Name<'static> {
+    /// # Safety
+    /// `node` is a live `STRING` or `SYMBOL` node.
+    pub unsafe fn of(node: *mut u8) -> Self {
+        unsafe {
+            let key = Key::of(node);
+            Self {
+                key,
+                node,
+                meta: key.length() << 8 | atom(node),
+            }
+        }
+    }
+}
+
+/// [ATOM] for a compiled property name.
+///
+/// # Safety
+/// `node` is a live `STRING` or `SYMBOL` node.
+unsafe fn atom(node: *mut u8) -> u32 {
+    unsafe {
+        if word(node, 0) == STRING && word(node, super::STRING_FLAGS) & super::ATOM != 0 {
+            ATOM
+        } else {
+            0
+        }
+    }
+}
+
+impl<'a> Name<'a> {
+    pub fn key(self) -> Key<'a> {
+        self.key
+    }
+}
+
+impl<'a> From<Key<'a>> for Name<'a> {
+    fn from(key: Key<'a>) -> Self {
+        Self {
+            key,
+            node: core::ptr::null_mut(),
+            meta: key.length() << 8,
+        }
+    }
+}
+
+/// A member position of one object, valid until that object's keys change.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Member(u32);
+
+/// A zeroed block of `header` bytes and `count` items of `stride` bytes. A size past the
+/// address space saturates, which the allocator rejects like exhausted memory.
+fn allocate(header: u32, count: u32, stride: u32, shape: &'static [u32]) -> *mut u8 {
+    let size = count.saturating_mul(stride).saturating_add(header);
+    // SAFETY: the static shapes describe the pointer words of layouts and pointer arrays.
+    unsafe { crate::alloc_zeroed(size, shape) }
+}
+
+fn new_layout(capacity: u32) -> *mut u8 {
+    let layout = allocate(HEADER as u32, capacity, 8, &LAYOUT_SHAPE);
+    unsafe { set_word(layout, 8, capacity) };
+    layout
+}
+
+fn new_pointers(capacity: u32) -> *mut u8 {
+    allocate(0, capacity, 4, &POINTERS)
+}
+
+/// The members of an object in property order.
+///
+/// # Safety
+/// `object` is a live `OBJECT` node.
+pub unsafe fn members(object: *mut u8) -> impl Iterator<Item = Member> {
+    (0..unsafe { word(object, COUNT) }).map(Member)
+}
+
+/// The member at position `index`, if the object has that many.
+///
+/// # Safety
+/// `object` is a live `OBJECT` node.
+pub unsafe fn member(object: *mut u8, index: u32) -> Option<Member> {
+    (index < unsafe { word(object, COUNT) }).then_some(Member(index))
+}
+
+/// # Safety
+/// `object` is a live `OBJECT` node with a member at `member`.
+pub unsafe fn key(object: *mut u8, member: Member) -> *mut u8 {
+    unsafe { pointer(pointer(object, LAYOUT), HEADER + 8 * member.0 as usize + 4) }
+}
+
+/// The member's attributes (`member::*` flags).
+///
+/// # Safety
+/// As [key].
+pub unsafe fn attributes(object: *mut u8, member: Member) -> u32 {
+    unsafe { word(pointer(object, LAYOUT), HEADER + 8 * member.0 as usize) & 0x3f }
+}
+
+/// The member's slot: its value, or for an accessor its `MEMBER` getter/setter pair.
+///
+/// # Safety
+/// As [key].
+pub unsafe fn slot(object: *mut u8, member: Member) -> *mut u8 {
+    unsafe { pointer(pointer(object, SLOTS), 4 * member.0 as usize) }
+}
+
+/// # Safety
+/// As [key]; `value` is a live node or null.
+unsafe fn set_slot(object: *mut u8, member: Member, value: *mut u8) {
+    unsafe {
+        set_word(
+            pointer(object, SLOTS),
+            4 * member.0 as usize,
+            address(value),
+        )
+    }
+}
+
+/// The member `name` names, if any.
+///
+/// # Safety
+/// `object` is a live `OBJECT` node.
+pub unsafe fn find(object: *mut u8, name: Name) -> Option<Member> {
+    unsafe {
+        let layout = pointer(object, LAYOUT);
+        (0..word(object, COUNT)).map(Member).find(|member| {
+            let at = HEADER + 8 * member.0 as usize;
+            let stored = pointer(layout, at + 4);
+            stored == name.node || {
+                let meta = word(layout, at);
+                meta >> 8 == name.meta >> 8
+                    && meta & name.meta & ATOM == 0
+                    && name.key.names(stored)
+            }
+        })
+    }
+}
+
+/// Give `object` a layout of its own with room for `extra` more members.
+///
+/// # Safety
+/// `object` is a live `OBJECT` node; `extra` is 0 or 1, so the count of members, which
+/// their allocated entries bound, cannot overflow.
+unsafe fn own_layout(object: *mut u8, extra: u32) -> *mut u8 {
+    unsafe {
+        let layout = pointer(object, LAYOUT);
+        let count = word(object, COUNT);
+        let needed = count + extra;
+        if !layout.is_null() && word(layout, 8) & SHARED == 0 && word(layout, 8) >= needed {
+            return layout;
+        }
+        let capacity = needed.max(4).next_power_of_two();
+        let fresh = new_layout(capacity);
+        if count != 0 {
+            core::ptr::copy_nonoverlapping(
+                layout.add(HEADER),
+                fresh.add(HEADER),
+                8 * count as usize,
+            );
+        }
+        let slots = if word(object, INLINE) >= capacity {
+            inline(object)
+        } else {
+            new_pointers(capacity)
+        };
+        move_slots(object, slots, count);
+        set_word(fresh, 0, count);
+        set_word(object, LAYOUT, address(fresh));
+        fresh
+    }
+}
+
+/// The position a new key takes in property order.
+///
+/// # Safety
+/// `layout` holds `count` entries.
+unsafe fn position(layout: *mut u8, count: u32, key: Key) -> u32 {
+    if count == 0 {
+        return 0;
+    }
+    let entries = unsafe {
+        core::slice::from_raw_parts(layout.add(HEADER).cast::<[u32; 2]>(), count as usize)
+    };
+    match key {
+        Key::Symbol(_) => count,
+        Key::String(bytes) => match super::array_index(bytes) {
+            Some(index) => entries.partition_point(|&[meta, key]| {
+                meta & INDEX != 0
+                    && unsafe { super::array_index(crate::bytes(super::node(key))) }
+                        .is_some_and(|other| other < index)
+            }) as u32,
+            None => match entries.last() {
+                Some(&[meta, _]) if meta & member::SYMBOL_KEY != 0 => {
+                    entries.partition_point(|&[meta, _]| meta & member::SYMBOL_KEY == 0) as u32
+                }
+                _ => count,
+            },
+        },
+    }
+}
+
+/// Insert a member in property order, or append it for a parser that orders at close.
+///
+/// # Safety
+/// `object` is a live object, `key` is a live string or symbol,
+/// and `value` is a live node or null.
+unsafe fn insert(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8, append: bool) {
+    unsafe {
+        let layout = own_layout(object, 1);
+        let count = word(object, COUNT);
+        let name = Name::of(key);
+        let at = if append {
+            count
+        } else {
+            position(layout, count, name.key)
+        } as usize;
+        let entries = layout.add(HEADER);
+        let slots = pointer(object, SLOTS);
+        shift(entries, slots, at, at + 1, count as usize - at);
+        let meta = name.meta | stored(attributes) | name.key.bits();
+        set_word(entries, 8 * at, meta);
+        set_word(entries, 8 * at + 4, address(key));
+        set_word(slots, 4 * at, address(value));
+        set_word(layout, 0, count + 1);
+        set_word(object, COUNT, count + 1);
+    }
+}
+
+/// Move `moved` members at index `from` to index `to`, keys and slots alike.
+///
+/// # Safety
+/// `entries` and `slots` are an object's own layout entries and slots, with room for both
+/// ranges.
+unsafe fn shift(entries: *mut u8, slots: *mut u8, from: usize, to: usize, moved: usize) {
+    unsafe {
+        core::ptr::copy(entries.add(8 * from), entries.add(8 * to), 8 * moved);
+        core::ptr::copy(slots.add(4 * from), slots.add(4 * to), 4 * moved);
+    }
+}
+
+/// Remove a member.
+///
+/// # Safety
+/// `object` is a live `OBJECT` node with a member at `member`.
+pub unsafe fn remove(object: *mut u8, member: Member) {
+    unsafe {
+        let layout = own_layout(object, 0);
+        let last = word(object, COUNT) - 1;
+        let entries = layout.add(HEADER);
+        let slots = pointer(object, SLOTS);
+        let at = member.0 as usize;
+        shift(entries, slots, at + 1, at, last as usize - at);
+        set_word(entries, 8 * last as usize + 4, 0);
+        set_word(slots, 4 * last as usize, 0);
+        set_word(layout, 0, last);
+        set_word(object, COUNT, last);
+    }
+}
+
+/// The member flags an entry stores of `attributes`; whether a key is a symbol comes from it.
+fn stored(attributes: u32) -> u32 {
+    attributes & 0x3f & !member::SYMBOL_KEY
+}
+
+/// Replace a member's attributes, keeping its key-derived bits.
+///
+/// # Safety
+/// As [remove].
+unsafe fn set_attributes(object: *mut u8, member: Member, attributes: u32) {
+    unsafe {
+        if stored(self::attributes(object, member)) == stored(attributes) {
+            return;
+        }
+        let layout = own_layout(object, 0);
+        let at = HEADER + 8 * member.0 as usize;
+        let meta = word(layout, at);
+        let derived = meta & (INDEX | ATOM | member::SYMBOL_KEY);
+        set_word(layout, at, meta & !0xff | derived | stored(attributes));
+    }
+}
+
+/// Set the member named by `key`, which [find] gives as `prior`, adding it in property order
+/// when absent.
+///
+/// # Safety
+/// `object` is a live object, `key` is a string or symbol and `prior` is its position if
+/// present. `value` is a live node or null.
+pub unsafe fn put(
+    object: *mut u8,
+    prior: Option<Member>,
+    key: *mut u8,
+    attributes: u32,
+    value: *mut u8,
+) {
+    unsafe {
+        match prior {
+            Some(member) => {
+                set_attributes(object, member, attributes);
+                set_slot(object, member, value);
+            }
+            None if follow(object, key, attributes, value).is_none() => {
+                insert(object, key, attributes, value, false);
+            }
+            None => {}
+        }
+    }
+}
+
+/// Begin an object with `prototype`, built member by member, following `archetype` while its
+/// keys arrive in the archetype's order.
+///
+/// # Safety
+/// `archetype` is null or a live shared layout; `prototype` is null or a live object.
+pub unsafe fn building(archetype: *mut u8, prototype: *mut u8) -> *mut u8 {
+    if archetype.is_null() {
+        return new_object(prototype);
+    }
+    unsafe {
+        let object = container(OBJECT, word(archetype, 0));
+        set_word(object, LAYOUT, address(archetype));
+        set_word(object, super::PROTOTYPE_OFFSET, address(prototype));
+        object
+    }
+}
+
+/// Add `key` as the next member of an object begun with [building] when the archetype names it
+/// next with the same attributes: only its slot fills, and the layout stays shared.
+///
+/// # Safety
+/// As [insert].
+unsafe fn follow(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8) -> Option<Member> {
+    unsafe {
+        let count = word(object, COUNT);
+        let layout = pointer(object, LAYOUT);
+        if layout.is_null() || word(layout, 8) & SHARED == 0 || count >= word(layout, 0) {
+            return None;
+        }
+        let at = HEADER + 8 * count as usize;
+        let named = pointer(layout, at + 4);
+        if !(named == key || Key::of(key).names(named))
+            || stored(word(layout, at)) != stored(attributes)
+        {
+            return None;
+        }
+        set_word(pointer(object, SLOTS), 4 * count as usize, address(value));
+        set_word(object, COUNT, count + 1);
+        Some(Member(count))
+    }
+}
+
+/// Small objects stay ordered as they are built. Larger parsed objects append any unmatched
+/// keys and resolve their order and duplicates together at the closing brace.
+const SMALL_OBJECT: u32 = 16;
+
+/// # Safety
+/// `object` is an unpublished parser object, `key` is a string and `value` is a node or null.
+/// The parser must call [finish_parsed] before exposing the object's members.
+pub unsafe fn build(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8) {
+    unsafe {
+        if follow(object, key, attributes, value).is_some() {
+            return;
+        }
+        let count = word(object, COUNT);
+        if count < SMALL_OBJECT {
+            put(object, find(object, Name::of(key)), key, attributes, value);
+        } else {
+            insert(object, key, attributes, value, true);
+        }
+    }
+}
+
+/// A member of a wide parsed object while the closing brace orders it. Its rank is first its
+/// position, then its rank in property order.
+#[derive(Clone, Copy)]
+struct ParsedMember {
+    rank: u32,
+    key: u32,
+    meta: u32,
+    value: u32,
+}
+
+/// An order of parsed members.
+#[derive(Clone, Copy)]
+enum Sort {
+    /// Equal keys together, the first occurrence first.
+    ByKey,
+    /// Property order: array indices ascending, then string keys in creation order.
+    Property,
+}
+
+impl ParsedMember {
+    fn key(&self) -> &'static [u8] {
+        // SAFETY: a parsed member's key is a live string node.
+        unsafe { crate::bytes(super::node(self.key)) }
+    }
+
+    // One copy serves both orders.
+    #[inline(never)]
+    fn before(&self, other: &Self, sort: Sort) -> bool {
+        match sort {
+            Sort::ByKey => (self.key(), self.rank) < (other.key(), other.rank),
+            Sort::Property => {
+                (self.meta & INDEX == 0, self.rank) < (other.meta & INDEX == 0, other.rank)
+            }
+        }
+    }
+}
+
+/// Move the member at `root` down until no child sorts after it. Both heapsort passes share
+/// one copy.
+#[inline(never)]
+fn sift(heap: &mut [ParsedMember], mut root: usize, sort: Sort) {
+    loop {
+        let left = 2 * root + 1;
+        let child = match (heap.get(left), heap.get(left + 1)) {
+            (Some(first), Some(second)) if first.before(second, sort) => left + 1,
+            (Some(_), _) => left,
+            (None, _) => return,
+        };
+        match (heap.get(root), heap.get(child)) {
+            (Some(parent), Some(larger)) if parent.before(larger, sort) => heap.swap(root, child),
+            _ => return,
+        }
+        root = child;
+    }
+}
+
+/// Heapsort keeps the guest parser's stack use bounded.
+fn heapsort(members: &mut [ParsedMember], sort: Sort) {
+    for root in (0..members.len() / 2).rev() {
+        sift(members, root, sort);
+    }
+    for end in (1..members.len()).rev() {
+        members.swap(0, end);
+        if let Some(heap) = members.get_mut(..end) {
+            sift(heap, 0, sort);
+        }
+    }
+}
+
+/// Merge a wide object's repeated keys and put its members in property order. Sorting by key
+/// brings repeats together, and each keeps its first position with its last key and value.
+///
+/// # Safety
+/// `layout` is the private layout of a parser object, with `count` initialized entries.
+unsafe fn order_parsed(object: *mut u8, layout: *mut u8, count: u32) {
+    unsafe {
+        let Some(size) = count.checked_mul(size_of::<ParsedMember>() as u32) else {
+            panic!("JSON object too large");
+        };
+        // Scratch holds integers only, and no collection runs inside a parse.
+        let scratch = crate::alloc(size).cast::<ParsedMember>();
+        let slots = pointer(object, SLOTS);
+        for i in 0..count {
+            let at = HEADER + 8 * i as usize;
+            scratch.add(i as usize).write(ParsedMember {
+                rank: i,
+                key: word(layout, at + 4),
+                meta: word(layout, at),
+                value: word(slots, 4 * i as usize),
+            });
+        }
+        let members = core::slice::from_raw_parts_mut(scratch, count as usize);
+        heapsort(members, Sort::ByKey);
+        let mut unique = 0usize;
+        for read in 0..members.len() {
+            let Some(&member) = members.get(read) else {
+                break;
+            };
+            match unique.checked_sub(1).and_then(|last| members.get_mut(last)) {
+                Some(kept) if kept.key() == member.key() => {
+                    *kept = ParsedMember {
+                        rank: kept.rank,
+                        ..member
+                    };
+                }
+                _ => {
+                    if let Some(kept) = members.get_mut(unique) {
+                        *kept = member;
+                    }
+                    unique += 1;
+                }
+            }
+        }
+        let members = core::slice::from_raw_parts_mut(scratch, unique);
+        for member in members.iter_mut() {
+            if member.meta & INDEX != 0
+                && let Some(index) = super::array_index(member.key())
+            {
+                member.rank = index;
+            }
+        }
+        heapsort(members, Sort::Property);
+        for (i, member) in members.iter().enumerate() {
+            set_word(layout, HEADER + 8 * i, member.meta);
+            set_word(layout, HEADER + 8 * i + 4, member.key);
+            set_word(slots, 4 * i, member.value);
+        }
+        let removed = count as usize - unique;
+        core::ptr::write_bytes(layout.add(HEADER + 8 * unique), 0, 8 * removed);
+        core::ptr::write_bytes(slots.add(4 * unique), 0, 4 * removed);
+        set_word(layout, 0, unique as u32);
+        set_word(object, COUNT, unique as u32);
+    }
+}
+
+/// Finish a parsed object and return its canonical layout for subsequent siblings.
+///
+/// # Safety
+/// `object` was populated exclusively through [build].
+pub unsafe fn finish_parsed(object: *mut u8) -> *mut u8 {
+    unsafe {
+        let count = word(object, COUNT);
+        let layout = pointer(object, LAYOUT);
+        if count > SMALL_OBJECT && word(layout, 8) & SHARED == 0 {
+            order_parsed(object, layout, count);
+        }
+        finish(object)
+    }
+}
+
+/// Finish an object begun with [building] and return its layout as the next archetype.
+///
+/// # Safety
+/// As [build].
+pub unsafe fn finish(object: *mut u8) -> *mut u8 {
+    unsafe {
+        let layout = pointer(object, LAYOUT);
+        if !layout.is_null()
+            && word(layout, 8) & SHARED != 0
+            && word(object, COUNT) < word(layout, 0)
+        {
+            // Fewer keys than the archetype: keep the matched prefix in an own layout.
+            own_layout(object, 0);
+        }
+        share(object)
+    }
+}
+
+/// A fresh zeroed `OBJECT` or `ARRAY` node with room for `capacity` inline slots.
+fn container(kind: u32, capacity: u32) -> *mut u8 {
+    let shape: &'static [u32] = if kind == OBJECT {
+        &OBJECT_SHAPE
+    } else {
+        &ARRAY_SHAPE
+    };
+    let node = allocate(NODE_BYTES, capacity, 4, shape);
+    unsafe {
+        set_word(node, 0, kind);
+        if capacity != 0 {
+            set_word(node, SLOTS, address(inline(node)));
+            set_word(node, INLINE, capacity);
+        }
+    }
+    node
+}
+
+/// The slots stored inline after a node.
+fn inline(node: *mut u8) -> *mut u8 {
+    node.wrapping_add(NODE_BYTES as usize)
+}
+
+/// Move a node's first `count` slots to `slots`. Inline slots left behind are cleared, so they
+/// retain nothing.
+///
+/// # Safety
+/// `node` is a live `OBJECT` or `ARRAY` node with `count` slots; `slots` has room for them.
+unsafe fn move_slots(node: *mut u8, slots: *mut u8, count: u32) {
+    unsafe {
+        let old = pointer(node, SLOTS);
+        if slots != old {
+            core::ptr::copy_nonoverlapping(old, slots, 4 * count as usize);
+            if old == inline(node) {
+                core::ptr::write_bytes(old, 0, 4 * count as usize);
+            }
+        }
+        set_word(node, SLOTS, address(slots));
+    }
+}
+
+/// A fresh object with the given prototype and no members yet, with inline room for four.
+pub fn new_object(prototype: *mut u8) -> *mut u8 {
+    let object = container(OBJECT, 4);
+    unsafe { set_word(object, super::PROTOTYPE_OFFSET, address(prototype)) };
+    object
+}
+
+/// A fresh object with `members`, enumerable and in order, and no prototype: a builder that
+/// leaves the general [put] path out of modules that only build such objects.
+///
+/// # Safety
+/// The keys are distinct live `STRING` nodes that name no array index, so their order is
+/// property order; the values are live nodes or null.
+pub unsafe fn literal<const N: usize>(members: [(*mut u8, *mut u8); N]) -> *mut u8 {
+    let count = N as u32;
+    let object = container(OBJECT, count);
+    let layout = new_layout(count);
+    let slots = inline(object);
+    unsafe {
+        for (i, (key, value)) in members.into_iter().enumerate() {
+            let meta = Key::of(key).length() << 8 | member::ENUMERABLE;
+            set_word(layout, HEADER + 8 * i, meta);
+            set_word(layout, HEADER + 8 * i + 4, address(key));
+            set_word(slots, 4 * i, address(value));
+        }
+        set_word(layout, 0, count);
+        set_word(object, LAYOUT, address(layout));
+        set_word(object, COUNT, count);
+    }
+    object
+}
+
+/// The layout of an object, to share with objects built alike.
+///
+/// # Safety
+/// `object` is a live `OBJECT` node.
+unsafe fn share(object: *mut u8) -> *mut u8 {
+    unsafe {
+        let layout = pointer(object, LAYOUT);
+        if !layout.is_null() {
+            set_word(layout, 8, word(layout, 8) | SHARED);
+        }
+        layout
+    }
+}
+
+/// A copy of `object` and its prototype, sharing its layout until either changes its keys.
+///
+/// # Safety
+/// `object` is a live, finished `OBJECT` node.
+pub unsafe fn copy(object: *mut u8) -> *mut u8 {
+    unsafe {
+        let count = word(object, COUNT);
+        let copy = container(OBJECT, count);
+        set_word(
+            copy,
+            super::PROTOTYPE_OFFSET,
+            word(object, super::PROTOTYPE_OFFSET),
+        );
+        if count != 0 {
+            core::ptr::copy_nonoverlapping(
+                pointer(object, SLOTS),
+                inline(copy),
+                4 * count as usize,
+            );
+        }
+        set_word(copy, LAYOUT, address(share(object)));
+        set_word(copy, COUNT, count);
+        copy
+    }
+}
+
+/// An empty array with room for `capacity` elements.
+pub fn with_capacity(capacity: u32) -> *mut u8 {
+    let array = container(ARRAY, capacity);
+    unsafe { set_word(array, ARRAY_CAPACITY, capacity) };
+    array
+}
+
+/// An array's element at `index`, a hole being the `ABSENT` node; null past the end.
+///
+/// # Safety
+/// `array` is a live `ARRAY` node.
+pub unsafe fn element(array: *mut u8, index: u32) -> *mut u8 {
+    unsafe {
+        if index >= word(array, COUNT) {
+            return core::ptr::null_mut();
+        }
+        pointer(pointer(array, SLOTS), 4 * index as usize)
+    }
+}
+
+/// Set element `index`, growing the array with holes; `value` is a live node, null for
+/// `undefined`, or [hole] to delete.
+///
+/// # Safety
+/// `array` is a live `ARRAY` node; `index` is an array index, below `u32::MAX`.
+pub unsafe fn set_element(array: *mut u8, index: u32, value: *mut u8) {
+    unsafe {
+        let length = word(array, COUNT);
+        if index >= length {
+            let needed = index + 1;
+            let capacity = word(array, ARRAY_CAPACITY);
+            if needed > capacity {
+                let grown = needed.max(capacity.saturating_mul(2)).max(4);
+                move_slots(array, new_pointers(grown), length);
+                set_word(array, ARRAY_CAPACITY, grown);
+            }
+            let elements = pointer(array, SLOTS);
+            for i in length..index {
+                set_word(elements, 4 * i as usize, address(hole()));
+            }
+            set_word(array, COUNT, needed);
+        }
+        set_word(pointer(array, SLOTS), 4 * index as usize, address(value));
+    }
+}
+
+/// Append an element.
+///
+/// # Safety
+/// As [set_element].
+pub unsafe fn push(array: *mut u8, value: *mut u8) {
+    unsafe { set_element(array, word(array, COUNT), value) }
+}
+
+/// The array's length.
+///
+/// # Safety
+/// `array` is a live `ARRAY` node.
+pub unsafe fn length(array: *mut u8) -> u32 {
+    unsafe { word(array, COUNT) }
+}

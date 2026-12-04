@@ -4,10 +4,16 @@ name = "perry-std"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Built-ins (strings, Uint8Array, JSON, random) linked into perry-wit components on demand"
+description = "Built-ins (dynamic values, BigInt, weak collections, random) linked into perry-wit components on demand"
+
+[features]
+bigint = []
 
 [dependencies]
+perry-bytes = { path = "../bytes" }
 arrayvec.workspace = true
+num-bigint = { version = "=0.4.8", default-features = false }
+num-traits = { version = "0.2", default-features = false }
 libm.workspace = true
 perry-rt-sys.workspace = true
 
@@ -17,4 +23,5 @@ workspace = true
 [package.metadata.perry]
 artifacts = [
   { name = "std", profile = "release" },
+  { name = "bigint", profile = "release", features = ["bigint"] },
 ]

@@ -166,9 +166,9 @@ async fn transfer_cancellation_and_late_errors_release_every_native_owner() -> R
                 assert!(store.data().table.is_empty());
                 store.assert_concurrent_state_empty();
                 if round == 1 {
-                    peak = store.data().peak;
+                    peak = store.data().memory.peak;
                 } else if round > 1 {
-                    assert_eq!(store.data().peak, peak, "{kind:?} {behavior:?}");
+                    assert_eq!(store.data().memory.peak, peak, "{kind:?} {behavior:?}");
                 }
             }
         }
@@ -242,10 +242,10 @@ async fn caller_cancellation_releases_output_buffers_and_completion_futures() ->
                     "pending operation was not cancelled"
                 );
                 if round == 1 {
-                    peak = store.data().peak;
+                    peak = store.data().memory.peak;
                 } else {
                     assert_eq!(
-                        store.data().peak,
+                        store.data().memory.peak,
                         peak,
                         "cancelled output memory was retained"
                     );
@@ -365,9 +365,9 @@ async fn metadata_results_release_unused_payloads_and_cancelled_borrows() -> Res
             assert!(store.data().table.is_empty());
             store.assert_concurrent_state_empty();
             if round == 1 {
-                peak = store.data().peak;
+                peak = store.data().memory.peak;
             } else if round > 1 {
-                assert_eq!(store.data().peak, peak, "cancelled={cancelled}");
+                assert_eq!(store.data().memory.peak, peak, "cancelled={cancelled}");
             }
         }
     }

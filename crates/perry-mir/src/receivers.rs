@@ -2,15 +2,10 @@
 use crate::{SourceSpan, aggregates::functions, facts::guards::GuardedFacts, optional::UnwrapOp};
 use perry_wit_diagnostics::{Diagnostic, codes};
 use pliron::{
-    builtin::{
-        attributes::UnitAttr,
-        op_interfaces::{OneOpdInterface, OneRegionInterface},
-        ops::FuncOp,
-    },
+    builtin::{attributes::UnitAttr, op_interfaces::OneOpdInterface, ops::FuncOp},
     context::{Context, Ptr},
     graph::dominance::DomInfo,
     irbuild::IRStatus,
-    linked_list::ContainsLinkedList,
     op::Op,
     operation::Operation,
     pass::{AnalysisManager, PassResult},
@@ -81,42 +76,30 @@ pub(crate) fn prove_receivers(
     ctx: &mut Context,
     analyses: &mut AnalysisManager,
 ) -> Result<PassResult> {
-    analyses.get_analysis::<crate::ProgramFacts>(root, ctx)?;
-    analyses.get_analysis::<DomInfo>(root, ctx)?;
-    let facts = analyses
-        .try_get_analysis::<crate::ProgramFacts>(root)
-        .expect("program facts");
-    let mut dominance = analyses
-        .try_get_analysis_mut::<DomInfo>(root)
-        .expect("dominance");
+    let (facts, mut dominance) = crate::facts::guards::analyses(root, ctx, analyses)?;
     let mut proven = Vec::new();
     for function in functions(root, ctx) {
         let mut guards = None;
-        for block in function.get_region(ctx).deref(ctx).iter(ctx) {
-            for op in block.deref(ctx).iter(ctx) {
-                if let Some(call) = Operation::get_op::<crate::IntrinsicOp>(op, ctx)
-                    && let Some(message) = regex_violation(ctx, &facts, &call)
-                {
-                    let span = crate::source_span(ctx, &call)
-                        .or_else(|| crate::source_span(ctx, &function));
-                    let error = Diagnostic::unsupported(message).with_optional_span(span);
-                    return pliron::input_err_noloc!(crate::attach_caller_notes(
-                        ctx, &function, error
-                    ));
-                }
-                let Some(unwrap) = Operation::get_op::<UnwrapOp>(op, ctx) else {
-                    continue;
-                };
-                let guards =
-                    guards.get_or_insert_with(|| GuardedFacts::new(ctx, &facts, &function));
-                let presence = guards.presence_at(&mut dominance, block, unwrap.get_operand(ctx));
-                if !presence.admits(crate::Absence::Both) {
-                    proven.push(unwrap);
-                } else if has_marker(ctx, &unwrap, &REQUIRE_NON_NULL)
-                    && presence.admits(crate::Absence::Null)
-                {
-                    return pliron::input_err_noloc!(violation(ctx, &function, &unwrap));
-                }
+        for (block, op) in crate::block_operations(ctx, &function) {
+            if let Some(call) = Operation::get_op::<crate::IntrinsicOp>(op, ctx)
+                && let Some(message) = regex_violation(ctx, &facts, &call)
+            {
+                let span =
+                    crate::source_span(ctx, &call).or_else(|| crate::source_span(ctx, &function));
+                let error = Diagnostic::unsupported(message).with_optional_span(span);
+                return pliron::input_err_noloc!(crate::attach_caller_notes(ctx, &function, error));
+            }
+            let Some(unwrap) = Operation::get_op::<UnwrapOp>(op, ctx) else {
+                continue;
+            };
+            let guards = guards.get_or_insert_with(|| GuardedFacts::new(ctx, &facts, &function));
+            let presence = guards.presence_at(&mut dominance, block, unwrap.get_operand(ctx));
+            if !presence.admits(crate::Absence::Both) {
+                proven.push(unwrap);
+            } else if has_marker(ctx, &unwrap, &REQUIRE_NON_NULL)
+                && presence.admits(crate::Absence::Null)
+            {
+                return pliron::input_err_noloc!(violation(ctx, &function, &unwrap));
             }
         }
     }

@@ -15,8 +15,12 @@ const MIN_BUFFER: u32 = 32;
 
 #[cfg(target_arch = "wasm32")]
 const _: () = {
-    use crate::layout::string::{BUFFER, CURSOR_BYTE, CURSOR_SCALAR, DATA, LEN, SCALARS, SIZE};
+    use crate::layout::string::{
+        BUFFER, CURSOR_BYTE, CURSOR_SCALAR, DATA, FLAGS, KIND, LEN, SCALARS, SIZE,
+    };
     assert!(core::mem::size_of::<Str>() == SIZE as usize);
+    assert!(core::mem::offset_of!(Str, kind) == KIND as usize);
+    assert!(core::mem::offset_of!(Str, flags) == FLAGS as usize);
     assert!(core::mem::offset_of!(Str, len) == LEN as usize);
     assert!(core::mem::offset_of!(Str, scalars) == SCALARS as usize);
     assert!(core::mem::offset_of!(Str, data) == DATA as usize);
@@ -52,16 +56,14 @@ fn new(len: u32, scalars: u32, data: *mut u8, buffer: *mut Buffer) -> *mut u8 {
     };
     // SAFETY: freshly allocated, 8-aligned and SIZE bytes long.
     unsafe {
-        string.write(Str {
+        string.write(Str::new(
+            data,
             len,
             scalars,
-            data,
             buffer,
             owner,
-            offset: (data as usize).wrapping_sub(owner as usize) as u32,
-            cursor_scalar: 0,
-            cursor_byte: 0,
-        })
+            (data as usize).wrapping_sub(owner as usize) as u32,
+        ))
     };
     string as *mut u8
 }
@@ -124,6 +126,21 @@ fn append_buffer(len: u32) -> *mut Buffer {
     unsafe { buffer.write(Buffer { cap, used: len }) };
     buffer
 }
+
+macro_rules! trim {
+    ($name:ident, $trim:ident) => {
+        #[unsafe(no_mangle)]
+        unsafe extern "C" fn $name(string: *mut u8) -> *mut u8 {
+            let text = unsafe { bytes(string) };
+            let trimmed = perry_abi::whitespace::$trim(text);
+            let start = trimmed.as_ptr() as usize - text.as_ptr() as usize;
+            unsafe { perry_string_view(string, start as u32, (start + trimmed.len()) as u32) }
+        }
+    };
+}
+trim!(perry_string_trim, trim_bytes);
+trim!(perry_string_trim_start, trim_start_bytes);
+trim!(perry_string_trim_end, trim_end_bytes);
 
 /// `a + b`.
 ///
@@ -242,16 +259,14 @@ unsafe fn append_scalar<const REUSE: bool>(string: *mut u8, scalar: i32) -> *mut
         let scalar = char::from_u32_unchecked(scalar as u32);
         let mut bytes = [0; 4];
         let len = scalar.encode_utf8(&mut bytes).len() as u32;
-        let suffix = Str {
+        let suffix = Str::new(
+            bytes.as_mut_ptr(),
             len,
-            scalars: 1,
-            data: bytes.as_mut_ptr(),
-            buffer: ptr::null_mut(),
-            owner: ptr::null_mut(),
-            offset: 0,
-            cursor_scalar: 0,
-            cursor_byte: 0,
-        };
+            1,
+            ptr::null_mut(),
+            ptr::null_mut(),
+            0,
+        );
         append_text::<REUSE>(string.cast(), &suffix)
     }
 }
@@ -341,16 +356,14 @@ pub unsafe extern "C" fn perry_string_view(string: *mut u8, from: u32, to: u32) 
             (to - from) as usize,
         ));
         let view = header();
-        view.write(Str {
-            len: to - from,
+        view.write(Str::new(
+            source.data.add(from as usize),
+            to - from,
             scalars,
-            data: source.data.add(from as usize),
-            buffer: source.buffer,
-            owner: source.owner,
-            offset: source.offset + from,
-            cursor_scalar: 0,
-            cursor_byte: 0,
-        });
+            source.buffer,
+            source.owner,
+            source.offset + from,
+        ));
         view.cast()
     }
 }

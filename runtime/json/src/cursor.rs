@@ -3,20 +3,31 @@
 //! Dummy values remain inside the atomic construction group, and `finish` raises before publication.
 use super::{
     Error, MAX_DEPTH,
-    pool::{self, Residue, Text},
+    pool::{self, Residue, Shapes, Text},
     reader::Reader,
 };
 use arrayvec::ArrayVec;
 use core::mem::offset_of;
 use perry_rt_sys as runtime;
 use perry_rt_sys::json::{
-    KEY, METADATA, PACKED_FIELDS, append_field, field_index, field_name, kind, link_child, set_word,
+    METADATA, PACKED_FIELDS, append_field, field_index, field_name, member, object, set_word,
 };
+
+/// The first-byte class a scalar decoder accepts.
+#[derive(Clone, Copy)]
+enum Token {
+    Number,
+    String,
+    Boolean,
+}
 
 struct Container {
     delimiter: u8,
     order: u32,
     graph: *mut u8,
+    /// The layout of the last record graph finished inside this container, which the next
+    /// record graph there follows.
+    archetype: *mut u8,
 }
 
 #[repr(C)]
@@ -26,16 +37,14 @@ struct Cursor {
     position: usize,
     key: Option<Text<'static>>,
     residue: Residue,
+    shapes: Shapes,
     containers: ArrayVec<Container, { MAX_DEPTH + 1 }>,
     error: Option<Error>,
     scalar_failed: bool,
 }
 impl Cursor {
-    fn text(&self) -> &'static str {
-        self.text
-    }
     fn reader(&self) -> Reader<'static> {
-        let mut reader = Reader::new(self.text());
+        let mut reader = Reader::new(self.text);
         reader.position = self.position;
         reader
     }
@@ -68,16 +77,16 @@ impl Cursor {
     }
     fn scalar<T: Default>(
         &mut self,
-        kind: super::Kind,
+        token: Token,
         parse: impl FnOnce(&mut Reader<'static>) -> Result<Option<T>, Error>,
     ) -> T {
         let accepted = self.read_token(false, |r| {
             r.whitespace();
             Ok(matches!(
-                (kind, r.peek()),
-                (super::Kind::Number, Some(b'-' | b'0'..=b'9'))
-                    | (super::Kind::String, Some(b'"'))
-                    | (super::Kind::Boolean, Some(b't' | b'f'))
+                (token, r.peek()),
+                (Token::Number, Some(b'-' | b'0'..=b'9'))
+                    | (Token::String, Some(b'"'))
+                    | (Token::Boolean, Some(b't' | b'f'))
             ))
         });
         self.scalar_depth();
@@ -94,7 +103,7 @@ impl Cursor {
         if self.error.is_some() {
             return;
         }
-        match super::parse::skip(self.text(), self.position, self.containers.len()) {
+        match super::parse::skip(self.text, self.position, self.containers.len()) {
             Ok(end) => self.position = end,
             Err(error) => self.fail(error),
         }
@@ -104,15 +113,16 @@ impl Cursor {
             return core::ptr::null_mut();
         }
         match super::parse::pooled(
-            self.text(),
+            self.text,
             self.position,
             false,
             self.containers.len(),
             &mut self.residue,
+            &mut self.shapes,
         ) {
             Ok((value, end)) => {
                 self.position = end;
-                value as usize as *mut u8
+                value
             }
             Err(error) => {
                 self.fail(error);
@@ -146,6 +156,7 @@ pub(crate) unsafe extern "C" fn json_cursor_begin(input: *mut u8) -> u32 {
             position: 0,
             key: None,
             residue: Residue::new(text),
+            shapes: Shapes::new(),
             containers: ArrayVec::new(),
             error: None,
             scalar_failed: false,
@@ -183,6 +194,7 @@ pub(crate) unsafe extern "C" fn json_cursor_consume(value: u32, byte: u32) {
                     delimiter: byte,
                     order: 0,
                     graph: core::ptr::null_mut(),
+                    archetype: core::ptr::null_mut(),
                 })
                 .is_err()
             {
@@ -200,15 +212,15 @@ pub(crate) unsafe extern "C" fn json_cursor_consume(value: u32, byte: u32) {
 }
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_number(value: u32) -> f64 {
-    unsafe { cursor(value) }.scalar(super::Kind::Number, |r| r.numeric().map(Some))
+    unsafe { cursor(value) }.scalar(Token::Number, |r| r.numeric().map(Some))
 }
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_i64(value: u32) -> i64 {
-    unsafe { cursor(value) }.scalar(super::Kind::Number, Reader::signed_integer)
+    unsafe { cursor(value) }.scalar(Token::Number, Reader::signed_integer)
 }
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_u64(value: u32) -> u64 {
-    unsafe { cursor(value) }.scalar(super::Kind::Number, Reader::unsigned_integer)
+    unsafe { cursor(value) }.scalar(Token::Number, Reader::unsigned_integer)
 }
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_failed(value: u32) -> u32 {
@@ -216,7 +228,7 @@ pub(crate) unsafe extern "C" fn json_cursor_failed(value: u32) -> u32 {
 }
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_boolean(value: u32) -> u32 {
-    unsafe { cursor(value) }.scalar(super::Kind::Boolean, |r| {
+    unsafe { cursor(value) }.scalar(Token::Boolean, |r| {
         let yes = r.peek() == Some(b't');
         r.keyword(if yes { b"true" } else { b"false" })?;
         Ok(Some(u32::from(yes)))
@@ -224,7 +236,7 @@ pub(crate) unsafe extern "C" fn json_cursor_boolean(value: u32) -> u32 {
 }
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_string(value: u32) -> u32 {
-    unsafe { cursor(value) }.scalar(super::Kind::String, |r| {
+    unsafe { cursor(value) }.scalar(Token::String, |r| {
         Ok(Some(pool::text::<true>(r)?.decoded() as usize as u32))
     })
 }
@@ -248,34 +260,32 @@ pub(crate) unsafe extern "C" fn json_cursor_key(
     };
     let index = unsafe { field_index(table, count, |bytes| key.compare(bytes)) };
     if ordered != 0 {
-        let frame = c.containers.last_mut().expect("record key inside object");
+        let (frame, outer) = c
+            .containers
+            .split_last_mut()
+            .expect("record key inside object");
         if frame.graph.is_null() && count as usize <= PACKED_FIELDS && index < count {
             frame.order = append_field(frame.order, index);
         } else {
+            // Declared fields hold their values natively: the graph only records their order.
+            let declared = member::ENUMERABLE | member::NATIVE_FIELD;
             if frame.graph.is_null() {
-                frame.graph = pool::json_node(kind::OBJECT, &mut c.residue);
+                let archetype = outer
+                    .last()
+                    .map_or(core::ptr::null_mut(), |up| up.archetype);
+                // SAFETY: archetypes are layouts of graphs this cursor finished.
+                frame.graph = unsafe { object::building(archetype, core::ptr::null_mut()) };
                 while frame.order != 0 {
                     let field = (frame.order & 15) - 1;
-                    let name = pool::json_node(kind::STRING, &mut c.residue);
-                    let bytes = unsafe { runtime::bytes(field_name(table, count, field)) };
-                    let item = pool::json_node(kind::UNDEFINED, &mut c.residue);
-                    unsafe {
-                        set_word(name, 8, bytes.as_ptr() as usize as u32);
-                        set_word(name, 12, bytes.len() as u32);
-                        set_word(name, 16, runtime::scalars_length(bytes));
-                        set_word(item, KEY, name as usize as u32);
-                        link_child(frame.graph, item);
-                    }
+                    // A compiled field name is a string, so it is its own key node.
+                    let name = unsafe { field_name(table, count, field) };
+                    unsafe { object::build(frame.graph, name, declared, core::ptr::null_mut()) };
                     frame.order >>= 4;
                 }
             }
             if index < count {
                 let name = pool::json_text(key, &mut c.residue);
-                let item = pool::json_node(kind::UNDEFINED, &mut c.residue);
-                unsafe {
-                    set_word(item, KEY, name as usize as u32);
-                    link_child(frame.graph, item);
-                }
+                unsafe { object::build(frame.graph, name, declared, core::ptr::null_mut()) };
             }
         }
     }
@@ -285,30 +295,44 @@ pub(crate) unsafe extern "C" fn json_cursor_key(
 /// Consume an undeclared record member into its frame's ordered graph.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_extra(value: u32) {
-    let graph = unsafe { cursor(value) }
-        .containers
-        .last()
-        .expect("record frame")
-        .graph;
-    let graph = unsafe { json_cursor_member(value, graph) };
-    unsafe { cursor(value) }
-        .containers
-        .last_mut()
-        .expect("record frame")
-        .graph = graph as usize as *mut u8;
+    let c = unsafe { cursor(value) };
+    let key = c.key;
+    let item = c.value();
+    if c.error.is_some() {
+        return;
+    }
+    let key = pool::json_text(key.expect("successful current member key"), &mut c.residue);
+    let frame = c.containers.last_mut().expect("object frame");
+    if frame.graph.is_null() {
+        frame.graph = object::new_object(core::ptr::null_mut());
+    }
+    unsafe { object::build(frame.graph, key, member::ENUMERABLE, item) };
 }
 
-/// Transfer metadata before the closing brace pops this record's frame.
+/// Finish this record or variant's extra properties before its closing brace pops the frame.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn json_cursor_graph(value: u32) -> *mut u8 {
+    let c = unsafe { cursor(value) };
+    let (frame, outer) = c.containers.split_last_mut().expect("object frame");
+    if !frame.graph.is_null() {
+        let archetype = unsafe { object::finish_parsed(frame.graph) };
+        if let Some(up) = outer.last_mut() {
+            up.archetype = archetype;
+        }
+    }
+    frame.graph
+}
+
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_record(value: u32, native: *mut u8) {
-    let c = unsafe { cursor(value) };
-    let frame = c.containers.last_mut().expect("record frame");
     unsafe {
+        let graph = json_cursor_graph(value);
+        let frame = cursor(value).containers.last().expect("record frame");
         set_word(native, runtime::layout::record::ORDER as usize, frame.order);
         set_word(
             native,
             runtime::layout::record::JSON as usize,
-            frame.graph as usize as u32,
+            graph as usize as u32,
         );
     }
 }
@@ -321,27 +345,6 @@ pub(crate) unsafe extern "C" fn json_cursor_discard(value: u32) {
     unsafe { cursor(value) }.discard();
 }
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn json_cursor_member(value: u32, graph: *mut u8) -> u32 {
-    let c = unsafe { cursor(value) };
-    let key = c.key;
-    let item = c.value();
-    if c.error.is_some() {
-        return graph as usize as u32;
-    }
-    let key = pool::json_text(key.expect("successful current member key"), &mut c.residue);
-    let graph = if graph.is_null() {
-        pool::json_node(kind::OBJECT, &mut c.residue)
-    } else {
-        graph
-    };
-    // The cursor owns this unpublished graph and parsed member.
-    unsafe {
-        set_word(item, KEY, key as usize as u32);
-        link_child(graph, item);
-    }
-    graph as usize as u32
-}
-#[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn json_cursor_finish(value: u32, failed: u32) {
     let c = unsafe { cursor(value) };
     if c.error.is_none() {
@@ -352,7 +355,7 @@ pub(crate) unsafe extern "C" fn json_cursor_finish(value: u32, failed: u32) {
         }
     }
     if let Some(error) = c.error {
-        pool::raise_error(c.text(), error);
+        pool::raise_error(c.text, error);
     } else if failed != 0 {
         perry_rt_sys::raise_static!(
             runtime::TYPE_ERROR,
@@ -368,14 +371,14 @@ pub(crate) unsafe extern "C" fn json_cursor_tail(value: u32, graph: *mut u8, sta
         return graph as usize as u32;
     }
     let graph = if graph.is_null() {
-        let g = pool::json_node(kind::ARRAY, &mut c.residue);
+        let g = object::with_capacity(0);
         unsafe { set_word(g, METADATA, start) };
         g
     } else {
         graph
     };
     // The cursor owns this unpublished graph and parsed element.
-    unsafe { link_child(graph, item) };
+    unsafe { object::push(graph, item) };
     graph as usize as u32
 }
 #[unsafe(no_mangle)]

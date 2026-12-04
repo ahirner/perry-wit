@@ -75,7 +75,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let value_loc = SiteEntry::promise(&self.inst_sites, ident.capture_owner, site)?;
                 let val = arg_tys.first().copied().unwrap_or(Ty::VOID);
                 if val != Ty::BOTTOM {
-                    self.check_escaping_func(s.inst, val, byte_offset, s.current_span)?;
+                    let val = self.escaping_type(s.inst, val);
                     let norm = self.types.normalize_for_storage(self.ctx, self.decls, val);
                     self.write_loc(value_loc, norm);
                     if let Some(arg0_expr) = args.and_then(|a| a.first()) {
@@ -184,7 +184,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     };
                     (arity >= 1, arity >= 2)
                 }
-                Some(FunctionTarget::Dispatcher(_)) => (true, true),
+                Some(FunctionTarget::Dispatcher(_) | FunctionTarget::Boxed(_)) => (true, true),
                 None => (false, false),
             };
             let entry = self.inst_sites[s.inst]
@@ -257,7 +257,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut on_fulfilled: Option<(CallTarget, Ty)> = None;
         let mut f_ret = Ty::BOTTOM;
         if let Some(ft) = f_present {
-            self.check_escaping_func(s.inst, ft, byte_offset, s.current_span)?;
+            self.mark_escaping_env(ft);
             match kind {
                 ReactionKind::Finally => {
                     if let Some((cb_call, _)) =
@@ -296,7 +296,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut on_rejected: Option<(CallTarget, Ty)> = None;
         let mut g_ret = Ty::BOTTOM;
         if let Some(gt) = g_present {
-            self.check_escaping_func(s.inst, gt, byte_offset, s.current_span)?;
+            self.mark_escaping_env(gt);
             let err_ty = self.types.named(self.ctx, "Error");
             if let Some((cb_call, r)) =
                 self.resolve_callback_call(s, gt, None, &[err_ty], byte_offset)?
@@ -379,7 +379,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if cb_ty == Ty::BOTTOM || extras.contains(&Ty::BOTTOM) {
             return Ok(Ty::TIMER);
         }
-        self.check_escaping_func(s.inst, cb_ty, byte_offset, s.current_span)?;
+        self.mark_escaping_env(cb_ty);
         if let Some((cb_call, _)) =
             self.resolve_callback_call(s, cb_ty, Some(Ty::TIMER), extras, byte_offset)?
         {

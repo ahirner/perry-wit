@@ -1,11 +1,11 @@
 //! Component exports end to end: TypeScript compiled against a WIT world, instantiated with
 //! wasmtime's component model, called with WIT values (canonical ABI lift and lower).
 mod bigint;
-use crate::world::Compiler::Standard;
+use crate::{wasi_host::Memory, world::Compiler::Standard};
 use anyhow::Result;
 use perry_wit::compile_for_world;
 use wasmtime::{
-    Engine, ResourceLimiter, Store,
+    Engine, Store,
     component::{Component, ComponentNamedList, ComponentType, Lift, Linker, Lower, Val},
 };
 
@@ -137,10 +137,6 @@ fn witness_context_types_empty_list_returns() -> Result<()> {
     Ok(())
 }
 
-/// Records the largest linear memory the guest asks for.
-#[derive(Default)]
-struct Peak(usize);
-
 #[test]
 fn included_worlds_share_types_and_preserve_selected_exports() -> Result<()> {
     let wit = r#"
@@ -228,24 +224,8 @@ fn indirect_parameters_lift_nested_values_and_release_storage() -> Result<()> {
     for _ in 0..1000 {
         component.check("run", (&value,), &expected)?;
     }
-    assert!(component.store.data().0 <= 131072);
+    assert!(component.store.data().peak <= 131072);
     Ok(())
-}
-
-impl ResourceLimiter for Peak {
-    fn memory_growing(
-        &mut self,
-        _: usize,
-        desired: usize,
-        _: Option<usize>,
-    ) -> wasmtime::Result<bool> {
-        self.0 = self.0.max(desired);
-        Ok(true)
-    }
-
-    fn table_growing(&mut self, _: usize, _: usize, _: Option<usize>) -> wasmtime::Result<bool> {
-        Ok(true)
-    }
 }
 
 boundary!(
@@ -311,7 +291,7 @@ export function nested(rows: number[][]) {
 "#;
 
 struct Instance {
-    store: Store<Peak>,
+    store: Store<Memory>,
     instance: wasmtime::component::Instance,
 }
 
@@ -489,8 +469,8 @@ impl Instance {
             &engine,
             Standard.component(wit, "boundary", "boundary.ts", source)?,
         )?;
-        let mut store = Store::new(&engine, Peak::default());
-        store.limiter(|peak| peak);
+        let mut store = Store::new(&engine, Memory::default());
+        store.limiter(|memory| memory);
         let instance = Linker::new(&engine).instantiate(&mut store, &component)?;
         Ok(Instance { store, instance })
     }
@@ -627,11 +607,15 @@ fn records_strings_lists_and_scalars_cross_the_boundary() -> Result<()> {
     for _ in 0..3 {
         component.call::<_, Summary>("describe", ("warm", &numbers))?;
     }
-    let before = component.store.data().0;
+    let before = component.store.data().peak;
     for _ in 0..50 {
         component.call::<_, Summary>("describe", ("again", &numbers))?;
     }
-    assert_eq!(component.store.data().0, before, "memory grew across tasks");
+    assert_eq!(
+        component.store.data().peak,
+        before,
+        "memory grew across tasks"
+    );
     Ok(())
 }
 
@@ -1125,5 +1109,124 @@ fn static_modules_preserve_pattern_bindings_and_property_keys() -> Result<()> {
             crate::core_program::Program::from_wasm(perry_wit::compile_core(&source, &path)?);
         assert_eq!(program.number("run", 3.0), 2090.0);
     }
+    Ok(())
+}
+
+/// A world importing `wasi:clocks/timezone` reads the clock once per call and applies the
+/// host's offset at that instant, with `none` as UTC and the host's own `iana-id` accepted.
+#[test]
+fn temporal_now_uses_the_offset_at_the_sampled_instant() -> Result<()> {
+    use wasmtime_wasi::p3::bindings::clocks::system_clock::Instant;
+    #[derive(Default)]
+    struct Clock {
+        seconds: i64,
+        nanoseconds: u32,
+        offset: Option<i64>,
+        reads: u32,
+        lookups: u32,
+    }
+    let bytes = Standard.component(
+        "package test:time; world app {
+            import wasi:clocks/system-clock@0.3.0;
+            import wasi:clocks/timezone@0.3.0;
+            export local-date: func() -> string;
+            export local-time: func(zone: option<string>) -> string;
+            export instant: func() -> string;
+            export zone-id: func() -> string;
+        }",
+        "app",
+        "now.ts",
+        "export function localDate() { return Temporal.Now.plainDateISO().toString(); }
+         export function localTime(zone: string | null) {
+             try { return Temporal.Now.plainDateTimeISO(zone ?? undefined).toString(); }
+             catch (e) { return e.name; }
+         }
+         export function instant() { return Temporal.Now.instant().toString(); }
+         export function zoneId() { return Temporal.Now.timeZoneId(); }",
+    )?;
+    let engine = Engine::default();
+    let component = Component::new(&engine, bytes)?;
+    let mut linker = Linker::<Clock>::new(&engine);
+    linker
+        .instance("wasi:clocks/system-clock@0.3.0")?
+        .func_wrap("now", |mut store, ()| {
+            let clock = store.data_mut();
+            clock.reads += 1;
+            Ok((Instant {
+                seconds: clock.seconds,
+                nanoseconds: clock.nanoseconds,
+            },))
+        })?;
+    let mut timezone = linker.instance("wasi:clocks/timezone@0.3.0")?;
+    timezone.func_wrap("utc-offset", |mut store, (at,): (Instant,)| {
+        let clock = store.data_mut();
+        assert_eq!(
+            (at.seconds, at.nanoseconds),
+            (clock.seconds, clock.nanoseconds)
+        );
+        clock.lookups += 1;
+        Ok((clock.offset,))
+    })?;
+    timezone.func_wrap("iana-id", |store, ()| {
+        Ok((store.data().offset.map(|_| "America/New_York".to_owned()),))
+    })?;
+    let mut store = Store::new(&engine, Clock::default());
+    let instance = linker.instantiate(&mut store, &component)?;
+    let date = instance.get_typed_func::<(), (String,)>(&mut store, "local-date")?;
+    let time = instance.get_typed_func::<(Option<&str>,), (String,)>(&mut store, "local-time")?;
+    let instant = instance.get_typed_func::<(), (String,)>(&mut store, "instant")?;
+    let zone = instance.get_typed_func::<(), (String,)>(&mut store, "zone-id")?;
+    for (seconds, nanos, offset, local) in [
+        (
+            1_768_451_400,
+            123_456_789,
+            Some(-18_000_000_000_000),
+            "2026-01-14T23:30:00.123456789",
+        ),
+        (
+            1_784_089_800,
+            0,
+            Some(-14_400_000_000_000),
+            "2026-07-15T00:30:00",
+        ),
+        (0, 1, Some(-2), "1969-12-31T23:59:59.999999999"),
+        (-1, 999_999_999, None, "1969-12-31T23:59:59.999999999"),
+    ] {
+        *store.data_mut() = Clock {
+            seconds,
+            nanoseconds: nanos,
+            offset,
+            ..Clock::default()
+        };
+        assert_eq!(Some(date.call(&mut store, ())?.0.as_str()), local.get(..10));
+        assert_eq!(time.call(&mut store, (None,))?.0, local);
+        let expected_id = if offset.is_some() {
+            "America/New_York"
+        } else {
+            "UTC"
+        };
+        assert_eq!(zone.call(&mut store, ())?.0, expected_id);
+        assert_eq!((store.data().reads, store.data().lookups), (2, 2));
+    }
+    assert_eq!(
+        instant.call(&mut store, ())?.0,
+        "1969-12-31T23:59:59.999999999Z"
+    );
+    assert_eq!(
+        time.call(&mut store, (Some("+05:30"),))?.0,
+        "1970-01-01T05:29:59.999999999"
+    );
+    for invalid in ["Europe/Vienna", "+24:00", "+00:00:30", "", "Z"] {
+        assert_eq!(time.call(&mut store, (Some(invalid),))?.0, "RangeError");
+    }
+    assert_eq!((store.data().reads, store.data().lookups), (4, 2));
+    store.data_mut().offset = Some(-18_000_000_000_000);
+    assert_eq!(
+        time.call(&mut store, (Some("America/New_York"),))?.0,
+        "1969-12-31T18:59:59.999999999"
+    );
+    // WASI bounds `utc-offset` below one day; a larger answer throws instead of shifting dates.
+    store.data_mut().offset = Some(86_400_000_000_000);
+    assert_eq!(time.call(&mut store, (None,))?.0, "RangeError");
     Ok(())
 }

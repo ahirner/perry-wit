@@ -1,74 +1,404 @@
 //! Exception cause nodes, native reference reflection, and dynamic JSON equality/display.
-use super::{
-    address, json_number, new_node, node, numeric_node, set_word, std_json_from_number,
-    std_json_from_scalar, std_json_from_string, std_json_to_string, string_bytes, word,
-};
-use crate::runtime::from_static;
+use super::*;
+use core::ptr::null_mut;
+use perry_rt_sys::static_text;
 use perry_rt_sys::{
-    json::kind::*,
+    json::{function, keys, kind::*},
     layout::{descriptor, exception::*},
     number::Number,
 };
 
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_from_exception(exception: *mut u8) -> *mut u8 {
+pub(crate) fn std_json_from_exception(exception: *mut u8) -> Json {
     // A catch binding boxes primitive throws as exceptions; JS still observes the primitive.
     unsafe {
         if word(exception, KIND as usize) == THROWN_VALUE {
             let bits = *exception.add(VALUE as usize).cast::<u64>();
             match word(exception, TAG as usize) {
-                TAG_UNDEFINED => return core::ptr::null_mut(),
-                TAG_NULL => return std_json_from_scalar(NULL, 0),
-                TAG_BOOLEAN => return std_json_from_scalar(BOOLEAN, bits as u32),
+                TAG_UNDEFINED => return null_mut(),
+                TAG_NULL => return new_node(NULL),
+                TAG_BOOLEAN => return scalar_node(BOOLEAN, bits as u32),
                 TAG_NUMBER => return std_json_from_number(f64::from_bits(bits)),
-                TAG_STRING => return std_json_from_string(node(bits as u32)),
-                TAG_BIGINT => {
-                    let value = new_node(BIGINT);
-                    set_word(value, 8, bits as u32);
-                    return value;
-                }
+                TAG_STRING => return node(bits as u32),
+                TAG_BIGINT => return scalar_node(BIGINT, bits as u32),
                 TAG_JSON => return node(bits as u32),
                 _ => {}
             };
         }
     }
-    let value = new_node(EXCEPTION);
-    unsafe { set_word(value, 8, address(exception)) };
+    let value = scalar_node(EXCEPTION, address(exception));
+    unsafe { set_word(value, 16, address(new_node(OBJECT))) };
     value
 }
 
-fn number_equal(left: Number, right: Number) -> bool {
-    match (left, right) {
-        (Number::Signed(i), Number::Unsigned(u)) | (Number::Unsigned(u), Number::Signed(i)) => {
-            u64::try_from(i).ok() == Some(u)
-        }
-        (Number::Float(n), Number::Signed(i)) | (Number::Signed(i), Number::Float(n)) => {
-            (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&n)
-                && (n as i64) == i
-                && (i as f64) == n
-        }
-        (Number::Float(n), Number::Unsigned(u)) | (Number::Unsigned(u), Number::Float(n)) => {
-            (0.0..18_446_744_073_709_551_616.0).contains(&n) && (n as u64) == u && (u as f64) == n
-        }
-        _ => left == right,
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_is_finite(value: Json) -> bool {
+    json_number(value).is_some_and(|n| n.as_f64().is_finite())
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_to_object(value: Json) -> Json {
+    if is_object(value) {
+        return value;
     }
+    let object = new_node(OBJECT);
+    if tag(value) == STRING {
+        let len = scalars_length(string_bytes(value));
+        for i in 0..len {
+            properties::put_member(
+                object,
+                index_text(i),
+                std_json_index(value, f64::from(i)),
+                member::ENUMERABLE | member::READ_ONLY | member::PERMANENT,
+            );
+        }
+        properties::put_member(
+            object,
+            keys::LENGTH.node(),
+            std_json_from_number(f64::from(len)),
+            member::READ_ONLY | member::PERMANENT,
+        );
+    }
+    object
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_bytes_new(value: Json, offset: Json, length: Json) -> *mut u8 {
+    use crate::bytes::*;
+    unsafe {
+        if let Some(schema) =
+            view::native_schema(value, &[descriptor::JSON_BYTES, descriptor::JSON_BUFFER])
+        {
+            let origin = pointer(value, 8);
+            return if word(schema, 0) == descriptor::JSON_BYTES {
+                std_bytes_copy(origin)
+            } else {
+                let start = if offset.is_null() {
+                    0.0
+                } else {
+                    std_json_to_number(offset)
+                };
+                let len = if length.is_null() {
+                    f64::from_bits(crate::runtime::UNDEFINED_BITS)
+                } else {
+                    std_json_to_number(length)
+                };
+                std_data_view_new(origin.cast(), start, len)
+            };
+        }
+        if is_object(value) {
+            let result = std_bytes_new(view::to_length(value) as f64);
+            for i in 0..std_bytes_length(result) as u32 {
+                std_bytes_set(
+                    result,
+                    f64::from(i),
+                    std_json_to_number(std_json_index(value, f64::from(i))),
+                );
+            }
+            result
+        } else {
+            std_bytes_new(std_json_to_number(value))
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_is_view(value: Json) -> bool {
+    view::native_schema(value, &[descriptor::JSON_BYTES, descriptor::JSON_DATA_VIEW]).is_some()
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_new_error(message: Json, options: Json) -> Json {
+    let text = if message.is_null() {
+        from_static(static_text!(""))
+    } else {
+        symbol_text(message)
+    };
+    let error = crate::runtime::error(text);
+    if is_object(options) {
+        let cause = properties::read(options, Key::String(b"cause").into(), false);
+        unsafe { set_word(error, CAUSE as usize, address(cause)) };
+    }
+    std_json_from_exception(error)
+}
+
+fn symbol(description: *mut u8, registered: bool) -> Json {
+    let value = new_node(SYMBOL);
+    unsafe {
+        set_word(value, 8, address(value));
+        set_word(value, 12, u32::from(registered));
+        set_word(value, 16, address(description));
+    }
+    value
+}
+
+fn symbol_text(key: Json) -> *mut u8 {
+    if tag(key) == SYMBOL {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot convert a Symbol value to a string");
+        return null_mut();
+    }
+    std_json_display(key)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_symbol_new(key: Json) -> Json {
+    symbol(if key.is_null() { key } else { symbol_text(key) }, false)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_symbol_intern(registry: Json, key: Json, registered: bool) -> Json {
+    let text = symbol_text(key);
+    if text.is_null() {
+        return text;
+    }
+    let entry = object_member(registry, unsafe { crate::runtime::bytes(text) });
+    if !entry.is_null() {
+        return entry;
+    }
+    let value = symbol(text, registered);
+    properties::put_member(registry, text, value, 0);
+    value
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_symbol_description(value: Json) -> *mut u8 {
+    if tag(value) != SYMBOL {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "Expected a symbol");
+        return null_mut();
+    }
+    unsafe { pointer(value, 16) }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_symbol_key_for(value: Json) -> *mut u8 {
+    let description = std_symbol_description(value);
+    if !description.is_null() && unsafe { word(value, 12) } != 0 {
+        description
+    } else {
+        null_mut()
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_closure(
+    index: u32,
+    env: Json,
+    kind: u32,
+    prototype: Json,
+    length: u32,
+) -> Json {
+    let value = new_node(FUNCTION);
+    unsafe {
+        set_word(value, function::INDEX, index);
+        set_word(value, function::CONSTRUCTIBLE, kind);
+        set_word(value, function::ENVIRONMENT, address(env));
+        set_word(value, function::LENGTH, length);
+    }
+    if kind == 2 {
+        function_properties(value, prototype);
+    }
+    value
+}
+
+pub(super) fn function_properties(value: Json, prototype: Json) -> Json {
+    unsafe {
+        let existing = pointer(value, function::PROPERTIES);
+        if !existing.is_null() {
+            return existing;
+        }
+        let object = new_node(OBJECT);
+        set_word(value, function::PROPERTIES, address(object));
+        let length = std_json_from_number(f64::from(word(value, function::LENGTH)));
+        properties::put_member(object, keys::LENGTH.node(), length, member::READ_ONLY);
+        if word(value, function::CONSTRUCTIBLE) != 0 {
+            let proto = if prototype.is_null() {
+                new_node(OBJECT)
+            } else {
+                prototype
+            };
+            properties::put_member(object, keys::PROTOTYPE.node(), proto, 0);
+            properties::put_member(proto, keys::CONSTRUCTOR.node(), value, 0);
+        }
+        object
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_construct_receiver(callee: Json) -> Json {
+    if tag(callee) != FUNCTION || unsafe { word(callee, function::CONSTRUCTIBLE) == 0 } {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "value is not a constructor");
+        return null_mut();
+    }
+    let properties = properties::storage(callee);
+    let prototype = object_member(properties, b"prototype");
+    let prototype = std_json_construct_result(prototype, null_mut());
+    // SAFETY: a function's archetype is null or a shared layout, and the prototype an object.
+    unsafe { object::building(pointer(callee, function::ARCHETYPE), prototype) }
+}
+
+/// After the outermost constructor of `new callee` returned: the receiver's layout, shared,
+/// becomes the archetype the next instance follows.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_construct_finish(callee: Json, receiver: Json) {
+    if tag(callee) == FUNCTION && tag(receiver) == OBJECT {
+        // SAFETY: a live object begun by `std_json_construct_receiver` and a live function.
+        unsafe {
+            let archetype = object::finish(receiver);
+            set_word(callee, function::ARCHETYPE, address(archetype));
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_construct_result(result: *mut u8, receiver: *mut u8) -> *mut u8 {
+    if super::is_object(result) {
+        result
+    } else {
+        receiver
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_function_index(value: Json, construct: bool) -> f64 {
+    if tag(value) != FUNCTION {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "callee is not a function");
+        return 0.0;
+    }
+    if !construct && unsafe { word(value, function::CONSTRUCTIBLE) } == 2 {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "Class constructor requires new");
+    }
+    f64::from(unsafe { word(value, function::INDEX) })
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_number_same_value(left: f64, right: f64, signed_zero: bool) -> bool {
+    Number::Float(left).same_value(Number::Float(right), signed_zero)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_same_value(left: Json, right: Json, signed_zero: bool) -> bool {
+    if let (Some(a), Some(b)) = (json_number(left), json_number(right)) {
+        a.same_value(b, signed_zero)
+    } else {
+        std_json_strict_equal(left, right) != 0
+    }
+}
+
+fn bigint(value: Json) -> Option<&'static crate::integers::Integer> {
+    (tag(value) == BIGINT).then(|| unsafe { &*pointer(value, 8).cast() })
+}
+
+fn primitive(value: Json) -> Json {
+    if is_object(value) {
+        std_json_display(value)
+    } else {
+        value
+    }
+}
+
+macro_rules! arithmetic {
+    ($name:ident, $float:expr, $integer:path, $concat:expr) => {
+        #[unsafe(no_mangle)]
+        pub(crate) extern "C" fn $name(left: Json, right: Json) -> *mut u8 {
+            let (left, right) = (primitive(left), primitive(right));
+            if $concat && [left, right].into_iter().any(|v| tag(v) == STRING) {
+                let parts =
+                    [left, right].map(|v| unsafe { crate::runtime::bytes(std_json_display(v)) });
+                return unsafe { crate::runtime::Buffer::join(parts, b"").into_string() };
+            }
+            match (bigint(left), bigint(right)) {
+                (Some(a), Some(b)) => scalar_node(BIGINT, $integer(a, b) as u32),
+                (None, None) => unsafe {
+                    std_json_from_number(($float)(
+                        std_json_to_number(left),
+                        std_json_to_number(right),
+                    ))
+                },
+                _ => {
+                    perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot mix BigInt and other types");
+                    null_mut()
+                }
+            }
+        }
+    };
+}
+use crate::integers;
+arithmetic!(std_json_add, |a, b| a + b, integers::std_bigint_add, true);
+arithmetic!(std_json_sub, |a, b| a - b, integers::std_bigint_sub, false);
+arithmetic!(std_json_mul, |a, b| a * b, integers::std_bigint_mul, false);
+arithmetic!(std_json_div, |a, b| a / b, integers::std_bigint_div, false);
+arithmetic!(std_json_rem, |a, b| a % b, integers::std_bigint_rem, false);
+arithmetic!(std_json_pow, libm::pow, integers::std_bigint_pow, false);
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_is_integer(value: Json) -> bool {
+    json_number(value).is_some_and(|n| {
+        let n = n.as_f64();
+        n.is_finite() && libm::trunc(n) == n
+    })
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_to_bigint(value: Json) -> *const crate::integers::Integer {
+    if let Some(integer) = bigint(value) {
+        return integer;
+    }
+    match tag(value) {
+        STRING => {
+            if let Some(integer) = integers::parse(string_bytes(value)) {
+                return integer;
+            }
+            perry_rt_sys::raise_static!(crate::runtime::SYNTAX_ERROR, "Invalid BigInt string");
+            return core::ptr::null();
+        }
+        NUMBER | BOOLEAN | INT64 | UINT64 => {
+            return crate::integers::std_bigint_from_number(unsafe { std_json_to_number(value) });
+        }
+        _ => {}
+    }
+    perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot convert value to BigInt");
+    core::ptr::null()
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_order(left: Json, right: Json) -> f64 {
+    let (left, right) = (primitive(left), primitive(right));
+    let number =
+        |v| json_number(v).unwrap_or_else(|| Number::Float(unsafe { std_json_to_number(v) }));
+    let compare = |integer: &crate::integers::Integer, other| {
+        if let Some(b) = bigint(other) {
+            Some(crate::integers::std_bigint_compare(integer, b).cmp(&0))
+        } else if tag(other) == STRING {
+            integers::parse(string_bytes(other))
+                .map(|b| crate::integers::std_bigint_compare(integer, b).cmp(&0))
+        } else {
+            integers::compare_number(integer, number(other))
+        }
+    };
+    let order = if let Some(integer) = bigint(left) {
+        compare(integer, right)
+    } else if let Some(integer) = bigint(right) {
+        compare(integer, left).map(core::cmp::Ordering::reverse)
+    } else if tag(left) == STRING && tag(right) == STRING {
+        Some(string_bytes(left).cmp(string_bytes(right)))
+    } else {
+        number(left).order(number(right))
+    };
+    order.map_or(f64::NAN, |ord| f64::from(ord as i8))
 }
 
 /// Strict equality preserves scalar values and identity of live cause references.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_strict_equal(left: *mut u8, right: *mut u8) -> u32 {
-    if left.is_null() || right.is_null() {
-        return u32::from(left == right);
+pub(crate) extern "C" fn std_json_strict_equal(left: Json, right: Json) -> u32 {
+    if tag(left) == UNDEFINED || tag(right) == UNDEFINED {
+        return u32::from(tag(left) == tag(right));
     }
     if let (Some(left), Some(right)) = (json_number(left), json_number(right)) {
-        return u32::from(number_equal(left, right));
+        return u32::from(left.order(right) == Some(core::cmp::Ordering::Equal));
     }
     unsafe {
         let (left_kind, right_kind) = (word(left, 0), word(right, 0));
-        if matches!(left_kind, NATIVE | VIEW | EXCEPTION)
-            && matches!(right_kind, NATIVE | VIEW | EXCEPTION)
-        {
-            return u32::from(word(left, 8) == word(right, 8));
+        if is_object(left) && is_object(right) || left_kind == SYMBOL && right_kind == SYMBOL {
+            return u32::from(identity(left) == identity(right));
         }
         if left_kind != right_kind {
             return 0;
@@ -79,8 +409,8 @@ pub(crate) extern "C" fn std_json_strict_equal(left: *mut u8, right: *mut u8) ->
             STRING => string_bytes(left) == string_bytes(right),
             BIGINT => {
                 crate::integers::std_bigint_compare(
-                    node(word(left, 8)).cast(),
-                    node(word(right, 8)).cast(),
+                    &*pointer(left, 8).cast(),
+                    &*pointer(right, 8).cast(),
                 ) == 0
             }
             _ => left == right,
@@ -89,24 +419,13 @@ pub(crate) extern "C" fn std_json_strict_equal(left: *mut u8, right: *mut u8) ->
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_origin_equal(value: *mut u8, origin: *mut u8) -> u32 {
-    unsafe {
-        u32::from(
-            !value.is_null()
-                && matches!(word(value, 0), EXCEPTION | NATIVE | VIEW)
-                && word(value, 8) == address(origin),
-        )
-    }
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_to_exception(value: *mut u8) -> *mut u8 {
+pub(crate) extern "C" fn std_json_to_exception(value: Json) -> *mut u8 {
     if value.is_null() {
         return perry_rt_sys::exception_value(TAG_UNDEFINED, 0);
     }
     let (tag, bits) = unsafe {
         match word(value, 0) {
-            EXCEPTION => return node(word(value, 8)),
+            EXCEPTION => return pointer(value, 8),
             NULL => (TAG_NULL, 0),
             BOOLEAN => (TAG_BOOLEAN, word(value, 8) as u64),
             NUMBER => {
@@ -122,95 +441,52 @@ pub(crate) extern "C" fn std_json_to_exception(value: *mut u8) -> *mut u8 {
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_exception_equal(value: *mut u8, exception: *mut u8) -> u32 {
+pub(crate) extern "C" fn std_json_exception_is(value: Json, statuses: u32) -> u32 {
     unsafe {
-        if word(exception, KIND as usize) != THROWN_VALUE {
-            return std_json_origin_equal(value, exception);
-        }
-        let tag = word(exception, TAG as usize);
-        // SAFETY: the tag identifies the exception's value slot.
-        let bits = *exception.add(VALUE as usize).cast::<u64>();
-        if tag == TAG_UNDEFINED {
-            return u32::from(value.is_null());
-        }
-        if tag == TAG_JSON {
-            return std_json_strict_equal(value, node(bits as u32));
-        }
-        if value.is_null() {
+        if tag(value) != EXCEPTION {
             return 0;
         }
-        u32::from(match (tag, word(value, 0)) {
-            (TAG_NULL, NULL) => true,
-            (TAG_BOOLEAN, BOOLEAN) => bits == word(value, 8) as u64,
-            (TAG_STRING, STRING) => string_bytes(value) == crate::runtime::bytes(node(bits as u32)),
-            (TAG_NUMBER, _) => json_number(value)
-                .is_some_and(|number| number_equal(Number::Float(f64::from_bits(bits)), number)),
-            _ => false,
-        })
-    }
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_exception_is(value: *mut u8, statuses: u32) -> u32 {
-    unsafe {
-        if value.is_null() || word(value, 0) != EXCEPTION {
-            return 0;
-        }
-        u32::from(is(statuses, word(node(word(value, 8)), 0)))
+        u32::from(is(statuses, word(pointer(value, 8), 0)))
     }
 }
 
 /// ECMAScript ToString for supported dynamic primitives and cause references.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_display(value: *mut u8) -> *mut u8 {
-    if value.is_null() {
-        return from_static(perry_rt_sys::static_text!("undefined"));
-    }
+pub(crate) extern "C" fn std_json_display(value: Json) -> *mut u8 {
     if let Some(number) = json_number(value) {
         let (tag, bits) = number.into_numeric();
         return crate::number::std_number_to_string(tag, bits);
     }
     unsafe {
-        match word(value, 0) {
-            NULL => from_static(perry_rt_sys::static_text!("null")),
+        match tag(value) {
+            UNDEFINED | ABSENT => from_static(static_text!("undefined")),
+            NULL => from_static(static_text!("null")),
             BOOLEAN => from_static(if word(value, 8) == 0 {
-                perry_rt_sys::static_text!("false")
+                static_text!("false")
             } else {
-                perry_rt_sys::static_text!("true")
+                static_text!("true")
             }),
             STRING => std_json_to_string(value),
-            BIGINT => crate::integers::std_bigint_to_string(node(word(value, 8)).cast()),
-            _ => from_static(perry_rt_sys::static_text!("[object Object]")),
+            BIGINT => crate::integers::std_bigint_to_string(pointer(value, 8).cast(), 10.0),
+            _ => from_static(static_text!("[object Object]")),
         }
     }
 }
 
-/// A live native reference with its compiler-emitted layout descriptor.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_native(origin: *mut u8, descriptor: *mut u8) -> *mut u8 {
-    let value = new_node(NATIVE);
-    unsafe {
-        set_word(value, 8, address(origin));
-        set_word(value, 12, address(descriptor));
-    }
-    value
-}
-
-/// The typed object behind a native or view value when `schema` is its own layout descriptor,
-/// so a cast back to the source type keeps the object's identity instead of decoding a copy.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_native_origin(value: *mut u8, schema: u32) -> *mut u8 {
+pub(crate) extern "C" fn std_json_native_origin(value: Json, schema: u32) -> *mut u8 {
     let layout = |descriptor: u32| descriptor & descriptor::SCHEMA_MASK as u32;
     unsafe {
-        if matches!(word(value, 0), NATIVE | VIEW) && layout(word(value, 12)) == layout(schema) {
-            node(word(value, 8))
+        if (word(value, 0) == VIEW) && layout(word(value, 12)) == layout(schema) {
+            pointer(value, 8)
         } else {
-            core::ptr::null_mut()
+            null_mut()
         }
     }
 }
 
-pub(super) fn box_slot(bits: u64, tag: i32, desc: *mut u8, view: bool) -> *mut u8 {
+#[unsafe(export_name = "std_json_box")]
+pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
     let flags = address(desc) & descriptor::ABSENCE_MASK;
     let desc = node(address(desc) & descriptor::SCHEMA_MASK as u32);
     unsafe {
@@ -218,8 +494,8 @@ pub(super) fn box_slot(bits: u64, tag: i32, desc: *mut u8, view: bool) -> *mut u
         if kind == descriptor::JSON_NUMERIC {
             use perry_rt_sys::layout::numeric::Tag;
             return match Tag::try_from(tag) {
-                Ok(Tag::Null) => super::std_json_from_scalar(NULL, 0),
-                Ok(Tag::Undefined | Tag::Omitted) | Err(_) => core::ptr::null_mut(),
+                Ok(Tag::Null) => new_node(NULL),
+                Ok(Tag::Undefined | Tag::Omitted) | Err(_) => null_mut(),
                 Ok(tag) => super::numeric_node(Number::from_numeric(tag, bits)),
             };
         }
@@ -231,15 +507,15 @@ pub(super) fn box_slot(bits: u64, tag: i32, desc: *mut u8, view: bool) -> *mut u
             };
             let absence = bits.wrapping_sub(undefined);
             if absence == 1 && flags & descriptor::NULL_ALLOWED != 0 {
-                return std_json_from_scalar(NULL, 0);
+                return new_node(NULL);
             }
             if absence <= 2 && absence != 1 && flags & descriptor::UNDEFINED_ALLOWED != 0 {
-                return core::ptr::null_mut();
+                return null_mut();
             }
         }
         match kind {
             descriptor::NUMBER => std_json_from_number(f64::from_bits(bits)),
-            descriptor::BOOLEAN => std_json_from_scalar(BOOLEAN, bits as u32),
+            descriptor::BOOLEAN => scalar_node(BOOLEAN, bits as u32),
             descriptor::SIGNED_INT | descriptor::UNSIGNED_INT => {
                 let shift = 64 - word(desc, 4);
                 if kind == descriptor::SIGNED_INT {
@@ -248,37 +524,28 @@ pub(super) fn box_slot(bits: u64, tag: i32, desc: *mut u8, view: bool) -> *mut u
                     numeric_node(Number::Unsigned((bits << shift) >> shift))
                 }
             }
-            descriptor::STRING => std_json_from_string(node(bits as u32)),
+            descriptor::STRING => node(bits as u32),
             descriptor::RECORD
             | descriptor::JSON_TUPLE
             | descriptor::ARRAY
             | descriptor::JSON_DICTIONARY
             | descriptor::JSON_VARIANT
+            | descriptor::JSON_MAP..=descriptor::JSON_OPAQUE
             | descriptor::JSON_DATE => {
-                let value = std_json_native(node(bits as u32), desc);
-                if view {
-                    set_word(value, 0, VIEW);
-                }
+                let value = scalar_node(VIEW, bits as u32);
+                set_word(value, 12, address(desc));
                 value
             }
             descriptor::JSON_VALUE => node(bits as u32),
-            descriptor::JSON_BIGINT => {
-                let value = new_node(BIGINT);
-                set_word(value, 8, bits as u32);
-                value
-            }
+            descriptor::JSON_BIGINT => scalar_node(BIGINT, bits as u32),
             descriptor::JSON_VALUE_UNION => {
                 let value = node(bits as u32);
-                for index in 0..word(desc, 4) {
-                    let case = desc.add((8 + 12 * index) as usize);
-                    if word(value, 0) == word(case, 0) {
-                        return box_slot(*value.add(8).cast::<u64>(), 0, node(word(case, 4)), view);
-                    }
-                }
-                core::ptr::null_mut()
+                view::variant_case(value, desc).map_or(null_mut(), |case| {
+                    box_slot(*value.add(8).cast::<u64>(), 0, pointer(case, 4))
+                })
             }
             descriptor::EXCEPTION => std_json_from_exception(node(bits as u32)),
-            _ => core::ptr::null_mut(),
+            _ => null_mut(),
         }
     }
 }

@@ -126,6 +126,10 @@ macro_rules! intrinsics {
 crate::intrinsic_catalog!(intrinsics);
 
 impl Intrinsic {
+    pub fn takes_json(self, operand: usize) -> bool {
+        matches!(self.types().0.get(operand), Some(Operand::Value(Ty::Json)))
+    }
+
     pub fn result_kinds(self) -> &'static [Ty] {
         self.types().1
     }

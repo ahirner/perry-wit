@@ -1,11 +1,18 @@
 //! Byte views and UTF-8 codecs.
 //!
 //! Views share a detachable owner, subarrays preserve offsets, and transfer reuses the payload.
-use crate::{
-    runtime::{ARRAY_DATA, RANGE_ERROR, alloc, bytes as string_bytes},
-    text::{integer, relative},
-};
+#![no_std]
+
+#[cfg(test)]
+extern crate std;
+
+mod decoder;
 use core::ptr;
+use perry_rt_sys as runtime;
+use perry_rt_sys::{
+    ARRAY_DATA, RANGE_ERROR, alloc, bytes as string_bytes,
+    number::{integer, relative},
+};
 
 use perry_rt_sys::Bytes;
 
@@ -28,6 +35,15 @@ fn slice(bytes: *mut u8) -> &'static mut [u8] {
         }
         core::slice::from_raw_parts_mut(view.data, view.len as usize)
     }
+}
+
+/// Fill a byte view from the secure WASI generator for `crypto.getRandomValues`.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_bytes_fill_random(bytes: *mut u8) -> *mut u8 {
+    for chunk in slice(bytes).chunks_mut(8) {
+        chunk.copy_from_slice(&runtime::random_u64().to_le_bytes()[..chunk.len()]);
+    }
+    bytes
 }
 
 fn attached(bytes: *mut u8) -> bool {
@@ -68,6 +84,11 @@ pub(crate) unsafe extern "C" fn std_bytes_offset(view: *mut u8) -> f64 {
     }
 }
 
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn std_buffer_new(length: f64) -> *mut u8 {
+    unsafe { std_bytes_buffer(std_bytes_new(length)) }
+}
+
 /// `buffer.byteLength`.
 ///
 /// # Safety
@@ -91,8 +112,11 @@ pub(crate) unsafe extern "C" fn std_bytes_from_buffer(buffer: *mut u8) -> *mut u
 }
 
 /// A DataView shares the same traced owner and view header as Uint8Array.
+///
+/// # Safety
+/// `buffer` points to a live buffer for the duration of the call.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn std_data_view_new(
+pub unsafe extern "C" fn std_data_view_new(
     buffer: *mut perry_rt_sys::ByteBuffer,
     offset: f64,
     length: f64,
@@ -149,14 +173,14 @@ pub(crate) extern "C" fn std_data_view_length(view: *mut u8) -> f64 {
     }
 }
 
-fn word_address(view: *mut u8, offset: f64) -> Option<*mut [u8; 4]> {
+fn word_address<const N: usize>(view: *mut u8, offset: f64) -> Option<*mut [u8; N]> {
     let offset = view_index(offset)?;
     if !attached(view) {
         return None;
     }
     // The view's bounds are relative to its own data pointer.
     let view = unsafe { &*view.cast::<Bytes>() };
-    if offset > i64::from(view.len) - 4 {
+    if offset > i64::from(view.len) - N as i64 {
         offset_out_of_bounds();
         return None;
     }
@@ -177,23 +201,38 @@ pub(crate) extern "C" fn std_data_view_get_u32(view: *mut u8, offset: f64, littl
 }
 
 #[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_data_view_get_i32(view: *mut u8, offset: f64, little: u32) -> f64 {
+    f64::from(std_data_view_get_u32(view, offset, little) as u32 as i32)
+}
+
+fn write_bytes<const N: usize>(view: *mut u8, offset: f64, little: u32, mut bytes: [u8; N]) {
+    if let Some(address) = word_address(view, offset) {
+        if little != 0 {
+            bytes.reverse();
+        }
+        unsafe { address.write(bytes) }
+    }
+}
+
+#[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_data_view_set_u32(
     view: *mut u8,
     offset: f64,
     value: f64,
     little: u32,
 ) {
-    let Some(address) = word_address(view, offset) else {
-        return;
-    };
     let word = (libm::trunc(value) % 4_294_967_296.0) as i64 as u32;
-    unsafe {
-        address.write(if little != 0 {
-            word.to_le_bytes()
-        } else {
-            word.to_be_bytes()
-        })
-    }
+    write_bytes(view, offset, little, word.to_be_bytes())
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_data_view_set_f64(
+    view: *mut u8,
+    offset: f64,
+    value: f64,
+    little: u32,
+) {
+    write_bytes(view, offset, little, value.to_be_bytes())
 }
 
 /// ECMAScript `ToUint8`.
@@ -217,7 +256,7 @@ fn index(index: f64, len: usize) -> Option<usize> {
 
 /// `new Uint8Array(length)`.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_bytes_new(length: f64) -> *mut u8 {
+pub extern "C" fn std_bytes_new(length: f64) -> *mut u8 {
     let length = integer(length);
     if !(0..=MAX as i64).contains(&length) {
         perry_rt_sys::raise_static!(RANGE_ERROR, "Invalid typed array length");
@@ -250,7 +289,7 @@ pub(crate) unsafe extern "C" fn std_bytes_from_array(array: *mut u8) -> *mut u8 
 
 /// `new Uint8Array(bytes)` and `bytes.slice()`: a copy.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_bytes_copy(bytes: *mut u8) -> *mut u8 {
+pub extern "C" fn std_bytes_copy(bytes: *mut u8) -> *mut u8 {
     if !attached(bytes) {
         return core::ptr::null_mut();
     }
@@ -262,7 +301,7 @@ pub(crate) extern "C" fn std_bytes_copy(bytes: *mut u8) -> *mut u8 {
 
 /// `bytes[index]`: the bits of a number, or of `undefined` (an `f64` sNaN payload).
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_bytes_get(bytes: *mut u8, position: f64) -> u64 {
+pub extern "C" fn std_bytes_get(bytes: *mut u8, position: f64) -> u64 {
     let bytes = slice(bytes);
     match index(position, bytes.len()) {
         Some(i) => f64::from(bytes[i]).to_bits(),
@@ -272,7 +311,7 @@ pub(crate) extern "C" fn std_bytes_get(bytes: *mut u8, position: f64) -> u64 {
 
 /// Write `bytes[index] = value`, ignoring out-of-bounds indices per typed-array semantics.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_bytes_set(bytes: *mut u8, position: f64, value: f64) {
+pub extern "C" fn std_bytes_set(bytes: *mut u8, position: f64, value: f64) {
     let bytes = slice(bytes);
     if let Some(i) = index(position, bytes.len()) {
         bytes[i] = to_uint8(value);
@@ -291,7 +330,7 @@ pub(crate) extern "C" fn std_bytes_checked_length(bytes: *mut u8) -> f64 {
 
 /// `bytes.length` and `bytes.byteLength`.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_bytes_length(bytes: *mut u8) -> f64 {
+pub extern "C" fn std_bytes_length(bytes: *mut u8) -> f64 {
     slice(bytes).len() as f64
 }
 

@@ -1,9 +1,18 @@
 //! Function-local state and lexical jump destinations during MIR lowering.
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(super) struct PatternIterator {
+    pub(super) payload: LocalId,
+    pub(super) input: control_flow::DynamicInput,
+    pub(super) position: Value,
+}
+
 pub(super) struct Frame<'s> {
     pub(super) owner: BodyOwner,
+    pub(super) patterns: Vec<PatternIterator>,
     pub(super) this_slot: Option<Value>,
+    pub(super) class_environment: Option<(crate::source::ClassId, Value)>,
     pub(super) controls: Vec<Control<'s>>,
     pub(super) return_to: Option<Ptr<BasicBlock>>,
 }
@@ -13,10 +22,31 @@ impl<'s> Frame<'s> {
         Self {
             owner,
             this_slot,
+            class_environment: None,
+            patterns: Vec::new(),
             controls: Vec::new(),
             return_to: None,
         }
     }
+    /// The environment of the class whose code is being lowered.
+    pub(super) fn class_env(&self) -> Result<Value> {
+        let (_, env) = self
+            .class_environment
+            .ok_or_else(|| internal!("missing class environment"))?;
+        Ok(env)
+    }
+
+    pub(super) fn pattern(&self, expr: &Expr) -> Option<PatternIterator> {
+        let Expr::LocalGet(id) = expr else {
+            return None;
+        };
+        self.patterns
+            .iter()
+            .rev()
+            .find(|p| p.payload == *id)
+            .copied()
+    }
+
     pub(super) fn jump_target(
         &self,
         jump: Jump,

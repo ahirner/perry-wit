@@ -1,5 +1,4 @@
 use super::*;
-use perry_mir::{VariantPayloadOp, VariantTagOp};
 
 pub(super) fn is_value_union(ctx: &Context, ty: TypeHandle) -> bool {
     present_type(ctx, ty)
@@ -8,74 +7,6 @@ pub(super) fn is_value_union(ctx: &Context, ty: TypeHandle) -> bool {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
-    pub(super) fn dispatch_value(
-        &mut self,
-        ctx: &mut Context,
-        value: Value,
-        result: TypeHandle,
-        action: &dyn Fn(&mut Self, &mut Context, Value) -> Result<Value>,
-    ) -> Result<Value> {
-        if self.is_optional(ctx, value) {
-            return self.match_optional(
-                ctx,
-                value,
-                result,
-                |b, ctx| {
-                    let absent = b.absent_literal(ctx, false, None)?;
-                    action(b, ctx, absent)
-                },
-                |b, ctx| {
-                    let absent = b.absent_literal(ctx, true, None)?;
-                    action(b, ctx, absent)
-                },
-                |b, ctx, value| b.dispatch_value(ctx, value, result, action),
-            );
-        }
-        if !is_value_union(ctx, value.get_type(ctx)) {
-            return action(self, ctx, value);
-        }
-        let cases = perry_mir::variant_cases(ctx, value.get_type(ctx)).to_diag(ctx)?;
-        let tag = self.emit_value(VariantTagOp::new(ctx, value), ctx);
-        let done = self.result_block(ctx, result);
-        for (index, (name, payload)) in cases.iter().enumerate() {
-            let payload =
-                payload.ok_or_else(|| Diagnostic::internal("value union without a payload"))?;
-            let next = if index + 1 < cases.len() {
-                let expected = self.string(ctx, name);
-                let matches = self.compare(ctx, CompareKind::Eq, tag, expected);
-                Some(self.enter_case(ctx, matches))
-            } else {
-                None
-            };
-            let payload = self.emit_value(VariantPayloadOp::new(ctx, value, payload), ctx);
-            let value = action(self, ctx, payload)?;
-            let value = self.fit(ctx, value, result)?;
-            self.emit(BrOp::new(ctx, done, vec![value]), ctx);
-            if let Some(next) = next {
-                self.switch_to(next);
-            }
-        }
-        self.switch_to(done);
-        Ok(done.deref(ctx).get_argument(0))
-    }
-
-    pub(super) fn value_primitive(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        if Kind::of(ctx, present_type(ctx, value.get_type(ctx))) != Some(Kind::Record) {
-            return Ok(value);
-        }
-        let record =
-            TypedHandle::<RecordType>::from_handle(value.get_type(ctx), ctx).to_diag(ctx)?;
-        ensure_unsupported!(
-            self.shapes
-                .class_of_type(ctx, value.get_type(ctx))
-                .is_none()
-                && record.deref(ctx).field("toString").is_none()
-                && record.deref(ctx).field("valueOf").is_none(),
-            "custom primitive conversion is unsupported in value unions"
-        );
-        Ok(self.string(ctx, "[object Object]"))
-    }
-
     pub(super) fn value_union_member(
         &mut self,
         ctx: &mut Context,
@@ -110,22 +41,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             )
         })?;
         let result = crate::lower::coerce::admitting(ctx, result, perry_mir::Absence::Undefined);
-        self.dispatch_value(ctx, value, result, &|b, ctx, payload| {
-            let has_field = payload
-                .get_type(ctx)
-                .deref(ctx)
-                .downcast_ref::<RecordType>()
-                .is_some_and(|record| record.field(field).is_some());
-            if has_field {
-                let op = FieldGetOp::new(ctx, payload, field.to_owned()).to_diag(ctx)?;
-                b.field_read(ctx, op)
-            } else if payload.get_type(ctx).deref(ctx).is::<StringType>() && field == "length" {
-                Ok(b.string_length(ctx, payload))
-            } else if payload.get_type(ctx).deref(ctx).is::<BytesType>() && field == "length" {
-                Ok(b.intrinsic(ctx, Intrinsic::BytesLength, vec![payload]))
-            } else {
-                b.absent_literal(ctx, false, Some(result))
-            }
-        })
+        let field = self.named_property(ctx, value, field)?;
+        self.fit(ctx, field, result)
     }
 }

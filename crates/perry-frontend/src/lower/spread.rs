@@ -1,6 +1,6 @@
 //! Array and string spread and `concat` lowering.
 use super::*;
-use crate::lower::control_flow::{ArrayOutput, Holes, Input};
+use crate::lower::control_flow::{ArrayOutput, Holes};
 use perry_mir::{ArrayExtendOp, ConcatSegmentsOp, StringType};
 
 impl<'s> FunctionBuilder<'s, '_> {
@@ -45,10 +45,19 @@ impl<'s> FunctionBuilder<'s, '_> {
             let val = self.defined(ctx, val)?;
             return Ok(self.string_characters(ctx, val));
         }
-        if self.shapes.collection(ctx, val_ty).is_some() {
+        let convert = perry_mir::typed::<ArrayType>(ctx, val_ty).is_some_and(|a| {
+            element.is_some_and(|ty| ty.deref(ctx).is::<JsonType>() && a.deref(ctx).element() != ty)
+        });
+        if val_ty.deref(ctx).is::<JsonType>() || self.shapes.iterable_record(ctx, val_ty) || convert
+        {
             let val = self.defined(ctx, val)?;
-            return self.collect_items(ctx, Input::Collection(val), |_, _, item, _, _| {
-                Ok(ArrayOutput::Item(item))
+            let input = self.iterable_input(ctx, val)?;
+            return self.collect_items(ctx, input, |b, ctx, item, _, _| {
+                Ok(ArrayOutput::Item(if let Some(ty) = element {
+                    b.fit(ctx, item, ty)?
+                } else {
+                    item
+                }))
             });
         }
         let val = self.admit_holes(ctx, val, element)?;
@@ -198,8 +207,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         if method_name == "concat" {
             return self.concat_call_spread(ctx, object, args);
         }
-        let receiver = self.expression(ctx, object)?;
-        let receiver = self.defined(ctx, receiver)?;
+        let receiver = self.defined_operand(ctx, object)?;
         ensure_unsupported!(
             kind(ctx, receiver)? == Kind::Array,
             "push requires a dense array receiver"
@@ -257,7 +265,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.load(ctx, slot)
     }
 
-    fn for_each_spread_arg(
+    pub(super) fn for_each_spread_arg(
         &mut self,
         ctx: &mut Context,
         args: Arguments<'s>,
@@ -289,8 +297,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         object: &'s Expr,
         args: &'s [perry_hir::CallArg],
     ) -> Result<Value> {
-        let receiver = self.expression(ctx, object)?;
-        let receiver = self.defined(ctx, receiver)?;
+        let receiver = self.defined_operand(ctx, object)?;
         if receiver.get_type(ctx).deref(ctx).is::<StringType>() {
             return self.concat_strings(ctx, receiver, Arguments::Spread(args));
         }

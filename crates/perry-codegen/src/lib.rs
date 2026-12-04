@@ -57,6 +57,7 @@ mod ops;
 mod optional;
 mod regex;
 mod repr;
+mod root_frame;
 mod runtime;
 mod strings;
 mod temporal;
@@ -69,6 +70,8 @@ pub const HELPER_MODULE: &str = "__perry_helper";
 const DATA_BASE: u32 = 16;
 /// The interface `setTimeout` waits on.
 const MONOTONIC_CLOCK: &str = "wasi:clocks/monotonic-clock@0.3.0";
+const SYSTEM_CLOCK: &str = "wasi:clocks/system-clock@0.3.0";
+const TIMEZONE: &str = "wasi:clocks/timezone@0.3.0";
 
 /// How functions are exported.
 pub enum Exports<'a> {
@@ -107,7 +110,7 @@ pub fn compile(
     cleanup.add_pass(DCEPass);
     let mut lowered_analyses = AnalysisManager::default();
     lowered_analyses.set_config(PMConfig {
-        verify_after_all: true,
+        verify_after_all: cfg!(debug_assertions),
         ..PMConfig::default()
     });
     while cleanup

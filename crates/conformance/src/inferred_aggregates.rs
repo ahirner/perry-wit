@@ -76,10 +76,12 @@ pub struct AggregateCase {
     writes: Vec<Write>,
     aliases: u8,
     form: Form,
+    #[serde(default)]
+    dynamic_write: Option<DynamicWrite>,
 }
 
-#[derive(Clone, Copy, Debug)]
-enum UnresolvedWrite {
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+enum DynamicWrite {
     Push,
     Index,
     Conditional,
@@ -104,10 +106,10 @@ impl AggregateCase {
     }
 
     pub(crate) fn source(&self) -> String {
-        self.emit(self.form, None)
+        self.emit(self.form, self.dynamic_write)
     }
 
-    fn emit(&self, form: Form, conflict: Option<UnresolvedWrite>) -> String {
+    fn emit(&self, form: Form, dynamic: Option<DynamicWrite>) -> String {
         let mut e = Emitter::default();
         e.line(format_args!(
             "function mark(trace:number[],n:number):number {{trace.push(n);return n;}}"
@@ -119,7 +121,7 @@ impl AggregateCase {
             format_args!("export function run(x:number):{{value:number,trace:number[]}}"),
             |e| {
                 e.line(format_args!("const trace:number[]=[];"));
-                let ty = if form == Form::Annotated {
+                let ty = if form == Form::Annotated && dynamic.is_none() {
                     self.element.ty()
                 } else {
                     "any"
@@ -184,16 +186,16 @@ impl AggregateCase {
                         len += 1;
                     }
                 }
-                if let Some(conflict) = conflict {
+                if let Some(dynamic) = dynamic {
                     let receiver = if self.aliases == 0 {
                         "values".into()
                     } else {
                         format!("alias{}", self.aliases - 1)
                     };
                     let bad = "JSON.parse('{\"incompatible\":true}')";
-                    let value = match conflict {
-                        UnresolvedWrite::Push | UnresolvedWrite::Index => bad.into(),
-                        UnresolvedWrite::Conditional => format!(
+                    let value = match dynamic {
+                        DynamicWrite::Push | DynamicWrite::Index => bad.into(),
+                        DynamicWrite::Conditional => format!(
                             "x<0?{}:{bad}",
                             self.element.value(&self.seed.to_string())
                         ),
@@ -203,16 +205,12 @@ impl AggregateCase {
                     } else {
                         (String::new(), value)
                     };
-                    let statement = match (self.storage, conflict) {
+                    let statement = match (self.storage, dynamic) {
                         (Storage::Dictionary, _) => format!("{prefix}{receiver}['field_0']={value};"),
-                        (Storage::Array, UnresolvedWrite::Push | UnresolvedWrite::Conditional) => format!("{prefix}{receiver}.push({value});"),
-                        (Storage::Array, UnresolvedWrite::Index) => format!("{prefix}{receiver}[0]={value};"),
+                        (Storage::Array, DynamicWrite::Push | DynamicWrite::Conditional) => format!("{prefix}{receiver}.push({value});"),
+                        (Storage::Array, DynamicWrite::Index) => format!("{prefix}{receiver}[0]={value};"),
                     };
-                    statements.push(if form == Form::Branches {
-                        format!("if(x<0){{{statement}}}")
-                    } else {
-                        statement
-                    });
+                    statements.push(statement);
                 }
                 if form == Form::Loop {
                     e.block(
@@ -257,22 +255,6 @@ impl AggregateCase {
         }
         e.finish()
     }
-
-    fn rejection(&self, conflict: UnresolvedWrite) -> Case {
-        Case::Reject {
-            wit: Some(crate::program::WIT.into()),
-            source: self.emit(Form::Aliased, Some(conflict)),
-            form_sources: [Form::Branches, Form::Loop, Form::Temporaries]
-                .into_iter()
-                .map(|form| self.emit(form, Some(conflict)))
-                .collect(),
-            diagnostic: match self.storage {
-                Storage::Array => REQUIRES_ELEMENT_TYPE,
-                Storage::Dictionary => "subset rule R1",
-            }
-            .into(),
-        }
-    }
 }
 
 fn strategy(storage: Storage) -> BoxedStrategy<Case> {
@@ -288,27 +270,24 @@ fn strategy(storage: Storage) -> BoxedStrategy<Case> {
         prop::collection::vec((-20i16..=20, prop::option::of(any::<u8>())), 0..=6),
         1..=4u8,
         prop::option::of(prop_oneof![
-            Just(UnresolvedWrite::Push),
-            Just(UnresolvedWrite::Index),
-            Just(UnresolvedWrite::Conditional)
+            Just(DynamicWrite::Push),
+            Just(DynamicWrite::Index),
+            Just(DynamicWrite::Conditional)
         ]),
     )
-        .prop_map(move |(element, seed, writes, aliases, conflict)| {
-            let case = AggregateCase {
+        .prop_map(move |(element, seed, writes, aliases, dynamic_write)| {
+            Case::InferredAggregate(AggregateCase {
                 storage,
                 element,
                 seed,
                 aliases,
                 form: Form::Annotated,
+                dynamic_write,
                 writes: writes
                     .into_iter()
                     .map(|(value, index)| Write { value, index })
                     .collect(),
-            };
-            match conflict {
-                Some(conflict) => case.rejection(conflict),
-                None => Case::InferredAggregate(case),
-            }
+            })
         })
         .boxed()
 }
@@ -347,6 +326,10 @@ pub(crate) fn contract() -> Contract {
             "mixed-function-write",
             "const a:any[]=[];a.push(1);function mutate():void{a.push('text');}mutate();console.log(JSON.stringify(a));",
         ),
+        (
+            "reassigned-alias",
+            "const a:any[]=[];let alias=a;a.push('s');alias=[2];alias.push(3);console.log(JSON.stringify(a),JSON.stringify(alias));",
+        ),
     ] {
         witnesses.push((partition, Case::command(source)));
     }
@@ -369,8 +352,8 @@ pub(crate) fn contract() -> Contract {
             "const a:any[]=[];a.push(1);const mutate=()=>{a.push('bad');};mutate();",
         ),
         (
-            "reassigned-alias",
-            "const a:any[]=[];let alias=a;a.push(1);alias=[2];alias.push(3);",
+            "reassigned-typed-alias",
+            "const a:any[]=[];let alias=a;a.push(1);const other:string[]=['s'];alias=other;alias.push(2);",
         ),
         (
             "stored-alias",
@@ -385,7 +368,10 @@ pub(crate) fn contract() -> Contract {
             "const a:any[]=[];console.log(JSON.stringify(a));",
         ),
     ] {
-        let diagnostic = if partition == "mutable-element-alias" {
+        let diagnostic = if matches!(
+            partition,
+            "mutable-element-alias" | "reassigned-typed-alias"
+        ) {
             "differs from the expected type"
         } else {
             REQUIRES_ELEMENT_TYPE
@@ -395,15 +381,15 @@ pub(crate) fn contract() -> Contract {
 
     witnesses.push((
         "conditional-temporary",
-        AggregateCase {
+        Case::InferredAggregate(AggregateCase {
             storage: Storage::Array,
             element: Element::Number,
             seed: 0,
             writes: vec![],
             aliases: 1,
             form: Form::Annotated,
-        }
-        .rejection(UnresolvedWrite::Conditional),
+            dynamic_write: Some(DynamicWrite::Conditional),
+        }),
     ));
 
     witnesses.extend(uniform_witnesses(Storage::Array));
@@ -422,39 +408,49 @@ pub(crate) fn dictionary_contract() -> Contract {
     for (partition, source) in [
         (
             "conflicting-alias",
-            "const d:any={};const alias=d;d['field_'+1]=1;alias['field_'+2]='bad';",
+            "const d:any={};const alias=d;d['field_'+1]=1;alias['field_'+2]='bad';console.log(JSON.stringify(d),JSON.stringify(alias));",
         ),
         (
             "conflicting-branch",
-            "const d:any={};if(Date.now()>0)d['field_'+1]=1;else d['field_'+1]='bad';",
+            "function run(flag:boolean){const d:any={};if(flag)d['field_'+1]=1;else d['field_'+1]='bad';console.log(JSON.stringify(d));}run(true);run(false);",
         ),
-        ("numeric-key", "const d:any={};d['field_'+1]=1;d[2]=3;"),
         (
-            "unknown-call",
-            "function mutate(d:Record<string,number>):void{d.x=2;}const d:any={};d['field_'+1]=1;mutate(d);",
+            "numeric-key",
+            "const d:any={};d['field_'+1]=1;d[2]=3;console.log(JSON.stringify(d));",
         ),
         (
             "reassigned-alias",
-            "const d:any={};let alias=d;d['field_'+1]=1;alias={};alias['field_'+1]=2;",
-        ),
-        (
-            "stored-alias",
-            "const d:any={};d['field_'+1]=1;const holder={d};holder.d.x='bad';",
+            "const d:any={};let alias=d;d['field_'+1]=1;alias={};alias['field_'+1]=2;console.log(JSON.stringify(d),JSON.stringify(alias));",
         ),
         (
             "returned-alias",
             "function make(){const d:any={};d['field_'+1]=1;return d;}console.log(JSON.stringify(make()));",
         ),
         (
-            "mutable-element-alias",
-            "const d:any={};d['field_'+1]={tags:['ok']};d['field_'+1].tags.push(1);",
-        ),
-        (
             "open-json-source",
-            "const d:any=JSON.parse('{}');d['field_'+1]=1;",
+            "const d:any=JSON.parse('{}');d['field_'+1]=1;console.log(JSON.stringify(d));",
         ),
     ] {
-        witnesses.push((partition, Case::reject(source, "subset rule R1")));
+        witnesses.push((partition, Case::command(source)));
+    }
+    for (partition, source, diagnostic) in [
+        (
+            "unknown-call",
+            "function mutate(d:Record<string,number>):void{d.x=2;}const d:any={};d['field_'+1]=1;mutate(d);",
+            "differs from the expected type",
+        ),
+        (
+            "stored-alias",
+            "const d:any={};d['field_'+1]=1;const holder={d};holder.d.x='bad';",
+            "cannot infer the type",
+        ),
+        (
+            "mutable-element-alias",
+            "const d:any={};d['field_'+1]={tags:['ok']};d['field_'+1].tags.push(1);",
+            "push requires a dense array receiver",
+        ),
+    ] {
+        witnesses.push((partition, Case::reject(source, diagnostic)));
     }
     witnesses.extend(uniform_witnesses(Storage::Dictionary));
     Contract::equivalence(
@@ -481,6 +477,7 @@ fn uniform_witnesses(storage: Storage) -> impl Iterator<Item = (&'static str, Ca
                 element,
                 seed: 0,
                 aliases: 3,
+                dynamic_write: None,
                 form: Form::Annotated,
                 writes: vec![
                     Write {

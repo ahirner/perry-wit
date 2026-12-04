@@ -5,13 +5,121 @@
 //! 5 for unsupported Date format, and 6 for memory/overlap.
 //! Scalar accessors write eight bytes on success and use the same status convention.
 
-use crate::{Error, Instant, PlainDateTime};
+use crate::{Error, Instant, PlainDateTime, UtcOffset};
 
 use codes::{DatePart, DurationPart, Overflow, Unit};
 use perry_rt_sys::layout::time as codes;
 
 use memory::GuestRange;
 use perry_rt_sys::guest_memory as memory;
+
+#[repr(C)]
+#[derive(Default)]
+struct SystemInstant {
+    seconds: i64,
+    nanoseconds: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct WasiOption<T> {
+    tag: u8,
+    value: T,
+}
+
+#[link(wasm_import_module = "wasi:clocks/system-clock@0.3.0")]
+unsafe extern "C" {
+    #[link_name = "now"]
+    fn system_now(result: *mut SystemInstant);
+}
+
+#[link(wasm_import_module = "wasi:clocks/timezone@0.3.0")]
+unsafe extern "C" {
+    #[link_name = "utc-offset"]
+    fn utc_offset(seconds: i64, nanoseconds: u32, result: *mut WasiOption<i64>);
+    #[link_name = "iana-id"]
+    fn iana_id(result: *mut WasiOption<[u32; 2]>);
+}
+
+impl SystemInstant {
+    fn now() -> Self {
+        let mut instant = Self::default();
+        unsafe { system_now(&mut instant) };
+        instant
+    }
+
+    fn instant(&self) -> Result<Instant, Error> {
+        Instant::from_epoch_nanoseconds(
+            i128::from(self.seconds) * 1_000_000_000 + i128::from(self.nanoseconds),
+        )
+    }
+
+    /// The host's offset at this instant, or UTC when the host reports none.
+    fn host_offset(&self) -> Result<UtcOffset, Error> {
+        let mut offset = WasiOption::default();
+        // SAFETY: WASI import writing `option<s64>`.
+        unsafe { utc_offset(self.seconds, self.nanoseconds, &mut offset) };
+        if offset.tag == 0 {
+            return Ok(UtcOffset::UTC);
+        }
+        UtcOffset::from_nanoseconds(offset.value)
+    }
+
+    fn plain(&self, offset: UtcOffset, date_only: bool) -> Result<PlainDateTime, Error> {
+        let local = self.instant()?.to_plain(offset)?;
+        Ok(if date_only { local.date_only() } else { local })
+    }
+}
+
+/// The host's IANA time zone identifier, pinned until dropped.
+struct HostZoneId {
+    data: *mut u8,
+    len: u32,
+}
+
+impl HostZoneId {
+    fn get() -> Option<Self> {
+        let mut result = WasiOption::<[u32; 2]>::default();
+        // SAFETY: WASI import writing `option<string>`.
+        unsafe { iana_id(&mut result) };
+        if result.tag == 0 {
+            return None;
+        }
+        let [data, len] = result.value;
+        let id = Self {
+            data: data as *mut u8,
+            len,
+        };
+        (id.len != 0).then_some(id)
+    }
+
+    fn bytes(&self) -> &[u8] {
+        // SAFETY: `get()` guarantees `len != 0` and the host lowered `len` UTF-8 bytes at `data`.
+        unsafe { core::slice::from_raw_parts(self.data, self.len as usize) }
+    }
+}
+
+impl Drop for HostZoneId {
+    fn drop(&mut self) {
+        // SAFETY: `data` came from the canonical allocator.
+        unsafe { perry_rt_sys::release_canonical(self.data) };
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn time_date_now() -> f64 {
+    let instant = SystemInstant::now();
+    instant.seconds as f64 * 1000.0 + f64::from(instant.nanoseconds / 1_000_000)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn time_now_zone_id() -> *mut u8 {
+    match HostZoneId::get() {
+        // SAFETY: valid UTF-8 from the host, adopted before the pin is released.
+        Some(id) => unsafe { perry_rt_sys::adopt(id.data, id.len) },
+        None => perry_rt_sys::from_static(perry_rt_sys::static_text!("UTC")),
+    }
+}
 
 macro_rules! guest_entries {
     ($($name:ident($($arg:ident: $ty:ty),* $(,)?) => $body:expr;)*) => {$(
@@ -26,6 +134,37 @@ macro_rules! guest_entries {
 }
 
 guest_entries! {
+    time_now_instant(output: u32) => store([], output, |[]| SystemInstant::now().instant());
+    time_now_plain_local(date_only: u32, output: u32) => store([], output, |[]| {
+        let now = SystemInstant::now();
+        now.plain(now.host_offset()?, date_only != 0)
+    });
+    time_now_plain_in_zone(input: u32, length: u32, date_only: u32, output: u32) => store(
+        [(input, length)], output, |[zone]| {
+            let offset = crate::parse::fixed_zone_offset(zone)?;
+            SystemInstant::now().plain(offset, date_only != 0)
+        },
+    );
+    // Also accepts the host's own `iana-id`, so `plainDateISO(timeZoneId())` round-trips.
+    time_now_plain_in_host_zone(input: u32, length: u32, date_only: u32, output: u32) => store(
+        [(input, length)], output, |[zone]| {
+            // `None` is the host's own zone, whose offset depends on the sampled instant.
+            let fixed = match crate::parse::fixed_zone_offset(zone) {
+                Err(Error::Syntax)
+                    if HostZoneId::get().is_some_and(|id| id.bytes().eq_ignore_ascii_case(zone)) =>
+                {
+                    None
+                }
+                offset => Some(offset?),
+            };
+            let now = SystemInstant::now();
+            let offset = match fixed {
+                Some(offset) => offset,
+                None => now.host_offset()?,
+            };
+            now.plain(offset, date_only != 0)
+        },
+    );
     time_date_parse(input: u32, length: u32, output: u32) => scalar(
         [(input, length)],
         output,

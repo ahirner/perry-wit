@@ -18,6 +18,57 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(value)
     }
 
+    pub(super) fn literal_operation(
+        &mut self,
+        ctx: &mut Context,
+        op: hir_compat::LiteralOp,
+        args: &'s [Expr],
+    ) -> Result<Option<Value>> {
+        use hir_compat::LiteralOp::*;
+        let values = self.dynamic_arguments(ctx, args)?;
+        match (op, values.as_slice()) {
+            (Key, [key]) => {
+                return Ok(Some(self.intrinsic(
+                    ctx,
+                    Intrinsic::JsonPropertyKey,
+                    vec![*key],
+                )));
+            }
+            (Data, [obj, key, value]) => self.define_member(ctx, *obj, *key, *value, None, true),
+            (Accessor, [obj, key, get, set]) => {
+                self.define_member(ctx, *obj, *key, *get, Some(*set), true)
+            }
+            (Spread, [obj, source]) => self.copy_properties(ctx, *obj, *source, &[])?,
+            (Prototype, [obj, proto]) => {
+                self.intrinsic(ctx, Intrinsic::JsonSetPrototype, vec![*obj, *proto]);
+            }
+            (InferName, [_, _]) => {}
+            _ => bail_internal!("invalid object literal operation"),
+        }
+        Ok(None)
+    }
+
+    pub(super) fn define_member(
+        &mut self,
+        ctx: &mut Context,
+        object: Value,
+        key: Value,
+        value: Value,
+        setter: Option<Value>,
+        enumerable: bool,
+    ) {
+        use perry_mir::property_flags::{ACCESSOR, ENUMERABLE};
+        let flags = (u32::from(enumerable) * ENUMERABLE) | (u32::from(setter.is_some()) * ACCESSOR);
+        let setter =
+            setter.unwrap_or_else(|| self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]));
+        let flags = self.i32(ctx, flags.into());
+        self.intrinsic_void(
+            ctx,
+            Intrinsic::JsonDefine,
+            vec![object, key, value, setter, flags],
+        );
+    }
+
     /// Lower `array[index] = value` for arrays and tuples.
     pub(super) fn set_index(
         &mut self,
@@ -26,8 +77,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         index: &'s Expr,
         value: &'s Expr,
     ) -> Result<Value> {
-        let array = self.expression(ctx, object)?;
-        let array = self.defined(ctx, array)?;
+        let array = self.defined_operand(ctx, object)?;
         if array.get_type(ctx).deref(ctx).is::<BytesType>() {
             return self.set_byte_index(ctx, array, index, value);
         }
@@ -47,17 +97,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some((k_ty, v_ty, _)) =
             crate::lower::collections::dict_entry_types(ctx, array.get_type(ctx))
         {
-            let key = self.expression_with(ctx, index, Some(k_ty))?;
-            let key = self.fit(ctx, key, k_ty)?;
-            let val = self.expression_with(ctx, value, Some(v_ty))?;
-            let val = self.fit(ctx, val, v_ty)?;
+            let key = self.coerced_operand(ctx, index, k_ty)?;
+            let val = self.coerced_operand(ctx, value, v_ty)?;
             self.kv_set(ctx, array, key, val)?;
             return Ok(val);
         }
         let element = self.array_element(ctx, array)?;
         let index = self.index(ctx, index)?;
-        let value = self.expression_with(ctx, value, Some(element))?;
-        let value = self.fit(ctx, value, element)?;
+        let value = self.coerced_operand(ctx, value, element)?;
         self.emit(ArraySetOp::new(ctx, array, index, value), ctx);
         Ok(value)
     }
@@ -109,8 +156,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 )
                 .map(Some);
         }
-        let record = self.expression(ctx, object)?;
-        let record = self.defined(ctx, record)?;
+        let record = self.defined_operand(ctx, object)?;
+        if kind(ctx, record)? == Kind::Regex && field == "lastIndex" {
+            let value = self.expression(ctx, value)?;
+            self.intrinsic_void(ctx, Intrinsic::RegexSetLastIndex, vec![record, value]);
+            return Ok(Some(value));
+        }
         if let Some(id) = setter {
             return Member::Accessor(record, id).write(self, ctx, Assigned::Expression(value));
         }
@@ -134,8 +185,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             crate::lower::collections::dict_entry_types(ctx, record.get_type(ctx))
         {
             let key = self.string(ctx, field);
-            let val = self.expression_with(ctx, value, Some(v_ty))?;
-            let val = self.fit(ctx, val, v_ty)?;
+            let val = self.coerced_operand(ctx, value, v_ty)?;
             self.kv_set(ctx, record, key, val)?;
             return Ok(Some(val));
         }
@@ -146,22 +196,59 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
-    /// `new C(…)` of a class that Perry HIR made from an object literal.
-    pub(super) fn object_literal(
+    pub(super) fn array_constructor(
         &mut self,
         ctx: &mut Context,
-        expr: &'s Expr,
-        class_name: &str,
+        args: &'s [Expr],
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
-        let fields: Vec<_> = self
-            .object_literal_pairs(expr)
-            .ok_or_else(|| unsupported!("class {class_name} is not supported yet"))?
-            .collect();
-        self.record_literal(ctx, &fields, expected, RecordKind::Object)
+        let [arg] = args else {
+            return self.array_literal(ctx, args, expected);
+        };
+        let array = self.array_literal(ctx, &[], expected)?;
+        let value = self.expression(ctx, arg)?;
+        self.initialize_single_array(ctx, array, value)
     }
 
-    /// `[…]`, with the element type from `expected` or from the items.
+    pub(super) fn initialize_single_array(
+        &mut self,
+        ctx: &mut Context,
+        array: Value,
+        value: Value,
+    ) -> Result<Value> {
+        let element = self.array_element(ctx, array)?;
+        let kind = kind(ctx, value)?;
+        let single = |b: &mut Self, ctx: &mut Context| -> Result<()> {
+            let item = b.fit(ctx, value, element)?;
+            b.emit(ArrayPushOp::new(ctx, array, item), ctx);
+            Ok(())
+        };
+        if matches!(kind, Kind::Number | Kind::Json | Kind::ValueUnion)
+            || self.is_optional(ctx, value)
+        {
+            let length = self.intrinsic(ctx, Intrinsic::ArrayConstructorLength, vec![value]);
+            if kind != Kind::Number || self.is_optional(ctx, value) {
+                let zero = self.number(ctx, 0.0);
+                let scalar = self.compare(ctx, CompareKind::Lt, length, zero);
+                let done = self.enter_case(ctx, scalar);
+                single(self, ctx)?;
+                self.jump(ctx, done);
+                self.switch_to(done);
+            }
+            self.iterate(
+                ctx,
+                super::control_flow::Input::UndefinedCount(length),
+                |b, ctx, _, index, _, _| {
+                    b.emit(perry_mir::ArrayHoleOp::new(ctx, array, index), ctx);
+                    Ok(())
+                },
+            )?;
+        } else {
+            single(self, ctx)?;
+        }
+        Ok(array)
+    }
+
     pub(super) fn array_literal(
         &mut self,
         ctx: &mut Context,
@@ -229,10 +316,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let element = self.array_element(ctx, array)?;
         let values = values
             .iter()
-            .map(|value| {
-                let value = self.expression_with(ctx, value, Some(element))?;
-                self.fit(ctx, value, element)
-            })
+            .map(|value| self.coerced_operand(ctx, value, element))
             .collect::<Result<Vec<_>>>()?;
         for value in values {
             self.emit(ArrayPushOp::new(ctx, array, value), ctx);

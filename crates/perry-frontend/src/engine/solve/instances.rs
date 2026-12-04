@@ -160,6 +160,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         constructors: &HashMap<crate::wit::ResourceId, &[crate::wit::WitValue<'_>]>,
         active: &mut Vec<(crate::wit::ResourceId, ClassId)>,
     ) -> Result<ClassInstId> {
+        if self.index.class(resource.class).hierarchy {
+            return Err(Diagnostic::unsupported(
+                "WIT resource classes cannot participate in inheritance",
+            ));
+        }
         active.push((owner, resource.class));
         let mut args = Vec::new();
         for &param in constructors.get(&owner).copied().unwrap_or_default() {
@@ -223,6 +228,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(class) = self.decls.symbol(base).and_then(|s| s.class_id()) else {
             return Ok(resolved);
         };
+        if self.index.class(class).hierarchy {
+            return Ok(Ty::DYNAMIC);
+        }
         let args = args.map_or_else(Vec::new, |s| self.types.ty_slice(s).to_vec());
         let instance = self.request_class_inst(class, &args, byte_offset, caller)?;
         Ok(self.types.class_inst(instance))
@@ -237,7 +245,11 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn specialized_argument(&self, ty: Ty, declared: Option<Ty>) -> bool {
         match self.types.kind(ty) {
-            TyKind::Func(_) => true,
+            TyKind::ClassConstructor(_) | TyKind::Func(_) => true,
+            TyKind::Dynamic => declared
+                .and_then(|d| self.types.kind(d).nominal())
+                .and_then(|(name, _)| self.decls.symbol(name)?.class_id())
+                .is_some_and(|id| self.index.class(id).hierarchy),
             TyKind::Regex(_) => {
                 declared.is_none_or(|d| self.types.is_open(d) || self.regex_annotation(d))
             }
@@ -263,7 +275,36 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             receiver
         };
+        let argc = match view.argc {
+            None => Ty::VOID,
+            Some(_) if matches!(invocation, Invocation::VariableArity | Invocation::Boxed) => {
+                Ty::NUMBER
+            }
+            Some(_) => self.types.number_literal(args.len() as f64),
+        };
+        let index = self.index;
+        // Switch parameters keep their literal arguments; others take the widened type.
+        let widened: Vec<Ty> = args
+            .iter()
+            .enumerate()
+            .map(|(i, &ty)| {
+                let value = self.shared_array_argument(ty);
+                let wide = self.types.widened(value);
+                let switch = view
+                    .params
+                    .get(i)
+                    .and_then(|p| index.local_idx(p.id))
+                    .is_some_and(|id| {
+                        index.locals.rows[id]
+                            .flags
+                            .contains(LocalFlags::SWITCH_PARAMETER)
+                    });
+                if wide != value && switch { value } else { wide }
+            })
+            .collect();
+        let args = widened.as_slice();
         let is_monomorphic_plain = matches!(view.kind, TemplateKind::Function)
+            && !args.iter().any(|&ty| self.types.widened(ty) != ty)
             && view.type_params.is_empty()
             && !args.iter().any(|&ty| self.specialized_argument(ty, None))
             && view.params.iter().all(|p| {
@@ -342,7 +383,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             args_key,
             type_arguments,
             list_result,
-            invocation == Invocation::Lexical,
+            argc,
+            invocation,
         );
         if let Some(&id) = self.instance_index.get(&key) {
             self.share_array_layouts(inputs, self.instances[id].args);
@@ -421,7 +463,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             let local = self.index.param_local(param)?;
             let declared = self.index.locals.rows[local].declared;
             let declared = self.index.substitute(self.types, declared, &type_bindings);
-            let bound_ty = if param.is_rest {
+            let bound_ty = if Some(param.id) == view.argc {
+                argc
+            } else if param.is_rest {
                 let extra_args = args.get(fixed_count..).unwrap_or(&[]);
                 if !extra_args.is_empty() {
                     let elem = extra_args.iter().fold(Ty::BOTTOM, |acc, &x| {
@@ -436,9 +480,19 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             } else {
                 let incoming = args.get(p_idx).copied().unwrap_or(Ty::VOID);
+                let incoming = if self.index.locals.rows[local]
+                    .flags
+                    .intersects(LocalFlags::WRITTEN)
+                {
+                    self.types.widened(incoming)
+                } else {
+                    incoming
+                };
                 if incoming == Ty::OPEN || incoming == Ty::BOTTOM {
                     declared
-                } else if self.specialized_argument(incoming, Some(declared)) {
+                } else if self.types.widened(incoming) != incoming
+                    || self.specialized_argument(incoming, Some(declared))
+                {
                     incoming
                 } else if param.default.is_some() {
                     if !self.types.is_open(declared) {
@@ -462,14 +516,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         local_slots.resize(activation_slots, Ty::BOTTOM);
 
-        let explicit_return = view
-            .explicit_return
-            .then(|| {
-                let ret = view.result;
-                let ret = self.index.substitute(self.types, ret, &type_bindings);
-                (!self.types.is_open(ret)).then_some(ret)
-            })
-            .flatten();
+        let explicit_return = if invocation == Invocation::Boxed && !view.is_async {
+            Some(Ty::DYNAMIC)
+        } else {
+            view.explicit_return
+                .then(|| {
+                    let ret = view.result;
+                    let ret = self.index.substitute(self.types, ret, &type_bindings);
+                    (!self.types.is_open(ret)).then_some(ret)
+                })
+                .flatten()
+        };
         let return_loc = if view.is_async && explicit_return.is_none() {
             let inner_loc = self.facts.alloc(Ty::BOTTOM);
             let cell = self.types.cell(inner_loc, CellKind::Promise);
@@ -488,10 +545,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let emitted_name = if let Some(w) = witness.filter(|w| w.signature.is_none()) {
             w.name.clone()
-        } else if view.kind.is_class_member()
+        } else if !pliron::identifier::Identifier::is_valid(&view.name)
+            || view.kind.is_class_member()
             || matches!(
                 view.kind,
-                TemplateKind::ClassConstructor | TemplateKind::FieldInitializers
+                TemplateKind::ClassConstructor(_) | TemplateKind::FieldInitializers(_)
             )
         {
             format!("{}{emitted_func_id}", self.hir.member_prefix)
@@ -500,8 +558,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             format!("{}_instance_{emitted_func_id}", view.raw_name())
         };
+        let activation = self.facts.activation(local_slots);
+        if invocation == Invocation::Boxed {
+            for loc in activation.locations().take(view.params.len()) {
+                if self.facts[loc] == Ty::DYNAMIC {
+                    self.facts.declare(loc, Ty::DYNAMIC);
+                }
+            }
+        }
         let inst_id = self.instances.push(Instance {
-            activation: self.facts.activation(local_slots),
+            activation,
             is_witness: witness.is_some(),
             list_result,
             template,
@@ -630,7 +696,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             arguments: inputs,
         };
         let mut field_loc_buf = Vec::with_capacity(hir_class.fields.len());
-        for (field, &annotation) in hir_class.fields.iter().zip(&cinfo.field_types) {
+        for &(field, annotation) in &cinfo.fields {
             let ty = match field.ty {
                 HirType::Any | HirType::Unknown | HirType::Function(_) => Ty::OPEN,
                 _ => self.index.substitute(self.types, annotation, &[scope]),
@@ -655,20 +721,25 @@ impl<'h, 'a> Solver<'h, 'a> {
             class,
             args: inputs,
             field_locs,
-            field_init: None,
+            initializer: None,
+            parent: None,
+            boxed: None,
+            prototype: None,
             ctor_inst: None,
             emitted_name,
         });
         self.class_index.insert(key, cinst_id);
 
-        if let Some(template) = cinfo.field_init {
-            let init = self.request_instance(
-                InstanceReq::new(template, &[], caller)
-                    .receiver(Some(Receiver::Class(cinst_id)))
-                    .at(byte_offset),
-            )?;
-            self.class_insts[cinst_id].field_init = Some(init);
-        }
+        self.class_insts[cinst_id].initializer = cinfo
+            .field_init
+            .map(|template| {
+                self.request_instance(
+                    InstanceReq::new(template, &[], caller)
+                        .receiver(Some(Receiver::Class(cinst_id)))
+                        .at(byte_offset),
+                )
+            })
+            .transpose()?;
         if let Some(ctor_tid) = cinfo.ctor {
             let ctor_inst = self.request_instance(
                 InstanceReq::new(ctor_tid, args, caller)

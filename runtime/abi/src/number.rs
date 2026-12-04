@@ -126,6 +126,15 @@ impl Relation {
 }
 
 impl Number {
+    pub fn same_value(self, other: Self, signed_zero: bool) -> bool {
+        let (a, b) = (self.as_f64(), other.as_f64());
+        if a == 0.0 && b == 0.0 {
+            !signed_zero || a.is_sign_negative() == b.is_sign_negative()
+        } else {
+            self.order(other) == Some(core::cmp::Ordering::Equal) || (a.is_nan() && b.is_nan())
+        }
+    }
+
     /// Exact order across integer and floating representations, including integers above 2^53.
     pub fn order(self, other: Self) -> Option<core::cmp::Ordering> {
         use core::cmp::Ordering::{self, Equal, Greater, Less};
@@ -310,5 +319,132 @@ pub fn parse_integer(input: &str, radix: Number) -> Number {
         Number::Signed(magnitude as i64)
     } else {
         Number::Unsigned(magnitude)
+    }
+}
+
+/// ECMAScript StringToNumber.
+pub fn string_to_number(bytes: &[u8]) -> f64 {
+    let trimmed = crate::whitespace::trim_bytes(bytes);
+    if trimmed.is_empty() {
+        return 0.0;
+    }
+    if let [b'0', prefix, digits @ ..] = trimmed
+        && !digits.is_empty()
+    {
+        let radix = match prefix {
+            b'x' | b'X' => Some(16u32),
+            b'o' | b'O' => Some(8u32),
+            b'b' | b'B' => Some(2u32),
+            _ => None,
+        };
+        if let Some(radix) = radix {
+            let mut value = 0.0f64;
+            for &byte in digits {
+                let Some(digit) = ascii_digit(byte, radix) else {
+                    return f64::NAN;
+                };
+                value = value * f64::from(radix) + f64::from(digit);
+            }
+            return value;
+        }
+    }
+    let (negative, rest) = split_sign(trimmed);
+    if rest == b"Infinity" {
+        return if negative {
+            f64::NEG_INFINITY
+        } else {
+            f64::INFINITY
+        };
+    }
+    let Ok(literal) = scan_decimal::<false>(rest, DecimalSyntax::Prefix) else {
+        return f64::NAN;
+    };
+    if literal.consumed != rest.len() {
+        return f64::NAN;
+    }
+    literal.float(negative).unwrap_or(f64::NAN)
+}
+
+/// Bytes [to_fixed] may write: a sign, 21 integer digits, a point and 100 fraction digits.
+pub const FIXED_CAPACITY: usize = 123;
+
+/// `Number.prototype.toFixed` for a finite `value` below 1e21 in magnitude and `digits` up to
+/// 100: the decimal nearest the exact binary value, a tie taking the larger magnitude.
+pub fn to_fixed(value: f64, digits: u8, out: &mut [u8; FIXED_CAPACITY]) -> &[u8] {
+    let bits = value.abs().to_bits();
+    let (exponent, fraction) = ((bits >> 52) as i32, bits & ((1 << 52) - 1));
+    let (mantissa, power) = if exponent == 0 {
+        (fraction, -1074)
+    } else {
+        (fraction | 1 << 52, exponent - 1075)
+    };
+    // Below 2^70 · 10^100, so 16 limbs hold every scaled value.
+    let mut scaled = Big::<16>::from_u64(mantissa);
+    for _ in 0..digits {
+        scaled.mul_add(10, 0);
+    }
+    if power >= 0 {
+        scaled.shl(power.unsigned_abs());
+    } else {
+        // Keep the first discarded bit, then round on it.
+        let mut shift = power.unsigned_abs() - 1;
+        while shift > 0 {
+            let step = shift.min(31);
+            scaled.div_rem_u32(1 << step);
+            shift -= step;
+        }
+        if scaled.div_rem_u32(2) != 0 {
+            scaled.mul_add(1, 1);
+        }
+    }
+    let mut reversed = [0u8; FIXED_CAPACITY];
+    let mut count = 0;
+    for slot in &mut reversed {
+        *slot = b'0' + scaled.div_rem_u32(10) as u8;
+        count += 1;
+        if scaled.is_zero() {
+            break;
+        }
+    }
+    let fraction = usize::from(digits);
+    let total = count.max(fraction + 1);
+    let body = core::iter::repeat_n(b'0', total - count)
+        .chain(reversed[..count].iter().rev().copied())
+        .enumerate()
+        .flat_map(|(index, digit)| {
+            (fraction > 0 && index == total - fraction)
+                .then_some(b'.')
+                .into_iter()
+                .chain(core::iter::once(digit))
+        });
+    let text = (value < 0.0).then_some(b'-').into_iter().chain(body);
+    let len = out
+        .iter_mut()
+        .zip(text)
+        .map(|(slot, byte)| *slot = byte)
+        .count();
+    &out[..len]
+}
+
+/// ECMAScript `ToIntegerOrInfinity`, saturated to `i64`.
+pub fn integer(value: f64) -> i64 {
+    if value.is_nan() {
+        0
+    } else if value >= 9.0e18 {
+        i64::MAX
+    } else if value <= -9.0e18 {
+        i64::MIN
+    } else {
+        value as i64
+    }
+}
+
+/// Resolve a relative index (`slice`, `subarray`), counting negative values from the end and clamping to `len`.
+pub fn relative(value: f64, len: u64) -> u64 {
+    let value = integer(value);
+    if value < 0 {
+        (len as i64).saturating_add(value).max(0) as u64
+    } else {
+        (value as u64).min(len)
     }
 }

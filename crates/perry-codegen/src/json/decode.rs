@@ -95,6 +95,7 @@ impl FunctionLowering<'_, '_> {
                 "unexpected absent value in JSON copy",
                 "non-finite number is not valid for non-nullable target schema",
                 "JSON tag is not a case of the declared variant",
+                "incompatible receiver for native byte storage",
             ] {
                 bytes.extend_from_slice(&self.state.data.string(message).to_le_bytes());
             }

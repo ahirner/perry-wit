@@ -1,5 +1,6 @@
 //! Typed module cells. Local slots promote to SSA values, while module cells persist across export calls.
 use crate::operation_schema::op_schema;
+use crate::signatures::Ty;
 use crate::types::SlotType;
 use pliron::{
     builtin::{attributes::IdentifierAttr, op_interfaces::OneResultInterface},
@@ -33,6 +34,17 @@ op_schema! {
     result(ctx, value: TypeHandle): TypeHandle =
         Ok(TypedHandle::<SlotType>::from_handle(value, ctx)?.into());
     error = crate::locals::LocalErr::NotSlot("perry.global");
+}
+
+op_schema! {
+    /// Whether a persistent cell has received its first store.
+    pub GlobalInitializedOp(slot) -> infallible;
+    name = "perry.global_initialized";
+    format = "$0 ` : ` type($0)";
+    constructors { pub new(slot: Value) => infer(); }
+    result(ctx): Ty = Ty::Predicate;
+    error = crate::locals::LocalErr::NotSlot("perry.global_initialized");
+    require TypedHandle::<SlotType>::from_handle(slot.get_type(ctx), ctx)?;
 }
 
 op_schema! {

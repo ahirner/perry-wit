@@ -34,7 +34,6 @@ enum Usage {
     Box,
     Graph,
     Cursor,
-    Reflection,
 }
 
 impl JsonSchema {
@@ -47,40 +46,51 @@ impl JsonSchema {
     }
 
     pub fn scalar_descriptor(ctx: &Context, ty: TypeHandle) -> Option<u32> {
-        use perry_abi::layout::descriptor::{
-            self, BOOLEAN, EXCEPTION, JSON_DATE, JSON_NUMERIC, JSON_VALUE, NUMBER, SIGNED_INT,
-            STRING, UNSIGNED_INT,
-        };
-        Some(if ty.deref(ctx).is::<crate::NumericType>() {
-            JSON_NUMERIC
-        } else if ty.deref(ctx).is::<JsonType>() {
-            JSON_VALUE
-        } else if ty.deref(ctx).is::<crate::BigIntType>() {
-            descriptor::JSON_BIGINT
-        } else if ty.deref(ctx).is::<crate::DateType>() {
-            JSON_DATE
-        } else if ty.deref(ctx).is::<FP64Type>() {
-            NUMBER
-        } else if let Some(int) = ty.deref(ctx).downcast_ref::<IntegerType>() {
-            if int.width() == 1 {
-                BOOLEAN
-            } else if int.signedness() == pliron::builtin::types::Signedness::Unsigned {
-                UNSIGNED_INT
+        use perry_abi::layout::descriptor as d;
+        let definition = ty.deref(ctx);
+        Some(
+            if let Some(integer) = definition.downcast_ref::<IntegerType>() {
+                if integer.width() == 1 {
+                    d::BOOLEAN
+                } else if integer.signedness() == pliron::builtin::types::Signedness::Unsigned {
+                    d::UNSIGNED_INT
+                } else {
+                    d::SIGNED_INT
+                }
+            } else if definition.is::<FP64Type>() {
+                d::NUMBER
+            } else if definition.is::<crate::NumericType>() {
+                d::JSON_NUMERIC
+            } else if definition.is::<crate::PromiseType>() {
+                d::JSON_OPAQUE
             } else {
-                SIGNED_INT
-            }
-        } else if ty.deref(ctx).is::<StringType>() {
-            STRING
-        } else if ty.deref(ctx).is::<crate::ExceptionType>() {
-            EXCEPTION
-        } else {
-            return None;
-        })
+                return crate::types::opaque_descriptor(ctx, ty);
+            },
+        )
     }
 
     fn supports_input(ctx: &Context, root: TypeHandle, usage: Usage) -> bool {
         crate::nested_types(ctx, [root]).all(|ty| {
-            if usage != Usage::Reflection && ty.deref(ctx).is::<crate::NumericType>() {
+            if Self::scalar_descriptor(ctx, ty)
+                .is_some_and(|k| k >= perry_abi::layout::descriptor::JSON_BYTES)
+            {
+                return usage != Usage::Cursor;
+            }
+            if usage == Usage::Graph
+                && crate::typed::<RecordType>(ctx, ty).is_some_and(|r| {
+                    matches!(
+                        r.deref(ctx).kind(),
+                        RecordKind::Map
+                            | RecordKind::Set
+                            | RecordKind::MapEntry
+                            | RecordKind::SetEntry
+                            | RecordKind::Callable
+                    )
+                })
+            {
+                return true;
+            }
+            if ty.deref(ctx).is::<crate::NumericType>() {
                 return true;
             }
             let schema = if usage == Usage::Box {
@@ -101,8 +111,8 @@ impl JsonSchema {
                     | Self::Array(_)
                     | Self::Optional(_),
                 ) => true,
-                Some(Self::Value) => usage != Usage::Reflection,
-                Some(Self::Integer { width, .. }) => width == 64 || usage == Usage::Reflection,
+                Some(Self::Value) => true,
+                Some(Self::Integer { width, .. }) => width == 64,
                 Some(Self::Dictionary { .. }) => usage != Usage::Cursor,
                 Some(Self::Record(record)) => {
                     let record = record.deref(ctx);
@@ -110,19 +120,18 @@ impl JsonSchema {
                         && (usage != Usage::Cursor
                             || matches!(record.kind(), RecordKind::Object | RecordKind::Tuple))
                 }
-                Some(Self::ValueUnion(_)) => usage != Usage::Reflection,
+                Some(Self::ValueUnion(_)) => true,
                 Some(Self::Variant(variant)) => {
                     // Variant payload storage has one scalar slot, unlike record/array slots.
-                    usage != Usage::Reflection
-                        && !variant.deref(ctx).cases().iter().any(|(_, payload)| {
-                            payload.is_some_and(|p| {
-                                crate::present_type(ctx, p)
-                                    .deref(ctx)
-                                    .is::<crate::NumericType>()
-                            })
+                    !variant.deref(ctx).cases().iter().any(|(_, payload)| {
+                        payload.is_some_and(|p| {
+                            crate::present_type(ctx, p)
+                                .deref(ctx)
+                                .is::<crate::NumericType>()
                         })
+                    })
                 }
-                None => usage == Usage::Reflection && ty.deref(ctx).is::<crate::ExceptionType>(),
+                None => false,
             }
         })
     }
@@ -154,7 +163,6 @@ impl JsonSchema {
             match TypedHandle::<RecordType>::from_handle(element, ctx) {
                 Ok(record) if record.deref(ctx).kind() == RecordKind::DictionaryEntry => {
                     let fields = record.deref(ctx);
-                    fields.field("_0")?;
                     Self::Dictionary {
                         entry: record,
                         value: fields.field("_1")?.1,
@@ -172,10 +180,5 @@ impl JsonSchema {
     /// Whether every reachable type can be built directly from the JSON lexer.
     pub fn supports_cursor(ctx: &Context, root: TypeHandle) -> bool {
         Self::supports_input(ctx, root, Usage::Cursor)
-    }
-
-    /// Whether native slots can be exposed through an Error cause's live JSON view.
-    pub fn supports_reflection(ctx: &Context, root: TypeHandle) -> bool {
-        Self::supports_input(ctx, root, Usage::Reflection)
     }
 }

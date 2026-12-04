@@ -1,14 +1,15 @@
 //! Built-in methods whose arguments feed one intrinsic in source order.
 use super::super::*;
-use Argument::{Number, Padding, SearchString};
+use Argument::{Number, Padding};
 
 pub(super) enum Argument {
     Number(f64),
     Truthy,
     Constant(f64),
-    SearchString,
+    Dynamic,
+    Missing,
     Padding,
-    Required(Kind, &'static str),
+    Text(&'static str),
 }
 
 pub(super) enum Return {
@@ -37,30 +38,24 @@ impl IntrinsicCall {
         let mut args = args.into_iter();
         for argument in self.arguments {
             let expr = match argument {
-                Argument::Constant(_) => None,
+                Argument::Constant(_) | Argument::Missing => None,
                 _ => args.next(),
             };
             values.push(match argument {
+                Argument::Dynamic | Argument::Missing => match expr {
+                    Some(expr) => builder.dynamic_operand(ctx, expr)?,
+                    None => builder.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
+                },
                 Argument::Constant(value) => builder.number(ctx, *value),
                 Number(default) => builder.number_or(ctx, expr, *default)?,
                 Argument::Truthy => match expr {
                     Some(expr) => builder.condition(ctx, expr)?,
                     None => builder.boolean(ctx, false),
                 },
-                SearchString => builder.typed_operand(
+                Argument::Text(description) => builder.typed_operand(
                     ctx,
-                    expr.ok_or_else(|| {
-                        Diagnostic::new(codes::TYPE_MISMATCH, "a search string is required")
-                    })?,
+                    expr.ok_or_else(|| diag!(codes::TYPE_MISMATCH, "{description} is required"))?,
                     Kind::String,
-                    "a search string",
-                )?,
-                Argument::Required(kind, description) => builder.typed_operand(
-                    ctx,
-                    expr.ok_or_else(|| {
-                        Diagnostic::new(codes::TYPE_MISMATCH, "a method argument is required")
-                    })?,
-                    *kind,
                     description,
                 )?,
                 Padding => match expr {
@@ -73,7 +68,7 @@ impl IntrinsicCall {
             });
         }
         for extra in args {
-            builder.expression(ctx, extra)?;
+            builder.effect(ctx, extra)?;
         }
         let value = builder.call_intrinsic(ctx, self.intrinsic, values);
         Ok(match self.result {

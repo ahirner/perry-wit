@@ -8,18 +8,42 @@ pub mod kind {
     pub const ARRAY: u32 = 5;
     pub const OBJECT: u32 = 6;
     pub const EXCEPTION: u32 = 7;
-    pub const NATIVE: u32 = 8;
     pub const INT64: u32 = 9;
     pub const UINT64: u32 = 10;
     pub const VIEW: u32 = 11;
     pub const BIGINT: u32 = 12;
     pub const UNDEFINED: u32 = 13;
+    pub const FUNCTION: u32 = 14;
+    pub const SYMBOL: u32 = 15;
+    pub const MEMBER: u32 = 16;
+}
+pub mod function {
+    pub const INDEX: usize = 8;
+    pub const CONSTRUCTIBLE: usize = 12;
+    pub const ENVIRONMENT: usize = 16;
+    pub const PROPERTIES: usize = 20;
+    /// The shared layout of the last instance `new` finished, which the next one follows.
+    pub const ARCHETYPE: usize = 24;
+    pub const LENGTH: usize = super::METADATA;
+}
+pub const PROTOTYPE_OFFSET: usize = 12;
+pub mod member {
+    pub const VALUE: usize = 8;
+    pub const SETTER: usize = 16;
+    pub const ENUMERABLE: u32 = 1;
+    pub const ACCESSOR: u32 = 2;
+    pub const SYMBOL_KEY: u32 = 4;
+    pub const NATIVE_FIELD: u32 = 8;
+    pub const READ_ONLY: u32 = 16;
+    pub const PERMANENT: u32 = 32;
 }
 pub const MAX_DEPTH: u32 = 128;
-pub use crate::layout::json::NEXT;
-pub const FIRST: usize = 16;
 pub const MEMBER_COUNT: usize = 20;
-pub const KEY: usize = 24;
+/// A `STRING` node's flags word.
+pub const STRING_FLAGS: usize = crate::layout::string::FLAGS as usize;
+/// String flag of a compiled property name: one node per name and module, so two atoms with
+/// different addresses name different keys.
+pub const ATOM: u32 = 1;
 pub const METADATA: usize = 28;
 pub const NODE_BYTES: u32 = 32;
 pub use crate::layout::record::PACKED_FIELDS;

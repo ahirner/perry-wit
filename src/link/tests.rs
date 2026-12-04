@@ -67,7 +67,7 @@ fn linked_sections_keep_references_initialization_and_passive_segments() -> anyh
     let core = wat::parse_str(
         r#"(module
         (type $value (func (result i32)))
-        (import "__perry_helper" "json_measure" (func $measure (param i32 i32) (result i64)))
+        (import "__perry_helper" "str_normalize" (func $normalize (param i32 i32 i32 i32) (result i64)))
         (import "__perry_helper" "perry_task_enter" (func $enter (result i32)))
         (import "__perry_helper" "perry_alloc" (func $alloc (param i32) (result i32)))
         (import "__perry_helper" "std_bytes_new" (func $bytes (param f64) (result i32)))
@@ -90,7 +90,7 @@ fn linked_sections_keep_references_initialization_and_passive_segments() -> anyh
         (func (export "run") (result i32)
             i32.const 0 call_indirect (type $value)
             global.get $started i32.add i32.const 8 i32.load8_u i32.add)
-        (export "measure" (func $measure)))"#,
+        (export "normalize" (func $normalize)))"#,
     )?;
     let (linked, _) = super::link_helpers_with(
         core,

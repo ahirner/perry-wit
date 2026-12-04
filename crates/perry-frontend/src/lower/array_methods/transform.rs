@@ -10,9 +10,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         callback: &'s Expr,
         transform: Transform,
     ) -> Result<Value> {
-        let array = self.defined(ctx, array)?;
-        self.array_element(ctx, array)?;
         let callback = self.prepare_callback(ctx, callback)?;
+        self.transform_values(ctx, array, callback, transform)
+    }
+
+    pub(in crate::lower) fn transform_values(
+        &mut self,
+        ctx: &mut Context,
+        receiver: Value,
+        callback: crate::lower::callable::Callback<'s>,
+        transform: Transform,
+    ) -> Result<Value> {
+        let array = self.array_receiver(ctx, receiver)?;
         let holes = match transform {
             Transform::Map => self.preserve_holes(ctx),
             Transform::Filter | Transform::FlatMap => Holes::Skip,
@@ -22,7 +31,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Input::Array(array, holes),
             |b, ctx, item, current, next| {
                 let mapped =
-                    b.array_callback(ctx, callback, &Pair(current, item).callback_args(array))?;
+                    b.array_callback(ctx, callback, &Pair(current, item).callback_args(receiver))?;
                 Ok(match transform {
                     Transform::Map => ArrayOutput::Item(mapped),
                     Transform::FlatMap => {
@@ -49,8 +58,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         comparator: Option<&'s Expr>,
         mutation: Mutation,
     ) -> Result<Value> {
-        let array = self.defined(ctx, array)?;
-        self.array_element(ctx, array)?;
+        let array = self.array_receiver(ctx, array)?;
         let comparator = comparator
             .map(|expr| self.prepare_callback(ctx, expr))
             .transpose()?;
@@ -76,12 +84,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let compare = |b: &mut Self, ctx: &mut Context| {
                     Ok(if let Some(comparator) = comparator {
                         let cmp = b.array_callback(ctx, comparator, &[candidate, key])?;
-                        let cmp = b.arithmetic(ctx, cmp);
-                        ensure_diag!(
-                            kind(ctx, cmp)? == Kind::Number,
-                            codes::TYPE_MISMATCH,
-                            "sort comparator must return a number"
-                        );
+                        let cmp =
+                            b.checked_number(ctx, cmp, "sort comparator must return a number")?;
                         b.compare(ctx, CompareKind::Gt, cmp, zero)
                     } else {
                         let cand_str = b.display(ctx, candidate)?;
@@ -156,11 +160,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         initial: Option<&'s Expr>,
         direction: Direction,
     ) -> Result<Value> {
-        let array = self.defined(ctx, array)?;
-        self.array_element(ctx, array)?;
+        let array = self.array_receiver(ctx, array)?;
         let callback = self.prepare_callback(ctx, callback)?;
         let initial = initial
-            .map(|expr| self.expression_with(ctx, expr, callback.first_parameter(self.shapes)))
+            .map(|expr| self.expression_with(ctx, expr, callback.first_parameter()))
             .transpose()?;
         let len = self.array_length(ctx, array);
         let zero = self.number(ctx, 0.0);
@@ -370,7 +373,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         let expected_elem = expected
             .and_then(|ty| perry_mir::typed::<ArrayType>(ctx, ty))
             .map(|array| array.deref(ctx).element());
-        let input = if self.shapes.collection(ctx, src_ty).is_some()
+        let input = if src_ty.deref(ctx).is::<JsonType>() {
+            Input::Dynamic(self.dynamic_input(ctx, src_val, true))
+        } else if self.shapes.iterable_record(ctx, src_ty)
             || perry_mir::typed::<ArrayType>(ctx, src_ty).is_some()
         {
             if map_fn.is_none() && src_ty.deref(ctx).is::<ArrayType>() {

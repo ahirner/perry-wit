@@ -19,13 +19,37 @@ pub(super) enum LoopCondition<'s> {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) struct DynamicInput {
+    pub(super) source: Value,
+    pub(super) output: Value,
+    pub(super) bound: Value,
+}
+
+#[derive(Clone, Copy)]
 pub(super) enum LoopBound {
+    Dynamic(DynamicInput),
     Fixed(Value),
     Array(Value),
     Collection(Value),
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
+    /// The position after `position` in a dynamic iterable, `Infinity` once it is done.
+    pub(super) fn dynamic_step(
+        &mut self,
+        ctx: &mut Context,
+        input: DynamicInput,
+        position: Value,
+    ) -> Value {
+        let DynamicInput {
+            source,
+            output,
+            bound,
+        } = input;
+        let operands = vec![source, position, output, bound];
+        self.intrinsic(ctx, Intrinsic::JsonIteratorNext, operands)
+    }
+
     pub(super) fn enter_case(&mut self, ctx: &mut Context, test: Value) -> Ptr<BasicBlock> {
         let matched = self.new_block(ctx, "case");
         let next = self.new_block(ctx, "next");
@@ -57,14 +81,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         label: Option<&'s str>,
     ) -> Result<()> {
         let value = self.expression(ctx, discriminant)?;
-        let ty = value.get_type(ctx);
-        ensure_unsupported!(
-            matches!(
-                kind(ctx, value)?,
-                Kind::Number | Kind::String | Kind::Boolean | Kind::BigInt
-            ),
-            "switch requires a typed scalar discriminant"
-        );
         let done = self.new_block(ctx, "switch_done");
         let blocks: Vec<_> = cases
             .iter()
@@ -75,15 +91,23 @@ impl<'s> FunctionBuilder<'s, '_> {
             .zip(&blocks)
             .find(|(case, _)| case.test.is_none())
             .map_or(done, |(_, &block)| block);
-        ensure_internal!(
-            cases.iter().filter(|case| case.test.is_none()).count() <= 1,
-            "switch has more than one default"
-        );
         for (case, &block) in cases.iter().zip(&blocks) {
             if let Some(test) = &case.test {
-                let test = self.expression_with(ctx, test, Some(ty))?;
-                let test = self.fit(ctx, test, ty)?;
-                let matches = self.compare(ctx, CompareKind::Eq, value, test);
+                match self
+                    .shapes
+                    .specialization
+                    .instances
+                    .selected(self.frame.owner, test)
+                {
+                    Some(0) => continue,
+                    Some(_) => {
+                        self.jump(ctx, block);
+                        break;
+                    }
+                    None => {}
+                }
+                let test = self.expression(ctx, test)?;
+                let matches = self.comparison_values(ctx, &CompareOp::Eq, value, test)?;
                 let next = self.new_block(ctx, "switch_test");
                 self.branch(ctx, matches, block, next);
                 self.switch_to(next);
@@ -108,7 +132,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             }
             self.switch_to(block);
-            self.statements(ctx, &case.body)?;
+            if self.reachable(ctx, block) {
+                self.statements(ctx, &case.body)?;
+            }
             fallthrough = self.reachable(ctx, self.block);
             self.jump(ctx, blocks.get(index + 1).copied().unwrap_or(done));
         }
@@ -302,12 +328,33 @@ impl<'s> FunctionBuilder<'s, '_> {
                 "synchronous for...of requires a dense typed array or string; URLSearchParams iteration is unsupported"
             );
         }
-        let value = self.expression(ctx, source)?;
-        let value = self.defined(ctx, value)?;
+        let value = self.defined_operand(ctx, source)?;
+        self.iterable_input(ctx, value)
+    }
+
+    pub(super) fn dynamic_input(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        array_like: bool,
+    ) -> DynamicInput {
+        let allow = self.boolean(ctx, array_like);
+        let bound = self.intrinsic(ctx, Intrinsic::JsonIterationBound, vec![value, allow]);
+        let empty = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+        let output = self.emit_value(ArrayNewOp::new(ctx, empty.get_type(ctx), vec![empty]), ctx);
+        DynamicInput {
+            source: value,
+            output,
+            bound,
+        }
+    }
+
+    pub(super) fn iterable_input(&mut self, ctx: &mut Context, value: Value) -> Result<Input> {
         Ok(match kind(ctx, value)? {
             Kind::Array => Input::LiveArray(value),
+            Kind::Json => Input::Dynamic(self.dynamic_input(ctx, value, false)),
             Kind::String => Input::String(value),
-            Kind::Record if self.shapes.collection(ctx, value.get_type(ctx)).is_some() => {
+            Kind::Record if self.shapes.iterable_record(ctx, value.get_type(ctx)) => {
                 Input::Collection(value)
             }
             _ => bail_unsupported!(
@@ -340,14 +387,20 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.jump(ctx, if body_first { entered } else { header });
         self.switch_to(header);
         let test = match condition {
-            LoopCondition::Before(None | Some(Expr::Bool(true))) => None,
+            LoopCondition::Before(None | Some(Expr::Bool(true)))
+            | LoopCondition::After(Expr::Bool(true)) => None,
             LoopCondition::Before(Some(condition)) | LoopCondition::After(condition) => {
                 Some(self.condition(ctx, condition)?)
             }
             LoopCondition::Indices(index, bound) => {
-                let current = self.load(ctx, index)?;
+                let mut current = self.load(ctx, index)?;
                 let limit = match bound {
                     LoopBound::Fixed(limit) => limit,
+                    LoopBound::Dynamic(input) => {
+                        current = self.dynamic_step(ctx, input, current);
+                        self.store(ctx, index, current);
+                        self.number(ctx, f64::INFINITY)
+                    }
                     LoopBound::Array(array) => self.array_length(ctx, array),
                     LoopBound::Collection(collection) => {
                         self.collection_backing_length(ctx, collection)?

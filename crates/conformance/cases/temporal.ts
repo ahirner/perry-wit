@@ -9,6 +9,24 @@ const parsedInstant = Temporal.Instant.from("1970-01-01T00:00:02.500Z");
 console.log("instant", parsedInstant.epochMilliseconds, parsedInstant.toString());
 console.log("offset", Temporal.Instant.from("2024-01-01T00:00:00+01:00").toString());
 
+for (const zone of ["+05:30", "-03:30", "+24:00", "Z"]) {
+  try {
+    const before = Temporal.Now.instant().epochMilliseconds;
+    const local = Temporal.Now.plainDateTimeISO(zone).toString();
+    const sampled = Temporal.Instant.from(local + zone).epochMilliseconds;
+    const after = Temporal.Now.instant().epochMilliseconds;
+    console.log("now", zone, before <= sampled && sampled <= after);
+  } catch (e) {
+    console.log("invalid-zone", zone, e instanceof RangeError);
+  }
+}
+try {
+  // @ts-expect-error Plain objects are invalid time zone identifiers.
+  Temporal.Now.plainDateISO({ timeZone: "UTC" });
+} catch (e) {
+  console.log("zone-object", e instanceof TypeError);
+}
+
 const d1 = Temporal.PlainDate.from({ year: 2024, month: 2, day: 29 });
 const d2 = Temporal.PlainDate.from({ year: 2024, month: 2, day: 31 }, { overflow: "constrain" });
 const d3 = Temporal.PlainDate.from("2024-03-10");

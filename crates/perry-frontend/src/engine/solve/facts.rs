@@ -5,6 +5,8 @@ use std::ops::Index;
 pub(super) enum Fact {
     Escape(TemplateId),
     Storage(LocId),
+    /// The template's function values are dynamic objects from their creation.
+    Dynamic(TemplateId),
 }
 
 impl Fact {
@@ -12,6 +14,7 @@ impl Fact {
         match self {
             Self::Escape(id) => (0, id.index()),
             Self::Storage(id) => (1, id.index()),
+            Self::Dynamic(id) => (2, id.index()),
         }
     }
 }
@@ -20,10 +23,19 @@ impl Fact {
 pub(super) struct Facts {
     values: IdxVec<LocId, Ty>,
     parents: IdxVec<LocId, LocId>,
-    pub(super) dirty: [BitSet; 2],
+    pub(super) dirty: [BitSet; 3],
     pub(super) escaping: BitSet,
+    pub(super) boxed_locals: BitSet,
+    pub(super) dynamic: BitSet,
     declared: BitSet,
     pub(super) self_nested: BitSet,
+}
+
+pub(super) struct ResolvedFacts {
+    pub(super) locations: IdxVec<LocId, Ty>,
+    pub(super) self_nested_locs: BitSet,
+    pub(super) escaping_env_templates: BitSet,
+    pub(super) boxed_locals: BitSet,
 }
 
 impl Facts {
@@ -127,7 +139,7 @@ impl Facts {
         }
     }
 
-    pub(super) fn finish(mut self) -> (IdxVec<LocId, Ty>, BitSet, BitSet) {
+    pub(super) fn finish(mut self) -> ResolvedFacts {
         for alias in self.parents.ids() {
             let root = self.root(alias);
             self.values[alias] = self.values[root];
@@ -135,7 +147,12 @@ impl Facts {
                 self.self_nested.insert(alias.index());
             }
         }
-        (self.values, self.self_nested, self.escaping)
+        ResolvedFacts {
+            locations: self.values,
+            self_nested_locs: self.self_nested,
+            escaping_env_templates: self.escaping,
+            boxed_locals: self.boxed_locals,
+        }
     }
 }
 
@@ -150,7 +167,7 @@ impl Index<LocId> for Facts {
 #[derive(Default)]
 pub(super) struct Subscriptions {
     pub(super) inputs: IdxVec<InstanceId, Vec<Fact>>,
-    readers: [Vec<Vec<InstanceId>>; 2],
+    readers: [Vec<Vec<InstanceId>>; 3],
 }
 
 impl Subscriptions {
@@ -180,7 +197,7 @@ impl Subscriptions {
 
     pub(super) fn affected<'a>(
         &'a self,
-        dirty: &'a [BitSet; 2],
+        dirty: &'a [BitSet; 3],
     ) -> impl Iterator<Item = InstanceId> + 'a {
         dirty
             .iter()

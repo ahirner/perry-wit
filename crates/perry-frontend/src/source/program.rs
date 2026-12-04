@@ -262,6 +262,7 @@ pub(crate) enum CallerKind {
 }
 
 pub(crate) struct InstanceFunction<'s> {
+    pub(crate) arguments: crate::engine::types::Ty,
     pub(crate) template: crate::engine::types::TemplateId,
     pub(crate) id: FuncId,
     pub(crate) name: std::borrow::Cow<'s, str>,
@@ -272,23 +273,27 @@ pub(crate) struct InstanceFunction<'s> {
     pub(crate) is_exported: bool,
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum FieldOverride {
-    Solved(crate::engine::types::Ty),
-    Erased,
-}
-
 pub(crate) struct InstanceClass<'s> {
     pub(crate) ty: crate::engine::types::Ty,
     pub(crate) declaration: &'s Class,
     pub(crate) name: String,
-    pub(crate) field_overrides: Vec<(usize, FieldOverride)>,
+    pub(crate) fields: Vec<(
+        &'s perry_hir::ir::ClassField,
+        Option<crate::engine::types::Ty>,
+    )>,
+    pub(crate) reflective: bool,
+    pub(crate) boxed: Option<crate::engine::types::BoxedId>,
+    pub(crate) members: Vec<(&'s str, super::MemberKind, crate::engine::types::BoxedId)>,
     pub(crate) initializer: Option<FuncId>,
+    pub(crate) parent: Option<crate::engine::types::ClassInstId>,
     pub(crate) constructor: Option<InstanceFunction<'s>>,
     pub(crate) direct_constructor: bool,
 }
 
 impl InstanceClass<'_> {
+    pub(crate) fn runtime_parent(&self) -> bool {
+        super::has_parent(self.declaration)
+    }
     pub(crate) fn factory(&self) -> Result<FuncId> {
         self.constructor.as_ref().map(|f| f.id).ok_or_else(|| {
             perry_wit_diagnostics::internal!("missing constructor for {}", self.name)

@@ -132,3 +132,11 @@ function splitFields(fields: string[], delimiter: string, keepDelimiter: boolean
 console.log(JSON.stringify(splitFields(["a::b", "c"], ":", false)));
 console.log(JSON.stringify(splitFields(["a::b", "c"], ":", true)));
 console.log(JSON.stringify(splitFields(["a", "c"], ":", true)));
+
+const globalPattern = new globalThis.RegExp("a", "ig");
+const clonedPattern = new globalThis.RegExp(globalPattern);
+clonedPattern.lastIndex = 1;
+console.log(clonedPattern.source, clonedPattern.flags, clonedPattern === globalPattern,
+    clonedPattern.test("Aa"), clonedPattern.lastIndex, globalPattern.lastIndex);
+console.log(clonedPattern.exec("Aa") === null, clonedPattern.lastIndex);
+console.log(RegExp(globalPattern) === globalPattern, new RegExp(globalPattern) === globalPattern);

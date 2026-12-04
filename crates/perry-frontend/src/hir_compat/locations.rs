@@ -377,8 +377,8 @@ impl<'s> Locations<'s> {
     fn member_source(&self, offset: u32) -> Option<Span> {
         self.members
             .get(&offset)
-            .or_else(|| self.pattern_keys.get(&offset))
             .copied()
+            .or_else(|| self.pattern_keys.get(&offset).copied())
     }
 
     pub(crate) fn member_text(&self, offset: u32) -> Option<&'s str> {

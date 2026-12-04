@@ -15,6 +15,8 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         let resolved = loc.map(|loc| self.solved.locations[loc]);
         let is_inferred = !local.flags.is_explicit();
         let solved = match resolved {
+            // A function declaration boxed at its creation holds a dynamic value.
+            Some(Ty::DYNAMIC) => Some(Ty::DYNAMIC),
             Some(t)
                 if let TyKind::Func(identity) = self.types.kind(t)
                     && !self.is_env_template(identity.template) =>

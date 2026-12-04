@@ -64,6 +64,7 @@ pub(crate) struct Data {
 
 impl Data {
     /// A static string object followed by its bytes (layout of [perry_abi::layout::string]).
+    /// Interned, so it is the module's one atom for its text when used as a property name.
     pub(crate) fn string(&mut self, text: &str) -> u32 {
         if let Some(&address) = self.strings.get(text) {
             return address;
@@ -71,9 +72,11 @@ impl Data {
         let address = self.align(8);
         let scalars = text.chars().count() as u32;
         for word in [
+            perry_abi::json::kind::STRING,
+            perry_abi::json::ATOM,
+            address + perry_abi::layout::string::SIZE,
             text.len() as u32,
             scalars,
-            address + perry_abi::layout::string::SIZE,
             0,
             0,
             0,
@@ -171,13 +174,12 @@ pub(crate) struct ModuleState<'e> {
     pub(crate) wit_slots: crate::boundary::WitSlots,
     pub(crate) json_copy_plans: HashMap<(TypeHandle, TypeHandle), u32>,
     pub(crate) json_result: Option<u32>,
-    pub(crate) json_write_data: Option<u32>,
     pub(crate) retains_json: bool,
     /// Whether allocations use precise collectible storage.
     pub(crate) collectible: bool,
     pub(crate) program_facts: &'e perry_mir::ProgramFacts,
     pub(crate) live: &'e perry_mir::LiveValues,
-    /// Whether to count compiled roots published at [DATA_BASE] for [Exports::RawChecked].
+    /// Whether to count reserved root slots at [DATA_BASE] for [Exports::RawChecked].
     pub(crate) count_roots: bool,
     pub(crate) memory_checks: bool,
     /// Address and slot type of each module binding.
@@ -196,7 +198,17 @@ impl ModuleState<'_> {
         let address = match table {
             StaticTable::Regex(literal) => {
                 let bytes = crate::regex::compile(&mut self.data, ctx, literal)?;
-                self.data.append(4, &bytes)
+                let program = self.data.append(4, &bytes);
+                let source = self.data.string(&literal.source(ctx));
+                let flags = self.data.string(&literal.flags(ctx));
+                let words = [program, source, flags, 0, 0, 0];
+                self.data.append(
+                    8,
+                    &words
+                        .into_iter()
+                        .flat_map(u32::to_le_bytes)
+                        .collect::<Vec<_>>(),
+                )
             }
             StaticTable::FieldNames(record) => {
                 let layout = self.record_layouts.get(ctx, record)?;
@@ -346,23 +358,21 @@ pub(crate) fn lower(
         layout_descriptors: HashMap::new(),
         json_copy_plans: HashMap::new(),
         json_result: None,
-        json_write_data: None,
         retains_json: functions.iter().any(|function| {
-            perry_mir::operations(ctx, function).into_iter().any(|op| {
+            perry_mir::block_operations(ctx, function).any(|(_, op)| {
                 if Operation::get_op::<perry_mir::FieldSetOp>(op, ctx)
                     .is_some_and(|set| set.updates_order(ctx))
                 {
                     return true;
                 }
-                perry_mir::is_any::<(perry_mir::JsonDecodeOp, perry_mir::JsonCopyOp)>(ctx, op)
+                perry_mir::is_any::<(
+                    perry_mir::JsonDecodeOp,
+                    perry_mir::JsonCopyOp,
+                    perry_mir::NativeJsonOp,
+                    perry_mir::JsonBoxOp,
+                )>(ctx, op)
                     || Operation::get_op::<perry_mir::IntrinsicOp>(op, ctx).is_some_and(|op| {
-                        matches!(
-                            op.intrinsic(ctx),
-                            perry_mir::Intrinsic::JsonSpread
-                                | perry_mir::Intrinsic::JsonOrderCopy
-                                | perry_mir::Intrinsic::JsonInsert
-                                | perry_mir::Intrinsic::JsonExclude
-                        )
+                        matches!(op.intrinsic(ctx), perry_mir::Intrinsic::JsonSpread)
                     })
             })
         }),
@@ -448,7 +458,7 @@ pub(crate) fn lower(
         || perry_mir::functions(state.wasm.get_operation(), ctx)
             .iter()
             .any(|function| {
-                perry_mir::operations(ctx, function).into_iter().any(|op| {
+                perry_mir::block_operations(ctx, function).any(|(_, op)| {
                     perry_mir::is_any::<(pliron_wasm::ops::LoadOp, pliron_wasm::ops::StoreOp)>(
                         ctx, op,
                     )

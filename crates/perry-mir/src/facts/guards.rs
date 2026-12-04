@@ -19,7 +19,27 @@ use pliron::{
     r#type::Typed,
     value::Value,
 };
-use std::collections::HashMap;
+use pliron::{pass::AnalysisManager, result::Result};
+use std::{
+    cell::{Ref, RefMut},
+    collections::HashMap,
+};
+
+pub(crate) fn analyses<'a>(
+    root: Ptr<Operation>,
+    ctx: &Context,
+    manager: &'a mut AnalysisManager,
+) -> Result<(Ref<'a, ProgramFacts>, RefMut<'a, DomInfo>)> {
+    manager.compute_analysis::<ProgramFacts>(root, ctx)?;
+    manager.compute_analysis::<DomInfo>(root, ctx)?;
+    let (Some(facts), Some(dominance)) = (
+        manager.try_get_analysis(root),
+        manager.try_get_analysis_mut(root),
+    ) else {
+        panic!("analyses computed above");
+    };
+    Ok((facts, dominance))
+}
 
 /// `smaller < larger` (`strict`) or `smaller <= larger` in `target`, a branch successor
 /// without other predecessors. False edges hold only for operands that are not NaN.

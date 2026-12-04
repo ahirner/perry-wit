@@ -79,6 +79,7 @@ type_kinds! {
     Status = Ty::Index.get(ctx);
     String = StringType::get(ctx).into();
     OptString = OptionalType::get(ctx, Ty::String.get(ctx)).into();
+    WeakCollection = crate::WeakCollectionType::get(ctx).into();
     NullString = OptionalType::get_with(ctx, Ty::String.get(ctx), crate::attrs::Absence::Null).into();
     OptNumber = OptionalType::get(ctx, Ty::Number.get(ctx)).into(),
         accepts optional_of(ctx, ty, Ty::Number);
@@ -87,6 +88,7 @@ type_kinds! {
         accepts ty.deref(ctx).is::<ArrayType>();
     NullOptStringArray = OptionalType::get_with(ctx, Ty::MatchArray.get(ctx), crate::attrs::Absence::Null).into();
     OptStringArray = ArrayType::get(ctx, Ty::OptString.get(ctx)).into();
+    JsonArray = ArrayType::get(ctx, Ty::Json.get(ctx)).into();
     StringArray = ArrayType::get(ctx, Ty::String.get(ctx)).into();
     NumberArray = ArrayType::get(ctx, Ty::Number.get(ctx)).into(),
         accepts ty.deref(ctx).downcast_ref::<ArrayType>()

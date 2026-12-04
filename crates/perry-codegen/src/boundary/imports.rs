@@ -32,12 +32,17 @@ impl FunctionLowering<'_, '_> {
             .iter()
             .map(|mir| self.mapped_value(ctx, *mir))
             .collect::<Result<Vec<_>>>()?;
-        let mark = self.root_mark(ctx);
+        let mut references = Vec::new();
         for (mir, value) in operands.iter().zip(&values) {
             if repr(ctx, mir.get_type(ctx))? == Repr::Ref {
-                self.publish_roots(ctx, &[value.scalar()?]);
+                references.push(value.scalar()?);
             }
         }
+        let mark = if references.is_empty() {
+            self.root_mark(ctx)
+        } else {
+            self.publish_roots(ctx, &references)?
+        };
         self.begin_resources(
             ctx,
             import.params.iter().any(|field| field.ty.has_resources()),
@@ -99,7 +104,7 @@ impl FunctionLowering<'_, '_> {
                 .map(|(scope, _)| scope)
                 .unwrap_or_else(|| self.i32_const(ctx, 0));
             self.store(ctx, MemKind::I32, transfer, transfer::SCOPE, scope);
-            self.publish_roots(ctx, &[transfer]);
+            self.publish_root(ctx, transfer);
             Some(transfer)
         } else {
             None

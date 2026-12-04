@@ -3,10 +3,6 @@
 #[path = "layout/time.rs"]
 pub mod time;
 
-pub mod json {
-    pub const NEXT: usize = 4;
-}
-
 pub mod record {
     pub const PACKED_FIELDS: usize = 8;
     pub const ORDER: u32 = 0;
@@ -102,16 +98,20 @@ pub mod variant {
     pub const RETAINED_SIZE: u32 = SIZE + 8;
 }
 
-/// String headers shared by runtime libraries and generated Wasm code.
+/// String headers shared by runtime libraries and generated Wasm code. A string header is also
+/// the JSON `STRING` node of its value: it starts with that kind, and its data, length and
+/// scalar count sit where JSON nodes keep them, so boxing and unboxing a string are the identity.
 pub mod string {
-    pub const LEN: u32 = 0;
-    pub const SCALARS: u32 = 4;
+    pub const KIND: u32 = 0;
+    pub const FLAGS: u32 = 4;
     pub const DATA: u32 = 8;
-    pub const BUFFER: u32 = 12;
-    pub const OWNER: u32 = 16;
-    pub const CURSOR_SCALAR: u32 = 24;
-    pub const CURSOR_BYTE: u32 = 28;
-    pub const SIZE: u32 = 32;
+    pub const LEN: u32 = 12;
+    pub const SCALARS: u32 = 16;
+    pub const BUFFER: u32 = 20;
+    pub const OWNER: u32 = 24;
+    pub const CURSOR_SCALAR: u32 = 32;
+    pub const CURSOR_BYTE: u32 = 36;
+    pub const SIZE: u32 = 40;
 
     #[repr(C)]
     pub struct AppendBuffer {
@@ -122,14 +122,43 @@ pub mod string {
     #[derive(Clone, Copy)]
     #[repr(C)]
     pub struct Header {
+        /// [crate::json::kind::STRING].
+        pub kind: u32,
+        /// [crate::json::ATOM] for a compiled property name.
+        pub flags: u32,
+        pub data: *mut u8,
         pub len: u32,
         pub scalars: u32,
-        pub data: *mut u8,
         pub buffer: *mut AppendBuffer,
         pub owner: *mut u8,
         pub offset: u32,
         pub cursor_scalar: u32,
         pub cursor_byte: u32,
+    }
+
+    impl Header {
+        /// A header for `len` bytes with `scalars` scalars at `data`, kept alive by `owner`.
+        pub const fn new(
+            data: *mut u8,
+            len: u32,
+            scalars: u32,
+            buffer: *mut AppendBuffer,
+            owner: *mut u8,
+            offset: u32,
+        ) -> Self {
+            Self {
+                kind: crate::json::kind::STRING,
+                flags: 0,
+                data,
+                len,
+                scalars,
+                buffer,
+                owner,
+                offset,
+                cursor_scalar: 0,
+                cursor_byte: 0,
+            }
+        }
     }
 }
 
@@ -282,9 +311,9 @@ pub mod foreign {
 }
 
 pub mod roots {
-    pub const DATA: u32 = 0;
-    pub const LENGTH: u32 = 4;
-    pub const CAPACITY: u32 = 8;
+    pub const TOP: u32 = 0;
+    pub const BOTTOM: u32 = 4;
+    pub const LIMIT: u32 = 8;
 }
 
 /// Native storage descriptors shared by cause reflection and JSON.
@@ -306,6 +335,14 @@ pub mod descriptor {
     pub const JSON_DATE: u32 = 16;
     pub const JSON_BIGINT: u32 = 17;
     pub const JSON_VALUE_UNION: u32 = 18;
+    pub const JSON_MAP: u32 = 19;
+    pub const JSON_SET: u32 = 20;
+    pub const JSON_BYTES: u32 = 21;
+    pub const JSON_BUFFER: u32 = 22;
+    pub const JSON_DATA_VIEW: u32 = 23;
+    pub const JSON_REGEX: u32 = 24;
+    pub const JSON_OPAQUE: u32 = 25;
+    pub const BRAND_MISMATCH: i32 = -5;
     pub const UNDEFINED_ALLOWED: u32 = 1;
     pub const NULL_ALLOWED: u32 = 2;
     pub const ABSENCE_MASK: u32 = UNDEFINED_ALLOWED | NULL_ALLOWED;
@@ -326,21 +363,6 @@ pub mod descriptor {
     pub const FIELD_OFFSET: u32 = 8;
     pub const DICTIONARY_VALUE_SCHEMA: u32 = FIELDS + FIELD_SIZE + FIELD_SCHEMA;
     pub const DICTIONARY_VALUE_OFFSET: u32 = FIELDS + FIELD_SIZE + FIELD_OFFSET;
-
-    pub const WRITE_NULL: u32 = 0;
-    pub const WRITE_TRUE: u32 = 4;
-    pub const WRITE_FALSE: u32 = 8;
-    pub const WRITE_EMPTY_OBJECT: u32 = 13;
-    pub const WRITE_COLON: u32 = 15;
-    pub const WRITE_QUOTE: u32 = 16;
-    pub const WRITE_TAG_KEY: u32 = 20;
-    pub const WRITE_VALUE_KEY: u32 = 24;
-    pub const WRITE_TAG_NAME: u32 = 28;
-    pub const WRITE_VALUE_NAME: u32 = 32;
-    pub const WRITE_RETAINS_JSON: u32 = 36;
-    pub const WRITE_DATE_BUFFER: u32 = 40;
-    pub const WRITE_DATE_CAPACITY: u32 = 32;
-    pub const WRITE_SIZE: u32 = WRITE_DATE_BUFFER + WRITE_DATE_CAPACITY;
 
     const _: () = {
         assert!(OMITTED_BITS == UNDEFINED_BITS + 2);
@@ -442,6 +464,46 @@ pub mod numeric {
 
         pub fn unconstrained(self) -> Self {
             if self.signed() { Self::I64 } else { Self::U64 }
+        }
+    }
+}
+
+/// Signed magnitude with higher little-endian words following the inline magnitude.
+#[repr(C)]
+pub struct Integer {
+    pub negative: u32,
+    pub extra_len: u32,
+    pub magnitude: u64,
+}
+
+/// Field offsets of [Integer] for generated code.
+pub mod bigint {
+    use super::Integer;
+    pub const NEGATIVE: u32 = core::mem::offset_of!(Integer, negative) as u32;
+    pub const EXTRA_LEN: u32 = core::mem::offset_of!(Integer, extra_len) as u32;
+    pub const MAGNITUDE: u32 = core::mem::offset_of!(Integer, magnitude) as u32;
+    pub const SIZE: u32 = core::mem::size_of::<Integer>() as u32;
+}
+
+/// A module cell: the value, then whether it is initialized and whether the collector knows it.
+pub mod cell {
+    pub const INITIALIZED: u32 = 8;
+    pub const REGISTERED: u32 = 12;
+}
+
+impl Integer {
+    pub fn is_zero(&self) -> bool {
+        self.magnitude == 0 && self.extra_len == 0
+    }
+
+    /// # Safety
+    /// The allocation must contain the declared number of trailing limbs.
+    pub unsafe fn limbs(&self) -> &[u32] {
+        unsafe {
+            core::slice::from_raw_parts(
+                core::ptr::addr_of!(self.magnitude).cast(),
+                2 + self.extra_len as usize,
+            )
         }
     }
 }

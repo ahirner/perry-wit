@@ -9,7 +9,7 @@ use pliron::{
 
 macro_rules! value_types {
     (
-        opaque { $($(#[$doc:meta])* $variant:ident $label:literal => $ty:ident($name:literal, [$($alias:literal),*]);)* }
+        opaque { $($(#[$doc:meta])* $variant:ident $label:literal => $ty:ident($name:literal, [$($alias:literal),*]) $(=> $descriptor:ident)?;)* }
         internal { $($(#[$internal_doc:meta])* $internal:ident => $internal_name:literal;)* }
         structural { $($family:ident $description:literal => $structure:ident;)* }
     ) => {
@@ -60,6 +60,13 @@ macro_rules! value_types {
             }
         }
 
+        pub(crate) fn opaque_descriptor(ctx: &Context, ty: TypeHandle) -> Option<u32> {
+            use perry_abi::layout::descriptor;
+            let ty = ty.deref(ctx);
+            $(if ty.is::<$ty>() { return Some(value_types!(@descriptor $($descriptor)?)); })*
+            None
+        }
+
         /// Whether a MIR value has an opaque or structural reference representation.
         pub fn is_reference_type(ctx: &Context, ty: TypeHandle) -> bool {
             let ty = ty.deref(ctx);
@@ -73,25 +80,28 @@ macro_rules! value_types {
             }
         }
     };
+    (@descriptor) => { descriptor::JSON_OPAQUE };
+    (@descriptor $kind:ident) => { descriptor::$kind };
 }
 
 value_types! {
     opaque {
         /// An immutable, validated UTF-8 string indexed by Unicode scalar values.
-        String "string" => StringType("perry.string", []);
+        String "string" => StringType("perry.string", []) => STRING;
+        WeakCollection "weak collection" => WeakCollectionType("perry.weak_collection", ["WeakMap", "WeakSet"]);
         /// Immutable arbitrary-precision signed integer, preserving every WIT s64/u64 value.
-        BigInt "bigint" => BigIntType("perry.bigint", []);
+        BigInt "bigint" => BigIntType("perry.bigint", []) => JSON_BIGINT;
         /// A `Uint8Array` view `{ length, data }` over bytes in the task region. Views created
         /// with `subarray` share the underlying byte buffer.
-        Bytes "Uint8Array" => BytesType("perry.bytes", ["Uint8Array"]);
+        Bytes "Uint8Array" => BytesType("perry.bytes", ["Uint8Array"]) => JSON_BYTES;
 
         Url "URL" => UrlType("perry.url", ["URL"]);
 
         SearchParams "URLSearchParams" => SearchParamsType("perry.search_params", ["URLSearchParams"]);
         /// A parsed JSON value (`JSON.parse`): a node of the JSON codec's graph, or `undefined`.
-        Json "JSON value" => JsonType("perry.json", []);
+        Json "JSON value" => JsonType("perry.json", []) => JSON_VALUE;
         /// A mutable Date object containing epoch milliseconds or NaN.
-        Date "Date" => DateType("perry.date", ["Date"]);
+        Date "Date" => DateType("perry.date", ["Date"]) => JSON_DATE;
         /// `fs.Stats` of `stat()`: the entry type and size, read through `perry.intrinsic`.
         Stats "Stats" => StatsType("perry.stats", ["Stats", "fs.Stats"]);
         /// A Fetch `Headers` list.
@@ -107,9 +117,9 @@ value_types! {
         /// A `ReadableStream<Uint8Array>` over a WIT `stream<u8>`.
         Readable "ReadableStream" => ReadableType("perry.readable", ["ReadableStream"]);
         /// A detachable `ArrayBuffer` backing mutable byte views.
-        ByteBuffer "ArrayBuffer" => ByteBufferType("perry.byte_buffer", ["ArrayBuffer"]);
+        ByteBuffer "ArrayBuffer" => ByteBufferType("perry.byte_buffer", ["ArrayBuffer"]) => JSON_BUFFER;
         /// An offset and extent over a detachable byte buffer.
-        DataView "DataView" => DataViewType("perry.data_view", ["DataView"]);
+        DataView "DataView" => DataViewType("perry.data_view", ["DataView"]) => JSON_DATA_VIEW;
         /// A `ReadableStreamBYOBReader`.
         ByobReader "ReadableStreamBYOBReader" => ByobReaderType("perry.byob_reader", ["ReadableStreamBYOBReader"]);
         /// A `ReadableStreamDefaultReader`.
@@ -131,13 +141,13 @@ value_types! {
         /// response being built.
         Incoming "IncomingRequest" => IncomingType("perry.incoming", ["__PerryIncoming"]);
         /// A caught exception (`catch (e)`): an `Error` object or a boxed thrown value.
-        Exception "Error" => ExceptionType("perry.exception", ["Error","TypeError","RangeError","ReferenceError","SyntaxError"]);
+        Exception "Error" => ExceptionType("perry.exception", ["Error","TypeError","RangeError","ReferenceError","SyntaxError"]) => EXCEPTION;
         /// A `TextEncoder`: stateless, so every instance is the same static UTF-8 encoder.
         Encoder "TextEncoder" => EncoderType("perry.encoder", ["TextEncoder"]);
         /// Stateful UTF-8 decoder with at most three pending bytes.
         Decoder "TextDecoder" => DecoderType("perry.decoder", ["TextDecoder"]);
         /// Immutable, statically compiled regular expression program.
-        Regex "RegExp" => RegexType("perry.regex", ["RegExp"]);
+        Regex "RegExp" => RegexType("perry.regex", ["RegExp"]) => JSON_REGEX;
     }
     internal {
         /// Suspended JSON serialization between replacer calls.

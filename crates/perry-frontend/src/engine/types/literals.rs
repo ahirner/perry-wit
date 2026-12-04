@@ -1,0 +1,147 @@
+//! Literal types and statically decidable JavaScript tests.
+use super::{Ty, TyKind, TypeTable};
+use crate::shapes;
+use pliron::context::Context;
+
+impl TypeTable {
+    pub(crate) fn number_literal(&mut self, n: f64) -> Ty {
+        self.intern_kind(TyKind::NumberLiteral(n.to_bits()))
+    }
+
+    pub(crate) fn boolean_literal(&mut self, value: bool) -> Ty {
+        self.intern_kind(TyKind::BooleanLiteral(value))
+    }
+
+    pub(crate) fn widened(&self, ty: Ty) -> Ty {
+        match self.kind(ty) {
+            TyKind::Literal(_) => Ty::STRING,
+            TyKind::NumberLiteral(_) => Ty::NUMBER,
+            TyKind::BooleanLiteral(_) => Ty::BOOLEAN,
+            _ => ty,
+        }
+    }
+
+    /// The truthiness (or, with `nullish`, the nullishness) of a literal type. Wider types
+    /// stay undecided: an unchecked index or field read may still produce `undefined`.
+    pub(crate) fn truth(&self, ctx: &Context, ty: Ty, nullish: bool) -> Option<bool> {
+        Some(match self.kind(ty) {
+            TyKind::Void | TyKind::Null => nullish,
+            TyKind::NumberLiteral(bits) => {
+                !nullish && f64::from_bits(bits) != 0.0 && !f64::from_bits(bits).is_nan()
+            }
+            TyKind::BooleanLiteral(value) => !nullish && value,
+            TyKind::Literal(text) => !nullish && !text.get(ctx).is_empty(),
+            _ => return None,
+        })
+    }
+
+    /// The `typeof` tag of one alternative, when its static type decides it.
+    fn typeof_tag(&self, ty: Ty) -> Option<&'static str> {
+        Some(match self.kind(self.widened(ty)) {
+            TyKind::Number | TyKind::Int32 | TyKind::Integer(_) => "number",
+            TyKind::String => "string",
+            TyKind::Boolean => "boolean",
+            TyKind::BigInt => "bigint",
+            TyKind::Symbol => "symbol",
+            TyKind::ClassConstructor(_) | TyKind::Func(_) => "function",
+            TyKind::Void => "undefined",
+            TyKind::Null
+            | TyKind::Object { .. }
+            | TyKind::Array(_)
+            | TyKind::Tuple(_)
+            | TyKind::ClassInst(_)
+            | TyKind::Regex(_) => "object",
+            _ => return None,
+        })
+    }
+
+    /// `typeof` of a value of `ty`: the union of its possible tags as literal types, so a
+    /// specialized instance can decide kind tests, or `string` when a tag is unknown.
+    pub(crate) fn typeof_result(&mut self, ctx: &Context, ty: Ty) -> Ty {
+        let tags: Option<Vec<&'static str>> = self
+            .alternatives(&ty)
+            .iter()
+            .map(|&alternative| self.typeof_tag(alternative))
+            .collect();
+        match tags {
+            Some(tags) if !tags.is_empty() => tags.into_iter().fold(Ty::BOTTOM, |result, tag| {
+                let tag = self.literal(ctx, tag);
+                self.join(result, tag)
+            }),
+            _ => Ty::STRING,
+        }
+    }
+
+    /// `Array.isArray` of a value of `ty`, when every alternative decides it alike.
+    pub(crate) fn is_array_test(&self, ty: Ty) -> Option<bool> {
+        let mut answers = self.alternatives(&ty).iter().map(|&t| match self.kind(t) {
+            TyKind::Array(_) | TyKind::Tuple(_) => Some(true),
+            TyKind::Cell { kind, .. } if kind.is_array() => Some(true),
+            _ => self.typeof_tag(t).map(|_| false),
+        });
+        let first = answers.next()??;
+        answers.all(|answer| answer == Some(first)).then_some(first)
+    }
+
+    /// The outcome of comparing two literal types, when both sides are known.
+    pub(crate) fn compare_literals(
+        &self,
+        op: perry_hir::ir::CompareOp,
+        left: Ty,
+        right: Ty,
+    ) -> Option<bool> {
+        use perry_hir::ir::CompareOp::*;
+        let numbers = || match (self.kind(left), self.kind(right)) {
+            (TyKind::NumberLiteral(a), TyKind::NumberLiteral(b)) => {
+                Some((f64::from_bits(a), f64::from_bits(b)))
+            }
+            _ => None,
+        };
+        match op {
+            Eq | LooseEq | Ne | LooseNe => self
+                .literal_sets_equal(left, right, matches!(op, LooseEq | LooseNe))
+                .map(|equal| equal == matches!(op, Eq | LooseEq)),
+            Lt => numbers().map(|(a, b)| a < b),
+            Le => numbers().map(|(a, b)| a <= b),
+            Gt => numbers().map(|(a, b)| a > b),
+            Ge => numbers().map(|(a, b)| a >= b),
+        }
+    }
+
+    /// Equality of literal types or unions of literal types, when it is decided: no pair
+    /// can be equal, or both sides are the same single literal.
+    fn literal_sets_equal(&self, left: Ty, right: Ty, loose: bool) -> Option<bool> {
+        let (lefts, rights) = (self.alternatives(&left), self.alternatives(&right));
+        let mut equal = false;
+        for &l in lefts {
+            for &r in rights {
+                equal |=
+                    (loose && matches!(l, Ty::NULL | Ty::VOID) && matches!(r, Ty::NULL | Ty::VOID))
+                        || self.literal_equal(l, r)?;
+            }
+        }
+        match (equal, lefts, rights) {
+            (false, _, _) => Some(false),
+            (true, [_], [_]) => Some(true),
+            _ => None,
+        }
+    }
+
+    fn literal_equal(&self, left: Ty, right: Ty) -> Option<bool> {
+        Some(match (self.kind(left), self.kind(right)) {
+            (TyKind::Void | TyKind::Null, TyKind::Void | TyKind::Null) => left == right,
+            (TyKind::Null | TyKind::Void, TyKind::Func(_))
+            | (TyKind::Func(_), TyKind::Null | TyKind::Void) => false,
+            (TyKind::NumberLiteral(a), TyKind::NumberLiteral(b)) => {
+                f64::from_bits(a) == f64::from_bits(b)
+            }
+            (TyKind::BooleanLiteral(a), TyKind::BooleanLiteral(b)) => a == b,
+            (TyKind::Literal(a), TyKind::Literal(b)) => a == b,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn literal(&mut self, ctx: &Context, value: &str) -> Ty {
+        self.intern_kind(TyKind::Literal(shapes::TypeName::new(ctx, value.into())))
+    }
+}

@@ -20,8 +20,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn url_string(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
-        let value = self.expression(ctx, expr)?;
-        let value = self.defined(ctx, value)?;
+        let value = self.defined_operand(ctx, expr)?;
         match kind(ctx, value)? {
             Kind::String => Ok(value),
             Kind::Url => self.url_field(ctx, value, "href"),

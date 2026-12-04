@@ -1,6 +1,6 @@
 [package]
 name = "perry-wit"
-version = "0.2.3"
+version = "0.3.0"
 edition = "2024"
 default-run = "perry-wit"
 description = "Compile TypeScript into WASI 0.2 and 0.3 WebAssembly components"
@@ -41,6 +41,7 @@ perry-abi = { path = "runtime/abi" }
 perry-contract = { path = "crates/perry-contract" }
 perry-frontend = { path = "crates/perry-frontend" }
 perry-hir = { git = "https://github.com/PerryTS/perry", rev = "1b63a1b5b4d13b219fab16119872c4317d4fbd5c" }
+perry-transform = { git = "https://github.com/PerryTS/perry", rev = "1b63a1b5b4d13b219fab16119872c4317d4fbd5c" }
 perry-mir = { path = "crates/perry-mir" }
 perry-wit-diagnostics = { path = "crates/perry-diagnostics" }
 perry-parser = { git = "https://github.com/PerryTS/perry", rev = "1b63a1b5b4d13b219fab16119872c4317d4fbd5c" }
@@ -110,5 +111,4 @@ wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "fs", "io-util"] }
 tempfile.workspace = true
-perry-json = { path = "runtime/json" }
 wasmprinter.workspace = true
