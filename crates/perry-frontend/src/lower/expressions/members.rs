@@ -246,22 +246,32 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mut args = operands.to_vec();
         args.push(self.boolean(ctx, true));
         let value = self.intrinsic(ctx, access, args);
-        let setter = self.boolean(ctx, assigned.is_some());
+        let value = self.resolve_accessor(ctx, value, object, assigned.map(|v| (v, v)))?;
+        self.emit(ReturnOp::new(ctx, vec![value]), ctx);
+        Ok(())
+    }
+
+    pub(in crate::lower) fn resolve_accessor(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        receiver: Value,
+        write: Option<(Value, Value)>,
+    ) -> Result<Value> {
+        let setter = self.boolean(ctx, write.is_some());
         let accessor = self.intrinsic(ctx, Intrinsic::JsonAccessor, vec![value, setter]);
         let present = self.truthy(ctx, accessor)?;
-        let value = self.choose(
+        self.choose(
             ctx,
             JsonType::get(ctx).into(),
             present,
             |b, ctx| {
-                let args = b.packed_values(ctx, assigned.as_slice());
-                let result = b.dispatch_packed(ctx, accessor, Some(object), args, false)?;
-                Ok(assigned.unwrap_or(result))
+                let args = b.packed_values(ctx, write.map(|(argument, _)| argument).as_slice());
+                let result = b.dispatch_packed(ctx, accessor, Some(receiver), args, false)?;
+                Ok(write.map_or(result, |(_, success)| success))
             },
             |_, _| Ok(value),
-        )?;
-        self.emit(ReturnOp::new(ctx, vec![value]), ctx);
-        Ok(())
+        )
     }
 
     pub(in crate::lower) fn named_property(

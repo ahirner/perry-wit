@@ -36,37 +36,25 @@ pub(super) fn preserve_arguments(
             || matches!(&member.prop, ast::MemberProp::Computed(k) if matches!(k.expr.as_ref(), ast::Expr::Lit(ast::Lit::Str(s)) if s.value == "set")))
         && call.args.iter().all(|arg| arg.spread.is_none())
     {
-        // ReflectSet uses Undefined for an omitted receiver and drops trailing arguments.
+        // Perry represents omission as Undefined and drops arguments beyond the fourth.
         if call.args.len() > 3 {
             let span = call.span;
-            let zero = || {
-                Box::new(ast::Expr::Lit(ast::Lit::Num(ast::Number {
+            let mut rest = call.args.split_off(3);
+            let receiver: ast::Expr = if rest.len() == 1 {
+                ast::SeqExpr {
                     span,
-                    value: 0.0,
-                    raw: None,
-                })))
-            };
-            let receiver = if call.args.len() == 4 {
-                ast::Expr::Seq(ast::SeqExpr {
-                    span,
-                    exprs: vec![zero(), call.args.pop().unwrap().expr],
-                })
-            } else {
-                let values = ast::ArrayLit {
-                    span,
-                    elems: call.args.drain(3..).map(Some).collect(),
-                };
-                ast::MemberExpr {
-                    span,
-                    obj: Box::new(values.into()),
-                    prop: ast::MemberProp::Computed(ast::ComputedPropName { span, expr: zero() }),
+                    exprs: vec![Box::new(0.0.into()), rest.pop().unwrap().expr],
                 }
                 .into()
+            } else {
+                ast::ArrayLit {
+                    span,
+                    elems: rest.into_iter().map(Some).collect(),
+                }
+                .computed_member(ast::Expr::from(0.0))
+                .into()
             };
-            call.args.push(ast::ExprOrSpread {
-                spread: None,
-                expr: Box::new(receiver),
-            });
+            call.args.push(receiver.as_arg());
         }
         return;
     }

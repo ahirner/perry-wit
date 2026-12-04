@@ -238,20 +238,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Intrinsic::JsonReflectSet,
                     vec![target, key, value, receiver],
                 );
-                let write = self.boolean(ctx, true);
-                let setter = self.intrinsic(ctx, Intrinsic::JsonAccessor, vec![result, write]);
-                let has_setter = self.truthy(ctx, setter)?;
-                self.choose(
-                    ctx,
-                    write.get_type(ctx),
-                    has_setter,
-                    |b, ctx| {
-                        let packed = b.packed_values(ctx, &[value]);
-                        b.dispatch_packed(ctx, setter, Some(receiver), packed, false)?;
-                        Ok(write)
-                    },
-                    |b, ctx| b.truthy(ctx, result),
-                )?
+                let success = self.boolean(ctx, true);
+                let success = self.box_json(ctx, success);
+                let result =
+                    self.resolve_accessor(ctx, result, receiver, Some((value, success)))?;
+                self.truthy(ctx, result)?
             }
             Expr::ObjectFreeze(value) => {
                 let value = self.expression_with(ctx, value, expected)?;
