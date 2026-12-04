@@ -44,13 +44,11 @@ impl<'h> ModuleIndex<'h> {
         scan: &mut ScanCtx<'h, '_>,
         stmts: &'h [Stmt],
         owner: TemplateId,
-    ) -> u8 {
-        use crate::completion::*;
+    ) {
         let start = self.expressions.end();
         let module_root = owner == TemplateId::INIT && std::ptr::eq(stmts, self.view(owner).body);
-        let mut exits = FALLTHROUGH;
         for stmt in stmts {
-            let next = match stmt {
+            match stmt {
                 Stmt::Let {
                     id,
                     ty,
@@ -86,26 +84,12 @@ impl<'h> ModuleIndex<'h> {
                         self.scan_expr(scan, init, owner);
                     }
                     scan.defined_locals.insert(*id as usize);
-                    FALLTHROUGH
                 }
                 Stmt::Return(Some(val), _) => {
                     if matches!(val, Expr::Array(items, _) if items.is_empty()) {
                         self.returns_empty_list.insert(owner.index());
                     }
                     self.scan_expr(scan, val, owner);
-                    if matches!(val, Expr::Undefined) {
-                        RETURN | EMPTY_RETURN
-                    } else {
-                        RETURN
-                    }
-                }
-                Stmt::Return(None, _) => RETURN | EMPTY_RETURN,
-                Stmt::Break => BREAK,
-                Stmt::Continue => CONTINUE,
-                Stmt::LabeledBreak(_) | Stmt::LabeledContinue(_) => LABELLED,
-                Stmt::Throw(value) => {
-                    self.scan_expr(scan, value, owner);
-                    RETURN
                 }
                 _ if let Some(branch) = self.locals.dense_statements(stmt) => {
                     self.scan_stmts(scan, branch, owner)
@@ -116,21 +100,15 @@ impl<'h> ModuleIndex<'h> {
                     else_branch,
                 } => {
                     self.expressions.control(condition);
-                    let test = self.scan_test(scan, condition, owner);
-                    let then_exits = self.scan_stmts(scan, then_branch, owner);
-                    let else_exits = else_branch
-                        .as_ref()
-                        .map_or(FALLTHROUGH, |b| self.scan_stmts(scan, b, owner));
-                    let arms = [then_exits, else_exits].map(|exits| exits & FALLTHROUGH != 0);
-                    self.arms.set(test, arms);
-                    then_exits | else_exits
+                    self.scan_test(scan, condition, owner);
+                    self.scan_stmts(scan, then_branch, owner);
+                    if let Some(else_branch) = else_branch {
+                        self.scan_stmts(scan, else_branch, owner);
+                    }
                 }
                 Stmt::While { condition, body } | Stmt::DoWhile { condition, body } => {
                     self.scan_test(scan, condition, owner);
-                    loop_exits(
-                        self.scan_stmts(scan, body, owner),
-                        matches!(condition, Expr::Bool(true)),
-                    )
+                    self.scan_stmts(scan, body, owner);
                 }
                 Stmt::For {
                     init,
@@ -138,29 +116,21 @@ impl<'h> ModuleIndex<'h> {
                     update,
                     body,
                 } => {
-                    if let Some(i) = init {
-                        self.scan_stmts(scan, std::slice::from_ref(i), owner);
+                    if let Some(init) = init {
+                        self.scan_stmts(scan, std::slice::from_ref(init), owner);
                     }
-                    if let Some(c) = condition {
-                        self.scan_test(scan, c, owner);
+                    for test in condition.iter().chain(update) {
+                        self.scan_test(scan, test, owner);
                     }
-                    if let Some(u) = update {
-                        self.scan_test(scan, u, owner);
-                    }
-                    let infinite = self.locals.for_of(init.as_deref()).is_none()
-                        && condition
-                            .as_ref()
-                            .is_none_or(|c| matches!(c, Expr::Bool(true)));
-                    loop_exits(self.scan_stmts(scan, body, owner), infinite)
+                    self.scan_stmts(scan, body, owner);
                 }
                 Stmt::Try {
                     body,
                     catch,
                     finally,
-                    byte_offset,
                     ..
                 } => {
-                    let mut exits = self.scan_stmts(scan, body, owner);
+                    self.scan_stmts(scan, body, owner);
                     if let Some(catch) = catch {
                         if let Some((id, _)) = &catch.param {
                             let err_ty = scan.types.named(scan.ctx, "Error");
@@ -171,17 +141,11 @@ impl<'h> ModuleIndex<'h> {
                                 hir_compat::declaration_flags(scan.declarations, *id),
                             );
                         }
-                        let caught = self.scan_stmts(scan, &catch.body, owner);
-                        // Perry's using finalizer rethrows the completion saved by this catch.
-                        if finally.is_none() || !scan.declarations.using_sites.contains(byte_offset)
-                        {
-                            exits |= caught;
-                        }
+                        self.scan_stmts(scan, &catch.body, owner);
                     }
-                    let cleanup = finally
-                        .as_ref()
-                        .map_or(FALLTHROUGH, |f| self.scan_stmts(scan, f, owner));
-                    sequence(cleanup, exits)
+                    if let Some(finally) = finally {
+                        self.scan_stmts(scan, finally, owner);
+                    }
                 }
                 Stmt::Switch {
                     discriminant,
@@ -197,39 +161,27 @@ impl<'h> ModuleIndex<'h> {
                         }
                     }
                     self.scan_expr(scan, discriminant, owner);
-                    let mut branches = FALLTHROUGH;
-                    let mut has_default = false;
                     for case in cases {
-                        has_default |= case.test.is_none();
-                        if let Some(t) = &case.test {
-                            self.expressions.control(t);
-                            self.scan_expr(scan, t, owner);
+                        if let Some(test) = &case.test {
+                            self.expressions.control(test);
+                            self.scan_expr(scan, test, owner);
                         }
-                        branches =
-                            (branches & !FALLTHROUGH) | self.scan_stmts(scan, &case.body, owner);
+                        self.scan_stmts(scan, &case.body, owner);
                     }
-                    if !has_default || branches & BREAK != 0 {
-                        branches |= FALLTHROUGH;
-                    }
-                    branches & !BREAK
                 }
                 Stmt::Labeled { body, .. } => {
-                    FALLTHROUGH
-                        | (self.scan_stmts(scan, std::slice::from_ref(body), owner) & EMPTY_RETURN)
+                    self.scan_stmts(scan, std::slice::from_ref(body), owner)
                 }
                 Stmt::ReleaseBoxes(ids) => {
                     self.external_uses.extend(ids.iter().map(|&id| (owner, id)));
-                    FALLTHROUGH
                 }
                 other => {
                     stmt_any_expr(other, &mut |e| {
                         self.scan_expr(scan, e, owner);
                         false
                     });
-                    FALLTHROUGH
                 }
-            };
-            exits = sequence(exits, next);
+            }
         }
         if !stmts.is_empty() {
             self.locals.index_elements(stmts, |index, position| {
@@ -241,21 +193,14 @@ impl<'h> ModuleIndex<'h> {
                 .bodies
                 .push(((stmts.as_ptr(), stmts.len()), region));
         }
-        exits
     }
 
-    fn scan_test(
-        &mut self,
-        scan: &mut ScanCtx<'h, '_>,
-        expr: &'h Expr,
-        owner: TemplateId,
-    ) -> ExprIdx {
+    fn scan_test(&mut self, scan: &mut ScanCtx<'h, '_>, expr: &'h Expr, owner: TemplateId) {
         let start = self.expressions.end();
         self.scan_expr(scan, expr, owner);
         let region = self.record_region(owner, start);
         let site = self.expressions.register(expr);
         self.regions.tests.set(site, region);
-        site
     }
 
     pub(super) fn scan_expr(
@@ -487,7 +432,7 @@ impl<'h> ModuleIndex<'h> {
                     scan.pending_captures.push((cap, true, forward));
                 }
                 self.scan_params(scan, params, tid);
-                self.layouts[tid].exits = self.scan_stmts(scan, body, tid);
+                self.scan_stmts(scan, body, tid);
                 let lexical_this = *captures_this || (*is_arrow && self.views[tid].uses_this);
                 self.views[tid].captures_this = lexical_this;
                 self.views[owner].uses_this |= lexical_this;

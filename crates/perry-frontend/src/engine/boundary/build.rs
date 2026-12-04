@@ -50,7 +50,7 @@ impl<'h> ModuleIndex<'h> {
             defined_locals: BitSet::default(),
             pending_captures: Vec::new(),
         };
-        idx.layouts[init_tid].exits = idx.scan_stmts(&mut scan, &bodies.init, init_tid);
+        idx.scan_stmts(&mut scan, &bodies.init, init_tid);
 
         for f in &bodies.functions {
             idx.register_member(

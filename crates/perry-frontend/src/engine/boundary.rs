@@ -7,7 +7,6 @@ use super::types::{
     BindingSpan, CaptureSpan, ClassId, Idx, IdxVec, LocId, LocalIdx, LocalInfo, LocalStorage, Pool,
     RegionId, TemplateId, Ty, TypeTable,
 };
-use crate::completion::FALLTHROUGH;
 use crate::hir_compat;
 use crate::source::{CallerKind, MemberKind};
 use perry_hir::{
@@ -274,8 +273,6 @@ struct TemplateLayout {
     references: CaptureSpan,
     activation_slots: u32,
     closure_owner: Option<TemplateId>,
-    /// How the body can complete, as [`crate::completion`] flags.
-    exits: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -327,8 +324,6 @@ impl Regions {
 pub(crate) struct ModuleIndex<'h> {
     pub(super) regions: Regions,
     pub(super) source_regions: IdxVec<RegionId, SourceRegion>,
-    /// Whether each arm of an `if` statement falls through, by the statement's condition.
-    arms: SiteRows<[bool; 2]>,
     pub(super) type_slots: HashMap<(GenericOwner, crate::shapes::TypeName), usize>,
     external_uses: Vec<(TemplateId, LocalId)>,
     pub(super) expressions: super::plans::Expressions<'h>,
@@ -462,10 +457,7 @@ impl<'h> ModuleIndex<'h> {
             .last()
             .filter(|hidden| hidden.arguments_object.is_some())
             .map(|hidden| hidden.id);
-        self.layouts.push(TemplateLayout {
-            exits: FALLTHROUGH,
-            ..TemplateLayout::default()
-        });
+        self.layouts.push(TemplateLayout::default());
         self.views.push(view)
     }
 
@@ -498,7 +490,7 @@ impl<'h> ModuleIndex<'h> {
         ));
         self.set_func_template(func.id, tid);
         self.scan_params(scan, &func.params, tid);
-        self.layouts[tid].exits = self.scan_stmts(scan, self.view(tid).body, tid);
+        self.scan_stmts(scan, self.view(tid).body, tid);
         tid
     }
 
@@ -541,23 +533,6 @@ impl<'h> ModuleIndex<'h> {
         self.local_idx(param.id).ok_or_else(|| {
             perry_wit_diagnostics::internal!("missing indexed parameter {}", param.name)
         })
-    }
-
-    /// Whether the body of `template` can complete in one of the `mask` ways.
-    pub(super) fn has_exit(&self, template: TemplateId, mask: u8) -> bool {
-        self.layouts[template].exits & mask != 0
-    }
-
-    /// Whether each arm of the `if` statement testing `condition` falls through.
-    pub(super) fn arms_fall_through(
-        &self,
-        condition: &Expr,
-    ) -> perry_wit_diagnostics::Result<[bool; 2]> {
-        self.expressions
-            .index(condition)
-            .and_then(|site| self.arms.get(site))
-            .copied()
-            .ok_or_else(|| perry_wit_diagnostics::internal!("unindexed if statement"))
     }
 }
 

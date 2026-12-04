@@ -387,7 +387,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.jump(ctx, if body_first { entered } else { header });
         self.switch_to(header);
         let test = match condition {
-            LoopCondition::Before(None | Some(Expr::Bool(true))) => None,
+            LoopCondition::Before(None | Some(Expr::Bool(true)))
+            | LoopCondition::After(Expr::Bool(true)) => None,
             LoopCondition::Before(Some(condition)) | LoopCondition::After(condition) => {
                 Some(self.condition(ctx, condition)?)
             }
