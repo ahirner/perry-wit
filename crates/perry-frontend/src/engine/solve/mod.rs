@@ -15,6 +15,7 @@ mod instances;
 mod ir;
 mod members;
 mod methods;
+pub(crate) use methods::MethodMember;
 mod promises;
 mod writes;
 use super::BitSet;

@@ -177,22 +177,44 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
+    pub(in crate::lower) fn check_member_read(
+        stored: Option<crate::engine::solve::SiteResolution>,
+        access: Option<crate::engine::solve::SiteResolution>,
+    ) {
+        use crate::engine::solve::SiteResolution::*;
+        debug_assert!(
+            match (stored, access) {
+                (None, None) | (Some(Cell(_)), None) => true,
+                (Some(DynamicMember(a)), Some(DynamicMember(b))) => a == b,
+                (Some(ReadMember(a)), Some(ReadMember(b))) => a == b,
+                _ => false,
+            },
+            "final member access differs: {stored:?} vs {access:?}"
+        );
+    }
+
     pub(in crate::lower) fn read_member(
         &mut self,
         ctx: &mut Context,
         object: &'s Expr,
         value: Value,
         key: hir_compat::MemberKey<'s>,
-        getter: Option<InstanceId>,
+        access: Option<crate::engine::solve::SiteResolution>,
+        required: bool,
     ) -> Result<Option<Value>> {
-        let result = if let Some(getter) = getter {
+        use crate::engine::solve::SiteResolution::{DynamicMember, ReadMember};
+        if matches!(access, Some(DynamicMember(_))) {
+            let key = self.member_key(ctx, key)?;
+            return self.dynamic_property(ctx, value, key, None).map(Some);
+        }
+        let result = if let Some(ReadMember(getter)) = access {
             let receiver = self.defined(ctx, value)?;
             self.call_values(
                 ctx,
                 self.signatures.solved.instance(getter)?,
                 std::iter::once(receiver),
             )
-        } else {
+        } else if required {
             match key {
                 hir_compat::MemberKey::Named(name, offset) => {
                     self.property_of_value(ctx, object, value, name, offset)
@@ -200,6 +222,18 @@ impl<'s> FunctionBuilder<'s, '_> {
                 hir_compat::MemberKey::Computed(index, _) => self.index_get(ctx, value, index),
             }
             .map(Some)
+        } else {
+            if let hir_compat::MemberKey::Computed(index, _) = key
+                && !self
+                    .shapes
+                    .specialization
+                    .index
+                    .expressions
+                    .is_dispose_key(index)
+            {
+                self.effect(ctx, index)?;
+            }
+            Ok(None)
         };
         result.map_err(|e| self.shapes.annotate_member(e, key.offset()))
     }

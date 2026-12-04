@@ -563,8 +563,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         expr: &'h Expr,
         argument: bool,
     ) -> Result<Option<Ty>> {
-        if matches!(expr, Expr::LocalGet(_) | Expr::Null | Expr::Undefined) {
-            return self.eval_expr(s, expr).map(Some);
+        match expr {
+            Expr::LocalGet(id) => return self.eval_local_get(s, *id).map(Some),
+            Expr::Undefined => return Ok(Some(Ty::VOID)),
+            Expr::Null => return Ok(Some(Ty::NULL)),
+            _ => {}
         }
         let literal = self.literal_type(expr);
         Ok(if argument {
@@ -647,12 +650,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             if let crate::source::Callee::Value(member) = call.callee
                 && hir_compat::member(member).is_some()
-                && (target == CallTarget::ThrowTypeError
-                    || matches!(target.callee(), Some(FunctionTarget::Boxed(_))))
+                && let Some(access) = target.dynamic_read()
             {
                 self.site_mut(s.inst, member)?
                     .resolution
-                    .get_or_insert(SiteResolution::DynamicMember(None));
+                    .get_or_insert(access);
             }
             self.record_site(s.inst, call.site, SiteResolution::Call(target));
         }

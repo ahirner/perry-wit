@@ -46,7 +46,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         })
     }
 
-    fn evaluate_fact<R>(
+    pub(in crate::lower) fn evaluate_fact<R>(
         &mut self,
         ctx: &Context,
         evaluate: impl FnOnce(&mut Solver<'s, '_>, &mut EvalState<'s>) -> Result<R>,
@@ -62,7 +62,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
-    fn value_with_type(
+    pub(in crate::lower) fn value_with_type(
         &mut self,
         ctx: &mut Context,
         expr: &'s Expr,

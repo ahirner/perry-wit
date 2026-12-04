@@ -193,18 +193,21 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .load_local(ctx, self.shapes.static_field(object, class, property)?)
                     .map(Operand::emitted);
             }
-            let receiver = self
-                .expression(ctx, object)
+            let (receiver_ty, receiver) = self
+                .value_with_type(ctx, object, None, false)
                 .map_err(|e| self.shapes.annotate_member(e, key.offset()))?;
-            if matches!(site, Some(DynamicMember(_))) {
-                let key = self.member_key(ctx, key)?;
-                return self
-                    .dynamic_property(ctx, receiver, key, None)
-                    .map(Operand::emitted);
-            }
-            return self
-                .read_member(ctx, object, receiver, key, get)
-                .map(Operand::emitted);
+            let (ty, access) = match (key, receiver_ty) {
+                (hir_compat::MemberKey::Named(name, offset), Some(ty)) => {
+                    let (ty, access) = self.evaluate_fact(ctx, |solver, state| {
+                        solver.property_read(state, object, name, offset, ty)
+                    })?;
+                    Self::check_member_read(site, access);
+                    (Some(ty), access)
+                }
+                _ => (None, site),
+            };
+            let value = self.read_member(ctx, object, receiver, key, access, true)?;
+            return Ok(Operand { ty, value });
         }
         if let Some((object, key, value)) = hir_compat::member_assignment(expr) {
             if matches!(site, Some(DynamicMember(_))) {
@@ -300,10 +303,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.boxed_function(ctx, arm, identity, module_function)?
             }
             (ObjectSpread(ty), Expr::ObjectSpread { parts }) => {
-                self.object_spread(ctx, parts, expected, Some(ty))?
+                let value = self.object_spread(ctx, parts, expected, Some(ty))?;
+                return Ok(Operand {
+                    ty: Some(ty),
+                    value: Some(value),
+                });
             }
             (BranchResult(ty) | TypedArray(ty), _) => {
-                let ty = match expected {
+                let carrier = match expected {
                     Some(ty)
                         if matches!(
                             Kind::of(ctx, present_type(ctx, ty)),
@@ -314,7 +321,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     }
                     _ => self.shapes.resolved_binding(ty)?.carrier,
                 };
-                return self.source_operand(ctx, expr, Some(ty), required);
+                let mut operand = self.source_operand(ctx, expr, Some(carrier), required)?;
+                operand.ty = Some(ty);
+                return Ok(operand);
             }
             (Call(_), Expr::NewDynamic { callee, args, .. }) => {
                 let callee = self.dynamic_operand(ctx, callee)?;
@@ -323,7 +332,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             (Call(target), call) => {
                 let call = crate::source::SourceCall::of(call)
                     .ok_or_else(|| internal!("solved call requires a call expression"))?;
-                return self.invoke_site(ctx, target, call).map(Operand::emitted);
+                let ty = target.result(&self.shapes.specialization.solved.state);
+                let value = self.invoke_site(ctx, target, call)?;
+                return Ok(Operand {
+                    ty: Some(ty),
+                    value,
+                });
             }
             (
                 PromiseNew {
@@ -334,8 +348,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Expr::New { args, .. },
             ) => self.new_promise(ctx, value_loc, executor, args)?,
             (CollectionNew(ty), _) => {
-                let ty = self.shapes.resolved_binding(ty)?.carrier;
-                return self.source_operand(ctx, expr, Some(ty), required);
+                let carrier = self.shapes.resolved_binding(ty)?.carrier;
+                let mut operand = self.source_operand(ctx, expr, Some(carrier), required)?;
+                operand.ty = Some(ty);
+                return Ok(operand);
             }
             (PromiseReaction { helper, .. }, Expr::Call { callee, args, .. })
                 if let Some((receiver, _)) = hir_compat::member(callee) =>

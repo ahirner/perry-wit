@@ -146,6 +146,25 @@ impl CallTarget {
         }
     }
 
+    pub(crate) fn dynamic_read(self) -> Option<SiteResolution> {
+        (self == Self::ThrowTypeError || matches!(self.callee(), Some(FunctionTarget::Boxed(_))))
+            .then_some(SiteResolution::DynamicMember(None))
+    }
+
+    pub(crate) fn result(self, state: &super::Inference) -> Ty {
+        match self.callee() {
+            None => Ty::NEVER,
+            Some(FunctionTarget::Boxed(_)) => Ty::DYNAMIC,
+            Some(FunctionTarget::Direct(id) | FunctionTarget::Closure(id)) => {
+                state.facts[state.instances[id].return_loc]
+            }
+            Some(FunctionTarget::Dispatcher(id)) => match state.helpers[id].spec {
+                HelperSpec::Dispatcher { result, .. } => result,
+                _ => unreachable!("call dispatcher must have a dispatcher signature"),
+            },
+        }
+    }
+
     pub(crate) fn needs_receiver(self) -> bool {
         matches!(self, Self::Method(_))
     }

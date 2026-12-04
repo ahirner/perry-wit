@@ -2,6 +2,11 @@
 use super::*;
 use crate::methods::{Method, MethodResult};
 
+pub(crate) enum MethodMember {
+    Prototype(ClassInstId, TemplateId),
+    Property(Option<Ty>, Option<SiteResolution>),
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Builtin {
     Method(Method),
@@ -115,6 +120,49 @@ impl<'h, 'a> Solver<'h, 'a> {
         kind
     }
 
+    pub(crate) fn method_receiver(&mut self, obj_ty: Ty) -> Ty {
+        let (present, abs) = self.types.strip_nullish(obj_ty);
+        if self.types.kind(present).nominal().is_some()
+            && let Some(array) =
+                crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                    .structure(present)
+            && matches!(self.types.kind(array), TyKind::Array(_))
+        {
+            self.types.with_absences(array, abs)
+        } else {
+            obj_ty
+        }
+    }
+
+    pub(crate) fn method_member(
+        &mut self,
+        s: &EvalState<'h>,
+        receiver: Ty,
+        callee: &'h Expr,
+        name: &str,
+        offset: u32,
+    ) -> Result<MethodMember> {
+        let stripped = self.types.strip_nullish(receiver).0;
+        let class = self.resolve_class_inst(s.inst, stripped, offset)?;
+        if let Some(class) = class
+            && let Some(method) = self.index.prototype_member(
+                self.state.class_insts[class].class,
+                name,
+                MemberKind::Method,
+            )
+        {
+            return Ok(MethodMember::Prototype(class, method));
+        }
+        let (ty, access) = self.member_read(
+            s.inst,
+            stripped,
+            name,
+            class,
+            callee.byte_offset().unwrap_or_default(),
+        )?;
+        Ok(MethodMember::Property(ty, access))
+    }
+
     pub(super) fn eval_method_call(
         &mut self,
         s: &mut EvalState<'h>,
@@ -160,17 +208,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let obj_ty = self.eval_expr(s, object)?;
-        let (present, abs) = self.types.strip_nullish(obj_ty);
-        let obj_ty = if self.types.kind(present).nominal().is_some()
-            && let Some(array) =
-                crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-                    .structure(present)
-            && matches!(self.types.kind(array), TyKind::Array(_))
-        {
-            self.types.with_absences(array, abs)
-        } else {
-            obj_ty
-        };
+        let obj_ty = self.method_receiver(obj_ty);
         if obj_ty == Ty::BOTTOM {
             self.call_argument_types(s, call.args)?;
             return Ok(Ty::BOTTOM);
@@ -318,18 +356,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             self.check_host_arguments(s, name, &arg_tys, byte_offset)?;
         }
-        let class = self.resolve_class_inst(s.inst, stripped, byte_offset)?;
-        if let Some(cinst_id) = class
-            && let Some(method_tid) = self.index.prototype_member(
-                self.state.class_insts[cinst_id].class,
-                name,
-                MemberKind::Method,
-            )
-        {
-            return self.class_call(s.inst, call, method_tid, Some(cinst_id), &arg_tys);
+        let (ty, access) = match self.method_member(s, obj_ty, callee, name, byte_offset)? {
+            MethodMember::Prototype(class, method) => {
+                return self.class_call(s.inst, call, method, Some(class), &arg_tys);
+            }
+            MethodMember::Property(ty, access) => (ty, access),
+        };
+        if let Some(access) = access {
+            self.record_site(s.inst, callee, access);
         }
-
-        if let Some(ty) = self.member_type(s.inst, callee, stripped, name, class)?
+        if let Some(ty) = ty
             && ((ty == Ty::DYNAMIC && !matches!(builtin, Some(Builtin::Method(_))))
                 || self.types.has_func(ty))
         {

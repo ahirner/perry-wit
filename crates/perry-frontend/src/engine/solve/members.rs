@@ -461,23 +461,36 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(self.read_static_field(s.inst, object));
         }
-        if matches!(object, Expr::ClassRef(_)) {
-            let constructor = self.eval_expr(s, object)?;
-            self.make_dynamic(constructor);
-            self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
-            return Ok(Ty::DYNAMIC);
-        }
+        let receiver = self.eval_expr(s, object)?;
         if self
             .index
             .view(self.state.instances[s.inst].template)
             .argument_count(site)
             .is_some()
         {
-            return self.eval_expr(s, object);
+            return Ok(receiver);
         }
-        let mut obj_ty = self.eval_expr(s, object)?;
+        let (ty, access) = self.property_read(s, object, property, byte_offset, receiver)?;
+        if let Some(access) = access {
+            self.record_site(s.inst, site, access);
+        }
+        Ok(ty)
+    }
+
+    pub(crate) fn property_read(
+        &mut self,
+        s: &EvalState<'h>,
+        object: &'h Expr,
+        property: &str,
+        byte_offset: u32,
+        mut obj_ty: Ty,
+    ) -> Result<(Ty, Option<SiteResolution>)> {
+        if matches!(object, Expr::ClassRef(_)) {
+            self.make_dynamic(obj_ty);
+            return Ok((Ty::DYNAMIC, Some(SiteResolution::DynamicMember(None))));
+        }
         if obj_ty == Ty::BOTTOM {
-            return Ok(Ty::BOTTOM);
+            return Ok((Ty::BOTTOM, None));
         }
         let (stripped, _) = self.types.strip_nullish(obj_ty);
         self.check_timer_member(stripped, byte_offset)?;
@@ -503,23 +516,24 @@ impl<'h, 'a> Solver<'h, 'a> {
             && let Some(path) = crate::narrowing::path(object)
             && let Some(payload) = self.guarded_payload(s, &path, stripped)
         {
-            return Ok(payload);
+            return Ok((payload, None));
         }
         let class = self.resolve_class_inst(s.inst, stripped, byte_offset)?;
-        if let Some(ty) = self.member_type(s.inst, site, stripped, property, class)? {
-            return Ok(ty);
+        let (ty, mut access) = self.member_read(s.inst, stripped, property, class, byte_offset)?;
+        if let Some(ty) = ty {
+            return Ok((ty, access));
         }
         if self.types.closed_record(stripped).is_some() {
             if self.hir.locations.is_pattern_key(byte_offset) {
-                return Ok(Ty::VOID);
+                return Ok((Ty::VOID, access));
             }
             if matches!(object, Expr::LocalGet(id) if self.index.local_idx(*id).is_some_and(|i| self.index.locals.rows[i].flags.contains(LocalFlags::PARAM)))
             {
-                self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+                access = Some(SiteResolution::DynamicMember(None));
             }
-            return Ok(Ty::DYNAMIC);
+            return Ok((Ty::DYNAMIC, access));
         }
-        Ok(Ty::OPEN)
+        Ok((Ty::OPEN, access))
     }
 
     fn guarded_payload(
@@ -561,8 +575,30 @@ impl<'h, 'a> Solver<'h, 'a> {
         property: &str,
         class: Option<ClassInstId>,
     ) -> Result<Option<Ty>> {
+        let (ty, access) = self.member_read(
+            inst,
+            stripped,
+            property,
+            class,
+            site.byte_offset().unwrap_or_default(),
+        )?;
+        if let Some(access) = access {
+            self.record_site(inst, site, access);
+        }
+        Ok(ty)
+    }
+
+    pub(super) fn member_read(
+        &mut self,
+        inst: InstanceId,
+        stripped: Ty,
+        property: &str,
+        class: Option<ClassInstId>,
+        byte_offset: u32,
+    ) -> Result<(Option<Ty>, Option<SiteResolution>)> {
+        let mut access = None;
         if stripped == Ty::OPEN || self.boxed_members(stripped) {
-            self.record_site(inst, site, SiteResolution::DynamicMember(None));
+            access = Some(SiteResolution::DynamicMember(None));
         }
         let bytes_union = matches!(self.types.kind(stripped), TyKind::Union(span) if self.types.ty_slice(span).iter().any(|&member| matches!(self.types.kind(member), TyKind::Named(name) if name.get(self.ctx) == "Uint8Array")));
         if stripped == Ty::DYNAMIC || bytes_union {
@@ -575,33 +611,34 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if view.name == property && (stripped == Ty::DYNAMIC || getter) {
                     self.boxed_arm(template.uncaptured(), inst)?;
                     if getter && bytes_union {
-                        let dispatch =
-                            self.boxed_dispatcher(site.byte_offset().unwrap_or_default());
-                        self.record_site(inst, site, SiteResolution::DynamicMember(Some(dispatch)));
+                        let dispatch = self.boxed_dispatcher(byte_offset);
+                        access = Some(SiteResolution::DynamicMember(Some(dispatch)));
                     }
                 }
             }
         }
         if stripped == Ty::DYNAMIC || self.types.has_func(stripped) {
-            self.record_site(inst, site, SiteResolution::DynamicMember(None));
+            access = Some(SiteResolution::DynamicMember(None));
             self.make_dynamic(stripped);
-            return Ok(Some(Ty::DYNAMIC));
+            return Ok((Some(Ty::DYNAMIC), access));
         }
         if let Some(class) = class {
             if let Some(loc) = self.class_field_loc(class, property) {
-                return Ok(Some(self.read_loc(loc, inst)));
+                return Ok((Some(self.read_loc(loc, inst)), access));
             }
             if let Some(target) = self.request_accessor(inst, class, property, None)? {
-                self.record_site(inst, site, SiteResolution::ReadMember(target));
-                return Ok(Some(
-                    self.read_loc(self.state.instances[target].return_loc, inst),
+                access = Some(SiteResolution::ReadMember(target));
+                return Ok((
+                    Some(self.read_loc(self.state.instances[target].return_loc, inst)),
+                    access,
                 ));
             }
-            self.record_site(inst, site, SiteResolution::DynamicMember(None));
-            return Ok(Some(Ty::DYNAMIC));
+            access = Some(SiteResolution::DynamicMember(None));
+            return Ok((Some(Ty::DYNAMIC), access));
         }
-        Ok(builtins::property_type(
-            self.ctx, self.decls, self.types, stripped, property,
+        Ok((
+            builtins::property_type(self.ctx, self.decls, self.types, stripped, property),
+            access,
         ))
     }
 

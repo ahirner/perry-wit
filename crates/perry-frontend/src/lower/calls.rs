@@ -351,29 +351,27 @@ impl<'s> FunctionBuilder<'s, '_> {
         let callable = if let Some((object, key)) = hir_compat::member(callee)
             && (throwing || target.needs_receiver())
         {
-            let value = self.expression(ctx, object)?;
-            let get = self.getter(callee)?;
-            let callable = if matches!(
-                self.site(callee)?.resolution,
-                Some(crate::engine::solve::SiteResolution::DynamicMember(_))
-            ) {
-                let key = self.member_key(ctx, key)?;
-                Some(self.dynamic_property(ctx, value, key, None)?)
-            } else if target.needs_value() || get.is_some() {
-                self.read_member(ctx, object, value, key, get)?
-            } else {
-                if let hir_compat::MemberKey::Computed(index, _) = key
-                    && !self
-                        .shapes
-                        .specialization
-                        .index
-                        .expressions
-                        .is_dispose_key(index)
-                {
-                    self.effect(ctx, index)?;
+            let (ty, value) = self.value_with_type(ctx, object, None, false)?;
+            let stored = self.site(callee)?.resolution;
+            let access = match (key.name(), ty) {
+                (Some(name), Some(ty)) if target.needs_value() || throwing => {
+                    let member = self.evaluate_fact(ctx, |solver, state| {
+                        let receiver = solver.method_receiver(ty);
+                        solver.method_member(state, receiver, callee, name, call.offset)
+                    })?;
+                    let access = match member {
+                        crate::engine::solve::MethodMember::Prototype(..) => None,
+                        crate::engine::solve::MethodMember::Property(_, access) => {
+                            access.or_else(|| target.dynamic_read())
+                        }
+                    };
+                    Self::check_member_read(stored, access);
+                    access
                 }
-                None
+                _ => stored,
             };
+            let callable =
+                self.read_member(ctx, object, value, key, access, target.needs_value())?;
             receiver = Some(self.defined(ctx, value)?);
             callable
         } else if target.needs_value() {

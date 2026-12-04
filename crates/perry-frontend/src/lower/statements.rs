@@ -600,13 +600,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(result.filter(|value| !self.never_values.contains(value)))
     }
 
-    pub(super) fn getter(&self, expr: &Expr) -> Result<Option<crate::engine::types::InstanceId>> {
-        Ok(match self.site(expr)?.resolution {
-            Some(crate::engine::solve::SiteResolution::ReadMember(id)) => Some(id),
-            _ => None,
-        })
-    }
-
     pub(super) fn discard_function_operand(
         &mut self,
         ctx: &mut Context,
