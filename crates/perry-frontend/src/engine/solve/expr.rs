@@ -77,15 +77,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         self.mark_escaping_env(ty);
         let arm = self.boxed_arm(identity, s.inst)?;
-        self.record_site(
-            s.inst,
-            expr,
-            SiteResolution::Boxed {
-                arm,
-                identity,
-                env: None,
-            },
-        );
+        self.record_site(s.inst, expr, SiteResolution::Boxed { arm, identity });
         Ok(Ty::DYNAMIC)
     }
 

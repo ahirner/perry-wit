@@ -1,7 +1,6 @@
 //! Bind solved instances to borrowed source declarations and native MIR operation plans.
 use crate::source::{Bodies, InstanceBodies, InstanceClass, InstanceFunction};
 mod async_helpers;
-mod expressions;
 mod funcs;
 mod stmts;
 use super::BodyOwner;
@@ -9,8 +8,8 @@ use super::boundary::{ModuleIndex, Origins, TemplateKind};
 use super::solve::Invocation;
 use super::solve::{ClassInst, Receiver, SiteEntry, Solved};
 use super::types::{
-    CaptureOwner, CellKind, ClassId, Idx, IdxVec, InstanceId, LocId, LocalFlags, LocalStorage, Ty,
-    TyKind, TypeTable,
+    CaptureOwner, CellKind, ClassId, Idx, IdxVec, InstanceId, LocalFlags, LocalStorage, Ty, TyKind,
+    TypeTable,
 };
 use crate::source::CallerKind;
 use perry_hir::types::{FuncId, LocalId, Type as HirType};
@@ -24,7 +23,11 @@ pub(super) fn build<'h, 'r>(
     locations: &mut crate::hir_compat::Locations<'_>,
     index: &mut ModuleIndex<'h>,
     types: &TypeTable,
-    (solved, exports): (&Solved, Witnesses<'r, super::solve::ExportRoot>),
+    (solved, mut sites, exports): (
+        &Solved,
+        super::solve::InstanceSites,
+        Witnesses<'r, super::solve::ExportRoot>,
+    ),
     layouts: (&Context, &mut perry_mir::RecordLayouts),
 ) -> Result<(
     InstanceBodies<'h>,
@@ -43,6 +46,7 @@ pub(super) fn build<'h, 'r>(
         index,
         types,
         solved,
+        sites: &sites,
         next_func_id: index.max_func_id.max(max_inst_fid).saturating_add(1),
         layouts,
 
@@ -58,10 +62,29 @@ pub(super) fn build<'h, 'r>(
         locals: solved.instances.filled(Default::default()),
     };
     let (bodies, exports) = planner.build_all(exports)?;
-    planner.finalize_sites()?;
+    planner.prepare_environments()?;
     let InstancePlanner {
-        mut plans, origins, ..
+        mut plans,
+        origins,
+        mut locals,
+        ..
     } = planner;
+    for instance in solved.instances.ids() {
+        let mut bindings = std::mem::take(&mut locals[instance]);
+        if !solved.live_instances.contains(instance.index()) {
+            sites[instance].0 = Vec::new();
+            if bindings.is_empty() {
+                continue;
+            }
+        }
+        bindings.reverse();
+        bindings.sort_by_key(|row| row.0);
+        bindings.dedup_by_key(|row| row.0);
+        plans
+            .decisions
+            .record_body(solved.body_owner(instance), instance, bindings);
+    }
+    plans.decisions.sites = sites;
     plans.decisions.expressions = std::mem::take(&mut index.expressions);
     plans.locals = std::mem::take(&mut index.locals);
     index.emitted_uses(&bodies, origins, &mut plans, locations)?;
@@ -74,6 +97,7 @@ struct InstancePlanner<'h, 'a, 's> {
     index: &'a ModuleIndex<'h>,
     types: &'a TypeTable,
     solved: &'a Solved,
+    sites: &'a super::solve::InstanceSites,
     origins: Origins,
     next_func_id: FuncId,
     layouts: (&'a Context, &'a mut perry_mir::RecordLayouts),

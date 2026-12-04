@@ -70,7 +70,7 @@ impl Shapes<'_> {
             TyKind::Cell {
                 loc,
                 kind: CellKind::Promise,
-            } => self.specialization.locations[loc],
+            } => self.specialization.solved.locations[loc],
             _ => ty,
         };
         let settled = self
@@ -229,17 +229,17 @@ impl Shapes<'_, Preparing<'_>> {
                     };
                 }
                 visiting.push(loc);
-                let elem = facts.locations[loc];
+                let elem = facts.solved.locations[loc];
                 let carrier = match kind {
                     CellKind::Array | CellKind::LocalArray => {
                         ArrayType::get(ctx, slot(self, elem, visiting)?.carrier).into()
                     }
                     CellKind::Promise => promise(self, elem, visiting)?,
                     CellKind::Dict
-                        if self
-                            .types
-                            .source
-                            .is_valid_dict_value(elem, facts.dict_reads.contains(loc.index())) =>
+                        if self.types.source.is_valid_dict_value(
+                            elem,
+                            facts.solved.dict_reads.contains(loc.index()),
+                        ) =>
                     {
                         dict(self, elem, visiting)?
                     }

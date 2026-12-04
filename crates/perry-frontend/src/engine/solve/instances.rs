@@ -586,7 +586,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.type_bindings.push(type_bindings.into_boxed_slice());
         self.instance_index.insert(key, inst_id);
         self.inst_written.push(BitSet::default());
-        let mut sites = InstanceSites::default();
+        let mut sites = super::super::plans::SiteRows::default();
         for &(site, resolve_tid, reject_tid) in self.index.promises(template) {
             sites.0.push((
                 site,

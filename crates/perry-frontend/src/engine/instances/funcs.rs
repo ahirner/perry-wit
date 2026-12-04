@@ -2,7 +2,8 @@
 use super::InstancePlanner;
 use crate::engine::EnvironmentField;
 use crate::engine::boundary::{LocalFlags, TemplateKind};
-use crate::engine::types::{CaptureOwner, FuncIdentity, Idx, LocalIdx, TemplateId, Ty};
+use crate::engine::solve::SiteResolution;
+use crate::engine::types::{FuncIdentity, Idx, LocalIdx, TemplateId, Ty};
 use perry_hir::types::FuncId;
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 
@@ -21,25 +22,16 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         })
     }
 
-    pub(super) fn local_location(
-        &self,
-        owner: CaptureOwner,
-        local: LocalIdx,
-    ) -> Option<super::LocId> {
-        owner.location(
-            &self.solved.instances,
-            self.index.locals.rows[local],
-            self.solved.collapsed_locals[local],
-        )
-    }
-
     fn capture_fields(&self, ident: FuncIdentity) -> Result<Vec<EnvironmentField>> {
         let caps = self.index.template_captures(ident.template);
         let mut fields = Vec::with_capacity(caps.len());
         for &cap_id in caps {
             let local = self.index.local_idx(cap_id);
             let cap_ty = match local
-                .and_then(|i| self.local_location(ident.capture_owner, i))
+                .and_then(|i| {
+                    self.solved
+                        .local_location(&self.index.locals, ident.capture_owner, i)
+                })
                 .map(|loc| self.solved.locations[loc])
             {
                 Some(ty) if !matches!(ty, Ty::BOTTOM | Ty::OPEN) => ty,
@@ -82,6 +74,35 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         Ok(fields)
     }
 
+    pub(super) fn prepare_environments(&mut self) -> Result<()> {
+        for instance in self.solved.instances.ids() {
+            if !self.solved.live_instances.contains(instance.index()) {
+                continue;
+            }
+            for &(_, site) in &self.sites[instance].0 {
+                match site.resolution {
+                    Some(
+                        SiteResolution::Boxed { identity, .. } | SiteResolution::Closure(identity),
+                    ) if self.is_env_template(identity.template)
+                        && (matches!(site.resolution, Some(SiteResolution::Boxed { .. }))
+                            || site.conversion().is_none_or(|c| c.reads_operand())) =>
+                    {
+                        self.environment(identity)?;
+                    }
+                    Some(SiteResolution::PromiseNew { executor, .. }) => {
+                        let executor = executor
+                            .ok_or_else(|| Diagnostic::internal("unresolved promise executor"))?;
+                        for handle in executor.handles.into_iter().flatten() {
+                            self.environment(handle)?;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn environment(
         &mut self,
         ident: FuncIdentity,
@@ -92,11 +113,7 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         }
         let fields = match self.index.view(ident.template).kind {
             TemplateKind::PromiseResolve(site) | TemplateKind::PromiseReject(site) => {
-                let loc = super::SiteEntry::promise(
-                    &self.solved.inst_sites,
-                    ident.capture_owner,
-                    site.index,
-                )?;
+                let loc = super::SiteEntry::promise(self.sites, ident.capture_owner, site.index)?;
                 let elem = self.solved.locations[loc];
 
                 vec![EnvironmentField::Settler(elem)]

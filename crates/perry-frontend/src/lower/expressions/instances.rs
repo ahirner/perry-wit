@@ -252,14 +252,24 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 home
             }
-            (Environment(value), _) => self.closure_value(ctx, value, expected)?,
-            (Boxed { arm, identity, env }, _) => {
+            (Closure(id), _)
+                if self
+                    .shapes
+                    .specialization
+                    .instances
+                    .environments
+                    .contains_key(&id) =>
+            {
+                self.closure_value(ctx, id, expected)?
+            }
+            (Closure(_), _) => return self.source_operand(ctx, expr, expected, required),
+            (Boxed { arm, identity }, _) => {
                 let module_function = matches!(expr, Expr::FuncRef(_))
                     || matches!(
                         self.shapes.specialization.templates[identity.template].kind,
                         crate::engine::boundary::TemplateKind::Builtin(..)
                     );
-                self.boxed_function(ctx, arm, identity, env, module_function)?
+                self.boxed_function(ctx, arm, identity, module_function)?
             }
             (ObjectSpread(ty), Expr::ObjectSpread { parts }) => {
                 self.object_spread(ctx, parts, expected, Some(ty))?

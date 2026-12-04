@@ -1,6 +1,5 @@
 //! MIR representations and operations for finite sets of function identities.
 use super::*;
-use crate::engine::ClosureValue;
 use crate::engine::boundary::{BoxedBuiltin, BuiltinKey, Inputs, TYPED_ARRAY_CHAIN, TemplateKind};
 use crate::engine::solve::{CallTarget, OperandUse, SiteResolution, ValueCoercion};
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, Ty, func_tag};
@@ -132,14 +131,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         arm: BoxedId,
         identity: FuncIdentity,
-        env: Option<ClosureValue>,
         module_function: bool,
     ) -> Result<Value> {
         let constructible = self.shapes.specialization.templates[identity.template].constructible;
         let create = |b: &mut Self, ctx: &mut Context| {
-            let env = match env {
-                Some(value) => b.closure_environment(ctx, value)?,
-                None => b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
+            let env = if b.shapes.callable_environment(identity).is_some() {
+                b.closure_environment(ctx, identity)?
+            } else {
+                b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])
             };
             b.new_function(ctx, arm, env, u64::from(constructible), None)
         };
@@ -251,7 +250,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.store(ctx, slot, value);
         }
         for (id, identity, builtin) in builtins {
-            let value = self.boxed_function(ctx, id, identity, None, true)?;
+            let value = self.boxed_function(ctx, id, identity, true)?;
             let home = self.string(ctx, builtin.home);
             let name = match builtin.key {
                 BuiltinKey::Symbol(symbol) => self.well_known_symbol(ctx, symbol)?,
@@ -599,8 +598,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         arms: crate::engine::types::DispatchArmSpan,
         args: &[Value],
     ) -> Result<()> {
-        let plans = &self.shapes.specialization.instances;
-        let arms = &plans.dispatch_arms[arms];
+        let arms = &self.shapes.specialization.solved.dispatch_arms[arms];
         let (&callee, args) = args
             .split_first()
             .ok_or_else(|| internal!("missing dispatcher callee"))?;

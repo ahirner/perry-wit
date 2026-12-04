@@ -43,7 +43,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         executor: crate::engine::solve::PromiseExecutor,
         args: &'s [Expr],
     ) -> Result<Value> {
-        let settled = self.shapes.specialization.locations[value_loc];
+        let settled = self.shapes.specialization.solved.locations[value_loc];
         let handles = executor.handles;
         let executor = executor.call;
         let mut value = None;

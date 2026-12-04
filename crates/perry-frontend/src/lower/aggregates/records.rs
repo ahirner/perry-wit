@@ -5,27 +5,23 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(in crate::lower) fn closure_value(
         &mut self,
         ctx: &mut Context,
-        closure: crate::engine::ClosureValue,
+        identity: crate::engine::types::FuncIdentity,
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
-        let env = self.closure_environment(ctx, closure)?;
-        self.function_value(ctx, closure.identity, Some(env), expected)
+        let env = self.closure_environment(ctx, identity)?;
+        self.function_value(ctx, identity, Some(env), expected)
     }
 
     /// The environment record a closure captures, before any function-value wrapping.
     pub(in crate::lower) fn closure_environment(
         &mut self,
         ctx: &mut Context,
-        closure: crate::engine::ClosureValue,
+        identity: crate::engine::types::FuncIdentity,
     ) -> Result<Value> {
         use crate::engine::EnvironmentField;
-        let layout = self.shapes.environment(closure.identity)?;
+        let layout = self.shapes.environment(identity)?;
         let record = layout.record;
         let plans = &self.shapes.specialization.instances;
-        let mut conversions = plans.capture_conversions[closure.conversions]
-            .iter()
-            .copied()
-            .peekable();
         let fields = &plans.environment_fields[layout.fields];
         let mut values = Vec::with_capacity(fields.len());
         for &field in fields {
@@ -44,8 +40,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                     cell: Some(_),
                     ..
                 } => self.load(ctx, self.local(local)?)?,
-                EnvironmentField::Capture { local, .. } => {
-                    if let Some((_, conversion)) = conversions.next_if(|&(id, _)| id == local) {
+                EnvironmentField::Capture { local, ty, .. } => {
+                    if let Some(conversion) = self.shapes.specialization.capture_conversion(
+                        self.shapes.types.source,
+                        self.frame.owner,
+                        identity,
+                        local,
+                        ty,
+                    ) {
                         conversion.emit(self, ctx, |b, ctx, _| b.load_local(ctx, local))?
                     } else {
                         let value = self.load_local(ctx, local)?;

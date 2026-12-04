@@ -477,7 +477,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             );
             let erased = !boxed
                 && match expr {
-                    Expr::Closure { .. } => site.environment().is_none(),
+                    Expr::Closure { .. } => source.instances.environment_at(site).is_none(),
                     _ => source
                         .instances
                         .reference_at(self.frame.owner, expr, site.resolution)?
@@ -524,7 +524,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Some(crate::engine::Storage::Value(ty)) => ty,
                     _ => self.shapes.specialization.instances.local(id)?.annotation,
                 };
-                let facts = self.shapes.specialization;
+                let facts = &self.shapes.specialization.solved;
                 if self.shapes.types.source.is_json_encodable_union(
                     ty,
                     &facts.locations,

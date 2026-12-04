@@ -291,12 +291,9 @@ pub(crate) enum SiteResolution {
     ClassValue(ClassInstId, Option<super::BoxedId>),
     ClassNew(ClassInstId),
     Closure(FuncIdentity),
-    Environment(super::super::ClosureValue),
-    /// A dynamic `FUNCTION` value created at this site; planning fills its environment.
     Boxed {
         arm: crate::engine::types::BoxedId,
         identity: FuncIdentity,
-        env: Option<super::super::ClosureValue>,
     },
     BranchResult(Ty),
     ObjectSpread(Ty),
@@ -337,16 +334,10 @@ pub(crate) struct SiteEntry {
     pub(crate) operand: Option<OperandUse>,
 }
 
-pub(in crate::engine) type InstanceSites = super::super::plans::SiteRows<SiteEntry>;
+pub(in crate::engine) type InstanceSites =
+    IdxVec<InstanceId, super::super::plans::SiteRows<SiteEntry>>;
 
 impl SiteEntry {
-    pub(crate) fn environment(self) -> Option<super::super::ClosureValue> {
-        match self.resolution {
-            Some(SiteResolution::Environment(value)) => Some(value),
-            _ => None,
-        }
-    }
-
     pub(crate) fn conversion(self) -> Option<ValueCoercion> {
         match self.operand {
             Some(OperandUse::Value(value)) => Some(value),
@@ -355,7 +346,7 @@ impl SiteEntry {
     }
 
     pub(in crate::engine) fn promise(
-        sites: &IdxVec<InstanceId, InstanceSites>,
+        sites: &InstanceSites,
         owner: CaptureOwner,
         site: ExprIdx,
     ) -> Result<LocId> {
@@ -402,7 +393,6 @@ pub(crate) struct Solved {
     pub(crate) boxed_templates: IdxVec<TemplateId, Option<super::BoxedId>>,
     pub(crate) helpers: IdxVec<HelperId, HelperEntry>,
     pub(in crate::engine) collapsed_locals: IdxVec<super::LocalIdx, Option<LocId>>,
-    pub(in crate::engine) inst_sites: IdxVec<InstanceId, InstanceSites>,
     pub(crate) live_instances: BitSet,
     pub(crate) live_helpers: BitSet,
     pub(crate) escaping_env_templates: BitSet,
@@ -412,4 +402,19 @@ pub(crate) struct Solved {
     pub(crate) dict_reads: BitSet,
     pub(crate) self_nested_locs: BitSet,
     pub(crate) sparse_writes: bool,
+}
+
+impl Solved {
+    pub(in crate::engine) fn local_location(
+        &self,
+        locals: &crate::hir_compat::Locals,
+        owner: CaptureOwner,
+        local: super::LocalIdx,
+    ) -> Option<LocId> {
+        owner.location(
+            &self.instances,
+            locals.rows[local],
+            self.collapsed_locals[local],
+        )
+    }
 }

@@ -2,6 +2,14 @@
 use super::*;
 
 impl<'h> InstancePlanner<'h, '_, '_> {
+    pub(super) fn prepare_bindings(&mut self, instance: InstanceId) -> Result<()> {
+        let template = self.solved.instances[instance].template;
+        for binding in self.index.bindings(template) {
+            self.prepare_local(instance, binding)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn prepare_local(
         &mut self,
         inst_id: InstanceId,
@@ -11,7 +19,11 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         let local = self.index.locals.rows[binding.local];
         let id = local.id;
         let name = binding.name;
-        let loc = self.local_location(CaptureOwner::Instance(inst_id), binding.local);
+        let loc = self.solved.local_location(
+            &self.index.locals,
+            CaptureOwner::Instance(inst_id),
+            binding.local,
+        );
         let resolved = loc.map(|loc| self.solved.locations[loc]);
         let is_inferred = !local.flags.is_explicit();
         let solved = match resolved {

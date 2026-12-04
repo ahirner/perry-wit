@@ -401,7 +401,7 @@ pub(crate) fn build_module<'r>(
     // nothing to run (calls lower it to nothing); without other statements there is no main
     // function.
     let has_init = specialization.builtin_arms().next().is_some()
-        || !specialization.resources.is_empty()
+        || !specialization.solved.resources.is_empty()
         || !bodies.static_fields.is_empty()
         || bodies.init.iter().any(|statement| {
             !matches!(statement, Stmt::Expr(Expr::Call { callee, .. })
@@ -411,7 +411,7 @@ pub(crate) fn build_module<'r>(
         // Without exported functions, the top-level statements (with top-level `await`) form
         // the body of a command's `wasi:cli/run`. With exported functions they initialize the
         // module once before the first entry point, and `run` only awaits that initialization.
-        let persistent = !specialization.resources.is_empty()
+        let persistent = !specialization.solved.resources.is_empty()
             || bodies.functions.values().any(|f| f.is_exported);
         let async_init = declarations.has_top_level_await;
         let settled = BindingType::plain(void_type(ctx));

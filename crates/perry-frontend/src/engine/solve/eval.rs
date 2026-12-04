@@ -808,14 +808,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.invalidate_writes(s, &[], [condition]);
     }
 
-    pub(super) fn finish(self, init_inst: InstanceId) -> Solved {
+    pub(super) fn finish(self, init_inst: InstanceId) -> (Solved, InstanceSites) {
         let mut live_helpers = BitSet::default();
         let live_instances = self.live_instances(|id| {
             live_helpers.insert(id.index());
         });
         let writes = self.write_effects(init_inst, &live_instances);
         let facts = self.facts.finish();
-        Solved {
+        let solved = Solved {
             writes,
             resources: self.resources,
             init_inst,
@@ -828,7 +828,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             dispatch_arms: self.dispatch_arms,
             helpers: self.helpers,
             collapsed_locals: self.collapsed_locals,
-            inst_sites: self.inst_sites,
             live_instances,
             live_helpers,
             escaping_env_templates: facts.escaping_env_templates,
@@ -836,7 +835,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             dict_reads: self.dict_reads,
             self_nested_locs: facts.self_nested_locs,
             sparse_writes: self.sparse_writes,
-        }
+        };
+        (solved, self.inst_sites)
     }
 
     pub(super) fn type_may_be_array(&self, ty: Ty) -> bool {

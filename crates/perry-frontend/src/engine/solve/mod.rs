@@ -169,7 +169,7 @@ impl EvalState<'_> {
     }
 }
 
-pub(crate) fn solve<'h, 'r: 'h>(
+pub(super) fn solve<'h, 'r: 'h>(
     ctx: &Context,
     hir: &'h SourceModule<'h>,
     (witnesses, resources): (
@@ -179,7 +179,7 @@ pub(crate) fn solve<'h, 'r: 'h>(
     index: &ModuleIndex<'h>,
     decls: &Declarations,
     types: &mut TypeTable,
-) -> Result<(Solved, hir_compat::Witnesses<'r, ExportRoot>)> {
+) -> Result<(Solved, InstanceSites, hir_compat::Witnesses<'r, ExportRoot>)> {
     let mut solver = Solver::new(ctx, hir, index, decls, types);
     let (init_inst, exports) = solver.seed_roots(witnesses, resources)?;
     solver.run_worklist()?;
@@ -206,7 +206,8 @@ pub(crate) fn solve<'h, 'r: 'h>(
     }
     solver.verify_fixed_point()?;
     solver.verify_contracts()?;
-    Ok((solver.finish(init_inst), exports))
+    let (solved, sites) = solver.finish(init_inst);
+    Ok((solved, sites, exports))
 }
 
 struct Solver<'h, 'a> {
@@ -236,7 +237,7 @@ struct Solver<'h, 'a> {
     helper_index: HashMap<HelperSpec, HelperId>,
     collapsed_locals: IdxVec<LocalIdx, Option<LocId>>,
     inst_written: IdxVec<InstanceId, BitSet>,
-    inst_sites: IdxVec<InstanceId, InstanceSites>,
+    inst_sites: InstanceSites,
     inst_superseded: BitSet,
     collapsed_closures: BitSet,
 

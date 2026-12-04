@@ -1,7 +1,7 @@
 //! Sparse expression and binding decisions in each emitted body.
 use super::{
     solve::{SiteEntry, SiteResolution, Solved},
-    types::{DeclaredId, IdxVec, InstanceId, LocalIdx, LocalPlanSpan, PlanSpan, Pool},
+    types::{DeclaredId, IdxVec, InstanceId, LocalIdx, LocalPlanSpan, Pool},
 };
 use perry_hir::{ir::Expr, types::FuncId};
 use std::collections::HashMap;
@@ -177,7 +177,7 @@ impl Solved {
 }
 
 struct Body {
-    sites: PlanSpan,
+    instance: InstanceId,
     locals: LocalPlanSpan,
 }
 
@@ -185,7 +185,7 @@ struct Body {
 pub(super) struct Decisions<'h> {
     pub(super) expressions: Expressions<'h>,
     bodies: HashMap<BodyOwner, Body>,
-    sites: Pool<PlanSpan, (ExprIdx, SiteEntry)>,
+    pub(super) sites: super::solve::InstanceSites,
     locals: Pool<LocalPlanSpan, (LocalIdx, super::Storage)>,
 }
 
@@ -198,14 +198,18 @@ impl Decisions<'_> {
     pub(super) fn record_body(
         &mut self,
         owner: BodyOwner,
-        sites: impl IntoIterator<Item = (ExprIdx, SiteEntry)>,
+        instance: InstanceId,
         locals: impl IntoIterator<Item = (LocalIdx, super::Storage)>,
     ) {
         let body = Body {
-            sites: self.sites.extend(sites),
+            instance,
             locals: self.locals.extend(locals),
         };
         self.bodies.insert(owner, body);
+    }
+
+    pub(super) fn instance(&self, owner: BodyOwner) -> Option<InstanceId> {
+        Some(self.bodies.get(&owner)?.instance)
     }
 
     pub(super) fn site(&self, owner: BodyOwner, expr: &Expr) -> Option<SiteEntry> {
@@ -217,9 +221,12 @@ impl Decisions<'_> {
         let Some(body) = self.bodies.get(&owner) else {
             panic!("a lowered body without solved sites");
         };
-        match lookup(&self.sites[body.sites], index) {
+        match self.sites[body.instance].get(index) {
             Some(entry) => SiteEntry {
-                resolution: entry.resolution.or(source),
+                resolution: entry
+                    .resolution
+                    .filter(|r| !matches!(r, SiteResolution::Cell(_)))
+                    .or(source),
                 ..*entry
             },
             None => SiteEntry {

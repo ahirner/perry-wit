@@ -102,12 +102,6 @@ pub(crate) struct Environment {
     pub(crate) fields: types::EnvFieldSpan,
 }
 
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct ClosureValue {
-    pub(crate) identity: types::FuncIdentity,
-    pub(crate) conversions: types::CaptureConversionSpan,
-}
-
 #[derive(Default)]
 pub(crate) struct CallTargets<T> {
     instances: types::IdxVec<types::InstanceId, Option<T>>,
@@ -145,14 +139,9 @@ impl<T: Copy> CallTargets<T> {
 pub(crate) struct InstancePlans<'s> {
     pub(crate) dispatcher: Option<solve::FunctionTarget>,
     pub(crate) boxed: Vec<(types::BoxedId, solve::DispatchArm)>,
-    pub(crate) dispatch_arms: types::Pool<types::DispatchArmSpan, solve::DispatchArm>,
     decisions: plans::Decisions<'s>,
     pub(crate) targets: CallTargets<perry_hir::types::FuncId>,
     pub(crate) locals: crate::hir_compat::Locals<'s>,
-    pub(crate) capture_conversions: types::Pool<
-        types::CaptureConversionSpan,
-        (perry_hir::types::LocalId, solve::ValueCoercion),
-    >,
     pub(crate) environment_fields: types::Pool<types::EnvFieldSpan, EnvironmentField>,
     pub(crate) environments: indexmap::IndexMap<types::FuncIdentity, Environment>,
 }
@@ -161,17 +150,14 @@ pub(crate) struct Specialization<'s> {
     pub(crate) templates: types::IdxVec<types::TemplateId, boundary::TemplateView<'s>>,
     function_templates: Vec<Option<types::TemplateId>>,
     regions: boundary::Regions,
-    writes: solve::WriteEffects,
+    pub(crate) solved: solve::Solved,
     pub(crate) bodies: crate::source::InstanceBodies<'s>,
     pub(crate) sparse_arrays: bool,
     pub(crate) freezes_objects: bool,
     pub(crate) defines_properties: bool,
-    pub(crate) locations: types::IdxVec<types::LocId, types::Ty>,
-    pub(crate) dict_reads: BitSet,
     pub(crate) capture_free: BitSet,
 
     pub(crate) instances: InstancePlans<'s>,
-    pub(crate) resources: crate::hir_compat::ResourceClasses<types::ClassInstId>,
 }
 
 impl<'s> Specialization<'s> {
@@ -198,16 +184,41 @@ impl<'s> Specialization<'s> {
     ) {
         let expressions = self.instances.expressions();
         self.regions.of(expressions, body, tests, &mut |region| {
-            for write in self.writes.locals(region, owner) {
+            for write in self.solved.writes.locals(region, owner) {
                 write.invalidate(guards, &self.instances.locals);
             }
         });
     }
+    pub(crate) fn capture_conversion(
+        &self,
+        types: &TypeTable,
+        frame: BodyOwner,
+        identity: types::FuncIdentity,
+        local: perry_hir::types::LocalId,
+        to: types::Ty,
+    ) -> Option<solve::ValueCoercion> {
+        if !matches!(identity.capture_owner, types::CaptureOwner::Template(..)) {
+            return None;
+        }
+        let local = self.instances.locals.index(local)?;
+        let owner = types::CaptureOwner::Instance(self.instances.decisions.instance(frame)?);
+        let location = self
+            .solved
+            .local_location(&self.instances.locals, owner, local)?;
+        solve::ValueCoercion::into_union(
+            types,
+            self.solved.locations[location],
+            to,
+            &self.capture_free,
+            &self.solved.escaping_env_templates,
+        )
+    }
+
     pub(crate) fn closure_value(
         &self,
         owner: BodyOwner,
         id: perry_hir::types::FuncId,
-    ) -> Option<ClosureValue> {
+    ) -> Option<types::FuncIdentity> {
         let template = self
             .function_templates
             .get(id as usize)
@@ -216,7 +227,8 @@ impl<'s> Specialization<'s> {
         let boundary::TemplateKind::Closure(index) = self.templates[template].kind else {
             return None;
         };
-        self.instances.decisions.site_at(owner, index).environment()
+        self.instances
+            .environment_at(self.instances.decisions.site_at(owner, index))
     }
 }
 
@@ -245,7 +257,7 @@ pub(crate) fn lower_module<'r>(
         &mut types,
     );
     let resources = std::mem::take(&mut source.resources);
-    let (solved, exports) = solve::solve(
+    let (solved, sites, exports) = solve::solve(
         ctx,
         &source,
         (exports, resources),
@@ -259,10 +271,9 @@ pub(crate) fn lower_module<'r>(
         &mut source.locations,
         &mut index,
         &types,
-        (&solved, exports),
+        (&solved, sites, exports),
         (ctx, &mut records),
     )?;
-    drop(solved.inst_sites);
     instances.dispatcher = solved.helpers.iter_enumerated().find_map(|(id, helper)| {
         (matches!(helper.spec, solve::HelperSpec::BoxedDispatcher(_))
             && instances.targets.helper(id).is_ok())
@@ -274,7 +285,6 @@ pub(crate) fn lower_module<'r>(
         .filter(|(_, arm)| solved.live_instances.contains(arm.target.index()))
         .map(|(id, &arm)| (id, arm))
         .collect();
-    instances.dispatch_arms = solved.dispatch_arms;
     let capture_free = index.capture_free_templates;
     let live_templates = || {
         solved
@@ -283,18 +293,17 @@ pub(crate) fn lower_module<'r>(
             .filter(|(id, _)| solved.live_instances.contains(id.index()))
             .map(|(_, inst)| &index.views[inst.template])
     };
+    let freezes_objects = live_templates().any(|view| view.freezes_objects);
+    let defines_properties = live_templates().any(|view| view.defines_properties);
     let specialization = Specialization {
-        resources: solved.resources,
-        freezes_objects: live_templates().any(|view| view.freezes_objects),
-        defines_properties: live_templates().any(|view| view.defines_properties),
+        freezes_objects,
+        defines_properties,
         templates: index.views,
         function_templates: index.functions,
         regions: index.regions,
-        writes: solved.writes,
         bodies,
         sparse_arrays: source.sparse_arrays || solved.sparse_writes,
-        locations: solved.locations,
-        dict_reads: solved.dict_reads,
+        solved,
         capture_free,
 
         instances,
@@ -311,6 +320,18 @@ pub(crate) fn lower_module<'r>(
 }
 
 impl<'s> InstancePlans<'s> {
+    pub(crate) fn environment_at(&self, site: solve::SiteEntry) -> Option<types::FuncIdentity> {
+        match site.resolution {
+            Some(solve::SiteResolution::Closure(id))
+                if self.environments.contains_key(&id)
+                    && site.conversion().is_none_or(|c| c.reads_operand()) =>
+            {
+                Some(id)
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn expressions(&self) -> &plans::Expressions<'s> {
         &self.decisions.expressions
     }
