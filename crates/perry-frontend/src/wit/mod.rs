@@ -299,20 +299,37 @@ impl MemberGroupId {
     }
 }
 
-pub(crate) enum BoundMember<'h> {
+#[derive(Clone, Copy)]
+pub(crate) enum BoundMember {
+    Absent,
     Static(MemberId),
-    Receiver(&'h Expr, MemberGroupId),
+    Receiver(MemberGroupId),
 }
 
-impl<'h> BoundMember<'h> {
+impl BoundMember {
     pub(crate) fn at(
         ctx: &pliron::context::Context,
-        expr: &'h Expr,
+        expr: &Expr,
         decls: &crate::shapes::Declarations,
+        locations: &crate::hir_compat::Locations,
         is_dispose_key: impl FnOnce(&Expr) -> bool,
     ) -> Option<Self> {
         use crate::hir_compat::{MemberKey, class_receiver, member};
         let world = decls.world;
+        if let Expr::PropertyGet {
+            object,
+            property,
+            byte_offset,
+            ..
+        } = expr
+            && let Expr::ExternFuncRef { name, .. } = object.as_ref()
+            && locations.is_javascript(*byte_offset)
+            && let Some(resource) =
+                decls.resource(ctx, crate::shapes::TypeName::new(ctx, name.into()))
+            && world.absent_static(resource, property)
+        {
+            return Some(Self::Absent);
+        }
         if world.imports.is_empty() {
             return None;
         }
@@ -330,16 +347,15 @@ impl<'h> BoundMember<'h> {
                         if let Some(class) = class_receiver(object) {
                             (class, world.statics.get(name)?)
                         } else {
-                            return Some(Self::Receiver(
-                                object,
-                                MemberGroupId::Method(world.methods.get_index_of(name)?),
-                            ));
+                            return Some(Self::Receiver(MemberGroupId::Method(
+                                world.methods.get_index_of(name)?,
+                            )));
                         }
                     }
                     MemberKey::Computed(key, _)
                         if !world.drops.is_empty() && is_dispose_key(key) =>
                     {
-                        return Some(Self::Receiver(object, MemberGroupId::Drop));
+                        return Some(Self::Receiver(MemberGroupId::Drop));
                     }
                     MemberKey::Computed(..) => return None,
                 }

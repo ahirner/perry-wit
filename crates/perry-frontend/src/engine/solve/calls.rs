@@ -455,11 +455,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Some(args) = call.args.plain()
                     && let TyKind::Named(name) = self.types.kind(receiver)
                     && let Some(owner) = self.decls.resource(self.ctx, name)
-                    && let Some(member) = self
-                        .index
-                        .expressions
-                        .receiver(object)
-                        .and_then(|group| group.member(self.decls.world, owner))
+                    && let Some(crate::wit::BoundMember::Receiver(group)) =
+                        self.index.expressions.wit_member(expr)
+                    && let Some(member) = group.member(self.decls.world, owner)
                 {
                     self.eval_args(s, args)?;
                     self.record_site(s.inst, expr, SiteResolution::ResourceCall(member));

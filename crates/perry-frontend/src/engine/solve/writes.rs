@@ -34,7 +34,11 @@ pub(crate) enum CallWrites {
 }
 
 impl SiteEntry {
-    pub(crate) fn call_writes(&self, expr: Option<&Expr>) -> CallWrites {
+    pub(crate) fn call_writes(
+        &self,
+        expr: Option<&Expr>,
+        expressions: &super::super::plans::Expressions,
+    ) -> CallWrites {
         use SiteResolution::*;
         match self.resolution {
             Some(Call(call)) => match call.callee() {
@@ -56,6 +60,11 @@ impl SiteEntry {
             ) => CallWrites::Invalidates(Write::Reentry),
             _ if expr.is_some_and(|expr| {
                 crate::source::SourceCall::of(expr).is_some()
+                    || matches!(expr, Expr::New { .. })
+                        && matches!(
+                            expressions.wit_member(expr),
+                            Some(crate::wit::BoundMember::Static(_))
+                        )
                     || matches!(expr, Expr::Await(..) | Expr::ReflectSet { .. })
                     || crate::hir_compat::super_method(expr).is_some()
             }) =>
@@ -105,7 +114,7 @@ impl<'h> Solver<'h, '_> {
             .and_then(|i| self.inst_sites[s.inst].get(i))
             .copied()
             .unwrap_or_default();
-        match entry.call_writes(Some(expr)) {
+        match entry.call_writes(Some(expr), &self.index.expressions) {
             CallWrites::None => {}
             CallWrites::Invalidates(write) => write.invalidate(&mut s.guards, &self.index.locals),
             CallWrites::Body(id) => {
@@ -178,7 +187,9 @@ impl<'h> Solver<'h, '_> {
                         .and_then(|id| self.inst_sites[id].get(site))
                         .copied()
                         .unwrap_or_default();
-                    if let CallWrites::Invalidates(effect) = entry.call_writes(Some(expr)) {
+                    if let CallWrites::Invalidates(effect) =
+                        entry.call_writes(Some(expr), &self.index.expressions)
+                    {
                         write(effect);
                     }
                 }
@@ -186,7 +197,7 @@ impl<'h> Solver<'h, '_> {
         }
         if let Some(inst) = owner {
             for (_, entry) in self.inst_sites[inst].range(indexed.sites.clone()) {
-                match entry.call_writes(None) {
+                match entry.call_writes(None, &index.expressions) {
                     CallWrites::None => {}
                     CallWrites::Invalidates(effect) => write(effect),
                     CallWrites::Body(id) => {

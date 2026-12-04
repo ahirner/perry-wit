@@ -41,6 +41,20 @@ impl<'a> RegExpArguments<'a> {
     }
 }
 
+pub(crate) enum RegexSource<'a> {
+    Literal(perry_mir::RegexLiteral),
+    Constructor(RegExpArguments<'a>, Option<perry_mir::RegexLiteral>),
+}
+
+impl RegexSource<'_> {
+    pub(crate) fn literal(&self) -> Option<perry_mir::RegexLiteral> {
+        match *self {
+            Self::Literal(literal) => Some(literal),
+            Self::Constructor(_, literal) => literal,
+        }
+    }
+}
+
 pub(crate) fn regexp(expr: &Expr) -> Option<RegExpArguments<'_>> {
     match expr {
         Expr::RegExpDynamic { pattern, flags, .. } => Some(RegExpArguments {

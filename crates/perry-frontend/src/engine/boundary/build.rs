@@ -224,10 +224,9 @@ impl<'h> ModuleIndex<'h> {
             }
         }
         for (site, args) in scan.regex_constructors {
-            idx.expressions.declare(
-                site,
-                SiteResolution::Regex(scan.strings.regexp(ctx, &idx.locals, args)),
-            );
+            if let Some(literal) = scan.strings.regexp(ctx, &idx.locals, args) {
+                idx.expressions.regex_constants.set(site, literal);
+            }
         }
         scan.bindings.sort_by_key(|(owner, _)| *owner);
         for group in scan.bindings.chunk_by(|a, b| a.0 == b.0) {

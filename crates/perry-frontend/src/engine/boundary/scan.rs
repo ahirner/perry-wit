@@ -287,48 +287,14 @@ impl<'h> ModuleIndex<'h> {
             {
                 self.expressions.literals.set(site, fields)
             }
-            Expr::PropertyGet {
-                object,
-                property,
-                byte_offset,
-                ..
-            } if let Expr::ExternFuncRef { name, .. } = object.as_ref()
-                && scan.locations.is_javascript(*byte_offset)
-                && let Some(resource) = scan.decls.resource(
-                    scan.ctx,
-                    crate::shapes::TypeName::new(scan.ctx, name.into()),
-                )
-                && scan.decls.world.absent_static(resource, property) =>
-            {
-                self.expressions
-                    .declare(site, SiteResolution::Literal(&Expr::Undefined));
-            }
             Expr::JsonParseTyped { ty, .. } => self
                 .expressions
                 .annotations
                 .set(site, scan.types.intern_hir(scan.ctx, ty, true)),
-            _ if let Some(constructor) = constructors::collection(expr)
-                && !constructor.types.is_empty() =>
-            {
-                let args: Vec<_> = constructor
-                    .types
-                    .iter()
-                    .map(|ty| scan.types.intern_hir(scan.ctx, ty, true))
-                    .collect();
-                let base = crate::shapes::TypeName::new(scan.ctx, constructor.kind.name().into());
-                self.expressions.declare(
-                    site,
-                    SiteResolution::CollectionNew(scan.types.generic(base, &args)),
-                );
-            }
             Expr::NativeMethodCall { .. } => self.locals.index_iterator_value(expr),
             _ => {}
         }
-        if let Expr::RegExp { pattern, flags } = expr {
-            let literal = perry_mir::RegexLiteral::intern(scan.ctx, pattern.clone(), flags.clone());
-            self.expressions
-                .declare(site, SiteResolution::Regex(Some(literal)));
-        } else if let Some(args) = constructors::regexp(expr) {
+        if let Some(args) = constructors::regexp(expr) {
             scan.regex_constructors.push((site, args));
         }
         match expr {
@@ -509,18 +475,12 @@ impl<'h> ModuleIndex<'h> {
                 }
             }
         }
-        if let Some(binding) = crate::wit::BoundMember::at(scan.ctx, expr, scan.decls, |key| {
-            self.expressions.is_dispose_key(key)
-        }) {
-            match binding {
-                crate::wit::BoundMember::Static(id) => self
-                    .expressions
-                    .declare(site, SiteResolution::ResourceCall(id)),
-                crate::wit::BoundMember::Receiver(object, group) => {
-                    let id = self.expressions.register(object);
-                    self.expressions.receivers.set(id, group);
-                }
-            }
+        if let Some(binding) =
+            crate::wit::BoundMember::at(scan.ctx, expr, scan.decls, scan.locations, |key| {
+                self.expressions.is_dispose_key(key)
+            })
+        {
+            self.expressions.wit_members.set(site, binding);
         }
     }
 

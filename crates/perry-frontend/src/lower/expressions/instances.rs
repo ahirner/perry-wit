@@ -2,7 +2,6 @@
 use super::*;
 use crate::engine::solve::{SiteEntry, SiteResolution};
 use crate::engine::types::Ty;
-use crate::source::constructors;
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(in crate::lower) fn site(&self, expr: &Expr) -> Result<SiteEntry> {
@@ -41,7 +40,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         if self.variant_guards.depth() != 0 {
             use crate::engine::solve::CallWrites;
             let spec = &self.shapes.specialization;
-            match site.call_writes(Some(expr)) {
+            match site.call_writes(Some(expr), spec.instances.expressions()) {
                 CallWrites::None => {}
                 CallWrites::Invalidates(write) => {
                     write.invalidate(&mut self.variant_guards, &spec.instances.locals)
@@ -110,6 +109,25 @@ impl<'s> FunctionBuilder<'s, '_> {
                     });
             }
         };
+        match plans.expressions().wit_member(expr) {
+            Some(crate::wit::BoundMember::Absent) => {
+                return self.source_operand(ctx, &Expr::Undefined, expected, required);
+            }
+            Some(crate::wit::BoundMember::Static(id)) => {
+                let (args, _) = hir_compat::call_arguments(expr)
+                    .ok_or_else(|| internal!("expected a resource invocation"))?;
+                return self.resource_call(ctx, id, None, args);
+            }
+            _ => {}
+        }
+        if let Some(regex) = plans.expressions().regex(ctx, expr) {
+            return self.regex_operand(ctx, regex).map(Some).map_err(|error| {
+                match expr.byte_offset() {
+                    Some(offset) => self.shapes.annotate_call(error, offset),
+                    None => error,
+                }
+            });
+        }
         if hir_compat::global_receiver(expr) {
             let global =
                 self.named_global_slot(ctx, "globalThis".into(), JsonType::get(ctx).into())?;
@@ -179,41 +197,6 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         use SiteResolution::*;
         let result = match (site, expr) {
-            (Literal(value), _) => return self.source_operand(ctx, value, expected, required),
-            (Regex(literal), _) => {
-                let args = constructors::regexp(expr);
-                if literal.is_none()
-                    && let Some(args) = args
-                    && args.flags.is_none()
-                    && let Some(pattern) = args.pattern
-                {
-                    let value = self.expression(ctx, pattern)?;
-                    if kind(ctx, value)? == Kind::Regex {
-                        for extra in args.extra {
-                            self.effect(ctx, extra)?;
-                        }
-                        return Ok(Some(if args.construct {
-                            self.intrinsic(ctx, Intrinsic::RegexClone, vec![value])
-                        } else {
-                            value
-                        }));
-                    }
-                }
-                let literal = literal.ok_or_else(|| {
-                    unsupported!("RegExp construction is unsupported; use a bounded regex literal")
-                })?;
-                for arg in args.into_iter().flat_map(|args| args.operands()) {
-                    self.effect(ctx, arg)?;
-                }
-                literal.parsed(ctx)?;
-                let template =
-                    self.emit_value(perry_mir::RegexConstOp::from_literal(ctx, literal), ctx);
-                if literal.flags(ctx).contains(['g', 'y']) {
-                    self.intrinsic(ctx, Intrinsic::RegexClone, vec![template])
-                } else {
-                    template
-                }
-            }
             (ClassValue(id, member), _) if let Some((_, op)) = hir_compat::class_op(expr) => {
                 use hir_compat::ClassOp::*;
                 let source = &self.shapes.specialization.bodies.classes[id];
@@ -366,19 +349,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return self.builtin_call(ctx, receiver, selected, Some(method), args, None);
             }
             (UsingCheck, _) if !required => return Ok(None),
-            (ResourceCall(id), _) => {
-                let (args, _) = hir_compat::call_arguments(expr)
-                    .ok_or_else(|| internal!("expected a member invocation"))?;
-                let receiver = if let Expr::Call { callee, .. } = expr
-                    && let Some((object, property)) = hir_compat::member(callee)
-                    && (property.name().is_none() || hir_compat::class_receiver(object).is_none())
-                {
-                    let value = self.expression(ctx, object)?;
-                    Some(self.defined(ctx, value)?)
-                } else {
-                    None
-                };
-                return self.resource_call(ctx, id, receiver, args);
+            (ResourceCall(id), Expr::Call { callee, args, .. })
+                if let Some((object, _)) = hir_compat::member(callee) =>
+            {
+                let receiver = self.defined_operand(ctx, object)?;
+                return self.resource_call(ctx, id, Some(receiver), args);
             }
             (ClassNew(id), Expr::New { args, .. } | Expr::NewDynamic { args, .. }) => {
                 if let Expr::NewDynamic { callee, .. } = expr {

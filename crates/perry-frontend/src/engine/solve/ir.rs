@@ -277,7 +277,6 @@ pub(crate) enum SiteResolution {
     FuncTypeOf(Option<Ty>),
     ResourceCall(crate::wit::MemberId),
     Builtin(crate::methods::Method),
-    Regex(Option<perry_mir::RegexLiteral>),
     ReadMember(InstanceId),
     WriteMember(InstanceId),
     UpdateMember {
@@ -299,7 +298,6 @@ pub(crate) enum SiteResolution {
     DynamicMember(Option<FunctionTarget>),
     TypedArray(Ty),
     ZeroSizedFieldSet,
-    Literal(&'static perry_hir::ir::Expr),
     Local(perry_hir::types::LocalId),
     UsingCheck,
     CollectionNew(Ty),

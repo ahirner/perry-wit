@@ -1,7 +1,7 @@
 //! Sparse expression and binding decisions in each emitted body.
 use super::{
     solve::{SiteEntry, SiteResolution, Solved},
-    types::{DeclaredId, IdxVec, InstanceId, LocalIdx, LocalPlanSpan, Pool},
+    types::{IdxVec, InstanceId, LocalIdx, LocalPlanSpan, Pool},
 };
 use perry_hir::{ir::Expr, types::FuncId};
 use std::collections::HashMap;
@@ -49,25 +49,19 @@ impl<V> SiteRows<V> {
     }
 }
 
-#[derive(Clone, Copy)]
-enum SourcePlan {
-    LowerHir,
-    Resolved(DeclaredId),
-}
-
 #[derive(Default)]
 pub(crate) struct Expressions<'h> {
     pub(super) dispose_aliases: &'h [perry_hir::types::LocalId],
     sites: HashMap<*const Expr, ExprIdx>,
-    declared: IdxVec<DeclaredId, SiteResolution>,
-    source: IdxVec<ExprIdx, SourcePlan>,
+    ids: IdxVec<ExprIdx, ()>,
+    pub(super) regex_constants: SiteRows<perry_mir::RegexLiteral>,
     pub(super) symbols: SiteRows<crate::shapes::TypeName>,
     pub(super) static_fields: SiteRows<LocalIdx>,
     pub(super) literals: SiteRows<&'h [perry_hir::ir::ClassField]>,
     pub(super) controls: SiteRows<ExprIdx>,
     pub(super) tuple_positions: SiteRows<usize>,
     pub(super) annotations: SiteRows<super::types::Ty>,
-    pub(super) receivers: SiteRows<crate::wit::MemberGroupId>,
+    pub(super) wit_members: SiteRows<crate::wit::BoundMember>,
 }
 
 impl<'h> Expressions<'h> {
@@ -118,41 +112,41 @@ impl<'h> Expressions<'h> {
     }
 
     pub(super) fn end(&self) -> ExprIdx {
-        self.source.next_id()
+        self.ids.next_id()
     }
 
     pub(super) fn control(&mut self, expr: &Expr) {
         let site = self.register(expr);
-        self.controls
-            .entry(site, || self.source.push(SourcePlan::LowerHir));
+        self.controls.entry(site, || self.ids.push(()));
     }
     pub(super) fn register(&mut self, expr: &Expr) -> ExprIdx {
         *self
             .sites
             .entry(std::ptr::from_ref(expr))
-            .or_insert_with(|| self.source.push(SourcePlan::LowerHir))
+            .or_insert_with(|| self.ids.push(()))
     }
 
-    pub(super) fn declare(&mut self, site: ExprIdx, value: SiteResolution) {
-        match self.source[site] {
-            SourcePlan::Resolved(id) => self.declared[id] = value,
-            SourcePlan::LowerHir => {
-                self.source[site] = SourcePlan::Resolved(self.declared.push(value))
-            }
-        }
-    }
-    fn source_resolution(&self, site: ExprIdx) -> Option<SiteResolution> {
-        match self.source[site] {
-            SourcePlan::Resolved(id) => Some(self.declared[id]),
-            SourcePlan::LowerHir => None,
-        }
-    }
-    pub(super) fn declared(&self, expr: &Expr) -> Option<SiteResolution> {
-        self.source_resolution(self.index(expr)?)
+    pub(crate) fn wit_member(&self, expr: &Expr) -> Option<crate::wit::BoundMember> {
+        self.wit_members.get(self.index(expr)?).copied()
     }
 
-    pub(crate) fn receiver(&self, expr: &Expr) -> Option<crate::wit::MemberGroupId> {
-        self.receivers.get(self.index(expr)?).copied()
+    pub(crate) fn regex<'a>(
+        &self,
+        ctx: &pliron::context::Context,
+        expr: &'a Expr,
+    ) -> Option<crate::source::constructors::RegexSource<'a>> {
+        use crate::source::constructors::{RegexSource, regexp};
+        Some(match expr {
+            Expr::RegExp { pattern, flags } => RegexSource::Literal(
+                perry_mir::RegexLiteral::intern(ctx, pattern.clone(), flags.clone()),
+            ),
+            _ => RegexSource::Constructor(
+                regexp(expr)?,
+                self.index(expr)
+                    .and_then(|id| self.regex_constants.get(id))
+                    .copied(),
+            ),
+        })
     }
 
     pub(super) fn index(&self, expr: &Expr) -> Option<ExprIdx> {
@@ -217,24 +211,17 @@ impl Decisions<'_> {
     }
 
     pub(super) fn site_at(&self, owner: BodyOwner, index: ExprIdx) -> SiteEntry {
-        let source = self.expressions.source_resolution(index);
         let Some(body) = self.bodies.get(&owner) else {
             panic!("a lowered body without solved sites");
         };
-        match self.sites[body.instance].get(index) {
-            Some(entry) => SiteEntry {
-                resolution: entry
-                    .resolution
-                    .filter(|r| !matches!(r, SiteResolution::Cell(_)))
-                    .or(source),
-                ..*entry
-            },
-            None => SiteEntry {
-                erased: false,
-                operand: None,
-                resolution: source,
-            },
+        let mut entry = self.sites[body.instance]
+            .get(index)
+            .copied()
+            .unwrap_or_default();
+        if matches!(entry.resolution, Some(SiteResolution::Cell(_))) {
+            entry.resolution = None;
         }
+        entry
     }
     pub(super) fn storage(&self, owner: BodyOwner, id: LocalIdx) -> Option<super::Storage> {
         lookup(&self.locals[self.bodies.get(&owner)?.locals], id).copied()

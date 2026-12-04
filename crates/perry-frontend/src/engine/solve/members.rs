@@ -296,16 +296,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         let is_map = constructor.kind == crate::source::CollectionKind::Map;
         let init = constructor.init;
         let input = init.map(|e| self.eval_expr(s, e)).transpose()?;
-        if let Some(SiteResolution::CollectionNew(declared)) = self.index.expressions.declared(expr)
-        {
-            let bound = self
-                .index
-                .substitute(self.types, declared, &self.type_bindings[s.inst]);
+        let base = shapes::TypeName::new(self.ctx, constructor.kind.name().into());
+        if !constructor.types.is_empty() {
+            let parameters = self.eval_type_args(s.inst, constructor.types);
+            let bound = self.types.generic(base, &parameters);
             let ty = self.instantiate_annotated_class(bound, 0, Some(s.inst))?;
             self.record_site(s.inst, expr, SiteResolution::CollectionNew(ty));
             return Ok(ty);
         }
-        let base = shapes::TypeName::new(self.ctx, constructor.kind.name().into());
         if input == Some(Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
         }

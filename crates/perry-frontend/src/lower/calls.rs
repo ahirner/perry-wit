@@ -675,14 +675,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(None);
         }
         if let Some((object, property)) = hir_compat::member(callee)
-            && (property.name().is_some()
-                || self
-                    .shapes
-                    .specialization
-                    .instances
-                    .expressions()
-                    .receiver(object)
-                    .is_some())
+            && property.name().is_some()
         {
             return self.method(ctx, object, property.name(), args, Some(byte_offset));
         }

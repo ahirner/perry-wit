@@ -1,7 +1,6 @@
 //! Single-pass boundary indexing over Perry HIR.
 use super::BitSet;
 use super::plans::{ExprIdx, Expressions, SiteRows};
-use super::solve::SiteResolution;
 pub(crate) use super::types::LocalFlags;
 use super::types::{
     BindingSpan, CaptureSpan, ClassId, Idx, IdxVec, LocId, LocalIdx, LocalInfo, LocalStorage, Pool,

@@ -1,7 +1,48 @@
 use super::*;
 use crate::methods::ReplacementArg;
+use crate::source::constructors::RegexSource;
 
 impl<'s> FunctionBuilder<'s, '_> {
+    pub(in crate::lower) fn regex_operand(
+        &mut self,
+        ctx: &mut Context,
+        regex: RegexSource<'s>,
+    ) -> Result<Value> {
+        let literal = regex.literal();
+        if literal.is_none()
+            && let RegexSource::Constructor(args, _) = regex
+            && args.flags.is_none()
+            && let Some(pattern) = args.pattern
+        {
+            let value = self.expression(ctx, pattern)?;
+            if kind(ctx, value)? == Kind::Regex {
+                for extra in args.extra {
+                    self.effect(ctx, extra)?;
+                }
+                return Ok(if args.construct {
+                    self.intrinsic(ctx, Intrinsic::RegexClone, vec![value])
+                } else {
+                    value
+                });
+            }
+        }
+        let literal = literal.ok_or_else(|| {
+            unsupported!("RegExp construction is unsupported; use a bounded regex literal")
+        })?;
+        if let RegexSource::Constructor(args, _) = regex {
+            for arg in args.operands() {
+                self.effect(ctx, arg)?;
+            }
+        }
+        literal.parsed(ctx)?;
+        let template = self.emit_value(perry_mir::RegexConstOp::from_literal(ctx, literal), ctx);
+        Ok(if literal.flags(ctx).contains(['g', 'y']) {
+            self.intrinsic(ctx, Intrinsic::RegexClone, vec![template])
+        } else {
+            template
+        })
+    }
+
     pub(in crate::lower) fn search_shape(
         &self,
         ctx: &Context,

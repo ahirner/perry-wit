@@ -23,17 +23,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             );
         }
         let receiver = self.defined_operand(ctx, object)?;
-        let resource = perry_mir::typed::<perry_mir::ResourceType>(ctx, receiver.get_type(ctx));
-        if let Some(member) = resource.and_then(|ty| {
-            self.shapes
-                .specialization
-                .instances
-                .expressions()
-                .receiver(object)?
-                .member(self.shapes.decls.world, ty.deref(ctx).key())
-        }) {
-            return self.resource_call(ctx, member, Some(receiver), args);
-        }
         let method = method.ok_or_else(|| {
             unsupported!("computed method or element calls are not supported yet")
         })?;

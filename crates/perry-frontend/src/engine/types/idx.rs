@@ -117,7 +117,6 @@ macro_rules! id_type {
 
 id_type!(
     ExprIdx,
-    DeclaredId,
     Ty,
     TemplateId,
     InstanceId,

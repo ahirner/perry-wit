@@ -231,11 +231,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             && let Some(owner) = self.decls.resource(self.ctx, id)
         {
             self.eval_args(s, args)?;
-            if let Some(member) = self
-                .index
-                .expressions
-                .receiver(object)
-                .and_then(|group| group.member(self.decls.world, owner))
+            if let Some(crate::wit::BoundMember::Receiver(group)) =
+                self.index.expressions.wit_member(expr)
+                && let Some(member) = group.member(self.decls.world, owner)
             {
                 self.record_site(s.inst, expr, SiteResolution::ResourceCall(member));
                 return Ok(self.resource_result(member));

@@ -138,12 +138,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             };
         }
-        let declared = self.index.expressions.declared(expr);
-        if let Some(SiteResolution::Literal(value)) = declared {
-            return self.eval_value(s, value);
+        let binding = self.index.expressions.wit_member(expr);
+        if matches!(binding, Some(crate::wit::BoundMember::Absent)) {
+            return self.eval_value(s, &Expr::Undefined);
         }
-        if let Some(SiteResolution::Regex(literal)) = declared {
-            if let Some(args) = constructors::regexp(expr) {
+        if let Some(regex) = self.index.expressions.regex(self.ctx, expr) {
+            if let constructors::RegexSource::Constructor(args, _) = regex {
                 let mut operands = args.operands();
                 let pattern = operands
                     .next()
@@ -159,7 +159,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(ty);
                 }
             }
-            let shape = literal
+            let shape = regex
+                .literal()
                 .map(|literal| literal.shape(self.ctx))
                 .transpose()
                 .map_err(|error| {
@@ -174,7 +175,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(constructor) = constructors::collection(expr) {
             return self.eval_collection_constructor(s, expr, constructor);
         }
-        if let Some(SiteResolution::ResourceCall(id)) = declared
+        if let Some(crate::wit::BoundMember::Static(id)) = binding
             && let Some((args, _)) = hir_compat::call_arguments(expr)
         {
             let types = self.eval_args(s, args)?;
