@@ -25,9 +25,16 @@ pub(crate) fn std_json_from_exception(exception: *mut u8) -> Json {
             };
         }
     }
-    let value = scalar_node(EXCEPTION, address(exception));
-    unsafe { set_word(value, 16, address(new_node(OBJECT))) };
-    value
+    // A native Error keeps its own properties across catches and repeated boxing.
+    unsafe {
+        let wrapper = &mut (*exception.cast::<Exception>()).wrapper;
+        if wrapper.is_null() {
+            let value = scalar_node(EXCEPTION, address(exception));
+            set_word(value, 16, address(new_node(OBJECT)));
+            *wrapper = value;
+        }
+        *wrapper
+    }
 }
 
 #[unsafe(no_mangle)]

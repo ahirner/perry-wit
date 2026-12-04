@@ -15,7 +15,8 @@ pub(crate) extern "C" fn std_suppressed_new(
     message: *mut u8,
 ) -> *mut u8 {
     use perry_rt_sys::layout::exception::{Exception, SUPPRESSED_ERROR};
-    let object = perry_rt_sys::object!(Suppressed; base.cause, base.owner, error, suppressed);
+    let object =
+        perry_rt_sys::object!(Suppressed; base.cause, base.owner, base.wrapper, error, suppressed);
     // SAFETY: the allocation and reference map match Suppressed.
     unsafe {
         object.write(Suppressed {
@@ -25,6 +26,7 @@ pub(crate) extern "C" fn std_suppressed_new(
                 value: message as usize as u64,
                 cause: core::ptr::null_mut(),
                 owner: message,
+                wrapper: core::ptr::null_mut(),
             },
             error,
             suppressed,

@@ -358,6 +358,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(())
     }
 
+    pub(super) fn exception_property(&self, ty: Ty, name: Option<&str>) -> bool {
+        use crate::methods::{Kind, Method, Receiver};
+        let exception = Receiver::Value(Kind::Exception);
+        builtins::receiver_of(self.ctx, self.decls, self.types, ty) == Some(exception)
+            && name.is_none_or(|key| Method::lookup(exception, key).is_none())
+    }
+
     pub(super) fn boxed_members(&self, ty: Ty) -> bool {
         match self.types.kind(ty) {
             TyKind::Dynamic | TyKind::Symbol | TyKind::ClassConstructor(_) => true,
@@ -430,6 +437,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let receiver = self.types.strip_nullish(obj_ty).0;
+        if self.exception_property(receiver, None) {
+            self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+            return Ok(Ty::DYNAMIC);
+        }
         if self.boxed_members(receiver)
             || receiver == Ty::OPEN && self.dict_cell(obj_def)
             || self.empty_record(receiver)
@@ -560,6 +571,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         property: &str,
         class: Option<ClassInstId>,
     ) -> Result<Option<Ty>> {
+        if self.exception_property(stripped, Some(property)) {
+            self.record_site(inst, site, SiteResolution::DynamicMember(None));
+            return Ok(Some(Ty::DYNAMIC));
+        }
         if stripped == Ty::OPEN || self.boxed_members(stripped) {
             self.record_site(inst, site, SiteResolution::DynamicMember(None));
         }

@@ -191,6 +191,7 @@ pub mod exception {
         pub value: u64,
         pub cause: *mut u8,
         pub owner: *mut u8,
+        pub wrapper: *mut u8,
     }
 
     pub const KIND: u32 = 0;

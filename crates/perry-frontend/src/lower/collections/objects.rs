@@ -68,7 +68,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             );
         }
         let record = perry_mir::typed::<RecordType>(ctx, ty);
-        if !ty.deref(ctx).is::<JsonType>() && record.is_none() {
+        if !matches!(Kind::of(ctx, ty), Some(Kind::Json | Kind::Exception)) && record.is_none() {
             bail_unsupported!(
                 "Object.{} requires a Record, object shape, or JSON value",
                 method.name()

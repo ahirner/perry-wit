@@ -223,6 +223,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let ty = self.eval_expr(s, value)?;
             self.write_cell_indexed(receiver, key_type, ty);
             if receiver == Ty::DYNAMIC
+                || self.exception_property(receiver, key.name())
                 || self.dict_cell(receiver) && self.resolve_cell_read(s.inst, receiver) == Ty::OPEN
                 || self.empty_record(receiver)
                 || key.name().is_none() && matches!(self.types.kind(receiver), TyKind::ClassInst(_))
