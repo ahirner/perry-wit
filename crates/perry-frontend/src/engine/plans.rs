@@ -97,6 +97,24 @@ impl<'h> Expressions<'h> {
         self.literals.get(self.index(expr)?).copied()
     }
 
+    pub(crate) fn read_file_intrinsic(
+        &self,
+        args: &[Expr],
+    ) -> perry_wit_diagnostics::Result<perry_mir::Intrinsic> {
+        let Some(option) = args.get(1) else {
+            return Ok(perry_mir::Intrinsic::FsReadBytes);
+        };
+        let encoding = crate::hir_compat::literal_option(option, self.literal(option), "encoding")
+            .unwrap_or(option);
+        if matches!(encoding, Expr::String(name) if matches!(name.as_str(), "utf8" | "utf-8" | "UTF-8" | "UTF8"))
+        {
+            return Ok(perry_mir::Intrinsic::FsReadText);
+        }
+        Err(perry_wit_diagnostics::Diagnostic::unsupported(
+            "readFile supports no options but the 'utf8' encoding yet",
+        ))
+    }
+
     pub(crate) fn literal_tag<'e>(&self, expr: &'e Expr) -> Option<&'e str> {
         let tag = match expr {
             Expr::New { args, .. } => {

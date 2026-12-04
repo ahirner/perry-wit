@@ -219,10 +219,7 @@ impl<'h> ModuleIndex<'h> {
             matches!(expr, Expr::ClassEnvGet { .. } | Expr::ClassEnvSet { .. })
                 || hir_compat::super_method(expr).is_some();
         // Any use of the `arguments` value other than its length needs the full object.
-        let counted = view.argc.filter(|&arguments| {
-            matches!(expr, Expr::PropertyGet { object, property, .. }
-                if property == "length" && matches!(**object, Expr::LocalGet(id) if id == arguments))
-        });
+        let counted = view.argument_count(expr);
         if let Some(arguments) = view.argc
             && match expr {
                 Expr::LocalGet(id) | Expr::LocalSet(id, _) | Expr::Update { id, .. } => {

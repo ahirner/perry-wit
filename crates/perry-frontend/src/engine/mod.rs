@@ -137,6 +137,7 @@ impl<T: Copy> CallTargets<T> {
 
 #[derive(Default)]
 pub(crate) struct InstancePlans {
+    pub(crate) origins: boundary::Origins,
     pub(crate) dispatcher: Option<solve::FunctionTarget>,
     pub(crate) boxed: Vec<(types::BoxedId, solve::DispatchArm)>,
     decisions: plans::Decisions,
@@ -267,7 +268,7 @@ pub(crate) fn lower_module<'r>(
         &mut types,
     )?;
     let mut records = perry_mir::RecordLayouts::default();
-    let (bodies, mut instances, exports, mut origins) = instances::build(
+    let (bodies, mut instances, exports) = instances::build(
         &source.bodies,
         &mut source.locations,
         &index,
@@ -301,7 +302,7 @@ pub(crate) fn lower_module<'r>(
     };
     let freezes_objects = live_templates().any(|view| view.freezes_objects);
     let defines_properties = live_templates().any(|view| view.defines_properties);
-    index.mark_globals(&mut origins)?;
+    index.mark_globals(&mut instances.origins)?;
     let specialization = Specialization {
         freezes_objects,
         defines_properties,
@@ -312,7 +313,7 @@ pub(crate) fn lower_module<'r>(
         solved,
         instances: &instances,
     };
-    specialization.emitted_uses(origins, &mut source.locations)?;
+    specialization.emitted_uses(&mut source.locations)?;
     crate::lower::program::build_module(
         ctx,
         &source,

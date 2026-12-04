@@ -297,12 +297,8 @@ pub(crate) enum SiteResolution {
     DynamicMember(Option<FunctionTarget>),
     TypedArray(Ty),
     ZeroSizedFieldSet,
-    Local(perry_hir::types::LocalId),
     UsingCheck,
     CollectionNew(Ty),
-    ReadFile {
-        text: bool,
-    },
     Cell(LocId),
     FoldBool(bool),
     PromiseNew {

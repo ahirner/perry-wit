@@ -397,18 +397,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             match binding {
                 Some(Imported::ReadFile) => {
-                    let text = hir_compat::read_file_text(
-                        args.get(1),
-                        args.get(1).and_then(|e| self.index.expressions.literal(e)),
-                    )
-                    .map_err(|e| self.annotate_expr_error(s, e, byte_offset))?;
-                    self.record_site(s.inst, expr, SiteResolution::ReadFile { text });
-                    let inner = if text {
-                        Ty::STRING
-                    } else {
-                        self.types.named(self.ctx, "Uint8Array")
-                    };
-                    return Ok(self.types.promise(inner));
+                    let op = self
+                        .index
+                        .expressions
+                        .read_file_intrinsic(args)
+                        .map_err(|e| self.annotate_expr_error(s, e, byte_offset))?;
+                    return Ok(builtins::signature_result(
+                        self.ctx,
+                        self.types,
+                        op.result_kinds(),
+                    ));
                 }
                 Some(Imported::TimeoutPromise) => {
                     let value = arg_tys.get(1).copied().unwrap_or(Ty::VOID);
@@ -559,11 +557,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(index)
     }
 
-    pub(crate) fn argument_type(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
-        match self.literal_type(expr) {
-            Some(ty) => Ok(ty),
-            None => self.eval_expr(s, expr),
+    pub(crate) fn argument_leaf(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+    ) -> Result<Option<Ty>> {
+        if matches!(expr, Expr::LocalGet(_) | Expr::Null | Expr::Undefined) {
+            return self.eval_expr(s, expr).map(Some);
         }
+        Ok(self.literal_type(expr))
     }
 
     pub(super) fn eval_callable(
@@ -658,7 +660,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Vec<Ty>> {
         let mut expanded = Vec::new();
         for (expr, spread) in args {
-            let ty = self.argument_type(s, expr)?;
+            let ty = match self.argument_leaf(s, expr)? {
+                Some(ty) => ty,
+                None => self.eval_expr(s, expr)?,
+            };
             if spread && ty != Ty::BOTTOM {
                 let (ty, _) = self.types.strip_nullish(ty);
                 let ty = self.resolve_cell_read(s.inst, ty);

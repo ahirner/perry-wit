@@ -467,11 +467,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
             return Ok(Ty::DYNAMIC);
         }
-        if property == "length"
-            && let Expr::LocalGet(id) = object
-            && Some(*id) == self.index.view(self.state.instances[s.inst].template).argc
+        if self
+            .index
+            .view(self.state.instances[s.inst].template)
+            .argument_count(site)
+            .is_some()
         {
-            self.record_site(s.inst, site, SiteResolution::Local(*id));
             return self.eval_expr(s, object);
         }
         let mut obj_ty = self.eval_expr(s, object)?;

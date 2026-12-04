@@ -358,7 +358,7 @@ pub(crate) fn error_class(code: u32) -> Result<perry_mir::ErrorKind> {
 }
 
 mod objects;
-pub(crate) use objects::{literal_option, object_literal_pairs, read_file_text};
+pub(crate) use objects::{literal_option, object_literal_pairs};
 
 pub(crate) fn tuple_position(index: &perry_hir::ir::Expr) -> Option<usize> {
     use perry_hir::ir::Expr;

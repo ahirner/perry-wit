@@ -291,21 +291,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.typed_operand(ctx, path, Kind::String, "a path string")
     }
 
-    pub(super) fn read_file(
-        &mut self,
-        ctx: &mut Context,
-        args: &'s [Expr],
-        text: bool,
-    ) -> Result<Value> {
-        let path = self.fs_path(ctx, args)?;
-        let intrinsic = if text {
-            Intrinsic::FsReadText
-        } else {
-            Intrinsic::FsReadBytes
-        };
-        Ok(self.intrinsic(ctx, intrinsic, vec![path]))
-    }
-
     pub(super) fn write_file(&mut self, ctx: &mut Context, args: &'s [Expr]) -> Result<Value> {
         let path = self.fs_path(ctx, args)?;
         let [_, data] = args else {

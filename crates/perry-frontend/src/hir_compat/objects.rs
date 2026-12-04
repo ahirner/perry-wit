@@ -1,4 +1,4 @@
-use super::{Diagnostic, Expr, Result, static_property};
+use super::{Expr, static_property};
 use perry_hir::ir::ClassField;
 
 /// Object fields retained across Perry's duplicate-key and literal-class desugarings.
@@ -43,21 +43,4 @@ pub(crate) fn literal_option<'s>(
     let mut fields = object_literal_pairs(expr, literal)?;
     let (name, value) = fields.next()?;
     (name == key && fields.next().is_none()).then_some(value)
-}
-
-pub(crate) fn read_file_text<'s>(
-    option: Option<&'s Expr>,
-    literal: Option<&'s [ClassField]>,
-) -> Result<bool> {
-    let Some(option) = option else {
-        return Ok(false);
-    };
-    let encoding = literal_option(option, literal, "encoding").unwrap_or(option);
-    if matches!(encoding, Expr::String(name) if matches!(name.as_str(), "utf8" | "utf-8" | "UTF-8" | "UTF8"))
-    {
-        return Ok(true);
-    }
-    Err(Diagnostic::unsupported(
-        "readFile supports no options but the 'utf8' encoding yet",
-    ))
 }

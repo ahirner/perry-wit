@@ -161,6 +161,11 @@ pub(crate) struct TemplateView<'h> {
 }
 
 impl<'h> TemplateView<'h> {
+    pub(crate) fn argument_count(&self, expr: &Expr) -> Option<LocalId> {
+        self.argc.filter(|id| matches!(expr, Expr::PropertyGet { object, property, .. }
+            if property == "length" && matches!(object.as_ref(), Expr::LocalGet(local) if local == id)))
+    }
+
     pub(crate) fn class_capture(&self, local: LocalId) -> Option<u32> {
         if !matches!(self.kind, TemplateKind::ClassConstructor(_)) {
             return None;

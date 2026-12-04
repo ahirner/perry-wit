@@ -3,7 +3,7 @@ use crate::source::{Bodies, InstanceBodies, InstanceClass, InstanceFunction};
 mod async_helpers;
 mod funcs;
 mod stmts;
-use super::boundary::{ModuleIndex, Origins, TemplateKind};
+use super::boundary::{ModuleIndex, TemplateKind};
 use super::solve::Invocation;
 use super::solve::{ClassInst, Receiver, SiteEntry, Solved};
 use super::types::{
@@ -28,7 +28,6 @@ pub(super) fn build<'h, 'r>(
     InstanceBodies<'h>,
     super::InstancePlans,
     Witnesses<'r, FuncId>,
-    Origins,
 )> {
     let max_inst_fid = solved
         .state
@@ -46,9 +45,9 @@ pub(super) fn build<'h, 'r>(
         next_func_id: index.max_func_id.max(max_inst_fid).saturating_add(1),
         layouts,
 
-        origins: index.views.filled(Vec::new()),
         native: Default::default(),
         plans: super::InstancePlans {
+            origins: index.views.filled(Vec::new()),
             targets: super::CallTargets {
                 instances: solved.state.instances.filled(None),
                 helpers: solved.state.helpers.filled(None),
@@ -61,7 +60,6 @@ pub(super) fn build<'h, 'r>(
     planner.prepare_environments()?;
     let InstancePlanner {
         mut plans,
-        origins,
         mut locals,
         ..
     } = planner;
@@ -75,7 +73,7 @@ pub(super) fn build<'h, 'r>(
             .bindings
             .push(plans.decisions.locals.extend(bindings));
     }
-    Ok((bodies, plans, exports, origins))
+    Ok((bodies, plans, exports))
 }
 
 struct InstancePlanner<'h, 'a, 's> {
@@ -84,7 +82,6 @@ struct InstancePlanner<'h, 'a, 's> {
     index: &'a ModuleIndex<'h>,
     types: &'a TypeTable,
     solved: &'a Solved<'h>,
-    origins: Origins,
     next_func_id: FuncId,
     layouts: (&'a Context, &'a mut perry_mir::RecordLayouts),
 
@@ -144,7 +141,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 ),
                 _ => (CallerKind::Class, None),
             };
-            self.origins[inst.template].push((Some(inst_id), kind, caller));
+            self.plans.origins[inst.template].push((Some(inst_id), kind, caller));
             match view.kind {
                 TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_) => {
                     self.promise_handle_function(inst, view.kind)?;
@@ -271,9 +268,9 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         let own_init = instantiated.and_then(|i| i.initializer);
         if own_init.is_none()
             && let Some(tid) = class.field_init
-            && self.origins[tid].is_empty()
+            && self.plans.origins[tid].is_empty()
         {
-            self.origins[tid].push((Some(self.solved.init_inst), CallerKind::Class, None));
+            self.plans.origins[tid].push((Some(self.solved.init_inst), CallerKind::Class, None));
         }
         for member in orig
             .computed_members
@@ -282,9 +279,9 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         {
             let id = member.function.id;
             if let Some(tid) = self.index.template_of_func(id)
-                && self.origins[tid].is_empty()
+                && self.plans.origins[tid].is_empty()
             {
-                self.origins[tid].push((None, CallerKind::Class, None));
+                self.plans.origins[tid].push((None, CallerKind::Class, None));
             }
         }
         let mut cls = InstanceClass {

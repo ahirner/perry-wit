@@ -20,9 +20,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         required: bool,
     ) -> Result<Option<Value>> {
         let site = self.site(expr)?;
-        if let Some((id, call, args)) = self.named_call(expr, site) {
+        if let Some(call) = self.named_call(expr, site) {
             return self
-                .emit_named_call(ctx, id, call, args)
+                .emit_named_call(ctx, call)
                 .map(|(_, value)| value)
                 .map_err(|error| self.shapes.hir.locations.annotate_expression(error, expr));
         }
@@ -144,6 +144,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.load(ctx, global).map(Some);
         }
         if let Some((object, key)) = hir_compat::member(expr) {
+            if let Some(id) = spec.template(self.frame.owner).argument_count(expr) {
+                return self.load_local(ctx, id).map(Some);
+            }
             if let (Expr::ClassRef(class), Some(property)) = (object, key.name())
                 && spec.index.expressions.static_field(object).is_some()
             {
@@ -298,7 +301,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 },
                 Expr::New { args, .. },
             ) => self.new_promise(ctx, value_loc, executor, args)?,
-            (ReadFile { text }, Expr::Call { args, .. }) => self.read_file(ctx, args, text)?,
             (CollectionNew(ty), _) => {
                 let ty = self.shapes.resolved_binding(ty)?.carrier;
                 return self.source_operand(ctx, expr, Some(ty), required);
@@ -397,7 +399,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 return self.instance_operand(ctx, operand, expected, required);
             }
-            (Local(id), _) => self.load_local(ctx, id)?,
             (FoldBool(value), Expr::ArrayIsArray(operand)) => {
                 self.discard_function_operand(ctx, operand)?;
                 self.boolean(ctx, value)

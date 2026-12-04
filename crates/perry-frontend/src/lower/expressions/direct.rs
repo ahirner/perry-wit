@@ -1,34 +1,49 @@
 use super::*;
 use crate::{
     engine::{
-        Storage,
+        boundary::TemplateKind,
         solve::{
             CallOrigin, CallTarget, CallWrites, EvalState, FunctionTarget, SiteEntry,
             SiteResolution, Solver,
         },
-        types::{InstanceId, Ty},
+        types::{Idx, InstanceId, TemplateId, Ty},
     },
     source::{Callee, SourceCall},
 };
 
+pub(super) struct NamedCall<'s> {
+    source: SourceCall<'s>,
+    template: TemplateId,
+    layout: InstanceId,
+    arity: usize,
+}
+
 impl<'s> FunctionBuilder<'s, '_> {
-    pub(super) fn named_call(
-        &self,
-        expr: &'s Expr,
-        site: SiteEntry,
-    ) -> Option<(InstanceId, SourceCall<'s>, &'s [Expr])> {
-        let call = SourceCall::of(expr)?;
-        let Callee::Value(Expr::FuncRef(_)) = call.callee else {
+    pub(super) fn named_call(&self, expr: &'s Expr, site: SiteEntry) -> Option<NamedCall<'s>> {
+        let source = SourceCall::of(expr)?;
+        let Callee::Value(Expr::FuncRef(function)) = source.callee else {
             return None;
         };
-        let Some(SiteResolution::Call(CallTarget::Function(FunctionTarget::Direct(id)))) =
-            site.resolution
-        else {
-            return None;
+        let spec = &self.shapes.specialization;
+        let template = spec.index.template_of_func(*function)?;
+        let layout = match spec.instances.origins[template].as_slice() {
+            [(Some(id), _, _)]
+                if spec.index.view(template).kind == TemplateKind::Function
+                    && !spec.solved.state.facts.escaping.contains(template.index()) =>
+            {
+                *id
+            }
+            _ => match site.resolution? {
+                SiteResolution::Call(CallTarget::Function(FunctionTarget::Direct(id))) => id,
+                _ => return None,
+            },
         };
-        site.conversion()
-            .is_none()
-            .then_some((id, call, call.args.plain()?))
+        site.conversion().is_none().then_some(NamedCall {
+            source,
+            template,
+            layout,
+            arity: source.args.plain()?.len(),
+        })
     }
 
     fn evaluate_fact<R>(
@@ -47,35 +62,51 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
+    fn bind_call_operand(
+        &mut self,
+        ctx: &mut Context,
+        expr: &'s Expr,
+        hint: Option<TypeHandle>,
+        types: &mut Vec<Ty>,
+    ) -> Result<Value> {
+        if let Some(call) = self.named_call(expr, self.site(expr)?) {
+            let (ty, value) = self.emit_named_call(ctx, call)?;
+            types.push(ty);
+            return match value {
+                Some(value) => Ok(value),
+                None => self.absent_literal(ctx, false, hint),
+            };
+        }
+        let ty = self.evaluate_fact(ctx, |solver, state| solver.argument_leaf(state, expr))?;
+        types.extend(ty);
+        self.expression_with(ctx, expr, hint)
+    }
+
     pub(super) fn emit_named_call(
         &mut self,
         ctx: &mut Context,
-        layout: InstanceId,
-        call: SourceCall<'s>,
-        args: &'s [Expr],
+        call: NamedCall<'s>,
     ) -> Result<(Ty, Option<Value>)> {
-        let template = self.shapes.specialization.solved.state.instances[layout].template;
+        let NamedCall {
+            source,
+            layout,
+            template,
+            arity,
+        } = call;
         let function = self.shapes.types.source.func(template.uncaptured());
         let signature = self.signatures.solved.instance(layout)?;
-        let mut types = Vec::with_capacity(args.len());
-        let values = self.bind_arguments(ctx, signature, 0, std::iter::empty(), call.args, |b, ctx, arg, hint| {
-            if let Some((id, nested, args)) = b.named_call(arg, b.site(arg)?) {
-                let (ty, value) = b.emit_named_call(ctx, id, nested, args)?;
-                types.push(ty);
-                return match value {
-                    Some(value) => Ok(value),
-                    None => b.absent_literal(ctx, false, hint),
-                };
-            }
-            if matches!(arg, Expr::Undefined | Expr::Null | Expr::String(_) | Expr::Number(_) | Expr::Integer(_) | Expr::Bool(_))
-                || matches!(arg, Expr::LocalGet(id) if matches!(b.shapes.specialization.storage(b.frame.owner, *id), Some(Storage::Value(Ty::NUMBER | Ty::BOOLEAN | Ty::STRING)))) {
-                types.push(b.evaluate_fact(ctx, |solver, state| solver.argument_type(state, arg))?);
-            }
-            b.expression_with(ctx, arg, hint)
-        })?;
-        let (ty, id) = if types.len() == args.len() {
+        let mut types = Vec::with_capacity(arity);
+        let values = self.bind_arguments(
+            ctx,
+            signature,
+            0,
+            std::iter::empty(),
+            source.args,
+            |b, ctx, arg, hint| b.bind_call_operand(ctx, arg, hint, &mut types),
+        )?;
+        let (ty, id) = if types.len() == arity {
             let (ty, target) = self.evaluate_fact(ctx, |solver, state| {
-                solver.resolve_invocation(state, function, None, &types, CallOrigin::Source(call))
+                solver.resolve_invocation(state, function, None, &types, CallOrigin::Source(source))
             })?;
             let Some(CallTarget::Function(FunctionTarget::Direct(id))) = target else {
                 return Err(internal!("missing direct target for named call"));

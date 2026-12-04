@@ -712,6 +712,16 @@ impl<'s> FunctionBuilder<'s, '_> {
                         }
                     }));
                 }
+                Some(Imported::ReadFile) => {
+                    let op = self
+                        .shapes
+                        .specialization
+                        .index
+                        .expressions
+                        .read_file_intrinsic(args)?;
+                    let path = self.fs_path(ctx, args)?;
+                    return Ok(Some(self.intrinsic(ctx, op, vec![path])));
+                }
                 Some(Imported::WriteFile) => return self.write_file(ctx, args).map(Some),
                 Some(Imported::Path(op, label)) => {
                     let path = self.fs_path(ctx, args)?;

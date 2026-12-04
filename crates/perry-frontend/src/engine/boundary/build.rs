@@ -358,7 +358,6 @@ impl ModuleIndex<'_> {
 impl crate::engine::Specialization<'_> {
     pub(in crate::engine) fn emitted_uses(
         &self,
-        origins: Origins,
         locations: &mut hir_compat::Locations,
     ) -> perry_wit_diagnostics::Result<()> {
         if locations.has_imports() {
@@ -367,7 +366,7 @@ impl crate::engine::Specialization<'_> {
                 let Some(call) = crate::source::SourceCall::of(expr) else {
                     continue;
                 };
-                for &(owner, kind, caller) in &origins[tid] {
+                for &(owner, kind, caller) in &self.instances.origins[tid] {
                     if let Some(callee) = self
                         .call_target(owner, call)?
                         .and_then(|id| functions.get(&id))
