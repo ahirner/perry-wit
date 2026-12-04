@@ -312,12 +312,17 @@ import {{ Buffer }} from "node:buffer";
 import decoder, {{ StringDecoder }} from "string_decoder";
 import nodeDecoder from "node:string_decoder";
 const input = Buffer.from({bytes});
-console.log(nodeDecoder === decoder, decoder.StringDecoder === StringDecoder);
+const copy = Buffer.from(input);
+const tail = copy.slice(-1);
+new Uint8Array(tail.buffer, tail.byteOffset, tail.byteLength).fill(42);
+console.log(nodeDecoder === decoder, decoder.StringDecoder === StringDecoder,
+    input instanceof Buffer, tail instanceof Buffer, tail instanceof Uint8Array,
+    copy[copy.length - 1], input[input.length - 1]);
 for (const encoding of ["utf8", "base64", "base64url"] as const) {{
     const stream = new StringDecoder(encoding);
     const head = input.subarray(0, {split});
     const first = stream.write(head);
-    head.fill(0);
+    new Uint8Array(head.buffer, head.byteOffset, head.byteLength).fill(0);
     const last = stream.end(input.subarray({split}));
     console.log(JSON.stringify([first, last, stream.end(Buffer.from([65]))]));
 }}

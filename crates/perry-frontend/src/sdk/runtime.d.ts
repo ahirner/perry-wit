@@ -62,7 +62,15 @@ declare namespace Temporal {
 }
 
 declare module "node:buffer" {
-  export const Buffer: { from(bytes: readonly number[]): Uint8Array };
+  export interface Buffer extends Uint8Array<ArrayBuffer> {
+    subarray(start?: number, end?: number): Buffer;
+    slice(start?: number, end?: number): Buffer;
+  }
+  export const Buffer: {
+    readonly prototype: Buffer;
+    from(bytes: readonly number[] | Uint8Array): Buffer;
+    [Symbol.hasInstance](value: unknown): value is Buffer;
+  };
 }
 declare module "buffer" { export * from "node:buffer"; }
 

@@ -22,11 +22,12 @@ export class StringDecoder {
     }
 
     write(bytes: Uint8Array): string {
-        let joined = bytes;
+        const input = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+        let joined = input;
         if (this.pending.length > 0) {
-            joined = new Uint8Array(this.pending.length + bytes.length);
+            joined = new Uint8Array(this.pending.length + input.length);
             joined.set(this.pending);
-            joined.set(bytes, this.pending.length);
+            joined.set(input, this.pending.length);
         }
         const end = this.encoding === "utf8" ? utf8Prefix(joined) : joined.length - joined.length % 3;
         this.pending = new Uint8Array(joined.subarray(end));
