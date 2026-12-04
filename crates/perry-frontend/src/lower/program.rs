@@ -256,10 +256,7 @@ pub(crate) fn build_module<'r>(
         let prefix = params.len();
         for (idx, param) in declaration.params.iter().enumerate() {
             use crate::engine::Storage;
-            let ty = match specialization
-                .instances
-                .storage(function.instance, param.id)
-            {
+            let ty = match specialization.storage(function.instance, param.id) {
                 Some(Storage::ErasedFunction(_)) => continue,
                 Some(Storage::Value(ty) | Storage::Boxed { ty, .. }) => ty,
                 _ => bail_internal!("missing parameter layout for {display_name}"),

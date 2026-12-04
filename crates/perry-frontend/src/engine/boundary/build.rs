@@ -323,39 +323,33 @@ impl<'h> ModuleIndex<'h> {
     }
 }
 
-impl ModuleIndex<'_> {
-    pub(crate) fn emitted_uses(
-        &self,
-        bodies: &crate::source::InstanceBodies<'_>,
-        solved: &crate::engine::solve::Solved,
+impl crate::engine::Specialization<'_> {
+    pub(in crate::engine) fn emitted_uses(
+        &mut self,
         mut origins: Origins,
-        plans: &mut super::super::InstancePlans<'_>,
         locations: &mut hir_compat::Locations,
     ) -> perry_wit_diagnostics::Result<()> {
-        for tid in self.views.ids() {
+        for tid in self.index.views.ids() {
             if origins[tid].is_empty()
-                && let Some(parent) = self.closure_owner(tid)
+                && let Some(parent) = self.index.closure_owner(tid)
                 && let Some(&(_, kind, name)) = origins[parent].first()
             {
                 origins[tid].push((None, kind, name));
             }
         }
         if locations.has_imports() {
-            let functions = &bodies.functions;
-            for &((tid, _), expr) in &self.events {
+            let functions = &self.bodies.functions;
+            for &((tid, _), expr) in &self.index.events {
                 let Some(call) = crate::source::SourceCall::of(expr) else {
                     continue;
                 };
                 for &(owner, kind, caller) in &origins[tid] {
-                    if let Some(callee) = plans
+                    if let Some(callee) = self
                         .call_target(owner, call)?
                         .and_then(|id| functions.get(&id))
                     {
                         locations.record_cross_file_call(
-                            (
-                                &callee.name,
-                                &self.view(solved.instances[callee.instance].template).name,
-                            ),
+                            (&callee.name, &self.template(callee.instance).name),
                             call.offset,
                             caller
                                 .and_then(|id| functions.get(&id))
@@ -366,14 +360,17 @@ impl ModuleIndex<'_> {
                 }
             }
         }
-        for &(template, id) in &self.external_uses {
+        for &(template, id) in &self.index.external_uses {
             if origins[template]
                 .iter()
                 .any(|(_, kind, _)| *kind != CallerKind::Initializer)
             {
-                let local = plans.local_id(id)?;
-                if plans.locals.rows[local].flags.contains(LocalFlags::MODULE) {
-                    plans.locals.rows[local]
+                let local = self.local_id(id)?;
+                if self.index.locals.rows[local]
+                    .flags
+                    .contains(LocalFlags::MODULE)
+                {
+                    self.index.locals.rows[local]
                         .flags
                         .insert(LocalFlags::GLOBAL_SLOT);
                 }

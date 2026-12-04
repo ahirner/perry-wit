@@ -93,12 +93,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             .map_or(done, |(_, &block)| block);
         for (case, &block) in cases.iter().zip(&blocks) {
             if let Some(test) = &case.test {
-                match self
-                    .shapes
-                    .specialization
-                    .instances
-                    .selected(self.frame.owner, test)
-                {
+                match self.shapes.specialization.selected(self.frame.owner, test) {
                     Some(0) => continue,
                     Some(_) => {
                         self.jump(ctx, block);
@@ -277,7 +272,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         body: &'s [Stmt],
         label: Option<&'s str>,
     ) -> Result<()> {
-        let source = match self.shapes.specialization.instances.locals.for_of(init) {
+        let source = match self.shapes.specialization.index.locals.for_of(init) {
             Some((id, expr)) => Some((id, self.iteration_input(ctx, expr)?)),
             None => {
                 if let Some(init) = init {

@@ -92,7 +92,7 @@ impl Shapes<'_, Preparing<'_>> {
             if this
                 .types
                 .source
-                .is_zero_sized_func(ty, &facts.capture_free)
+                .is_zero_sized_func(ty, &facts.index.capture_free_templates)
             {
                 Ok(BindingType::plain(FP64Type::get(ctx).into()))
             } else {
@@ -199,7 +199,9 @@ impl Shapes<'_, Preparing<'_>> {
                     types
                         .object_slice(props)
                         .iter()
-                        .filter(|p| !types.is_zero_sized_func(p.ty, &facts.capture_free))
+                        .filter(|p| {
+                            !types.is_zero_sized_func(p.ty, &facts.index.capture_free_templates)
+                        })
                         .copied()
                         .collect()
                 };

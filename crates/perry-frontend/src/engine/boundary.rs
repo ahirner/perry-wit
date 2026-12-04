@@ -338,7 +338,7 @@ pub(crate) struct ModuleIndex<'h> {
     pub(super) source_regions: IdxVec<RegionId, SourceRegion>,
     pub(super) type_slots: HashMap<(GenericOwner, crate::shapes::TypeName), usize>,
     external_uses: Vec<(TemplateId, LocalId)>,
-    pub(super) expressions: super::plans::Expressions<'h>,
+    pub(crate) expressions: super::plans::Expressions<'h>,
     pub(crate) views: IdxVec<TemplateId, TemplateView<'h>>,
     pub(super) functions: Vec<Option<TemplateId>>,
     layouts: IdxVec<TemplateId, TemplateLayout>,

@@ -366,8 +366,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                     && !self
                         .shapes
                         .specialization
-                        .instances
-                        .expressions()
+                        .index
+                        .expressions
                         .is_dispose_key(index)
                 {
                     self.effect(ctx, index)?;

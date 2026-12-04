@@ -229,7 +229,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let name = identifier(&format!("__perry_{}", access.name()))?;
         let call = self.emit(CallOp::new(ctx, name, operands, vec![json]), ctx);
         self.variant_guards
-            .reenter(&self.shapes.specialization.instances.locals);
+            .reenter(&self.shapes.specialization.index.locals);
         Ok(call.get_operation().deref(ctx).get_result(0))
     }
 
@@ -398,8 +398,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                     index,
                     self.shapes
                         .specialization
-                        .instances
-                        .expressions()
+                        .index
+                        .expressions
                         .tuple_position(index),
                 ) {
                     (Expr::String(name), _) => name.clone(),

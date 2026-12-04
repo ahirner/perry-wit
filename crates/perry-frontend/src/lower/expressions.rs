@@ -33,7 +33,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         expected: Option<TypeHandle>,
         required: bool,
     ) -> Result<Option<Value>> {
-        if !required && self.shapes.specialization.instances.locals.is_release(expr) {
+        if !required && self.shapes.specialization.index.locals.is_release(expr) {
             return Ok(None);
         }
         if let Some(value) = hir_compat::non_null_assertion(expr) {
@@ -44,7 +44,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 value
             }));
         }
-        let locals = &self.shapes.specialization.instances.locals;
+        let locals = &self.shapes.specialization.index.locals;
         if let Expr::Compare {
             op: CompareOp::Lt,
             right,
@@ -445,8 +445,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                         .resolved_binding(
                             self.shapes
                                 .specialization
-                                .instances
-                                .expressions()
+                                .index
+                                .expressions
                                 .annotation(expr)?,
                         )?
                         .expected_type(ctx)
@@ -595,8 +595,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 if self
                     .shapes
                     .specialization
-                    .instances
-                    .expressions()
+                    .index
+                    .expressions
                     .static_field(expr)
                     .is_none() =>
             {
@@ -805,7 +805,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             && self
                 .shapes
                 .specialization
-                .instances
                 .local(id)?
                 .flags
                 .contains(crate::engine::types::LocalFlags::INFERRED_DEFERRED)

@@ -155,8 +155,7 @@ impl<'h> Expressions<'h> {
 }
 
 #[derive(Default)]
-pub(super) struct Decisions<'h> {
-    pub(super) expressions: Expressions<'h>,
+pub(super) struct Decisions {
     pub(super) bindings: IdxVec<InstanceId, LocalPlanSpan>,
     pub(super) sites: super::solve::InstanceSites,
     pub(super) locals: Pool<LocalPlanSpan, (LocalIdx, super::Storage)>,
@@ -167,11 +166,7 @@ pub(super) fn lookup<K: Ord, V>(rows: &[(K, V)], key: K) -> Option<&V> {
     rows.get(pos).map(|r| &r.1)
 }
 
-impl Decisions<'_> {
-    pub(super) fn site(&self, owner: InstanceId, expr: &Expr) -> Option<SiteEntry> {
-        Some(self.site_at(owner, self.expressions.index(expr)?))
-    }
-
+impl Decisions {
     pub(super) fn site_at(&self, owner: InstanceId, index: ExprIdx) -> SiteEntry {
         let mut entry = self.sites[owner].get(index).copied().unwrap_or_default();
         if matches!(entry.resolution, Some(SiteResolution::Cell(_))) {

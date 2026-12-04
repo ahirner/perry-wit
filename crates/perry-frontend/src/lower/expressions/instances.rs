@@ -5,10 +5,7 @@ use crate::engine::types::Ty;
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(in crate::lower) fn site(&self, expr: &Expr) -> Result<SiteEntry> {
-        self.shapes
-            .specialization
-            .instances
-            .site(self.frame.owner, expr)
+        self.shapes.specialization.site(self.frame.owner, expr)
     }
 
     pub(in crate::lower) fn erased_operand(&self, expr: &Expr) -> Result<bool> {
@@ -40,10 +37,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         if self.variant_guards.depth() != 0 {
             use crate::engine::solve::CallWrites;
             let spec = &self.shapes.specialization;
-            match site.call_writes(Some(expr), spec.instances.expressions()) {
+            match site.call_writes(Some(expr), &spec.index.expressions) {
                 CallWrites::None => {}
                 CallWrites::Invalidates(write) => {
-                    write.invalidate(&mut self.variant_guards, &spec.instances.locals)
+                    write.invalidate(&mut self.variant_guards, &spec.index.locals)
                 }
                 CallWrites::Body(id) => {
                     if let Some(f) = self.signatures.solved.instance(id)?.source() {
@@ -55,7 +52,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                             &mut self.variant_guards,
                         );
                     } else {
-                        self.variant_guards.reenter(&spec.instances.locals);
+                        self.variant_guards.reenter(&spec.index.locals);
                     }
                 }
             }
@@ -70,9 +67,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         site: Option<SiteResolution>,
         required: bool,
     ) -> Result<Option<Value>> {
-        let plans = &self.shapes.specialization.instances;
+        let spec = self.shapes.specialization;
         if !matches!(site, Some(SiteResolution::Boxed { .. }))
-            && let Some(id) = plans.reference_at(self.frame.owner, expr, site)?
+            && let Some(id) = spec.reference_at(self.frame.owner, expr, site)?
         {
             let value = self
                 .shapes
@@ -90,8 +87,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.variant_guards.assigned(*id, Some(fact), || {
                     self.shapes
                         .specialization
-                        .instances
-                        .expressions()
+                        .index
+                        .expressions
                         .literal_tag(rhs)
                 });
                 return Ok(Some(value));
@@ -109,7 +106,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     });
             }
         };
-        match plans.expressions().wit_member(expr) {
+        match spec.index.expressions.wit_member(expr) {
             Some(crate::wit::BoundMember::Absent) => {
                 return self.source_operand(ctx, &Expr::Undefined, expected, required);
             }
@@ -120,7 +117,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             _ => {}
         }
-        if let Some(regex) = plans.expressions().regex(ctx, expr) {
+        if let Some(regex) = spec.index.expressions.regex(ctx, expr) {
             return self.regex_operand(ctx, regex).map(Some).map_err(|error| {
                 match expr.byte_offset() {
                     Some(offset) => self.shapes.annotate_call(error, offset),
@@ -135,7 +132,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         if let Some((object, key)) = hir_compat::member(expr) {
             if let (Expr::ClassRef(class), Some(property)) = (object, key.name())
-                && plans.expressions().static_field(object).is_some()
+                && spec.index.expressions.static_field(object).is_some()
             {
                 return self
                     .load_local(ctx, self.shapes.static_field(object, class, property)?)
@@ -249,7 +246,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             (Boxed { arm, identity }, _) => {
                 let module_function = matches!(expr, Expr::FuncRef(_))
                     || matches!(
-                        self.shapes.specialization.templates[identity.template].kind,
+                        self.shapes.specialization.index.views[identity.template].kind,
                         crate::engine::boundary::TemplateKind::Builtin(..)
                     );
                 self.boxed_function(ctx, arm, identity, module_function)?

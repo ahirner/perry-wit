@@ -20,7 +20,7 @@ use crate::hir_compat::Witnesses;
 pub(super) fn build<'h, 'r>(
     bodies: &'h Bodies,
     locations: &mut crate::hir_compat::Locations<'_>,
-    index: &mut ModuleIndex<'h>,
+    index: &ModuleIndex<'h>,
     types: &TypeTable,
     (solved, mut sites, exports): (
         &Solved,
@@ -30,8 +30,9 @@ pub(super) fn build<'h, 'r>(
     layouts: (&Context, &mut perry_mir::RecordLayouts),
 ) -> Result<(
     InstanceBodies<'h>,
-    super::InstancePlans<'h>,
+    super::InstancePlans,
     Witnesses<'r, FuncId>,
+    Origins,
 )> {
     let max_inst_fid = solved
         .instances
@@ -82,10 +83,7 @@ pub(super) fn build<'h, 'r>(
             .push(plans.decisions.locals.extend(bindings));
     }
     plans.decisions.sites = sites;
-    plans.decisions.expressions = std::mem::take(&mut index.expressions);
-    plans.locals = std::mem::take(&mut index.locals);
-    index.emitted_uses(&bodies, solved, origins, &mut plans, locations)?;
-    Ok((bodies, plans, exports))
+    Ok((bodies, plans, exports, origins))
 }
 
 struct InstancePlanner<'h, 'a, 's> {
@@ -100,7 +98,7 @@ struct InstancePlanner<'h, 'a, 's> {
     layouts: (&'a Context, &'a mut perry_mir::RecordLayouts),
 
     native: Vec<(FuncId, super::NativeFunction)>,
-    plans: super::InstancePlans<'h>,
+    plans: super::InstancePlans,
     locals: IdxVec<InstanceId, Vec<(super::types::LocalIdx, super::Storage)>>,
 }
 

@@ -100,9 +100,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             _ => {
                 let id = match expr {
                     Expr::Closure { func_id, .. } => Some(*func_id),
-                    _ => source
-                        .instances
-                        .reference_at(self.frame.owner, expr, site.resolution)?,
+                    _ => source.reference_at(self.frame.owner, expr, site.resolution)?,
                 };
                 let Some(id) = id else { return Ok(None) };
                 if let Some(signature) = self.signatures.named.get(&id) {
@@ -133,7 +131,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         identity: FuncIdentity,
         module_function: bool,
     ) -> Result<Value> {
-        let constructible = self.shapes.specialization.templates[identity.template].constructible;
+        let constructible = self.shapes.specialization.index.views[identity.template].constructible;
         let create = |b: &mut Self, ctx: &mut Context| {
             let env = if b.shapes.callable_environment(identity).is_some() {
                 b.closure_environment(ctx, identity)?
@@ -163,7 +161,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let Some((_, found)) = arms.get(pos).filter(|(id, _)| *id == arm) else {
             bail_internal!("unreachable function object");
         };
-        let view = &plans.templates[found.identity.template];
+        let view = plans.index.view(found.identity.template);
         let length = match view.kind {
             TemplateKind::Builtin(b) => b.length,
             _ => view
@@ -479,7 +477,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             targets.push(block);
             self.switch_to(block);
             if let TemplateKind::Builtin(builtin) =
-                self.shapes.specialization.templates[arm.identity.template].kind
+                self.shapes.specialization.index.views[arm.identity.template].kind
             {
                 let value = self.boxed_builtin(ctx, builtin.action, this, argc, packed)?;
                 let result = self.box_json(ctx, value);
@@ -493,7 +491,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.emit_value(perry_mir::CallableEnvironmentOp::new(ctx, callee, ty), ctx),
                 );
             }
-            let view = &self.shapes.specialization.templates[arm.identity.template];
+            let view = &self.shapes.specialization.index.views[arm.identity.template];
             let next_only = view.generator_controls.is_some() && view.params.len() == 1;
             let cells = if let Some(controls) = view.generator_controls {
                 let layout = self.shapes.environment(arm.identity)?;

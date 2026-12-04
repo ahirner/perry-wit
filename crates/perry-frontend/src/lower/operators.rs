@@ -487,7 +487,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         if self
             .shapes
             .specialization
-            .instances
             .reference(self.frame.owner, expr)?
             .is_some()
             || matches!(expr, Expr::Closure { .. })

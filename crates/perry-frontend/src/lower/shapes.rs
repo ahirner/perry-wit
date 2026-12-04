@@ -130,7 +130,7 @@ impl<'h> Shapes<'h, Preparing<'h>> {
             },
             module,
             foreign_wrappers: HashMap::new(),
-            globals: specialization.instances.locals.rows.map(|local| {
+            globals: specialization.index.locals.rows.map(|local| {
                 local
                     .flags
                     .contains(LocalFlags::GLOBAL_SLOT)
@@ -170,7 +170,7 @@ impl<'h> Shapes<'h, Preparing<'h>> {
 
 impl<'h, T> Shapes<'h, T> {
     pub(super) fn local_name(&self, id: perry_hir::types::LocalId) -> Option<&str> {
-        let span = self.specialization.instances.locals.row(id)?.span?;
+        let span = self.specialization.index.locals.row(id)?.span?;
         self.locations
             .source_at(span.lo.0)?
             .get(..span.hi.0.checked_sub(span.lo.0)? as usize)
@@ -183,7 +183,7 @@ impl<'h, T> Shapes<'h, T> {
     ) -> Diagnostic {
         match self
             .specialization
-            .instances
+            .index
             .locals
             .row(id)
             .and_then(|r| r.span)
@@ -247,14 +247,14 @@ impl<'h, T> Shapes<'h, T> {
         &self,
         id: perry_hir::types::LocalId,
     ) -> Option<Option<LocalBinding<TypeHandle>>> {
-        self.globals[self.specialization.instances.locals.index(id)?]
+        self.globals[self.specialization.index.locals.index(id)?]
     }
 
     pub(super) fn global_mut(
         &mut self,
         id: perry_hir::types::LocalId,
     ) -> Option<&mut Option<LocalBinding<TypeHandle>>> {
-        let local = self.specialization.instances.locals.index(id)?;
+        let local = self.specialization.index.locals.index(id)?;
         self.globals[local].as_mut()
     }
 
@@ -263,7 +263,7 @@ impl<'h, T> Shapes<'h, T> {
         &self,
     ) -> impl Iterator<Item = (perry_hir::types::LocalId, Option<LocalBinding<TypeHandle>>)> + '_
     {
-        let locals = &self.specialization.instances.locals;
+        let locals = &self.specialization.index.locals;
         locals
             .ids
             .iter()
@@ -299,10 +299,10 @@ impl<'h, T> Shapes<'h, T> {
         name: &str,
     ) -> Result<perry_hir::types::LocalId> {
         self.specialization
-            .instances
-            .expressions()
+            .index
+            .expressions
             .static_field(site)
-            .map(|local| self.specialization.instances.locals.rows[local].id)
+            .map(|local| self.specialization.index.locals.rows[local].id)
             .ok_or_else(|| {
                 diag!(
                     codes::TYPE_MISMATCH,
@@ -319,8 +319,8 @@ impl<'h, T> Shapes<'h, T> {
 
     pub(super) fn symbol(&self, expr: &perry_hir::ir::Expr) -> Option<&crate::shapes::Symbol<'h>> {
         self.specialization
-            .instances
-            .expressions()
+            .index
+            .expressions
             .symbol(self.decls, expr)
     }
 }
@@ -408,8 +408,10 @@ impl Shapes<'_> {
                         self.storage_binding(ctx, field.storage())
                             .map_err(|error| {
                                 use crate::engine::boundary::TemplateKind;
-                                match (field, self.specialization.templates[identity.template].kind)
-                                {
+                                match (
+                                    field,
+                                    self.specialization.index.views[identity.template].kind,
+                                ) {
                                     (crate::engine::EnvironmentField::Capture { local, .. }, _) => {
                                         self.annotate_local(error, *local)
                                     }

@@ -217,7 +217,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             block: entry,
             frame: frame::Frame::new(specialization.solved.init_inst, None),
             handler: None,
-            locals: bindings::Bindings::new(&specialization.instances.locals),
+            locals: bindings::Bindings::new(&specialization.index.locals),
             variant_guards: Default::default(),
             never_values: HashSet::new(),
             global_slots: HashSet::new(),

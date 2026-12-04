@@ -26,7 +26,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             if !self.reachable(ctx, self.block) {
                 break;
             }
-            rest = match self.shapes.specialization.instances.locals.element(rest) {
+            rest = match self.shapes.specialization.index.locals.element(rest) {
                 Some((element, rest)) => {
                     let element_ty = self
                         .declared_local(ctx, self.local_storage(element.id), element.id)?
@@ -92,7 +92,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         label: Option<&'s str>,
         loop_cells: &[LocalId],
     ) -> Result<()> {
-        let locals = &self.shapes.specialization.instances.locals;
+        let locals = &self.shapes.specialization.index.locals;
         if let Some(body) = locals.dense_statements(statement) {
             return self.statements(ctx, body);
         }
@@ -233,7 +233,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 if let Some(truth) = self
                     .shapes
                     .specialization
-                    .instances
                     .selected(self.frame.owner, condition)
                 {
                     self.effect(ctx, condition)?;
@@ -399,17 +398,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         ) && self
             .shapes
             .specialization
-            .instances
+            .index
             .locals
             .row(id)
             .is_some_and(|binding| binding.flags.contains(LocalFlags::FOR_HEAD))
     }
 
     pub(super) fn local_storage(&self, id: LocalId) -> Option<crate::engine::Storage> {
-        self.shapes
-            .specialization
-            .instances
-            .storage(self.frame.owner, id)
+        self.shapes.specialization.storage(self.frame.owner, id)
     }
 
     fn declared_local(
@@ -425,7 +421,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 matches!(storage, Storage::Value(Ty::NEVER)),
             ));
         }
-        let ty = self.shapes.specialization.instances.local(id)?.annotation;
+        let ty = self.shapes.specialization.local(id)?.annotation;
         Ok((self.shapes.resolved_binding(ty)?, ty == Ty::NEVER))
     }
 
@@ -487,7 +483,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 && match expr {
                     Expr::Closure { .. } => source.instances.environment_at(site).is_none(),
                     _ => source
-                        .instances
                         .reference_at(self.frame.owner, expr, site.resolution)?
                         .is_some_and(|id| source.closure_value(self.frame.owner, id).is_none()),
                 };
@@ -495,7 +490,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return Ok(());
             }
         }
-        if let Some(source) = self.shapes.specialization.instances.locals.guard(id) {
+        if let Some(source) = self.shapes.specialization.index.locals.guard(id) {
             if let Some(source) = source {
                 let source = self.defined_operand(ctx, source)?;
                 let tuple = perry_mir::typed::<RecordType>(ctx, source.get_type(ctx))
@@ -509,7 +504,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             return Ok(());
         }
-        let flags = self.shapes.specialization.instances.local(id)?.flags;
+        let flags = self.shapes.specialization.local(id)?.flags;
         let explicit = flags.is_explicit();
 
         let (mut binding, is_never) = match self.declared_local(ctx, storage, id) {
@@ -530,7 +525,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             {
                 let ty = match storage {
                     Some(crate::engine::Storage::Value(ty)) => ty,
-                    _ => self.shapes.specialization.instances.local(id)?.annotation,
+                    _ => self.shapes.specialization.local(id)?.annotation,
                 };
                 let facts = &self.shapes.specialization.solved;
                 if self.shapes.types.source.is_json_encodable_union(

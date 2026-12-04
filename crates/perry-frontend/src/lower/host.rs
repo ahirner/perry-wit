@@ -42,8 +42,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                     options,
                     self.shapes
                         .specialization
-                        .instances
-                        .expressions()
+                        .index
+                        .expressions
                         .literal(options),
                     "signal",
                 )
@@ -168,11 +168,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Option<impl Iterator<Item = (&'s str, &'s Expr)> + use<'s>> {
         crate::hir_compat::object_literal_pairs(
             expr,
-            self.shapes
-                .specialization
-                .instances
-                .expressions()
-                .literal(expr),
+            self.shapes.specialization.index.expressions.literal(expr),
         )
     }
 

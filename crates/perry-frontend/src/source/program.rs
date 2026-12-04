@@ -311,7 +311,7 @@ pub(crate) struct InstanceBodies<'s> {
         crate::engine::types::IdxVec<crate::engine::types::ClassInstId, InstanceClass<'s>>,
 }
 
-impl crate::engine::InstancePlans<'_> {
+impl crate::engine::Specialization<'_> {
     pub(crate) fn reference(&self, owner: InstanceId, expr: &Expr) -> Result<Option<FuncId>> {
         self.reference_at(owner, expr, self.site(owner, expr)?.resolution)
     }
@@ -323,7 +323,7 @@ impl crate::engine::InstancePlans<'_> {
         resolution: Option<SiteResolution>,
     ) -> Result<Option<FuncId>> {
         if let Some(SiteResolution::Callback { target }) = resolution {
-            return self.targets.instance(target).map(Some);
+            return self.instances.targets.instance(target).map(Some);
         }
         Ok(match *expr {
             Expr::LocalGet(id) => match self.storage(owner, id) {
@@ -347,9 +347,10 @@ impl crate::engine::InstancePlans<'_> {
             });
         };
         match (self.site(owner, call.site)?.resolution, call.callee) {
-            (Some(SiteResolution::Call(target)), _) => {
-                target.callee().map(|f| self.targets.callee(f)).transpose()
-            }
+            (Some(SiteResolution::Call(target)), _) => target
+                .callee()
+                .map(|f| self.instances.targets.callee(f))
+                .transpose(),
             (_, Callee::Value(expr)) => self.reference(owner, expr),
             _ => Ok(None),
         }

@@ -10,7 +10,9 @@ impl Shapes<'_, Preparing<'_>> {
         types
             .object_slice(props)
             .iter()
-            .filter(|p| !types.is_zero_sized_func(p.ty, &self.specialization.capture_free))
+            .filter(|p| {
+                !types.is_zero_sized_func(p.ty, &self.specialization.index.capture_free_templates)
+            })
             .map(|p| (types.name_str(p.name), p.ty))
     }
 
