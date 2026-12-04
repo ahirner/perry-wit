@@ -103,9 +103,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         required: bool,
     ) -> Result<Operand> {
         let spec = &mut self.shapes.specialization;
-        if !matches!(site, Some(SiteResolution::Boxed { .. }))
-            && let Some(id) = spec.reference_at(self.frame.owner, expr, site)?
+        if site.is_none()
+            && let Some(arm) = spec.boxed_function(self.frame.owner, expr)
         {
+            let value = self.boxed_function(ctx, arm, !matches!(expr, Expr::Closure { .. }))?;
+            return Ok(Operand {
+                ty: Some(Ty::DYNAMIC),
+                value: Some(value),
+            });
+        }
+        if let Some(id) = spec.reference_at(self.frame.owner, expr, site)? {
             let value = self
                 .shapes
                 .specialization
@@ -293,14 +300,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     return Ok(Operand::emitted(None));
                 }
                 home
-            }
-            (Boxed { arm, identity }, _) => {
-                let module_function = matches!(expr, Expr::FuncRef(_))
-                    || matches!(
-                        self.shapes.specialization.index.views[identity.template].kind,
-                        crate::engine::boundary::TemplateKind::Builtin(..)
-                    );
-                self.boxed_function(ctx, arm, identity, module_function)?
             }
             (ObjectSpread(ty), Expr::ObjectSpread { parts }) => {
                 let value = self.object_spread(ctx, parts, expected, Some(ty))?;

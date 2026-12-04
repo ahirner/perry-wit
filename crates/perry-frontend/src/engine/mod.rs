@@ -168,12 +168,11 @@ impl<'s> Specialization<'s> {
     /// The live boxed arms that call builtins.
     pub(crate) fn builtin_arms(
         &self,
-    ) -> impl Iterator<Item = (types::BoxedId, solve::DispatchArm, &'s boundary::Builtin)> + 's
-    {
+    ) -> impl Iterator<Item = (types::BoxedId, &'s boundary::Builtin)> + 's {
         let views = &self.index.views;
         self.instances.boxed.iter().filter_map(move |&(id, arm)| {
             match views[arm.identity.template].kind {
-                boundary::TemplateKind::Builtin(builtin) => Some((id, arm, builtin)),
+                boundary::TemplateKind::Builtin(builtin) => Some((id, builtin)),
                 _ => None,
             }
         })
@@ -221,6 +220,30 @@ impl<'s> Specialization<'s> {
         )
     }
 
+    pub(crate) fn boxed_function(
+        &self,
+        owner: InstanceId,
+        expr: &perry_hir::ir::Expr,
+    ) -> Option<types::BoxedId> {
+        use perry_hir::ir::Expr;
+        let template = match expr {
+            Expr::FuncRef(id) | Expr::Closure { func_id: id, .. } => {
+                self.index.template_of_func(*id)?
+            }
+            _ => self.index.builtin(expr)?,
+        };
+        let state = &self.solved.state;
+        if !state.is_dynamic(template) {
+            return None;
+        }
+        let identity = if matches!(expr, Expr::Closure { .. }) {
+            state.closure_identity(self.index, owner, template)
+        } else {
+            template.uncaptured()
+        };
+        state.arm_for(identity)
+    }
+
     pub(crate) fn closure_value(
         &self,
         owner: InstanceId,
@@ -231,7 +254,10 @@ impl<'s> Specialization<'s> {
             return None;
         };
         let site = self.solved.site_at(owner, index);
-        if site.resolution.is_some() || site.conversion().is_some_and(|c| !c.reads_operand()) {
+        if self.solved.state.is_dynamic(template)
+            || site.resolution.is_some()
+            || site.conversion().is_some_and(|c| !c.reads_operand())
+        {
             return None;
         }
         let identity = self

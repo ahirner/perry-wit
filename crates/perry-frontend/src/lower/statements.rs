@@ -477,11 +477,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some(expr) = init {
             let source = &self.shapes.specialization;
             let site = self.site(expr)?;
-            let boxed = matches!(
-                site.resolution,
-                Some(crate::engine::solve::SiteResolution::Boxed { .. })
-            );
-            let erased = !boxed
+            let erased = (site.resolution.is_some()
+                || source.boxed_function(self.frame.owner, expr).is_none())
                 && match expr {
                     Expr::Closure { func_id, .. } => {
                         source.closure_value(self.frame.owner, *func_id).is_none()

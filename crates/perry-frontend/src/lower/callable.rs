@@ -129,9 +129,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         arm: BoxedId,
-        identity: FuncIdentity,
         module_function: bool,
     ) -> Result<Value> {
+        let identity = self.shapes.specialization.solved.state.boxed[arm].identity;
         let constructible = self.shapes.specialization.index.views[identity.template].constructible;
         let create = |b: &mut Self, ctx: &mut Context| {
             let env = if b.shapes.callable_environment(identity).is_some() {
@@ -230,10 +230,7 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     pub(super) fn initialize_builtins(&mut self, ctx: &mut Context) -> Result<()> {
         let spec = &self.shapes.specialization;
-        let mut builtins = spec
-            .builtin_arms()
-            .map(|(id, arm, builtin)| (id, arm.identity, builtin))
-            .peekable();
+        let mut builtins = spec.builtin_arms().peekable();
         if builtins.peek().is_none() {
             return Ok(());
         }
@@ -248,8 +245,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             let slot = self.named_global_slot(ctx, name.into(), value.get_type(ctx))?;
             self.store(ctx, slot, value);
         }
-        for (id, identity, builtin) in builtins {
-            let value = self.boxed_function(ctx, id, identity, true)?;
+        for (id, builtin) in builtins {
+            let value = self.boxed_function(ctx, id, true)?;
             let home = self.string(ctx, builtin.home);
             let name = match builtin.key {
                 BuiltinKey::Symbol(symbol) => self.well_known_symbol(ctx, symbol)?,

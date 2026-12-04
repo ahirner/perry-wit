@@ -306,10 +306,7 @@ pub(crate) enum SiteResolution {
     },
     ClassValue(ClassInstId, Option<super::BoxedId>),
     ClassNew(ClassInstId),
-    Boxed {
-        arm: crate::engine::types::BoxedId,
-        identity: FuncIdentity,
-    },
+    Live(InstanceId),
     BranchResult(Ty),
     ObjectSpread(Ty),
     DynamicMember(Option<FunctionTarget>),

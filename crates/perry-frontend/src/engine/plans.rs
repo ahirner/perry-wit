@@ -163,7 +163,10 @@ impl super::solve::Solved<'_> {
             .get(index)
             .copied()
             .unwrap_or_default();
-        if matches!(entry.resolution, Some(SiteResolution::Cell(_))) {
+        if matches!(
+            entry.resolution,
+            Some(SiteResolution::Cell(_) | SiteResolution::Live(_))
+        ) {
             entry.resolution = None;
         }
         entry

@@ -532,11 +532,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         match resolution {
             SiteResolution::Call(target) => callback(target),
-            SiteResolution::Boxed { arm, .. } | SiteResolution::ClassValue(_, Some(arm)) => {
-                instance(self.state.boxed[arm].target)
-            }
+            SiteResolution::ClassValue(_, Some(arm)) => instance(self.state.boxed[arm].target),
             SiteResolution::DynamicMember(Some(target)) => function(target),
-            SiteResolution::ReadMember(target)
+            SiteResolution::Live(target)
+            | SiteResolution::ReadMember(target)
             | SiteResolution::WriteMember(target)
             | SiteResolution::Callback { target } => instance(target),
             SiteResolution::UpdateMember { get, set } => {

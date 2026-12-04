@@ -17,6 +17,23 @@ impl CallOrigin<'_> {
     }
 }
 
+impl Inference<'_> {
+    pub(in crate::engine) fn is_dynamic(&self, template: TemplateId) -> bool {
+        self.facts.dynamic.contains(template.index())
+    }
+
+    pub(in crate::engine) fn arm_for(&self, identity: FuncIdentity) -> Option<BoxedId> {
+        let mut link = self.boxed_templates[identity.template];
+        while let Some(index) = link {
+            if self.boxed[index].identity == identity {
+                return Some(index);
+            }
+            link = self.boxed[index].next;
+        }
+        None
+    }
+}
+
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_args(&mut self, s: &mut EvalState<'h>, args: &'h [Expr]) -> Result<Vec<Ty>> {
         args.iter().map(|a| self.eval_expr(s, a)).collect()
@@ -521,7 +538,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(subscriptions) = &mut self.subscriptions {
             subscriptions.read(reader, Fact::Dynamic(template));
         }
-        self.state.facts.dynamic.contains(template.index())
+        self.state.is_dynamic(template)
     }
 
     /// The boxed dispatcher arm calling `identity` with dynamic arguments. Each identity has
@@ -531,12 +548,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         identity: FuncIdentity,
         caller: InstanceId,
     ) -> Result<BoxedId> {
-        let mut link = self.state.boxed_templates[identity.template];
-        while let Some(index) = link {
-            if self.state.boxed[index].identity == identity {
-                return Ok(index);
-            }
-            link = self.state.boxed[index].next;
+        if let Some(arm) = self.state.arm_for(identity) {
+            return Ok(arm);
         }
         let view = self.index.view(identity.template);
         let receiver = view.uses_this && !view.captures_this;
