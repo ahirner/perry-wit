@@ -3,6 +3,112 @@ use super::{Expr, MemberKey, Stmt, member_assignment};
 use perry_hir::ir::{Class, ClassField};
 use perry_parser::swc_ecma_ast as ast;
 
+pub(crate) fn super_arguments(expr: &Expr) -> Option<crate::source::Arguments<'_>> {
+    use crate::source::Arguments;
+    match expr {
+        Expr::SuperCall(args, _) => Some(Arguments::Plain(args)),
+        Expr::SuperCallSpread(args) => Some(Arguments::Spread(args)),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ClassOp<'a> {
+    Reference,
+    Home(bool),
+    Parent(&'a Expr),
+    Member(&'a Expr, u32, bool, crate::source::MemberKind),
+    Fresh {
+        parent: Option<&'a Expr>,
+        captures: &'a [Expr],
+        simple: bool,
+    },
+}
+
+pub(crate) fn class_op(expr: &Expr) -> Option<(&str, ClassOp<'_>)> {
+    use crate::source::MemberKind::*;
+    use ClassOp::*;
+    Some(match expr {
+        Expr::ClassRef(name) => (name, Reference),
+        Expr::ClassMethodHome {
+            class_name,
+            is_static,
+            ..
+        } => (class_name, Home(*is_static)),
+        Expr::RegisterClassParentDynamic {
+            class_name,
+            parent_expr,
+            ..
+        } => (class_name, Parent(parent_expr)),
+        Expr::ClassExprFresh {
+            template,
+            evaluated_parent,
+            captured_args,
+            definition_steps,
+            named_statics,
+            computed_keys,
+            ..
+        } => (
+            template,
+            Fresh {
+                parent: evaluated_parent.as_deref(),
+                captures: captured_args,
+                simple: definition_steps.is_empty()
+                    && named_statics.is_empty()
+                    && computed_keys.is_empty(),
+            },
+        ),
+        Expr::RegisterClassComputedMethod {
+            class_name,
+            key_expr,
+            definition_order,
+            is_static,
+            ..
+        } => (
+            class_name,
+            Member(key_expr, *definition_order, *is_static, Method),
+        ),
+        Expr::RegisterClassComputedAccessor {
+            class_name,
+            key_expr,
+            definition_order,
+            is_static,
+            getter_name,
+            ..
+        } => (
+            class_name,
+            Member(
+                key_expr,
+                *definition_order,
+                *is_static,
+                if getter_name.is_some() {
+                    Getter
+                } else {
+                    Setter
+                },
+            ),
+        ),
+        _ => return None,
+    })
+}
+
+pub(crate) fn super_method(expr: &Expr) -> Option<(&str, &[Expr])> {
+    match expr {
+        Expr::SuperMethodCall { method, args } => Some((method, args)),
+        Expr::ObjectSuperMethodCall {
+            key,
+            receiver,
+            args,
+            ..
+        } if matches!(receiver.as_ref(), Expr::This)
+            && let Expr::String(name) = key.as_ref() =>
+        {
+            Some((name, args))
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn preserve_field_type(property: &mut ast::ClassProp) {
     if property.is_optional
         && let Some(mut annotation) = property.type_ann.take()

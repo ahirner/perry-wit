@@ -61,8 +61,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 } else {
                     element
                 };
-                let needle = self.expression_with(ctx, value, Some(needle_type))?;
-                let needle = self.fit(ctx, needle, needle_type)?;
+                let needle = self.coerced_operand(ctx, value, needle_type)?;
                 let from = from
                     .map(|from| self.number_or(ctx, Some(from), 0.0))
                     .transpose()?;

@@ -1,5 +1,6 @@
-"""Run Perry's official full regression suite in Node and Wasmtime."""
+"""Run Perry benchmarks in Node and Wasmtime."""
 
+import argparse
 from collections import Counter
 import json
 import os
@@ -9,13 +10,19 @@ import signal
 import statistics
 import subprocess
 import sys
+import time
 
 
 RUNS = 3
 TIMEOUT = 60
+COMPILE_TIMEOUT = 180
+EFFECT_OUTPUTS = {
+    "effect": "construct2000=2000 decode20000=20000 ok=20000",
+    "effect-equivalence": "comparisons=20000 matches=2857",
+}
 
 
-def execute(command, directory, log):
+def execute(command, directory, log, timeout=TIMEOUT):
     def expired(*_):
         raise TimeoutError
 
@@ -23,7 +30,7 @@ def execute(command, directory, log):
     with log.with_suffix(".stdout").open("w") as stdout, log.with_suffix(".stderr").open("w") as stderr:
         with subprocess.Popen(command, cwd=directory, stdout=stdout, stderr=stderr, start_new_session=True) as process:
             previous = signal.signal(signal.SIGALRM, expired)
-            signal.setitimer(signal.ITIMER_REAL, TIMEOUT)
+            signal.setitimer(signal.ITIMER_REAL, timeout)
             try:
                 _, status, usage = os.wait4(process.pid, 0)
             except TimeoutError:
@@ -37,7 +44,7 @@ def execute(command, directory, log):
     stdout = log.with_suffix(".stdout").read_text(errors="replace")
     stderr = log.with_suffix(".stderr").read_text(errors="replace")
     if timed_out:
-        raise RuntimeError(f"timed out after {TIMEOUT}s\n{stderr}")
+        raise RuntimeError(f"timed out after {timeout}s\n{stderr}")
     if process.returncode:
         reason = f"signal {signal.Signals(-process.returncode).name}" if process.returncode < 0 else f"exit {process.returncode}"
         raise RuntimeError(f"{reason}\n{stderr or stdout}")
@@ -50,9 +57,9 @@ def execute(command, directory, log):
 def markdown(report):
     counts = ", ".join(f"{count} {status}" for status, count in sorted(Counter(row["status"] for row in report["results"]).items()))
     lines = ["## Upstream benchmarks", "",
-             f"Perry `{report['revision']}` · Node `{report['node']}` · `{report['wasmtime']}`.", "",
-             f"Official `compare.sh --full` suite: {len(report['results'])}/{report['selected']} attempted. {counts}.", "",
-             f"Times are medians of {RUNS} fresh processes using upstream internal timings and warmups. **W/N < 1 favors Wasmtime**. Correctness uses upstream's stdout verifier. Ratios require matching outputs and positive timings in every sample. Short timings have millisecond resolution. Peak RSS is the maximum whole-process memory in MiB, including runtime/JIT. Each process has a {TIMEOUT}s timeout. An engine stops after its first failure. Summary rows aggregate available values in each column.", "",
+             f"Perry `{report['revision']}` · Effect `{report['effect_version']}` · Node `{report['node']}` · `{report['wasmtime']}`.", "",
+             f"{len(report['results'])}/{report['selected']} benchmarks attempted. {counts}.", "",
+             f"Times are medians of {RUNS} fresh processes. The `compare.sh --full` suite uses upstream internal timings, warmups and stdout verification. Effect workloads use wall-clock time including process startup and check every sample against its expected counts. **W/N < 1 favors Wasmtime**. Ratios require matching outputs and positive timings in every sample. Peak RSS is the maximum whole-process memory in MiB, including runtime/JIT. Compilation has a {COMPILE_TIMEOUT}s timeout. Each execution has a {TIMEOUT}s timeout. An engine stops after its first failure. Summary rows aggregate available values in each column.", "",
              "| Benchmark | Status | Node ms | Wasmtime ms | W/N | Node MiB | Wasmtime MiB |",
              "| --- | --- | ---: | ---: | ---: | ---: | ---: |"]
     table = []
@@ -88,7 +95,13 @@ def main():
                           (benchmarks / "compare.sh").read_text())
     if selection is None:
         raise RuntimeError("cannot read the official full suite from upstream compare.sh")
-    selected = selection[1].split()
+    bundles = Path(os.environ["BENCH_PERRY_EFFECT"])
+    entries = [benchmarks / "suite" / name for name in selection[1].split()]
+    entries.extend(bundles / f"{name}.ts" for name in EFFECT_OUTPUTS)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--only", nargs="+", choices=[entry.stem for entry in entries], help="run the named benchmarks")
+    args = parser.parse_args()
+    selected = [entry for entry in entries if args.only is None or entry.stem in args.only]
     output = Path("artifacts/bench-perry").resolve()
     output.mkdir(parents=True, exist_ok=True)
     wit = output / "wit"
@@ -96,17 +109,18 @@ def main():
     (wit / "world.wit").write_text("package perry:benchmark; world benchmark { include wasi:cli/command@0.3.0; }\n")
     report = {
         "revision": os.environ["BENCH_PERRY_REVISION"],
+        "effect_version": os.environ["BENCH_PERRY_EFFECT_VERSION"],
         "runs": RUNS,
         "selected": len(selected),
         "timeout_seconds": TIMEOUT,
+        "compile_timeout_seconds": COMPILE_TIMEOUT,
         "results": [],
     }
     for runtime in ("node", "wasmtime"):
         version, _ = execute([runtime, "--version"], output, output / runtime)
         report[runtime] = version.strip()
     print(f"Perry benchmarks: {benchmarks}\nResults: {output}", flush=True)
-    for filename in selected:
-        entry = benchmarks / "suite" / filename
+    for entry in selected:
         name = entry.stem
         directory = output / name
         directory.mkdir(parents=True, exist_ok=True)
@@ -114,7 +128,7 @@ def main():
         errors = {}
         try:
             execute(["perry-wit", str(entry), "--wit", str(wit), "--world", "benchmark", "-o", "benchmark.wasm"],
-                    directory, directory / "compile")
+                    directory, directory / "compile", COMPILE_TIMEOUT)
         except (RuntimeError, OSError) as error:
             errors["compile"] = str(error)
         for run in range(1, RUNS + 1):
@@ -124,11 +138,18 @@ def main():
                 try:
                     command = (["node", str(entry)] if runtime == "node" else
                                ["wasmtime", "run", "-C", "cache=n", "-S", "p3=y", "-W", "component-model-async=y", "benchmark.wasm"])
+                    start = time.monotonic()
                     stdout, peak_rss = execute(command, directory, directory / f"{runtime}-{run}")
-                    row["samples"][runtime].append({"elapsed_ms": extract_time_ms(name, stdout), "peak_rss_bytes": peak_rss})
+                    if name in EFFECT_OUTPUTS:
+                        elapsed_ms = (time.monotonic() - start) * 1000
+                        if stdout.strip() != EFFECT_OUTPUTS[name]:
+                            raise ValueError(f"expected {EFFECT_OUTPUTS[name]!r}, got {stdout.strip()!r}")
+                    else:
+                        elapsed_ms = extract_time_ms(name, stdout)
+                    row["samples"][runtime].append({"elapsed_ms": elapsed_ms, "peak_rss_bytes": peak_rss})
                 except (RuntimeError, ValueError, OSError) as error:
                     errors[runtime] = str(error)
-            if not errors:
+            if not errors and name not in EFFECT_OUTPUTS:
                 row["verification"] = compare_stdout_files(expected_path=directory / f"node-{run}.stdout",
                                                            actual_path=directory / f"wasmtime-{run}.stdout", benchmark=name)
                 if row["verification"]["status"] != "pass":

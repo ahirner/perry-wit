@@ -265,12 +265,12 @@ export function tuples() {
  const empty:{tag:'empty'}|{tag:'value';val:number}=JSON.parse('{"val":{"n":2},"tag":"empty","extra":7}');
  if(JSON.stringify(empty)!=='{"tag":"empty","val":{"n":2},"extra":7}')return 5;
  const tupleError=new Error('tuple',{cause:tuple});
- if(tupleError.cause._0!==1 || tupleError.cause._1!=='added' || tupleError.cause.length!==undefined)return 6;
- if(JSON.stringify(tupleError.cause)!=='{"_0":1,"_1":"added"}')return 7;
+ if(!Array.isArray(tupleError.cause) || tupleError.cause[0]!==1 || tupleError.cause[1]!=='added' || tupleError.cause.length!==2)return 6;
+ if(JSON.stringify(tupleError.cause)!=='[1,"added"]')return 7;
  const table:Record<string,string>={first:'one'};
  const tableError=new Error('dictionary',{cause:table});
- if(tableError.cause.length!==1 || tableError.cause[0]._0!=='first' || tableError.cause[0]._1!=='one')return 8;
- if(JSON.stringify(table)!=='{"first":"one"}' || JSON.stringify(tableError.cause)!=='[{"_0":"first","_1":"one"}]')return 9;
+ if(Array.isArray(tableError.cause) || tableError.cause.length!==undefined || tableError.cause.first!=='one')return 8;
+ if(JSON.stringify(table)!=='{"first":"one"}' || JSON.stringify(tableError.cause)!==JSON.stringify(table))return 9;
  return 0;
 }
 export function warm() {
@@ -334,7 +334,7 @@ export function reflection(n:number) {
  if(error.cause.missing!=='' || error.cause.nullable!=='' || error.cause.both!==false || error.cause.value!==undefined)return 2;
  value.both=undefined;
  if(error.cause.both!==undefined)return 3;
- if(JSON.stringify(error.cause)!=='{"missing":"","nullable":""}' || JSON.stringify(value)!=='{"nullable":"","missing":""}')return 4;
+ if(JSON.stringify(error.cause)!==JSON.stringify(value) || JSON.stringify(value)!=='{"nullable":"","missing":""}')return 4;
  const link:Link={};const recursive=new Error('recursive',{cause:link});link.next=link;
  return recursive.cause.next===link?0:5;
 }

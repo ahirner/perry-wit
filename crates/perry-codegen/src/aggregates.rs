@@ -10,10 +10,10 @@ use perry_abi::layout::{array as layout, record, variant};
 use perry_mir::{
     AllocOp, ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayLenOp, ArrayNewOp,
     ArrayPresentOp, ArrayPushOp, ArraySetOp, ArrayStoreOp, ArrayTruncateOp, ArrayType,
-    ConcatSegmentsOp, ErrorKind, FieldGetOp, FieldPresentOp, FieldSetOp, JsonSchema,
-    PlironResultExt as _, RecordOrderOp, RecordType, VariantNewOp, VariantPayloadOp, VariantTagOp,
+    ConcatSegmentsOp, ErrorKind, FieldGetOp, FieldPresentOp, FieldSetOp, PlironResultExt as _,
+    RecordType, VariantNewOp, VariantPayloadOp, VariantTagOp,
 };
-use perry_wit_diagnostics::{Diagnostic, Result, codes, diag, ensure_unsupported};
+use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::{
     builtin::types::FP64Type,
     context::{Context, Ptr},
@@ -358,26 +358,6 @@ impl FunctionLowering<'_, '_> {
             self.store_slot_value(ctx, object, offset, ty, value)?;
             return Ok(true);
         }
-        if Operation::get_op::<RecordOrderOp>(op, ctx).is_some() {
-            let record = op.deref(ctx).get_operand(0);
-            let projection = op.deref(ctx).get_operand(1);
-            let (table, count) = self.json_field_table(ctx, record.get_type(ctx))?;
-            if count > 0 {
-                let element = Self::element_type(ctx, projection)?;
-                let record = self.mapped(ctx, record)?;
-                let projection = self.mapped(ctx, projection)?;
-                let table = self.i32_const(ctx, table as i32);
-                let count = self.i32_const(ctx, count as i32);
-                let stride = self.i32_const(ctx, slot_size(ctx, element) as i32);
-                let retained = self.i32_const(ctx, i32::from(self.state.retains_json));
-                self.runtime_void(
-                    ctx,
-                    Runtime::StdRecordOrder,
-                    vec![record, projection, table, count, stride, retained],
-                );
-            }
-            return Ok(true);
-        }
         if Operation::get_op::<ArrayNewOp>(op, ctx).is_some() {
             let element = Self::element_type(ctx, op.deref(ctx).get_result(0))?;
             let count = op.deref(ctx).get_num_operands();
@@ -423,18 +403,15 @@ impl FunctionLowering<'_, '_> {
             self.store(ctx, MemKind::I32, operands[0], layout::LEN, operands[1]);
             return Ok(true);
         }
-        if let Some(native) = Operation::get_op::<perry_mir::NativeJsonOp>(op, ctx) {
-            use pliron::builtin::op_interfaces::OneOpdInterface;
-            let source = native.get_operand(ctx);
-            ensure_unsupported!(
-                JsonSchema::supports_reflection(ctx, source.get_type(ctx)),
-                "unsupported native cause field type"
+        if Operation::is_op::<perry_mir::CallableEnvironmentOp>(op, ctx) {
+            let function = self.operand(ctx, op, 0)?;
+            let environment = self.load(
+                ctx,
+                MemKind::I32,
+                function,
+                perry_abi::json::function::ENVIRONMENT as u32,
             );
-            let descriptor = self.layout_descriptor(ctx, source.get_type(ctx))?;
-            let descriptor = self.i32_const(ctx, descriptor as i32);
-            let source = self.mapped(ctx, source)?;
-            let value = self.runtime(ctx, Runtime::StdJsonNative, vec![source, descriptor]);
-            self.define(ctx, op, value);
+            self.define(ctx, op, environment);
             return Ok(true);
         }
         if Operation::get_op::<ConcatSegmentsOp>(op, ctx).is_some() {
@@ -454,16 +431,6 @@ impl FunctionLowering<'_, '_> {
                 Runtime::ArrayExtend,
                 vec![operands[0], operands[1], references],
             );
-            return Ok(true);
-        }
-        if Operation::get_op::<ArrayPushOp>(op, ctx).is_some() {
-            let arr_opd = op.deref(ctx).get_operand(0);
-            let val_opd = op.deref(ctx).get_operand(1);
-            let element = Self::element_type(ctx, arr_opd)?;
-            let array = self.mapped(ctx, arr_opd)?;
-            let value = self.mapped_value(ctx, val_opd)?;
-            let sparse = !self.state.program_facts.array_is_dense(ctx, arr_opd);
-            self.push(ctx, array, value, element, sparse)?;
             return Ok(true);
         }
         if Operation::is_op::<ArrayHoleOp>(op, ctx) {
@@ -520,41 +487,38 @@ impl FunctionLowering<'_, '_> {
             self.define_value(ctx, op, value);
             return Ok(true);
         }
-        let store = Operation::get_op::<ArrayStoreOp>(op, ctx).is_some();
-        if store || Operation::get_op::<ArraySetOp>(op, ctx).is_some() {
-            let arr_opd = op.deref(ctx).get_operand(0);
-            let idx_opd = op.deref(ctx).get_operand(1);
-            let val_opd = op.deref(ctx).get_operand(2);
-            let element = Self::element_type(ctx, arr_opd)?;
-            let array = self.mapped(ctx, arr_opd)?;
-            let index = self.mapped(ctx, idx_opd)?;
-            let value = self.mapped_value(ctx, val_opd)?;
-            let sparse = !self.state.program_facts.array_is_dense(ctx, arr_opd);
-            if store {
+        if perry_mir::is_any::<(ArrayPushOp, ArrayStoreOp, ArraySetOp)>(ctx, op) {
+            let array_operand = op.deref(ctx).get_operand(0);
+            let element = Self::element_type(ctx, array_operand)?;
+            let array = self.mapped(ctx, array_operand)?;
+            let sparse = !self.state.program_facts.array_is_dense(ctx, array_operand);
+            let push = Operation::is_op::<ArrayPushOp>(op, ctx);
+            let stored = op.deref(ctx).get_operand(if push { 1 } else { 2 });
+            let value = self.mapped_value(ctx, stored)?;
+            if push {
+                self.push(ctx, array, value, element, sparse)?;
+            } else {
+                let mut index = self.operand(ctx, op, 1)?;
+                if Operation::is_op::<ArraySetOp>(op, ctx) {
+                    let len = self.load(ctx, MemKind::I32, array, layout::LEN);
+                    let (i, _, integral) = self.element_index(ctx, index, len)?;
+                    let max = self.i32_const(ctx, -1);
+                    let mut valid = self.num(ctx, NumOpcode::I32Ne, vec![i, max]);
+                    if let Some(integral) = integral {
+                        valid = self.num(ctx, NumOpcode::I32And, vec![valid, integral]);
+                    }
+                    let invalid = self.num(ctx, NumOpcode::I32Eqz, vec![valid]);
+                    self.throw_if(ctx, invalid, ErrorKind::RangeError);
+                    let outside = self.num(ctx, NumOpcode::I32GeU, vec![i, len]);
+                    let write = self.enter_if(ctx, outside);
+                    let kind = self.i32_const(ctx, Self::array_element_kind(ctx, element)? as i32);
+                    self.runtime_void(ctx, Runtime::ArrayExtendIndex, vec![array, i, kind]);
+                    self.br(ctx, write, vec![]);
+                    self.block = write;
+                    index = i;
+                }
                 self.store_element(ctx, array, index, element, value, sparse)?;
-                return Ok(true);
             }
-            let len = self.load(ctx, MemKind::I32, array, layout::LEN);
-            let (i, ok, integral) = self.element_index(ctx, index, len)?;
-            let write = self.new_block(ctx, vec![]);
-            let outside = self.new_block(ctx, vec![]);
-            let done = self.new_block(ctx, vec![]);
-            self.cond_br(ctx, ok, (write, vec![]), (outside, vec![]));
-            self.block = write;
-            self.store_element(ctx, array, i, element, value, sparse)?;
-            self.br(ctx, done, vec![]);
-            // Writing at `length` appends; any other index would make a hole.
-            self.block = outside;
-            let at_end = self.num(ctx, NumOpcode::I32Eq, vec![i, len]);
-            let append = match integral {
-                Some(integral) => self.num(ctx, NumOpcode::I32And, vec![at_end, integral]),
-                None => at_end,
-            };
-            let hole = self.num(ctx, NumOpcode::I32Eqz, vec![append]);
-            self.throw_if(ctx, hole, ErrorKind::RangeError);
-            self.push(ctx, array, value, element, sparse)?;
-            self.br(ctx, done, vec![]);
-            self.block = done;
             return Ok(true);
         }
         Ok(false)

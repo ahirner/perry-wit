@@ -143,9 +143,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 TemplateKind::Function
                 | TemplateKind::Closure(_)
                 | TemplateKind::ClassStaticMethod(_)
-                | TemplateKind::ClassMethod
-                | TemplateKind::ClassGetter
-                | TemplateKind::ClassSetter => {
+                | TemplateKind::ClassMember(..) => {
                     let function = self.plan_function(inst_id, None)?;
                     new_functions.insert(function.id, function);
                 }
@@ -260,7 +258,8 @@ impl<'h> InstancePlanner<'h, '_, '_> {
     ) -> Result<InstanceClass<'h>> {
         let class = self.index.class(cid);
         let orig = class.declaration;
-        if instantiated.and_then(|i| i.field_init).is_none()
+        let own_init = instantiated.and_then(|i| i.initializer);
+        if own_init.is_none()
             && let Some(tid) = class.field_init
             && self.origins[tid].is_empty()
         {
@@ -280,36 +279,53 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             ty: instantiated.map_or(class.ty, |instance| instance.ty),
             declaration: orig,
             name: instantiated.map_or(&orig.name, |i| &i.emitted_name).clone(),
-            field_overrides: Vec::new(),
-            initializer: None,
+            fields: Vec::new(),
+            reflective: instantiated.is_some_and(|i| i.prototype.is_some()),
+            boxed: instantiated.and_then(|i| i.boxed),
+            members: Vec::new(),
+            initializer: own_init.map(|i| self.solved.instances[i].emitted_func_id),
+            parent: instantiated.and_then(|i| i.parent),
             constructor: None,
             direct_constructor: false,
         };
         let Some(cinst) = instantiated else {
+            cls.fields
+                .extend(class.fields.iter().map(|(field, _)| (*field, None)));
             return Ok(cls);
         };
-        cls.initializer = cinst
-            .field_init
-            .map(|id| self.solved.instances[id].emitted_func_id);
-        let field_locs = &self.solved.field_locs[cinst.field_locs];
-        use crate::source::FieldOverride;
+        if let Some(init) = own_init
+            && cinst.ctor_inst.is_some()
+        {
+            self.prepare_bindings(init)?;
+        }
+        if cls.reflective {
+            cls.members
+                .extend(class.members.iter().filter_map(|&(name, kind, template)| {
+                    Some((name, kind, self.solved.boxed_templates[template]?))
+                }));
+        }
+        cls.constructor = cinst
+            .ctor_inst
+            .or(own_init)
+            .map(|id| {
+                self.plan_function(id, Some(if cls.reflective { Ty::DYNAMIC } else { cls.ty }))
+            })
+            .transpose()?;
+        if cls.reflective {
+            return Ok(cls);
+        }
         cls.direct_constructor = class.direct_constructor;
-        for (index, ((field, &annotation), &loc)) in orig
+        for (&(field, annotation), &loc) in class
             .fields
             .iter()
-            .zip(&class.field_types)
-            .zip(field_locs)
-            .enumerate()
+            .zip(&self.solved.field_locs[cinst.field_locs])
         {
             let resolved = self.solved.locations[loc];
             let storage = if self.is_zero_sized_func(resolved) {
                 cls.direct_constructor = false;
-                FieldOverride::Erased
+                continue;
             } else if self.is_resolved(resolved) {
-                if resolved == annotation {
-                    continue;
-                }
-                FieldOverride::Solved(resolved)
+                (resolved != annotation).then_some(resolved)
             } else if matches!(
                 self.types.kind(resolved),
                 TyKind::Cell {
@@ -329,25 +345,17 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             {
                 return Err(diag!(
                     codes::MISSING_TYPE_ANNOTATION,
-                    "the value type cannot be inferred in field '{}'",
-                    field.name
+                    "the value type cannot be inferred in field '{}.{}'",
+                    orig.name, field.name
                 )
                 .with_help(
                     "Add a concrete type annotation to this binding, parameter, or function return.",
                 ));
             } else {
-                continue;
+                None
             };
-            cls.field_overrides.push((index, storage));
+            cls.fields.push((field, storage));
         }
-        if let (Some(initializer), Some(_)) = (cinst.field_init, cinst.ctor_inst) {
-            self.prepare_bindings(initializer)?;
-        }
-        cls.constructor = cinst
-            .ctor_inst
-            .or(cinst.field_init)
-            .map(|id| self.plan_function(id, Some(cls.ty)))
-            .transpose()?;
         Ok(cls)
     }
 
@@ -366,6 +374,11 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             self.environment(identity)?;
         }
         let receiver = match inst.receiver.filter(|_| !view.captures_this) {
+            Some(Receiver::Class(id))
+                if !lexical && self.solved.class_insts[id].prototype.is_some() =>
+            {
+                Some(Ty::DYNAMIC)
+            }
             Some(Receiver::Class(id)) if !lexical && constructed.is_none() => {
                 Some(self.solved.class_insts[id].ty)
             }
@@ -463,6 +476,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             .then_some(inst.invocation);
         self.plans.targets.instances[inst_id] = Some(inst.emitted_func_id);
         Ok(InstanceFunction {
+            arguments: inst.args,
             template: inst.template,
             inline,
             environment,

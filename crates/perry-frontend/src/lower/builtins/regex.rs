@@ -22,8 +22,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         replacement: &'s Expr,
         all: bool,
     ) -> Result<Value> {
-        let search = self.expression(ctx, pattern)?;
-        let search = self.defined(ctx, search)?;
+        let search = self.defined_operand(ctx, pattern)?;
         let callback = self.optional_callback(ctx, replacement)?;
         let (intrinsic, regex) = match kind(ctx, search)? {
             Kind::Regex => (

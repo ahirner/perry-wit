@@ -169,10 +169,20 @@ impl<'h, 'a> Solver<'h, 'a> {
             for a in args {
                 self.record_operand_use(inst_id, a, OperandUse::Value(ValueCoercion::Zero));
             }
-        } else if self.is_tagged_func_union_in(elem_ty, inst_id) {
-            for (a, &at) in args.iter().zip(arg_tys) {
-                self.record_coercion(inst_id, a, at, elem_ty);
-            }
+        } else {
+            self.coerce_arguments(inst_id, args, arg_tys, elem_ty);
+        }
+    }
+
+    pub(super) fn coerce_arguments(
+        &mut self,
+        inst: InstanceId,
+        args: &[Expr],
+        types: &[Ty],
+        destination: Ty,
+    ) {
+        for (expr, &ty) in args.iter().zip(types) {
+            self.record_coercion(inst, expr, ty, destination);
         }
     }
 
@@ -183,21 +193,35 @@ impl<'h, 'a> Solver<'h, 'a> {
         src_ty: Ty,
         dst_ty: Ty,
     ) {
-        if src_ty == Ty::BOTTOM || !matches!(self.types.kind(dst_ty), TyKind::Union(_)) {
-            return;
+        if let Some(id) = self.index.expressions.index(expr)
+            && let Some(entry) = self.inst_sites[inst_id].get_mut(id)
+            && matches!(entry.operand, Some(OperandUse::Value(_)))
+        {
+            entry.operand = None;
         }
-        if matches!(expr, Expr::Conditional { .. } | Expr::Logical { .. }) {
+        if dst_ty == Ty::DYNAMIC
+            && let TyKind::Cell { loc, kind } = self.types.kind(src_ty)
+            && kind.is_array()
+        {
+            self.write_cell(loc, Ty::DYNAMIC);
+        }
+        if src_ty == Ty::BOTTOM
+            || !(dst_ty == Ty::DYNAMIC || matches!(self.types.kind(dst_ty), TyKind::Union(_)))
+        {
             return;
         }
         self.track_function_escapes(dst_ty, inst_id);
         self.track_function_escapes(src_ty, inst_id);
-        if let Some(conversion) = ValueCoercion::into_union(
+        if dst_ty == Ty::DYNAMIC {
+            self.make_dynamic(src_ty);
+        } else if let Some(conversion) = ValueCoercion::into_union(
             self.types,
             src_ty,
             dst_ty,
             &self.index.capture_free_templates,
             &self.facts.escaping,
-        ) {
+        ) && !matches!(expr, Expr::Conditional { .. } | Expr::Logical { .. })
+        {
             self.record_operand_use(inst_id, expr, OperandUse::Value(conversion));
         }
     }
@@ -238,27 +262,26 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.annotate_inst_error(s.inst, err, byte_offset, s.current_span)
     }
 
-    pub(super) fn check_escaping_func(
-        &mut self,
-        inst_id: InstanceId,
-        ty: Ty,
-        byte_offset: u32,
-        span: Option<swc_common::Span>,
-    ) -> Result<()> {
+    pub(super) fn escaping_type(&mut self, reader: InstanceId, ty: Ty) -> Ty {
         self.mark_escaping_env(ty);
-        if let TyKind::Union(u_span) = self.types.kind(ty)
-            && self
-                .types
-                .ty_slice(u_span)
+        let alternatives = self.types.alternatives(&ty);
+        let mixed_class = alternatives
+            .iter()
+            .any(|&t| matches!(self.types.kind(t), TyKind::ClassInst(_)))
+            && alternatives
                 .iter()
-                .any(|&m| matches!(self.types.kind(m), TyKind::Func(_)))
-            && !self.is_tagged_func_union_in(ty, inst_id)
+                .filter(|&&t| t != Ty::NULL && t != Ty::VOID)
+                .count()
+                > 1;
+        if mixed_class
+            || (matches!(self.types.kind(ty), TyKind::Union(_))
+                && self.types.has_func(ty)
+                && !self.is_tagged_func_union_in(ty, reader))
         {
-            let err = Diagnostic::unsupported(
-                "joining function values with non-function values is not supported yet",
-            );
-            return Err(self.annotate_inst_error(inst_id, err, byte_offset, span));
+            self.make_dynamic(ty);
+            Ty::DYNAMIC
+        } else {
+            ty
         }
-        Ok(())
     }
 }

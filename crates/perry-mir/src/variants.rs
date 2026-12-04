@@ -45,6 +45,8 @@ pub fn value_tag(ctx: &Context, ty: TypeHandle) -> Option<&'static str> {
     let ty = ty.deref(ctx);
     if ty.is::<pliron::builtin::types::FP64Type>() {
         Some("number")
+    } else if ty.is::<crate::BigIntType>() {
+        Some("bigint")
     } else if ty.is::<StringType>() {
         Some("string")
     } else if ty

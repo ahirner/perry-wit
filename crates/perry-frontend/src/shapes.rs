@@ -16,6 +16,7 @@ pub(crate) type TypeName = pliron::uniqued_any::Uniqued<String>;
 pub(crate) struct Symbol<'h> {
     interface: Option<&'h perry_hir::ir::Interface>,
     alias: Option<&'h perry_hir::ir::TypeAlias>,
+    pub(crate) reflective: bool,
     class: Option<ClassShape<'h>>,
     pub(crate) import: Option<Imported<'h>>,
     pub(crate) foreign: Option<&'h crate::wit::Foreign<'h>>,
@@ -106,10 +107,13 @@ impl<'h> Declarations<'h> {
         ctx: &Context,
         classes: impl Iterator<Item = ClassShape<'h>>,
     ) -> Self {
-        for symbol in self.symbols.values_mut() {
-            symbol.class = None;
-        }
         for class in classes.filter(|c| !crate::hir_compat::is_object_literal(c.name())) {
+            if let ClassShape::Instance(c) = class
+                && c.reflective
+            {
+                self.entry(ctx, &c.declaration.name).reflective = true;
+                self.entry(ctx, class.name()).reflective = true;
+            }
             self.entry(ctx, class.name()).class = Some(class);
         }
         self

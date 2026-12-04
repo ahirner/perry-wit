@@ -15,8 +15,8 @@ pub(crate) use parser::parse;
 use perry_parser::swc_ecma_ast as ast;
 use perry_wit_diagnostics::{Result, unsupported};
 pub(crate) use program::{
-    Arguments, Bodies, Callee, CallerKind, FieldOverride, InstanceBodies, InstanceClass,
-    InstanceFunction, ModuleDeclarations, SourceCall, SourceModule, authored_body,
+    Arguments, Bodies, Callee, CallerKind, InstanceBodies, InstanceClass, InstanceFunction,
+    ModuleDeclarations, SourceCall, SourceModule, authored_body,
 };
 use std::collections::{HashMap, HashSet};
 pub(crate) use strings::ConstantStrings;
@@ -24,7 +24,13 @@ use swc_common::Span;
 use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub(crate) struct ClassId(perry_hir::ir::ClassId);
+pub(crate) struct ClassId(pub(crate) perry_hir::ir::ClassId);
+
+pub(crate) use perry_hir::ir::ClassComputedMemberKind as MemberKind;
+
+pub(crate) fn has_parent(class: &perry_hir::ir::Class) -> bool {
+    class.extends.is_some() || class.extends_name.is_some() || class.extends_expr.is_some()
+}
 
 impl ClassId {
     pub(crate) fn of(class: &perry_hir::ir::Class) -> Option<Self> {
@@ -196,6 +202,13 @@ pub(crate) fn analyze(
             self.analysis.names.reserve(&ident.sym);
         }
 
+        fn visit_mut_new_expr(&mut self, expr: &mut ast::NewExpr) {
+            self.analysis.sparse_arrays |=
+                expr.callee.as_ident().is_some_and(|id| id.sym == "Array")
+                    && expr.args.as_ref().is_some_and(|args| args.len() == 1);
+            expr.visit_mut_children_with(self);
+        }
+
         fn visit_mut_array_lit(&mut self, array: &mut ast::ArrayLit) {
             self.analysis.sparse_arrays |= array.elems.iter().any(Option::is_none);
             array.visit_mut_children_with(self);
@@ -244,6 +257,17 @@ pub(crate) fn analyze(
                             .binding(name.span)
                             .flags
                             .insert(LocalFlags::DEFERRED),
+                        Some(init)
+                            if matches!(
+                                init.unwrap_parens(),
+                                ast::Expr::TsAs(_) | ast::Expr::TsTypeAssertion(_)
+                            ) =>
+                        {
+                            self.analysis
+                                .binding(name.span)
+                                .flags
+                                .insert(LocalFlags::ASSERTED);
+                        }
                         Some(init)
                             if declaration.kind == ast::VarDeclKind::Const
                                 && name.type_ann.is_none()

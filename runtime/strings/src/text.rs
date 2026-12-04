@@ -2,30 +2,8 @@
 mod normalize;
 pub(crate) mod pattern;
 use crate::runtime::{bytes, from_static, scalars_length};
-use perry_rt_sys::whitespace::{trim_bytes, trim_end_bytes, trim_start_bytes};
 
-/// ECMAScript `ToIntegerOrInfinity`, saturated to `i64`.
-pub(crate) fn integer(value: f64) -> i64 {
-    if value.is_nan() {
-        0
-    } else if value >= 9.0e18 {
-        i64::MAX
-    } else if value <= -9.0e18 {
-        i64::MIN
-    } else {
-        value as i64
-    }
-}
-
-/// Resolve a relative index (`slice`, `subarray`), counting negative values from the end and clamping to `len`.
-pub(crate) fn relative(value: f64, len: u64) -> u64 {
-    let value = integer(value);
-    if value < 0 {
-        (len as i64).saturating_add(value).max(0) as u64
-    } else {
-        (value as u64).min(len)
-    }
-}
+pub(crate) use perry_rt_sys::number::{integer, relative};
 
 fn clamp(value: f64, len: u64) -> u64 {
     integer(value).clamp(0, len as i64) as u64
@@ -98,6 +76,21 @@ fn substring(view: &View, start: u64, end: u64) -> *mut u8 {
     let from = view.offset(start);
     let to = view.offset(end);
     unsafe { crate::runtime::string_view(view.string, from as u32, to as u32) }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn std_string_array_join(
+    array: &perry_rt_sys::layout::array::Header,
+    separator: *mut u8,
+) -> *mut u8 {
+    let parts = (0..array.len).map(|i| unsafe {
+        if perry_rt_sys::layout::array::is_hole(array.holes, i) {
+            &[][..]
+        } else {
+            bytes(*array.data.add(i as usize) as *mut u8)
+        }
+    });
+    unsafe { crate::runtime::Buffer::join(parts, bytes(separator)).into_string() }
 }
 
 fn literal_matches<'a>(
@@ -323,35 +316,13 @@ pub(crate) extern "C" fn std_string_ends_with(string: *mut u8, needle: *mut u8, 
     u32::from(view.text[..to].ends_with(needle))
 }
 
-unsafe fn trim_with(string: *mut u8, f: fn(&[u8]) -> &[u8]) -> *mut u8 {
-    let text = unsafe { crate::runtime::bytes(string) };
-    let trimmed = f(text);
-    if trimmed.len() == text.len() {
-        return string;
-    }
-    let from = trimmed.as_ptr() as usize - text.as_ptr() as usize;
-    unsafe { crate::runtime::string_view(string, from as u32, (from + trimmed.len()) as u32) }
-}
-
 macro_rules! string_wrappers {
-    ($(unsafe $name:ident($($arg:ident: $ty:ty),*) => $body:expr;)*) => {$(
-        #[unsafe(no_mangle)]
-        pub(crate) unsafe extern "C" fn $name($($arg: $ty),*) -> *mut u8 {
-            unsafe { $body }
-        }
-    )*};
     ($($name:ident($($arg:ident: $ty:ty),*) => $body:expr;)*) => {$(
         #[unsafe(no_mangle)]
         pub(crate) extern "C" fn $name($($arg: $ty),*) -> *mut u8 {
             $body
         }
     )*};
-}
-
-string_wrappers! {
-    unsafe std_string_trim(string: *mut u8) => trim_with(string, trim_bytes);
-    unsafe std_string_trim_start(string: *mut u8) => trim_with(string, trim_start_bytes);
-    unsafe std_string_trim_end(string: *mut u8) => trim_with(string, trim_end_bytes);
 }
 
 fn pad_string(string: *mut u8, max_length: f64, fill: *mut u8, is_end: bool) -> *mut u8 {
@@ -452,19 +423,20 @@ pub(crate) extern "C" fn std_string_repeat(string: *mut u8, count: f64) -> *mut 
         perry_rt_sys::raise_static!(crate::runtime::RANGE_ERROR, "Invalid count value");
         return from_static(perry_rt_sys::static_text!(""));
     }
-    let data = crate::runtime::alloc(total as u32);
-    for index in 0..count as usize {
-        // SAFETY: `data` holds `count` copies.
-        unsafe {
-            core::ptr::copy_nonoverlapping(
-                view.text.as_ptr(),
-                data.add(index * view.text.len()),
-                view.text.len(),
-            )
-        };
+    if total == 0 {
+        return from_static(perry_rt_sys::static_text!(""));
     }
-    // SAFETY: repeated valid UTF-8.
-    unsafe { crate::runtime::adopt(data, total as u32) }
+    let data = crate::runtime::alloc(total as u32);
+    let mut written = view.text.len();
+    unsafe {
+        core::ptr::copy_nonoverlapping(view.text.as_ptr(), data, written);
+        while written < total as usize {
+            let copy = written.min(total as usize - written);
+            core::ptr::copy_nonoverlapping(data, data.add(written), copy);
+            written += copy;
+        }
+        crate::runtime::adopt_counted(data, total as u32, (view.scalars * count as u64) as u32)
+    }
 }
 
 use perry_rt_sys::layout::string::Header as AsciiString;

@@ -74,6 +74,23 @@
           rev = perryRevision;
         }).src;
 
+        effectVersion = "4.1.7";
+        effectPackage = pkgs.fetchurl {
+          url = "https://registry.npmjs.org/effect/-/effect-${effectVersion}.tgz";
+          hash = "sha512-8QUe2XO3auHF5r7+bfIDWxyXlLA0sso4Sia1QYP+vrYA7qb3sq1u2eJmhyXGmKc8yZ+TY2SNxPozeMdyKmWing==";
+        };
+        effectBenchmarks = pkgs.runCommand "perry-benchmark-effect-${effectVersion}" {
+          nativeBuildInputs = [ nodejs ];
+        } ''
+          mkdir -p node_modules/effect "$out"
+          tar -xzf ${effectPackage} -C node_modules/effect --strip-components=1
+          cp ${perrySource}/benchmarks/privargs/effect.ts .
+          cp ${./scripts/benchmarks/effect-equivalence.ts} effect-equivalence.ts
+          for name in effect effect-equivalence; do
+            node ${pkgs.rolldown}/lib/node_modules/rolldown/dist/cli.mjs "$name.ts" --format esm --file "$out/$name.ts"
+          done
+        '';
+
         wasiP3Wit = pkgs.runCommand "wasi-preview3-wit" {} ''
           mkdir -p "$out"
           for pkg in cli clocks filesystem http random sockets; do
@@ -491,8 +508,10 @@
             text = ''
               export BENCH_PERRY_SOURCE=${perrySource}
               export BENCH_PERRY_REVISION=${perryRevision}
+              export BENCH_PERRY_EFFECT=${effectBenchmarks}
+              export BENCH_PERRY_EFFECT_VERSION=${effectVersion}
               export WASI_WIT_PATH=${wasiP3Wit}
-              exec python3 ${./scripts/bench-perry.py}
+              exec python3 ${./scripts/bench-perry.py} "$@"
             '';
           }}/bin/bench-perry";
         };

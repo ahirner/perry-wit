@@ -52,11 +52,7 @@ mod url;
 const INVALID: u32 = u32::MAX;
 
 pub(crate) fn join_bytes(parts: &[&[u8]]) -> *mut u8 {
-    let mut message = Buffer::new();
-    for part in parts {
-        message.extend_from_slice(part);
-    }
-    from_bytes(message.as_slice())
+    unsafe { Buffer::join(parts.iter().copied(), b"").into_string() }
 }
 
 /// Throw `TypeError` with `parts` concatenated.

@@ -17,6 +17,11 @@ pub(crate) fn is_source_extern(name: &str, offset: u32) -> bool {
     has_source_offset(offset) && !name.starts_with("js_") && !name.starts_with("__")
 }
 
+pub(crate) fn global_receiver(expr: &Expr) -> bool {
+    matches!(expr, Expr::GlobalGet(0))
+        || matches!(expr, Expr::PropertyGet {object, property, ..} if property == "globalThis" && matches!(object.as_ref(), Expr::GlobalGet(0)))
+}
+
 pub(crate) fn is_array_insertion(method: &str) -> bool {
     matches!(method, "push" | "push_single" | "unshift")
 }
@@ -131,7 +136,41 @@ pub(crate) fn call_arguments(expr: &Expr) -> Option<(&[Expr], u32)> {
     Some((args, expr.byte_offset()?))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LiteralOp {
+    Key,
+    Data,
+    Accessor,
+    Spread,
+    Prototype,
+    InferName,
+}
+
+impl LiteralOp {
+    pub(crate) fn of(name: &str) -> Option<Self> {
+        Some(match name {
+            "js_to_property_key" | "js_object_literal_to_property_key" => Self::Key,
+            "js_object_literal_define" | "js_object_literal_set_computed" => Self::Data,
+            "js_object_define_accessor" => Self::Accessor,
+            "js_object_literal_spread" => Self::Spread,
+            "js_object_literal_set_prototype" => Self::Prototype,
+            "js_object_literal_infer_computed_function_name" => Self::InferName,
+            _ => return None,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Delegate<'a> {
+    Step(&'a Expr, &'a Expr),
+    Kind(&'a Expr),
+    Return(&'a Expr),
+    Throw(&'a Expr),
+}
+
 pub(crate) enum RuntimeCall<'a> {
+    Delegate(&'a Expr, Delegate<'a>),
+    Literal(LiteralOp, &'a [Expr]),
     Unresolved(&'a str),
     CheckInitialized {
         local: LocalId,
@@ -150,7 +189,22 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
     let Expr::ExternFuncRef { name, .. } = callee else {
         return None;
     };
+    if let Some(op) = LiteralOp::of(name) {
+        return Some(RuntimeCall::Literal(op, args));
+    }
     Some(match (name.as_str(), args) {
+        ("js_iterator_delegate_kind", [iter, kind]) => {
+            RuntimeCall::Delegate(iter, Delegate::Kind(kind))
+        }
+        ("js_iterator_delegate_step", [iter, method, value]) => {
+            RuntimeCall::Delegate(iter, Delegate::Step(method, value))
+        }
+        ("js_iterator_delegate_return", [iter, value]) => {
+            RuntimeCall::Delegate(iter, Delegate::Return(value))
+        }
+        ("js_iterator_delegate_throw", [iter, value]) => {
+            RuntimeCall::Delegate(iter, Delegate::Throw(value))
+        }
         (
             "js_global_get_or_throw_unresolved"
             | "js_global_assign_existing_or_throw"

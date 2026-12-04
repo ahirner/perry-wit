@@ -1,11 +1,11 @@
 //! Component exports end to end: TypeScript compiled against a WIT world, instantiated with
 //! wasmtime's component model, called with WIT values (canonical ABI lift and lower).
 mod bigint;
-use crate::world::Compiler::Standard;
+use crate::{wasi_host::Memory, world::Compiler::Standard};
 use anyhow::Result;
 use perry_wit::compile_for_world;
 use wasmtime::{
-    Engine, ResourceLimiter, Store,
+    Engine, Store,
     component::{Component, ComponentNamedList, ComponentType, Lift, Linker, Lower, Val},
 };
 
@@ -138,8 +138,6 @@ fn witness_context_types_empty_list_returns() -> Result<()> {
 }
 
 /// Records the largest linear memory the guest asks for.
-#[derive(Default)]
-struct Peak(usize);
 
 #[test]
 fn included_worlds_share_types_and_preserve_selected_exports() -> Result<()> {
@@ -228,24 +226,8 @@ fn indirect_parameters_lift_nested_values_and_release_storage() -> Result<()> {
     for _ in 0..1000 {
         component.check("run", (&value,), &expected)?;
     }
-    assert!(component.store.data().0 <= 131072);
+    assert!(component.store.data().peak <= 131072);
     Ok(())
-}
-
-impl ResourceLimiter for Peak {
-    fn memory_growing(
-        &mut self,
-        _: usize,
-        desired: usize,
-        _: Option<usize>,
-    ) -> wasmtime::Result<bool> {
-        self.0 = self.0.max(desired);
-        Ok(true)
-    }
-
-    fn table_growing(&mut self, _: usize, _: usize, _: Option<usize>) -> wasmtime::Result<bool> {
-        Ok(true)
-    }
 }
 
 boundary!(
@@ -311,7 +293,7 @@ export function nested(rows: number[][]) {
 "#;
 
 struct Instance {
-    store: Store<Peak>,
+    store: Store<Memory>,
     instance: wasmtime::component::Instance,
 }
 
@@ -489,7 +471,7 @@ impl Instance {
             &engine,
             Standard.component(wit, "boundary", "boundary.ts", source)?,
         )?;
-        let mut store = Store::new(&engine, Peak::default());
+        let mut store = Store::new(&engine, Memory::default());
         store.limiter(|peak| peak);
         let instance = Linker::new(&engine).instantiate(&mut store, &component)?;
         Ok(Instance { store, instance })
@@ -627,11 +609,15 @@ fn records_strings_lists_and_scalars_cross_the_boundary() -> Result<()> {
     for _ in 0..3 {
         component.call::<_, Summary>("describe", ("warm", &numbers))?;
     }
-    let before = component.store.data().0;
+    let before = component.store.data().peak;
     for _ in 0..50 {
         component.call::<_, Summary>("describe", ("again", &numbers))?;
     }
-    assert_eq!(component.store.data().0, before, "memory grew across tasks");
+    assert_eq!(
+        component.store.data().peak,
+        before,
+        "memory grew across tasks"
+    );
     Ok(())
 }
 

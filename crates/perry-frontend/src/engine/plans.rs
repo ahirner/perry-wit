@@ -65,6 +65,7 @@ pub(crate) struct Expressions<'h> {
     pub(super) symbols: SiteRows<crate::shapes::TypeName>,
     pub(super) static_fields: SiteRows<LocalIdx>,
     pub(super) literals: SiteRows<&'h [perry_hir::ir::ClassField]>,
+    pub(super) controls: SiteRows<ExprIdx>,
     constructors: SiteRows<BuiltinConstructor>,
     pub(super) tuple_positions: SiteRows<usize>,
     pub(super) annotations: SiteRows<super::types::Ty>,
@@ -108,6 +109,11 @@ impl<'h> Expressions<'h> {
         self.source.next_id()
     }
 
+    pub(super) fn control(&mut self, expr: &Expr) {
+        let site = self.register(expr);
+        self.controls
+            .entry(site, || self.source.push(SourcePlan::LowerHir));
+    }
     pub(super) fn register(&mut self, expr: &Expr) -> ExprIdx {
         *self
             .sites
@@ -189,7 +195,7 @@ pub(super) struct Decisions<'h> {
     locals: Pool<LocalPlanSpan, (LocalIdx, super::Storage)>,
 }
 
-fn lookup<K: Ord, V>(rows: &[(K, V)], key: K) -> Option<&V> {
+pub(super) fn lookup<K: Ord, V>(rows: &[(K, V)], key: K) -> Option<&V> {
     let pos = rows.binary_search_by(|r| r.0.cmp(&key)).ok()?;
     rows.get(pos).map(|r| &r.1)
 }

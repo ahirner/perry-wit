@@ -1,9 +1,9 @@
-//! Fold a side-effect-free SSA loop whose counters start at positive zero and advance together.
+//! Recognize zero-based unit-stride loops that append consecutive elements or only count.
 //! With a strict upper bound converted from a 32-bit integer, unit increments in f64 are exact.
 //! Each counter exits at max(0, bound), provided its representation can hold the trip count.
 use crate::{
-    ArrayLenOp, BinaryKind, BinaryOp, BrOp, CompareKind, CompareOp, CondBrOp, Intrinsic,
-    IntrinsicOp, NumericCastOp, NumericConstant, StringLenOp,
+    ArrayLenOp, ArrayNewOp, ArrayPushOp, ArraySetOp, BinaryKind, BinaryOp, BrOp, CompareKind,
+    CompareOp, CondBrOp, Intrinsic, IntrinsicOp, NumericCastOp, NumericConstant, StringLenOp,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -30,19 +30,23 @@ use pliron::{
 fn literal(ctx: &Context, value: Value) -> Option<u64> {
     let op = Operation::get_op::<ConstantOp>(value.defining_op()?, ctx)?;
     let attr = op.get_attr_builtin_constant_value(ctx)?;
-    match NumericConstant::from_scalar(ctx, &**attr)? {
-        NumericConstant::Signed(n) => n.try_into().ok(),
-        NumericConstant::Unsigned(n) => Some(n),
-        NumericConstant::Float(_) => None,
-    }
+    NumericConstant::from_scalar(ctx, &**attr)?
+        .integer()?
+        .try_into()
+        .ok()
 }
 
-struct CountedLoop {
+struct EmptyLoop {
     branch: CondBrOp,
     header: Ptr<BasicBlock>,
     comparison: Ptr<Operation>,
     bound: Value,
     minimum: Option<Value>,
+}
+
+enum CountedLoop {
+    Append(Ptr<Operation>),
+    Empty(EmptyLoop),
 }
 
 impl CountedLoop {
@@ -91,6 +95,43 @@ impl CountedLoop {
         {
             return None;
         }
+        let increments = |position, counter| {
+            let next = latch.deref(ctx).get_operand(position).defining_op()?;
+            let add = Operation::get_op::<BinaryOp>(next, ctx)?;
+            (add.kind(ctx) == BinaryKind::Add
+                && next.deref(ctx).get_parent_block() == Some(body)
+                && next.deref(ctx).get_operand(0) == counter
+                && literal(ctx, next.deref(ctx).get_operand(1)) == Some(1)
+                && literal(ctx, entry.deref(ctx).get_operand(position)) == Some(0))
+            .then_some(())
+        };
+        if let Some(limit) = literal(ctx, bound)
+            && u32::try_from(limit).is_ok()
+            && index.get_type(ctx).deref(ctx).is::<FP64Type>()
+        {
+            increments(index_pos, index)?;
+            let store = body.deref(ctx).iter(ctx).find(|&item| {
+                Operation::is_op::<ArraySetOp>(item, ctx) && item.deref(ctx).get_operand(1) == index
+            })?;
+            let array = store.deref(ctx).get_operand(0);
+            let allocation = array.defining_op()?;
+            let preheader = entry.deref(ctx).get_parent_block()?;
+            // The array is fresh on entry and cannot escape or change length before the next store.
+            if Operation::is_op::<ArrayNewOp>(allocation, ctx)
+                && allocation.deref(ctx).get_num_operands() == 0
+                && allocation.deref(ctx).get_parent_block() == Some(preheader)
+                && array.uses(ctx).iter().all(|use_| {
+                    let user = use_.user_op();
+                    user == store
+                        || user.deref(ctx).get_parent_block().is_some_and(|block| {
+                            block != preheader && block != header && block != body
+                        })
+                })
+                && store.deref(ctx).get_operand(2) != array
+            {
+                return Some(Self::Append(store));
+            }
+        }
         let cast = bound.defining_op()?;
         Operation::get_op::<NumericCastOp>(cast, ctx)?;
         let input = cast.deref(ctx).get_operand(0);
@@ -124,16 +165,7 @@ impl CountedLoop {
             {
                 return None;
             }
-            let next = latch.deref(ctx).get_operand(i).defining_op()?;
-            let add = Operation::get_op::<BinaryOp>(next, ctx)?;
-            if add.kind(ctx) != BinaryKind::Add
-                || next.deref(ctx).get_parent_block() != Some(body)
-                || next.deref(ctx).get_operand(0) != arg
-                || literal(ctx, next.deref(ctx).get_operand(1)) != Some(1)
-                || literal(ctx, entry.deref(ctx).get_operand(i)) != Some(0)
-            {
-                return None;
-            }
+            increments(i, arg)?;
         }
         if body
             .deref(ctx)
@@ -142,13 +174,13 @@ impl CountedLoop {
         {
             return None;
         }
-        Some(Self {
+        Some(Self::Empty(EmptyLoop {
             branch,
             header,
             comparison,
             bound,
             minimum: (!unsigned).then(|| entry.deref(ctx).get_operand(index_pos)),
-        })
+        }))
     }
 }
 
@@ -167,6 +199,21 @@ impl MatchRewrite for Fold {
     ) -> Result<()> {
         let Some(count) = CountedLoop::recognize(ctx, op) else {
             return Ok(());
+        };
+        let count = match count {
+            CountedLoop::Append(store) => {
+                let (array, value) = (
+                    store.deref(ctx).get_operand(0),
+                    store.deref(ctx).get_operand(2),
+                );
+                let push = ArrayPushOp::new(ctx, array, value);
+                rewriter.set_insertion_point_before_operation(store);
+                rewriter.insert_op(ctx, &push);
+                crate::exceptions::clear_caught(ctx, store);
+                rewriter.replace_operation(ctx, store, push.get_operation());
+                return Ok(());
+            }
+            CountedLoop::Empty(count) => count,
         };
         rewriter.set_insertion_point_before_operation(count.comparison);
         let trips = if let Some(zero) = count.minimum {

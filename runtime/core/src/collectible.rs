@@ -1,7 +1,8 @@
 //! Non-moving collectible storage. Compiled safe points publish roots before calling
 //! `collect`. Shapes describe exact pointer offsets and an optional repetition stride, while
 //! byte payloads use a null shape. Small objects occupy size-class pages with allocation and
-//! mark bitmaps beside the payload and free slots swept on demand.
+//! mark bitmaps beside the payload. Each collection sweeps every page right after marking, so
+//! marks never outlive their collection.
 use alloc::{
     alloc::{alloc, dealloc, handle_alloc_error},
     boxed::Box,
@@ -59,7 +60,9 @@ const fn cell_of(class: usize) -> usize {
     }
 }
 
-const MIN_THRESHOLD: usize = 256 * 1024;
+/// Allocation volume between collections of a small live heap. Each collection has a fixed
+/// cost (roots, resources, the page walk), and one MiB still stays cache-resident.
+const MIN_THRESHOLD: usize = 1024 * 1024;
 
 #[repr(C)]
 struct Header {
@@ -88,13 +91,18 @@ struct Page {
     allocated: u64,
     marked: u64,
     free: u64,
-    sweep_pending: bool,
     poison: bool,
     listed: bool,
 }
 
 impl Page {
-    fn new(cell: usize) -> Self {
+    /// A fresh page holding one new allocation in its first slot.
+    fn with_allocation(
+        cell: usize,
+        poison: bool,
+        size: usize,
+        shape: *const u32,
+    ) -> (Self, *mut u8) {
         let bytes = if cell <= MAX_SMALL {
             PAYLOAD
         } else {
@@ -105,7 +113,7 @@ impl Page {
         let memory =
             NonNull::new(unsafe { alloc(layout) }).unwrap_or_else(|| handle_alloc_error(layout));
         let slots = if cell > MAX_SMALL { 1 } else { PAYLOAD / cell };
-        let page = Self {
+        let mut page = Self {
             memory,
             layout,
             cell,
@@ -113,15 +121,15 @@ impl Page {
             allocated: 0,
             marked: 0,
             free: all_slots(slots),
-            sweep_pending: false,
-            poison: cfg!(test),
+            poison: poison || cfg!(test),
             listed: false,
         };
         if page.poison {
             // SAFETY: this page exclusively owns its entire fresh allocation.
             unsafe { ptr::write_bytes(page.memory.as_ptr(), 0xdd, bytes) };
         }
-        page
+        let object = page.initialize(0, size, shape);
+        (page, object)
     }
 
     fn slot(&self, index: usize) -> *mut u8 {
@@ -141,10 +149,8 @@ impl Page {
         self.allocated &= !bit(index);
     }
 
+    /// Free unmarked allocations and clear the marks of this collection.
     fn sweep(&mut self) {
-        if !self.sweep_pending {
-            return;
-        }
         let dead = self.allocated & !self.marked;
         if self.poison {
             let mut remaining = dead;
@@ -157,20 +163,25 @@ impl Page {
         }
         self.free |= dead;
         self.allocated &= self.marked;
-        self.sweep_pending = false;
+        self.marked = 0;
     }
 
-    fn allocate(&mut self, size: usize, shape: *const u32) -> *mut u8 {
-        let index = self.free.trailing_zeros() as usize;
-        self.free &= self.free - 1;
+    fn allocate(&mut self, size: usize, shape: *const u32) -> Option<*mut u8> {
+        if self.free == 0 {
+            return None;
+        }
+        Some(self.initialize(self.free.trailing_zeros() as usize, size, shape))
+    }
+
+    fn initialize(&mut self, index: usize, size: usize, shape: *const u32) -> *mut u8 {
         let slot = self.slot(index);
-        // SAFETY: `free` names a free slot, large enough for header and payload.
+        // SAFETY: the slot is free and large enough for header and payload.
         unsafe {
             (slot as *mut Header).write(Header { shape, size });
             ptr::write_bytes(slot.add(HEADER), 0, size);
         }
+        self.free &= !bit(index);
         self.allocated |= bit(index);
-        self.marked |= bit(index);
         // SAFETY: every cell reserves HEADER bytes.
         unsafe { slot.add(HEADER) }
     }
@@ -339,53 +350,48 @@ impl Collector {
                 required.next_multiple_of(core::mem::align_of::<Header>()),
             )
         };
-        let existing = class.and_then(|class| {
+        self.volume = self.volume.saturating_add(size);
+        self.counters.allocations += 1;
+        self.counters.live_bytes += size;
+        if let Some(class) = class {
             while let Some(&pointer) = self.available[class].last() {
                 // SAFETY: small pages have stable boxed storage owned until collector drop.
                 let page = unsafe { &mut *pointer.as_ptr() };
-                page.sweep();
-                if page.free != 0 {
-                    return Some(pointer);
+                if let Some(object) = page.allocate(size, shape) {
+                    return object;
                 }
                 page.listed = false;
                 self.available[class].pop();
             }
-            None
-        });
-        let mut pointer = existing.unwrap_or_else(|| {
-            // Keep allocation metadata below the payload so a large tail block can grow.
-            let mut page = if cell > MAX_SMALL {
-                if self.vacant.is_empty() {
-                    self.pages.reserve(1);
-                }
-                let storage = Box::<Page>::new_uninit();
-                Box::write(storage, Page::new(cell))
-            } else {
-                Box::new(Page::new(cell))
-            };
-            page.poison |= self.poison;
-            let pointer = NonNull::from(&mut *page);
-            for offset in (0..page.layout.size()).step_by(PAGE) {
-                self.directory
-                    .set(page.memory.as_ptr() as usize + offset, pointer.as_ptr());
+        }
+        // Keep allocation metadata below the payload so a large tail block can grow.
+        let (mut page, object) = if cell > MAX_SMALL {
+            if self.vacant.is_empty() {
+                self.pages.reserve(1);
             }
-            self.counters.reserved_bytes += page.layout.size();
-            if let Some(class) = class {
-                self.available[class].push(pointer);
-                page.listed = true;
-            }
-            if let Some(index) = self.vacant.pop() {
-                self.pages[index] = Some(page);
-            } else {
-                self.pages.push(Some(page));
-            }
-            pointer
-        });
-        self.volume = self.volume.saturating_add(size);
-        self.counters.allocations += 1;
-        self.counters.live_bytes += size;
-        // SAFETY: the selected page is owned by `pages`; no page references survive allocation.
-        unsafe { pointer.as_mut().allocate(size, shape) }
+            let storage = Box::<Page>::new_uninit();
+            let (page, object) = Page::with_allocation(cell, self.poison, size, shape);
+            (Box::write(storage, page), object)
+        } else {
+            let (page, object) = Page::with_allocation(cell, self.poison, size, shape);
+            (Box::new(page), object)
+        };
+        let pointer = NonNull::from(&mut *page);
+        for offset in (0..page.layout.size()).step_by(PAGE) {
+            self.directory
+                .set(page.memory.as_ptr() as usize + offset, pointer.as_ptr());
+        }
+        self.counters.reserved_bytes += page.layout.size();
+        if let Some(class) = class {
+            self.available[class].push(pointer);
+            page.listed = true;
+        }
+        if let Some(index) = self.vacant.pop() {
+            self.pages[index] = Some(page);
+        } else {
+            self.pages.push(Some(page));
+        }
+        object
     }
 
     /// Payload size at an exact live allocation start.
@@ -580,76 +586,110 @@ impl Collector {
         })
     }
 
-    /// Trace the supplied precise roots, run `finalize` on weak external owners, and make
-    /// dead small slots available for lazy sweep. Large dead blocks return to talc immediately.
+    /// Trace the supplied precise roots, run `finalize` on weak external owners, then sweep
+    /// every page. Dead large blocks and surplus empty small pages return to talc.
     ///
     /// # Safety
     /// All live pointer fields satisfy their allocation's shape.
     pub(crate) unsafe fn collect_with(&mut self, roots: &[*mut u8], finalize: impl FnOnce(&Self)) {
-        for page in self.pages.iter_mut().flatten() {
-            // Finish a previous sweep before resetting its marks.
-            page.sweep();
-            page.marked = 0;
-        }
         self.work.clear();
         for &root in roots {
             self.mark(root);
         }
         let mut live = 0usize;
         let mut traced = 0usize;
-        while let Some(object) = self.work.pop() {
-            // SAFETY: mark only enqueues allocated payload starts.
-            let header = unsafe { &*object.sub(HEADER).cast::<Header>() };
-            live += header.size;
-            traced += HEADER;
-            if header.shape.is_null() {
-                continue;
+        #[cfg(any(feature = "ephemerons", test))]
+        let mut pending = Vec::new();
+        loop {
+            while let Some(object) = self.work.pop() {
+                // SAFETY: mark only enqueues allocated payload starts.
+                let header = unsafe { &*object.sub(HEADER).cast::<Header>() };
+                live += header.size;
+                traced += HEADER;
+                if header.shape.is_null() {
+                    continue;
+                }
+                traced += header.size;
+                // SAFETY: shape validity is guaranteed by allocate's contract.
+                let (stride, count) =
+                    unsafe { (*header.shape as usize, *header.shape.add(1) as usize) };
+                #[cfg(any(feature = "ephemerons", test))]
+                if stride == perry_abi::ephemeron::STRIDE as usize {
+                    let entry = object.cast::<perry_abi::ephemeron::Entry>();
+                    self.mark(unsafe { (*entry).next.cast() });
+                    if !unsafe { (*entry).key }.is_null() {
+                        pending.push(entry);
+                    }
+                    continue;
+                }
+                let mut base = 0;
+                loop {
+                    for field in 0..count {
+                        let offset = unsafe { *header.shape.add(2 + field) as usize };
+                        assert!(
+                            base + offset + core::mem::size_of::<*mut u8>() <= header.size,
+                            "pointer outside allocation"
+                        );
+                        let child =
+                            unsafe { object.add(base + offset).cast::<*mut u8>().read_unaligned() };
+                        self.mark(child);
+                    }
+                    if stride == 0 || base + stride >= header.size {
+                        break;
+                    }
+                    base += stride;
+                }
             }
-            traced += header.size;
-            // SAFETY: shape validity is guaranteed by allocate's contract.
-            let (stride, count) =
-                unsafe { (*header.shape as usize, *header.shape.add(1) as usize) };
-            let mut base = 0;
-            loop {
-                for field in 0..count {
-                    let offset = unsafe { *header.shape.add(2 + field) as usize };
-                    assert!(
-                        base + offset + core::mem::size_of::<*mut u8>() <= header.size,
-                        "pointer outside allocation"
-                    );
-                    let child =
-                        unsafe { object.add(base + offset).cast::<*mut u8>().read_unaligned() };
-                    self.mark(child);
+            #[cfg(any(feature = "ephemerons", test))]
+            pending.retain(|&entry| {
+                let key = unsafe { (*entry).key };
+                // Keys outside the collectible heap have instance lifetime.
+                if self.directory.get(key as usize).is_null() || self.is_marked(key) {
+                    self.mark(unsafe { (*entry).value });
+                    false
+                } else {
+                    true
                 }
-                if stride == 0 || base + stride >= header.size {
-                    break;
-                }
-                base += stride;
+            });
+            if self.work.is_empty() {
+                break;
+            }
+        }
+        #[cfg(any(feature = "ephemerons", test))]
+        for entry in pending {
+            unsafe {
+                (*entry).key = ptr::null_mut();
+                (*entry).value = ptr::null_mut();
             }
         }
         finalize(self);
         for list in &mut self.available {
             list.clear();
         }
-        for index in 0..self.pages.len() {
-            let Some(page) = &mut self.pages[index] else {
+        let threshold = live.max(MIN_THRESHOLD);
+        // Empty small pages kept for the allocations before the next collection. Releasing
+        // the rest keeps each collection's page walk proportional to the live heap.
+        let mut spare = threshold.div_ceil(PAYLOAD);
+        for (index, entry) in self.pages.iter_mut().enumerate() {
+            let Some(page) = entry else {
                 continue;
             };
-            if page.cell > MAX_SMALL && page.marked == 0 {
+            page.sweep();
+            let small = page.cell <= MAX_SMALL;
+            if page.allocated == 0 && (!small || spare == 0) {
                 for offset in (0..page.layout.size()).step_by(PAGE) {
                     self.directory
                         .set(page.memory.as_ptr() as usize + offset, ptr::null_mut());
                 }
                 self.counters.reserved_bytes -= page.layout.size();
-                self.pages[index] = None;
+                *entry = None;
                 self.vacant.push(index);
-            } else {
-                page.sweep_pending = true;
-                if page.cell <= MAX_SMALL {
-                    let class = class_of(page.cell);
-                    self.available[class].push(NonNull::from(&mut **page));
-                    page.listed = true;
-                }
+                continue;
+            }
+            spare -= usize::from(page.allocated == 0);
+            page.listed = small && page.free != 0;
+            if page.listed {
+                self.available[class_of(page.cell)].push(NonNull::from(&mut **page));
             }
         }
         // Back off unproductive pressure collections with the traced graph's size. Opaque
@@ -661,7 +701,11 @@ impl Collector {
             traced.max(4096)
         };
         self.volume = 0;
-        self.threshold = live.max(MIN_THRESHOLD);
+        #[cfg(feature = "ephemerons")]
+        {
+            self.pressure_threshold = self.pressure_threshold.max(traced / 2);
+        }
+        self.threshold = threshold;
         self.counters.collections += 1;
         self.counters.live_bytes = live;
     }
@@ -671,6 +715,41 @@ impl Collector {
 mod tests {
     use super::*;
     const LINK: [u32; 3] = [0, 1, 0];
+
+    #[test]
+    fn weak_values_survive_only_while_their_keys_are_reachable() {
+        use perry_abi::ephemeron::{Entry, SHAPE};
+        let mut heap = Collector::new();
+        unsafe {
+            let first = heap.allocate(1, ptr::null());
+            let second = heap.allocate(1, ptr::null());
+            let value = heap.allocate(1, ptr::null());
+            let chain = heap
+                .allocate(size_of::<Entry>(), SHAPE.as_ptr())
+                .cast::<Entry>();
+            chain.write(Entry {
+                key: first,
+                value: second,
+                next: ptr::null_mut(),
+            });
+            let head = heap
+                .allocate(size_of::<Entry>(), SHAPE.as_ptr())
+                .cast::<Entry>();
+            head.write(Entry {
+                key: second,
+                value,
+                next: chain,
+            });
+            heap.collect(&[head.cast(), first]);
+            assert!(heap.allocation_size(value).is_some());
+            (*chain).value = first;
+            heap.collect(&[head.cast()]);
+            for object in [first, second, value] {
+                assert!(heap.allocation_size(object).is_none());
+            }
+            assert!((*head).key.is_null() && (*chain).key.is_null());
+        }
+    }
 
     #[test]
     fn midpoint_classes_preserve_alignment_and_trace_recycled_slots() {
@@ -760,7 +839,7 @@ mod tests {
         }
         assert!(heap.counters().collections > 1);
         assert_eq!(heap.counters().live_bytes, 0);
-        assert!(heap.counters().reserved_bytes <= 768 * 1024);
+        assert!(heap.counters().reserved_bytes <= 3 * MIN_THRESHOLD);
     }
 
     #[test]

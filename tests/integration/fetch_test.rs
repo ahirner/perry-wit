@@ -9,7 +9,6 @@ use bytes::Bytes;
 use http_body::{Body, Frame};
 use http_body_util::BodyExt;
 use std::{
-    future::Future,
     pin::Pin,
     sync::{
         Arc,
@@ -172,18 +171,8 @@ impl WasiHttpHooks for Fixture {
         &mut self,
         request: http::Request<WasiBody>,
         _: Option<RequestOptions>,
-        _: Box<dyn Future<Output = Result<(), Error>> + Send>,
-    ) -> Box<
-        dyn Future<
-                Output = Result<
-                    (
-                        http::Response<WasiBody>,
-                        Box<dyn Future<Output = Result<(), Error>> + Send>,
-                    ),
-                    Error,
-                >,
-            > + Send,
-    > {
+        _: wasi_host::HttpFuture,
+    ) -> wasi_host::ResponseFuture {
         let phase = self.phase;
         let observations = self.observations.clone();
         observations.requests.fetch_add(1, Ordering::SeqCst);
@@ -215,7 +204,7 @@ impl WasiHttpHooks for Fixture {
             .boxed_unsync();
             Ok((
                 http::Response::new(body),
-                Box::new(async { Ok(()) }) as Box<dyn Future<Output = _> + Send>,
+                Box::new(async { Ok(()) }) as wasi_host::HttpFuture,
             ))
         })
     }
@@ -278,9 +267,9 @@ async fn cancelled_fetches_release_requests_and_partial_bodies() -> Result<()> {
             assert!(store.data().table.is_empty(), "{phase:?}");
             store.assert_concurrent_state_empty();
             if round == 2 {
-                peak = store.data().peak;
+                peak = store.data().memory.peak;
             } else if round > 2 {
-                assert_eq!(store.data().peak, peak, "{phase:?}");
+                assert_eq!(store.data().memory.peak, peak, "{phase:?}");
             }
         }
     }

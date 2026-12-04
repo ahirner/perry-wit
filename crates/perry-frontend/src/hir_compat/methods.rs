@@ -7,17 +7,15 @@ use swc_ecma_utils::ExprFactory;
 pub(crate) enum Preservation {
     Upstream,
     Always,
-    Push,
     Arguments,
     Options,
 }
 
 impl Preservation {
-    pub(crate) fn needed(&self, count: usize, spread: bool) -> bool {
+    pub(crate) fn needed(&self, count: usize) -> bool {
         match self {
             Self::Upstream => false,
             Self::Always => true,
-            Self::Push => count != 1 || spread,
             Self::Arguments => count > 0,
             Self::Options => count > 1,
         }
@@ -37,11 +35,7 @@ pub(super) fn preserve_arguments(call: &mut ast::CallExpr, classes: &HashSet<ast
                 && !call.args.is_empty()
                 || call.type_args.is_some()
                     && matches!(member.obj.as_ref(), ast::Expr::Ident(id) if classes.contains(&id.to_id()))
-                || crate::methods::Method::preserve_arguments(
-                    method.sym.as_ref(),
-                    call.args.len(),
-                    call.args.iter().any(|arg| arg.spread.is_some()),
-                )
+                || crate::methods::Method::preserve_arguments(method.sym.as_ref(), call.args.len())
         }
         _ => false,
     };

@@ -4,6 +4,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 extern crate std;
 
+pub mod ephemeron;
 pub mod json;
 pub mod layout;
 pub mod number;

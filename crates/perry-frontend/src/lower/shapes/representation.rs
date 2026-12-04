@@ -19,16 +19,6 @@ impl Shapes<'_, Preparing<'_>> {
 }
 
 impl<T> Shapes<'_, T> {
-    pub(in crate::lower) fn function_record(
-        &mut self,
-        ctx: &Context,
-        payload: Option<TypeHandle>,
-    ) -> Result<TypedHandle<RecordType>> {
-        let mut fields = vec![("tag".into(), StringType::get(ctx).into())];
-        fields.extend(payload.map(|ty| ("val".into(), ty)));
-        self.mir_record(ctx, fields)
-    }
-
     pub(in crate::lower) fn callable_environment(
         &self,
         function: FuncIdentity,
@@ -71,11 +61,30 @@ impl Shapes<'_, Preparing<'_>> {
             };
             absent = perry_mir::Absence::join_optional(absent, Some(state));
         }
-        let present = match cases.as_slice() {
-            [] => return Ok(None),
-            [(_, payload)] => self.function_record(ctx, *payload)?.into(),
-            _ => perry_mir::VariantType::get(ctx, cases).into(),
-        };
+        if cases.is_empty() {
+            return Ok(None);
+        }
+        let union = cases.len() > 1;
+        let fields = cases
+            .into_iter()
+            .map(|(name, env)| {
+                let ty =
+                    env.unwrap_or_else(|| IntegerType::get(ctx, 1, Signedness::Signless).into());
+                (
+                    name,
+                    if union {
+                        OptionalType::get(ctx, ty).into()
+                    } else {
+                        ty
+                    },
+                )
+            })
+            .collect();
+        let present = self
+            .records
+            .structural(ctx, RecordKind::Callable, fields)
+            .to_diag(ctx)?
+            .into();
         self.callables.insert(ty.index());
         Ok(Some(absent.map_or(present, |state| {
             perry_mir::OptionalType::get_with(ctx, present, state).into()

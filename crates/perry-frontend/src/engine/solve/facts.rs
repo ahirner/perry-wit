@@ -5,6 +5,8 @@ use std::ops::Index;
 pub(super) enum Fact {
     Escape(TemplateId),
     Storage(LocId),
+    /// The template's function values are dynamic objects from their creation.
+    Dynamic(TemplateId),
 }
 
 impl Fact {
@@ -12,6 +14,7 @@ impl Fact {
         match self {
             Self::Escape(id) => (0, id.index()),
             Self::Storage(id) => (1, id.index()),
+            Self::Dynamic(id) => (2, id.index()),
         }
     }
 }
@@ -20,8 +23,9 @@ impl Fact {
 pub(super) struct Facts {
     values: IdxVec<LocId, Ty>,
     parents: IdxVec<LocId, LocId>,
-    pub(super) dirty: [BitSet; 2],
+    pub(super) dirty: [BitSet; 3],
     pub(super) escaping: BitSet,
+    pub(super) dynamic: BitSet,
     declared: BitSet,
     pub(super) self_nested: BitSet,
 }
@@ -150,7 +154,7 @@ impl Index<LocId> for Facts {
 #[derive(Default)]
 pub(super) struct Subscriptions {
     pub(super) inputs: IdxVec<InstanceId, Vec<Fact>>,
-    readers: [Vec<Vec<InstanceId>>; 2],
+    readers: [Vec<Vec<InstanceId>>; 3],
 }
 
 impl Subscriptions {
@@ -180,7 +184,7 @@ impl Subscriptions {
 
     pub(super) fn affected<'a>(
         &'a self,
-        dirty: &'a [BitSet; 2],
+        dirty: &'a [BitSet; 3],
     ) -> impl Iterator<Item = InstanceId> + 'a {
         dirty
             .iter()

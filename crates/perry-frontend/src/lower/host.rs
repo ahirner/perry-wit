@@ -28,10 +28,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             None => self.number(ctx, 1.0),
         };
         let value = match args.get(1) {
-            Some(value) => {
-                let value = self.expression(ctx, value)?;
-                self.defined(ctx, value)?
-            }
+            Some(value) => self.defined_operand(ctx, value)?,
             None => {
                 let number = FP64Type::get(ctx).into();
                 self.emit_value(UndefinedOp::new(ctx, number), ctx)
@@ -251,8 +248,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let Some(body) = body.filter(|b| !matches!(b, Expr::Undefined | Expr::Null)) else {
             return Ok((self.emit_value(UndefinedOp::new(ctx, bytes), ctx), false));
         };
-        let value = self.expression(ctx, body)?;
-        let value = self.defined(ctx, value)?;
+        let value = self.defined_operand(ctx, body)?;
         let (value, text) = match kind(ctx, value)? {
             Kind::Bytes => (value, false),
             Kind::String => {
@@ -283,12 +279,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         method: &str,
         args: &'s [Expr],
     ) -> Result<Value> {
-        let receiver = self.expression(ctx, object)?;
-        let receiver = self.defined(ctx, receiver)?;
+        let receiver = self.defined_operand(ctx, object)?;
         crate::methods::Method::lookup(self.shapes.method_receiver(ctx, receiver)?, method)
             .filter(|m| !m.is_property() || args.is_empty())
             .ok_or_else(|| unsupported!("{method} is not supported on this receiver"))?
-            .bind(method, args)?
+            .bind(Some(method), args)?
             .lower(self, ctx, receiver, None)?
             .ok_or_else(|| Diagnostic::new(codes::TYPE_MISMATCH, "web members produce a value"))
     }
@@ -317,9 +312,10 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     pub(super) fn write_file(&mut self, ctx: &mut Context, args: &'s [Expr]) -> Result<Value> {
         let path = self.fs_path(ctx, args)?;
-        ensure_unsupported!(args.len() == 2, "writeFile options are not supported yet");
-        let data = self.expression(ctx, &args[1])?;
-        let data = self.defined(ctx, data)?;
+        let [_, data] = args else {
+            bail_unsupported!("writeFile options are not supported yet");
+        };
+        let data = self.defined_operand(ctx, data)?;
         let intrinsic = match kind(ctx, data)? {
             Kind::String => Intrinsic::FsWriteText,
             Kind::Bytes => Intrinsic::FsWriteBytes,

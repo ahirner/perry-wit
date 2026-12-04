@@ -8,6 +8,11 @@ use wasmtime::{
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 use wasmtime_wasi_http::{WasiHttpCtx, WasiHttpCtxView, WasiHttpHooks, WasiHttpView};
 
+pub(crate) type HttpFuture<T = ()> =
+    Box<dyn Future<Output = Result<T, wasmtime_wasi_http::Error>> + Send>;
+pub(crate) type ResponseFuture =
+    HttpFuture<(http::Response<wasmtime_wasi_http::WasiBody>, HttpFuture)>;
+
 /// `wasi:http`'s own behavior: every hook keeps its provided implementation.
 pub(crate) struct DefaultHooks;
 impl WasiHttpHooks for DefaultHooks {}
@@ -19,10 +24,7 @@ pub(crate) struct Host<H = DefaultHooks> {
     http: WasiHttpCtx,
     pub(crate) table: ResourceTable,
     pub(crate) hooks: H,
-    /// The largest linear memory size an instance asked to grow to.
-    pub(crate) peak: usize,
-    /// Growth beyond this many bytes is refused.
-    memory_limit: usize,
+    pub(crate) memory: Memory,
 }
 
 impl Host {
@@ -32,8 +34,7 @@ impl Host {
             http: WasiHttpCtx::new(),
             table: ResourceTable::new(),
             hooks: DefaultHooks,
-            peak: 0,
-            memory_limit: usize::MAX,
+            memory: Memory::default(),
         }
     }
 }
@@ -52,14 +53,13 @@ impl<H> Host<H> {
             http: self.http,
             table: self.table,
             hooks,
-            peak: self.peak,
-            memory_limit: self.memory_limit,
+            memory: self.memory,
         }
     }
 
     /// Refuse linear-memory growth beyond `bytes`.
     pub(crate) fn with_memory_limit(mut self, bytes: usize) -> Self {
-        self.memory_limit = bytes;
+        self.memory.limit = Some(bytes);
         self
     }
 }
@@ -83,15 +83,24 @@ impl<H: WasiHttpHooks + Send + 'static> WasiHttpView for Host<H> {
     }
 }
 
-impl<H: Send> ResourceLimiter for Host<H> {
+/// Linear-memory growth requests, including a request refused by the limit.
+#[derive(Default)]
+pub(crate) struct Memory {
+    pub(crate) initial: Option<usize>,
+    pub(crate) peak: usize,
+    limit: Option<usize>,
+}
+
+impl ResourceLimiter for Memory {
     fn memory_growing(
         &mut self,
         _: usize,
         desired: usize,
         _: Option<usize>,
     ) -> wasmtime::Result<bool> {
+        self.initial.get_or_insert(desired);
         self.peak = self.peak.max(desired);
-        Ok(desired <= self.memory_limit)
+        Ok(self.limit.is_none_or(|limit| desired <= limit))
     }
 
     fn table_growing(&mut self, _: usize, _: usize, _: Option<usize>) -> wasmtime::Result<bool> {
@@ -112,7 +121,7 @@ pub(crate) fn linker<H: WasiHttpHooks + Send + 'static>(
 /// A store for `host` whose limiter records peak memory and enforces the host's limit.
 pub(crate) fn store<H: Send + 'static>(engine: &Engine, host: Host<H>) -> Store<Host<H>> {
     let mut store = Store::new(engine, host);
-    store.limiter(|host| host);
+    store.limiter(|host| &mut host.memory);
     store
 }
 

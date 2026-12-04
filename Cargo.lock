@@ -649,7 +649,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -1405,6 +1405,7 @@ dependencies = [
  "perry-hir",
  "perry-mir",
  "perry-parser",
+ "perry-transform",
  "perry-wit-diagnostics",
  "pliron",
  "serde_json",
@@ -1509,6 +1510,14 @@ source = "git+https://github.com/PerryTS/perry?rev=1b63a1b5b4d13b219fab16119872c
 dependencies = [
  "perry-abi 0.5.1663",
  "perry-dispatch",
+]
+
+[[package]]
+name = "perry-transform"
+version = "0.5.1663"
+source = "git+https://github.com/PerryTS/perry?rev=1b63a1b5b4d13b219fab16119872c4317d4fbd5c#1b63a1b5b4d13b219fab16119872c4317d4fbd5c"
+dependencies = [
+ "perry-hir",
 ]
 
 [[package]]
@@ -1932,7 +1941,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2432,7 +2441,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3100,7 +3109,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

@@ -68,11 +68,17 @@ impl FunctionLowering<'_, '_> {
             self.define(ctx, op, cell);
             return Ok(());
         }
+        if Operation::is_op::<perry_mir::GlobalInitializedOp>(op, ctx) {
+            let slot = self.operand(ctx, op, 0)?;
+            let initialized = self.load(ctx, MemKind::I32, slot, 8);
+            self.define(ctx, op, initialized);
+            return Ok(());
+        }
         if Operation::get_op::<perry_mir::GlobalLoadOp>(op, ctx).is_some() {
             let slot = self.operand(ctx, op, 0)?;
             let initialized = self.load(ctx, MemKind::I32, slot, 8);
             let missing = self.num(ctx, NumOpcode::I32Eqz, vec![initialized]);
-            self.throw_if(ctx, missing, ErrorKind::TypeError);
+            self.throw_if(ctx, missing, ErrorKind::ReferenceError);
             let kind = slot_kind(ctx, op.deref(ctx).get_result(0).get_type(ctx))?;
             let value = self.load(ctx, kind, slot, 0);
             self.define(ctx, op, value);
@@ -105,12 +111,9 @@ impl FunctionLowering<'_, '_> {
             while bytes.len() > 16 && bytes[bytes.len() - 4..] == [0; 4] {
                 bytes.truncate(bytes.len() - 4);
             }
-            // The runtime header holds low 64 bits, sign, then high-limb count.
-            bytes.copy_within(8..16, 0);
-            bytes[8..12].fill(0);
             let extra_len = u32::try_from((bytes.len() - 16) / 4)
                 .map_err(|_| Diagnostic::internal("BigInt literal exceeds maximum length"))?;
-            bytes[12..16].copy_from_slice(&extra_len.to_le_bytes());
+            bytes[4..8].copy_from_slice(&extra_len.to_le_bytes());
             let address = self.state.data.constant(8, bytes);
             let value = self.i32_const(ctx, address as i32);
             self.define(ctx, op, value);
@@ -282,6 +285,20 @@ impl FunctionLowering<'_, '_> {
             let dest = self.blocks[&op.deref(ctx).get_successor(0)];
             let args = self.flatten_operands(ctx, op, 0)?;
             self.br(ctx, dest, args);
+            return Ok(());
+        }
+        if Operation::get_op::<perry_mir::BrTableOp>(op, ctx).is_some() {
+            let index = self.operand(ctx, op, 0)?;
+            let index = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![index]);
+            let mut targets: Vec<_> = op
+                .deref(ctx)
+                .successors()
+                .map(|b| self.blocks[&b])
+                .collect();
+            let default = targets
+                .pop()
+                .ok_or_else(|| Diagnostic::internal("missing branch table default"))?;
+            self.br_table(ctx, index, targets, default);
             return Ok(());
         }
         if let Some(cond_br) = Operation::get_op::<MirCondBrOp>(op, ctx) {
@@ -507,7 +524,8 @@ impl FunctionLowering<'_, '_> {
             return self.json_decode(ctx, op);
         }
         if Operation::get_op::<JsonStringifyOp>(op, ctx).is_some()
-            || Operation::get_op::<perry_mir::JsonBoxOp>(op, ctx).is_some()
+            || Operation::is_op::<perry_mir::JsonBoxOp>(op, ctx)
+            || Operation::is_op::<perry_mir::NativeJsonOp>(op, ctx)
         {
             return self.json_stringify(ctx, op);
         }

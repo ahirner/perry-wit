@@ -126,7 +126,7 @@ pub(super) fn explain_tiers(
         let mut sites = 0;
         let mut frames = 0;
         let mut leases = 0;
-        for op in perry_mir::operations(ctx, function) {
+        for (_, op) in perry_mir::block_operations(ctx, function) {
             leases += usize::from(state.leased.contains(&op));
             sites += usize::from(perry_mir::allocates(ctx, op));
             frames += usize::from(
@@ -152,24 +152,19 @@ impl FunctionLowering<'_, '_> {
         ctx: &mut Context,
         function: &pliron::builtin::ops::FuncOp,
     ) -> Result<()> {
-        use pliron::{
-            builtin::op_interfaces::{OneRegionInterface, OneResultInterface},
-            linked_list::ContainsLinkedList,
-        };
+        use pliron::builtin::op_interfaces::OneResultInterface;
         let mut bytes = 0;
-        for block in function.get_region(ctx).deref(ctx).iter(ctx) {
-            for op in block.deref(ctx).iter(ctx) {
-                if let Some(allocation) = Operation::get_op::<perry_mir::AllocOp>(op, ctx)
-                    && allocation.tier(ctx) == perry_mir::Tier::Frame
-                {
-                    let record = TypedHandle::<RecordType>::from_handle(
-                        allocation.get_result(ctx).get_type(ctx),
-                        ctx,
-                    )
-                    .to_diag(ctx)?;
-                    self.frame_slots.insert(op, bytes);
-                    bytes += self.state.record_layouts.get(ctx, record)?.size;
-                }
+        for (_, op) in perry_mir::block_operations(ctx, function) {
+            if let Some(allocation) = Operation::get_op::<perry_mir::AllocOp>(op, ctx)
+                && allocation.tier(ctx) == perry_mir::Tier::Frame
+            {
+                let record = TypedHandle::<RecordType>::from_handle(
+                    allocation.get_result(ctx).get_type(ctx),
+                    ctx,
+                )
+                .to_diag(ctx)?;
+                self.frame_slots.insert(op, bytes);
+                bytes += self.state.record_layouts.get(ctx, record)?.size;
             }
         }
         if bytes != 0 {
@@ -310,6 +305,40 @@ impl FunctionLowering<'_, '_> {
     }
 
     pub(super) fn publish_roots(&mut self, ctx: &mut Context, values: &[Value]) -> Value {
+        // Small functions can inline short spills. In large control-flow graphs, share them.
+        if values.len() < 8 && self.blocks.len() < 32 {
+            return self.publish_inline(ctx, values);
+        }
+        let mut publish = |group: &[Value]| {
+            use pliron::builtin::{
+                op_interfaces::SingleBlockRegionInterface, ops::FuncOp, types::FunctionType,
+            };
+            let symbol =
+                crate::host::symbol(pliron::ident!("root_spill_"), &group.len().to_string());
+            let ty = i32_type(ctx);
+            if self.state.root_helpers.insert(group.len()) {
+                let signature = FunctionType::get(ctx, vec![ty; group.len()], vec![ty]);
+                let func = FuncOp::new(ctx, symbol.clone(), signature);
+                let args: Vec<_> = func.get_entry_block(ctx).deref(ctx).arguments().collect();
+                let mut body = FunctionLowering::glue(self.state, ctx, &func);
+                let mark = body.publish_inline(ctx, &args);
+                body.ret(ctx, vec![mark]);
+                self.state
+                    .wasm
+                    .append_operation(ctx, func.get_operation(), 0);
+            }
+            let call = pliron_wasm::ops::CallOp::new(ctx, symbol, group.to_vec(), vec![ty]);
+            self.result(ctx, call.get_operation())
+        };
+        let (first, rest) = values.split_at(values.len().min(64));
+        let mark = publish(first);
+        rest.chunks(64).for_each(|group| {
+            publish(group);
+        });
+        mark
+    }
+
+    fn publish_inline(&mut self, ctx: &mut Context, values: &[Value]) -> Value {
         use pliron_wasm::attrs::NumOpcode;
         let stack = self.root_stack(ctx);
         let mark = self.load(ctx, MemKind::I32, stack, root_stack::LENGTH);
@@ -428,7 +457,13 @@ impl FunctionLowering<'_, '_> {
         let mut values = Vec::new();
         for value in live.values() {
             if repr(ctx, value.get_type(ctx))? == Repr::Ref {
-                values.push(self.mapped(ctx, value)?);
+                let pointer = self.mapped(ctx, value)?;
+                if !pointer
+                    .defining_op()
+                    .is_some_and(|op| Operation::is_op::<pliron::builtin::ops::ConstantOp>(op, ctx))
+                {
+                    values.push(pointer);
+                }
             }
         }
         let atomic = self.state.resources.is_empty()

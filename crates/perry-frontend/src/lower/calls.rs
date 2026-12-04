@@ -37,6 +37,17 @@ impl CallTarget {
             return Ok(None);
         };
         let (signature, callee) = function.bind(b, ctx, value)?;
+        if matches!(function, FunctionTarget::Boxed(_)) {
+            let callee = callee.ok_or_else(|| internal!("missing dynamic callee"))?;
+            let callee = b.box_json(ctx, callee);
+            let packed = match args {
+                CallArguments::Expressions(args) => b.pack_arguments(ctx, args)?,
+                CallArguments::Values(values) => b.packed_values(ctx, values),
+            };
+            return b
+                .dispatch_packed(ctx, callee, receiver, packed, false)
+                .map(Some);
+        }
         let receiver = if self.needs_receiver() {
             Some(receiver.ok_or_else(|| internal!("missing call receiver"))?)
         } else {
@@ -62,20 +73,117 @@ impl FunctionTarget {
         ctx: &mut Context,
         value: Option<Value>,
     ) -> Result<(&'s Signature<'s>, Option<Value>)> {
+        let signature = b.signatures.solved.callee(self)?;
         let operand = match (self, value) {
             (Self::Direct(_), _) => None,
-            (Self::Dispatcher(_), Some(value)) => Some(value),
+            (Self::Dispatcher(_) | Self::Boxed(_), Some(value)) => Some(value),
             (Self::Closure(_), Some(value)) => {
                 let wrapper = b.defined(ctx, value)?;
-                Some(b.record_field(ctx, wrapper, "val")?)
+                Some(b.capture_field(ctx, wrapper, 0)?)
             }
             _ => bail_internal!("missing callable operand"),
         };
-        Ok((b.signatures.solved.callee(self)?, operand))
+        Ok((signature, operand))
     }
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
+    pub(super) fn packed_values(&mut self, ctx: &mut Context, args: &[Value]) -> Value {
+        let items = args.iter().map(|&arg| self.box_json(ctx, arg)).collect();
+        self.emit_value(ArrayNewOp::new(ctx, JsonType::get(ctx).into(), items), ctx)
+    }
+
+    pub(super) fn dispatch_packed(
+        &mut self,
+        ctx: &mut Context,
+        callee: Value,
+        receiver: Option<Value>,
+        packed: Value,
+        construct: bool,
+    ) -> Result<Value> {
+        let target = self
+            .shapes
+            .specialization
+            .instances
+            .dispatcher
+            .ok_or_else(|| internal!("missing dynamic dispatcher"))?;
+        let signature = self.signatures.solved.callee(target)?;
+        let mode = self.boolean(ctx, construct);
+        let index = self.intrinsic(ctx, Intrinsic::JsonFunctionIndex, vec![callee, mode]);
+        let argc = self.array_length(ctx, packed);
+        let receiver = match receiver {
+            Some(value) => self.box_json(ctx, value),
+            None if construct => {
+                self.intrinsic(ctx, Intrinsic::JsonConstructReceiver, vec![callee])
+            }
+            None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
+        };
+        let value = self
+            .emit_signature_call(
+                ctx,
+                signature,
+                vec![callee, receiver, argc, packed, index],
+                None,
+            )?
+            .ok_or_else(|| internal!("missing dynamic result"))?;
+        Ok(if construct {
+            self.intrinsic(ctx, Intrinsic::JsonConstructResult, vec![value, receiver])
+        } else {
+            value
+        })
+    }
+
+    pub(super) fn construct_parent(
+        &mut self,
+        ctx: &mut Context,
+        parent: Value,
+        this: Value,
+        packed: Value,
+    ) -> Result<Value> {
+        let proto = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![this]);
+        let instance = self.dispatch_packed(ctx, parent, Some(this), packed, true)?;
+        Ok(self.intrinsic(ctx, Intrinsic::JsonSetPrototype, vec![instance, proto]))
+    }
+
+    pub(super) fn invoke_constructor(
+        &mut self,
+        ctx: &mut Context,
+        constructor: Value,
+        receiver: Option<Value>,
+        args: Arguments<'s>,
+    ) -> Result<Value> {
+        let packed = self.pack_arguments(ctx, args)?;
+        self.dispatch_packed(ctx, constructor, receiver, packed, true)
+    }
+
+    pub(super) fn pack_arguments(
+        &mut self,
+        ctx: &mut Context,
+        args: Arguments<'s>,
+    ) -> Result<Value> {
+        let element = JsonType::get(ctx).into();
+        if let Some(args) = args.plain() {
+            let values = self.dynamic_arguments(ctx, args)?;
+            return Ok(self.emit_value(ArrayNewOp::new(ctx, element, values), ctx));
+        }
+        let packed = self.emit_value(ArrayNewOp::new(ctx, element, vec![]), ctx);
+        self.for_each_spread_arg(ctx, args, element, |b, ctx, value| {
+            let value = b.box_json(ctx, value);
+            b.emit(ArrayPushOp::new(ctx, packed, value), ctx);
+            Ok(())
+        })?;
+        Ok(packed)
+    }
+
+    pub(super) fn dynamic_arguments(
+        &mut self,
+        ctx: &mut Context,
+        args: &'s [Expr],
+    ) -> Result<Vec<Value>> {
+        args.iter()
+            .map(|arg| self.dynamic_operand(ctx, arg))
+            .collect()
+    }
     pub(super) fn signature(&self, id: FuncId) -> Result<&'s Signature<'s>> {
         self.signatures
             .named
@@ -155,7 +263,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
     ) -> Result<()> {
         match param.origin {
-            program::Parameter::Source(_, source) => {
+            program::Parameter::Source(_, source)
+            | program::Parameter::Count(source)
+            | program::Parameter::Capture(source, _) => {
                 let binding = if matches!(param.default(), Some((_, expr)) if !matches!(expr, Expr::Undefined))
                 {
                     param.base
@@ -163,6 +273,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     param.binding
                 };
                 return self.bind_parameter(ctx, source, Some(value), binding, param.is_never);
+            }
+            program::Parameter::ClassEnvironment(id) => {
+                self.frame.class_environment = Some((id, value))
             }
             program::Parameter::Receiver => {
                 self.frame.this_slot = Some(self.initialized_local(ctx, value).slot);
@@ -228,13 +341,20 @@ impl<'s> FunctionBuilder<'s, '_> {
         let crate::source::Callee::Value(callee) = call.callee else {
             return target.invoke(self, ctx, None, None, args);
         };
+        let throwing = target == CallTarget::ThrowTypeError;
         let mut receiver = None;
         let callable = if let Some((object, key)) = hir_compat::member(callee)
-            && target.needs_receiver()
+            && (throwing || target.needs_receiver())
         {
             let value = self.expression(ctx, object)?;
             let get = self.getter(callee)?;
-            let callable = if target.needs_value() || get.is_some() {
+            let callable = if matches!(
+                self.site(callee)?.resolution,
+                Some(crate::engine::solve::SiteResolution::DynamicMember(_))
+            ) {
+                let key = self.member_key(ctx, key)?;
+                Some(self.dynamic_property(ctx, value, key, None)?)
+            } else if target.needs_value() || get.is_some() {
                 self.read_member(ctx, object, value, key, get)?
             } else {
                 if let hir_compat::MemberKey::Computed(index, _) = key
@@ -287,7 +407,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mut values = Vec::with_capacity(signature.params.len());
         let mut fixed = fixed.iter().skip(reserved).peekable();
         let mut rest_values = Vec::new();
+        let mut known_count = 0usize;
+        let mut variable_count = None;
         for value in implicit {
+            if fixed
+                .peek()
+                .is_none_or(|param| matches!(param.origin, program::Parameter::Source(..)))
+            {
+                known_count += 1;
+            }
             if let Some(param) = fixed.next() {
                 values.push(self.fixed_value(ctx, param, value)?);
             } else if let Some(element) = rest_element {
@@ -321,6 +449,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                             let source = self.fit(ctx, source, ty)?;
                             self.emit(perry_mir::ArrayExtendOp::new(ctx, array, source), ctx);
                         }
+                        if signature.argc {
+                            let len = self.array_length(ctx, source);
+                            variable_count = Some(match variable_count {
+                                Some(prior) => self.binary(ctx, BinaryKind::Add, prior, len),
+                                None => len,
+                            });
+                        }
                         argument_index += 1;
                         continue;
                     }
@@ -328,6 +463,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             } else {
                 (None, 1)
             };
+            known_count += count;
             for field in 0..count {
                 let index = argument_index;
                 argument_index += 1;
@@ -371,6 +507,16 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.emit_value(ArrayNewOp::new(ctx, element, rest_values), ctx)
             }));
         }
+        if signature.argc {
+            let fixed = self.number(ctx, known_count as f64);
+            values.push(match variable_count {
+                Some(extra) => self.binary(ctx, BinaryKind::Add, fixed, extra),
+                None => fixed,
+            });
+        }
+        if let Some(id) = signature.class_environment {
+            values.push(self.shared_class_environment(ctx, id.0)?);
+        }
         Ok(values)
     }
 
@@ -394,6 +540,64 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(())
     }
 
+    pub(super) fn iterator_call(
+        &mut self,
+        ctx: &mut Context,
+        method: Value,
+        object: Value,
+        args: &[Value],
+    ) -> Result<Value> {
+        let packed = self.packed_values(ctx, args);
+        let result = self.dispatch_packed(ctx, method, Some(object), packed, false)?;
+        self.intrinsic_void(ctx, Intrinsic::JsonCheckObject, vec![result]);
+        Ok(result)
+    }
+
+    fn delegate(
+        &mut self,
+        ctx: &mut Context,
+        iter: &'s Expr,
+        op: hir_compat::Delegate<'s>,
+    ) -> Result<Value> {
+        use hir_compat::Delegate;
+        let iter = self.dynamic_operand(ctx, iter)?;
+        let (name, input) = match op {
+            Delegate::Kind(kind) => {
+                self.dynamic_operand(ctx, kind)?;
+                return Ok(self.number(ctx, 2.0));
+            }
+            Delegate::Step(method, value) => {
+                let method = self.dynamic_operand(ctx, method)?;
+                let value = self.dynamic_operand(ctx, value)?;
+                return self.iterator_call(ctx, method, iter, &[value]);
+            }
+            Delegate::Return(value) => ("return", value),
+            Delegate::Throw(value) => ("throw", value),
+        };
+        let value = self.dynamic_operand(ctx, input)?;
+        let method = self.named_property(ctx, iter, name)?;
+        let absent = self.is_nullish(ctx, method)?;
+        self.choose(
+            ctx,
+            iter.get_type(ctx),
+            absent,
+            |b, ctx| {
+                if matches!(op, Delegate::Throw(_)) {
+                    let close = b.named_property(ctx, iter, "return")?;
+                    let missing = b.is_nullish(ctx, close)?;
+                    let present = b.not(ctx, missing);
+                    let fail = b.enter_case(ctx, present);
+                    b.iterator_call(ctx, close, iter, &[])?;
+                    b.jump(ctx, fail);
+                    b.switch_to(fail);
+                    b.raise_error(ctx, ErrorKind::TypeError, "Iterator has no throw method");
+                }
+                Ok(b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]))
+            },
+            |b, ctx| b.iterator_call(ctx, method, iter, &[value]),
+        )
+    }
+
     pub(super) fn call(
         &mut self,
         ctx: &mut Context,
@@ -403,6 +607,8 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         if let Some(call) = hir_compat::runtime_call(callee, args) {
             return match call {
+                RuntimeCall::Delegate(iter, op) => self.delegate(ctx, iter, op).map(Some),
+                RuntimeCall::Literal(op, args) => self.literal_operation(ctx, op, args),
                 RuntimeCall::Unresolved(ident) => Err(self.shapes.annotate_byte_offset(
                     diag!(codes::TYPE_MISMATCH, "cannot find name '{ident}'"),
                     byte_offset,
@@ -434,12 +640,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                         bail_diag!(codes::TYPE_MISMATCH, "process.exitCode takes one value");
                     };
                     let code = self.expression(ctx, code)?;
-                    let code = self.arithmetic(ctx, code);
-                    ensure_diag!(
-                        kind(ctx, code)? == Kind::Number,
-                        codes::TYPE_MISMATCH,
-                        "process.exitCode must be a number"
-                    );
+                    let code =
+                        self.checked_number(ctx, code, "process.exitCode must be a number")?;
                     self.intrinsic_void(ctx, Intrinsic::ExitCodeSet, vec![code]);
                     Ok(None)
                 }
@@ -498,19 +700,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                         }
                     }));
                 }
-                Some(Imported::ReadFile) => {
-                    let text = hir_compat::read_file_text(
-                        args.get(1),
-                        args.get(1).and_then(|e| {
-                            self.shapes
-                                .specialization
-                                .instances
-                                .expressions()
-                                .literal(e)
-                        }),
-                    )?;
-                    return self.read_file(ctx, args, text).map(Some);
-                }
                 Some(Imported::WriteFile) => return self.write_file(ctx, args).map(Some),
                 Some(Imported::Path(op, label)) => {
                     let path = self.fs_path(ctx, args)?;
@@ -541,46 +730,22 @@ impl<'s> FunctionBuilder<'s, '_> {
             let val = self.expression(ctx, arg)?;
             return self.clone_structured_value(ctx, val).map(Some);
         }
-        if matches!(callee, Expr::Closure { .. })
-            || matches!(callee, Expr::FuncRef(id) if !self.signatures.named.contains_key(id))
-        {
-            let callback = self.prepare_callback(ctx, callee)?;
-            let values = args
-                .iter()
-                .map(|arg| self.expression(ctx, arg))
-                .collect::<Result<Vec<_>>>()?;
-            return self.invoke_callback(ctx, callback, &values, None);
+        if let Expr::FuncRef(id) = callee {
+            return self.invoke_arguments(
+                ctx,
+                self.signature(*id)?,
+                std::iter::empty(),
+                Arguments::Plain(args),
+                None,
+            );
         }
-        let Expr::FuncRef(id) = callee else {
-            return Err(match callee {
-                Expr::LocalGet(id) => {
-                    let error = unsupported!(
-                        "indirect calls through local or parameter bindings are not supported yet; call a declared module function directly"
-                    );
-                    let error = self.shapes.annotate_call(error, byte_offset);
-                    self.shapes.annotate_local(error, *id)
-                }
-                Expr::ExternFuncRef { name, .. } => {
-                    unsupported!(
-                        "call to external or unresolved function '{name}' is not supported yet"
-                    )
-                }
-                Expr::IndexGet { .. } => {
-                    unsupported!("computed method or element calls are not supported yet")
-                }
-                _ => unsupported!(
-                    "indirect function calls are not supported yet; call a declared module function directly"
-                ),
-            });
+        let error = match callee {
+            Expr::ExternFuncRef { name, .. } => unsupported!(
+                "call to external or unresolved function '{name}' is not supported yet"
+            ),
+            _ => unsupported!("cannot resolve the target of this call"),
         };
-        let signature = self.signature(*id)?;
-        self.invoke_arguments(
-            ctx,
-            signature,
-            std::iter::empty(),
-            Arguments::Plain(args),
-            None,
-        )
+        Err(self.shapes.annotate_call(error, byte_offset))
     }
 
     pub(super) fn rest_element_type(ctx: &Context, carrier: TypeHandle) -> Result<TypeHandle> {
@@ -607,6 +772,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             let value = self.expression_with(ctx, default, Some(carrier));
             self.frame.owner = saved;
             return self.fit(ctx, value?, carrier);
+        }
+        if carrier.deref(ctx).is::<JsonType>() {
+            return self.absent_literal(ctx, false, Some(carrier));
         }
         bail_diag!(codes::TYPE_MISMATCH, "missing required argument")
     }
@@ -688,7 +856,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(Some(value))
     }
 
-    fn invalidate_global_guards(&mut self) {
+    pub(super) fn invalidate_global_guards(&mut self) {
         if self.variant_guards.depth() == 0 {
             return;
         }
@@ -707,37 +875,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(self.emit_value(ConcatOp::from_sources(ctx, vec![val]), ctx));
         }
         if let Some(rec) = perry_mir::typed::<RecordType>(ctx, ty) {
-            let fields = rec
-                .deref(ctx)
-                .fields()
-                .map_err(|_| Diagnostic::internal("record without fields"))?
-                .to_vec();
-            let mut field_vals = Vec::with_capacity(fields.len());
-            for (field_name, field_ty) in fields {
-                let can_omit = admits_undefined(ctx, field_ty);
-                let op = FieldGetOp::new(ctx, val, field_name.clone()).to_diag(ctx)?;
-                let raw = self.field_read(ctx, op)?;
-                let cloned = self.clone_structured_value(ctx, raw)?;
-                let cloned_ty = cloned.get_type(ctx);
-                let field_val = if can_omit && admits_undefined(ctx, cloned_ty) {
-                    let op = FieldPresentOp::new(ctx, val, field_name).to_diag(ctx)?;
-                    let is_present = self.emit_value(op, ctx);
-                    self.choose(
-                        ctx,
-                        cloned_ty,
-                        is_present,
-                        |_, _| Ok(cloned),
-                        |b, ctx| Ok(b.emit_value(OmittedOp::with_type(ctx, cloned_ty), ctx)),
-                    )?
-                } else {
-                    cloned
-                };
-                field_vals.push(field_val);
-            }
-            let allocated =
-                self.emit_value(AllocOp::ordered(ctx, rec, field_vals, Vec::new()), ctx);
-            self.intrinsic_void(ctx, Intrinsic::JsonSpread, vec![allocated, val]);
-            return Ok(allocated);
+            return self.copy_record(ctx, val, rec, |b, ctx, value, _| {
+                b.clone_structured_value(ctx, value)
+            });
         }
         Ok(val)
     }
@@ -786,16 +926,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     };
                     bail_diag!(codes::TYPE_MISMATCH, "Promise.{name} takes one array");
                 };
-                let inputs = match inputs {
-                    Expr::Array(items, _) => self.combinator_inputs(ctx, items)?,
-                    inputs => self.expression(ctx, inputs)?,
-                };
-                let inputs = if self.shapes.specialization.sparse_arrays {
-                    self.combinator_holes(ctx, inputs)?
-                } else {
-                    inputs
-                };
-
+                let inputs = self.combinator_inputs(ctx, inputs)?;
                 let op = PromiseCombinatorOp::new(ctx, combinator, inputs).ok_or_else(|| {
                     unsupported!("Promise combinators take an array of promises of one type")
                 })?;
@@ -808,20 +939,20 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
-    /// A combinator's input array with holes read as `undefined` values, so each element is a
-    /// promise of `T | undefined`, or of the plain element value.
-    fn combinator_holes(&mut self, ctx: &mut Context, inputs: Value) -> Result<Value> {
+    fn combinator_inputs(&mut self, ctx: &mut Context, inputs: &'s Expr) -> Result<Value> {
         use crate::lower::control_flow::{ArrayOutput, Holes, Input};
-        self.collect_items(
-            ctx,
-            Input::Array(inputs, Holes::Dense),
-            |b, ctx, item, _, _| Ok(ArrayOutput::Item(b.as_promise_value(ctx, item)?)),
-        )
-    }
-
-    /// The array literal given to a promise combinator: plain values among promises of `T`
-    /// become promises fulfilled with them, as `Promise.all` treats them.
-    fn combinator_inputs(&mut self, ctx: &mut Context, items: &'s [Expr]) -> Result<Value> {
+        let Expr::Array(items, _) = inputs else {
+            let array = self.expression(ctx, inputs)?;
+            let element = self.array_element(ctx, array)?;
+            if !self.shapes.specialization.sparse_arrays && element.deref(ctx).is::<PromiseType>() {
+                return Ok(array);
+            }
+            let input = Input::Array(array, Holes::Dense);
+            return self.collect_items(ctx, input, |b, ctx, item, _, _| {
+                let item = b.fit(ctx, item, element)?;
+                Ok(ArrayOutput::Item(b.as_promise_value(ctx, item)?))
+            });
+        };
         let mut inputs = Vec::with_capacity(items.len());
         let mut promised = None;
         let mut first = None;

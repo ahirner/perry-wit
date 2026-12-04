@@ -9,6 +9,7 @@ description = "TypeScript module resolution, specialization and lowering to Perr
 bit-set = "0.11"
 perry-mir.workspace = true
 perry-hir.workspace = true
+perry-transform.workspace = true
 perry-parser.workspace = true
 perry-wit-diagnostics.workspace = true
 perry-contract.workspace = true

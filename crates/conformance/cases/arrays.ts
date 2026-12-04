@@ -85,6 +85,9 @@ shrink.findLast((_v, _i, arr) => {
   return false;
 });
 console.log("find-last-shrink", shrinkCalls);
+const sparseWords: string[] = ["", "skip", "é", "猫"];
+delete sparseWords[1];
+console.log(sparseWords.join("💬"), sparseWords.join(undefined), sparseWords.join(""));
 console.log("copies", nums.toReversed().join(","), nums.join(","), nums.slice(1, -1).join(","), nums.slice(NaN).join(","), nums.slice(0, NaN).length, [1, 2, 3, 4].slice(-1.5).join(","), [1, 2, 3].reverse().join(","));
 const nested: number[][] = [[1, 2], [], [3]];
 console.log("flat", nested.flat().join(","));
@@ -242,3 +245,12 @@ function factorial(n: number): number {
   return n <= 1 ? 1 : n * factorial(n - 1);
 }
 console.log("named-recursive-callback", [1, 2, 3, 4].map(factorial).join(","));
+
+const filled: number[] = [];
+for (let i = 0; i < 4; i++) filled[i] = i + 1;
+const gaps: number[] = [];
+for (let i = 0; i < 4; i += 2) gaps[i] = i;
+const aliasedFill: number[] = [];
+const alsoMixed = aliasedFill;
+for (let i = 0; i < 4; i++) { alsoMixed.push(9); aliasedFill[i] = i; }
+console.log("indexed fill", filled.join(","), gaps.join(","), aliasedFill.join(","));

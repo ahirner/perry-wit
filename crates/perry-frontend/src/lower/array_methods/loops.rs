@@ -94,7 +94,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         array: Value,
         index: Value,
     ) -> Result<Value> {
-        if !self.shapes.specialization.sparse_arrays {
+        if !self.shapes.specialization.sparse_arrays
+            || crate::lower::collections::dict_entry_types(ctx, array.get_type(ctx)).is_some()
+        {
             return self.element_at(ctx, array, index);
         }
         let op = ArrayGetOp::new(ctx, array, index).to_diag(ctx)?;

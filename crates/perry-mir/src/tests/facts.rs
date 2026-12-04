@@ -244,6 +244,7 @@ builtin.module @lengths { ^module():
             (0, u32::MAX),
         ),
     ] {
+        let sparse_write = mutation.contains("array_hole") || mutation.contains("alias[index]");
         let ctx = &mut Context::new();
         let module = parse(
             ctx,
@@ -269,7 +270,7 @@ builtin.module @lengths { ^module():
             for facts in [&*cached, &fresh] {
                 assert_eq!(
                     facts.array_is_dense(ctx, array),
-                    !mutation.contains("array_hole") && !mutation.contains("json_native"),
+                    !sparse_write && !mutation.contains("json_native"),
                     "{mutation}"
                 );
                 assert_eq!(
@@ -285,7 +286,7 @@ builtin.module @lengths { ^module():
             checked |= Operation::is_op::<ArrayGetOp>(op, ctx);
             length |= Operation::is_op::<ArrayLenOp>(op, ctx);
         }
-        assert_eq!(checked, mutation.contains("array_hole"), "{mutation}");
+        assert_eq!(checked, sparse_write, "{mutation}");
         // An unused native view is eliminated before the fresh facts query.
         assert_eq!(
             length,

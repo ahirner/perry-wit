@@ -179,3 +179,13 @@ unsafe impl core::alloc::GlobalAlloc for Allocator {
         unsafe { (&*self.0.get()).realloc(pointer, layout, size) }
     }
 }
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn perry_scratch_alloc(size: usize, align: usize) -> *mut u8 {
+    unsafe { alloc::alloc::alloc(Layout::from_size_align_unchecked(size, align)) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn perry_scratch_free(ptr: *mut u8, size: usize, align: usize) {
+    unsafe { alloc::alloc::dealloc(ptr, Layout::from_size_align_unchecked(size, align)) }
+}

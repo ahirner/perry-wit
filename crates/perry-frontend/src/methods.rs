@@ -34,6 +34,8 @@ pub(crate) enum CallReceiver<'s> {
 pub(crate) enum Receiver {
     Value(Kind),
     Collection(crate::source::CollectionKind),
+    Weak(crate::source::CollectionKind),
+    Iterator,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -50,6 +52,7 @@ pub(crate) enum MethodResult {
     Duration,
     Iterator(crate::collections::IteratorMethod),
     StreamReader,
+    IteratorNext,
 }
 
 macro_rules! bind_arguments {
@@ -147,6 +150,10 @@ macro_rules! registry {
                 }
             }
 
+            pub(crate) fn intrinsic(self) -> Option<perry_mir::Intrinsic> {
+                match self { $($(Self::$variant => registry!(@intrinsic $action $recipe),)*)* }
+            }
+
             pub(crate) fn callback(self) -> Option<Callback> {
                 match self { $($(Self::$variant => registry!(@callback $($callback)?),)*)* }
             }
@@ -173,8 +180,8 @@ macro_rules! registry {
                 result
             }
 
-            pub(crate) fn preserve_arguments(name: &str, count: usize, spread: bool) -> bool {
-                false $($(|| (matches!(name, $($name)|+) && Preservation::$preserve.needed(count, spread)))*)*
+            pub(crate) fn preserve_arguments(name: &str, count: usize) -> bool {
+                false $($(|| (matches!(name, $($name)|+) && Preservation::$preserve.needed(count)))*)*
             }
         }
 
@@ -196,21 +203,23 @@ macro_rules! registry {
 
             pub(crate) fn member(receiver: Receiver, name: &str, args: Option<&'s [Expr]>) -> Result<Option<Self>> {
                 Method::lookup(receiver, name).filter(|m| m.is_property() == args.is_none())
-                    .map(|m| m.bind(name, args.unwrap_or_default())).transpose()
+                    .map(|m| m.bind(Some(name), args.unwrap_or_default())).transpose()
             }
         }
 
         impl Method {
-            pub(crate) fn bind<'s>(self, name: &str, args: &'s [Expr]) -> Result<Call<'s>> {
+            pub(crate) fn bind<'s>(self, name: Option<&str>, args: &'s [Expr]) -> Result<Call<'s>> {
                 match self {
                     $($(Self::$variant => {
-                        let arity = || unsupported!("{}.{} {}", $class, name, $requirement);
+                        let arity = || unsupported!("{}.{} {}", $class, name.unwrap_or([$($name),+][0]), $requirement);
                         bind_arguments!(args, arity; $variant; $($argument $(:$mode)?),*).ok_or_else(arity)
                     },)*)*
                 }
             }
         }
     };
+    (@intrinsic intrinsic ($name:ident $(, $args:expr, $inputs:tt, $result:ident)?)) => { Some(perry_mir::Intrinsic::$name) };
+    (@intrinsic $action:ident $recipe:tt) => { None };
     (@property Method) => { false };
     (@property Property) => { true };
 }
@@ -225,6 +234,7 @@ impl<'s> Call<'s> {
             Expr::SetAdd { set_id, value } => {
                 return Some((CallReceiver::Local(*set_id), Self::SetAdd(value)));
             }
+            Expr::ArrayShift(id) => return Some((CallReceiver::Local(*id), Self::ArrayShift())),
             Expr::ArrayPop(array_id) => {
                 return Some((CallReceiver::Local(*array_id), Self::ArrayPop()));
             }

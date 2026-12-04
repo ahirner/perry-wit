@@ -58,6 +58,34 @@ impl Solver<'_, '_> {
         Ok(array)
     }
 
+    pub(super) fn shared_array_argument(&mut self, ty: Ty) -> Ty {
+        let TyKind::Union(span) = self.types.kind(ty) else {
+            return ty;
+        };
+        let mut representative = None;
+        let mut members = self.types.ty_slice(span).to_vec();
+        members.retain(|&member| {
+            let TyKind::Cell {
+                loc,
+                kind: CellKind::Array,
+            } = self.types.kind(member)
+            else {
+                return true;
+            };
+            if let Some(root) = representative {
+                self.facts.share_elements(self.types, root, loc);
+                false
+            } else {
+                representative = Some(loc);
+                true
+            }
+        });
+        if members.len() == self.types.ty_slice(span).len() {
+            return ty;
+        }
+        self.types.union(&members)
+    }
+
     pub(super) fn share_array_layouts(&mut self, actual: Ty, original: Ty) {
         if actual != original {
             for (&left, &right) in self

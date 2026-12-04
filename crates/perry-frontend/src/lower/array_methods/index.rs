@@ -16,54 +16,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         array: Value,
         separator: Option<&'s Expr>,
     ) -> Result<Value> {
-        let array = self.defined(ctx, array)?;
-        self.array_element(ctx, array)?;
-        let sep = match separator {
+        let separator = match separator {
             None | Some(Expr::Undefined) => self.string(ctx, ","),
-            Some(sep_expr) => {
-                let val = self.expression(ctx, sep_expr)?;
-                self.display(ctx, val)?
-            }
+            Some(expr) => self.expression(ctx, expr)?,
         };
-        let zero = self.number(ctx, 0.0);
-        let str_ty = StringType::get(ctx).into();
-        let empty = self.string(ctx, "");
-        let acc_slot = self.entry_slot(ctx, str_ty);
-        self.store(ctx, acc_slot, empty);
-        self.iterate(
-            ctx,
-            Input::Array(array, Holes::Dense),
-            |b, ctx, item, step, _, _| {
-                let item = item.into_value(b, ctx)?;
-                let elem_str = if optional_value(ctx, item.get_type(ctx)).is_some() {
-                    b.match_optional(
-                        ctx,
-                        item,
-                        str_ty,
-                        |b, ctx| Ok(b.string(ctx, "")),
-                        |b, ctx| Ok(b.string(ctx, "")),
-                        |b, ctx, defined| b.display(ctx, defined),
-                    )?
-                } else {
-                    b.display(ctx, item)?
-                };
-                let gt_zero = b.compare(ctx, CompareKind::Gt, step, zero);
-                let prefix = b.choose(
-                    ctx,
-                    str_ty,
-                    gt_zero,
-                    |b, ctx| {
-                        let prev = b.load(ctx, acc_slot)?;
-                        Ok(b.emit_value(ConcatOp::new(ctx, prev, sep), ctx))
-                    },
-                    |b, ctx| b.load(ctx, acc_slot),
-                )?;
-                let next_str = b.emit_value(ConcatOp::new(ctx, prefix, elem_str), ctx);
-                b.store(ctx, acc_slot, next_str);
-                Ok(())
-            },
-        )?;
-        self.load(ctx, acc_slot)
+        let join = if array.get_type(ctx) == perry_mir::SignatureType::StringArray.canonical(ctx)
+            && separator.get_type(ctx).deref(ctx).is::<StringType>()
+        {
+            Intrinsic::StringArrayJoin
+        } else {
+            Intrinsic::JsonArrayJoin
+        };
+        Ok(self.intrinsic(ctx, join, vec![array, separator]))
     }
 
     fn normalize_slice_bound(
@@ -72,26 +36,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         bound: Value,
         len: Value,
     ) -> Result<Value> {
-        let bound = self.arithmetic(ctx, bound);
-        ensure_diag!(
-            kind(ctx, bound)? == Kind::Number,
-            codes::TYPE_MISMATCH,
-            "a number is required here"
-        );
-        let trunc = self.integer_or_infinity(ctx, bound)?;
+        let bound = self.require_number(ctx, bound)?;
+        let relative = self.resolve_relative_index(ctx, bound, len)?;
         let zero = self.number(ctx, 0.0);
-        let is_neg = self.compare(ctx, CompareKind::Lt, trunc, zero);
-        let num_ty = FP64Type::get(ctx).into();
-        self.choose(
-            ctx,
-            num_ty,
-            is_neg,
-            |b, ctx| {
-                let sum = b.binary(ctx, BinaryKind::Add, len, trunc);
-                Ok(b.intrinsic(ctx, Intrinsic::MathMax, vec![sum, zero]))
-            },
-            |b, ctx| Ok(b.intrinsic(ctx, Intrinsic::MathMin, vec![trunc, len])),
-        )
+        let start = self.intrinsic(ctx, Intrinsic::MathMax, vec![relative, zero]);
+        Ok(self.intrinsic(ctx, Intrinsic::MathMin, vec![start, len]))
     }
 
     /// `array.slice(start?, end?)`.
@@ -125,19 +74,75 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Some(end) => self.normalize_slice_bound(ctx, end, len)?,
         };
+        self.slice_between(ctx, array, norm_start, norm_end, None)
+    }
+
+    pub(crate) fn array_splice(
+        &mut self,
+        ctx: &mut Context,
+        array: Value,
+        args: &'s [Expr],
+    ) -> Result<Value> {
+        let start = self.number_or(ctx, args.first(), 0.0)?;
+        let count = args
+            .get(1)
+            .map(|expr| self.number_or(ctx, Some(expr), 0.0))
+            .transpose()?;
+        let items = self.array_literal(
+            ctx,
+            args.get(2..).unwrap_or_default(),
+            Some(array.get_type(ctx)),
+        )?;
+        let length = self.array_length(ctx, array);
+        let start = self.normalize_slice_bound(ctx, start, length)?;
+        let end = if let Some(count) = count {
+            let zero = self.number(ctx, 0.0);
+            let count = self.integer_or_infinity(ctx, count)?;
+            let count = self.intrinsic(ctx, Intrinsic::MathMax, vec![zero, count]);
+            let end = self.binary(ctx, BinaryKind::Add, start, count);
+            self.intrinsic(ctx, Intrinsic::MathMin, vec![end, length])
+        } else if args.is_empty() {
+            start
+        } else {
+            length
+        };
+        let removed = self.slice_between(ctx, array, start, end, None)?;
+        let tail = self.slice_between(ctx, array, end, length, None)?;
+        let index = IntegerType::get(ctx, 32, Signedness::Signless).into();
+        let new_length = self.emit_value(NumericCastOp::new(ctx, start, index), ctx);
+        self.emit(ArrayTruncateOp::new(ctx, array, new_length), ctx);
+        for part in [items, tail] {
+            self.emit(perry_mir::ArrayExtendOp::new(ctx, array, part), ctx);
+        }
+        Ok(removed)
+    }
+
+    pub(crate) fn slice_between(
+        &mut self,
+        ctx: &mut Context,
+        array: Value,
+        start: Value,
+        limit: Value,
+        element: Option<TypeHandle>,
+    ) -> Result<Value> {
         let holes = self.preserve_holes(ctx);
         self.collect_items(
             ctx,
             Input::Slice(
                 array,
                 Span {
-                    start: norm_start,
-                    limit: norm_end,
+                    start,
+                    limit,
                     direction: Direction::Forward,
                 },
                 holes,
             ),
-            |_, _, item, _, _| Ok(ArrayOutput::Item(item)),
+            |b, ctx, item, _, _| {
+                Ok(ArrayOutput::Item(match element {
+                    Some(ty) => b.fit(ctx, item, ty)?,
+                    None => item,
+                }))
+            },
         )
     }
 
@@ -188,25 +193,19 @@ impl<'s> FunctionBuilder<'s, '_> {
         index: Option<&'s Expr>,
     ) -> Result<Value> {
         let array = self.defined(ctx, array)?;
-        let element = self.array_element(ctx, array)?;
-        let raw_idx = self.number_or(ctx, index, 0.0)?;
-        let len = self.array_length(ctx, array);
-        let (resolved_idx, in_bounds) = self.resolve_checked_index(ctx, raw_idx, len)?;
-        let opt_ty = crate::lower::coerce::admitting(ctx, element, perry_mir::Absence::Undefined);
-        self.choose(
-            ctx,
-            opt_ty,
-            in_bounds,
-            |b, ctx| {
-                let item = b.array_value(ctx, array, resolved_idx)?;
-                b.fit(ctx, item, opt_ty)
-            },
-            |b, ctx| Ok(b.emit_value(UndefinedOp::with_type(ctx, opt_ty), ctx)),
-        )
+        let index = self.number_or(ctx, index, 0.0)?;
+        let length = self.array_length(ctx, array);
+        let position = self.resolve_relative_index(ctx, index, length)?;
+        let get = ArrayGetOp::new(ctx, array, position).to_diag(ctx)?;
+        Ok(self.emit_value(get, ctx))
     }
 
-    /// `array.pop()`.
-    pub(crate) fn array_pop(&mut self, ctx: &mut Context, array: Value) -> Result<Value> {
+    pub(crate) fn array_take(
+        &mut self,
+        ctx: &mut Context,
+        array: Value,
+        first: bool,
+    ) -> Result<Value> {
         let array = self.defined(ctx, array)?;
         let element = self.array_element(ctx, array)?;
         let opt_ty = crate::lower::coerce::admitting(ctx, element, perry_mir::Absence::Undefined);
@@ -220,10 +219,19 @@ impl<'s> FunctionBuilder<'s, '_> {
             |b, ctx| {
                 let one = b.number(ctx, 1.0);
                 let last_idx = b.binary(ctx, BinaryKind::Sub, len, one);
-                let item = b.array_value(ctx, array, last_idx)?;
+                let item = b.array_value(ctx, array, if first { zero } else { last_idx })?;
+                let tail = first
+                    .then(|| b.slice_between(ctx, array, one, len, None))
+                    .transpose()?;
                 let u32_ty = IntegerType::get(ctx, 32, Signedness::Signless).into();
-                let new_len = b.emit_value(NumericCastOp::new(ctx, last_idx, u32_ty), ctx);
+                let new_len = b.emit_value(
+                    NumericCastOp::new(ctx, if first { zero } else { last_idx }, u32_ty),
+                    ctx,
+                );
                 b.emit(ArrayTruncateOp::new(ctx, array, new_len), ctx);
+                if let Some(tail) = tail {
+                    b.emit(perry_mir::ArrayExtendOp::new(ctx, array, tail), ctx);
+                }
                 b.fit(ctx, item, opt_ty)
             },
             |b, ctx| Ok(b.emit_value(UndefinedOp::with_type(ctx, opt_ty), ctx)),
@@ -241,8 +249,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let array = self.defined(ctx, array)?;
         let elem_ty = self.array_element(ctx, array)?;
         let raw_idx = self.number_operand(ctx, index)?;
-        let val = self.expression_with(ctx, value, Some(elem_ty))?;
-        let val = self.fit(ctx, val, elem_ty)?;
+        let val = self.coerced_operand(ctx, value, elem_ty)?;
         let len = self.array_length(ctx, array);
         let (resolved_idx, in_bounds) = self.resolve_checked_index(ctx, raw_idx, len)?;
         let ok_b = self.new_block(ctx, "with_ok");

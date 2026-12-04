@@ -109,14 +109,24 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             }
             Body::Constructor(class, function) => {
                 let inputs = builder.entry.deref(ctx).arguments().collect::<Vec<_>>();
+                builder.frame.owner = BodyOwner::Function(function.id);
+                let arguments = signature.params.iter().zip(&inputs);
+                let early = |p: &program::ParamSig| {
+                    p.class_capture() || matches!(p.origin, program::Parameter::Receiver)
+                };
+                for (param, &value) in arguments.clone().filter(|(p, _)| early(p)) {
+                    builder.bind_argument(ctx, param, value)?;
+                }
                 let instance = builder.construct(
                     ctx,
                     class,
                     class.direct_constructor.then_some(inputs.as_slice()),
                 )?;
                 if !class.direct_constructor {
-                    builder.frame.owner = BodyOwner::Function(function.id);
-                    for (param, value) in signature.params.iter().zip(inputs) {
+                    if !class.runtime_parent() || class.declaration.constructor.is_none() {
+                        builder.initialize_class_fields(ctx, instance, class)?;
+                    }
+                    for (param, &value) in arguments.filter(|(p, _)| !early(p)) {
                         builder.bind_argument(ctx, param, value)?;
                     }
                     builder.inline_body(
@@ -125,6 +135,11 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                         super::inline::InlineResult::Void,
                     )?;
                 }
+                let instance = if class.reflective {
+                    builder.class_this(ctx)?
+                } else {
+                    instance
+                };
                 builder.emit(ReturnOp::new(ctx, vec![instance]), ctx);
                 remove_unreachable(ctx, builder.region);
                 return Ok(func);
@@ -133,7 +148,11 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                 use crate::engine::{NativeBody, solve::HelperSpec};
                 let args = builder.entry.deref(ctx).arguments().collect::<Vec<_>>();
                 match body {
+                    NativeBody::Property(access) => builder.property_body(ctx, *access, &args)?,
                     NativeBody::Resource(target) => builder.resource_adapter(ctx, *target, args)?,
+                    NativeBody::Helper(HelperSpec::BoxedDispatcher(_)) => {
+                        builder.boxed_dispatch(ctx, &args)?
+                    }
                     NativeBody::Helper(HelperSpec::Dispatcher { recv_ty, arms, .. }) => {
                         builder.dispatch_body(ctx, recv_ty.is_some(), *arms, &args)?
                     }
@@ -159,6 +178,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             builder.emit_value(await_, ctx);
         }
         if matches!(signature.body, Body::Initializer(_)) {
+            builder.initialize_builtins(ctx)?;
             builder.initialize_resources(ctx)?;
             for &(id, ty) in &builder.shapes.specialization.bodies.static_fields {
                 builder.binding(ctx, id, None, ty.map(crate::engine::Storage::Value))?;
@@ -256,8 +276,22 @@ impl<'s> FunctionBuilder<'s, '_> {
     // ── IR plumbing ────────────────────────────────────────────────────────
 
     pub(super) fn emit<T: Op>(&mut self, op: T, ctx: &mut Context) -> T {
+        let operation = op.get_operation();
+        if self.shapes.specialization.freezes_objects
+            && perry_mir::is_any::<(
+                FieldSetOp,
+                ArrayPushOp,
+                ArraySetOp,
+                ArrayTruncateOp,
+                perry_mir::ArrayHoleOp,
+                perry_mir::ArrayExtendOp,
+            )>(ctx, operation)
+            && let Some(object) = { operation.deref(ctx).operands().next() }
+        {
+            self.intrinsic_void(ctx, Intrinsic::CheckMutable, vec![object]);
+        }
         self.ins.append_op(ctx, &op);
-        self.guard(ctx, op.get_operation());
+        self.guard(ctx, operation);
         op
     }
 
@@ -458,6 +492,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
+    pub(super) fn array_receiver(&mut self, ctx: &mut Context, array: Value) -> Result<Value> {
+        let array = self.defined(ctx, array)?;
+        if array.get_type(ctx).deref(ctx).is::<JsonType>() {
+            let target = ArrayType::get(ctx, JsonType::get(ctx).into()).into();
+            return self.fit(ctx, array, target);
+        }
+        self.array_element(ctx, array)?;
+        Ok(array)
+    }
+
     pub(super) fn array_element(&self, ctx: &Context, array: Value) -> Result<TypeHandle> {
         Ok(
             TypedHandle::<ArrayType>::from_handle(array.get_type(ctx), ctx)
@@ -575,11 +619,10 @@ impl FunctionBuilder<'_, '_> {
         args: Vec<Value>,
         span: Option<perry_mir::SourceSpan>,
     ) -> Value {
-        let op = self.emit(IntrinsicOp::new(ctx, intrinsic, args), ctx);
-        if let Some(span) = span {
-            perry_mir::set_source_span(ctx, &op, &span);
-        }
-        op.get_operation().deref(ctx).get_result(0)
+        self.emit_intrinsic(ctx, intrinsic, args, span)
+            .get_operation()
+            .deref(ctx)
+            .get_result(0)
     }
 
     pub(super) fn intrinsic_void(
@@ -588,7 +631,26 @@ impl FunctionBuilder<'_, '_> {
         intrinsic: Intrinsic,
         args: Vec<Value>,
     ) {
-        self.emit(IntrinsicOp::new(ctx, intrinsic, args), ctx);
+        self.emit_intrinsic(ctx, intrinsic, args, None);
+    }
+
+    pub(super) fn emit_intrinsic(
+        &mut self,
+        ctx: &mut Context,
+        intrinsic: Intrinsic,
+        mut args: Vec<Value>,
+        span: Option<perry_mir::SourceSpan>,
+    ) -> IntrinsicOp {
+        for (index, value) in args.iter_mut().enumerate() {
+            if intrinsic.takes_json(index) {
+                *value = self.box_json(ctx, *value);
+            }
+        }
+        let op = self.emit(IntrinsicOp::new(ctx, intrinsic, args), ctx);
+        if let Some(span) = span {
+            perry_mir::set_source_span(ctx, &op, &span);
+        }
+        op
     }
 
     pub(super) fn choose(
@@ -680,8 +742,7 @@ impl FunctionBuilder<'_, '_> {
         intrinsic: Intrinsic,
         args: Vec<Value>,
     ) -> Option<Value> {
-        let op = self.emit(IntrinsicOp::new(ctx, intrinsic, args), ctx);
-        let operation = op.get_operation().deref(ctx);
-        (operation.get_num_results() == 1).then(|| operation.get_result(0))
+        let op = self.emit_intrinsic(ctx, intrinsic, args, None);
+        op.get_operation().deref(ctx).results().next()
     }
 }

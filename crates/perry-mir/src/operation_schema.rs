@@ -8,7 +8,7 @@ macro_rules! op_schema {
         $(attributes = ($($attributes:tt)*);)?
         constructors { $($constructors:tt)* }
         $(attribute($attr:ident $(: $attr_ty:ty)?, $get:ident, $set:ident) = $value:expr $(=> $missing:expr)?;)*
-        $(prepare($this:ident) { $($prepare:tt)* })?
+        $(prepare($this:ident $(, $tables:ident => $callee_attr:ident)?) { $($prepare:tt)* })?
         result($ctx:ident $(, $input:ident : $input_ty:ty)*) : $ty:ty = $result:expr;
         error = $error:expr;
         $(invalid_source = $source_error:expr;)?
@@ -31,27 +31,44 @@ macro_rules! op_schema {
                 [$(attribute($set) = $value;)*]; $($constructors)*
             );
         }
-        impl Verify for $op {
-            fn verify(&self, $ctx: &Context) -> Result<()> {
-                op_schema!(@bind self, $ctx, [$($operands)*] $(, $source_error)?);
-                $(op_schema!(@check_attr self, $ctx, $attr, $get $(=> $missing)?);)*
-                $(let $this = self; $($prepare)*)?
+        op_schema!(@verifier $op, this_op, $ctx $($(, $tables => $callee_attr)?)?, {
+                op_schema!(@bind this_op, $ctx, [$($operands)*] $(, $source_error)?);
+                $(op_schema!(@check_attr this_op, $ctx, $attr, $get $(=> $missing)?);)*
+                $(let $this = this_op; $($prepare)*)?
                 $(let _ = $required;)*
                 $(if !$precondition {
-                    pliron::verify_err!(self.loc($ctx), $pre_error)?;
+                    pliron::verify_err!(this_op.loc($ctx), $pre_error)?;
                 })*
-                let expected = op_schema!(@verify self, $ctx, $mode,
+                let expected = op_schema!(@verify this_op, $ctx, $mode,
                     Self::result_contract($ctx, $($input),*), $error $(, $source_error)?
                 );
                 if !$crate::signatures::OutputContract::accepts(
-                    expected, $ctx, &self.get_operation().deref($ctx)
+                    expected, $ctx, &this_op.get_operation().deref($ctx)
                 ) {
-                    pliron::verify_err!(self.loc($ctx), $error)?;
+                    pliron::verify_err!(this_op.loc($ctx), $error)?;
                 }
                 $(if !$condition {
-                    pliron::verify_err!(self.loc($ctx), $diagnostic)?;
+                    pliron::verify_err!(this_op.loc($ctx), $diagnostic)?;
                 })*
                 Ok(())
+        });
+    };
+    (@verifier $op:ident, $this:ident, $ctx:ident, $body:block) => {
+        impl Verify for $op {
+            fn verify(&self, $ctx: &Context) -> Result<()> { let $this = self; $body }
+        }
+    };
+    (@verifier $op:ident, $this:ident, $ctx:ident, $tables:ident => $callee_attr:ident, $body:block) => {
+        impl Verify for $op {
+            fn verify(&self, _: &Context) -> Result<()> { Ok(()) }
+        }
+        #[pliron::derive::op_interface_impl]
+        impl pliron::builtin::op_interfaces::SymbolUserOpInterface for $op {
+            fn used_symbols(&self, ctx: &Context) -> Vec<Identifier> {
+                self.$callee_attr(ctx).map(|attr| attr.as_ref().clone()).into_iter().collect()
+            }
+            fn verify_symbol_uses(&self, $ctx: &Context, $tables: &mut pliron::symbol_table::SymbolTableCollection) -> Result<()> {
+                let $this = self; $body
             }
         }
     };

@@ -22,6 +22,18 @@ macro_rules! libraries {
         }
 
         impl LibraryId {
+            pub(crate) fn for_entry(entry: &str) -> Result<Self> {
+                const EXPORTS: &[(LibraryId, &[&str])] = &[
+                    (LibraryId::Runtime, include!(concat!(env!("OUT_DIR"), "/runtime/runtime-ephemerons.wasm.exports"))),
+                    $((LibraryId::$variant, include!(concat!(env!("OUT_DIR"), "/runtime/", $file, ".exports"))),)*
+                ];
+                // std reexports bytes, and its bigint feature reexports both.
+                EXPORTS.iter().filter(|(_, names)| names.binary_search(&entry).is_ok())
+                    .map(|&(id, _)| id)
+                    .min_by_key(|id| match id { Self::BigInt => 2, Self::Std => 1, _ => 0 })
+                    .ok_or_else(|| internal!("unknown helper entry {entry}"))
+            }
+
             pub(crate) fn bytes(self) -> &'static [u8] {
                 match self {
                     $(Self::$variant => include_bytes!(concat!(env!("OUT_DIR"), "/runtime/", $file)),)*
@@ -34,6 +46,8 @@ macro_rules! libraries {
 libraries! {
     Runtime => "runtime.wasm",
     Std => "std.wasm",
+    Strings => "strings.wasm",
+    Bytes => "bytes.wasm",
     Fs => "fs.wasm",
     Web => "web.wasm",
     Base64 => "base64.wasm",
@@ -47,36 +61,15 @@ libraries! {
     JsonCopy => "json-copy.wasm",
     Time => "time.wasm",
     Number => "number.wasm",
+    BigInt => "bigint.wasm",
     Decimal => "decimal.wasm",
 }
 
 impl LibraryId {
-    pub(crate) fn for_entry(entry: &str) -> Result<Self> {
-        Ok(match entry {
-            entry if entry.starts_with("perry_") || entry == "cabi_realloc" => Self::Runtime,
-            "std_parse_float" | "std_string_to_number" => Self::Decimal,
-            "native_error_stems" => Self::ErrorNames,
-            "number_format" => Self::Number,
-            entry if entry.starts_with("std_") => Self::Std,
-            entry if entry.starts_with("fs_") => Self::Fs,
-            entry if entry.starts_with("base64_") => Self::Base64,
-            entry if entry.starts_with("web_") => Self::Web,
-            "fetch_status_text" | "fetch_url" | "fetch_url_value" | "fetch_method"
-            | "fetch_header_value" | "fetch_header_name" => Self::Fetch,
-            "str_case_convert" => Self::Text,
-            "str_normalize" => Self::Normalization,
-            "json_descriptor_decode_graph" | "json_descriptor_stringify" => Self::JsonGraph,
-            "json_descriptor_decode_cursor" => Self::JsonCursor,
-            "json_descriptor_copy" => Self::JsonCopy,
-            entry if entry.starts_with("json_") => Self::Json,
-            // The time library exports every `time_` entry, so new ones cannot drift out of a list.
-            entry if entry.starts_with("time_") => Self::Time,
-            _ => bail_internal!("unknown helper entry {entry}"),
-        })
-    }
-
-    pub(crate) fn for_memory(self, collectible: bool) -> &'static [u8] {
-        if self == Self::Runtime && collectible {
+    pub(crate) fn for_memory(self, collectible: bool, weak: bool) -> &'static [u8] {
+        if self == Self::Runtime && weak && collectible {
+            include_bytes!(concat!(env!("OUT_DIR"), "/runtime/runtime-ephemerons.wasm"))
+        } else if self == Self::Runtime && collectible {
             COLLECTIBLE_RUNTIME
         } else {
             self.bytes()
@@ -808,6 +801,7 @@ mod tests {
             ("base64", LibraryId::Base64.bytes()),
             ("json", LibraryId::Json.bytes()),
             ("std", LibraryId::Std.bytes()),
+            ("bytes", LibraryId::Bytes.bytes()),
             ("text", LibraryId::Text.bytes()),
         ] {
             let library = Library::parse(bytes).unwrap();

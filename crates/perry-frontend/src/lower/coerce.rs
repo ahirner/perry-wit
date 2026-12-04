@@ -74,8 +74,8 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// ECMAScript coercion of `T | undefined` for arithmetic, ordering and concatenation:
     /// `undefined` becomes `NaN` or `"undefined"`. Other values pass through.
     pub(super) fn arithmetic(&mut self, ctx: &mut Context, value: Value) -> Value {
-        if value.get_type(ctx).deref(ctx).is::<JsonType>() {
-            return self.intrinsic(ctx, Intrinsic::JsonToNumber, vec![value]);
+        if let Some(json) = self.json_operand(ctx, value) {
+            return self.intrinsic(ctx, Intrinsic::JsonToNumber, vec![json]);
         }
         let Some(inner) = optional_value(ctx, value.get_type(ctx)) else {
             return value;
@@ -176,6 +176,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         target: TypeHandle,
     ) -> Result<Value> {
         let ty = value.get_type(ctx);
+        if target.deref(ctx).is::<JsonType>() {
+            return Ok(self.box_json(ctx, value));
+        }
         let wanted = present_type(ctx, target);
         if ty != target
             && self.is_optional(ctx, value)
@@ -257,6 +260,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return Ok(self.intrinsic(ctx, convert, vec![value]));
             }
         }
+        if ty.deref(ctx).is::<JsonType>() && target.deref(ctx).is::<ExceptionType>() {
+            return Ok(self.intrinsic(ctx, Intrinsic::JsonToException, vec![value]));
+        }
         if ty.deref(ctx).is::<JsonType>()
             && ty != target
             && perry_mir::JsonSchema::supports_descriptor(ctx, target)
@@ -266,19 +272,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         let thrown = present_type(ctx, ty);
         let wanted = present_type(ctx, target);
         if thrown.deref(ctx).is::<ExceptionType>() && thrown != wanted {
-            // A thrown value (a rejection's `reason`) used as a number or string must be one.
-            let intrinsic = if wanted.deref(ctx).is::<FP64Type>() {
-                Intrinsic::ExceptionToNumber
-            } else if wanted.deref(ctx).is::<StringType>() {
-                Intrinsic::ExceptionToString
-            } else if wanted.deref(ctx).is::<IntegerType>() {
-                Intrinsic::ExceptionToBool
-            } else {
-                bail_unsupported!("thrown values require a supported scalar type")
-            };
-            let exception = self.defined(ctx, value)?;
-            let converted = self.intrinsic(ctx, intrinsic, vec![exception]);
-            return self.fit(ctx, converted, target);
+            let value = self.emit_value(perry_mir::JsonBoxOp::new(ctx, value), ctx);
+            return self.fit(ctx, value, target);
         }
         if (thrown.deref(ctx).is::<BigIntType>() && is_integer64(ctx, wanted))
             || (is_integer64(ctx, thrown) && wanted.deref(ctx).is::<BigIntType>())
@@ -289,10 +284,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         if ty == target {
             Ok(value)
-        } else if target.deref(ctx).is::<JsonType>()
-            && let Some(json) = self.json_operand(ctx, value)?
-        {
-            Ok(json)
         } else if wanted.deref(ctx).is::<JsonType>() && !thrown.deref(ctx).is::<JsonType>() {
             let boxed = self.emit_value(perry_mir::JsonBoxOp::new(ctx, value), ctx);
             self.fit(ctx, boxed, target)
@@ -302,8 +293,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             && optional_value(ctx, target) == optional_value(ctx, ty)
         {
             Ok(self.emit_value(OptionalCastOp::new(ctx, value, target), ctx))
-        } else if optional_value(ctx, ty) == Some(target) {
-            self.defined(ctx, value)
+        } else if optional_value(ctx, ty)
+            .is_some_and(|inner| inner == target || perry_mir::can_widen(ctx, inner, target))
+        {
+            let value = self.defined(ctx, value)?;
+            self.fit(ctx, value, target)
         } else if perry_mir::can_widen(ctx, ty, target) {
             Ok(self.emit_value(perry_mir::AggregateViewOp::new(ctx, value, target), ctx))
         } else {
@@ -322,7 +316,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 && (!dst_rec.deref(ctx).fields().to_diag(ctx)?.is_empty()
                     || self.shapes.class_of_type(ctx, wanted).is_some())
             {
-                return self.project_record(ctx, value, ty == source, dst_rec, target);
+                let source = self.defined(ctx, value)?;
+                let record = self.copy_record(ctx, source, dst_rec, Self::fit)?;
+                return self.fit(ctx, record, target);
             }
             let actual = self.shapes.describe_type(ctx, ty);
             let expected = self.shapes.describe_type(ctx, target);
@@ -335,17 +331,11 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     pub(super) fn require_string(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         let string = StringType::get(ctx).into();
-        let value = self.defined(ctx, value)?;
-        match kind(ctx, value)? {
-            Kind::String | Kind::Json | Kind::Exception => self.fit(ctx, value, string),
-            Kind::ValueUnion => {
-                self.dispatch_value(ctx, value, string, &|b, ctx, v| b.require_string(ctx, v))
-            }
-            _ => {
-                self.raise_error(ctx, ErrorKind::TypeError, "Expected a string");
-                Ok(self.string(ctx, ""))
-            }
+        if value.get_type(ctx) == string {
+            return Ok(value);
         }
+        let boxed = self.box_json(ctx, value);
+        self.fit(ctx, boxed, string)
     }
 
     /// An expression that must be a string (`undefined` throws `TypeError`).
@@ -356,13 +346,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// An ECMAScript number used as an array index (out-of-bounds reads yield `undefined`).
     pub(super) fn index(&mut self, ctx: &mut Context, index: &'s Expr) -> Result<Value> {
         let index = self.expression(ctx, index)?;
-        let index = self.arithmetic(ctx, index);
-        ensure_diag!(
-            kind(ctx, index)? == Kind::Number,
-            codes::TYPE_MISMATCH,
-            "array indices must be numbers"
-        );
-        Ok(index)
+        self.checked_number(ctx, index, "array indices must be numbers")
     }
 
     /// An expression used as a number (`undefined` becomes `NaN`).
@@ -372,11 +356,20 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn require_number(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+        self.checked_number(ctx, value, "a number is required here")
+    }
+
+    pub(super) fn checked_number(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        message: &str,
+    ) -> Result<Value> {
         let value = self.arithmetic(ctx, value);
         ensure_diag!(
             kind(ctx, value)? == Kind::Number,
             codes::TYPE_MISMATCH,
-            "a number is required here"
+            "{message}"
         );
         Ok(value)
     }
@@ -394,6 +387,21 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
+    pub(super) fn defined_operand(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
+        let value = self.expression(ctx, expr)?;
+        self.defined(ctx, value)
+    }
+
+    pub(super) fn coerced_operand(
+        &mut self,
+        ctx: &mut Context,
+        expr: &'s Expr,
+        target: TypeHandle,
+    ) -> Result<Value> {
+        let value = self.expression_with(ctx, expr, Some(target))?;
+        self.fit(ctx, value, target)
+    }
+
     pub(super) fn typed_operand(
         &mut self,
         ctx: &mut Context,
@@ -401,8 +409,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         want: Kind,
         what: &str,
     ) -> Result<Value> {
-        let value = self.expression(ctx, expr)?;
-        let value = self.defined(ctx, value)?;
+        let value = self.defined_operand(ctx, expr)?;
         ensure_diag!(
             kind(ctx, value)? == want,
             codes::TYPE_MISMATCH,
@@ -437,16 +444,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             );
         }
         Ok(match kind(ctx, value)? {
-            Kind::ValueUnion => {
-                let result = StringType::get(ctx).into();
-                self.dispatch_value(ctx, value, result, &|b, ctx, value| {
-                    let value = b.value_primitive(ctx, value)?;
-                    b.display_as(ctx, value, mode)
-                })?
-            }
             Kind::BigInt => {
                 let value = self.bigint_view(ctx, value);
-                self.intrinsic(ctx, Intrinsic::BigIntToString, vec![value])
+                let radix = self.number(ctx, 10.0);
+                self.intrinsic(ctx, Intrinsic::BigIntToString, vec![value, radix])
             }
             Kind::String => value,
             Kind::Exception => self.intrinsic(ctx, Intrinsic::ExceptionDisplay, vec![value]),
@@ -465,9 +466,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 |b, ctx| Ok(b.string(ctx, "true")),
                 |b, ctx| Ok(b.string(ctx, "false")),
             )?,
-            _ => bail_unsupported!(
-                "only strings, numbers and booleans can be converted to strings yet"
-            ),
+            _ => {
+                let value = self.fit(ctx, value, JsonType::get(ctx).into())?;
+                self.intrinsic(ctx, Intrinsic::JsonDisplay, vec![value])
+            }
         })
     }
 
@@ -510,6 +512,9 @@ fn record_projection(
     let src_rec = perry_mir::typed::<RecordType>(ctx, source)?;
     let dst_rec = perry_mir::typed::<RecordType>(ctx, wanted)?;
     let (src, dst) = (src_rec.deref(ctx), dst_rec.deref(ctx));
+    if src.kind() == RecordKind::Callable && dst.kind() == RecordKind::Callable {
+        return Some(dst_rec);
+    }
     if src.is_tuple() || dst.is_tuple() {
         return None;
     }

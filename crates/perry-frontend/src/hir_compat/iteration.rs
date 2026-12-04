@@ -20,6 +20,7 @@ pub(crate) enum Binding<'h> {
 
 pub(crate) enum RecordExpr<'a> {
     Value(&'a Expr),
+    Payload(LocalId, &'a Expr),
     RequireObject(&'a Expr),
     Length(&'a Expr),
     RestAppend(&'a Expr, &'a Expr),
@@ -40,6 +41,26 @@ pub(crate) struct Element<'a> {
     pub(crate) done: LocalId,
     pub(crate) condition: &'a Expr,
     pub(crate) available: Availability<'a>,
+}
+
+pub(crate) fn selected_operand(expr: &Expr, arm: usize) -> Option<(Option<&Expr>, &Expr)> {
+    match expr {
+        Expr::Conditional {
+            condition,
+            then_expr,
+            else_expr,
+            ..
+        } => Some((
+            Some(condition),
+            if arm == 1 { then_expr } else { else_expr },
+        )),
+        Expr::Logical { left, right, .. } => Some(if arm == 1 {
+            (Some(left), right)
+        } else {
+            (None, left)
+        }),
+        _ => None,
+    }
 }
 
 fn runtime(expr: &Expr) -> Option<(&str, &[Expr])> {
@@ -206,7 +227,9 @@ impl<'h> Locals<'h> {
             ("requireObjectCoercible", [value, ..]) => RecordExpr::RequireObject(value),
             ("arrayRecordLength", [source]) => RecordExpr::Length(source),
             ("iteratorRestAppend", [array, value]) => RecordExpr::RestAppend(array, value),
-            ("arrayRecordPayload", [_, Expr::LocalSet(_, value), _]) => RecordExpr::Value(value),
+            ("arrayRecordPayload", [_, Expr::LocalSet(id, value), _]) => {
+                RecordExpr::Payload(*id, value)
+            }
             ("arrayRecordClose", _) => RecordExpr::Close,
             _ => return None,
         })

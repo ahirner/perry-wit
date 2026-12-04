@@ -75,11 +75,13 @@ nix build .#example-merge-task  # reference component
 
 ### Upstream benchmarks
 
-Compare Node and Wasmtime on Perry's official benchmark suite from the revision pinned in `Cargo.lock`.
+Compare Node and Wasmtime on Perry’s `compare.sh --full` suite and its separate `benchmarks/privargs/effect.ts` Schema driver from the revision pinned in `Cargo.lock`. Nix bundles the driver and a smaller `effect/Equivalence` workload against the same pinned npm package.
+Both Effect drivers compile to WASI components. The runner compares their output with Node and checks the expected counts on every sample.
 `artifacts/bench-perry/` contains a correctness and performance table, peak memory measurements, and per-workload diagnostics.
 
 ```sh
 nix run .#bench-perry
+nix run .#bench-perry -- --only effect effect-equivalence
 ```
 
 ## Contributing

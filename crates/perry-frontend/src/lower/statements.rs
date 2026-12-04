@@ -22,6 +22,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mut rest = statements;
         let mut loop_cells = Vec::new();
         while let Some((first, tail)) = rest.split_first() {
+            // Statements after a completed return or throw are dead, as the solver left them.
+            if !self.reachable(ctx, self.block) {
+                break;
+            }
             rest = match self.shapes.specialization.instances.locals.element(rest) {
                 Some((element, rest)) => {
                     let element_ty = self
@@ -110,6 +114,19 @@ impl<'s> FunctionBuilder<'s, '_> {
                 if matches!(storage, Some(Storage::ErasedFunction(_))) {
                     if let Some(expr) = init {
                         self.discard_function_operand(ctx, expr)?;
+                    }
+                    if locals
+                        .row(*id)
+                        .is_some_and(|local| local.flags.contains(LocalFlags::CHECKED_GLOBAL))
+                    {
+                        let initialized = self.boolean(ctx, true);
+                        let ty = initialized.get_type(ctx);
+                        let slot = self.declare_slot(
+                            ctx,
+                            *id,
+                            LocalBinding::slot(ty, BindingType::plain(ty), false),
+                        )?;
+                        self.store(ctx, slot, initialized);
                     }
                     return Ok(());
                 }
@@ -200,6 +217,22 @@ impl<'s> FunctionBuilder<'s, '_> {
                 then_branch,
                 else_branch,
             } => {
+                if let Some(truth) = self
+                    .shapes
+                    .specialization
+                    .instances
+                    .selected(self.frame.owner, condition)
+                {
+                    self.effect(ctx, condition)?;
+                    return self.statements(
+                        ctx,
+                        if truth == 1 {
+                            then_branch
+                        } else {
+                            else_branch.as_deref().unwrap_or(&[])
+                        },
+                    );
+                }
                 let test = self.condition(ctx, condition)?;
                 let then = self.new_block(ctx, "then");
                 let join = self.new_block(ctx, "join");
@@ -333,28 +366,17 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn throw_value(&mut self, ctx: &mut Context, value: Value) -> Result<()> {
-        let value = if optional_parts(ctx, value.get_type(ctx))
-            .is_some_and(|(inner, _)| inner.deref(ctx).is::<perry_mir::ExceptionType>())
-        {
-            self.error_cause(ctx, value)?
-        } else {
-            value
-        };
-
-        ensure_unsupported!(
-            matches!(
-                kind(ctx, value).or_else(|_| optional_value(ctx, value.get_type(ctx))
-                    .map(|_| Kind::Number)
-                    .ok_or_else(|| Diagnostic::unsupported("unsupported thrown value")))?,
+        let value = match kind(ctx, value) {
+            Ok(
                 Kind::Exception
-                    | Kind::Json
-                    | Kind::Number
-                    | Kind::Boolean
-                    | Kind::String
-                    | Kind::BigInt
-            ),
-            "only Error objects, numbers, bigints, booleans and strings can be thrown"
-        );
+                | Kind::Json
+                | Kind::Number
+                | Kind::Boolean
+                | Kind::String
+                | Kind::BigInt,
+            ) => value,
+            _ => self.box_json(ctx, value),
+        };
         let status = self.emit_value(RaiseOp::new(ctx, value), ctx);
         self.propagate(ctx, status);
         self.after_terminator(ctx);
@@ -414,7 +436,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             let (record, payload) = self.shapes.box_layout(ctx, ty, deferred)?;
             let value = match init {
                 Some(expr) => self.expression_with(ctx, expr, Some(payload))?,
-                None if deferred || perry_mir::admits_undefined(ctx, payload) => {
+                None if deferred
+                    || payload.deref(ctx).is::<JsonType>()
+                    || perry_mir::admits_undefined(ctx, payload) =>
+                {
                     self.absent_literal(ctx, false, Some(payload))?
                 }
                 None if perry_mir::absence(ctx, payload).is_some_and(|a| a.admits_null()) => {
@@ -445,25 +470,31 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some(expr) = init {
             let source = self.shapes.specialization;
             let site = self.site(expr)?;
-            let erased = match expr {
-                Expr::Closure { .. } => site.environment().is_none(),
-                _ => source
-                    .instances
-                    .reference_at(self.frame.owner, expr, site.resolution)?
-                    .is_some_and(|id| source.closure_value(self.frame.owner, id).is_none()),
-            };
+            let boxed = matches!(
+                site.resolution,
+                Some(crate::engine::solve::SiteResolution::Boxed { .. })
+            );
+            let erased = !boxed
+                && match expr {
+                    Expr::Closure { .. } => site.environment().is_none(),
+                    _ => source
+                        .instances
+                        .reference_at(self.frame.owner, expr, site.resolution)?
+                        .is_some_and(|id| source.closure_value(self.frame.owner, id).is_none()),
+                };
             if erased && site.conversion().is_none() {
                 return Ok(());
             }
         }
         if let Some(source) = self.shapes.specialization.instances.locals.guard(id) {
             if let Some(source) = source {
-                let source = self.expression(ctx, source)?;
-                let source = self.defined(ctx, source)?;
+                let source = self.defined_operand(ctx, source)?;
                 let tuple = perry_mir::typed::<RecordType>(ctx, source.get_type(ctx))
                     .is_some_and(|record| record.deref(ctx).kind() == RecordKind::Tuple);
                 ensure_unsupported!(
-                    kind(ctx, source)? == Kind::Array || tuple,
+                    matches!(kind(ctx, source)?, Kind::Array | Kind::Json | Kind::String)
+                        || tuple
+                        || self.shapes.iterable_record(ctx, source.get_type(ctx)),
                     "array destructuring is supported for arrays so far"
                 );
             }
@@ -471,6 +502,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let flags = self.shapes.specialization.instances.local(id)?.flags;
         let explicit = flags.is_explicit();
+
         let (mut binding, is_never) = match self.declared_local(ctx, storage, id) {
             Err(error)
                 if error.code() == codes::MISSING_TYPE_ANNOTATION
@@ -572,6 +604,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         expr: &'s Expr,
     ) -> Result<()> {
+        let resolution = self.site(expr)?.resolution;
         match expr {
             Expr::FuncRef(_)
             | Expr::Closure { .. }
@@ -582,7 +615,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                 object,
                 byte_offset,
                 ..
-            } if self.getter(expr)?.is_none() => {
+            } if !matches!(
+                resolution,
+                Some(
+                    crate::engine::solve::SiteResolution::ReadMember(_)
+                        | crate::engine::solve::SiteResolution::DynamicMember(_)
+                )
+            ) =>
+            {
                 if hir_compat::class_receiver(object).is_none() {
                     let receiver = self.expression(ctx, object)?;
                     self.receiver(ctx, receiver, *byte_offset)?;
@@ -596,7 +636,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Expr::ExternFuncRef { .. } => Ok(()),
             _ => {
-                self.instance_value(ctx, expr, None, self.site(expr)?.resolution, false)?;
+                self.instance_value(ctx, expr, None, resolution, false)?;
                 Ok(())
             }
         }

@@ -28,8 +28,7 @@ pub fn build(runtime: &Path, output: &Path) -> Result<()> {
             let entry = entry?;
             if entry.path().extension().is_some_and(|ext| ext == "wasm") {
                 let bytes = fs::read(entry.path())?;
-                wasmparser::Validator::new().validate_all(&bytes)?;
-                fs::write(output.join(entry.file_name()), bytes)?;
+                store_module(&output.join(entry.file_name()), &bytes)?;
             }
         }
         return Ok(());
@@ -81,6 +80,24 @@ pub fn build(runtime: &Path, output: &Path) -> Result<()> {
             compile_artifact(runtime, output, package, artifact)?;
         }
     }
+    Ok(())
+}
+
+fn store_module(path: &Path, bytes: &[u8]) -> Result<()> {
+    use wasmparser::types::EntityType;
+    let types = wasmparser::Validator::new().validate_all(bytes)?;
+    let mut names: Vec<_> = types
+        .as_ref()
+        .core_exports()
+        .ok_or("runtime artifact must be a core module")?
+        .filter(|(name, ty)| {
+            !name.starts_with("__") && matches!(ty, EntityType::Func(_) | EntityType::FuncExact(_))
+        })
+        .map(|(name, _)| name)
+        .collect();
+    names.sort_unstable();
+    fs::write(path.with_extension("wasm.exports"), format!("&{names:?}"))?;
+    fs::write(path, bytes)?;
     Ok(())
 }
 
@@ -165,17 +182,11 @@ fn compile_artifact(
             .join(profile)
             .join(format!("{}.wasm", package.replace('-', "_"))),
     )?;
-    wasmparser::Validator::new().validate_all(&bytes)?;
-    fs::write(output.join(format!("{name}.wasm")), bytes)?;
-    Ok(())
+    store_module(&output.join(format!("{name}.wasm")), &bytes)
 }
 
 fn compile_json_codecs(runtime: &Path, output: &Path) -> Result<()> {
     let mut source = fs::read_to_string(runtime.join("json/src/decode.wat"))?;
-    source = source.replace(
-        "@write@",
-        &fs::read_to_string(runtime.join("json/src/write.wat"))?,
-    );
     macro_rules! constants {
         ($module:ident: $($name:ident),+ $(,)?) => { $(
             source = source.replace(concat!("@", stringify!($module), ".", stringify!($name), "@"),
@@ -184,12 +195,10 @@ fn compile_json_codecs(runtime: &Path, output: &Path) -> Result<()> {
     }
     constants!(descriptor: NUMBER, BOOLEAN, STRING, RECORD, ARRAY, EXCEPTION, SIGNED_INT,
         UNSIGNED_INT, JSON_VALUE, JSON_NUMERIC, JSON_TUPLE, JSON_VARIANT, JSON_VALUE_UNION,
-        JSON_DICTIONARY, JSON_DATE, UNDEFINED_ALLOWED, NULL_ALLOWED, ABSENCE_MASK, SCHEMA_MASK, UNDEFINED_BITS,
+        JSON_DICTIONARY, JSON_DATE, JSON_MAP, BRAND_MISMATCH, UNDEFINED_ALLOWED, NULL_ALLOWED, ABSENCE_MASK, SCHEMA_MASK, UNDEFINED_BITS,
         UNDEFINED_BOOL, COPY_UNDEFINED, COPY_ABSENT,
         COPY_NONFINITE, VARIANT_TAG, FIELDS, FIELD_SIZE, FIELD_SCHEMA, FIELD_OFFSET,
-        DICTIONARY_VALUE_SCHEMA, DICTIONARY_VALUE_OFFSET, WRITE_NULL, WRITE_TRUE, WRITE_FALSE,
-        WRITE_EMPTY_OBJECT, WRITE_COLON, WRITE_QUOTE, WRITE_TAG_KEY, WRITE_VALUE_KEY,
-        WRITE_TAG_NAME, WRITE_RETAINS_JSON, WRITE_DATE_BUFFER, WRITE_DATE_CAPACITY);
+        DICTIONARY_VALUE_SCHEMA, DICTIONARY_VALUE_OFFSET);
     constants!(numeric: UNDEFINED, NULL, OMITTED, SIGNED, UNSIGNED);
     constants!(array: NUMERIC_ELEMENTS, SLOT, NUMERIC_SLOT, LEN, CAP, DATA, HOLES);
     constants!(json: NEXT);
@@ -229,8 +238,7 @@ fn compile_json_codecs(runtime: &Path, output: &Path) -> Result<()> {
             return Err(format!("unresolved JSON codec constant in {name}").into());
         }
         let bytes = wat::parse_str(source)?;
-        wasmparser::Validator::new().validate_all(&bytes)?;
-        fs::write(output.join(format!("json-{name}.wasm")), bytes)?;
+        store_module(&output.join(format!("json-{name}.wasm")), &bytes)?;
     }
     Ok(())
 }

@@ -65,6 +65,16 @@ impl Shapes<'_, Preparing<'_>> {
         let arguments = self.types.source.ty_slice(args);
         let mut carrier =
             |this: &mut Self, ty: Ty| this.project_type(ctx, ty, visiting).map(|b| b.carrier);
+        if let Some(method) = crate::collections::IteratorMethod::from_array_name(name)
+            && let &[element] = arguments
+        {
+            let array = ArrayType::get(ctx, carrier(self, element)?).into();
+            let number = FP64Type::get(ctx).into();
+            return Ok(Some(
+                self.positional_record(ctx, method.array_kind(), [number, array])?
+                    .into(),
+            ));
+        }
         let view = CollectionViewKind::from_type_name(name);
         let collection =
             CollectionKind::from_type_name(name).or_else(|| view.map(CollectionViewKind::source));

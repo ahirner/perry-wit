@@ -1,13 +1,13 @@
 //! Record headers carry compact field order or a graph retaining interleaved extra keys.
 use super::{
-    address, append, canonical, children, exclude_key, key_bytes, new_node, node, set_word,
-    std_json_assign, string_node, word,
+    address, children, key_bytes, new_node, node, pointer, set_word, std_json_assign, string_node,
+    word,
 };
 use perry_rt_sys::json::{
-    FIRST, PACKED_FIELDS, append_field, array_index, field_index, field_name, key_cmp,
-    kind::OBJECT, remove_field,
+    PACKED_FIELDS, PROTOTYPE_OFFSET, append_field, field_index, field_name, key_cmp, kind::OBJECT,
+    remove_field,
 };
-use perry_rt_sys::layout::{array, record};
+use perry_rt_sys::layout::record;
 
 unsafe fn native_fields(native: *mut u8, count: u32) -> impl Iterator<Item = u32> {
     let mut order = unsafe { word(native, record::ORDER as usize) };
@@ -30,36 +30,16 @@ unsafe fn native_fields(native: *mut u8, count: u32) -> impl Iterator<Item = u32
 
 pub(super) unsafe fn field_present(native: *mut u8, count: u32, index: u32, key: &[u8]) -> bool {
     unsafe {
-        let graph = node(word(native, record::JSON as usize));
+        let graph = pointer(native, record::JSON as usize);
         if graph.is_null() {
             return native_fields(native, count).any(|field| field == index);
         }
-        children(graph).any(|member| key_bytes(member) == key)
+        !super::properties::own(graph, super::Key::String(key)).is_null()
     }
 }
 
 pub(super) unsafe fn lookup_field(table: *const u32, count: u32, key: &[u8]) -> u32 {
     unsafe { field_index(table, count, |name| key_cmp(key, name)) }
-}
-
-/// Find the native field overlaid on this graph member, returning `count` for an extra key.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn std_json_record_index(
-    member: u32,
-    table: *const u32,
-    count: u32,
-) -> u32 {
-    unsafe { lookup_field(table, count, key_bytes(member)) }
-}
-
-/// Start a canonical object traversal, retaining the graph's first-insertion positions.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn std_json_members(graph: *mut u8) -> u32 {
-    if graph.is_null() {
-        0
-    } else {
-        unsafe { word(canonical(graph), FIRST) }
-    }
 }
 
 /// A fully decoded small record can discard its graph when every key is declared.
@@ -71,21 +51,21 @@ pub(crate) unsafe extern "C" fn std_json_record_retain(
     count: u32,
 ) {
     unsafe {
-        if graph.is_null() {
-            set_word(native, record::ORDER as usize, 0);
-            set_word(native, record::JSON as usize, 0);
-            return;
-        }
-        let mut order = 0;
-        if count as usize <= PACKED_FIELDS {
-            for member in children(graph) {
-                let index = std_json_record_index(member, table, count);
-                if index == count {
-                    set_word(native, record::JSON as usize, address(graph));
-                    return;
+        let order = if graph.is_null() {
+            Some(0)
+        } else if count as usize <= PACKED_FIELDS && word(graph, PROTOTYPE_OFFSET) == 0 {
+            use perry_rt_sys::json::member::{ENUMERABLE, NATIVE_FIELD};
+            children(graph).try_fold(0, |order, child| {
+                if super::properties::flags(child) & !NATIVE_FIELD != ENUMERABLE {
+                    return None;
                 }
-                order = append_field(order, index);
-            }
+                let index = lookup_field(table, count, key_bytes(child));
+                (index < count).then(|| append_field(order, index))
+            })
+        } else {
+            None
+        };
+        if let Some(order) = order {
             set_word(native, record::ORDER as usize, order);
             set_word(native, record::JSON as usize, 0);
         } else {
@@ -94,17 +74,27 @@ pub(crate) unsafe extern "C" fn std_json_record_retain(
     }
 }
 
+fn native_member(graph: *mut u8, key: *mut u8) {
+    use perry_rt_sys::json::{kind::UNDEFINED, member};
+    super::properties::append_member(
+        graph,
+        key,
+        new_node(UNDEFINED),
+        member::ENUMERABLE | member::NATIVE_FIELD,
+    );
+}
+
 /// Materialize keys only when a record outgrows compact order or carries extra members.
 pub(super) unsafe fn order_graph(native: *mut u8, table: *const u32, count: u32) -> *mut u8 {
     unsafe {
-        let graph = node(word(native, record::JSON as usize));
+        let graph = pointer(native, record::JSON as usize);
         if !graph.is_null() {
             return graph;
         }
         let graph = new_node(OBJECT);
         for index in native_fields(native, count) {
             let key = crate::runtime::bytes(field_name(table, count, index));
-            append(graph, core::ptr::null_mut(), string_node(key));
+            native_member(graph, string_node(key));
         }
         graph
     }
@@ -139,8 +129,7 @@ pub(crate) unsafe extern "C" fn std_json_record_spread(
         }
         let base = order_graph(target, table, count);
         let source = order_graph(source, source_table, source_count);
-        let graph = new_node(OBJECT);
-        std_json_assign(graph, base);
+        let graph = super::properties::copy_storage(base);
         std_json_assign(graph, source);
         std_json_record_retain(target, graph, table, count);
     }
@@ -172,112 +161,16 @@ pub(crate) unsafe extern "C" fn std_json_record_field(
             return;
         }
         let graph = order_graph(native, table, count);
-        let graph = if present == 0 {
-            exclude_key(graph, key)
+        if present != 0 && !super::properties::own(graph, super::Key::String(name)).is_null() {
+            return;
+        }
+        let graph = super::properties::copy_storage(graph);
+        let key = string_node(name);
+        if present == 0 {
+            super::properties::std_json_delete(graph, key);
         } else {
-            if index < count && children(graph).any(|member| key_bytes(member) == name) {
-                return;
-            }
-            let out = new_node(OBJECT);
-            std_json_assign(out, graph);
-            append(out, core::ptr::null_mut(), string_node(name));
-            out
-        };
+            native_member(graph, key);
+        }
         std_json_record_retain(native, graph, table, count);
-    }
-}
-
-unsafe fn visit_fields(
-    native: *mut u8,
-    table: *const u32,
-    count: u32,
-    retained: bool,
-    mut visit: impl FnMut(usize),
-) {
-    unsafe {
-        let graph = if retained {
-            word(native, record::JSON as usize)
-        } else {
-            0
-        };
-        if graph != 0 {
-            for member in children(node(graph)) {
-                let index = std_json_record_index(member, table, count);
-                if index < count {
-                    visit(index as usize);
-                }
-            }
-        } else {
-            for index in native_fields(native, count) {
-                visit(index as usize);
-            }
-        }
-    }
-}
-
-/// `projection` contains every native field in canonical layout order.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn std_record_order(
-    native: *mut u8,
-    projection: *mut u8,
-    table: *const u32,
-    count: u32,
-    stride: u32,
-    retained: u32,
-) {
-    unsafe {
-        const ABSENT: u32 = u32::MAX;
-        const UNRANKED: u32 = u32::MAX - 1;
-        let mut inline = [ABSENT; 64];
-        let destinations = if count <= 64 {
-            &mut inline[..count as usize]
-        } else {
-            core::slice::from_raw_parts_mut(
-                perry_rt_sys::alloc(count * 4).cast::<u32>(),
-                count as usize,
-            )
-        };
-        destinations.fill(ABSENT);
-        visit_fields(native, table, count, retained != 0, |index| {
-            destinations[index] = UNRANKED;
-        });
-        let mut next = 0;
-        // The shared name table sorts by byte length, then bytes: numeric keys are ascending.
-        for entry in 0..count as usize {
-            let name = *table.add(entry * 2) as *mut u8;
-            let index = *table.add(entry * 2 + 1) as usize;
-            if destinations[index] == UNRANKED && array_index(crate::runtime::bytes(name)).is_some()
-            {
-                destinations[index] = next;
-                next += 1;
-            }
-        }
-        visit_fields(native, table, count, retained != 0, |index| {
-            if destinations[index] == UNRANKED {
-                destinations[index] = next;
-                next += 1;
-            }
-        });
-        let length = next as usize;
-        // Absent fields occupy the unused tail, completing a permutation of all slots.
-        for destination in destinations.iter_mut() {
-            if *destination == ABSENT {
-                *destination = next;
-                next += 1;
-            }
-        }
-        let data = node(word(projection, array::DATA as usize));
-        for index in 0..length {
-            while destinations[index] as usize != index {
-                let destination = destinations[index] as usize;
-                core::ptr::swap_nonoverlapping(
-                    data.add(index * stride as usize),
-                    data.add(destination * stride as usize),
-                    stride as usize,
-                );
-                destinations.swap(index, destination);
-            }
-        }
-        set_word(projection, array::LEN as usize, length as u32);
     }
 }

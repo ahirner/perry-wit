@@ -52,7 +52,7 @@ The compiler workspace separates these responsibilities:
 The inference engine indexes templates, locals, storage cells, and call sites into dense tables and iterates a monotone worklist solver to fixed point.
 Unannotated empty containers (`[]` and non-reassigned `{}` local initializers) and promises allocate storage cells whose value types flow from writes across branches, loops, and aliases. Arrays can widen to value unions, while inferred dictionaries require a single value type.
 
-A function identity names its template and capture owner. Capture-free functions lower to zero-sized values or tagged function unions with MIR dispatchers. Escaping closures allocate a nominal MIR record passed as an implicit environment parameter and read captures from that layout, boxing shared mutable or deferred bindings in single-field cells.
+A function identity names its template and capture owner. Statically resolved calls specialize directly, including finite sets of function identities. Functions that escape into dynamic storage are boxed at creation. Each callable JSON node holds its dispatch arm and captured environment. A shared dispatcher invokes ordinary functions, reflective constructors and generator methods, preserving receiver and argument count. Mutable captures share cells across invocations.
 
 Dictionaries lower to arrays of key-value entry records, so MIR heap analysis tracks dictionary values uniformly with array elements. Open heap summaries mark parsed JSON, spreads, external inputs, and overflowed alias sets so the optimizer preserves retained JSON fields whenever downstream operations can observe them.
 

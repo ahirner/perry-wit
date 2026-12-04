@@ -244,10 +244,8 @@ fn value_reaches_stringify(ctx: &Context, root: Value) -> bool {
                 return true;
             }
             let op_ref = user.deref(ctx);
-            if matches!(
-                intrinsic_of(ctx, user),
-                Some(Intrinsic::JsonSpread | Intrinsic::JsonOrderCopy)
-            ) && op_ref.get_num_operands() >= 2
+            if matches!(intrinsic_of(ctx, user), Some(Intrinsic::JsonSpread))
+                && op_ref.get_num_operands() >= 2
                 && val == op_ref.get_operand(1)
             {
                 worklist.push(op_ref.get_operand(0));

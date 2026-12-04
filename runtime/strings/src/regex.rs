@@ -7,6 +7,51 @@ use perry_rt_sys::layout::regex::{
     REVERSE_OFFSET,
 };
 
+#[cfg_attr(target_arch = "wasm32", link(wasm_import_module = "__perry_helper"))]
+unsafe extern "C" {
+    fn std_json_object() -> *mut u8;
+    fn std_json_from_string(value: *mut u8) -> *mut u8;
+    fn std_json_set(object: *mut u8, key: *mut u8, value: *mut u8);
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct Regex {
+    program: *const u8,
+    source: *mut u8,
+    flags: *mut u8,
+    last_index: f64,
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_regex_clone(regex: &Regex) -> *mut Regex {
+    let object = runtime::object!(Regex; source, flags);
+    unsafe {
+        object.write(Regex {
+            last_index: 0.0,
+            ..*regex
+        });
+    }
+    object
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_regex_source(regex: &Regex) -> *mut u8 {
+    regex.source
+}
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_regex_flags(regex: &Regex) -> *mut u8 {
+    regex.flags
+}
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_regex_last_index(regex: &Regex) -> f64 {
+    regex.last_index
+}
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_regex_set_last_index(regex: &mut Regex, value: f64) {
+    regex.last_index = value;
+}
+
 #[inline(always)]
 unsafe fn read_u16(ptr: *const u8) -> u16 {
     unsafe { ptr.cast::<u16>().read_unaligned() }
@@ -412,7 +457,8 @@ fn substitute(
 /// # Safety
 /// `text` is a live immutable string, and `program` is a compiler-generated DFA table.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn std_regex_search(text: *mut u8, program: *const u8) -> f64 {
+pub(crate) unsafe extern "C" fn std_regex_search(text: *mut u8, regex: &Regex) -> f64 {
+    let program = regex.program;
     let view = crate::text::view(text);
     unsafe { next_match(view.text.as_bytes(), 0, program) }
         .map_or(-1.0, |(start, _)| f64::from(view.position(start)))
@@ -425,9 +471,13 @@ pub(crate) unsafe extern "C" fn std_regex_search(text: *mut u8, program: *const 
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_regex_replace(
     string: *mut u8,
-    program: *const u8,
+    regex: &mut Regex,
     replacement: *mut u8,
 ) -> *mut u8 {
+    let program = regex.program;
+    if unsafe { is_global(program) } {
+        regex.last_index = 0.0;
+    }
     let view = crate::text::view(string);
     let text = view.text.as_bytes();
     let rep = unsafe { runtime::bytes(replacement) };
@@ -486,8 +536,31 @@ struct MatchArray {
 /// # Safety
 /// `string` is a live immutable string, and `program` is a DFA table.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn std_regex_exec(string: *mut u8, program: *const u8) -> *mut u8 {
-    unsafe { std_regex_exec_from(string, program, 0.0) }
+pub(crate) unsafe extern "C" fn std_regex_exec(string: *mut u8, regex: &mut Regex) -> *mut u8 {
+    let view = crate::text::view(string);
+    let Some((start, end)) = (unsafe { exec_range(&view, regex) }) else {
+        return core::ptr::null_mut();
+    };
+    unsafe { match_array(&view, regex.program, start, end, string) }
+}
+
+unsafe fn exec_range(view: &crate::text::View, regex: &mut Regex) -> Option<(usize, usize)> {
+    let global = unsafe { is_global(regex.program) };
+    let from = if global { regex.last_index as u64 } else { 0 };
+    let found = if from <= view.scalars {
+        unsafe { next_match(view.text.as_bytes(), view.offset(from), regex.program) }
+    } else {
+        None
+    };
+    if global {
+        regex.last_index = found.map_or(0.0, |(_, end)| f64::from(view.position(end)));
+    }
+    found
+}
+
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn std_regex_test(string: *mut u8, regex: &mut Regex) -> bool {
+    unsafe { exec_range(&crate::text::view(string), regex).is_some() }
 }
 
 /// # Safety
@@ -495,9 +568,10 @@ pub(crate) unsafe extern "C" fn std_regex_exec(string: *mut u8, program: *const 
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_regex_exec_from(
     string: *mut u8,
-    program: *const u8,
+    regex: &Regex,
     from: f64,
 ) -> *mut u8 {
+    let program = regex.program;
     let view = crate::text::view(string);
     if from > view.scalars as f64 {
         return core::ptr::null_mut();
@@ -507,6 +581,16 @@ pub(crate) unsafe extern "C" fn std_regex_exec_from(
     else {
         return core::ptr::null_mut();
     };
+    unsafe { match_array(&view, program, start, end, string) }
+}
+
+unsafe fn match_array(
+    view: &crate::text::View,
+    program: *const u8,
+    start: usize,
+    end: usize,
+    string: *mut u8,
+) -> *mut u8 {
     let group_count = unsafe { group_count(program) };
     let cap = (group_count as u32).max(array::MIN_CAPACITY);
     let data =
@@ -530,22 +614,22 @@ pub(crate) unsafe extern "C" fn std_regex_exec_from(
     slots[0] = view.piece(start, end) as u64;
     for (slot, value) in slots[1..]
         .iter_mut()
-        .zip(unsafe { capture_values(&view, program, start, end, group_count - 1) })
+        .zip(unsafe { capture_values(view, program, start, end, group_count - 1) })
     {
         *slot = value as u64;
     }
     let mut groups = core::ptr::null_mut();
     if let Some(names) = unsafe { names(program) } {
-        groups = crate::json::std_json_object();
+        groups = unsafe { std_json_object() };
         for (index, bytes) in names {
             let key = unsafe { runtime::adopt(bytes.as_ptr() as *mut u8, bytes.len() as u32) };
             let value = slots[index] as *mut u8;
             let value = if value.is_null() {
                 value
             } else {
-                unsafe { crate::json::std_json_from_string(value) }
+                unsafe { std_json_from_string(value) }
             };
-            unsafe { crate::json::std_json_set(groups, key, value) };
+            unsafe { std_json_set(groups, key, value) };
         }
     }
     unsafe {
@@ -574,10 +658,23 @@ regex_result_fields! {
 /// # Safety
 /// `string` is a live immutable string, and `program` is a DFA table.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn std_regex_match(string: *mut u8, program: *const u8) -> *mut u8 {
-    if !unsafe { is_global(program) } {
-        return unsafe { std_regex_exec(string, program) };
+pub(crate) unsafe extern "C" fn std_regex_match(string: *mut u8, regex: &mut Regex) -> *mut u8 {
+    unsafe {
+        if is_global(regex.program) {
+            std_regex_match_global(string, regex)
+        } else {
+            std_regex_exec(string, regex)
+        }
     }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn std_regex_match_global(
+    string: *mut u8,
+    regex: &mut Regex,
+) -> *mut u8 {
+    let program = regex.program;
+    regex.last_index = 0.0;
     let view = crate::text::view(string);
     let mut ranges = unsafe { matches(view.text.as_bytes(), program) }.peekable();
     if ranges.peek().is_none() {
@@ -591,7 +688,8 @@ pub(crate) unsafe extern "C" fn std_regex_match(string: *mut u8, program: *const
 /// # Safety
 /// `string` is a live immutable string, and `program` is a DFA table.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn std_regex_split(string: *mut u8, program: *const u8) -> *mut u8 {
+pub(crate) unsafe extern "C" fn std_regex_split(string: *mut u8, regex: &Regex) -> *mut u8 {
+    let program = regex.program;
     let view = crate::text::view(string);
     let ranges = unsafe { matches(view.text.as_bytes(), program) };
     let count = unsafe { group_count(program) - 1 };
