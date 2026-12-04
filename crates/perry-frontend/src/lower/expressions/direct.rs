@@ -69,7 +69,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         hint: Option<TypeHandle>,
         argument: bool,
     ) -> Result<(Option<Ty>, Value)> {
-        let (ty, value) = self.evaluate_operand(ctx, expr, hint, true)?;
+        let Operand { ty, value } = self.evaluate_operand(ctx, expr, hint, true)?;
         let ty = match ty {
             Some(ty) => Some(ty),
             None => self.evaluate_fact(ctx, |solver, state| solver.leaf(state, expr, argument))?,
@@ -155,6 +155,39 @@ impl<'s> crate::engine::solve::Evaluation<'s> for (&mut FunctionBuilder<'s, '_>,
             crate::engine::builtins::unary_result(self.1, &mut self.0.shapes.types.source, op, t)
         });
         Ok((ty, self.0.unary_value(self.1, op, value)?))
+    }
+
+    fn intrinsic(
+        &mut self,
+        expr: &'s Expr,
+        op: Intrinsic,
+        inputs: impl Iterator<Item = crate::engine::builtins::IntrinsicInput<'s>>,
+    ) -> Result<Self::Value> {
+        let (b, ctx) = self;
+        use crate::engine::builtins::IntrinsicInput::*;
+        let values: Vec<Value> = inputs
+            .map(|input| match input {
+                Dynamic(Some(expr)) => b.dynamic_operand(ctx, expr),
+                Dynamic(None) => Ok(b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
+                Length(expr) => b.number_or(ctx, expr, 0.0),
+                Number(expr) => b.number_operand(ctx, expr),
+                CoerceNumber(expr) => b.number_coerce(ctx, expr),
+                Required(expr, kind, label) => b.typed_operand(ctx, expr, kind, label),
+                Display(expr) => {
+                    let value = b.expression(ctx, expr)?;
+                    b.display(ctx, value)
+                }
+                Literal(text) => Ok(b.string(ctx, text)),
+            })
+            .collect::<Result<_>>()?;
+        if let Expr::New { args, .. } = expr {
+            for extra in args.iter().skip(values.len()) {
+                b.effect(ctx, extra)?;
+            }
+        }
+        let ty =
+            crate::engine::builtins::intrinsic_result(ctx, &mut b.shapes.types.source, op, expr);
+        Ok((Some(ty), b.intrinsic(ctx, op, values)))
     }
 
     fn logical_not(&mut self, expr: &'s Expr) -> Result<Self::Value> {

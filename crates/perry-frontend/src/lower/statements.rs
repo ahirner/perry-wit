@@ -483,7 +483,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             );
             let erased = !boxed
                 && match expr {
-                    Expr::Closure { .. } => source.instances.environment_at(site).is_none(),
+                    Expr::Closure { func_id, .. } => {
+                        source.closure_value(self.frame.owner, *func_id).is_none()
+                    }
                     _ => source
                         .reference_at(self.frame.owner, expr, site.resolution)?
                         .is_some_and(|id| source.closure_value(self.frame.owner, id).is_none()),

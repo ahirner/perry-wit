@@ -1,7 +1,6 @@
 //! Lower a solved operation at its lexical expression.
 use super::*;
 use crate::engine::solve::{CallWrites, SiteEntry, SiteResolution};
-use crate::engine::types::Ty;
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(in crate::lower) fn site(&self, expr: &Expr) -> Result<SiteEntry> {
@@ -20,7 +19,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         required: bool,
     ) -> Result<Option<Value>> {
         self.evaluate_operand(ctx, expr, expected, required)
-            .map(|(_, value)| value)
+            .map(|operand| operand.value)
     }
 
     pub(super) fn evaluate_operand(
@@ -29,7 +28,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         expr: &'s Expr,
         expected: Option<TypeHandle>,
         required: bool,
-    ) -> Result<(Option<Ty>, Option<Value>)> {
+    ) -> Result<Operand> {
         self.evaluate_value(ctx, expr, expected, required)
             .map_err(|error| self.shapes.hir.locations.annotate_expression(error, expr))
     }
@@ -40,16 +39,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         expr: &'s Expr,
         expected: Option<TypeHandle>,
         required: bool,
-    ) -> Result<(Option<Ty>, Option<Value>)> {
-        use crate::engine::solve::Evaluation;
+    ) -> Result<Operand> {
         let site = self.site(expr)?;
         if let Some(call) = self.named_call(expr, site) {
-            return self
-                .emit_named_call(ctx, call)
-                .map(|(ty, value)| (Some(ty), value));
-        }
-        if let Some((ty, value)) = (&mut *self, &mut *ctx).arithmetic(expr)? {
-            return Ok((ty, Some(value)));
+            return self.emit_named_call(ctx, call).map(|(ty, value)| Operand {
+                ty: Some(ty),
+                value,
+            });
         }
         let result = if let Some(conversion) = site.conversion() {
             if !conversion.reads_operand() {
@@ -58,9 +54,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             conversion
                 .emit(self, ctx, |b, ctx, input| {
                     b.instance_value(ctx, expr, input, site.resolution, true)?
+                        .value
                         .ok_or_else(|| internal!("missing function operand"))
                 })
-                .map(Some)
+                .map(Operand::emitted)
         } else {
             self.instance_value(ctx, expr, expected, site.resolution, required)
         };
@@ -70,7 +67,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 site.call_writes(Some(expr), &self.shapes.specialization.index.expressions),
             )?;
         }
-        result.map(|value| (None, value))
+        result
     }
     pub(super) fn invalidate_call(&mut self, writes: CallWrites) -> Result<()> {
         if self.variant_guards.depth() != 0 {
@@ -104,7 +101,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         expected: Option<TypeHandle>,
         site: Option<SiteResolution>,
         required: bool,
-    ) -> Result<Option<Value>> {
+    ) -> Result<Operand> {
         let spec = &self.shapes.specialization;
         if !matches!(site, Some(SiteResolution::Boxed { .. }))
             && let Some(id) = spec.reference_at(self.frame.owner, expr, site)?
@@ -114,7 +111,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .specialization
                 .closure_value(self.frame.owner, id)
                 .ok_or_else(|| unsupported_expression(expr))?;
-            return self.closure_value(ctx, value, expected).map(Some);
+            return self
+                .closure_value(ctx, value, expected)
+                .map(Operand::emitted);
         }
         use SiteResolution::*;
         let (get, set) = match site {
@@ -129,7 +128,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         .expressions
                         .literal_tag(rhs)
                 });
-                return Ok(Some(value));
+                return Ok(Operand::emitted(value));
             }
             Some(ReadMember(id)) => (Some(id), None),
             Some(WriteMember(id)) => (None, Some(id)),
@@ -144,6 +143,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                     });
             }
         };
+        if let Expr::Closure { func_id, .. } = expr
+            && let Some(identity) = spec.closure_value(self.frame.owner, *func_id)
+        {
+            return self
+                .closure_value(ctx, identity, expected)
+                .map(Operand::emitted);
+        }
         match spec.index.expressions.wit_member(expr) {
             Some(crate::wit::BoundMember::Absent) => {
                 return self.source_operand(ctx, &Expr::Undefined, expected, required);
@@ -151,42 +157,49 @@ impl<'s> FunctionBuilder<'s, '_> {
             Some(crate::wit::BoundMember::Static(id)) => {
                 let (args, _) = hir_compat::call_arguments(expr)
                     .ok_or_else(|| internal!("expected a resource invocation"))?;
-                return self.resource_call(ctx, id, None, args);
+                return self
+                    .resource_call(ctx, id, None, args)
+                    .map(Operand::emitted);
             }
             _ => {}
         }
         if let Some(regex) = spec.index.expressions.regex(ctx, expr) {
-            return self.regex_operand(ctx, regex).map(Some).map_err(|error| {
-                match expr.byte_offset() {
+            return self
+                .regex_operand(ctx, regex)
+                .map(Operand::emitted)
+                .map_err(|error| match expr.byte_offset() {
                     Some(offset) => self.shapes.annotate_call(error, offset),
                     None => error,
-                }
-            });
+                });
         }
         if hir_compat::global_receiver(expr) {
             let global =
                 self.named_global_slot(ctx, "globalThis".into(), JsonType::get(ctx).into())?;
-            return self.load(ctx, global).map(Some);
+            return self.load(ctx, global).map(Operand::emitted);
         }
         if let Some((object, key)) = hir_compat::member(expr) {
             if let Some(id) = spec.template(self.frame.owner).argument_count(expr) {
-                return self.load_local(ctx, id).map(Some);
+                return self.load_local(ctx, id).map(Operand::emitted);
             }
             if let (Expr::ClassRef(class), Some(property)) = (object, key.name())
                 && spec.index.expressions.static_field(object).is_some()
             {
                 return self
                     .load_local(ctx, self.shapes.static_field(object, class, property)?)
-                    .map(Some);
+                    .map(Operand::emitted);
             }
             let receiver = self
                 .expression(ctx, object)
                 .map_err(|e| self.shapes.annotate_member(e, key.offset()))?;
             if matches!(site, Some(DynamicMember(_))) {
                 let key = self.member_key(ctx, key)?;
-                return self.dynamic_property(ctx, receiver, key, None).map(Some);
+                return self
+                    .dynamic_property(ctx, receiver, key, None)
+                    .map(Operand::emitted);
             }
-            return self.read_member(ctx, object, receiver, key, get);
+            return self
+                .read_member(ctx, object, receiver, key, get)
+                .map(Operand::emitted);
         }
         if let Some((object, key, value)) = hir_compat::member_assignment(expr) {
             if matches!(site, Some(DynamicMember(_))) {
@@ -195,15 +208,15 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let value = self.dynamic_operand(ctx, value)?;
                 return self
                     .dynamic_property(ctx, receiver, key, Some(value))
-                    .map(Some);
+                    .map(Operand::emitted);
             }
             return match key {
-                hir_compat::MemberKey::Named(name, _) => {
-                    self.set_field(ctx, object, name, value, set)
-                }
-                hir_compat::MemberKey::Computed(index, _) => {
-                    self.set_index(ctx, object, index, value).map(Some)
-                }
+                hir_compat::MemberKey::Named(name, _) => self
+                    .set_field(ctx, object, name, value, set)
+                    .map(Operand::emitted),
+                hir_compat::MemberKey::Computed(index, _) => self
+                    .set_index(ctx, object, index, value)
+                    .map(Operand::emitted),
             };
         }
         let value = match expr {
@@ -222,7 +235,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             _ => return self.source_operand(ctx, expr, expected, required),
         };
-        Ok(Some(value))
+        Ok(Operand::emitted(value))
     }
 
     fn solved_value(
@@ -232,7 +245,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         expected: Option<TypeHandle>,
         site: SiteResolution,
         required: bool,
-    ) -> Result<Option<Value>> {
+    ) -> Result<Operand> {
         use SiteResolution::*;
         let result = match (site, expr) {
             (ClassValue(id, member), _) if let Some((_, op)) = hir_compat::class_op(expr) => {
@@ -258,7 +271,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 if let Parent(parent_expr) = op {
                     let parent = self.dynamic_operand(ctx, parent_expr)?;
                     self.inherit_class(ctx, class, parent);
-                    return Ok(None);
+                    return Ok(Operand::emitted(None));
                 }
                 let home = if matches!(op, Home(false) | Member(_, _, false, _)) {
                     self.json_get(ctx, class, "prototype")
@@ -269,21 +282,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let key = self.dynamic_operand(ctx, key)?;
                     let env = self.shared_class_environment(ctx, source.declaration.id)?;
                     self.class_member(ctx, home, key, env, (kind, arm))?;
-                    return Ok(None);
+                    return Ok(Operand::emitted(None));
                 }
                 home
             }
-            (Closure(id), _)
-                if self
-                    .shapes
-                    .specialization
-                    .instances
-                    .environments
-                    .contains_key(&id) =>
-            {
-                self.closure_value(ctx, id, expected)?
-            }
-            (Closure(_), _) => return self.source_operand(ctx, expr, expected, required),
             (Boxed { arm, identity }, _) => {
                 let module_function = matches!(expr, Expr::FuncRef(_))
                     || matches!(
@@ -316,7 +318,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             (Call(target), call) => {
                 let call = crate::source::SourceCall::of(call)
                     .ok_or_else(|| internal!("solved call requires a call expression"))?;
-                return self.invoke_site(ctx, target, call);
+                return self.invoke_site(ctx, target, call).map(Operand::emitted);
             }
             (
                 PromiseNew {
@@ -334,13 +336,15 @@ impl<'s> FunctionBuilder<'s, '_> {
                 if let Some((receiver, _)) = hir_compat::member(callee) =>
             {
                 let arguments = std::iter::once((receiver, false)).chain(Arguments::Plain(args));
-                return self.invoke_arguments(
-                    ctx,
-                    self.signatures.solved.helper(helper)?,
-                    std::iter::empty(),
-                    arguments,
-                    None,
-                );
+                return self
+                    .invoke_arguments(
+                        ctx,
+                        self.signatures.solved.helper(helper)?,
+                        std::iter::empty(),
+                        arguments,
+                        None,
+                    )
+                    .map(Operand::emitted);
             }
             (TimerStart { helper }, Expr::Call { args, .. }) => {
                 self.start_timer(ctx, self.signatures.solved.helper(helper)?, args)?
@@ -352,7 +356,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     args,
                 )?;
                 if !required {
-                    return Ok(None);
+                    return Ok(Operand::emitted(None));
                 }
                 self.absent_literal(ctx, false, expected)?
             }
@@ -365,14 +369,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     ..
                 },
             ) if let Some((receiver, key)) = hir_compat::member(callee) => {
-                return self.builtin_call(
-                    ctx,
-                    receiver,
-                    method,
-                    key.name(),
-                    args,
-                    Some(*byte_offset),
-                );
+                return self
+                    .builtin_call(ctx, receiver, method, key.name(), args, Some(*byte_offset))
+                    .map(Operand::emitted);
             }
             (
                 Builtin(selected),
@@ -383,14 +382,18 @@ impl<'s> FunctionBuilder<'s, '_> {
                     ..
                 },
             ) => {
-                return self.builtin_call(ctx, receiver, selected, Some(method), args, None);
+                return self
+                    .builtin_call(ctx, receiver, selected, Some(method), args, None)
+                    .map(Operand::emitted);
             }
-            (UsingCheck, _) if !required => return Ok(None),
+            (UsingCheck, _) if !required => return Ok(Operand::emitted(None)),
             (ResourceCall(id), Expr::Call { callee, args, .. })
                 if let Some((object, _)) = hir_compat::member(callee) =>
             {
                 let receiver = self.defined_operand(ctx, object)?;
-                return self.resource_call(ctx, id, Some(receiver), args);
+                return self
+                    .resource_call(ctx, id, Some(receiver), args)
+                    .map(Operand::emitted);
             }
             (ClassNew(id), Expr::New { args, .. } | Expr::NewDynamic { args, .. }) => {
                 if let Expr::NewDynamic { callee, .. } = expr {
@@ -411,9 +414,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.discard_function_operand(ctx, object)?;
                 self.discard_function_operand(ctx, value)?;
                 return if required {
-                    self.absent_literal(ctx, false, expected).map(Some)
+                    self.absent_literal(ctx, false, expected)
+                        .map(Operand::emitted)
                 } else {
-                    Ok(None)
+                    Ok(Operand::emitted(None))
                 };
             }
             (Selected(arm), _)
@@ -422,7 +426,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 if let Some(effect) = effect {
                     self.effect(ctx, effect)?;
                 }
-                return self.instance_operand(ctx, operand, expected, required);
+                return self.evaluate_operand(ctx, operand, expected, required);
             }
             (FoldBool(value), Expr::ArrayIsArray(operand)) => {
                 self.discard_function_operand(ctx, operand)?;
@@ -443,6 +447,6 @@ impl<'s> FunctionBuilder<'s, '_> {
 
             _ => bail_internal!("solved operation does not match its source expression"),
         };
-        Ok(Some(result))
+        Ok(Operand::emitted(result))
     }
 }

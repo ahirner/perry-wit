@@ -1,49 +1,60 @@
 //! Escaping closures, capture collapsing, function coercions, and error annotation.
 use super::*;
 
+impl Inference<'_> {
+    pub(in crate::engine) fn closure_identity(
+        &self,
+        index: &ModuleIndex,
+        owner: InstanceId,
+        template: TemplateId,
+    ) -> FuncIdentity {
+        let instance = &self.instances[owner];
+        let receiver = instance
+            .receiver
+            .filter(|_| index.view(template).captures_this);
+        let capture_owner = if index.template_captures(template).is_empty() && receiver.is_none() {
+            CaptureOwner::None
+        } else if self.collapsed_closures.contains(template.index()) {
+            CaptureOwner::Template(instance.template, receiver)
+        } else {
+            CaptureOwner::Instance(owner)
+        };
+        FuncIdentity {
+            template,
+            capture_owner,
+        }
+    }
+}
+
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn closure_identity(
         &mut self,
         owner: InstanceId,
         template: TemplateId,
     ) -> FuncIdentity {
-        let captures = self.index.template_captures(template);
-        let lexical_this = self.index.view(template).captures_this;
-        let receiver = self.state.instances[owner]
-            .receiver
-            .filter(|_| lexical_this);
-        let capture_owner = if captures.is_empty() && receiver.is_none() {
-            CaptureOwner::None
-        } else {
-            let instance = &self.state.instances[owner];
-            let owner_template = instance.template;
-            let nested = self.state.collapsed_closures.contains(template.index())
-                || self
-                    .types
-                    .contains_func_template(instance.args, template, None)
-                || captures.iter().any(|&id| {
-                    self.index
-                        .local_idx(id)
-                        .and_then(|local| self.read_local_value(owner, local))
-                        .is_some_and(|ty| {
-                            self.types.contains_func_template(
-                                ty,
-                                template,
-                                Some(CaptureOwner::Instance(owner)),
-                            )
-                        })
-                });
-            if nested {
-                self.collapse_closure(template, owner_template);
-                CaptureOwner::Template(owner_template, receiver)
-            } else {
-                CaptureOwner::Instance(owner)
-            }
+        let identity = self.state.closure_identity(self.index, owner, template);
+        let CaptureOwner::Instance(_) = identity.capture_owner else {
+            return identity;
         };
-        FuncIdentity {
-            template,
-            capture_owner,
+        let args = self.state.instances[owner].args;
+        if self.types.contains_func_template(args, template, None)
+            || self.index.template_captures(template).iter().any(|&id| {
+                self.index
+                    .local_idx(id)
+                    .and_then(|local| self.read_local_value(owner, local))
+                    .is_some_and(|ty| {
+                        self.types.contains_func_template(
+                            ty,
+                            template,
+                            Some(identity.capture_owner),
+                        )
+                    })
+            })
+        {
+            self.collapse_closure(template, self.state.instances[owner].template);
+            return self.state.closure_identity(self.index, owner, template);
         }
+        identity
     }
 
     pub(super) fn collapse_closure(&mut self, tid: TemplateId, owner_tid: TemplateId) {

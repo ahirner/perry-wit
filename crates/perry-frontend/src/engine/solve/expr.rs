@@ -387,7 +387,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if self.index.view(template).captures_this && s.receiver.is_some() {
                     self.mark_escaping_env(ty);
                 }
-                self.record_site(s.inst, expr, SiteResolution::Closure(identity));
                 if self.is_escaping_env(template, s.inst) {
                     for &cap_id in self.index.template_captures(template) {
                         if let Some(lidx) = self.index.local_idx(cap_id)
@@ -922,30 +921,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                         MethodResultArgs::receiver_only(ty),
                     ));
                 }
-                if let Some((op, inputs)) = builtins::hir_intrinsic(expr, false) {
-                    if op == perry_mir::Intrinsic::JsonDefineProperty {
-                        let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
-                        self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
-                    }
-                    use builtins::IntrinsicInput::*;
-                    for input in inputs {
-                        match input {
-                            Dynamic(Some(operand)) => {
-                                self.eval_coerced(s, operand, Ty::DYNAMIC)?;
-                            }
-                            Number(e)
-                            | Length(Some(e))
-                            | CoerceNumber(e)
-                            | Display(e)
-                            | Required(e, ..) => {
-                                self.eval_expr(s, e)?;
-                            }
-                            Literal(_) | Dynamic(None) | Length(None) => {}
-                        }
-                    }
-                } else {
-                    self.eval_children(s, expr, None)?;
+                if let Some(ty) = (&mut *self, &mut *s).eval_intrinsic(expr, false)? {
+                    return Ok(ty);
                 }
+                self.eval_children(s, expr, None)?;
                 Ok(builtins::leaf_expr_type(self.ctx, self.types, expr))
             }
         }

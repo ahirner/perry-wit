@@ -230,8 +230,18 @@ impl<'s> Specialization<'s> {
         let boundary::TemplateKind::Closure(index) = self.index.view(template).kind else {
             return None;
         };
+        let site = self.solved.site_at(owner, index);
+        if site.resolution.is_some() || site.conversion().is_some_and(|c| !c.reads_operand()) {
+            return None;
+        }
+        let identity = self
+            .solved
+            .state
+            .closure_identity(self.index, owner, template);
         self.instances
-            .environment_at(self.solved.site_at(owner, index))
+            .environments
+            .contains_key(&identity)
+            .then_some(identity)
     }
 }
 
@@ -323,20 +333,6 @@ pub(crate) fn lower_module<'r>(
         exports,
         (types, records),
     )
-}
-
-impl InstancePlans {
-    pub(crate) fn environment_at(&self, site: solve::SiteEntry) -> Option<types::FuncIdentity> {
-        match site.resolution {
-            Some(solve::SiteResolution::Closure(id))
-                if self.environments.contains_key(&id)
-                    && site.conversion().is_none_or(|c| c.reads_operand()) =>
-            {
-                Some(id)
-            }
-            _ => None,
-        }
-    }
 }
 
 impl<'s> Specialization<'s> {

@@ -8,6 +8,22 @@ mod instances;
 mod members;
 pub(super) use members::{Assigned, Member};
 
+use crate::engine::types::Ty;
+
+pub(in crate::lower) struct Operand {
+    ty: Option<Ty>,
+    pub(in crate::lower) value: Option<Value>,
+}
+
+impl Operand {
+    fn emitted(value: impl Into<Option<Value>>) -> Self {
+        Self {
+            ty: None,
+            value: value.into(),
+        }
+    }
+}
+
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn expression(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
         self.expression_with(ctx, expr, None)
@@ -33,13 +49,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         expr: &'s Expr,
         expected: Option<TypeHandle>,
         required: bool,
-    ) -> Result<Option<Value>> {
+    ) -> Result<Operand> {
         if !required && self.shapes.specialization.index.locals.is_release(expr) {
-            return Ok(None);
+            return Ok(Operand::emitted(None));
         }
         if let Some(value) = hir_compat::non_null_assertion(expr) {
             let value = self.expression_with(ctx, value, expected)?;
-            return Ok(Some(if self.is_optional(ctx, value) {
+            return Ok(Operand::emitted(if self.is_optional(ctx, value) {
                 self.emit_value(OptionalCastOp::assert_present(ctx, value), ctx)
             } else {
                 value
@@ -60,13 +76,20 @@ impl<'s> FunctionBuilder<'s, '_> {
             let next = self.binary(ctx, BinaryKind::Add, current, one);
             self.store(ctx, pattern.position, next);
             let end = self.number(ctx, f64::INFINITY);
-            return Ok(Some(self.compare(ctx, CompareKind::Lt, current, end)));
+            return Ok(Operand::emitted(self.compare(
+                ctx,
+                CompareKind::Lt,
+                current,
+                end,
+            )));
         }
         if let Expr::IndexGet { object, .. } = expr
             && let Some(pattern) = self.frame.pattern(object)
         {
             let zero = self.number(ctx, 0.0);
-            return self.array_value(ctx, pattern.input.output, zero).map(Some);
+            return self
+                .array_value(ctx, pattern.input.output, zero)
+                .map(Operand::emitted);
         }
         if let Some(record) = locals.expression(expr) {
             return match record {
@@ -115,18 +138,18 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Ok(array)
                 }
             }
-            .map(Some);
+            .map(Operand::emitted);
         }
         if let Some(value) = self.date_expression(ctx, expr)? {
-            return Ok(Some(value));
+            return Ok(Operand::emitted(value));
         }
         if let Some(value) = self.url_expression(ctx, expr)? {
-            return Ok(Some(value));
+            return Ok(Operand::emitted(value));
         }
         if let Some(value) = self.collection_expression(ctx, expr, expected)? {
             return self
                 .narrow_value(ctx, || crate::narrowing::path(expr), value)
-                .map(Some);
+                .map(Operand::emitted);
         }
         if let Some((receiver, call)) = Call::expression(expr) {
             let receiver = match receiver {
@@ -141,41 +164,41 @@ impl<'s> FunctionBuilder<'s, '_> {
             return match call.lower(self, ctx, receiver, None)? {
                 Some(value) => self
                     .narrow_value(ctx, || crate::narrowing::path(expr), value)
-                    .map(Some),
+                    .map(Operand::emitted),
                 None if required => Err(diag!(
                     codes::TYPE_MISMATCH,
                     "method expression produces no value"
                 )),
-                None => Ok(None),
+                None => Ok(Operand::emitted(None)),
             };
         }
+        use crate::engine::solve::Evaluation;
+        if let Some((ty, value)) = (&mut *self, &mut *ctx).arithmetic(expr)? {
+            return Ok(Operand {
+                ty,
+                value: Some(value),
+            });
+        }
+        let builtin = self.shapes.is_builtin(expr);
+        if let Some((ty, value)) = (&mut *self, &mut *ctx).eval_intrinsic(expr, builtin)? {
+            let value = self.narrow_value(ctx, || crate::narrowing::path(expr), value)?;
+            return Ok(Operand {
+                ty,
+                value: Some(value),
+            });
+        }
+        self.source_value(ctx, expr, expected, required)
+            .map(Operand::emitted)
+    }
+
+    fn source_value(
+        &mut self,
+        ctx: &mut Context,
+        expr: &'s Expr,
+        expected: Option<TypeHandle>,
+        required: bool,
+    ) -> Result<Option<Value>> {
         let value = match expr {
-            expr if let Some((op, inputs)) =
-                crate::engine::builtins::hir_intrinsic(expr, self.shapes.is_builtin(expr)) =>
-            {
-                use crate::engine::builtins::IntrinsicInput::*;
-                let values: Vec<Value> = inputs
-                    .map(|input| match input {
-                        Dynamic(Some(expr)) => self.dynamic_operand(ctx, expr),
-                        Dynamic(None) => Ok(self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
-                        Length(expr) => self.number_or(ctx, expr, 0.0),
-                        Number(expr) => self.number_operand(ctx, expr),
-                        CoerceNumber(expr) => self.number_coerce(ctx, expr),
-                        Required(expr, kind, label) => self.typed_operand(ctx, expr, kind, label),
-                        Display(expr) => {
-                            let value = self.expression(ctx, expr)?;
-                            self.display(ctx, value)
-                        }
-                        Literal(text) => Ok(self.string(ctx, text)),
-                    })
-                    .collect::<Result<_>>()?;
-                if let Expr::New { args, .. } = expr {
-                    for extra in args.iter().skip(values.len()) {
-                        self.effect(ctx, extra)?;
-                    }
-                }
-                self.intrinsic(ctx, op, values)
-            }
             Expr::PrivateGuard {
                 kind: 0, object, ..
             } => self.expression_with(ctx, object, expected)?,

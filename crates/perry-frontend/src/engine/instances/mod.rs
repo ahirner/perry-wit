@@ -57,7 +57,21 @@ pub(super) fn build<'h, 'r>(
         },
     };
     let (bodies, exports) = planner.build_all(exports)?;
-    planner.prepare_environments()?;
+    for (instance, info) in solved.state.instances.iter_enumerated() {
+        if solved.live_instances.contains(instance.index()) {
+            for &(site, _, _) in index.promises(info.template) {
+                if let Some(super::solve::SiteResolution::PromiseNew {
+                    executor: Some(executor),
+                    ..
+                }) = solved.site_at(instance, site).resolution
+                {
+                    for handle in executor.handles.into_iter().flatten() {
+                        planner.environment(handle)?;
+                    }
+                }
+            }
+        }
+    }
     Ok((bodies, planner.plans, exports))
 }
 

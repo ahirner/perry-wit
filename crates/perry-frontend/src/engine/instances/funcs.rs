@@ -2,7 +2,6 @@
 use super::InstancePlanner;
 use crate::engine::EnvironmentField;
 use crate::engine::boundary::{LocalFlags, TemplateKind};
-use crate::engine::solve::SiteResolution;
 use crate::engine::types::{FuncIdentity, Idx, LocalIdx, TemplateId, Ty};
 use perry_hir::types::FuncId;
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
@@ -77,35 +76,6 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
             fields.push(EnvironmentField::Unit);
         }
         Ok(fields)
-    }
-
-    pub(super) fn prepare_environments(&mut self) -> Result<()> {
-        for instance in self.solved.state.instances.ids() {
-            if !self.solved.live_instances.contains(instance.index()) {
-                continue;
-            }
-            for &(_, site) in &self.solved.state.inst_sites[instance].0 {
-                match site.resolution {
-                    Some(
-                        SiteResolution::Boxed { identity, .. } | SiteResolution::Closure(identity),
-                    ) if self.is_env_template(identity.template)
-                        && (matches!(site.resolution, Some(SiteResolution::Boxed { .. }))
-                            || site.conversion().is_none_or(|c| c.reads_operand())) =>
-                    {
-                        self.environment(identity)?;
-                    }
-                    Some(SiteResolution::PromiseNew { executor, .. }) => {
-                        let executor = executor
-                            .ok_or_else(|| Diagnostic::internal("unresolved promise executor"))?;
-                        for handle in executor.handles.into_iter().flatten() {
-                            self.environment(handle)?;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn environment(

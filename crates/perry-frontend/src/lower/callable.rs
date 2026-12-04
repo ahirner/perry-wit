@@ -87,6 +87,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             (Some(OperandUse::Callback(target)), _) => {
                 let value = self
                     .instance_value(ctx, expr, None, site.resolution, true)?
+                    .value
                     .ok_or_else(|| diag!(codes::TYPE_MISMATCH, "a void call has no value"))?;
                 if matches!(target, crate::engine::solve::FunctionTarget::Boxed(_)) {
                     return Ok(Some(Callback::Dynamic(value, None)));

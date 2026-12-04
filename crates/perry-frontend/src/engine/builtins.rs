@@ -530,14 +530,31 @@ fn signature_value(ctx: &Context, types: &mut TypeTable, value: pliron::r#type::
     types.with_absences(ty, perry_mir::absence(ctx, value))
 }
 
+pub(crate) fn intrinsic_result(
+    ctx: &Context,
+    types: &mut TypeTable,
+    op: perry_mir::Intrinsic,
+    expr: &Expr,
+) -> Ty {
+    match expr {
+        Expr::New { class_name, .. } => types.named(
+            ctx,
+            if class_name == "SuppressedError" {
+                "Error"
+            } else {
+                class_name
+            },
+        ),
+        Expr::SymbolNew(_) => Ty::SYMBOL,
+        Expr::ObjectGetOwnPropertySymbols(_) => types.array(Ty::SYMBOL),
+        _ => signature_result(ctx, types, op.result_kinds()),
+    }
+}
+
 pub(crate) fn leaf_expr_type(ctx: &Context, types: &mut TypeTable, expr: &Expr) -> Ty {
     match expr {
         Expr::JsonParse(_) | Expr::JsonParseWithReviver(..) => Ty::DYNAMIC,
-        Expr::SymbolNew(_) | Expr::SymbolFor(_) | Expr::WellKnownSymbol(_) => Ty::SYMBOL,
-        Expr::ObjectGetOwnPropertySymbols(_) => types.array(Ty::SYMBOL),
-        expr if let Some((op, _)) = hir_intrinsic(expr, false) => {
-            signature_result(ctx, types, op.result_kinds())
-        }
+        Expr::SymbolFor(_) | Expr::WellKnownSymbol(_) => Ty::SYMBOL,
         Expr::Uint8ArraySet { .. } => Ty::NUMBER,
         Expr::UrlSetPathname { .. } => Ty::STRING,
         _ => {

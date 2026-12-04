@@ -14,6 +14,20 @@ pub(crate) trait Evaluation<'h> {
     fn unary(&mut self, op: UnaryOp, operand: Self::Value) -> Result<Self::Value>;
     fn logical_not(&mut self, expr: &'h Expr) -> Result<Self::Value>;
 
+    fn intrinsic(
+        &mut self,
+        expr: &'h Expr,
+        op: perry_mir::Intrinsic,
+        inputs: impl Iterator<Item = builtins::IntrinsicInput<'h>>,
+    ) -> Result<Self::Value>;
+
+    fn eval_intrinsic(&mut self, expr: &'h Expr, builtin: bool) -> Result<Option<Self::Value>> {
+        let Some((op, inputs)) = builtins::hir_intrinsic(expr, builtin) else {
+            return Ok(None);
+        };
+        self.intrinsic(expr, op, inputs).map(Some)
+    }
+
     fn arithmetic(&mut self, expr: &'h Expr) -> Result<Option<Self::Value>> {
         Ok(Some(match expr {
             Expr::Binary {
@@ -53,6 +67,37 @@ impl<'h> Evaluation<'h> for (&mut Solver<'h, '_>, &mut EvalState<'h>) {
             self.0.types,
             op,
             operand,
+        ))
+    }
+
+    fn intrinsic(
+        &mut self,
+        expr: &'h Expr,
+        op: perry_mir::Intrinsic,
+        inputs: impl Iterator<Item = builtins::IntrinsicInput<'h>>,
+    ) -> Result<Ty> {
+        let (solver, s) = self;
+        if op == perry_mir::Intrinsic::JsonDefineProperty {
+            let target = solver.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
+            solver.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
+        }
+        use builtins::IntrinsicInput::*;
+        for input in inputs {
+            match input {
+                Dynamic(Some(operand)) => {
+                    solver.eval_coerced(s, operand, Ty::DYNAMIC)?;
+                }
+                Number(e) | Length(Some(e)) | CoerceNumber(e) | Display(e) | Required(e, ..) => {
+                    solver.eval_expr(s, e)?;
+                }
+                Literal(_) | Dynamic(None) | Length(None) => {}
+            }
+        }
+        Ok(builtins::intrinsic_result(
+            solver.ctx,
+            solver.types,
+            op,
+            expr,
         ))
     }
 
