@@ -264,7 +264,31 @@ impl<'h> ModuleIndex<'h> {
         expr: &'h Expr,
         owner: TemplateId,
     ) {
-        self.views[owner].freezes_objects |= matches!(expr, Expr::ObjectFreeze(_));
+        let view = &mut self.views[owner];
+        view.freezes_objects |= matches!(expr, Expr::ObjectFreeze(_));
+        view.uses_class_environment |=
+            matches!(expr, Expr::ClassEnvGet { .. } | Expr::ClassEnvSet { .. })
+                || hir_compat::super_method(expr).is_some();
+        // Any use of the `arguments` value other than its length needs the full object.
+        let counted = view.argc.filter(|&arguments| {
+            matches!(expr, Expr::PropertyGet { object, property, .. }
+                if property == "length" && matches!(**object, Expr::LocalGet(id) if id == arguments))
+        });
+        if let Some(arguments) = view.argc
+            && match expr {
+                Expr::LocalGet(id) | Expr::LocalSet(id, _) | Expr::Update { id, .. } => {
+                    *id == arguments
+                }
+                Expr::Closure {
+                    captures,
+                    mutable_captures,
+                    ..
+                } => captures.contains(&arguments) || mutable_captures.contains(&arguments),
+                _ => false,
+            }
+        {
+            view.argc = None;
+        }
         if owner != TemplateId::INIT
             && let Expr::LocalGet(id)
             | Expr::LocalSet(id, _)
@@ -477,6 +501,9 @@ impl<'h> ModuleIndex<'h> {
             self.scan_expr(scan, object, owner);
         } else {
             walk_expr_children(expr, &mut |child| self.scan_expr(scan, child, owner));
+        }
+        if counted.is_some() {
+            self.views[owner].argc = counted;
         }
         if let Expr::LinkGeneratorPrototype {
             obj,

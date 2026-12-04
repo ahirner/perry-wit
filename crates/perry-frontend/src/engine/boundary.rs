@@ -130,6 +130,8 @@ impl TemplateKind {
 pub(crate) struct TemplateView<'h> {
     pub(crate) kind: TemplateKind,
     pub(super) freezes_objects: bool,
+    /// Whether the body reads class environment slots or calls a `super` method.
+    uses_class_environment: bool,
     pub(crate) name: std::borrow::Cow<'h, str>,
     pub(crate) func_id: FuncId,
     pub(crate) params: &'h [Param],
@@ -166,19 +168,14 @@ impl<'h> TemplateView<'h> {
 
     pub(crate) fn class_environment(&self) -> Option<ClassId> {
         use TemplateKind::*;
-        let id = match self.kind {
-            ClassConstructor(id) | ClassMember(id, _) | ClassStaticMethod(id) => id,
-            _ => return None,
-        };
-        self.body
-            .iter()
-            .any(|stmt| {
-                stmt_any_expr(stmt, &mut |expr| {
-                    matches!(expr, Expr::ClassEnvGet { .. } | Expr::ClassEnvSet { .. })
-                        || hir_compat::super_method(expr).is_some()
-                })
-            })
-            .then_some(id)
+        match self.kind {
+            ClassConstructor(id) | ClassMember(id, _) | ClassStaticMethod(id)
+                if self.uses_class_environment =>
+            {
+                Some(id)
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn display_name(&self, locations: &hir_compat::Locations) -> String {
@@ -202,6 +199,7 @@ impl<'h> TemplateView<'h> {
         Self {
             kind,
             freezes_objects: matches!(kind, TemplateKind::Builtin(b) if b.action == BoxedBuiltin::Freeze),
+            uses_class_environment: false,
             name: name.into(),
             func_id: 0,
             params: &[],
@@ -321,31 +319,6 @@ impl Regions {
             {
                 found(region);
             }
-        }
-    }
-}
-
-fn reads_arguments_value(expr: &Expr, local: LocalId) -> bool {
-    match expr {
-        Expr::PropertyGet {
-            object, property, ..
-        } if property == "length" && matches!(&**object, Expr::LocalGet(id) if *id == local) => {
-            false
-        }
-        Expr::LocalGet(id) | Expr::LocalSet(id, _) | Expr::Update { id, .. } if *id == local => {
-            true
-        }
-        Expr::Closure {
-            captures,
-            mutable_captures,
-            ..
-        } => captures.contains(&local) || mutable_captures.contains(&local),
-        _ => {
-            let mut used = false;
-            walk_expr_children(expr, &mut |child| {
-                used |= reads_arguments_value(child, local)
-            });
-            used
         }
     }
 }
@@ -482,20 +455,13 @@ impl<'h> ModuleIndex<'h> {
         }
     }
 
+    /// Add a template. Scanning its body clears `argc` when it uses the `arguments` value.
     fn add_template(&mut self, mut view: TemplateView<'h>) -> TemplateId {
-        if let Some((hidden, formals)) = view.params.split_last()
-            && hidden.arguments_object.is_some()
-            && !formals
-                .iter()
-                .filter_map(|p| p.default.as_ref())
-                .any(|e| reads_arguments_value(e, hidden.id))
-            && !view
-                .body
-                .iter()
-                .any(|stmt| stmt_any_expr(stmt, &mut |e| reads_arguments_value(e, hidden.id)))
-        {
-            view.argc = Some(hidden.id);
-        }
+        view.argc = view
+            .params
+            .last()
+            .filter(|hidden| hidden.arguments_object.is_some())
+            .map(|hidden| hidden.id);
         self.layouts.push(TemplateLayout {
             exits: FALLTHROUGH,
             ..TemplateLayout::default()
