@@ -137,6 +137,106 @@ impl<'h, 'a> Solver<'h, 'a> {
         .map(Some)
     }
 
+    pub(super) fn eval_local_set(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        id: LocalId,
+        value: &'h Expr,
+    ) -> Result<Ty> {
+        if self.index.locals.is_release(expr) {
+            return Ok(Ty::VOID);
+        }
+        let val_ty = self.eval_expr(s, value)?;
+        self.clear_site(s.inst, expr);
+        let mut assignment = None;
+        if let Some(lidx) = self.index.local_idx(id) {
+            if let Some(existing) = self.read_local_value(s.inst, lidx) {
+                let flags = self.index.locals.rows[lidx].flags;
+                if matches!(self.types.kind(existing), TyKind::Func(_))
+                    || self.is_tagged_func_union_in(existing, s.inst)
+                {
+                    let val_ty = self.escaping_type(s.inst, val_ty);
+                    let joined = self.types.join(existing, val_ty);
+                    let joined = self.escaping_type(s.inst, joined);
+                    self.write_local_value(s, lidx, joined)?;
+                } else if let TyKind::Cell { loc, kind } = self.types.kind(existing) {
+                    if kind.is_array() {
+                        let (def, _) = self.types.strip_nullish(val_ty);
+                        match self.types.kind(def) {
+                            TyKind::Array(elem) => self.write_cell(loc, elem),
+                            TyKind::Cell { loc: src, kind: sk } if sk.is_array() => {
+                                let elem = self.read_loc(src, s.inst);
+                                self.write_cell(loc, elem);
+                            }
+                            _ if val_ty != Ty::BOTTOM => {
+                                self.write_loc(loc, Ty::OPEN);
+                            }
+                            _ => {}
+                        }
+                    } else {
+                        self.write_loc(loc, Ty::OPEN);
+                    }
+                } else if flags.is_explicit()
+                    && !flags.contains(LocalFlags::PARAM)
+                    && [Ty::OPEN, Ty::DYNAMIC].contains(&self.index.locals.rows[lidx].declared)
+                {
+                    // An `any` or `unknown` binding keeps its first value's type until a
+                    // write of another type makes it hold dynamic values.
+                    if val_ty != Ty::BOTTOM
+                        && self.types.widened(val_ty) != self.types.widened(existing)
+                    {
+                        self.write_local_value(s, lidx, Ty::DYNAMIC)?;
+                    }
+                } else if (!flags.is_explicit()
+                    && flags.intersects(LocalFlags::DEFERRED_OR_NULLISH))
+                    || (flags.contains(LocalFlags::PARAM)
+                        && !flags.contains(LocalFlags::PARAM_ANNOTATED))
+                    || self.types.is_open(existing)
+                    || matches!(self.types.kind(existing), TyKind::Regex(_))
+                {
+                    let val_ty = self.escaping_type(s.inst, val_ty);
+                    let norm = self
+                        .types
+                        .normalize_for_storage(self.ctx, self.decls, val_ty);
+                    self.write_local_value(s, lidx, norm)?;
+                }
+            }
+            if let Some(cur) = self.read_local_value(s.inst, lidx) {
+                self.record_coercion(s.inst, value, val_ty, cur);
+                let structural = match self.types.kind(cur) {
+                    TyKind::Named(_) | TyKind::Generic { .. } => {
+                        crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                            .structure(cur)
+                    }
+                    _ => Some(cur),
+                };
+                if !matches!(val_ty, Ty::VOID | Ty::NULL)
+                    && structural.is_some_and(|ty| {
+                        matches!(self.types.kind(ty), TyKind::Variant(_) | TyKind::Union(_))
+                    })
+                {
+                    use crate::narrowing::Assignment;
+                    assignment = if self.index.expressions.literal_tag(value).is_some() {
+                        Some(Assignment::LiteralTag)
+                    } else {
+                        self.types
+                            .typeof_tag(self.ctx, val_ty)
+                            .map(Assignment::TypeOf)
+                    };
+                }
+            }
+            self.mark_written(s.inst, lidx);
+        }
+        if let Some(fact) = assignment {
+            self.record_site(s.inst, expr, SiteResolution::Assignment(fact));
+        }
+        s.guards.assigned(id, assignment, value, || {
+            self.index.expressions.literal_tag(value)
+        });
+        Ok(val_ty)
+    }
+
     pub(super) fn eval_local_get(&mut self, s: &mut EvalState<'h>, id: LocalId) -> Result<Ty> {
         let Some(lidx) = self.index.local_idx(id) else {
             return Ok(Ty::OPEN);
@@ -161,10 +261,27 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(Ty::VOID);
         }
-        if !local.flags.contains(LocalFlags::WRITTEN_FROM_CLOSURE)
-            && let Some(ex) = s.guards.excluded(id)
-        {
+        if let Some(ex) = s.guards.excluded(id) {
             ty = self.types.exclude_absences(ty, ex);
+        }
+        if let TyKind::Union(span) = self.types.kind(ty) {
+            use crate::narrowing::{Discriminant, Path};
+            let path = Path::local(id);
+            let facts = s.guards.tags(&path, Discriminant::TypeOf);
+            if facts.clone().next().is_some() {
+                let members: Vec<_> = self
+                    .types
+                    .ty_slice(span)
+                    .iter()
+                    .copied()
+                    .filter(|&t| {
+                        self.types.typeof_tag(self.ctx, t).is_none_or(|tag| {
+                            facts.clone().all(|(guard, equal)| (guard == tag) == equal)
+                        })
+                    })
+                    .collect();
+                ty = self.types.union(&members);
+            }
         }
         Ok(ty)
     }

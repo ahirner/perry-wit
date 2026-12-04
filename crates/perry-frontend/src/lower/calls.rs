@@ -839,7 +839,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             let result = signature
                 .result
                 .ok_or_else(|| Diagnostic::internal("async function must settle one result"))?;
-            self.invalidate_global_guards();
             return Ok(Some(self.emit_value(
                 AsyncCallOp::new(ctx, signature.name.clone(), values, result.carrier),
                 ctx,
@@ -852,7 +851,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             signature.carrier_results(),
         );
         let op = self.emit(op, ctx);
-        self.invalidate_global_guards();
         let Some(result_ty) = signature.result else {
             return Ok(None);
         };
@@ -864,15 +862,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.never_values.insert(value);
         }
         Ok(Some(value))
-    }
-
-    pub(super) fn invalidate_global_guards(&mut self) {
-        if self.variant_guards.depth() == 0 {
-            return;
-        }
-        for (id, _) in self.shapes.global_bindings() {
-            self.variant_guards.assign(id);
-        }
     }
 
     pub(super) fn clone_structured_value(

@@ -120,17 +120,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         });
         let guards = self.variant_guards.depth();
         let mut fallthrough = false;
+        let discriminant = crate::narrowing::Guards::switch_discriminant(discriminant, cases);
         for (index, (case, &block)) in cases.iter().zip(&blocks).enumerate() {
             self.variant_guards.truncate(guards);
-            if !fallthrough {
-                if let Some(test) = &case.test {
-                    self.variant_guards.equality(discriminant, test, true);
-                } else {
-                    for test in cases.iter().filter_map(|case| case.test.as_ref()) {
-                        self.variant_guards.equality(discriminant, test, false);
-                    }
-                }
-            }
+            self.variant_guards
+                .switch_case(discriminant, case, cases, fallthrough);
             self.switch_to(block);
             if self.reachable(ctx, block) {
                 self.statements(ctx, &case.body)?;
@@ -300,12 +294,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         let guards = self.variant_guards.depth();
         self.invalidate_inline_writes(body, tested.into_iter().chain(update.expression));
         let emit_body = |b: &mut Self, ctx: &mut Context, next, done| {
+            let depth = b.variant_guards.depth();
+            if let LoopCondition::Before(Some(test)) = condition {
+                b.assume(test, true);
+            }
             b.frame.controls.push(Control::Loop {
                 label,
                 continue_to: next,
                 break_to: done,
             });
             let lowered = b.statements(ctx, body);
+            b.variant_guards.truncate(depth);
             b.frame.controls.pop();
             lowered
         };

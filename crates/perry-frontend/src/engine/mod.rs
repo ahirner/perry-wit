@@ -188,17 +188,19 @@ impl<'s> Specialization<'s> {
         })
     }
 
-    /// Calls `write` with each local that `owner` assigns while it runs `body` or `tests`.
-    pub(crate) fn written<'t>(
+    /// End guards invalidated by a region and its callees.
+    pub(crate) fn invalidate_writes<'t>(
         &self,
         owner: BodyOwner,
         body: &[perry_hir::ir::Stmt],
         tests: impl IntoIterator<Item = &'t perry_hir::ir::Expr>,
-        mut write: impl FnMut(perry_hir::types::LocalId),
+        guards: &mut crate::narrowing::Guards,
     ) {
         let expressions = self.instances.expressions();
         self.regions.of(expressions, body, tests, &mut |region| {
-            self.writes.locals(region, owner).for_each(&mut write);
+            for write in self.writes.locals(region, owner) {
+                write.invalidate(guards, &self.instances.locals);
+            }
         });
     }
     pub(crate) fn closure_value(

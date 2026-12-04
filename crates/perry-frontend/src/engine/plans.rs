@@ -103,6 +103,20 @@ impl<'h> Expressions<'h> {
         self.literals.get(self.index(expr)?).copied()
     }
 
+    pub(crate) fn literal_tag<'e>(&self, expr: &'e Expr) -> Option<&'e str> {
+        let tag = match expr {
+            Expr::New { args, .. } => {
+                args.get(self.literal(expr)?.iter().position(|f| f.name == "tag")?)?
+            }
+            Expr::Object(fields) => &fields.iter().find(|(name, _)| name == "tag")?.1,
+            _ => return None,
+        };
+        match tag {
+            Expr::String(tag) => Some(tag),
+            _ => None,
+        }
+    }
+
     pub(super) fn end(&self) -> ExprIdx {
         self.source.next_id()
     }

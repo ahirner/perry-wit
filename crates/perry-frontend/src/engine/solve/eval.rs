@@ -404,7 +404,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn eval_stmts(&mut self, s: &mut EvalState<'h>, stmts: &'h [Stmt]) -> Result<u8> {
-        let depth = s.guards.depth();
         use crate::completion::*;
         let mut exits = FALLTHROUGH;
         let mut remaining = stmts;
@@ -430,7 +429,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 remaining = rest;
             }
         }
-        s.guards.truncate(depth);
         Ok(exits)
     }
 
@@ -654,17 +652,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let else_flow = self.eval_stmts(s, otherwise)?;
                 let [then_reaches, else_reaches] =
                     [then_flow, else_flow].map(|flow| flow & FALLTHROUGH != 0);
-                if let Some(truth) = s
-                    .guards
-                    .join(branch, then_writes, then_reaches, else_reaches)
-                {
-                    self.assume(s, condition, truth);
-                    self.invalidate_writes(
-                        s,
-                        if then_reaches { then_branch } else { otherwise },
-                        [],
-                    );
-                }
+                s.guards
+                    .join(branch, then_writes, then_reaches, else_reaches);
                 return Ok(then_flow | else_flow);
             }
             Stmt::While { condition, body } => {
@@ -678,8 +667,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             Stmt::DoWhile { condition, body } => {
                 self.invalidate_writes(s, body, [condition]);
+                let depth = s.guards.depth();
                 let flow = self.eval_stmts(s, body)?;
                 self.eval_expr(s, condition)?;
+                s.guards.truncate(depth);
                 return Ok(loop_exits(flow, matches!(condition, Expr::Bool(true))));
             }
             Stmt::For {
@@ -719,15 +710,19 @@ impl<'h, 'a> Solver<'h, 'a> {
                 byte_offset,
                 ..
             } => {
+                let depth = s.guards.depth();
                 let mut exits = self.eval_stmts(s, body)?;
+                s.guards.truncate(depth);
                 if let Some(catch) = catch {
                     if let Some((id, _)) = &catch.param
                         && let Some(lidx) = self.index.local_idx(*id)
                     {
+                        s.guards.assign(*id);
                         let err_ty = self.types.named(self.ctx, "Error");
                         self.write_local_value(s, lidx, err_ty)?;
                     }
                     let caught = self.eval_stmts(s, &catch.body)?;
+                    s.guards.truncate(depth);
                     // Perry's using finalizer rethrows the completion saved by this catch.
                     if finally.is_none() || !self.hir.declarations.using_sites.contains(byte_offset)
                     {
@@ -738,6 +733,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Some(finally) => self.eval_stmts(s, finally)?,
                     None => FALLTHROUGH,
                 };
+                s.guards.truncate(depth);
                 return Ok(sequence(cleanup, exits));
             }
             Stmt::Switch {
@@ -774,6 +770,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 let mut exits = 0;
                 let mut default = false;
+                let depth = s.guards.depth();
+                let discriminant =
+                    crate::narrowing::Guards::switch_discriminant(discriminant, cases);
                 for (case, entry) in cases.iter().zip(entries) {
                     let reachable = if case.test.is_none() {
                         default = true;
@@ -782,16 +781,22 @@ impl<'h, 'a> Solver<'h, 'a> {
                         entry
                     };
                     if reachable || exits & FALLTHROUGH != 0 {
+                        s.guards.truncate(depth);
+                        s.guards
+                            .switch_case(discriminant, case, cases, exits & FALLTHROUGH != 0);
                         exits = sequence(exits | FALLTHROUGH, self.eval_stmts(s, &case.body)?);
                     }
                 }
+                s.guards.truncate(depth);
                 if searching && !default || exits & BREAK != 0 {
                     exits |= FALLTHROUGH;
                 }
                 return Ok(exits & !BREAK);
             }
             Stmt::Labeled { body, .. } => {
+                let depth = s.guards.depth();
                 self.eval_stmt(s, body)?;
+                s.guards.truncate(depth);
             }
             _ => {}
         }
@@ -799,7 +804,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn assume(&self, s: &mut EvalState<'h>, condition: &'h Expr, truth: bool) {
-        s.guards.exclude_absences(condition, truth);
         s.guards.condition(condition, truth);
         self.invalidate_writes(s, &[], [condition]);
     }
@@ -839,7 +843,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.types
             .alternatives(&ty)
             .iter()
-            .any(|&member| self.types.is_array_test(member) == Some(true))
+            .any(|&member| self.types.is_array_test(self.ctx, member) == Some(true))
     }
 }
 

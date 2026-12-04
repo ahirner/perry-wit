@@ -8,49 +8,9 @@ use crate::narrowing::{Discriminant, path};
 use perry_mir::{VariantNewOp, VariantPayloadOp, VariantTagOp, VariantType};
 
 impl<'s> FunctionBuilder<'s, '_> {
-    /// After `local = expr`, lowered to `assigned`, the local holds the alternative of the
-    /// assigned value's own type or the case of a variant literal, as TypeScript narrows on
-    /// assignment.
-    pub(super) fn assignment_narrowing(
-        &mut self,
-        ctx: &Context,
-        id: LocalId,
-        (expr, assigned): (&'s Expr, Value),
-        carrier: TypeHandle,
-    ) {
-        if crate::lower::value_unions::is_value_union(ctx, present_type(ctx, carrier))
-            && let Some(tag) = perry_mir::value_tag(ctx, assigned.get_type(ctx))
-        {
-            self.variant_guards.assign_as(id, Discriminant::TypeOf, tag);
-        } else if let Some(tag) = self.literal_tag(ctx, expr, assigned) {
-            self.variant_guards.assign_as(id, Discriminant::Tag, tag);
-        } else {
-            self.variant_guards.assign(id);
-        }
-    }
-
-    /// The tag of `expr` when it is a variant literal, lowered to `value`.
-    fn literal_tag(&self, ctx: &Context, expr: &'s Expr, value: Value) -> Option<&'s str> {
-        value
-            .defining_op()
-            .filter(|&op| Operation::is_op::<VariantNewOp>(op, ctx))?;
-        let tag = match expr {
-            Expr::New { args, .. } => {
-                let fields = self
-                    .shapes
-                    .specialization
-                    .instances
-                    .expressions()
-                    .literal(expr)?;
-                args.get(fields.iter().position(|field| field.name == "tag")?)?
-            }
-            Expr::Object(fields) => &fields.iter().find(|(name, _)| name == "tag")?.1,
-            _ => return None,
-        };
-        match tag {
-            Expr::String(tag) => Some(tag),
-            _ => None,
-        }
+    pub(super) fn assume(&mut self, expr: &'s Expr, truth: bool) {
+        self.variant_guards.condition(expr, truth);
+        self.invalidate_inline_writes(&[], [expr]);
     }
 
     pub(super) fn narrow_value(

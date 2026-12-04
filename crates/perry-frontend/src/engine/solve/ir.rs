@@ -272,6 +272,7 @@ pub(crate) struct PromiseExecutor {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SiteResolution {
     Selected(usize),
+    Assignment(crate::narrowing::Assignment),
     Call(CallTarget),
     FuncTypeOf(Option<Ty>),
     ResourceCall(crate::wit::MemberId),

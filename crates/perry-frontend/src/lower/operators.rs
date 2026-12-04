@@ -420,8 +420,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let rhs = |b: &mut Self, ctx: &mut Context| {
             let depth = b.variant_guards.depth();
             if !matches!(op, LogicalOp::Coalesce) {
-                b.variant_guards
-                    .condition(left, matches!(op, LogicalOp::And));
+                b.assume(left, matches!(op, LogicalOp::And));
             }
             let value = b.branch_operand(ctx, right, solved);
             b.variant_guards.truncate(depth);
@@ -519,7 +518,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 eval_rhs,
                 |b, ctx| {
                     let mark = b.variant_guards.depth();
-                    b.variant_guards.condition(left, is_and);
+                    b.assume(left, is_and);
                     let value = b.condition(ctx, right);
                     b.variant_guards.truncate(mark);
                     value

@@ -38,6 +38,27 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.instance_value(ctx, expr, expected, site.resolution, required)
         };
 
+        if self.variant_guards.depth() != 0 {
+            use crate::engine::solve::CallWrites;
+            let spec = &self.shapes.specialization;
+            match site.call_writes(Some(expr)) {
+                CallWrites::None => {}
+                CallWrites::Reentry => self.variant_guards.reenter(&spec.instances.locals),
+                CallWrites::Body(id) => {
+                    if let Some(f) = self.signatures.solved.instance(id)?.source() {
+                        let view = &spec.templates[f.template];
+                        spec.invalidate_writes(
+                            BodyOwner::Function(f.id),
+                            view.body,
+                            view.params.iter().filter_map(|p| p.default.as_ref()),
+                            &mut self.variant_guards,
+                        );
+                    } else {
+                        self.variant_guards.reenter(&spec.instances.locals);
+                    }
+                }
+            }
+        }
         result.map_err(|e| self.shapes.locations.annotate_expression(e, expr))
     }
     pub(in crate::lower) fn instance_value(
@@ -61,6 +82,19 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         use SiteResolution::*;
         let (get, set) = match site {
+            Some(Assignment(fact)) if let Expr::LocalSet(id, rhs) = expr => {
+                let value = self
+                    .local_set(ctx, *id, rhs)
+                    .map_err(|e| self.shapes.annotate_local(e, *id))?;
+                self.variant_guards.assigned(*id, Some(fact), rhs, || {
+                    self.shapes
+                        .specialization
+                        .instances
+                        .expressions()
+                        .literal_tag(rhs)
+                });
+                return Ok(Some(value));
+            }
             Some(ReadMember(id)) => (Some(id), None),
             Some(WriteMember(id)) => (None, Some(id)),
             Some(UpdateMember { get, set }) => (get, set),

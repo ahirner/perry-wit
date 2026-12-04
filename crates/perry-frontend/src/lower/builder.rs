@@ -410,6 +410,26 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             loaded
         };
+        let loaded = match (
+            self.variant_guards.excluded(id),
+            optional_parts(ctx, loaded.get_type(ctx)),
+        ) {
+            (Some(excluded), Some((_, states)))
+                if excluded == states || excluded == perry_mir::Absence::Both =>
+            {
+                self.defined(ctx, loaded)?
+            }
+            (Some(excluded), Some((inner, perry_mir::Absence::Both))) => {
+                let remaining = if excluded == perry_mir::Absence::Null {
+                    perry_mir::Absence::Undefined
+                } else {
+                    perry_mir::Absence::Null
+                };
+                let ty = perry_mir::OptionalType::get_with(ctx, inner, remaining).into();
+                self.emit_value(OptionalCastOp::new(ctx, loaded, ty), ctx)
+            }
+            _ => loaded,
+        };
         let result = if let Some(int_ty) = binding.writes.integer
             && int_ty.deref(ctx).width() == 64
             && binding.writes.carrier == loaded.get_type(ctx)
@@ -709,10 +729,18 @@ impl FunctionBuilder<'_, '_> {
         let no = self.new_block(ctx, "else");
         self.branch(ctx, condition, yes, no);
         self.switch_to(yes);
+        let guards = self.variant_guards.branch();
         let left = then(self, ctx)?;
         let left_end = self.block;
+        let left_guards = self.variant_guards.other_arm(guards);
         self.switch_to(no);
         let right = otherwise(self, ctx)?;
+        self.variant_guards.join(
+            guards,
+            left_guards,
+            self.reachable(ctx, left_end),
+            self.reachable(ctx, self.block),
+        );
         let ty = result_type(ctx, [left, right]);
         let branches = [(left_end, left), (self.block, right)];
         let join = self.result_block(ctx, ty);

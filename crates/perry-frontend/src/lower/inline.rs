@@ -18,7 +18,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         if self.variant_guards.depth() != 0 {
             let guards = &mut self.variant_guards;
             let specialization = &self.shapes.specialization;
-            specialization.written(self.frame.owner, body, exprs, |local| guards.assign(local));
+            specialization.invalidate_writes(self.frame.owner, body, exprs, guards);
         }
     }
 

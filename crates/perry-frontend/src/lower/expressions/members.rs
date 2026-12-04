@@ -228,7 +228,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         let json = JsonType::get(ctx).into();
         let name = identifier(&format!("__perry_{}", access.name()))?;
         let call = self.emit(CallOp::new(ctx, name, operands, vec![json]), ctx);
-        self.invalidate_global_guards();
+        self.variant_guards
+            .reenter(&self.shapes.specialization.instances.locals);
         Ok(call.get_operation().deref(ctx).get_result(0))
     }
 

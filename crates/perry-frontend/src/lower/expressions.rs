@@ -818,7 +818,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             );
         }
         let result = self.assign_local(ctx, local, assigned)?;
-        self.assignment_narrowing(ctx, id, (value, assigned), writes.carrier);
+        self.variant_guards.assign(id);
         Ok(result)
     }
 
@@ -888,11 +888,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         let test = self.condition(ctx, condition)?;
         let guard = crate::narrowing::DefinedGuard::of(condition);
         let arm = |b: &mut Self, ctx: &mut Context, truth, expr, opposite: &Expr| {
-            let depth = b.variant_guards.depth();
-            b.variant_guards.condition(condition, truth);
-            let value = b.branch_operand(ctx, expr, solved);
-            b.variant_guards.truncate(depth);
-            let value = value?;
+            b.assume(condition, truth);
+            let value = b.branch_operand(ctx, expr, solved)?;
             if guard.as_ref().is_some_and(|g| g.proves(truth, expr))
                 && !matches!(opposite, Expr::Undefined)
             {

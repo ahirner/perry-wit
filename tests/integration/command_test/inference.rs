@@ -75,6 +75,64 @@ console.log(outer(40));
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn guards_follow_writes_through_calls_and_control_flow() -> Result<()> {
+    let run = execute(r#"
+let shared: number | string = 0;
+function observe(n: number) { return n; }
+function writeShared() { shared = "seven"; }
+function moduleBinding(n: number) {
+    shared = n;
+    if (typeof shared !== "number") return -1;
+    observe(n);
+    const before = shared + 1;
+    writeShared();
+    return typeof shared === "string" ? before + shared.length : -2;
+}
+function captured(value: number | string, boxed: boolean) {
+    function read() { return typeof value; }
+    function write() { value = "ok"; }
+    if (typeof value !== "number") return 0;
+    read();
+    const before = value + 1;
+    if (boxed) {
+        const actions: any = {write};
+        actions.write();
+    } else { write(); }
+    return typeof value === "string" ? before + value.length : -3;
+}
+function exits(value: number | string, n: number) {
+    exit: {
+        if (typeof value === "string") {
+            if (n === 1) { value = 2; break exit; }
+            try { value = 3; throw 1; }
+            catch { if (typeof value === "number") return value; }
+        }
+    }
+    switch (typeof value) {
+        case "number": if (n === 1) return value + 2;
+        case "string": return typeof value;
+        default: return "other";
+    }
+}
+let cache: { n: number } | null = null;
+function cached() {
+    if (cache === null) cache = { n: 2 };
+    observe(0);
+    return cache.n;
+}
+async function resumed() {
+    shared = 7;
+    await Promise.resolve(0).then(() => writeShared());
+    return typeof shared;
+}
+console.log(moduleBinding(7), captured(7, false), captured(7, true), exits("s", 1), exits("s", 0), exits(7, 0), cached(), await resumed());
+"#).await?;
+    assert!(run.ok, "{}", run.stderr);
+    assert_eq!(run.stdout, "13 10 10 4 3 number 2 string\n");
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn inference_engine_specializes_generics_classes_cells_and_fixed_points() -> Result<()> {
     use std::fmt::Write;
     let mut chain = String::from("function f0(x) { return x + 1; }\n");

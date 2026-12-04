@@ -36,8 +36,9 @@ impl TypeTable {
     }
 
     /// The `typeof` tag of one alternative, when its static type decides it.
-    fn typeof_tag(&self, ty: Ty) -> Option<&'static str> {
+    pub(crate) fn typeof_tag(&self, ctx: &Context, ty: Ty) -> Option<&'static str> {
         Some(match self.kind(self.widened(ty)) {
+            TyKind::Integer(domain) if domain.deref(ctx).width() == 64 => "bigint",
             TyKind::Number | TyKind::Int32 | TyKind::Integer(_) => "number",
             TyKind::String => "string",
             TyKind::Boolean => "boolean",
@@ -61,7 +62,7 @@ impl TypeTable {
         let tags: Option<Vec<&'static str>> = self
             .alternatives(&ty)
             .iter()
-            .map(|&alternative| self.typeof_tag(alternative))
+            .map(|&alternative| self.typeof_tag(ctx, alternative))
             .collect();
         match tags {
             Some(tags) if !tags.is_empty() => tags.into_iter().fold(Ty::BOTTOM, |result, tag| {
@@ -73,11 +74,11 @@ impl TypeTable {
     }
 
     /// `Array.isArray` of a value of `ty`, when every alternative decides it alike.
-    pub(crate) fn is_array_test(&self, ty: Ty) -> Option<bool> {
+    pub(crate) fn is_array_test(&self, ctx: &Context, ty: Ty) -> Option<bool> {
         let mut answers = self.alternatives(&ty).iter().map(|&t| match self.kind(t) {
             TyKind::Array(_) | TyKind::Tuple(_) => Some(true),
             TyKind::Cell { kind, .. } if kind.is_array() => Some(true),
-            _ => self.typeof_tag(t).map(|_| false),
+            _ => self.typeof_tag(ctx, t).map(|_| false),
         });
         let first = answers.next()??;
         answers.all(|answer| answer == Some(first)).then_some(first)

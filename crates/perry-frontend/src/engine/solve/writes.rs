@@ -6,12 +6,71 @@ use std::collections::HashSet;
 
 type Site = (Option<InstanceId>, RegionId);
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(crate) enum Write {
+    Local(LocalId),
+    Reentry,
+}
+
+impl Write {
+    pub(crate) fn invalidate(
+        self,
+        guards: &mut crate::narrowing::Guards,
+        locals: &crate::hir_compat::Locals,
+    ) {
+        match self {
+            Self::Local(id) => guards.assign(id),
+            Self::Reentry => guards.reenter(locals),
+        }
+    }
+}
+
+pub(crate) enum CallWrites {
+    Body(InstanceId),
+    Reentry,
+    None,
+}
+
+impl SiteEntry {
+    pub(crate) fn call_writes(&self, expr: Option<&Expr>) -> CallWrites {
+        use SiteResolution::*;
+        match self.resolution {
+            Some(Call(call)) => match call.callee() {
+                Some(FunctionTarget::Direct(id) | FunctionTarget::Closure(id)) => {
+                    CallWrites::Body(id)
+                }
+                Some(_) => CallWrites::Reentry,
+                None => CallWrites::None,
+            },
+            Some(ReadMember(id) | WriteMember(id) | Callback { target: id }) => {
+                CallWrites::Body(id)
+            }
+            Some(
+                DynamicMember(_)
+                | UpdateMember { .. }
+                | ResourceCall(_)
+                | ClassNew(_)
+                | PromiseNew { .. },
+            ) => CallWrites::Reentry,
+            _ if expr.is_some_and(|expr| {
+                crate::source::SourceCall::of(expr).is_some()
+                    || matches!(expr, Expr::Await(..) | Expr::ReflectSet { .. })
+                    || crate::hir_compat::super_method(expr).is_some()
+            }) =>
+            {
+                CallWrites::Reentry
+            }
+            _ => CallWrites::None,
+        }
+    }
+}
+
 /// Locals that the code of each region assigns, directly or in a selected callee, by the body
 /// that runs it.
 #[derive(Default)]
 pub(crate) struct WriteEffects {
     regions: IdxVec<RegionId, WriteSpan>,
-    writes: Pool<WriteSpan, (BodyOwner, LocalId)>,
+    writes: Pool<WriteSpan, (BodyOwner, Write)>,
 }
 
 impl WriteEffects {
@@ -19,7 +78,7 @@ impl WriteEffects {
         &self,
         region: RegionId,
         owner: BodyOwner,
-    ) -> impl Iterator<Item = LocalId> + '_ {
+    ) -> impl Iterator<Item = Write> + '_ {
         let rows = &self.writes[self.regions[region]];
         let start = rows.partition_point(|row| row.0 < owner);
         rows.iter()
@@ -30,13 +89,49 @@ impl WriteEffects {
 }
 
 impl<'h> Solver<'h, '_> {
+    pub(super) fn invalidate_call(&self, s: &mut EvalState<'h>, expr: &'h Expr) {
+        if s.guards.depth() == 0 {
+            return;
+        }
+        let entry = self
+            .index
+            .expressions
+            .index(expr)
+            .and_then(|i| self.inst_sites[s.inst].get(i))
+            .copied()
+            .unwrap_or_default();
+        match entry.call_writes(Some(expr)) {
+            CallWrites::None => {}
+            CallWrites::Reentry => s.guards.reenter(&self.index.locals),
+            CallWrites::Body(id) => {
+                let view = self.index.view(self.instances[id].template);
+                self.invalidate_region(
+                    &mut s.guards,
+                    id,
+                    view.body,
+                    view.params.iter().filter_map(|p| p.default.as_ref()),
+                );
+            }
+        }
+    }
+
     pub(super) fn invalidate_writes(
         &self,
         s: &mut EvalState<'h>,
         body: &'h [Stmt],
         expressions: impl IntoIterator<Item = &'h Expr>,
     ) {
-        if s.guards.depth() == 0 {
+        self.invalidate_region(&mut s.guards, s.inst, body, expressions);
+    }
+
+    fn invalidate_region(
+        &self,
+        guards: &mut crate::narrowing::Guards<'h>,
+        owner: InstanceId,
+        body: &'h [Stmt],
+        expressions: impl IntoIterator<Item = &'h Expr>,
+    ) {
+        if guards.depth() == 0 {
             return;
         }
         let index = self.index;
@@ -44,14 +139,14 @@ impl<'h> Solver<'h, '_> {
         index
             .regions
             .of(&index.expressions, body, expressions, &mut |region| {
-                pending.push((Some(s.inst), region))
+                pending.push((Some(owner), region))
             });
         let mut visited = HashSet::new();
         while let Some(site) = pending.pop() {
             if visited.insert(site) {
                 self.visit_writes(
                     site,
-                    |id| s.guards.assign(id),
+                    |write| write.invalidate(guards, &index.locals),
                     |callee| pending.push(callee),
                 );
             }
@@ -61,36 +156,44 @@ impl<'h> Solver<'h, '_> {
     fn visit_writes(
         &self,
         (owner, region): Site,
-        mut write: impl FnMut(LocalId),
+        mut write: impl FnMut(Write),
         mut call: impl FnMut(Site),
     ) {
         let index = self.index;
         let indexed = &index.source_regions[region];
-        let mut callee = |instance, template| {
-            let body = index.view(template).body;
-            let found = &mut |region| call((instance, region));
-            index.regions.of(&index.expressions, body, [], found);
-        };
         let events = &index.events;
         let boundary = |site| events.partition_point(|&(key, _)| key < (indexed.template, site));
-        for &(_, expr) in &events[boundary(indexed.sites.start)..boundary(indexed.sites.end)] {
+        for &((_, site), expr) in
+            &events[boundary(indexed.sites.start)..boundary(indexed.sites.end)]
+        {
             match expr {
-                Expr::LocalSet(id, _) | Expr::Update { id, .. } => write(*id),
-                Expr::Closure { func_id, .. } | Expr::FuncRef(func_id) => {
-                    if let Some(t) = index.template_of_func(*func_id) {
-                        callee(None, t);
+                Expr::LocalSet(id, _) | Expr::Update { id, .. } => write(Write::Local(*id)),
+                _ => {
+                    let entry = owner
+                        .and_then(|id| self.inst_sites[id].get(site))
+                        .copied()
+                        .unwrap_or_default();
+                    if matches!(entry.call_writes(Some(expr)), CallWrites::Reentry) {
+                        write(Write::Reentry);
                     }
                 }
-                _ => {}
             }
         }
         if let Some(inst) = owner {
             for (_, entry) in self.inst_sites[inst].range(indexed.sites.clone()) {
-                self.for_each_site_target(
-                    entry,
-                    |id| callee(Some(id), self.instances[id].template),
-                    |_| {},
-                );
+                match entry.call_writes(None) {
+                    CallWrites::None => {}
+                    CallWrites::Reentry => write(Write::Reentry),
+                    CallWrites::Body(id) => {
+                        let view = index.view(self.instances[id].template);
+                        index.regions.of(
+                            &index.expressions,
+                            view.body,
+                            view.params.iter().filter_map(|p| p.default.as_ref()),
+                            &mut |region| call((Some(id), region)),
+                        );
+                    }
+                }
             }
         }
     }

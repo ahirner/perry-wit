@@ -93,6 +93,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let previous = s.current_span;
         s.current_span = self.hir.locations.expression_span(expr).or(previous);
         let result = self.eval_value(s, expr);
+        self.invalidate_call(s, expr);
         s.current_span = previous;
         result
     }
@@ -250,72 +251,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         match expr {
             Expr::LocalGet(id) => self.eval_local_get(s, *id),
-            Expr::LocalSet(id, value) => {
-                if self.index.locals.is_release(expr) {
-                    return Ok(Ty::VOID);
-                }
-                s.guards.assign(*id);
-                let val_ty = self.eval_expr(s, value)?;
-                if let Some(lidx) = self.index.local_idx(*id) {
-                    if let Some(existing) = self.read_local_value(s.inst, lidx) {
-                        let flags = self.index.locals.rows[lidx].flags;
-                        if matches!(self.types.kind(existing), TyKind::Func(_))
-                            || self.is_tagged_func_union_in(existing, s.inst)
-                        {
-                            let val_ty = self.escaping_type(s.inst, val_ty);
-                            let joined = self.types.join(existing, val_ty);
-                            let joined = self.escaping_type(s.inst, joined);
-                            self.write_local_value(s, lidx, joined)?;
-                        } else if let TyKind::Cell { loc, kind } = self.types.kind(existing) {
-                            if kind.is_array() {
-                                let (def, _) = self.types.strip_nullish(val_ty);
-                                match self.types.kind(def) {
-                                    TyKind::Array(elem) => self.write_cell(loc, elem),
-                                    TyKind::Cell { loc: src, kind: sk } if sk.is_array() => {
-                                        let elem = self.read_loc(src, s.inst);
-                                        self.write_cell(loc, elem);
-                                    }
-                                    _ if val_ty != Ty::BOTTOM => {
-                                        self.write_loc(loc, Ty::OPEN);
-                                    }
-                                    _ => {}
-                                }
-                            } else {
-                                self.write_loc(loc, Ty::OPEN);
-                            }
-                        } else if flags.is_explicit()
-                            && !flags.contains(LocalFlags::PARAM)
-                            && [Ty::OPEN, Ty::DYNAMIC]
-                                .contains(&self.index.locals.rows[lidx].declared)
-                        {
-                            // An `any` or `unknown` binding keeps its first value's type until a
-                            // write of another type makes it hold dynamic values.
-                            if val_ty != Ty::BOTTOM
-                                && self.types.widened(val_ty) != self.types.widened(existing)
-                            {
-                                self.write_local_value(s, lidx, Ty::DYNAMIC)?;
-                            }
-                        } else if (!flags.is_explicit()
-                            && flags.intersects(LocalFlags::DEFERRED_OR_NULLISH))
-                            || (flags.contains(LocalFlags::PARAM)
-                                && !flags.contains(LocalFlags::PARAM_ANNOTATED))
-                            || self.types.is_open(existing)
-                            || matches!(self.types.kind(existing), TyKind::Regex(_))
-                        {
-                            let val_ty = self.escaping_type(s.inst, val_ty);
-                            let norm = self
-                                .types
-                                .normalize_for_storage(self.ctx, self.decls, val_ty);
-                            self.write_local_value(s, lidx, norm)?;
-                        }
-                    }
-                    if let Some(cur) = self.read_local_value(s.inst, lidx) {
-                        self.record_coercion(s.inst, value, val_ty, cur);
-                    }
-                    self.mark_written(s.inst, lidx);
-                }
-                Ok(val_ty)
-            }
+            Expr::LocalSet(id, value) => self.eval_local_set(s, expr, *id, value),
             Expr::PrivateGuard {
                 class_id,
                 object,
@@ -855,7 +791,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             Expr::ArrayIsArray(value) => {
                 let ty = self.eval_expr(s, value)?;
-                Ok(match self.types.is_array_test(ty) {
+                Ok(match self.types.is_array_test(self.ctx, ty) {
                     Some(known) => {
                         self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                         self.types.boolean_literal(known)

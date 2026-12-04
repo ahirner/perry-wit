@@ -29,7 +29,7 @@ impl<'h> ModuleIndex<'h> {
         for param in params {
             scan.defined_locals.insert(param.id as usize);
             if let Some(default) = &param.default {
-                self.scan_expr(scan, default, owner);
+                self.scan_test(scan, default, owner);
             }
         }
     }
@@ -339,6 +339,10 @@ impl<'h> ModuleIndex<'h> {
             Expr::Call { .. }
             | Expr::CallSpread { .. }
             | Expr::StaticMethodCall { .. }
+            | Expr::Await(..)
+            | Expr::ReflectSet { .. }
+            | Expr::SuperMethodCall { .. }
+            | Expr::ObjectSuperMethodCall { .. }
             | Expr::FuncRef(_)
             | Expr::Closure { .. }
             | Expr::LocalSet(..)
