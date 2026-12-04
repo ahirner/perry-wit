@@ -1,6 +1,6 @@
 //! Lower a solved operation at its lexical expression.
 use super::*;
-use crate::engine::solve::{SiteEntry, SiteResolution};
+use crate::engine::solve::{CallWrites, SiteEntry, SiteResolution};
 use crate::engine::types::Ty;
 
 impl<'s> FunctionBuilder<'s, '_> {
@@ -20,6 +20,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         required: bool,
     ) -> Result<Option<Value>> {
         let site = self.site(expr)?;
+        if let Some((id, call, args)) = self.named_call(expr, site) {
+            return self
+                .emit_named_call(ctx, id, call, args)
+                .map(|(_, value)| value)
+                .map_err(|error| self.shapes.hir.locations.annotate_expression(error, expr));
+        }
         let result = if let Some(conversion) = site.conversion() {
             if !conversion.reads_operand() {
                 self.discard_function_operand(ctx, expr)?;
@@ -34,14 +40,17 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.instance_value(ctx, expr, expected, site.resolution, required)
         };
 
-        self.invalidate_operand(expr, site)?;
+        if self.variant_guards.depth() != 0 {
+            self.invalidate_call(
+                site.call_writes(Some(expr), &self.shapes.specialization.index.expressions),
+            )?;
+        }
         result.map_err(|e| self.shapes.hir.locations.annotate_expression(e, expr))
     }
-    pub(super) fn invalidate_operand(&mut self, expr: &Expr, site: SiteEntry) -> Result<()> {
+    pub(super) fn invalidate_call(&mut self, writes: CallWrites) -> Result<()> {
         if self.variant_guards.depth() != 0 {
-            use crate::engine::solve::CallWrites;
             let spec = &self.shapes.specialization;
-            match site.call_writes(Some(expr), &spec.index.expressions) {
+            match writes {
                 CallWrites::None => {}
                 CallWrites::Invalidates(write) => {
                     write.invalidate(&mut self.variant_guards, &spec.index.locals)
@@ -71,9 +80,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         site: Option<SiteResolution>,
         required: bool,
     ) -> Result<Option<Value>> {
-        if let Some(value) = self.final_call(ctx, expr)? {
-            return Ok(value);
-        }
         let spec = &self.shapes.specialization;
         if !matches!(site, Some(SiteResolution::Boxed { .. }))
             && let Some(id) = spec.reference_at(self.frame.owner, expr, site)?

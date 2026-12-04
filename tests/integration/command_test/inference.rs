@@ -66,13 +66,16 @@ console.log(outer(40));
 function addDefault(a: number, b: number = mark(2)) { return a + b; }
 function branch(enabled: boolean, n: number) { return enabled && addDefault(mark(n)) > 0; }
 console.log(branch(false, 0), branch(true, 1), branch(true, 3));
+function record() { console.log("side"); }
+function fallback(s: string = "default", n: number = 1) { return s + n; }
+console.log(fallback(record(), mark(4)));
 "#,
     )
     .await?;
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 1 3\n41\n1\n2\n3\n2\nfalse true true\n"
+        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 1 3\n41\n1\n2\n3\n2\nfalse true true\nside\n4\ndefault4\n"
     );
     Ok(())
 }

@@ -3,7 +3,7 @@ use super::*;
 use crate::engine::types::WitView;
 
 #[derive(Clone, Copy)]
-pub(super) enum CallOrigin<'h> {
+pub(crate) enum CallOrigin<'h> {
     Source(SourceCall<'h>),
     Callback(u32, &'h [HirType]),
 }
@@ -506,20 +506,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             None if let Expr::FuncRef(fid) = callee
                 && let Some(template) = self.index.template_of_func(*fid) =>
             {
-                let function = self.types.func(template.uncaptured());
-                if let Some(args) = call.args.plain() {
-                    return evaluate_call(
-                        &mut (self, s),
-                        args,
-                        |(solver, s), arg| Ok((solver.argument_type(s, arg)?, ())),
-                        |(solver, s), types, _, _| {
-                            solver
-                                .named_target(s, function, call, types)
-                                .map(|(ty, _)| ty)
-                        },
-                    );
-                }
-                (function, None)
+                (self.types.func(template.uncaptured()), None)
             }
             _ => (self.eval_expr(s, callee)?, None),
         };
@@ -572,6 +559,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(index)
     }
 
+    pub(crate) fn argument_type(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
+        match self.literal_type(expr) {
+            Some(ty) => Ok(ty),
+            None => self.eval_expr(s, expr),
+        }
+    }
+
     pub(super) fn eval_callable(
         &mut self,
         s: &mut EvalState<'h>,
@@ -585,7 +579,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(result)
     }
 
-    pub(super) fn resolve_invocation(
+    pub(crate) fn resolve_invocation(
         &mut self,
         s: &mut EvalState<'h>,
         callee: Ty,

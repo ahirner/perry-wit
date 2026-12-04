@@ -393,7 +393,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         args: impl IntoIterator<Item = (&'s Expr, bool)>,
         result: Option<InlineResult>,
     ) -> Result<Option<Value>> {
-        let values = self.bind_arguments(ctx, signature, 0, implicit, args)?;
+        let values =
+            self.bind_arguments(ctx, signature, 0, implicit, args, Self::expression_with)?;
         self.emit_signature_call(ctx, signature, values, result)
     }
 
@@ -404,6 +405,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         reserved: usize,
         implicit: impl Iterator<Item = Value>,
         args: impl IntoIterator<Item = (&'s Expr, bool)>,
+        mut operand: impl FnMut(&mut Self, &mut Context, &'s Expr, Option<TypeHandle>) -> Result<Value>,
     ) -> Result<Vec<Value>> {
         let program::CallParameters {
             fixed,
@@ -497,7 +499,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     param.map_or(rest_element, |p| (!p.is_never).then_some(p.binding.carrier));
                 let value = match tuple {
                     Some(source) => self.record_field(ctx, source, &format!("_{field}"))?,
-                    None => self.expression_with(ctx, expr, hint)?,
+                    None => operand(self, ctx, expr, hint)?,
                 };
                 let note = argument_note(index);
                 if let Some(param) = fixed.next() {
