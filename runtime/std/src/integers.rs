@@ -47,7 +47,7 @@ pub(crate) fn compare_number(value: &Integer, number: runtime::number::Number) -
 
 pub(crate) use arithmetic::{
     std_bigint_add, std_bigint_compare, std_bigint_div, std_bigint_from_number, std_bigint_mul,
-    std_bigint_pow, std_bigint_rem, std_bigint_sub, std_bigint_to_number, std_bigint_to_string,
+    std_bigint_pow, std_bigint_rem, std_bigint_sub, std_bigint_to_number,
 };
 
 #[cfg(all(target_arch = "wasm32", not(feature = "bigint")))]
@@ -66,7 +66,6 @@ mod arithmetic {
         pub(crate) safe fn std_bigint_pow(a: &Integer, b: &Integer) -> *mut Integer;
         pub(crate) safe fn std_bigint_compare(a: &Integer, b: &Integer) -> i32;
         pub(crate) fn std_bigint_to_number(value: *const Integer) -> f64;
-        pub(crate) fn std_bigint_to_string(value: *const Integer, radix: f64) -> *mut u8;
     }
 }
 
