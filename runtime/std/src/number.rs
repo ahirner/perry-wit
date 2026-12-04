@@ -8,7 +8,7 @@ fn digit_byte(d: u8) -> u8 {
     if d < 10 { b'0' + d } else { b'a' + (d - 10) }
 }
 
-fn format_integer_radix(magnitude: u64, negative: bool, radix: u32) -> *mut u8 {
+pub(crate) fn format_integer_radix(magnitude: u64, negative: bool, radix: u32) -> *mut u8 {
     let mut digits = [0; 66];
     crate::runtime::from_bytes(perry_rt_sys::number::format_integer(
         magnitude,

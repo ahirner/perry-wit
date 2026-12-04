@@ -467,7 +467,7 @@ pub(crate) extern "C" fn std_json_display(value: Json) -> *mut u8 {
                 static_text!("true")
             }),
             STRING => std_json_to_string(value),
-            BIGINT => crate::integers::std_bigint_to_string(pointer(value, 8).cast(), 10.0),
+            BIGINT => crate::integers::decimal_string(&*pointer(value, 8).cast()),
             _ => from_static(static_text!("[object Object]")),
         }
     }

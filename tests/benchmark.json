@@ -402,10 +402,10 @@
   },
   {
     "workload": "example: merge_docs",
-    "bytes": 215080,
-    "core_bytes": 208617,
-    "defined_functions": 307,
-    "helper_functions": 301,
+    "bytes": 171850,
+    "core_bytes": 165387,
+    "defined_functions": 265,
+    "helper_functions": 259,
     "optimization": {
       "cleanup_rounds": 6,
       "constraint_visits": 359,

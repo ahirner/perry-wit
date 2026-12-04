@@ -4,6 +4,38 @@ use core::cmp::Ordering;
 
 pub(crate) use runtime::layout::Integer;
 
+/// The allocation must contain the trailing limbs declared by the BigInt header.
+pub(crate) unsafe fn decimal_string(value: &Integer) -> *mut u8 {
+    if value.extra_len == 0 {
+        return crate::number::format_integer_radix(value.magnitude, value.negative != 0, 10);
+    }
+
+    let source = unsafe { value.limbs() };
+    let scratch = runtime::alloc(core::mem::size_of_val(source) as u32).cast::<u32>();
+    let mut limbs = unsafe {
+        scratch.copy_from_nonoverlapping(source.as_ptr(), source.len());
+        core::slice::from_raw_parts_mut(scratch, source.len())
+    };
+    let mut digits = runtime::Buffer::new();
+    while !limbs.is_empty() {
+        let mut remainder = 0u64;
+        for limb in limbs.iter_mut().rev() {
+            let dividend = (remainder << 32) | u64::from(*limb);
+            *limb = (dividend / 10) as u32;
+            remainder = dividend % 10;
+        }
+        digits.push(b'0' + remainder as u8);
+        while let [rest @ .., 0] = limbs {
+            limbs = rest;
+        }
+    }
+    if value.negative != 0 {
+        digits.push(b'-');
+    }
+    digits.as_mut_slice().reverse();
+    unsafe { digits.into_string() }
+}
+
 pub(crate) fn parse(input: &[u8]) -> Option<&'static Integer> {
     unsafe { arithmetic::std_bigint_parse(input.as_ptr(), input.len()).as_ref() }
 }

@@ -10,6 +10,15 @@ const b1: bigint = 100n;
 const b2: bigint = 35n;
 console.log("bigint", String(b1 - b2), String(b1 + b2), String(b1 * 2n), String(b1 / b2), String(b1 % b2), b1 > b2, b2 < b1);
 
+function display(value: any): string { return String(value); }
+for (const integer of [0n, -18446744073709551615n, 340282366920938463463374607431768211455n, -340282366920938463463374607431768211455n]) {
+  console.log("bigint display", display(integer), integer.toString(2), integer.toString(10), integer.toString(36));
+}
+for (const radix of [1, 37]) {
+  try { console.log((1n).toString(radix)); }
+  catch (error) { console.log("radix error", error instanceof RangeError); }
+}
+
 for (const x of [0, 1, -0.5, 2.5, -2.5, 7, NaN]) {
   console.log("math", `${x} ${Math.floor(x)} ${Math.ceil(x)} ${Math.trunc(x)} ${Math.abs(x)} ${Math.round(x)} ${Math.min(x, 3)} ${Math.max(x, -1)}`);
   const bytes = new Uint8Array([x, 256 + x, -1, 1.7]);
