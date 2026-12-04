@@ -521,6 +521,13 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
         &["empty-file", "binary-file"],
     ),
     equiv(
+        "node.string_decoder.chunks",
+        "Incremental UTF-8, base64 and base64url decoding",
+        "https://nodejs.org/api/string_decoder.html",
+        "Split byte arrays, invalid UTF-8, BOM preservation, copied pending bytes, final flush and reuse across module aliases",
+        &["split-scalar", "invalid-prefix", "bom-and-tail"],
+    ),
+    equiv(
         "web.textdecoder.streaming",
         "Fatal UTF-8 decoding across byte boundaries",
         "https://encoding.spec.whatwg.org/",

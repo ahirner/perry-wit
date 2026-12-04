@@ -19,6 +19,7 @@ ecma.temporal.iso
 ecma.uint8array.conversion
 web.textencoder.subviews
 web.textdecoder.streaming
+node.string_decoder.chunks
 ecma.json.roundtrip
 node.timers.promises.value
 node.timers.promises.observers

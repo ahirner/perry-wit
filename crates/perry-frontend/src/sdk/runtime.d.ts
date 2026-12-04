@@ -61,6 +61,23 @@ declare namespace Temporal {
   }
 }
 
+declare module "node:buffer" {
+  export const Buffer: { from(bytes: readonly number[]): Uint8Array };
+}
+declare module "buffer" { export * from "node:buffer"; }
+
+declare module "node:string_decoder" {
+  export class StringDecoder {
+    readonly encoding: string;
+    constructor(encoding?: "utf8" | "utf-8" | "base64" | "base64url");
+    write(bytes: Uint8Array): string;
+    end(bytes?: Uint8Array): string;
+  }
+  const stringDecoder: { StringDecoder: typeof StringDecoder };
+  export default stringDecoder;
+}
+declare module "string_decoder" { export { default, StringDecoder } from "node:string_decoder"; }
+
 declare module "timers" {
   const handle: unique symbol;
   interface Timeout { readonly [handle]: true; }

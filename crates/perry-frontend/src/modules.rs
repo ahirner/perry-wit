@@ -34,7 +34,7 @@ pub(crate) fn load<'s>(
     wit_imports(&mut initial, foreign, Path::new(file), sources);
     let needs_graph = initial.body.iter().any(|item| match item {
         ast::ModuleItem::ModuleDecl(ast::ModuleDecl::Import(import)) => {
-            local(&import.src.value.to_string_lossy())
+            compiled(&import.src.value.to_string_lossy())
         }
         ast::ModuleItem::ModuleDecl(
             ast::ModuleDecl::ExportNamed(_) | ast::ModuleDecl::ExportAll(_),
@@ -69,11 +69,9 @@ pub(crate) fn load<'s>(
             body: Vec::new(),
             next: 0,
             locations: crate::hir_compat::Locations::default(),
-            entry_path: normalize(Path::new(file)),
-            entry_source: source,
         };
         let path = normalize(Path::new(file));
-        let exports = graph.module(&path, initial)?;
+        let exports = graph.module(&path, source, initial)?;
         let mut module = ast::Module {
             body: graph.body,
             ..Default::default()
@@ -122,6 +120,21 @@ fn wit_imports(
             import.src.value = "perry:wit-types".into();
         }
     }
+}
+
+fn embedded(name: &str) -> Option<(&'static str, &'static str)> {
+    match name.strip_prefix("node:").unwrap_or(name) {
+        "buffer" => Some(("node:buffer", include_str!("modules/buffer.ts"))),
+        "string_decoder" => Some((
+            "node:string_decoder",
+            include_str!("modules/string_decoder.ts"),
+        )),
+        _ => None,
+    }
+}
+
+fn compiled(name: &str) -> bool {
+    local(name) || embedded(name).is_some()
 }
 
 fn local(name: &str) -> bool {
@@ -197,13 +210,18 @@ struct Graph<'a, 'f> {
     body: Vec<ast::ModuleItem>,
     next: usize,
     locations: crate::hir_compat::Locations<'a>,
-    entry_path: PathBuf,
-    entry_source: &'a str,
 }
-impl Graph<'_, '_> {
+impl<'s> Graph<'s, '_> {
     fn dependency(&mut self, parent: &Path, source: &ast::Str) -> Result<PathBuf> {
-        let path = resolve(parent, &source.value.to_string_lossy(), self.sources)
-            .map_err(|error| self.locations.annotate(error, source.span))?;
+        let name = source.value.to_string_lossy();
+        let (path, text) = if let Some((id, text)) = embedded(&name) {
+            (PathBuf::from(id), text)
+        } else {
+            let path = resolve(parent, &name, self.sources)
+                .map_err(|error| self.locations.annotate(error, source.span))?;
+            let text = self.sources[path.to_string_lossy().as_ref()].as_str();
+            (path, text)
+        };
         if self.loaded.contains_key(&path) {
             return Ok(path);
         }
@@ -217,13 +235,12 @@ impl Graph<'_, '_> {
                 source.span,
             ));
         }
-        let source = &self.sources[path.to_string_lossy().as_ref()];
-        let module = parse(source, &path.to_string_lossy())?;
-        let exports = self.module(&path, module)?;
+        let module = parse(text, &path.to_string_lossy())?;
+        let exports = self.module(&path, text, module)?;
         self.loaded.insert(path.clone(), exports);
         Ok(path)
     }
-    fn module(&mut self, path: &Path, mut module: ast::Module) -> Result<Exports> {
+    fn module(&mut self, path: &Path, text: &'s str, mut module: ast::Module) -> Result<Exports> {
         wit_imports(&mut module, self.foreign, path, self.sources);
         // Each parser invocation owns a source map; give merged bindings disjoint spans.
         struct Rebase(u32);
@@ -235,11 +252,6 @@ impl Graph<'_, '_> {
                 }
             }
         }
-        let text = if path == self.entry_path {
-            self.entry_source
-        } else {
-            &self.sources[path.to_string_lossy().as_ref()]
-        };
         let offset = self.locations.add(path.to_owned(), text)?;
         module.visit_mut_with(&mut Rebase(offset));
         crate::source::validate_ast(&module, &self.locations)?;
@@ -264,7 +276,7 @@ impl Graph<'_, '_> {
         for item in &module.body {
             let source = match item {
                 ast::ModuleItem::ModuleDecl(ast::ModuleDecl::Import(import))
-                    if local(&import.src.value.to_string_lossy()) =>
+                    if compiled(&import.src.value.to_string_lossy()) =>
                 {
                     Some(import.src.as_ref())
                 }
@@ -286,7 +298,7 @@ impl Graph<'_, '_> {
         for item in module.body {
             let mut item = match item {
                 ast::ModuleItem::ModuleDecl(ast::ModuleDecl::Import(import))
-                    if local(&import.src.value.to_string_lossy()) =>
+                    if compiled(&import.src.value.to_string_lossy()) =>
                 {
                     continue;
                 }
@@ -340,37 +352,40 @@ fn bind_module<'a>(
                 }
             }
             ast::ModuleItem::ModuleDecl(ast::ModuleDecl::Import(import)) => {
-                if local(&import.src.value.to_string_lossy()) {
+                if compiled(&import.src.value.to_string_lossy()) {
                     let dependency = dependency_exports(&import.src);
                     for specifier in &import.specifiers {
-                        match specifier {
+                        let imported;
+                        let (binding, original): (&ast::Ident, &str) = match specifier {
                             ast::ImportSpecifier::Named(named) => {
-                                let imported =
-                                    named.imported.as_ref().map(ast::ModuleExportName::atom);
-                                let original: &str =
-                                    imported.as_deref().unwrap_or(&named.local.sym);
-                                names.insert(
-                                    named.local.to_id(),
-                                    dependency
-                                        .get(original)
-                                        .ok_or_else(|| {
-                                            diag!(
-                                                codes::UNKNOWN_EXPORT,
-                                                "Module '{}' has no export '{original}'",
-                                                import.src.value.to_string_lossy()
-                                            )
-                                        })?
-                                        .clone(),
-                                );
+                                imported = named.imported.as_ref().map(ast::ModuleExportName::atom);
+                                (
+                                    &named.local,
+                                    imported.as_deref().unwrap_or(&named.local.sym),
+                                )
                             }
+                            ast::ImportSpecifier::Default(default) => (&default.local, "default"),
                             ast::ImportSpecifier::Namespace(namespace) => {
                                 namespaces.insert(
                                     namespace.local.to_id(),
                                     (import.src.value.to_string_lossy().into_owned(), dependency),
                                 );
+                                continue;
                             }
-                            _ => bail_unsupported!("Local modules require named imports"),
-                        }
+                        };
+                        names.insert(
+                            binding.to_id(),
+                            dependency
+                                .get(original)
+                                .ok_or_else(|| {
+                                    diag!(
+                                        codes::UNKNOWN_EXPORT,
+                                        "Module '{}' has no export '{original}'",
+                                        import.src.value.to_string_lossy()
+                                    )
+                                })?
+                                .clone(),
+                        );
                     }
                 } else {
                     for specifier in &import.specifiers {
@@ -415,7 +430,10 @@ fn bind_module<'a>(
                 }
             }
             ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportAll(export)) => {
-                for (name, binding) in dependency_exports(&export.src) {
+                for (name, binding) in dependency_exports(&export.src)
+                    .iter()
+                    .filter(|(name, _)| name.as_str() != "default")
+                {
                     insert_export(&mut exports, name.clone(), binding.clone())?;
                 }
             }

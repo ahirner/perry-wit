@@ -305,6 +305,26 @@ fn additional_contracts() -> Vec<Contract> {
         )
     };
     let decoder = |bytes| bytes_function(bytes, DECODE, false);
+    let string_decoder = |(bytes, split): (Vec<u8>, usize)| {
+        Case::command(format!(
+            r#"
+import {{ Buffer }} from "node:buffer";
+import decoder, {{ StringDecoder }} from "string_decoder";
+import nodeDecoder from "node:string_decoder";
+const input = Buffer.from({bytes});
+console.log(nodeDecoder === decoder, decoder.StringDecoder === StringDecoder);
+for (const encoding of ["utf8", "base64", "base64url"] as const) {{
+    const stream = new StringDecoder(encoding);
+    const head = input.subarray(0, {split});
+    const first = stream.write(head);
+    head.fill(0);
+    const last = stream.end(input.subarray({split}));
+    console.log(JSON.stringify([first, last, stream.end(Buffer.from([65]))]));
+}}
+"#,
+            bytes = literal(&bytes)
+        ))
+    };
     let exit = |direct| Case::Command {
         source: if direct {
             "console.log('before-exit');process.exit(1);console.log('unreachable');"
@@ -323,6 +343,23 @@ fn additional_contracts() -> Vec<Contract> {
             ],
             prop::collection::vec(any::<u8>(), 0..=256)
                 .prop_map(directory)
+                .boxed(),
+        ),
+        Contract::equivalence(
+            "node.string_decoder.chunks",
+            [
+                (
+                    "split-scalar",
+                    string_decoder((vec![0x41, 0xf0, 0x9f, 0x8c, 0x8d], 3)),
+                ),
+                ("invalid-prefix", string_decoder((vec![0xc0, 0x41], 1))),
+                (
+                    "bom-and-tail",
+                    string_decoder((vec![0xef, 0xbb, 0xbf, 0xf0], 4)),
+                ),
+            ],
+            (prop::collection::vec(any::<u8>(), 0..=32), 0..=32usize)
+                .prop_map(string_decoder)
                 .boxed(),
         ),
         Contract::equivalence(
