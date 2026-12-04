@@ -65,6 +65,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     NativeParam::Value(Ty::NUMBER),
                     NativeParam::Value(arguments),
                     NativeParam::Value(Ty::NUMBER),
+                    NativeParam::Value(Ty::BOOLEAN),
                 ],
                 Ty::DYNAMIC,
                 false,

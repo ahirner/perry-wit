@@ -104,6 +104,20 @@ const updatedItem = new Item(replacePrototype());
 console.log(originalItem.read(), updatedItem.read(), Object.getPrototypeOf(originalItem) === initial,
     Object.getPrototypeOf(updatedItem) === updated, Object.keys(Item).length);
 
+class ByteView extends Uint8Array { first() { return this[0]; } }
+class NestedView extends ByteView {}
+const ReturnBytes: any = function(bytes: Uint8Array) { return bytes; };
+class ExplicitResult extends ReturnBytes { constructor(bytes: Uint8Array) { super(bytes); } }
+class DerivedObject extends Object {}
+const bytes = new Uint8Array([17]);
+const nested = new NestedView(bytes);
+const returned = new ExplicitResult(bytes);
+const distinct = new DerivedObject(bytes);
+console.log(nested.first(), nested instanceof ByteView, nested instanceof Uint8Array,
+    Object.getPrototypeOf(nested) === NestedView.prototype);
+console.log(returned === bytes, returned instanceof ExplicitResult,
+    Object.getPrototypeOf(bytes) === Uint8Array.prototype, distinct !== bytes, distinct instanceof DerivedObject);
+
 class CachedItem {
     value: number;
     constructor(value: number) { this.value = value; }

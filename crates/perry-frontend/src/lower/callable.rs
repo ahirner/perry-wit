@@ -469,7 +469,7 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     pub(super) fn boxed_dispatch(&mut self, ctx: &mut Context, args: &[Value]) -> Result<()> {
         let arms = &self.shapes.specialization.instances.boxed;
-        let &[callee, this, argc, packed, index] = args else {
+        let &[callee, this, argc, packed, index, derived] = args else {
             bail_internal!("invalid boxed dispatcher signature");
         };
         let entry = self.block;
@@ -481,8 +481,25 @@ impl<'s> FunctionBuilder<'s, '_> {
             if let TemplateKind::Builtin(builtin) =
                 self.shapes.specialization.templates[arm.identity.template].kind
             {
+                let object_constructor = matches!(
+                    builtin.action,
+                    BoxedBuiltin::Intrinsic(Intrinsic::JsonToObject, _)
+                );
+                if object_constructor {
+                    let ordinary = self.enter_case(ctx, derived);
+                    self.emit(ReturnOp::new(ctx, vec![this]), ctx);
+                    self.switch_to(ordinary);
+                }
                 let value = self.boxed_builtin(ctx, builtin.action, this, argc, packed)?;
                 let result = self.box_json(ctx, value);
+                if builtin.constructible && !object_constructor {
+                    let ordinary = self.enter_case(ctx, derived);
+                    let prototype = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![this]);
+                    let instance =
+                        self.intrinsic(ctx, Intrinsic::JsonSetPrototype, vec![result, prototype]);
+                    self.emit(ReturnOp::new(ctx, vec![instance]), ctx);
+                    self.switch_to(ordinary);
+                }
                 self.emit(ReturnOp::new(ctx, vec![result]), ctx);
                 continue;
             }
@@ -519,7 +536,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 if matches!(signature.body, Body::Constructor(class, _) if class.runtime_parent() && class.declaration.constructor.is_none())
                 {
                     let parent = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![callee]);
-                    receiver = self.construct_parent(ctx, parent, receiver, packed)?;
+                    receiver = self.dispatch_packed(ctx, parent, Some(receiver), packed, true)?;
                 }
                 values.push(receiver);
             }

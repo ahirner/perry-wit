@@ -568,7 +568,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let base = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![constructor]);
                 let this = self.load(ctx, slot)?;
                 let packed = self.pack_arguments(ctx, args)?;
-                let instance = self.construct_parent(ctx, base, this, packed)?;
+                let instance = self.dispatch_packed(ctx, base, Some(this), packed, true)?;
                 self.store(ctx, slot, instance);
                 self.initialize_class_fields(ctx, instance, class)?;
                 instance

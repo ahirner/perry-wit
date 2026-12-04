@@ -179,9 +179,18 @@ fn prototype(value: Json) -> Json {
     prototype_from_storage(value, property_storage(value, false))
 }
 
+fn prototype_slot(value: Json, storage: Json) -> Option<*mut u32> {
+    if !storage.is_null() {
+        return Some(unsafe { storage.add(PROTOTYPE_OFFSET).cast() });
+    }
+    view::native_schema(value, &[descriptor::JSON_BYTES])?;
+    let bytes: *mut perry_rt_sys::Bytes = unsafe { pointer(value, 8).cast() };
+    Some(unsafe { &raw mut (*bytes).prototype })
+}
+
 fn prototype_from_storage(value: Json, storage: Json) -> Json {
-    NonNull::new(storage)
-        .and_then(|object| NonNull::new(unsafe { pointer(object.as_ptr(), PROTOTYPE_OFFSET) }))
+    prototype_slot(value, storage)
+        .and_then(|slot| NonNull::new(node(unsafe { *slot })))
         .map_or_else(|| builtin_prototype(brand(value)), NonNull::as_ptr)
 }
 
@@ -228,17 +237,14 @@ pub(crate) extern "C" fn std_json_set_prototype(value: Json, parent: Json) -> Js
         perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot change the prototype of a frozen object");
         return value;
     }
-    let target = storage(value);
-    if target.is_null() {
+    let Some(slot) = prototype_slot(value, storage(value)) else {
         return value;
-    }
+    };
     if ancestors(parent).any(|p| identity(p) == identity(value)) {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Cyclic prototype");
         return value;
     }
-    unsafe {
-        set_word(target, PROTOTYPE_OFFSET, address(parent));
-    }
+    unsafe { *slot = address(parent) };
     value
 }
 

@@ -21,13 +21,14 @@ impl ByteBuffer {
     }
 }
 
-/// Cached view bounds and a shared, detachable owner. Only the owner is a traced field.
+/// Cached view bounds and a shared, detachable owner. The owner and custom prototype are traced.
 #[repr(C)]
 pub struct Bytes {
     pub len: u32,
     pub data: *mut u8,
     pub owner: *mut ByteBuffer,
     pub offset: u32,
+    pub prototype: u32,
 }
 
 impl Bytes {
@@ -62,13 +63,14 @@ pub fn bytes_view(len: u32, data: *mut u8) -> *mut u8 {
 /// # Safety
 /// The attached buffer contains `offset + len` initialized bytes.
 pub unsafe fn buffer_view(owner: *mut ByteBuffer, offset: u32, len: u32) -> *mut u8 {
-    let view = object!(Bytes; owner);
+    let view = object!(Bytes; owner, prototype);
     unsafe {
         view.write(Bytes {
             len,
             data: (*owner).data.wrapping_add(offset as usize),
             owner,
             offset,
+            prototype: 0,
         });
     }
     view.cast()

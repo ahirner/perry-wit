@@ -113,6 +113,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let argc = self.array_length(ctx, packed);
         // `new` creates the receiver; a super call constructs one already begun.
         let creates = construct && receiver.is_none();
+        let derived = self.boolean(ctx, construct && receiver.is_some());
         let receiver = match receiver {
             Some(value) => self.box_json(ctx, value),
             None if construct => {
@@ -124,7 +125,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             .emit_signature_call(
                 ctx,
                 signature,
-                vec![callee, receiver, argc, packed, index],
+                vec![callee, receiver, argc, packed, index, derived],
                 None,
             )?
             .ok_or_else(|| internal!("missing dynamic result"))?;
@@ -136,18 +137,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             value
         })
-    }
-
-    pub(super) fn construct_parent(
-        &mut self,
-        ctx: &mut Context,
-        parent: Value,
-        this: Value,
-        packed: Value,
-    ) -> Result<Value> {
-        let proto = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![this]);
-        let instance = self.dispatch_packed(ctx, parent, Some(this), packed, true)?;
-        Ok(self.intrinsic(ctx, Intrinsic::JsonSetPrototype, vec![instance, proto]))
     }
 
     pub(super) fn invoke_constructor(
