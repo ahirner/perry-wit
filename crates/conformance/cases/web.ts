@@ -176,3 +176,6 @@ events.addEventListener("click", delivery, { once: true });
 events.addEventListener("click", delivery);
 console.log(events.dispatchEvent(click), click.defaultPrevented, click.target === events, click.currentTarget === null, click.eventPhase);
 console.log(events.dispatchEvent(new Event("click")));
+console.log(Reflect.set(click, "type", "changed"), click.type);
+try { events.dispatchEvent(Object.create(Event.prototype)); }
+catch (error) { console.log(error instanceof TypeError); }

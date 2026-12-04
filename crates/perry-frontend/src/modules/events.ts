@@ -1,24 +1,33 @@
-export class Event {
-    readonly cancelable: boolean;
-    readonly bubbles: boolean;
-    readonly composed: boolean;
-    defaultPrevented = false;
-    target: any = null;
-    currentTarget: any = null;
-    eventPhase = 0;
-    stopped = false;
-    immediate = false;
-    passive = false;
+const states = new WeakMap();
 
-    constructor(public readonly type: string, init: any = {}) {
-        this.cancelable = !!init.cancelable;
-        this.bubbles = !!init.bubbles;
-        this.composed = !!init.composed;
+export class Event {
+    constructor(type: string, init: any = {}) {
+        states.set(this, {
+            type, cancelable: !!(init && init.cancelable), bubbles: !!(init && init.bubbles),
+            composed: !!(init && init.composed), defaultPrevented: false,
+            target: null, currentTarget: null, eventPhase: 0,
+            stopped: false, immediate: false, passive: false,
+        });
     }
 
-    preventDefault() { if (this.cancelable && !this.passive) this.defaultPrevented = true; }
-    stopPropagation() { this.stopped = true; }
-    stopImmediatePropagation() { this.stopped = this.immediate = true; }
+    get type(): string { return states.get(this).type; }
+    get cancelable(): boolean { return states.get(this).cancelable; }
+    get bubbles(): boolean { return states.get(this).bubbles; }
+    get composed(): boolean { return states.get(this).composed; }
+    get defaultPrevented(): boolean { return states.get(this).defaultPrevented; }
+    get target(): any { return states.get(this).target; }
+    get currentTarget(): any { return states.get(this).currentTarget; }
+    get eventPhase(): number { return states.get(this).eventPhase; }
+
+    preventDefault() {
+        const state = states.get(this);
+        if (state.cancelable && !state.passive) state.defaultPrevented = true;
+    }
+    stopPropagation() { states.get(this).stopped = true; }
+    stopImmediatePropagation() {
+        const state = states.get(this);
+        state.stopped = state.immediate = true;
+    }
 }
 
 interface Listener {
@@ -61,30 +70,31 @@ export class EventTarget {
     }
 
     dispatchEvent(event: any): boolean {
-        if (!(event instanceof Event)) throw new TypeError("Expected an Event");
-        if (event.eventPhase !== 0) throw new Error("Event is already being dispatched");
-        event.target = this;
-        event.currentTarget = this;
-        event.eventPhase = 2;
+        const state = states.get(event);
+        if (!state) throw new TypeError("Expected an Event");
+        if (state.eventPhase !== 0) throw new Error("Event is already being dispatched");
+        state.target = this;
+        state.currentTarget = this;
+        state.eventPhase = 2;
         try {
-            for (let phase = 0; phase < 2 && !event.stopped; phase++) {
+            for (let phase = 0; phase < 2 && !state.stopped; phase++) {
                 const list = this.listeners;
                 const length = list.length;
-                for (let i = 0; i < length && !event.immediate; i++) {
+                for (let i = 0; i < length && !state.immediate; i++) {
                     const listener = list[i]!;
-                    if (listener.removed || listener.capture !== (phase === 0) || listener.type !== event.type) continue;
+                    if (listener.removed || listener.capture !== (phase === 0) || listener.type !== state.type) continue;
                     if (listener.once) this.removeEventListener(listener.type, listener.callback, listener.capture);
-                    event.passive = listener.passive;
+                    state.passive = listener.passive;
                     const callback = listener.callback;
                     if (typeof callback === "function") callback.call(this, event);
                     else callback.handleEvent(event);
                 }
             }
         } finally {
-            event.currentTarget = null;
-            event.eventPhase = 0;
-            event.passive = event.stopped = event.immediate = false;
+            state.currentTarget = null;
+            state.eventPhase = 0;
+            state.passive = state.stopped = state.immediate = false;
         }
-        return !event.defaultPrevented;
+        return !state.defaultPrevented;
     }
 }
