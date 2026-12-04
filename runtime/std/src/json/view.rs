@@ -85,7 +85,7 @@ pub(super) fn store_field(view: Json, index: u32, value: Json) -> bool {
             NULL if desc & d::NULL_ALLOWED != 0 => Some(base + 1),
             tag => match kind {
                 d::NUMBER => json_number(value).map(|number| number.as_f64().to_bits()),
-                d::BOOLEAN => (tag == BOOLEAN).then(|| u64::from(std_json_truthy(value))),
+                d::BOOLEAN => (tag == BOOLEAN).then(|| u64::from(std_json_to_bool(value))),
                 d::STRING => (tag == STRING).then(|| u64::from(address(value))),
                 d::JSON_VALUE => Some(u64::from(address(value))),
                 d::JSON_BIGINT => (tag == BIGINT).then(|| u64::from(word(value, 8))),

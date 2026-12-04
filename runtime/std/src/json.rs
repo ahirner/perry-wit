@@ -426,14 +426,14 @@ pub(crate) extern "C" fn std_json_to_bool(value: *mut u8) -> u32 {
 /// ECMAScript truthiness of a dynamic value.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_truthy(value: *mut u8) -> u32 {
+    if let Some(number) = json_number(value) {
+        let n = number.as_f64();
+        return u32::from(n != 0.0 && !n.is_nan());
+    }
     unsafe {
         match tag(value) {
             ABSENT | UNDEFINED | NULL => 0,
             BOOLEAN => word(value, 8),
-            NUMBER | INT64 | UINT64 => {
-                let n = std_json_to_number(value);
-                u32::from(n != 0.0 && !n.is_nan())
-            }
             STRING => u32::from(word(value, 12) != 0),
             BIGINT => {
                 u32::from(!(&*pointer(value, 8).cast::<crate::integers::Integer>()).is_zero())

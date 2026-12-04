@@ -344,3 +344,6 @@ async function unpack<T>(text: string): Promise<T[]> {
 }
 console.log(JSON.stringify(await unpack<string>('{"values":[]}')));
 console.log(JSON.stringify(await unpack<string>('{"values":["second","first"]}')));
+
+function truthy(value: any): boolean { return !!value; }
+console.log("truthy", truthy(NaN), truthy(-0), truthy(0), truthy(-1), truthy(0.5), truthy(""), truthy("0"), truthy(0n), truthy(-2n));
