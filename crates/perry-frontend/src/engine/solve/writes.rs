@@ -1,10 +1,9 @@
 //! Local writes in lexical regions and their selected callees.
 use super::*;
-use crate::engine::BodyOwner;
 use crate::engine::types::{RegionId, WriteSpan};
 use std::collections::HashSet;
 
-type Site = (Option<InstanceId>, RegionId);
+type Site = (InstanceId, RegionId);
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Write {
@@ -84,14 +83,14 @@ impl SiteEntry {
 #[derive(Default)]
 pub(crate) struct WriteEffects {
     regions: IdxVec<RegionId, WriteSpan>,
-    writes: Pool<WriteSpan, (BodyOwner, Write)>,
+    writes: Pool<WriteSpan, (InstanceId, Write)>,
 }
 
 impl WriteEffects {
     pub(crate) fn locals(
         &self,
         region: RegionId,
-        owner: BodyOwner,
+        owner: InstanceId,
     ) -> impl Iterator<Item = Write> + '_ {
         let rows = &self.writes[self.regions[region]];
         let start = rows.partition_point(|row| row.0 < owner);
@@ -153,7 +152,7 @@ impl<'h> Solver<'h, '_> {
         index
             .regions
             .of(&index.expressions, body, expressions, &mut |region| {
-                pending.push((Some(owner), region))
+                pending.push((owner, region))
             });
         let mut visited = HashSet::new();
         while let Some(site) = pending.pop() {
@@ -183,8 +182,8 @@ impl<'h> Solver<'h, '_> {
             match expr {
                 Expr::LocalSet(id, _) | Expr::Update { id, .. } => write(Write::Local(*id)),
                 _ => {
-                    let entry = owner
-                        .and_then(|id| self.inst_sites[id].get(site))
+                    let entry = self.inst_sites[owner]
+                        .get(site)
                         .copied()
                         .unwrap_or_default();
                     if let CallWrites::Invalidates(effect) =
@@ -195,30 +194,28 @@ impl<'h> Solver<'h, '_> {
                 }
             }
         }
-        if let Some(inst) = owner {
-            for (_, entry) in self.inst_sites[inst].range(indexed.sites.clone()) {
-                match entry.call_writes(None, &index.expressions) {
-                    CallWrites::None => {}
-                    CallWrites::Invalidates(effect) => write(effect),
-                    CallWrites::Body(id) => {
-                        let view = index.view(self.instances[id].template);
-                        index.regions.of(
-                            &index.expressions,
-                            view.body,
-                            view.params.iter().filter_map(|p| p.default.as_ref()),
-                            &mut |region| call((Some(id), region)),
-                        );
-                    }
+        for (_, entry) in self.inst_sites[owner].range(indexed.sites.clone()) {
+            match entry.call_writes(None, &index.expressions) {
+                CallWrites::None => {}
+                CallWrites::Invalidates(effect) => write(effect),
+                CallWrites::Body(id) => {
+                    let view = index.view(self.instances[id].template);
+                    index.regions.of(
+                        &index.expressions,
+                        view.body,
+                        view.params.iter().filter_map(|p| p.default.as_ref()),
+                        &mut |region| call((id, region)),
+                    );
                 }
             }
         }
     }
 
-    pub(super) fn write_effects(&self, init: InstanceId, live: &BitSet) -> WriteEffects {
-        let mut owners = self.index.views.filled(vec![None]);
+    pub(super) fn write_effects(&self, live: &BitSet) -> WriteEffects {
+        let mut owners = self.index.views.filled(Vec::new());
         for (id, inst) in self.instances.iter_enumerated() {
             if live.contains(id.index()) {
-                owners[inst.template].push(Some(id));
+                owners[inst.template].push(id);
             }
         }
         let regions = &self.index.source_regions;
@@ -244,14 +241,7 @@ impl<'h> Solver<'h, '_> {
         }
         let mut rows: Vec<_> = seen
             .into_iter()
-            .map(|((id, region), local)| {
-                let owner = match id {
-                    Some(id) if id == init => BodyOwner::Initializer,
-                    Some(id) => BodyOwner::Function(self.instances[id].emitted_func_id),
-                    None => BodyOwner::Function(self.index.view(regions[region].template).func_id),
-                };
-                (region, owner, local)
-            })
+            .map(|((instance, region), local)| (region, instance, local))
             .collect();
         rows.sort_unstable();
         rows.dedup();

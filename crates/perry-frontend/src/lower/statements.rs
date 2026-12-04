@@ -154,8 +154,16 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.effect(ctx, expr)?;
             }
             Stmt::Return(value, _) => {
-                let erased = matches!(self.frame.owner, BodyOwner::Function(id) if self.signatures.named.get(&id).and_then(Signature::source)
-                    .is_some_and(|s| matches!(s.result, crate::engine::InstanceResult::ErasedFunction)));
+                let id =
+                    self.shapes.specialization.solved.instances[self.frame.owner].emitted_func_id;
+                let erased = self
+                    .signatures
+                    .named
+                    .get(&id)
+                    .and_then(Signature::source)
+                    .is_some_and(|s| {
+                        matches!(s.result, crate::engine::InstanceResult::ErasedFunction)
+                    });
                 let value = if erased {
                     if let Some(expr) = value {
                         self.discard_function_operand(ctx, expr)?;

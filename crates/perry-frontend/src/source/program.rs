@@ -1,5 +1,6 @@
 //! Source declarations and executable bodies have separate lifetimes during specialization.
-use crate::engine::{BodyOwner, Storage, solve::SiteResolution, types::LocalFlags};
+use crate::engine::types::InstanceId;
+use crate::engine::{Storage, solve::SiteResolution, types::LocalFlags};
 use perry_hir::{
     ir::{Class, Expr, Function, Import, Interface, Module, Param, Stmt, TypeAlias},
     types::{FuncId, LocalId},
@@ -263,7 +264,7 @@ pub(crate) enum CallerKind {
 
 pub(crate) struct InstanceFunction<'s> {
     pub(crate) arguments: crate::engine::types::Ty,
-    pub(crate) template: crate::engine::types::TemplateId,
+    pub(crate) instance: InstanceId,
     pub(crate) id: FuncId,
     pub(crate) name: std::borrow::Cow<'s, str>,
     pub(crate) inline: Option<crate::engine::solve::Invocation>,
@@ -284,7 +285,7 @@ pub(crate) struct InstanceClass<'s> {
     pub(crate) reflective: bool,
     pub(crate) boxed: Option<crate::engine::types::BoxedId>,
     pub(crate) members: Vec<(&'s str, super::MemberKind, crate::engine::types::BoxedId)>,
-    pub(crate) initializer: Option<FuncId>,
+    pub(crate) initializer: Option<InstanceId>,
     pub(crate) parent: Option<crate::engine::types::ClassInstId>,
     pub(crate) constructor: Option<InstanceFunction<'s>>,
     pub(crate) direct_constructor: bool,
@@ -311,13 +312,13 @@ pub(crate) struct InstanceBodies<'s> {
 }
 
 impl crate::engine::InstancePlans<'_> {
-    pub(crate) fn reference(&self, owner: BodyOwner, expr: &Expr) -> Result<Option<FuncId>> {
+    pub(crate) fn reference(&self, owner: InstanceId, expr: &Expr) -> Result<Option<FuncId>> {
         self.reference_at(owner, expr, self.site(owner, expr)?.resolution)
     }
 
     pub(crate) fn reference_at(
         &self,
-        owner: BodyOwner,
+        owner: InstanceId,
         expr: &Expr,
         resolution: Option<SiteResolution>,
     ) -> Result<Option<FuncId>> {
@@ -336,9 +337,15 @@ impl crate::engine::InstancePlans<'_> {
 
     pub(crate) fn call_target(
         &self,
-        owner: BodyOwner,
+        owner: Option<InstanceId>,
         call: SourceCall<'_>,
     ) -> Result<Option<FuncId>> {
+        let Some(owner) = owner else {
+            return Ok(match call.callee {
+                Callee::Value(Expr::FuncRef(id)) => Some(*id),
+                _ => None,
+            });
+        };
         match (self.site(owner, call.site)?.resolution, call.callee) {
             (Some(SiteResolution::Call(target)), _) => {
                 target.callee().map(|f| self.targets.callee(f)).transpose()

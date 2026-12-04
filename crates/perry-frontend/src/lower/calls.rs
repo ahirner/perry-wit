@@ -771,7 +771,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(self.emit_value(UndefinedOp::with_type(ctx, carrier), ctx));
         }
         if let Some((owner, default)) = param.default() {
-            let saved = std::mem::replace(&mut self.frame.owner, BodyOwner::Function(owner));
+            let saved = std::mem::replace(&mut self.frame.owner, owner);
             let value = self.expression_with(ctx, default, Some(carrier));
             self.frame.owner = saved;
             return self.fit(ctx, value?, carrier);
@@ -809,8 +809,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 function.name
             );
             self.inline_functions.push(function.id);
-            let result =
-                self.with_inline_scope(ctx, function.id, self.frame.this_slot, |this, ctx| {
+            let result = self.with_inline_scope(
+                ctx,
+                function.instance,
+                self.frame.this_slot,
+                |this, ctx| {
                     for (index, param) in signature.binding_order() {
                         this.bind_argument(ctx, param, values[index])?;
                     }
@@ -821,10 +824,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                     });
                     this.inline_body(
                         ctx,
-                        this.shapes.specialization.templates[function.template].body,
+                        this.shapes.specialization.template(function.instance).body,
                         result,
                     )
-                });
+                },
+            );
             self.inline_functions.pop();
             return result;
         }

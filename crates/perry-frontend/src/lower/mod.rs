@@ -137,5 +137,5 @@ pub struct LoweredProgram<'r> {
 #[cfg(test)]
 mod tests;
 
-use crate::engine::BodyOwner;
+use crate::engine::types::InstanceId;
 use crate::source::InstanceFunction as Function;

@@ -4,7 +4,7 @@ use pliron::builtin::op_interfaces::SymbolOpInterface;
 
 #[derive(Clone, Copy)]
 pub(super) enum Parameter<'s> {
-    Source(FuncId, &'s perry_hir::ir::Param),
+    Source(InstanceId, &'s perry_hir::ir::Param),
     Count(&'s perry_hir::ir::Param),
     Capture(&'s perry_hir::ir::Param, u32),
     ClassEnvironment(crate::source::ClassId),
@@ -38,7 +38,7 @@ impl<'s> ParamSig<'s> {
         !matches!(self.origin, Parameter::Source(..))
     }
 
-    pub(super) fn default(&self) -> Option<(FuncId, &'s Expr)> {
+    pub(super) fn default(&self) -> Option<(InstanceId, &'s Expr)> {
         match self.origin {
             Parameter::Source(owner, param) => param.default.as_ref().map(|expr| (owner, expr)),
             _ => None,
@@ -227,7 +227,7 @@ pub(crate) fn build_module<'r>(
             .filter_map(|class| Some((class.constructor.as_ref()?, Some(class)))),
     ) {
         let display_name = locations.display_function_name(&function.name);
-        let declaration = &specialization.templates[function.template];
+        let declaration = specialization.template(function.instance);
         if declaration.is_generator {
             return Err(locations.annotate_caller(
                 unsupported!("generator function {display_name} is not supported yet")
@@ -258,7 +258,7 @@ pub(crate) fn build_module<'r>(
             use crate::engine::Storage;
             let ty = match specialization
                 .instances
-                .storage(BodyOwner::Function(function.id), param.id)
+                .storage(function.instance, param.id)
             {
                 Some(Storage::ErasedFunction(_)) => continue,
                 Some(Storage::Value(ty) | Storage::Boxed { ty, .. }) => ty,
@@ -319,7 +319,7 @@ pub(crate) fn build_module<'r>(
                 } else if let Some(index) = declaration.class_capture(param.id) {
                     Parameter::Capture(param, index)
                 } else {
-                    Parameter::Source(function.id, param)
+                    Parameter::Source(function.instance, param)
                 },
                 is_never,
                 binding: BindingType { carrier, ..base },
@@ -457,7 +457,8 @@ pub(crate) fn build_module<'r>(
             Body::Source(f) | Body::Constructor(_, f) => {
                 ensure_unsupported!(
                     f.environment.is_some()
-                        || specialization.templates[f.template]
+                        || specialization
+                            .template(f.instance)
                             .captures
                             .iter()
                             .all(|&id| shapes.global(id).flatten().is_some()),

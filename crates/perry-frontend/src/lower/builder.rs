@@ -104,12 +104,16 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             Body::Initializer(statements) => statements,
             Body::Command => &[][..],
             Body::Source(function) | Body::Inline(function) => {
-                builder.frame.owner = BodyOwner::Function(function.id);
-                builder.shapes.specialization.templates[function.template].body
+                builder.frame.owner = function.instance;
+                builder
+                    .shapes
+                    .specialization
+                    .template(function.instance)
+                    .body
             }
             Body::Constructor(class, function) => {
                 let inputs = builder.entry.deref(ctx).arguments().collect::<Vec<_>>();
-                builder.frame.owner = BodyOwner::Function(function.id);
+                builder.frame.owner = function.instance;
                 let arguments = signature.params.iter().zip(&inputs);
                 for (param, &value) in arguments.clone().filter(|(p, _)| p.binds_before_defaults())
                 {
@@ -129,7 +133,11 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                     }
                     builder.inline_body(
                         ctx,
-                        builder.shapes.specialization.templates[function.template].body,
+                        builder
+                            .shapes
+                            .specialization
+                            .template(function.instance)
+                            .body,
                         super::inline::InlineResult::Void,
                     )?;
                 }
@@ -207,7 +215,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             entry,
             ins: IRInserter::new_at_block_end(entry),
             block: entry,
-            frame: frame::Frame::new(BodyOwner::Initializer, None),
+            frame: frame::Frame::new(specialization.solved.init_inst, None),
             handler: None,
             locals: bindings::Bindings::new(&specialization.instances.locals),
             variant_guards: Default::default(),

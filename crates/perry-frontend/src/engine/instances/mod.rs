@@ -3,7 +3,6 @@ use crate::source::{Bodies, InstanceBodies, InstanceClass, InstanceFunction};
 mod async_helpers;
 mod funcs;
 mod stmts;
-use super::BodyOwner;
 use super::boundary::{ModuleIndex, Origins, TemplateKind};
 use super::solve::Invocation;
 use super::solve::{ClassInst, Receiver, SiteEntry, Solved};
@@ -73,21 +72,19 @@ pub(super) fn build<'h, 'r>(
         let mut bindings = std::mem::take(&mut locals[instance]);
         if !solved.live_instances.contains(instance.index()) {
             sites[instance].0 = Vec::new();
-            if bindings.is_empty() {
-                continue;
-            }
         }
         bindings.reverse();
         bindings.sort_by_key(|row| row.0);
         bindings.dedup_by_key(|row| row.0);
         plans
             .decisions
-            .record_body(solved.body_owner(instance), instance, bindings);
+            .bindings
+            .push(plans.decisions.locals.extend(bindings));
     }
     plans.decisions.sites = sites;
     plans.decisions.expressions = std::mem::take(&mut index.expressions);
     plans.locals = std::mem::take(&mut index.locals);
-    index.emitted_uses(&bodies, origins, &mut plans, locations)?;
+    index.emitted_uses(&bodies, solved, origins, &mut plans, locations)?;
     Ok((bodies, plans, exports))
 }
 
@@ -158,7 +155,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 ),
                 _ => (CallerKind::Class, None),
             };
-            self.origins[inst.template].push((self.solved.body_owner(inst_id), kind, caller));
+            self.origins[inst.template].push((Some(inst_id), kind, caller));
             match view.kind {
                 TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_) => {
                     self.promise_handle_function(inst, view.kind)?;
@@ -287,7 +284,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             && let Some(tid) = class.field_init
             && self.origins[tid].is_empty()
         {
-            self.origins[tid].push((BodyOwner::Initializer, CallerKind::Class, None));
+            self.origins[tid].push((Some(self.solved.init_inst), CallerKind::Class, None));
         }
         for member in orig
             .computed_members
@@ -295,8 +292,10 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             .filter(|m| !crate::hir_compat::dispose_method(m))
         {
             let id = member.function.id;
-            if let Some(tid) = self.index.template_of_func(id) {
-                self.origins[tid].push((BodyOwner::Function(id), CallerKind::Class, None));
+            if let Some(tid) = self.index.template_of_func(id)
+                && self.origins[tid].is_empty()
+            {
+                self.origins[tid].push((None, CallerKind::Class, None));
             }
         }
         let mut cls = InstanceClass {
@@ -307,7 +306,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             reflective: instantiated.is_some_and(|i| i.prototype.is_some()),
             boxed: instantiated.and_then(|i| i.boxed),
             members: Vec::new(),
-            initializer: own_init.map(|i| self.solved.instances[i].emitted_func_id),
+            initializer: own_init,
             parent: instantiated.and_then(|i| i.parent),
             constructor: None,
             direct_constructor: false,
@@ -501,7 +500,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         self.plans.targets.instances[inst_id] = Some(inst.emitted_func_id);
         Ok(InstanceFunction {
             arguments: inst.args,
-            template: inst.template,
+            instance: inst_id,
             inline,
             environment,
             receiver,

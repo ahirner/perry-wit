@@ -47,9 +47,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 CallWrites::Body(id) => {
                     if let Some(f) = self.signatures.solved.instance(id)?.source() {
-                        let view = &spec.templates[f.template];
+                        let view = spec.template(f.instance);
                         spec.invalidate_writes(
-                            BodyOwner::Function(f.id),
+                            f.instance,
                             view.body,
                             view.params.iter().filter_map(|p| p.default.as_ref()),
                             &mut self.variant_guards,

@@ -9,7 +9,7 @@ pub(super) struct PatternIterator {
 }
 
 pub(super) struct Frame<'s> {
-    pub(super) owner: BodyOwner,
+    pub(super) owner: InstanceId,
     pub(super) patterns: Vec<PatternIterator>,
     pub(super) this_slot: Option<Value>,
     pub(super) class_environment: Option<(crate::source::ClassId, Value)>,
@@ -18,7 +18,7 @@ pub(super) struct Frame<'s> {
 }
 
 impl<'s> Frame<'s> {
-    pub(super) fn new(owner: BodyOwner, this_slot: Option<Value>) -> Self {
+    pub(super) fn new(owner: InstanceId, this_slot: Option<Value>) -> Self {
         Self {
             owner,
             this_slot,
@@ -79,11 +79,11 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn with_inline_scope<T>(
         &mut self,
         ctx: &mut Context,
-        owner: FuncId,
+        owner: InstanceId,
         this_slot: Option<Value>,
         lower: impl FnOnce(&mut Self, &mut Context) -> Result<T>,
     ) -> Result<T> {
-        let callee = Frame::new(BodyOwner::Function(owner), this_slot);
+        let callee = Frame::new(owner, this_slot);
         let caller = std::mem::replace(&mut self.frame, callee);
         // The callee sees captured locals and caller guards. Writes can invalidate inherited guards.
         let bindings = self.locals.scope();

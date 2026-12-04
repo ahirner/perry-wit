@@ -813,7 +813,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let live_instances = self.live_instances(|id| {
             live_helpers.insert(id.index());
         });
-        let writes = self.write_effects(init_inst, &live_instances);
+        let writes = self.write_effects(&live_instances);
         let facts = self.facts.finish();
         let solved = Solved {
             writes,

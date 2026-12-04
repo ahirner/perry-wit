@@ -1,9 +1,9 @@
 //! Sparse expression and binding decisions in each emitted body.
 use super::{
-    solve::{SiteEntry, SiteResolution, Solved},
+    solve::{SiteEntry, SiteResolution},
     types::{IdxVec, InstanceId, LocalIdx, LocalPlanSpan, Pool},
 };
-use perry_hir::{ir::Expr, types::FuncId};
+use perry_hir::ir::Expr;
 use std::collections::HashMap;
 
 pub(crate) use super::types::ExprIdx;
@@ -154,33 +154,12 @@ impl<'h> Expressions<'h> {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum BodyOwner {
-    Initializer,
-    Function(FuncId),
-}
-
-impl Solved {
-    pub(super) fn body_owner(&self, instance: InstanceId) -> BodyOwner {
-        if instance == self.init_inst {
-            BodyOwner::Initializer
-        } else {
-            BodyOwner::Function(self.instances[instance].emitted_func_id)
-        }
-    }
-}
-
-struct Body {
-    instance: InstanceId,
-    locals: LocalPlanSpan,
-}
-
 #[derive(Default)]
 pub(super) struct Decisions<'h> {
     pub(super) expressions: Expressions<'h>,
-    bodies: HashMap<BodyOwner, Body>,
+    pub(super) bindings: IdxVec<InstanceId, LocalPlanSpan>,
     pub(super) sites: super::solve::InstanceSites,
-    locals: Pool<LocalPlanSpan, (LocalIdx, super::Storage)>,
+    pub(super) locals: Pool<LocalPlanSpan, (LocalIdx, super::Storage)>,
 }
 
 pub(super) fn lookup<K: Ord, V>(rows: &[(K, V)], key: K) -> Option<&V> {
@@ -189,41 +168,18 @@ pub(super) fn lookup<K: Ord, V>(rows: &[(K, V)], key: K) -> Option<&V> {
 }
 
 impl Decisions<'_> {
-    pub(super) fn record_body(
-        &mut self,
-        owner: BodyOwner,
-        instance: InstanceId,
-        locals: impl IntoIterator<Item = (LocalIdx, super::Storage)>,
-    ) {
-        let body = Body {
-            instance,
-            locals: self.locals.extend(locals),
-        };
-        self.bodies.insert(owner, body);
-    }
-
-    pub(super) fn instance(&self, owner: BodyOwner) -> Option<InstanceId> {
-        Some(self.bodies.get(&owner)?.instance)
-    }
-
-    pub(super) fn site(&self, owner: BodyOwner, expr: &Expr) -> Option<SiteEntry> {
+    pub(super) fn site(&self, owner: InstanceId, expr: &Expr) -> Option<SiteEntry> {
         Some(self.site_at(owner, self.expressions.index(expr)?))
     }
 
-    pub(super) fn site_at(&self, owner: BodyOwner, index: ExprIdx) -> SiteEntry {
-        let Some(body) = self.bodies.get(&owner) else {
-            panic!("a lowered body without solved sites");
-        };
-        let mut entry = self.sites[body.instance]
-            .get(index)
-            .copied()
-            .unwrap_or_default();
+    pub(super) fn site_at(&self, owner: InstanceId, index: ExprIdx) -> SiteEntry {
+        let mut entry = self.sites[owner].get(index).copied().unwrap_or_default();
         if matches!(entry.resolution, Some(SiteResolution::Cell(_))) {
             entry.resolution = None;
         }
         entry
     }
-    pub(super) fn storage(&self, owner: BodyOwner, id: LocalIdx) -> Option<super::Storage> {
-        lookup(&self.locals[self.bodies.get(&owner)?.locals], id).copied()
+    pub(super) fn storage(&self, owner: InstanceId, id: LocalIdx) -> Option<super::Storage> {
+        lookup(&self.locals[self.bindings[owner]], id).copied()
     }
 }

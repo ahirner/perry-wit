@@ -11,8 +11,8 @@ pub(crate) mod types;
 use crate::source::SourceModule;
 use boundary::ModuleIndex;
 use perry_wit_diagnostics::Result;
-pub(crate) use plans::BodyOwner;
 use pliron::context::Context;
+use types::InstanceId;
 use types::TypeTable;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -161,6 +161,10 @@ pub(crate) struct Specialization<'s> {
 }
 
 impl<'s> Specialization<'s> {
+    pub(crate) fn template(&self, instance: InstanceId) -> &boundary::TemplateView<'s> {
+        &self.templates[self.solved.instances[instance].template]
+    }
+
     /// The live boxed arms that call builtins.
     pub(crate) fn builtin_arms(
         &self,
@@ -177,7 +181,7 @@ impl<'s> Specialization<'s> {
     /// End guards invalidated by a region and its callees.
     pub(crate) fn invalidate_writes<'t>(
         &self,
-        owner: BodyOwner,
+        owner: InstanceId,
         body: &[perry_hir::ir::Stmt],
         tests: impl IntoIterator<Item = &'t perry_hir::ir::Expr>,
         guards: &mut crate::narrowing::Guards,
@@ -192,7 +196,7 @@ impl<'s> Specialization<'s> {
     pub(crate) fn capture_conversion(
         &self,
         types: &TypeTable,
-        frame: BodyOwner,
+        frame: InstanceId,
         identity: types::FuncIdentity,
         local: perry_hir::types::LocalId,
         to: types::Ty,
@@ -201,7 +205,7 @@ impl<'s> Specialization<'s> {
             return None;
         }
         let local = self.instances.locals.index(local)?;
-        let owner = types::CaptureOwner::Instance(self.instances.decisions.instance(frame)?);
+        let owner = types::CaptureOwner::Instance(frame);
         let location = self
             .solved
             .local_location(&self.instances.locals, owner, local)?;
@@ -216,7 +220,7 @@ impl<'s> Specialization<'s> {
 
     pub(crate) fn closure_value(
         &self,
-        owner: BodyOwner,
+        owner: InstanceId,
         id: perry_hir::types::FuncId,
     ) -> Option<types::FuncIdentity> {
         let template = self
@@ -338,7 +342,7 @@ impl<'s> InstancePlans<'s> {
 
     pub(crate) fn storage(
         &self,
-        owner: BodyOwner,
+        owner: InstanceId,
         id: perry_hir::types::LocalId,
     ) -> Option<Storage> {
         self.decisions.storage(owner, self.locals.index(id)?)
@@ -353,7 +357,7 @@ impl<'s> InstancePlans<'s> {
             .ok_or_else(|| perry_wit_diagnostics::internal!("unindexed local {id}"))
     }
 
-    pub(crate) fn selected(&self, owner: BodyOwner, expr: &perry_hir::ir::Expr) -> Option<usize> {
+    pub(crate) fn selected(&self, owner: InstanceId, expr: &perry_hir::ir::Expr) -> Option<usize> {
         let expressions = &self.decisions.expressions;
         let control = expressions.controls.get(expressions.index(expr)?)?;
         match self.decisions.site_at(owner, *control).resolution {
@@ -364,7 +368,7 @@ impl<'s> InstancePlans<'s> {
 
     pub(crate) fn site(
         &self,
-        owner: BodyOwner,
+        owner: InstanceId,
         expr: &perry_hir::ir::Expr,
     ) -> Result<solve::SiteEntry> {
         self.decisions

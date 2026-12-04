@@ -327,17 +327,17 @@ impl ModuleIndex<'_> {
     pub(crate) fn emitted_uses(
         &self,
         bodies: &crate::source::InstanceBodies<'_>,
+        solved: &crate::engine::solve::Solved,
         mut origins: Origins,
         plans: &mut super::super::InstancePlans<'_>,
         locations: &mut hir_compat::Locations,
     ) -> perry_wit_diagnostics::Result<()> {
-        use crate::engine::BodyOwner;
-        for (tid, view) in self.views.iter_enumerated() {
+        for tid in self.views.ids() {
             if origins[tid].is_empty()
                 && let Some(parent) = self.closure_owner(tid)
                 && let Some(&(_, kind, name)) = origins[parent].first()
             {
-                origins[tid].push((BodyOwner::Function(view.func_id), kind, name));
+                origins[tid].push((None, kind, name));
             }
         }
         if locations.has_imports() {
@@ -352,7 +352,10 @@ impl ModuleIndex<'_> {
                         .and_then(|id| functions.get(&id))
                     {
                         locations.record_cross_file_call(
-                            (&callee.name, &self.view(callee.template).name),
+                            (
+                                &callee.name,
+                                &self.view(solved.instances[callee.instance].template).name,
+                            ),
                             call.offset,
                             caller
                                 .and_then(|id| functions.get(&id))

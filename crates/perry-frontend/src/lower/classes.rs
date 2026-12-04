@@ -191,7 +191,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let previous = self.frame.owner;
         self.frame.owner = class
             .initializer
-            .map_or(BodyOwner::Initializer, BodyOwner::Function);
+            .unwrap_or(self.shapes.specialization.solved.init_inst);
         for field in &class.declaration.fields {
             if !field.origin.is_definition() {
                 continue;

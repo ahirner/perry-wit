@@ -16,7 +16,8 @@ use perry_hir::{
 use pliron::context::Context;
 use std::collections::{BTreeMap, HashMap};
 
-pub(super) type Origins = IdxVec<TemplateId, Vec<(super::BodyOwner, CallerKind, Option<FuncId>)>>;
+pub(super) type Origins =
+    IdxVec<TemplateId, Vec<(Option<super::types::InstanceId>, CallerKind, Option<FuncId>)>>;
 
 use perry_mir::Intrinsic;
 
