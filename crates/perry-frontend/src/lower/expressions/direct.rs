@@ -62,24 +62,23 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
-    fn bind_call_operand(
+    fn value_with_type(
         &mut self,
         ctx: &mut Context,
         expr: &'s Expr,
         hint: Option<TypeHandle>,
-        types: &mut Vec<Ty>,
-    ) -> Result<Value> {
-        if let Some(call) = self.named_call(expr, self.site(expr)?) {
-            let (ty, value) = self.emit_named_call(ctx, call)?;
-            types.push(ty);
-            return match value {
-                Some(value) => Ok(value),
-                None => self.absent_literal(ctx, false, hint),
-            };
-        }
-        let ty = self.evaluate_fact(ctx, |solver, state| solver.argument_leaf(state, expr))?;
-        types.extend(ty);
-        self.expression_with(ctx, expr, hint)
+        argument: bool,
+    ) -> Result<(Option<Ty>, Value)> {
+        let (ty, value) = self.evaluate_operand(ctx, expr, hint, true)?;
+        let ty = match ty {
+            Some(ty) => Some(ty),
+            None => self.evaluate_fact(ctx, |solver, state| solver.leaf(state, expr, argument))?,
+        };
+        let value = match value {
+            Some(value) => value,
+            None => self.absent_literal(ctx, false, hint)?,
+        };
+        Ok((ty, value))
     }
 
     pub(super) fn emit_named_call(
@@ -102,7 +101,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             0,
             std::iter::empty(),
             source.args,
-            |b, ctx, arg, hint| b.bind_call_operand(ctx, arg, hint, &mut types),
+            |b, ctx, arg, hint| {
+                let (ty, value) = b.value_with_type(ctx, arg, hint, true)?;
+                types.extend(ty);
+                Ok(value)
+            },
         )?;
         let (ty, id) = if types.len() == arity {
             let (ty, target) = self.evaluate_fact(ctx, |solver, state| {
@@ -125,5 +128,48 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.emit_signature_call(ctx, self.signatures.solved.instance(id)?, values, None)?;
         self.invalidate_call(CallWrites::Body(id))?;
         Ok((ty, result))
+    }
+}
+
+impl<'s> crate::engine::solve::Evaluation<'s> for (&mut FunctionBuilder<'s, '_>, &mut Context) {
+    type Value = (Option<Ty>, Value);
+
+    fn operand(&mut self, expr: &'s Expr) -> Result<Self::Value> {
+        self.0.value_with_type(self.1, expr, None, false)
+    }
+
+    fn binary(
+        &mut self,
+        op: BinaryOp,
+        (lhs, left): Self::Value,
+        (rhs, right): Self::Value,
+    ) -> Result<Self::Value> {
+        let ty = lhs.zip(rhs).map(|(l, r)| {
+            crate::engine::builtins::binary_result(&mut self.0.shapes.types.source, op, l, r)
+        });
+        Ok((ty, self.0.binary_values(self.1, &op, left, right)?))
+    }
+
+    fn unary(&mut self, op: UnaryOp, (ty, value): Self::Value) -> Result<Self::Value> {
+        let ty = ty.map(|t| {
+            crate::engine::builtins::unary_result(self.1, &mut self.0.shapes.types.source, op, t)
+        });
+        Ok((ty, self.0.unary_value(self.1, op, value)?))
+    }
+
+    fn logical_not(&mut self, expr: &'s Expr) -> Result<Self::Value> {
+        let ty = self
+            .0
+            .evaluate_fact(self.1, |solver, s| solver.leaf(s, expr, false))?
+            .map(|t| {
+                crate::engine::builtins::unary_result(
+                    self.1,
+                    &mut self.0.shapes.types.source,
+                    UnaryOp::Not,
+                    t,
+                )
+            });
+        let value = self.0.condition(self.1, expr)?;
+        Ok((ty, self.0.not(self.1, value)))
     }
 }

@@ -557,15 +557,21 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(index)
     }
 
-    pub(crate) fn argument_leaf(
+    pub(crate) fn leaf(
         &mut self,
         s: &mut EvalState<'h>,
         expr: &'h Expr,
+        argument: bool,
     ) -> Result<Option<Ty>> {
         if matches!(expr, Expr::LocalGet(_) | Expr::Null | Expr::Undefined) {
             return self.eval_expr(s, expr).map(Some);
         }
-        Ok(self.literal_type(expr))
+        let literal = self.literal_type(expr);
+        Ok(if argument {
+            literal
+        } else {
+            literal.map(|ty| self.types.widened(ty))
+        })
     }
 
     pub(super) fn eval_callable(
@@ -660,7 +666,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Vec<Ty>> {
         let mut expanded = Vec::new();
         for (expr, spread) in args {
-            let ty = match self.argument_leaf(s, expr)? {
+            let ty = match self.leaf(s, expr, true)? {
                 Some(ty) => ty,
                 None => self.eval_expr(s, expr)?,
             };

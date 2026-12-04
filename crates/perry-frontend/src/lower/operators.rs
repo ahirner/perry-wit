@@ -39,20 +39,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.comparison_values(ctx, &CompareOp::Eq, lhs, rhs)
     }
 
-    /// `left op right` for arithmetic operators and string concatenation.
-    pub(super) fn binary_expression(
-        &mut self,
-        ctx: &mut Context,
-        op: &BinaryOp,
-        left: &'s Expr,
-        right: &'s Expr,
-    ) -> Result<Value> {
-        let lhs = self.expression(ctx, left)?;
-        let rhs = self.expression(ctx, right)?;
-        self.binary_values(ctx, op, lhs, rhs)
-    }
-
-    fn binary_values(
+    pub(super) fn binary_values(
         &mut self,
         ctx: &mut Context,
         op: &BinaryOp,
@@ -439,18 +426,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
-    /// `!x`, `-x`, `+x` and `~x`.
-    pub(super) fn unary(
+    pub(super) fn unary_value(
         &mut self,
         ctx: &mut Context,
-        op: &UnaryOp,
-        operand: &'s Expr,
+        op: UnaryOp,
+        value: Value,
     ) -> Result<Value> {
-        if *op == UnaryOp::Not {
-            let value = self.condition(ctx, operand)?;
-            return Ok(self.not(ctx, value));
-        }
-        let value = self.expression(ctx, operand)?;
         let value = self.arithmetic(ctx, value);
         Ok(match (op, kind(ctx, value)?) {
             (UnaryOp::Neg, Kind::BigInt) => {

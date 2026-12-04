@@ -7,6 +7,8 @@ pub(crate) use calls::CallOrigin;
 mod calls;
 mod escape;
 mod eval;
+mod evaluation;
+pub(crate) use evaluation::Evaluation;
 mod expr;
 mod facts;
 mod instances;

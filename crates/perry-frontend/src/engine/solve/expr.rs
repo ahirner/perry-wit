@@ -237,6 +237,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.coerce_array_write(s.inst, receiver, std::slice::from_ref(value), &[ty]);
             return Ok(ty);
         }
+        if let Some(value) = (&mut *self, &mut *s).arithmetic(expr)? {
+            return Ok(value);
+        }
         match expr {
             Expr::LocalGet(id) => self.eval_local_get(s, *id),
             Expr::LocalSet(id, value) => self.eval_local_set(s, expr, *id, value),
@@ -395,21 +398,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                 }
                 self.boxed_value(s, expr, identity)
-            }
-            Expr::Binary {
-                op, left, right, ..
-            } => {
-                let (l, r) = (self.eval_expr(s, left)?, self.eval_expr(s, right)?);
-                Ok(builtins::binary_result(self.types, *op, l, r))
-            }
-            Expr::Unary { op, operand } => {
-                let ty = self.eval_expr(s, operand)?;
-                if *op == perry_hir::ir::UnaryOp::Not
-                    && let Some(truth) = self.types.truth(self.ctx, ty, false)
-                {
-                    return Ok(self.types.boolean_literal(!truth));
-                }
-                Ok(builtins::unary_result(*op, ty))
             }
             Expr::Logical {
                 op, left, right, ..

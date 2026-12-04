@@ -363,7 +363,12 @@ pub(crate) fn binary_result(types: &mut TypeTable, op: BinaryOp, left: Ty, right
     }
 }
 
-pub(crate) fn unary_result(op: UnaryOp, operand: Ty) -> Ty {
+pub(crate) fn unary_result(ctx: &Context, types: &mut TypeTable, op: UnaryOp, operand: Ty) -> Ty {
+    if op == UnaryOp::Not
+        && let Some(truth) = types.truth(ctx, operand, false)
+    {
+        return types.boolean_literal(!truth);
+    }
     match op {
         UnaryOp::Not => Ty::BOOLEAN,
         UnaryOp::Neg | UnaryOp::Pos | UnaryOp::BitNot => {

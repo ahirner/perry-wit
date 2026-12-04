@@ -361,9 +361,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.update(ctx, *id, &op, *prefix)
                     .map_err(|error| self.shapes.annotate_local(error, *id))?
             }
-            Expr::Binary {
-                op, left, right, ..
-            } => self.binary_expression(ctx, op, left, right)?,
             Expr::Compare {
                 op, left, right, ..
             } => self.comparison(ctx, op, left, right)?,
@@ -376,7 +373,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 else_expr,
                 ..
             } => self.conditional(ctx, condition, then_expr, else_expr, expected)?,
-            Expr::Unary { op, operand } => self.unary(ctx, op, operand)?,
 
             Expr::ArrayPushSpread { array_id, source } => {
                 let array = self.load_local(ctx, *array_id)?;

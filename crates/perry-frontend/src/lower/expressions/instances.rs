@@ -19,12 +19,37 @@ impl<'s> FunctionBuilder<'s, '_> {
         expected: Option<TypeHandle>,
         required: bool,
     ) -> Result<Option<Value>> {
+        self.evaluate_operand(ctx, expr, expected, required)
+            .map(|(_, value)| value)
+    }
+
+    pub(super) fn evaluate_operand(
+        &mut self,
+        ctx: &mut Context,
+        expr: &'s Expr,
+        expected: Option<TypeHandle>,
+        required: bool,
+    ) -> Result<(Option<Ty>, Option<Value>)> {
+        self.evaluate_value(ctx, expr, expected, required)
+            .map_err(|error| self.shapes.hir.locations.annotate_expression(error, expr))
+    }
+
+    fn evaluate_value(
+        &mut self,
+        ctx: &mut Context,
+        expr: &'s Expr,
+        expected: Option<TypeHandle>,
+        required: bool,
+    ) -> Result<(Option<Ty>, Option<Value>)> {
+        use crate::engine::solve::Evaluation;
         let site = self.site(expr)?;
         if let Some(call) = self.named_call(expr, site) {
             return self
                 .emit_named_call(ctx, call)
-                .map(|(_, value)| value)
-                .map_err(|error| self.shapes.hir.locations.annotate_expression(error, expr));
+                .map(|(ty, value)| (Some(ty), value));
+        }
+        if let Some((ty, value)) = (&mut *self, &mut *ctx).arithmetic(expr)? {
+            return Ok((ty, Some(value)));
         }
         let result = if let Some(conversion) = site.conversion() {
             if !conversion.reads_operand() {
@@ -45,7 +70,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 site.call_writes(Some(expr), &self.shapes.specialization.index.expressions),
             )?;
         }
-        result.map_err(|e| self.shapes.hir.locations.annotate_expression(e, expr))
+        result.map(|value| (None, value))
     }
     pub(super) fn invalidate_call(&mut self, writes: CallWrites) -> Result<()> {
         if self.variant_guards.depth() != 0 {
