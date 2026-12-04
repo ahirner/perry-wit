@@ -53,11 +53,11 @@
     "helper_functions": 108,
     "optimization": {
       "cleanup_rounds": 5,
-      "constraint_visits": 124,
+      "constraint_visits": 127,
       "numeric_contexts": 1,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
-      "range_widenings": 1,
+      "range_widenings": 2,
       "specializations": 0,
       "summarized_contexts": 0,
       "summarized_heap_sets": 0

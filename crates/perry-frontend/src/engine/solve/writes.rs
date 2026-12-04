@@ -9,6 +9,7 @@ type Site = (Option<InstanceId>, RegionId);
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(crate) enum Write {
     Local(LocalId),
+    Properties,
     Reentry,
 }
 
@@ -20,6 +21,7 @@ impl Write {
     ) {
         match self {
             Self::Local(id) => guards.assign(id),
+            Self::Properties => guards.write_property(),
             Self::Reentry => guards.reenter(locals),
         }
     }
@@ -27,7 +29,7 @@ impl Write {
 
 pub(crate) enum CallWrites {
     Body(InstanceId),
-    Reentry,
+    Invalidates(Write),
     None,
 }
 
@@ -39,7 +41,7 @@ impl SiteEntry {
                 Some(FunctionTarget::Direct(id) | FunctionTarget::Closure(id)) => {
                     CallWrites::Body(id)
                 }
-                Some(_) => CallWrites::Reentry,
+                Some(_) => CallWrites::Invalidates(Write::Reentry),
                 None => CallWrites::None,
             },
             Some(ReadMember(id) | WriteMember(id) | Callback { target: id }) => {
@@ -51,14 +53,17 @@ impl SiteEntry {
                 | ResourceCall(_)
                 | ClassNew(_)
                 | PromiseNew { .. },
-            ) => CallWrites::Reentry,
+            ) => CallWrites::Invalidates(Write::Reentry),
             _ if expr.is_some_and(|expr| {
                 crate::source::SourceCall::of(expr).is_some()
                     || matches!(expr, Expr::Await(..) | Expr::ReflectSet { .. })
                     || crate::hir_compat::super_method(expr).is_some()
             }) =>
             {
-                CallWrites::Reentry
+                CallWrites::Invalidates(Write::Reentry)
+            }
+            _ if expr.is_some_and(crate::narrowing::writes_property) => {
+                CallWrites::Invalidates(Write::Properties)
             }
             _ => CallWrites::None,
         }
@@ -102,7 +107,7 @@ impl<'h> Solver<'h, '_> {
             .unwrap_or_default();
         match entry.call_writes(Some(expr)) {
             CallWrites::None => {}
-            CallWrites::Reentry => s.guards.reenter(&self.index.locals),
+            CallWrites::Invalidates(write) => write.invalidate(&mut s.guards, &self.index.locals),
             CallWrites::Body(id) => {
                 let view = self.index.view(self.instances[id].template);
                 self.invalidate_region(
@@ -173,8 +178,8 @@ impl<'h> Solver<'h, '_> {
                         .and_then(|id| self.inst_sites[id].get(site))
                         .copied()
                         .unwrap_or_default();
-                    if matches!(entry.call_writes(Some(expr)), CallWrites::Reentry) {
-                        write(Write::Reentry);
+                    if let CallWrites::Invalidates(effect) = entry.call_writes(Some(expr)) {
+                        write(effect);
                     }
                 }
             }
@@ -183,7 +188,7 @@ impl<'h> Solver<'h, '_> {
             for (_, entry) in self.inst_sites[inst].range(indexed.sites.clone()) {
                 match entry.call_writes(None) {
                     CallWrites::None => {}
-                    CallWrites::Reentry => write(Write::Reentry),
+                    CallWrites::Invalidates(effect) => write(effect),
                     CallWrites::Body(id) => {
                         let view = index.view(self.instances[id].template);
                         index.regions.of(

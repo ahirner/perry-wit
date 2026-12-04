@@ -96,6 +96,39 @@ struct Guard<'s> {
     killed: bool,
 }
 
+pub(crate) fn always_present(rhs: &Expr) -> bool {
+    matches!(
+        rhs,
+        Expr::New { .. }
+            | Expr::Object(_)
+            | Expr::Array(..)
+            | Expr::String(_)
+            | Expr::Bool(_)
+            | Expr::Number(_)
+            | Expr::Integer(_)
+            | Expr::FuncRef(_)
+            | Expr::Closure { .. }
+    )
+}
+
+pub(crate) fn writes_property(expr: &Expr) -> bool {
+    crate::hir_compat::member_assignment(expr).is_some()
+        || matches!(
+            expr,
+            Expr::PropertyUpdate { .. }
+                | Expr::Delete(_)
+                | Expr::ObjectAssign { .. }
+                | Expr::ObjectDefineProperty(..)
+                | Expr::ObjectDefineProperties(..)
+        )
+}
+
+impl Guard<'_> {
+    fn reads_property(&self) -> bool {
+        !self.path.1.is_empty() || matches!(self.fact, Fact::Tag(Discriminant::Tag, ..))
+    }
+}
+
 fn absence_test<'a>(
     op: CompareOp,
     left: &'a Expr,
@@ -318,24 +351,29 @@ impl<'s> Guards<'s> {
 
     /// End the guards on `local`, which is assigned or bound again.
     pub(crate) fn assign(&mut self, local: LocalId) {
-        self.invalidate(|id| id == local);
+        self.invalidate(|guard| guard.path.root() == local);
+    }
+
+    pub(crate) fn write_property(&mut self) {
+        self.invalidate(|guard| guard.reads_property());
     }
 
     pub(crate) fn reenter(&mut self, locals: &crate::hir_compat::Locals) {
         use crate::engine::types::LocalFlags;
-        self.invalidate(|id| {
-            locals.index(id).is_some_and(|i| {
-                let flags = locals.rows[i].flags;
-                flags.contains(LocalFlags::MODULE)
-                    || flags.contains(LocalFlags::CAPTURED)
-                    || flags.contains(LocalFlags::GLOBAL_SLOT)
-            })
+        self.invalidate(|guard| {
+            guard.reads_property()
+                || locals.index(guard.path.root()).is_some_and(|i| {
+                    let flags = locals.rows[i].flags;
+                    flags.contains(LocalFlags::MODULE)
+                        || flags.contains(LocalFlags::CAPTURED)
+                        || flags.contains(LocalFlags::GLOBAL_SLOT)
+                })
         });
     }
 
-    fn invalidate(&mut self, mut writes: impl FnMut(LocalId) -> bool) {
+    fn invalidate(&mut self, mut writes: impl FnMut(&Guard) -> bool) {
         for (index, guard) in self.stack.iter_mut().enumerate() {
-            if !guard.killed && writes(guard.path.root()) {
+            if !guard.killed && writes(guard) {
                 guard.killed = true;
                 self.kills.push(index);
             }
@@ -347,26 +385,9 @@ impl<'s> Guards<'s> {
         &mut self,
         local: LocalId,
         assignment: Option<Assignment>,
-        rhs: &Expr,
         literal: impl FnOnce() -> Option<&'s str>,
     ) {
         self.assign(local);
-        if assignment.is_some()
-            && matches!(
-                rhs,
-                Expr::New { .. }
-                    | Expr::Object(_)
-                    | Expr::Array(..)
-                    | Expr::String(_)
-                    | Expr::Bool(_)
-                    | Expr::Number(_)
-                    | Expr::Integer(_)
-                    | Expr::FuncRef(_)
-                    | Expr::Closure { .. }
-            )
-        {
-            self.push(Path::local(local), Fact::Excludes(Absence::Both));
-        }
         let fact = match assignment {
             Some(Assignment::TypeOf(tag)) => Fact::Tag(Discriminant::TypeOf, tag, true),
             Some(Assignment::LiteralTag) => {
@@ -375,6 +396,7 @@ impl<'s> Guards<'s> {
             }
             None => return,
         };
+        self.push(Path::local(local), Fact::Excludes(Absence::Both));
         self.push(Path::local(local), fact);
     }
 

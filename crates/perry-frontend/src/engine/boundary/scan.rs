@@ -349,6 +349,9 @@ impl<'h> ModuleIndex<'h> {
             | Expr::Update { .. } => {
                 self.events.push(((owner, site), expr));
             }
+            expr if crate::narrowing::writes_property(expr) => {
+                self.events.push(((owner, site), expr))
+            }
             Expr::New {
                 class_name,
                 byte_offset,

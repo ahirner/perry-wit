@@ -43,7 +43,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             let spec = &self.shapes.specialization;
             match site.call_writes(Some(expr)) {
                 CallWrites::None => {}
-                CallWrites::Reentry => self.variant_guards.reenter(&spec.instances.locals),
+                CallWrites::Invalidates(write) => {
+                    write.invalidate(&mut self.variant_guards, &spec.instances.locals)
+                }
                 CallWrites::Body(id) => {
                     if let Some(f) = self.signatures.solved.instance(id)?.source() {
                         let view = &spec.templates[f.template];
@@ -86,7 +88,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let value = self
                     .local_set(ctx, *id, rhs)
                     .map_err(|e| self.shapes.annotate_local(e, *id))?;
-                self.variant_guards.assigned(*id, Some(fact), rhs, || {
+                self.variant_guards.assigned(*id, Some(fact), || {
                     self.shapes
                         .specialization
                         .instances

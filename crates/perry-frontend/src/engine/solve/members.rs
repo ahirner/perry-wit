@@ -214,6 +214,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if !matches!(val_ty, Ty::VOID | Ty::NULL)
                     && structural.is_some_and(|ty| {
                         matches!(self.types.kind(ty), TyKind::Variant(_) | TyKind::Union(_))
+                            && (crate::narrowing::always_present(value)
+                                || self.types.strip_nullish(ty).1.is_none())
                     })
                 {
                     use crate::narrowing::Assignment;
@@ -231,9 +233,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(fact) = assignment {
             self.record_site(s.inst, expr, SiteResolution::Assignment(fact));
         }
-        s.guards.assigned(id, assignment, value, || {
-            self.index.expressions.literal_tag(value)
-        });
+        s.guards
+            .assigned(id, assignment, || self.index.expressions.literal_tag(value));
         Ok(val_ty)
     }
 

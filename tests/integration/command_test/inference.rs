@@ -125,10 +125,34 @@ async function resumed() {
     await Promise.resolve(0).then(() => writeShared());
     return typeof shared;
 }
-console.log(moduleBinding(7), captured(7, false), captured(7, true), exits("s", 1), exits("s", 0), exits(7, 0), cached(), await resumed());
+type Variant = { tag: "n"; val: number } | { tag: "s"; val: string };
+type Box = { item: Variant };
+const box: Box = { item: {tag: "n", val: 7} };
+function write(other: Box) { other.item = { tag: "s", val: "seven" }; }
+function indirect() {
+    if (box.item.tag === "n") {
+        write(box);
+        if (box.item.tag === "s") return box.item.val;
+    }
+    return "skipped";
+}
+function stored(inputs: number[], index: number, asText: boolean) {
+    let value: number | string | undefined;
+    if (asText) { value = "text"; }
+    else {
+        value = inputs[index];
+        if (typeof value === "number") return "number";
+    }
+    return typeof value;
+}
+console.log(stored([1], 9, false), stored([1], 0, false), stored([], 0, true));
+console.log(moduleBinding(7), captured(7, false), captured(7, true), exits("s", 1), exits("s", 0), exits(7, 0), cached(), await resumed(), indirect());
 "#).await?;
     assert!(run.ok, "{}", run.stderr);
-    assert_eq!(run.stdout, "13 10 10 4 3 number 2 string\n");
+    assert_eq!(
+        run.stdout,
+        "undefined number string\n13 10 10 4 3 number 2 string seven\n"
+    );
     Ok(())
 }
 
