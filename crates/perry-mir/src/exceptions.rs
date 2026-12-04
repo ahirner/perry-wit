@@ -21,6 +21,7 @@ use crate::attrs::{ErrorKind, ErrorStatuses};
 use crate::operation_schema::op_schema;
 use crate::signatures::{ResultType, Ty};
 use pliron::{
+    basic_block::BasicBlock,
     builtin::{
         attributes::IntegerAttr,
         op_interfaces::{IsTerminatorInterface, OneResultInterface},
@@ -199,4 +200,30 @@ pub(crate) fn is_handled(ctx: &Context, op: pliron::context::Ptr<Operation>) -> 
                     "perry_exit_only",
                 ))
                 .is_some_and(|flag| bool::from(flag.clone()))
+}
+
+/// End `block` with a branch to `handler`, passing the status, when the operation before it
+/// threw, and to `next` otherwise.
+pub fn branch_on_throw(
+    ctx: &mut Context,
+    block: Ptr<BasicBlock>,
+    handler: Ptr<BasicBlock>,
+    next: Ptr<BasicBlock>,
+) {
+    let caught = CaughtOp::new(ctx);
+    caught.get_operation().insert_at_back(block, ctx);
+    let status = caught.get_result(ctx);
+    let zero = crate::integer_constant(ctx, 32, 0);
+    zero.get_operation().insert_at_back(block, ctx);
+    let failed = crate::scalar::CompareOp::new(
+        ctx,
+        crate::attrs::CompareKind::Ne,
+        status,
+        zero.get_result(ctx),
+    );
+    failed.get_operation().insert_at_back(block, ctx);
+    let failed = failed.get_result(ctx);
+    crate::control::CondBrOp::new(ctx, failed, handler, vec![status], next, vec![])
+        .get_operation()
+        .insert_at_back(block, ctx);
 }

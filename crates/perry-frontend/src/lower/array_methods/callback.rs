@@ -59,7 +59,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Callback::Function(signature, prefix) => {
                 ensure_unsupported!(
-                    prefix.is_some() || !signature.is_async && signature.parameters().1.is_none(),
+                    prefix.is_some()
+                        || !signature.is_async && signature.parameters().rest.is_none(),
                     "array callbacks require synchronous functions without rest parameters"
                 );
                 let supplied = signature.supplied_values(usize::from(prefix.is_some()), arguments);

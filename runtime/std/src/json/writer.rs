@@ -25,7 +25,8 @@ pub(super) fn append_number(text: &mut Buffer, number: Number) {
 /// Append a JSON string literal, quotes included.
 pub(super) fn quote(text: &mut Buffer, bytes: &[u8]) {
     let prefix = perry_rt_sys::json::unescaped_prefix(bytes);
-    text.reserve(prefix.checked_add(2).expect("JSON string length overflow"));
+    // The prefix lies within a slice, so adding the quotes cannot overflow.
+    text.reserve(prefix + 2);
     let (out, _) = text.spare();
     // The reservation covers both quotes and the prefix. Input strings never alias the output.
     unsafe {
@@ -99,13 +100,10 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
                     }
                     ARRAY | OBJECT if stack.is_full() => return false,
                     kind @ (ARRAY | OBJECT) => {
-                        if kind == OBJECT {
-                            current = ordered_strings(current, false);
-                        }
                         text.push(if kind == ARRAY { b'[' } else { b'{' });
                         stack.push(Open {
                             node: current,
-                            next: word(current, 16),
+                            next: 0,
                             written: false,
                         });
                     }
@@ -117,26 +115,40 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
                 let Some(container) = stack.last_mut() else {
                     return true;
                 };
-                let object = word(container.node, 0) == OBJECT;
-                let mut member = container.next;
-                while object && member != 0 && omitted(node(member)) {
-                    member = word(node(member), 4);
-                }
-                if member == 0 {
+                let node = container.node;
+                let object = word(node, 0) == OBJECT;
+                let count = word(node, MEMBER_COUNT);
+                // Only enumerable string-keyed members with a serializable value are written.
+                let next = if object {
+                    (container.next..count).find_map(|index| {
+                        let member = perry_rt_sys::json::object::member(node, index)?;
+                        let entry = Entry::member(node, member);
+                        (entry.attributes & (member::ENUMERABLE | member::SYMBOL_KEY)
+                            == member::ENUMERABLE
+                            && !omitted(entry.data()))
+                        .then_some((index, Some((member, entry))))
+                    })
+                } else {
+                    (container.next < count).then_some((container.next, None))
+                };
+                let Some((next, member)) = next else {
                     text.push(if object { b'}' } else { b']' });
                     stack.pop();
                     continue;
-                }
+                };
                 if container.written {
                     text.push(b',');
                 }
-                if object {
-                    quote(text, string_bytes(pointer(node(member), 24)));
+                current = if let Some((member, entry)) = member {
+                    let key = perry_rt_sys::json::object::key(node, member);
+                    quote(text, string_bytes(key));
                     text.push(b':');
-                }
-                container.next = word(node(member), 4);
+                    entry.data()
+                } else {
+                    data(perry_rt_sys::json::object::element(node, next))
+                };
+                container.next = next + 1;
                 container.written = true;
-                current = data(node(member));
                 break;
             }
         }
@@ -148,8 +160,7 @@ pub(crate) extern "C" fn std_json_stringify(bits: u64, tag: i32, schema: *mut u8
     std_json_serialize(reflection::box_slot(bits, tag, schema))
 }
 
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_serialize(value: Json) -> *mut u8 {
+pub(crate) fn std_json_serialize(value: Json) -> *mut u8 {
     if omitted(value) {
         return core::ptr::null_mut();
     }

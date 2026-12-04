@@ -106,28 +106,15 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn mark_escaping_env(&mut self, ty: Ty) {
-        for ident in self.types.func_members(&ty) {
-            let tid = ident.template;
-            if ident.capture_owner.is_none()
-                && self.index.capture_free_templates.contains(tid.index())
-            {
-                continue;
-            }
-            if !self.facts.escaping.insert(tid.index()) {
-                continue;
-            }
-            self.facts.mark(Fact::Escape(tid));
-            for &cap_id in self.index.template_captures(tid) {
-                if let Some(lidx) = self.index.local_idx(cap_id) {
-                    let flags = self.index.locals.rows[lidx].flags;
-                    if !flags.contains(LocalFlags::MODULE)
-                        && flags.intersects(LocalFlags::BOXED_TRIGGER)
-                    {
-                        self.boxed_locals.insert(lidx.index());
-                    }
-                }
-            }
+        for identity in self.types.func_members(&ty) {
+            self.facts.escape(self.index, identity);
         }
+    }
+
+    /// Functions reachable through a dynamic value must be boxed at their definitions.
+    pub(super) fn make_dynamic(&mut self, ty: Ty) {
+        self.facts
+            .make_dynamic(self.types, self.index, &self.class_insts, ty);
     }
 
     pub(super) fn record_operand_use(&mut self, inst_id: InstanceId, expr: &Expr, c: OperandUse) {
@@ -282,6 +269,60 @@ impl<'h, 'a> Solver<'h, 'a> {
             Ty::DYNAMIC
         } else {
             ty
+        }
+    }
+}
+
+impl Facts {
+    fn escape(&mut self, index: &ModuleIndex<'_>, identity: FuncIdentity) {
+        let template = identity.template;
+        if identity.capture_owner.is_none()
+            && index.capture_free_templates.contains(template.index())
+            || !self.escaping.insert(template.index())
+        {
+            return;
+        }
+        self.mark(Fact::Escape(template));
+        for &id in index.template_captures(template) {
+            if let Some(local) = index.local_idx(id) {
+                let flags = index.locals.rows[local].flags;
+                if !flags.contains(LocalFlags::MODULE)
+                    && flags.intersects(LocalFlags::BOXED_TRIGGER)
+                {
+                    self.boxed_locals.insert(local.index());
+                }
+            }
+        }
+    }
+
+    fn make_dynamic(
+        &mut self,
+        types: &TypeTable,
+        index: &ModuleIndex<'_>,
+        classes: &IdxVec<ClassInstId, ClassInst>,
+        ty: Ty,
+    ) {
+        for &alternative in types.alternatives(&ty) {
+            let template = match types.kind(alternative) {
+                TyKind::Object { props, index: None } => {
+                    for field in types.object_slice(props) {
+                        self.make_dynamic(types, index, classes, field.ty);
+                    }
+                    continue;
+                }
+                TyKind::Func(identity) => {
+                    self.escape(index, identity);
+                    Some(identity.template)
+                }
+                TyKind::ClassInst(id) => index.class(classes[id].class).identity_template(),
+                TyKind::ClassConstructor(id) => index.class(id).identity_template(),
+                _ => continue,
+            };
+            if let Some(template) = template
+                && self.dynamic.insert(template.index())
+            {
+                self.mark(Fact::Dynamic(template));
+            }
         }
     }
 }

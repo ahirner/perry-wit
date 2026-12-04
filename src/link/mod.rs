@@ -114,7 +114,7 @@ pub(crate) fn link_helpers_with(
     for (index, &(module, name, ty)) in core.imports.iter().enumerate() {
         export_realloc |= canonical.import(module, name);
         if module == HELPER_MODULE {
-            helper_imports.push((index as u32, name, ty));
+            helper_imports.push((index as u32, (LibraryId::for_entry(name)?, name)));
         } else {
             old_to_new_func_index.insert(index as u32, external_imports.len() as u32);
             external_imports.push((Cow::Borrowed(module), Cow::Borrowed(name), ty));
@@ -141,11 +141,11 @@ pub(crate) fn link_helpers_with(
 
     let collectible = helper_imports
         .iter()
-        .any(|(_, name, _)| name.starts_with("perry_gc_") || name.starts_with("perry_roots_"));
+        .any(|(_, (_, name))| name.starts_with("perry_gc_") || name.starts_with("perry_roots_"));
 
     let weak = helper_imports
         .iter()
-        .any(|(_, name, _)| *name == "std_weak_new");
+        .any(|(_, (_, name))| *name == "std_weak_new");
 
     struct PreparedLibrary<'a> {
         id: LibraryId,
@@ -160,8 +160,8 @@ pub(crate) fn link_helpers_with(
 
     let mut pending = helper_imports
         .iter()
-        .map(|(_, entry, _)| Ok((LibraryId::for_entry(entry)?, *entry)))
-        .collect::<Result<BTreeSet<_>>>()?;
+        .map(|&(_, callee)| callee)
+        .collect::<BTreeSet<_>>();
     if export_realloc {
         pending.insert((LibraryId::Runtime, "perry_cabi_realloc"));
     }
@@ -243,14 +243,13 @@ pub(crate) fn link_helpers_with(
         }
         prep.reachable.extend(reachable);
     }
-    let mut prepared_libs: Vec<_> = selected.into_values().collect();
 
     let num_new_imported_funcs = external_imports.len() as u32;
     let num_core_defined_funcs = core.function_types.len() as u32;
     let mut new_functions = FunctionSection::new();
     let mut new_code = CodeSection::new();
     let mut traps_by_type = BTreeMap::new();
-    for prep in &mut prepared_libs {
+    for prep in selected.values_mut() {
         for &(old, ty) in &prep.stubs {
             let index = *traps_by_type.entry(ty).or_insert_with(|| {
                 let index = num_new_imported_funcs + new_functions.len();
@@ -287,7 +286,9 @@ pub(crate) fn link_helpers_with(
     }
 
     // Allocate memory and table placements for each linked library.
-    struct LibPlacement {
+    struct PlacedLibrary<'a> {
+        prep: PreparedLibrary<'a>,
+        folded: Option<data_relocations::RelocatedData<'static>>,
         memory_base: u32,
         table_base: u32,
     }
@@ -303,8 +304,8 @@ pub(crate) fn link_helpers_with(
         .map_or(0, |table| table.ty.initial);
     let mut current_table_size = u32::try_from(original_table_size)
         .map_err(|_| Diagnostic::internal("core table exceeds table32"))?;
-    let mut lib_placements = Vec::new();
-    for prep in &prepared_libs {
+    let mut libraries = Vec::with_capacity(selected.len());
+    for prep in selected.into_values() {
         let memory_base = helper_memory.place(&prep.lib, Some(&prep.reachable))?;
 
         let table_base = align_to(current_table_size, prep.lib.table_alignment)?;
@@ -312,7 +313,9 @@ pub(crate) fn link_helpers_with(
             .checked_add(prep.lib.table_size)
             .ok_or_else(|| Diagnostic::internal("helper table exceeds table32"))?;
 
-        lib_placements.push(LibPlacement {
+        libraries.push(PlacedLibrary {
+            prep,
+            folded: None,
             memory_base,
             table_base,
         });
@@ -322,21 +325,11 @@ pub(crate) fn link_helpers_with(
     let stack_global_index = core.globals.as_ref().map_or(0, |section| section.count());
     let stack_top = helper_memory.stack_top()?;
 
-    let folded: Vec<_> = prepared_libs
-        .iter()
-        .zip(&lib_placements)
-        .map(|(prep, placement)| {
-            data_relocations::fold(
-                &prep.lib,
-                placement.memory_base,
-                placement.table_base,
-                stack_top,
-            )
-        })
-        .collect();
-
-    for (prep, folded) in prepared_libs.iter_mut().zip(&folded) {
-        if let Some(folded) = folded {
+    for placed in &mut libraries {
+        let prep = &mut placed.prep;
+        placed.folded =
+            data_relocations::fold(&prep.lib, placed.memory_base, placed.table_base, stack_top);
+        if let Some(folded) = &placed.folded {
             prep.reachable = prep.lib.reachable(
                 prep.entries.iter().copied(),
                 &folded.functions,
@@ -345,12 +338,12 @@ pub(crate) fn link_helpers_with(
         }
     }
 
-    // 4. Assign indices to the selected library functions.
+    // Assign indices to the selected library functions.
     let mut current_helper_func_idx = helper_func_start_idx;
     let mut entry_index = BTreeMap::<(LibraryId, &str), u32>::new();
-    for prep in &mut prepared_libs {
+    for PlacedLibrary { prep, .. } in &mut libraries {
         let imported = prep.lib.module.imports.len() as u32;
-        for &orig in prep.reachable.iter().filter(|&&orig| orig >= imported) {
+        for &orig in prep.reachable.range(imported..) {
             prep.helper_defined_indices
                 .insert(orig, current_helper_func_idx);
             current_helper_func_idx += 1;
@@ -367,20 +360,20 @@ pub(crate) fn link_helpers_with(
                 .copied()
                 .ok_or_else(|| internal!("missing assigned index for helper entry {entry}"))?;
             entry_index.insert((prep.id, *entry), new_idx);
-            for (old_h_idx, h_name, _) in &helper_imports {
-                if h_name == entry {
-                    old_to_new_func_index.insert(*old_h_idx, new_idx);
-                }
-            }
         }
     }
-    // Calls between libraries.
-    for prep in &mut prepared_libs {
+    let resolve_entry = |callee: (LibraryId, &str)| {
+        entry_index
+            .get(&callee)
+            .copied()
+            .ok_or_else(|| internal!("missing assigned index for helper entry {}", callee.1))
+    };
+    for (old, callee) in helper_imports {
+        old_to_new_func_index.insert(old, resolve_entry(callee)?);
+    }
+    for PlacedLibrary { prep, .. } in &mut libraries {
         for &(orig, callee) in &prep.helper_calls {
-            let target = entry_index
-                .get(&callee)
-                .copied()
-                .ok_or_else(|| internal!("missing assigned index for helper entry {}", callee.1))?;
+            let target = resolve_entry(callee)?;
             prep.helper_defined_indices.insert(orig, target);
         }
     }
@@ -398,7 +391,8 @@ pub(crate) fn link_helpers_with(
             },
         },
     )?;
-    for (prep, placement) in prepared_libs.iter_mut().zip(&lib_placements) {
+    for placed in &mut libraries {
+        let prep = &mut placed.prep;
         let mut relocation = Relocations {
             functions: &prep.helper_defined_indices,
             globals: &prep.lib.globals,
@@ -407,9 +401,9 @@ pub(crate) fn link_helpers_with(
                 mapped: &mut prep.type_indices,
                 output: &mut signatures,
             },
-            memory_base: placement.memory_base,
+            memory_base: placed.memory_base,
             stack_global: stack_global_index,
-            table_base: placement.table_base,
+            table_base: placed.table_base,
             heap_base: stack_top,
         };
         let imported = prep.lib.module.imports.len() as u32;
@@ -427,7 +421,7 @@ pub(crate) fn link_helpers_with(
 
     // Library initialization
     let mut helper_inits = Vec::new();
-    for (prep, folded) in prepared_libs.iter().zip(&folded) {
+    for PlacedLibrary { prep, folded, .. } in &libraries {
         for orig in prep.lib.initializers() {
             if folded
                 .as_ref()
@@ -443,27 +437,31 @@ pub(crate) fn link_helpers_with(
         }
     }
 
-    let init_func_idx = if !helper_inits.is_empty() {
+    let core_start = core
+        .start
+        .map(|index| {
+            old_to_new_func_index
+                .get(&index)
+                .copied()
+                .ok_or_else(|| internal!("unmapped core start function {index}"))
+        })
+        .transpose()?;
+    let start_function = if !helper_inits.is_empty() {
         let empty_ty_idx = signatures.intern(&wasm_encoder::FuncType::new([], []));
         new_functions.function(empty_ty_idx);
         let mut init_fn = wasm_encoder::Function::new(vec![]);
         for &fn_idx in &helper_inits {
             init_fn.instruction(&wasm_encoder::Instruction::Call(fn_idx));
         }
-        if let Some(start_func) = core.start {
-            let new_start_func = old_to_new_func_index
-                .get(&start_func)
-                .copied()
-                .unwrap_or(start_func);
-            init_fn.instruction(&wasm_encoder::Instruction::Call(new_start_func));
-            core.start = None;
+        if let Some(start) = core_start {
+            init_fn.instruction(&wasm_encoder::Instruction::Call(start));
         }
         init_fn.instruction(&wasm_encoder::Instruction::End);
         new_code.function(&init_fn);
         let total_funcs = external_imports.len() as u32 + new_functions.len();
         Some(total_funcs - 1)
     } else {
-        None
+        core_start
     };
 
     let mut core_reloc = CoreRelocations {
@@ -474,7 +472,6 @@ pub(crate) fn link_helpers_with(
             output: &mut signatures,
         },
     };
-
     let mut new_imports = ImportSection::new();
     for (module_name, field_name, ty_idx) in &external_imports {
         new_imports.import(
@@ -566,7 +563,7 @@ pub(crate) fn link_helpers_with(
         new_exports.export(
             "cabi_realloc",
             ExportKind::Func,
-            entry_index[&(LibraryId::Runtime, "perry_cabi_realloc")],
+            resolve_entry((LibraryId::Runtime, "perry_cabi_realloc"))?,
         );
     }
     // Elements
@@ -576,12 +573,13 @@ pub(crate) fn link_helpers_with(
             .parse_element_section(&mut new_elems, elements)
             .map_err(wasm_err)?;
     }
-    for (prep, placement) in prepared_libs.iter().zip(lib_placements.iter()) {
+    for placed in &libraries {
+        let prep = &placed.prep;
         for &(slot, orig_func) in &prep.lib.elements {
             if let Some(&target) = prep.helper_defined_indices.get(&orig_func) {
                 new_elems.active(
                     Some(0),
-                    &ConstExpr::i32_const((placement.table_base + slot) as i32),
+                    &ConstExpr::i32_const((placed.table_base + slot) as i32),
                     wasm_encoder::Elements::Functions(std::borrow::Cow::Owned(vec![target])),
                 );
             }
@@ -593,6 +591,8 @@ pub(crate) fn link_helpers_with(
     if let Some(data) = core.data.take() {
         for (index, segment) in data.into_iter().enumerate() {
             let segment = segment.map_err(wasm_err)?;
+            // Only the first segment drops its zero runs: a later one may overwrite earlier
+            // bytes, and a segment past the initial memory must keep its out-of-bounds trap.
             if index == 0
                 && core.data_count.is_none()
                 && let wasmparser::DataKind::Active {
@@ -615,16 +615,16 @@ pub(crate) fn link_helpers_with(
                 .map_err(wasm_err)?;
         }
     }
-    for ((prep, placement), folded) in prepared_libs.iter().zip(&lib_placements).zip(&folded) {
+    for placed in &libraries {
         let mut append = |offset: u32, contents: &[u8]| {
-            initialized_data(&mut new_data, placement.memory_base + offset, contents)
+            initialized_data(&mut new_data, placed.memory_base + offset, contents)
         };
-        if let Some(folded) = folded {
+        if let Some(folded) = &placed.folded {
             for (offset, contents) in &folded.segments {
                 append(*offset, contents);
             }
         } else {
-            for &(offset, contents) in &prep.lib.data {
+            for &(offset, contents) in &placed.prep.lib.data {
                 append(offset, contents);
             }
         }
@@ -648,10 +648,7 @@ pub(crate) fn link_helpers_with(
         module.section(&new_globs);
     }
     module.section(&new_exports);
-    if let Some(start) = init_func_idx.or_else(|| {
-        core.start
-            .map(|i| old_to_new_func_index.get(&i).copied().unwrap_or(i))
-    }) {
+    if let Some(start) = start_function {
         module.section(&wasm_encoder::StartSection {
             function_index: start,
         });
@@ -687,7 +684,7 @@ pub(crate) fn link_helpers_with(
             }
         }
     }
-    for prep in &prepared_libs {
+    for PlacedLibrary { prep, .. } in &libraries {
         for (&original, &index) in &prep.helper_defined_indices {
             if original >= prep.lib.module.imports.len() as u32 {
                 functions.insert(index, Cow::Owned(format!("{:?}::{original}", prep.id)));
@@ -728,7 +725,7 @@ fn initialized_data(section: &mut wasm_encoder::DataSection, base: u32, contents
 const ZERO_RUN_SPLIT: usize = 8;
 
 /// Offsets and bytes of `contents` without its leading and trailing zeros, split at zero runs
-/// longer than [ZERO_RUN_SPLIT]. Library data lands in fresh linear memory, which is zeroed.
+/// longer than [ZERO_RUN_SPLIT]. Data that lands first in fresh linear memory needs no zeros.
 fn nonzero_runs(contents: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
     let mut positions = contents
         .iter()

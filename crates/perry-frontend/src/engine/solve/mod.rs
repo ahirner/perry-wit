@@ -1,6 +1,7 @@
 //! Worklist monomorphization and storage-join solver over dense indices.
 use crate::source::{Arguments, MemberKind, SourceCall, SourceModule};
 mod array_layouts;
+mod arrays;
 mod callbacks;
 mod calls;
 mod escape;
@@ -239,7 +240,6 @@ struct Solver<'h, 'a> {
     inst_superseded: BitSet,
     collapsed_closures: BitSet,
 
-    boxed_locals: BitSet,
     dict_reads: BitSet,
     class_insts: IdxVec<ClassInstId, ClassInst>,
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
@@ -338,7 +338,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             inst_superseded: BitSet::default(),
             collapsed_closures: BitSet::default(),
 
-            boxed_locals: BitSet::default(),
             dict_reads: BitSet::default(),
             class_insts: IdxVec::default(),
             class_index: HashMap::with_capacity(16),

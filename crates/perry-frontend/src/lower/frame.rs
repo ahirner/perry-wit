@@ -28,6 +28,14 @@ impl<'s> Frame<'s> {
             return_to: None,
         }
     }
+    /// The environment of the class whose code is being lowered.
+    pub(super) fn class_env(&self) -> Result<Value> {
+        let (_, env) = self
+            .class_environment
+            .ok_or_else(|| internal!("missing class environment"))?;
+        Ok(env)
+    }
+
     pub(super) fn pattern(&self, expr: &Expr) -> Option<PatternIterator> {
         let Expr::LocalGet(id) = expr else {
             return None;

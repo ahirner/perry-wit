@@ -9,7 +9,6 @@ struct Frame {
     parent: *mut Frame,
     value: *mut u8,
     keys: *mut u8,
-    member: *mut u8,
     index: u32,
     length: u32,
     array: bool,
@@ -31,15 +30,12 @@ fn key_at(keys: *mut u8, index: u32) -> *mut u8 {
     unsafe { pointer(pointer(keys, array::DATA as usize), index as usize * 8) }
 }
 
-fn next_member(value: *mut u8, member: &mut *mut u8, key: &[u8]) -> *mut u8 {
+/// The member at `index` of an array, or named `key` otherwise.
+fn member_at(value: *mut u8, index: u32, key: &[u8]) -> *mut u8 {
     if tag(value) == ARRAY {
-        let item = *member;
-        if !item.is_null() {
-            *member = unsafe { pointer(item, 4) };
-        }
-        member_value(item)
+        member_value(unsafe { perry_rt_sys::json::object::element(value, index) })
     } else {
-        properties::read(value, Key::String(key), false)
+        properties::read(value, Key::String(key).into(), false)
     }
 }
 
@@ -49,13 +45,8 @@ fn property_list(value: *mut u8) -> *mut u8 {
     };
     let mut keys = crate::runtime::ReferenceArray::with_capacity(length);
     unsafe {
-        let mut member = if word(value, 0) == ARRAY {
-            pointer(value, 16)
-        } else {
-            null_mut()
-        };
         for index in 0..length {
-            let item = next_member(value, &mut member, index_digits(index, &mut [0; 66]));
+            let item = member_at(value, index, index_digits(index, &mut [0; 66]));
             if item.is_null() || !matches!(word(item, 0), STRING | NUMBER | INT64 | UINT64) {
                 continue;
             }
@@ -154,17 +145,12 @@ pub(crate) extern "C" fn std_json_replacer_next(state: &mut Traversal, value: *m
                 } else {
                     std_json_keys(value)
                 };
-                let frame = perry_rt_sys::object!(Frame; parent, value, keys, member);
+                let frame = perry_rt_sys::object!(Frame; parent, value, keys);
                 frame.write(Frame {
                     parent: state.frame,
                     value,
                     keys,
                     index: 0,
-                    member: if word(value, 0) == ARRAY {
-                        pointer(value, 16)
-                    } else {
-                        null_mut()
-                    },
                     length: length.unwrap_or_else(|| word(keys, array::LEN as usize)),
                     array: length.is_some(),
                     written: false,
@@ -182,12 +168,8 @@ pub(crate) extern "C" fn std_json_replacer_next(state: &mut Traversal, value: *m
                 } else {
                     key_at(frame.keys, frame.index)
                 };
+                state.value = member_at(frame.value, frame.index, crate::runtime::bytes(state.key));
                 frame.index += 1;
-                state.value = next_member(
-                    frame.value,
-                    &mut frame.member,
-                    crate::runtime::bytes(state.key),
-                );
                 return 1;
             }
             state.text.push(if frame.array { b']' } else { b'}' });

@@ -32,12 +32,13 @@ pub(crate) fn analyses<'a>(
 ) -> Result<(Ref<'a, ProgramFacts>, RefMut<'a, DomInfo>)> {
     manager.compute_analysis::<ProgramFacts>(root, ctx)?;
     manager.compute_analysis::<DomInfo>(root, ctx)?;
-    Ok((
-        manager.try_get_analysis(root).expect("computed facts"),
-        manager
-            .try_get_analysis_mut(root)
-            .expect("computed dominance"),
-    ))
+    let (Some(facts), Some(dominance)) = (
+        manager.try_get_analysis(root),
+        manager.try_get_analysis_mut(root),
+    ) else {
+        panic!("analyses computed above");
+    };
+    Ok((facts, dominance))
 }
 
 /// `smaller < larger` (`strict`) or `smaller <= larger` in `target`, a branch successor

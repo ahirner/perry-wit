@@ -149,6 +149,18 @@ pub unsafe fn alloc_shaped(size: u32, shape: &'static [u32]) -> *mut u8 {
     unsafe { imports::perry_alloc_shaped(size, shape.as_ptr()) }
 }
 
+/// [alloc_shaped], zeroed in task regions too.
+///
+/// # Safety
+/// As [alloc_shaped].
+pub unsafe fn alloc_zeroed(size: u32, shape: &'static [u32]) -> *mut u8 {
+    unsafe {
+        let block = alloc_shaped(size, shape);
+        core::ptr::write_bytes(block, 0, size as usize);
+        block
+    }
+}
+
 /// Allocate a runtime-library object, tracing the listed pointer or Buffer fields.
 #[macro_export]
 macro_rules! object {
@@ -330,13 +342,6 @@ pub fn raise_string(kind: u32, message: *mut u8) {
     unsafe { imports::perry_raise(kind, message) }
 }
 
-/// Take and clear the pending runtime status when returning it directly to compiled code.
-#[allow(unused_unsafe)]
-pub fn take_status() -> u32 {
-    // SAFETY: the runtime owns the current task's status.
-    unsafe { imports::perry_status() }
-}
-
 /// Format `value` into `output` according to ECMAScript `Number::toString`, returning the byte length.
 pub fn number_format(value: f64, output: &mut [u8; 40]) -> usize {
     // SAFETY: the number helper writes at most 40 bytes.
@@ -400,10 +405,12 @@ pub fn reject_with(promise: *mut u8, kind: u32, message: *mut u8) {
     }
 }
 
+/// Mark element `index` of a live array a hole, extending the array with holes through it.
+///
 /// # Safety
-/// The index is within a live array with this element representation.
-pub unsafe fn array_hole(array: *mut u8, index: u32, elements: u32) {
-    unsafe { imports::perry_array_hole(array, index, elements) }
+/// `array` is a live array whose element representation `references` names.
+pub unsafe fn array_hole(array: *mut u8, index: u32, references: u32) {
+    unsafe { imports::perry_array_hole(array, index, references) }
 }
 
 /// An exclusively owned dense array of guest references, traced through its live storage.
@@ -689,31 +696,16 @@ pub fn reject_native(
     location_key: &str,
     location: &[u8],
 ) {
-    #[inline(never)]
-    fn string(bytes: &[u8]) -> *mut u8 {
-        let data = alloc(bytes.len() as u32);
-        let node = json::new_node(json::kind::STRING);
-        unsafe {
-            ptr::copy_nonoverlapping(bytes.as_ptr(), data, bytes.len());
-            json::set_word(node, 8, data as usize as u32);
-            json::set_word(node, 12, bytes.len() as u32);
-            json::set_word(node, 16, scalars_length(bytes));
-        }
-        node
-    }
-    let cause = json::new_node(json::kind::OBJECT);
-    for (key, value) in [
-        ("code", code.as_bytes()),
-        ("category", category.as_bytes()),
-        (location_key, location),
-    ] {
-        let member = string(value);
-        let key = json::address(string(key.as_bytes()));
-        unsafe {
-            json::set_word(member, json::KEY, key);
-            json::link_child(cause, member);
-        }
-    }
+    // A string is its own JSON string node.
+    let member = |key: &str, value: &[u8]| (from_bytes(key.as_bytes()), from_bytes(value));
+    // SAFETY: distinct fresh keys, none an array index.
+    let cause = unsafe {
+        json::object::literal([
+            member("code", code.as_bytes()),
+            member("category", category.as_bytes()),
+            member(location_key, location),
+        ])
+    };
     unsafe {
         imports::perry_raise_with_cause(kind, message, cause);
         imports::perry_status();

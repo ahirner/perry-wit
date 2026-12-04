@@ -117,8 +117,7 @@ impl ParseStringifySite {
         }
         let source_ty = stringify_op.deref(ctx).get_operand(0).get_type(ctx);
         // Stringification throws on a cycle; its result is undefined only for an absent value.
-        let stringify_throws =
-            crate::may_throw(ctx, stringify_op) && may_be_cyclic(ctx, source_ty, &mut Vec::new());
+        let stringify_throws = crate::may_throw(ctx, stringify_op) && may_be_cyclic(ctx, source_ty);
         let unwrap_throws = unwrap_op.is_some_and(|unwrap| crate::may_throw(ctx, unwrap))
             && (absence(ctx, source_ty).is_some()
                 || source_ty.deref(ctx).is::<crate::types::JsonType>());
@@ -133,21 +132,14 @@ impl ParseStringifySite {
     }
 }
 
-/// Whether a `ty` value may reach itself. `path` holds the enclosing types; a JSON value or a
-/// type without a JSON schema may.
-fn may_be_cyclic(ctx: &Context, ty: TypeHandle, path: &mut Vec<TypeHandle>) -> bool {
-    let ty = present_type(ctx, ty);
-    if path.contains(&ty) {
-        return true;
-    }
-    if matches!(JsonSchema::of(ctx, ty), None | Some(JsonSchema::Value)) {
-        return true;
-    }
-    path.push(ty);
-    let cyclic = crate::types::type_children(&*ty.deref(ctx))
-        .is_none_or(|mut children| children.any(|child| may_be_cyclic(ctx, child, path)));
-    path.pop();
-    cyclic
+/// Whether a `ty` value may reach itself. A JSON value or a type without a JSON schema may.
+fn may_be_cyclic(ctx: &Context, ty: TypeHandle) -> bool {
+    let leaf = |ty| {
+        let ty = present_type(ctx, ty);
+        let opaque = matches!(JsonSchema::of(ctx, ty), None | Some(JsonSchema::Value));
+        (ty, opaque.then_some(true))
+    };
+    crate::types::reaches_cycle(ctx, ty, &leaf, &mut Vec::new(), &mut Default::default())
 }
 
 fn is_unary(ctx: &Context, op: Ptr<Operation>) -> bool {
@@ -566,7 +558,7 @@ mod tests {
         assert!(JsonCopyPlan::analyze(ctx, (node, node)).is_some());
         let leaves = ArrayType::get(ctx, leaf).into();
         for (ty, cyclic) in [(leaf, false), (leaves, false), (node, true), (next, true)] {
-            assert_eq!(may_be_cyclic(ctx, ty, &mut Vec::new()), cyclic);
+            assert_eq!(may_be_cyclic(ctx, ty), cyclic);
         }
         Ok(())
     }

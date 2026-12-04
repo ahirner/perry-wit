@@ -1,23 +1,8 @@
-//! `Record<K, V>` dictionaries and closed records: `Object.*`, `Array.isArray`, `in`, `delete`.
+//! `Record<K, V>` dictionaries and closed records: `Object.*`, `in`, `delete`.
 
 use super::*;
 
 impl<'s> FunctionBuilder<'s, '_> {
-    /// A read of an optional that admits `undefined`, normalized to the type's `undefined`.
-    pub(crate) fn normalize_optional_read(
-        &mut self,
-        ctx: &mut Context,
-        val: Value,
-    ) -> Result<Value> {
-        let ty = val.get_type(ctx);
-        if optional_value(ctx, ty).is_some() && admits_undefined(ctx, ty) {
-            let is_undef = self.emit_value(IsUndefinedOp::new(ctx, val), ctx);
-            let undef = self.emit_value(UndefinedOp::with_type(ctx, ty), ctx);
-            return self.choose(ctx, ty, is_undef, |_, _| Ok(undef), |_, _| Ok(val));
-        }
-        Ok(val)
-    }
-
     /// Lower an object literal `{ k1: v1, ... }` when expected type is `Record<K, V>`.
     pub(crate) fn dict_literal(
         &mut self,
@@ -148,7 +133,6 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let key = self.expression(ctx, prop_expr)?;
         let object = self.defined_operand(ctx, obj_expr)?;
-        let object = self.fit(ctx, object, JsonType::get(ctx).into())?;
         let inherited = self.boolean(ctx, true);
         Ok(self.intrinsic(
             ctx,

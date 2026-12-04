@@ -1,5 +1,5 @@
 //! Collector behaviour of compiled core modules: reclamation, forced collection with
-//! poisoning, retained roots across suspension, and allocation and root-publication counts.
+//! poisoning, retained roots across suspension, and allocation and root-slot counts.
 use crate::core_program::{Counter, Program};
 
 mod arrays;
@@ -454,7 +454,7 @@ export function run(n: number) {
 }
 
 #[test]
-fn allocation_free_calls_do_not_collect_or_publish_roots() {
+fn allocation_free_calls_do_not_collect_or_reserve_root_slots() {
     let mut program = Program::checked(
         r#"
 function leaf(n: number) { if (n < 0) return -n; return n + 1; }
@@ -473,7 +473,7 @@ export function run(n: number) {
         (Counter::Allocations, 0),
         (Counter::Collections, 1),
         (Counter::Roots, 0),
-        (Counter::RootPublications, 0),
+        (Counter::RootSlots, 0),
     ] {
         assert_eq!(program.counter(counter), expected, "{counter:?}");
     }
@@ -608,7 +608,7 @@ export function promoted(n: number) {
 }
 
 #[test]
-fn atomic_helpers_publish_roots_only_when_collection_is_due() {
+fn atomic_helpers_reserve_root_slots_once_per_activation() {
     let wasm = perry_wit::compiler::compile_core_with_memory_checks(
         r#"
 export function run(n: number) {
@@ -629,15 +629,12 @@ export function run(n: number) {
         let mut program = Program::from_wasm(wasm.clone());
         program.stress_collection(stress);
         assert_eq!(program.number("run", 30.0), 80.0);
-        let published = program.counter(Counter::RootPublications);
-        if stress {
-            assert!(
-                published > 30,
-                "forced safe points must retain roots: {published}"
-            );
-        } else {
-            assert!(published < 20, "unnecessary root publications: {published}");
-        }
+        // The loop's references keep frame slots reserved once, forced collections or not.
+        let reserved = program.counter(Counter::RootSlots);
+        assert!(
+            reserved < 8,
+            "root slots reserved per iteration: {reserved}"
+        );
         assert_eq!(program.counter(Counter::Roots), 0);
     }
 }

@@ -277,7 +277,7 @@ impl Verify for ImportFuncOp {
     }
 }
 
-/// The signature of a callable symbol (a `builtin.func` or a [ImportFuncOp]) visible from `op`.
+/// The signature of callable `symbol` (a `builtin.func` or an [ImportFuncOp]).
 fn callee_type(ctx: &Context, symbol: Ptr<Operation>) -> Option<TypedHandle<FunctionType>> {
     let ty = match Operation::get_op::<FuncOp>(symbol, ctx) {
         Some(function) => function.get_type(ctx),

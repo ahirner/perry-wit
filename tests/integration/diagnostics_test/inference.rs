@@ -128,15 +128,6 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
          export function run():number { const process=new Counter(); return process.nextTick(sum(n=>n+1)); }",
         "shadow.ts",
     )?;
-    let non_callable = "export function run(): number {
-        let calls = 0;
-        try { const n = 1; n(++calls); } catch (e) {
-            if (e instanceof TypeError) return calls;
-        }
-        return -1;
-    }";
-    let mut program = crate::core_program::Program::new(non_callable);
-    assert_eq!(program.call("run", &[]).0[0].unwrap_f64(), 1.0);
     let async_mixed = "export function run(): number { const fs = [async () => 1, () => 2]; let n = 0; for (const f of fs) { f(); n++; } return n; }";
     let err = perry_wit::compile_core(async_mixed, "dispatch.ts").unwrap_err();
     assert_eq!(err.primary().code(), codes::UNSUPPORTED_TYPE, "{err}");

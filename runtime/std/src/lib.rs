@@ -1,5 +1,5 @@
-//! Built-ins of compiled programs beyond the core runtime: ECMAScript string methods,
-//! `Uint8Array` with `TextEncoder`/`TextDecoder`, `JSON` and randomness.
+//! Built-ins of compiled programs beyond the core runtime: dynamic values and their property
+//! reflection (`JSON`), exceptions, BigInt, number formatting, weak collections and randomness.
 //!
 //! Compiled as a position-independent standard library over imported linear memory: the linker
 //! includes reachable `std_*` exports on demand and resolves core runtime calls through

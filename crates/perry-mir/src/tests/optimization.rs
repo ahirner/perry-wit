@@ -45,7 +45,7 @@ fn dce_removes_unused_allocation_and_reads() -> Result<()> {
         &single_block(
             "p = perry.alloc Unassigned (v, v) : perry.record <Point { x: builtin.fp64, y: builtin.fp64 }>; x = perry.field_get p.\"x\" : builtin.fp64; s = perry.binary Add x, v : builtin.fp64;\n\
              absolute = perry.intrinsic MathAbs (s) : builtin.fp64;\n\
-             json = perry.intrinsic JsonFromNumber (absolute) : perry.json;",
+             sign = perry.intrinsic MathSign (absolute) : builtin.fp64;",
         ),
     );
     assert_eq!(dce(module, ctx)?, IRStatus::Changed);

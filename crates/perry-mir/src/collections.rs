@@ -1,7 +1,8 @@
 //! Typed arrays with independent element presence, and UTF-8 strings.
 //!
 //! Lengths are signless `i32`. Reads and writes take ECMAScript numbers as indices: out-of-bounds
-//! reads yield `undefined` and writes past `length` leave holes.
+//! reads yield `undefined`, writes past `length` leave holes, and writes at an index that is no
+//! array index throw `RangeError`.
 //! Range analysis narrows indices to `i32` and elides bounds checks where ranges are proven.
 use crate::operation_schema::op_schema;
 use crate::signatures::{OutputContract, ResultType, Signature, Ty};
@@ -138,7 +139,8 @@ op_schema! {
 }
 
 op_schema! {
-    /// Write an indexed element, extending the array with holes up to the destination.
+    /// Write an indexed element, extending the array with holes up to the destination; an index
+    /// that is no array index throws `RangeError`.
     pub ArraySetOp(array, index, value) -> infallible;
     name = "perry.array_set";
     format = "$0 `[` $1 `] = ` $2";
@@ -285,9 +287,13 @@ op_schema! {
 }
 
 impl JsonBoxOp {
-    pub fn string_literal(&self, ctx: &Context) -> Option<StringConstOp> {
-        let input = self.get_operation().deref(ctx).operands().next()?;
-        Operation::get_op::<StringConstOp>(input.defining_op()?, ctx)
+    /// Whether the boxed value is a string, whose header is its JSON node.
+    pub fn boxes_string(&self, ctx: &Context) -> bool {
+        self.get_operation()
+            .deref(ctx)
+            .operands()
+            .next()
+            .is_some_and(|input| input.get_type(ctx).deref(ctx).is::<StringType>())
     }
 }
 

@@ -160,27 +160,31 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .collect(),
             )?,
         };
-        let mut slots = vec![None; record.deref(ctx).fields().to_diag(ctx)?.len()];
+        // Each field's type with the value written to it, if any.
+        let mut slots: Vec<(TypeHandle, Option<Value>)> =
+            (record.deref(ctx).fields().to_diag(ctx)?)
+                .iter()
+                .map(|&(_, ty)| (ty, None))
+                .collect();
         let mut order = Vec::with_capacity(values.len());
         for (name, value) in values {
-            let (i, ty) = record
+            let (i, slot) = record
                 .deref(ctx)
                 .field(name)
+                .and_then(|(i, _)| Some((i, slots.get_mut(i)?)))
                 .ok_or_else(|| internal!("missing field {name}"))?;
-            slots[i] = Some(
-                self.fit(ctx, value, ty)
+            slot.1 = Some(
+                self.fit(ctx, value, slot.0)
                     .map_err(|err| err.with_note(format!("in record field '{name}'")))?,
             );
             order.push(i as u32);
         }
         let slots = slots
             .into_iter()
-            .enumerate()
-            .map(|(i, slot)| {
-                let ty = record.deref(ctx).fields().to_diag(ctx)?[i].1;
-                Ok(slot.unwrap_or_else(|| self.emit_value(OmittedOp::with_type(ctx, ty), ctx)))
+            .map(|(ty, slot)| {
+                slot.unwrap_or_else(|| self.emit_value(OmittedOp::with_type(ctx, ty), ctx))
             })
-            .collect::<Result<_>>()?;
+            .collect();
         Ok(self.emit_value(AllocOp::ordered(ctx, record, slots, order), ctx))
     }
 

@@ -4,7 +4,7 @@ name = "perry-std"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Built-ins (strings, Uint8Array, JSON, random) linked into perry-wit components on demand"
+description = "Built-ins (dynamic values, BigInt, weak collections, random) linked into perry-wit components on demand"
 
 [features]
 bigint = []

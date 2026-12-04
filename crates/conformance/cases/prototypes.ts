@@ -227,3 +227,9 @@ console.log(JSON.stringify(indexed));
 let widened: any = 0;
 for (let i = 0; i < 3; i++) widened = { a: i, b: widened };
 console.log(JSON.stringify(widened));
+let reset: any[] = [];
+for (let round = 0; round < 3; round++) {
+  reset.push({ round });
+  if (round === 1) reset = [];
+}
+console.log(JSON.stringify(reset));

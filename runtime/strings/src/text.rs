@@ -3,7 +3,7 @@ mod normalize;
 pub(crate) mod pattern;
 use crate::runtime::{bytes, from_static, scalars_length};
 
-pub(crate) use perry_rt_sys::number::{integer, relative};
+use perry_rt_sys::number::{integer, relative};
 
 fn clamp(value: f64, len: u64) -> u64 {
     integer(value).clamp(0, len as i64) as u64
@@ -20,7 +20,8 @@ pub(crate) fn view(string: *mut u8) -> View {
     // SAFETY: compiled code passes strings of valid UTF-8.
     let bytes = unsafe { bytes(string) };
     let text = unsafe { core::str::from_utf8_unchecked(bytes) };
-    let scalars = u64::from(unsafe { *(string.add(4) as *const u32) });
+    let scalars =
+        u64::from(unsafe { (*string.cast::<perry_rt_sys::layout::string::Header>()).scalars });
     View {
         string,
         text,
@@ -440,16 +441,9 @@ pub(crate) extern "C" fn std_string_repeat(string: *mut u8, count: f64) -> *mut 
 }
 
 use perry_rt_sys::layout::string::Header as AsciiString;
-static mut ASCII_STRINGS: [AsciiString; 128] = [AsciiString {
-    len: 0,
-    scalars: 0,
-    data: core::ptr::null_mut(),
-    buffer: core::ptr::null_mut(),
-    owner: core::ptr::null_mut(),
-    offset: 0,
-    cursor_scalar: 0,
-    cursor_byte: 0,
-}; 128];
+/// Zeroed, so it takes no data, until the first read fills it.
+// SAFETY: all-zero bytes are a valid header of null pointers and zero counts.
+static mut ASCII_STRINGS: [AsciiString; 128] = unsafe { core::mem::zeroed() };
 
 /// Static ASCII headers used by compiled character reads.
 #[unsafe(no_mangle)]
@@ -461,16 +455,16 @@ pub(crate) extern "C" fn std_ascii_strings() -> *const u8 {
             while index < 128 {
                 let entry = base.add(index);
                 let byte_ptr = (&raw mut (*entry).cursor_byte).cast::<u8>();
-                entry.write(AsciiString {
-                    len: 1,
-                    scalars: 1,
-                    data: byte_ptr,
-                    buffer: core::ptr::null_mut(),
-                    owner: core::ptr::null_mut(),
-                    offset: 0,
-                    cursor_scalar: 0,
-                    cursor_byte: index as u32,
-                });
+                let mut header = AsciiString::new(
+                    byte_ptr,
+                    1,
+                    1,
+                    core::ptr::null_mut(),
+                    core::ptr::null_mut(),
+                    0,
+                );
+                header.cursor_byte = index as u32;
+                entry.write(header);
                 index += 1;
             }
         }

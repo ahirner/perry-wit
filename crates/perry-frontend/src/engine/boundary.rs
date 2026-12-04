@@ -7,9 +7,8 @@ use super::types::{
     BindingSpan, CaptureSpan, ClassId, Idx, IdxVec, LocId, LocalIdx, LocalInfo, LocalStorage, Pool,
     RegionId, TemplateId, Ty, TypeTable,
 };
-use crate::completion::FALLTHROUGH;
 use crate::hir_compat;
-use crate::source::{CallerKind, ConstructorSites, MemberKind};
+use crate::source::{CallerKind, MemberKind};
 use perry_hir::{
     ir::{Expr, Function, Param, Stmt},
     types::{FuncId, LocalId},
@@ -130,6 +129,8 @@ impl TemplateKind {
 pub(crate) struct TemplateView<'h> {
     pub(crate) kind: TemplateKind,
     pub(super) freezes_objects: bool,
+    /// Whether the body reads class environment slots or calls a `super` method.
+    uses_class_environment: bool,
     pub(crate) name: std::borrow::Cow<'h, str>,
     pub(crate) func_id: FuncId,
     pub(crate) params: &'h [Param],
@@ -166,19 +167,14 @@ impl<'h> TemplateView<'h> {
 
     pub(crate) fn class_environment(&self) -> Option<ClassId> {
         use TemplateKind::*;
-        let id = match self.kind {
-            ClassConstructor(id) | ClassMember(id, _) | ClassStaticMethod(id) => id,
-            _ => return None,
-        };
-        self.body
-            .iter()
-            .any(|stmt| {
-                stmt_any_expr(stmt, &mut |expr| {
-                    matches!(expr, Expr::ClassEnvGet { .. } | Expr::ClassEnvSet { .. })
-                        || hir_compat::super_method(expr).is_some()
-                })
-            })
-            .then_some(id)
+        match self.kind {
+            ClassConstructor(id) | ClassMember(id, _) | ClassStaticMethod(id)
+                if self.uses_class_environment =>
+            {
+                Some(id)
+            }
+            _ => None,
+        }
     }
 
     pub(crate) fn display_name(&self, locations: &hir_compat::Locations) -> String {
@@ -202,6 +198,7 @@ impl<'h> TemplateView<'h> {
         Self {
             kind,
             freezes_objects: matches!(kind, TemplateKind::Builtin(b) if b.action == BoxedBuiltin::Freeze),
+            uses_class_environment: false,
             name: name.into(),
             func_id: 0,
             params: &[],
@@ -276,8 +273,6 @@ struct TemplateLayout {
     references: CaptureSpan,
     activation_slots: u32,
     closure_owner: Option<TemplateId>,
-    /// How the body can complete, as [`crate::completion`] flags.
-    exits: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -295,7 +290,6 @@ pub(super) struct SourceRegion {
 /// Source regions whose writes end narrowing guards. Statement slices refer to the indexed HIR.
 #[derive(Default)]
 pub(crate) struct Regions {
-    pub(super) rows: IdxVec<RegionId, SourceRegion>,
     bodies: Vec<((*const Stmt, usize), RegionId)>,
     tests: SiteRows<RegionId>,
 }
@@ -310,7 +304,10 @@ impl Regions {
     ) {
         if !body.is_empty() {
             let key = (body.as_ptr(), body.len());
-            found(*super::plans::lookup(&self.bodies, key).expect("indexed statement body"));
+            let Some(&region) = super::plans::lookup(&self.bodies, key) else {
+                panic!("every statement body is indexed");
+            };
+            found(region);
         }
         for test in tests {
             if let Some(&region) = expressions
@@ -323,42 +320,15 @@ impl Regions {
     }
 }
 
-fn reads_arguments_value(expr: &Expr, local: LocalId) -> bool {
-    match expr {
-        Expr::PropertyGet {
-            object, property, ..
-        } if property == "length" && matches!(&**object, Expr::LocalGet(id) if *id == local) => {
-            false
-        }
-        Expr::LocalGet(id) | Expr::LocalSet(id, _) | Expr::Update { id, .. } if *id == local => {
-            true
-        }
-        Expr::Closure {
-            captures,
-            mutable_captures,
-            ..
-        } => captures.contains(&local) || mutable_captures.contains(&local),
-        _ => {
-            let mut used = false;
-            walk_expr_children(expr, &mut |child| {
-                used |= reads_arguments_value(child, local)
-            });
-            used
-        }
-    }
-}
-
 #[derive(Default)]
 pub(crate) struct ModuleIndex<'h> {
     pub(super) regions: Regions,
-    /// Whether each arm of an `if` statement falls through, by the statement's condition.
-    arms: SiteRows<[bool; 2]>,
+    pub(super) source_regions: IdxVec<RegionId, SourceRegion>,
     pub(super) type_slots: HashMap<(GenericOwner, crate::shapes::TypeName), usize>,
-    pub(super) external_uses: Vec<(TemplateId, LocalId)>,
+    external_uses: Vec<(TemplateId, LocalId)>,
     pub(super) expressions: super::plans::Expressions<'h>,
     pub(crate) views: IdxVec<TemplateId, TemplateView<'h>>,
     pub(super) functions: Vec<Option<TemplateId>>,
-    pub(super) literal_params: IdxVec<TemplateId, BitSet>,
     layouts: IdxVec<TemplateId, TemplateLayout>,
     pub(super) events: Vec<((TemplateId, ExprIdx), &'h Expr)>,
     promises: Pool<super::types::PromiseSpan, (ExprIdx, TemplateId, TemplateId)>,
@@ -373,6 +343,7 @@ pub(crate) struct ModuleIndex<'h> {
 }
 
 mod build;
+mod scan;
 
 impl<'h> ModuleIndex<'h> {
     pub(super) fn builtins(&self) -> impl Iterator<Item = TemplateId> + use<'h> {
@@ -398,13 +369,6 @@ impl<'h> ModuleIndex<'h> {
         })
     }
 
-    fn test_parameter(&mut self, owner: TemplateId, expr: &Expr) {
-        if let Expr::LocalGet(local) = expr
-            && let Some(i) = self.view(owner).params.iter().position(|p| p.id == *local)
-        {
-            self.literal_params[owner].insert(i);
-        }
-    }
     pub(crate) fn closure_owner(&self, t: TemplateId) -> Option<TemplateId> {
         self.layouts[t].closure_owner
     }
@@ -486,25 +450,14 @@ impl<'h> ModuleIndex<'h> {
         }
     }
 
+    /// Add a template. Scanning its body clears `argc` when it uses the `arguments` value.
     fn add_template(&mut self, mut view: TemplateView<'h>) -> TemplateId {
-        if let Some((hidden, formals)) = view.params.split_last()
-            && hidden.arguments_object.is_some()
-            && !formals
-                .iter()
-                .filter_map(|p| p.default.as_ref())
-                .any(|e| reads_arguments_value(e, hidden.id))
-            && !view
-                .body
-                .iter()
-                .any(|stmt| stmt_any_expr(stmt, &mut |e| reads_arguments_value(e, hidden.id)))
-        {
-            view.argc = Some(hidden.id);
-        }
-        self.literal_params.push(BitSet::default());
-        self.layouts.push(TemplateLayout {
-            exits: FALLTHROUGH,
-            ..TemplateLayout::default()
-        });
+        view.argc = view
+            .params
+            .last()
+            .filter(|hidden| hidden.arguments_object.is_some())
+            .map(|hidden| hidden.id);
+        self.layouts.push(TemplateLayout::default());
         self.views.push(view)
     }
 
@@ -537,7 +490,7 @@ impl<'h> ModuleIndex<'h> {
         ));
         self.set_func_template(func.id, tid);
         self.scan_params(scan, &func.params, tid);
-        self.layouts[tid].exits = self.scan_stmts(scan, self.view(tid).body, tid);
+        self.scan_stmts(scan, self.view(tid).body, tid);
         tid
     }
 
@@ -580,555 +533,6 @@ impl<'h> ModuleIndex<'h> {
         self.local_idx(param.id).ok_or_else(|| {
             perry_wit_diagnostics::internal!("missing indexed parameter {}", param.name)
         })
-    }
-
-    fn scan_params(&mut self, scan: &mut ScanCtx<'h, '_>, params: &'h [Param], owner: TemplateId) {
-        self.register_type_params(
-            scan.ctx,
-            GenericOwner::Function(owner),
-            self.view(owner).type_params,
-        );
-        for param in params {
-            let mut flags = hir_compat::declaration_flags(scan.declarations, param.id);
-            let annotation = scan.types.intern_hir(scan.ctx, &param.ty, true);
-            let declared = if flags.contains(LocalFlags::PARAM_ANNOTATED) {
-                annotation
-            } else {
-                scan.types.intern_hir(scan.ctx, &param.ty, false)
-            };
-            flags.insert(LocalFlags::PARAM);
-            let local = self.ensure_local(param.id, owner, declared, flags);
-            self.locals.rows[local].annotation = annotation;
-        }
-        for param in params {
-            scan.defined_locals.insert(param.id as usize);
-            if let Some(default) = &param.default {
-                self.scan_expr(scan, default, owner);
-            }
-        }
-    }
-
-    /// Whether the body of `template` can complete in one of the `mask` ways.
-    pub(super) fn has_exit(&self, template: TemplateId, mask: u8) -> bool {
-        self.layouts[template].exits & mask != 0
-    }
-
-    /// Whether each arm of the `if` statement testing `condition` falls through.
-    pub(super) fn arms_fall_through(
-        &self,
-        condition: &Expr,
-    ) -> perry_wit_diagnostics::Result<[bool; 2]> {
-        self.expressions
-            .index(condition)
-            .and_then(|site| self.arms.get(site))
-            .copied()
-            .ok_or_else(|| perry_wit_diagnostics::internal!("unindexed if statement"))
-    }
-
-    fn record_region(&mut self, template: TemplateId, start: ExprIdx) -> RegionId {
-        let sites = start..self.expressions.end();
-        self.regions.rows.push(SourceRegion { template, sites })
-    }
-
-    fn scan_stmts(
-        &mut self,
-        scan: &mut ScanCtx<'h, '_>,
-        stmts: &'h [Stmt],
-        owner: TemplateId,
-    ) -> u8 {
-        use crate::completion::*;
-        let start = self.expressions.end();
-        let module_root = owner == TemplateId::INIT && std::ptr::eq(stmts, self.view(owner).body);
-        let mut exits = FALLTHROUGH;
-        for stmt in stmts {
-            let next = match stmt {
-                Stmt::Let {
-                    id,
-                    ty,
-                    init,
-                    mutable,
-                    name,
-                    ..
-                } => {
-                    let mut flags = hir_compat::declaration_flags(scan.declarations, *id);
-                    if module_root {
-                        flags.insert(LocalFlags::MODULE);
-                    }
-                    let declared = scan.types.intern_hir(scan.ctx, ty, flags.is_explicit());
-                    let local = self.ensure_local(*id, owner, declared, flags);
-                    self.locals.bind(local, name, init.as_ref());
-                    self.locals.rows[local].annotation = if flags.is_explicit() {
-                        declared
-                    } else {
-                        scan.types.intern_hir(scan.ctx, ty, true)
-                    };
-                    if !flags.contains(LocalFlags::FOR_OF) {
-                        scan.bindings.push((owner, SourceLocal { local, name }));
-                    }
-                    if let Some(init) = init {
-                        if matches!(init, Expr::Null | Expr::Undefined) {
-                            self.locals.rows[local]
-                                .flags
-                                .insert(LocalFlags::NULLISH_INIT);
-                        }
-                        if !mutable {
-                            scan.strings.bind(local, init);
-                        }
-                        self.scan_expr(scan, init, owner);
-                    }
-                    scan.defined_locals.insert(*id as usize);
-                    FALLTHROUGH
-                }
-                Stmt::Return(Some(val), _) => {
-                    if matches!(val, Expr::Array(items, _) if items.is_empty()) {
-                        self.returns_empty_list.insert(owner.index());
-                    }
-                    self.scan_expr(scan, val, owner);
-                    if matches!(val, Expr::Undefined) {
-                        RETURN | EMPTY_RETURN
-                    } else {
-                        RETURN
-                    }
-                }
-                Stmt::Return(None, _) => RETURN | EMPTY_RETURN,
-                Stmt::Break => BREAK,
-                Stmt::Continue => CONTINUE,
-                Stmt::LabeledBreak(_) | Stmt::LabeledContinue(_) => LABELLED,
-                Stmt::Throw(value) => {
-                    self.scan_expr(scan, value, owner);
-                    RETURN
-                }
-                _ if let Some(branch) = self.locals.dense_statements(stmt) => {
-                    self.scan_stmts(scan, branch, owner)
-                }
-                Stmt::If {
-                    condition,
-                    then_branch,
-                    else_branch,
-                } => {
-                    self.expressions.control(condition);
-                    let test = self.scan_test(scan, condition, owner);
-                    let then_exits = self.scan_stmts(scan, then_branch, owner);
-                    let else_exits = else_branch
-                        .as_ref()
-                        .map_or(FALLTHROUGH, |b| self.scan_stmts(scan, b, owner));
-                    let arms = [then_exits, else_exits].map(|exits| exits & FALLTHROUGH != 0);
-                    self.arms.set(test, arms);
-                    then_exits | else_exits
-                }
-                Stmt::While { condition, body } | Stmt::DoWhile { condition, body } => {
-                    self.scan_test(scan, condition, owner);
-                    loop_exits(
-                        self.scan_stmts(scan, body, owner),
-                        matches!(condition, Expr::Bool(true)),
-                    )
-                }
-                Stmt::For {
-                    init,
-                    condition,
-                    update,
-                    body,
-                } => {
-                    if let Some(i) = init {
-                        self.scan_stmts(scan, std::slice::from_ref(i), owner);
-                    }
-                    if let Some(c) = condition {
-                        self.scan_test(scan, c, owner);
-                    }
-                    if let Some(u) = update {
-                        self.scan_test(scan, u, owner);
-                    }
-                    let infinite = self.locals.for_of(init.as_deref()).is_none()
-                        && condition
-                            .as_ref()
-                            .is_none_or(|c| matches!(c, Expr::Bool(true)));
-                    loop_exits(self.scan_stmts(scan, body, owner), infinite)
-                }
-                Stmt::Try {
-                    body,
-                    catch,
-                    finally,
-                    byte_offset,
-                    ..
-                } => {
-                    let mut exits = self.scan_stmts(scan, body, owner);
-                    if let Some(catch) = catch {
-                        if let Some((id, _)) = &catch.param {
-                            let err_ty = scan.types.named(scan.ctx, "Error");
-                            self.ensure_local(
-                                *id,
-                                owner,
-                                err_ty,
-                                hir_compat::declaration_flags(scan.declarations, *id),
-                            );
-                        }
-                        let caught = self.scan_stmts(scan, &catch.body, owner);
-                        // Perry's using finalizer rethrows the completion saved by this catch.
-                        if finally.is_none() || !scan.declarations.using_sites.contains(byte_offset)
-                        {
-                            exits |= caught;
-                        }
-                    }
-                    let cleanup = finally
-                        .as_ref()
-                        .map_or(FALLTHROUGH, |f| self.scan_stmts(scan, f, owner));
-                    sequence(cleanup, exits)
-                }
-                Stmt::Switch {
-                    discriminant,
-                    cases,
-                    ..
-                } => {
-                    self.test_parameter(owner, discriminant);
-                    self.scan_expr(scan, discriminant, owner);
-                    let mut branches = FALLTHROUGH;
-                    let mut has_default = false;
-                    for case in cases {
-                        has_default |= case.test.is_none();
-                        if let Some(t) = &case.test {
-                            self.expressions.control(t);
-                            self.scan_expr(scan, t, owner);
-                        }
-                        branches =
-                            (branches & !FALLTHROUGH) | self.scan_stmts(scan, &case.body, owner);
-                    }
-                    if !has_default || branches & BREAK != 0 {
-                        branches |= FALLTHROUGH;
-                    }
-                    branches & !BREAK
-                }
-                Stmt::Labeled { body, .. } => {
-                    FALLTHROUGH
-                        | (self.scan_stmts(scan, std::slice::from_ref(body), owner) & EMPTY_RETURN)
-                }
-                Stmt::ReleaseBoxes(ids) => {
-                    self.external_uses.extend(ids.iter().map(|&id| (owner, id)));
-                    FALLTHROUGH
-                }
-                other => {
-                    stmt_any_expr(other, &mut |e| {
-                        self.scan_expr(scan, e, owner);
-                        false
-                    });
-                    FALLTHROUGH
-                }
-            };
-            exits = sequence(exits, next);
-        }
-        if !stmts.is_empty() {
-            self.locals.index_elements(stmts, |index, position| {
-                let site = self.expressions.register(index);
-                self.expressions.tuple_positions.set(site, position);
-            });
-            let region = self.record_region(owner, start);
-            self.regions
-                .bodies
-                .push(((stmts.as_ptr(), stmts.len()), region));
-        }
-        exits
-    }
-
-    fn scan_test(
-        &mut self,
-        scan: &mut ScanCtx<'h, '_>,
-        expr: &'h Expr,
-        owner: TemplateId,
-    ) -> ExprIdx {
-        let start = self.expressions.end();
-        self.scan_expr(scan, expr, owner);
-        let region = self.record_region(owner, start);
-        let site = self.expressions.register(expr);
-        self.regions.tests.set(site, region);
-        site
-    }
-
-    fn scan_expr(&mut self, scan: &mut ScanCtx<'h, '_>, expr: &'h Expr, owner: TemplateId) {
-        self.views[owner].freezes_objects |= matches!(expr, Expr::ObjectFreeze(_));
-        if owner != TemplateId::INIT
-            && let Expr::LocalGet(id)
-            | Expr::LocalSet(id, _)
-            | Expr::Update { id, .. }
-            | Expr::ArrayPush { array_id: id, .. }
-            | Expr::ArrayPushSpread { array_id: id, .. }
-            | Expr::ArrayUnshift { array_id: id, .. }
-            | Expr::ArraySplice { array_id: id, .. }
-            | Expr::ArrayCopyWithin { array_id: id, .. }
-            | Expr::ArrayPop(id)
-            | Expr::ArrayShift(id)
-            | Expr::SetAdd { set_id: id, .. } = expr
-            && self
-                .local_idx(*id)
-                .is_none_or(|i| self.locals.rows[i].owner != owner)
-        {
-            self.external_uses.push((owner, *id));
-        }
-        let site = self.expressions.register(expr);
-        let name = match expr {
-            Expr::ExternFuncRef { name, .. }
-            | Expr::StaticFieldSet {
-                class_name: name, ..
-            }
-            | Expr::StaticFieldGet {
-                class_name: name, ..
-            }
-            | Expr::RegisterClassCaptures {
-                class_name: name, ..
-            }
-            | Expr::New {
-                class_name: name, ..
-            } => Some(name.as_str()),
-            expr if let Some((name, _)) = hir_compat::class_op(expr) => Some(name),
-            _ => crate::source::SourceCall::of(expr).and_then(|call| match call.callee {
-                crate::source::Callee::Static { class, .. } => Some(class),
-                _ => None,
-            }),
-        };
-        if let Some(name) = name {
-            let id = crate::shapes::TypeName::new(scan.ctx, name.into());
-            self.expressions.symbols.set(site, id);
-        }
-        match expr {
-            Expr::New { class_name, .. }
-                if let Some(&fields) = scan.literals.get(class_name.as_str()) =>
-            {
-                self.expressions.literals.set(site, fields)
-            }
-            Expr::PropertyGet {
-                object,
-                property,
-                byte_offset,
-                ..
-            } if let Expr::ExternFuncRef { name, .. } = object.as_ref()
-                && scan.locations.is_javascript(*byte_offset)
-                && let Some(resource) = scan.decls.resource(
-                    scan.ctx,
-                    crate::shapes::TypeName::new(scan.ctx, name.into()),
-                )
-                && scan.decls.world.absent_static(resource, property) =>
-            {
-                self.expressions
-                    .declare(site, SiteResolution::Literal(&Expr::Undefined));
-            }
-            Expr::JsonParseTyped { ty, .. } => self
-                .expressions
-                .annotations
-                .set(site, scan.types.intern_hir(scan.ctx, ty, true)),
-            _ if let Some(constructor) = self.expressions.collection(expr)
-                && !constructor.types.is_empty() =>
-            {
-                let args: Vec<_> = constructor
-                    .types
-                    .iter()
-                    .map(|ty| scan.types.intern_hir(scan.ctx, ty, true))
-                    .collect();
-                let base = crate::shapes::TypeName::new(scan.ctx, constructor.kind.name().into());
-                self.expressions.declare(
-                    site,
-                    SiteResolution::CollectionNew(scan.types.generic(base, &args)),
-                );
-            }
-            Expr::NativeMethodCall { .. } => self.locals.index_iterator_value(expr),
-            _ => {}
-        }
-        if let Some(method) = crate::methods::StaticMethod::select(expr, scan.types) {
-            self.expressions
-                .declare(site, SiteResolution::Static(method));
-        }
-        if let Expr::RegExp { pattern, flags } = expr {
-            let literal = perry_mir::RegexLiteral::intern(scan.ctx, pattern.clone(), flags.clone());
-            self.expressions
-                .declare(site, SiteResolution::Regex(Some(literal)));
-        } else if let Some(args) = self.expressions.regexp(expr) {
-            scan.regex_constructors.push((site, args));
-        }
-        match expr {
-            Expr::Call { .. }
-            | Expr::CallSpread { .. }
-            | Expr::StaticMethodCall { .. }
-            | Expr::FuncRef(_)
-            | Expr::Closure { .. }
-            | Expr::LocalSet(..)
-            | Expr::Update { .. } => {
-                self.events.push(((owner, site), expr));
-            }
-            Expr::New { class_name, .. } if class_name == "Promise" => {
-                scan.promise_sites.push((owner, site));
-            }
-            _ => {}
-        }
-        match expr {
-            Expr::Logical { left, right, .. } => {
-                self.scan_test(scan, left, owner);
-                self.scan_expr(scan, right, owner);
-                return;
-            }
-            Expr::Conditional {
-                condition,
-                then_expr,
-                else_expr,
-                ..
-            } => {
-                self.scan_test(scan, condition, owner);
-                self.scan_expr(scan, then_expr, owner);
-                self.scan_expr(scan, else_expr, owner);
-                return;
-            }
-            Expr::This | Expr::SuperMethodCall { .. } => self.views[owner].uses_this = true,
-            Expr::LocalGet(id) => self.record_local_use(*id, owner, false),
-            Expr::LocalSet(id, _) => {
-                self.record_local_use(*id, owner, true);
-            }
-            Expr::Update { id, .. } => {
-                self.record_local_use(*id, owner, true);
-            }
-            Expr::ScopedTemp { id, .. } => {
-                self.ensure_local(
-                    *id,
-                    owner,
-                    Ty::OPEN,
-                    hir_compat::declaration_flags(scan.declarations, *id),
-                );
-            }
-            Expr::Closure {
-                func_id,
-                type_params,
-                params,
-                return_type,
-                body,
-                captures,
-                mutable_captures,
-                is_async,
-                is_generator,
-                is_arrow,
-                captures_this,
-                captures_new_target,
-                ..
-            } => {
-                self.max_func_id = self.max_func_id.max(*func_id);
-                let exp_ret = !matches!(
-                    return_type,
-                    perry_hir::types::Type::Any | perry_hir::types::Type::Unknown
-                );
-                let body = crate::source::authored_body(params, body);
-                let tid = self.add_template(TemplateView {
-                    name: scan
-                        .declarations
-                        .closure_name(*func_id)
-                        .unwrap_or("")
-                        .into(),
-                    func_id: *func_id,
-                    params: params.as_slice(),
-                    result: scan.types.intern_hir(scan.ctx, return_type, true),
-                    body,
-                    captures: captures.as_slice(),
-                    type_params,
-                    is_async: *is_async,
-                    is_generator: *is_generator,
-                    constructible: !is_arrow && !is_async && !is_generator,
-
-                    captures_this: *captures_this,
-                    captures_new_target: *captures_new_target,
-                    explicit_return: exp_ret,
-                    ..TemplateView::synthetic(TemplateKind::Closure(site), "")
-                });
-                self.layouts[tid].closure_owner = Some(owner);
-                self.set_func_template(*func_id, tid);
-                for &cap in captures {
-                    let forward = !scan.defined_locals.contains(cap as usize);
-                    scan.pending_captures.push((cap, false, forward));
-                }
-                for &cap in mutable_captures {
-                    let forward = !scan.defined_locals.contains(cap as usize);
-                    scan.pending_captures.push((cap, true, forward));
-                }
-                self.scan_params(scan, params, tid);
-                self.layouts[tid].exits = self.scan_stmts(scan, body, tid);
-                let lexical_this = *captures_this || (*is_arrow && self.views[tid].uses_this);
-                self.views[tid].captures_this = lexical_this;
-                self.views[owner].uses_this |= lexical_this;
-                return;
-            }
-            _ => {}
-        }
-        if let Expr::IndexGet { object, index, .. } = expr
-            && self.expressions.is_dispose_key(index)
-        {
-            self.scan_expr(scan, object, owner);
-        } else {
-            walk_expr_children(expr, &mut |child| self.scan_expr(scan, child, owner));
-        }
-        if let Expr::LinkGeneratorPrototype {
-            obj,
-            fixed_state: true,
-            ..
-        } = expr
-            && let Expr::Closure {
-                func_id, captures, ..
-            } = obj.as_ref()
-            && let Some(tid) = self.template_of_func(*func_id)
-            && let Some(controls) = captures.get(..5).and_then(|c| c.try_into().ok())
-        {
-            self.views[tid].generator_controls = Some(controls);
-            scan.pending_captures
-                .extend(controls.map(|id| (id, true, false)));
-        }
-        match expr {
-            Expr::StaticFieldGet {
-                class_name,
-                field_name,
-            }
-            | Expr::StaticFieldSet {
-                class_name,
-                field_name,
-                ..
-            } => {
-                scan.static_uses.push((site, class_name, field_name));
-            }
-            _ => {
-                let member = match expr {
-                    Expr::PropertyUpdate {
-                        object, property, ..
-                    } => Some((object.as_ref(), property.as_str())),
-                    _ => hir_compat::member(expr)
-                        .or_else(|| hir_compat::member_assignment(expr).map(|(o, k, _)| (o, k)))
-                        .and_then(|(o, k)| Some((o, k.name()?))),
-                };
-                if let Some((object @ Expr::ClassRef(class), field)) = member {
-                    scan.static_uses
-                        .push((self.expressions.register(object), class, field));
-                }
-            }
-        }
-        if let Some(binding) = crate::wit::BoundMember::at(scan.ctx, expr, scan.decls, |key| {
-            self.expressions.is_dispose_key(key)
-        }) {
-            match binding {
-                crate::wit::BoundMember::Static(id) => self
-                    .expressions
-                    .declare(site, SiteResolution::ResourceCall(id)),
-                crate::wit::BoundMember::Receiver(object, group) => {
-                    let id = self.expressions.register(object);
-                    self.expressions.receivers.set(id, group);
-                }
-            }
-        }
-    }
-
-    fn record_local_use(&mut self, id: LocalId, user_template: TemplateId, is_write: bool) {
-        if let Some(lidx) = self.local_idx(id) {
-            let user_is_closure =
-                is_write && matches!(self.view(user_template).kind, TemplateKind::Closure(_));
-            let local = &mut self.locals.rows[lidx];
-            if is_write {
-                local.flags.insert(LocalFlags::REASSIGNED);
-            }
-            if local.owner != user_template {
-                local.flags.insert(LocalFlags::CAPTURED);
-                if user_is_closure {
-                    local.flags.insert(LocalFlags::WRITTEN_FROM_CLOSURE);
-                }
-            }
-        }
     }
 }
 

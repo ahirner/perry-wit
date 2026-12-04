@@ -55,3 +55,11 @@ const numberFunction = globalThis.Number;
 const stringFunction = globalThis.String;
 console.log(numberFunction === Number, numberFunction(), numberFunction(undefined), numberFunction("42"));
 console.log(stringFunction === String, stringFunction(42), stringFunction(), stringFunction(undefined));
+
+for (const x of [0, -0, 2.5, -2.5, 1.005, -0.0001, 999.995, 1e21, NaN, -Infinity]) {
+  console.log("to-fixed", x.toFixed(), x.toFixed(2), x.toFixed(20));
+}
+for (const digits of [0.9, NaN, 100, 101, -1]) {
+  try { console.log("to-fixed-digits", (1 / 3).toFixed(digits).length); }
+  catch (error) { console.log("to-fixed-digits", error instanceof RangeError); }
+}

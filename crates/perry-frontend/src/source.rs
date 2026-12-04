@@ -1,10 +1,8 @@
 //! Source validation, lexical binding facts and expression locations from SWC.
 use crate::engine::types::LocalFlags;
 use crate::hir_compat::Locations;
-mod constructors;
-pub(crate) use constructors::{
-    BuiltinConstructor, CollectionKind, Constructor, ConstructorSites, Constructors,
-};
+pub(crate) mod constructors;
+pub(crate) use constructors::{CollectionKind, Constructor};
 mod names;
 mod parser;
 mod program;

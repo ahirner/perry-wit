@@ -201,7 +201,6 @@ fn compile_json_codecs(runtime: &Path, output: &Path) -> Result<()> {
         DICTIONARY_VALUE_SCHEMA, DICTIONARY_VALUE_OFFSET);
     constants!(numeric: UNDEFINED, NULL, OMITTED, SIGNED, UNSIGNED);
     constants!(array: NUMERIC_ELEMENTS, SLOT, NUMERIC_SLOT, LEN, CAP, DATA, HOLES);
-    constants!(json: NEXT);
     constants!(record: JSON, HEADER, ORDER, PACKED_FIELDS);
     constants!(variant: TAG, OWNER, VALUE, JSON, RETAINED_SIZE);
     constants!(exception: TAG_STRING, TYPE_ERROR);

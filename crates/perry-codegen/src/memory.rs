@@ -3,6 +3,7 @@ use crate::{
     function::FunctionLowering,
     module::StaticTable,
     repr::{Repr, i32_type, repr},
+    root_frame::RootFrame,
     runtime::Runtime,
 };
 use perry_abi::layout::{array, roots as root_stack};
@@ -37,7 +38,7 @@ pub(super) fn export_checks(ctx: &mut Context, state: &mut crate::module::Module
             .collect();
         let mut b = FunctionLowering::glue(state, ctx, &function);
         let value = if runtime == Runtime::GcCounter {
-            // Counter 7 counts compiled roots published so far, kept in a data cell.
+            // Counter 7 counts root slots reserved so far, kept in a data cell.
             let seven = b.i32_const(ctx, 7);
             let compiled = b.num(
                 ctx,
@@ -146,6 +147,19 @@ pub(super) fn explain_tiers(
     Ok(())
 }
 
+/// Root frames up to this many slots are reserved inline.
+const INLINE_ROOT_FRAME: u32 = 16;
+
+/// How an op can collect, decided before lowering it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Collection {
+    None,
+    /// A call into a function that checks at its own safe points.
+    Callee,
+    /// The op allocates or calls a function that does not check: check first.
+    Check,
+}
+
 impl FunctionLowering<'_, '_> {
     pub(super) fn prepare_frame_storage(
         &mut self,
@@ -173,7 +187,7 @@ impl FunctionLowering<'_, '_> {
                 let shape = self.i32_const(ctx, 0);
                 let frame = self.runtime(ctx, Runtime::GcAlloc, vec![size, shape]);
                 if !self.atomic_construction {
-                    self.publish_roots(ctx, &[frame]);
+                    self.publish_root(ctx, frame);
                 }
                 frame
             } else {
@@ -294,87 +308,77 @@ impl FunctionLowering<'_, '_> {
         stack
     }
 
+    /// The root stack top: the mark that releases every root slot reserved after it.
     pub(super) fn root_mark(&mut self, ctx: &mut Context) -> Value {
         let stack = self.root_stack(ctx);
-        self.load(ctx, MemKind::I32, stack, root_stack::LENGTH)
+        self.load(ctx, MemKind::I32, stack, root_stack::TOP)
     }
 
     pub(super) fn reset_roots(&mut self, ctx: &mut Context, mark: Value) {
         let stack = self.root_stack(ctx);
-        self.store(ctx, MemKind::I32, stack, root_stack::LENGTH, mark);
+        self.store(ctx, MemKind::I32, stack, root_stack::TOP, mark);
     }
 
-    pub(super) fn publish_roots(&mut self, ctx: &mut Context, values: &[Value]) -> Value {
-        // Small functions can inline short spills. In large control-flow graphs, share them.
-        if values.len() < 8 && self.blocks.len() < 32 {
-            return self.publish_inline(ctx, values);
-        }
-        let mut publish = |group: &[Value]| {
-            use pliron::builtin::{
-                op_interfaces::SingleBlockRegionInterface, ops::FuncOp, types::FunctionType,
-            };
-            let symbol =
-                crate::host::symbol(pliron::ident!("root_spill_"), &group.len().to_string());
-            let ty = i32_type(ctx);
-            if self.state.root_helpers.insert(group.len()) {
-                let signature = FunctionType::get(ctx, vec![ty; group.len()], vec![ty]);
-                let func = FuncOp::new(ctx, symbol.clone(), signature);
-                let args: Vec<_> = func.get_entry_block(ctx).deref(ctx).arguments().collect();
-                let mut body = FunctionLowering::glue(self.state, ctx, &func);
-                let mark = body.publish_inline(ctx, &args);
-                body.ret(ctx, vec![mark]);
-                self.state
-                    .wasm
-                    .append_operation(ctx, func.get_operation(), 0);
-            }
-            let call = pliron_wasm::ops::CallOp::new(ctx, symbol, group.to_vec(), vec![ty]);
-            self.result(ctx, call.get_operation())
-        };
-        let (first, rest) = values.split_at(values.len().min(64));
-        let mark = publish(first);
-        rest.chunks(64).for_each(|group| {
-            publish(group);
-        });
-        mark
-    }
-
-    fn publish_inline(&mut self, ctx: &mut Context, values: &[Value]) -> Value {
+    /// Reserve `count` root slots, zeroed when `zero`, and return their address, which is also
+    /// the mark that releases them. Small frames bump the descriptor in place.
+    fn reserve_roots(&mut self, ctx: &mut Context, count: u32, zero: bool) -> Value {
         use pliron_wasm::attrs::NumOpcode;
-        let stack = self.root_stack(ctx);
-        let mark = self.load(ctx, MemKind::I32, stack, root_stack::LENGTH);
-        if values.is_empty() {
-            return mark;
-        }
-        let count = u32::try_from(values.len()).expect("root count");
-        assert!(count <= i32::MAX as u32 / 4, "root stack overflow");
-        let count = self.i32_const(ctx, count as i32);
-        let end = self.num(ctx, NumOpcode::I32Add, vec![mark, count]);
-        let capacity = self.load(ctx, MemKind::I32, stack, root_stack::CAPACITY);
-        let enough = self.num(ctx, NumOpcode::I32LeU, vec![end, capacity]);
-        let ready = self.new_block(ctx, vec![]);
-        let grow = self.new_block(ctx, vec![]);
-        self.cond_br(ctx, enough, (ready, vec![]), (grow, vec![]));
-        self.block = grow;
-        self.runtime_void(ctx, Runtime::RootsReserve, vec![count]);
-        self.br(ctx, ready, vec![]);
-        self.block = ready;
-        // Nested calls can relocate backing storage; only the descriptor and indices persist.
-        let data = self.load(ctx, MemKind::I32, stack, root_stack::DATA);
-        let two = self.i32_const(ctx, 2);
-        let offset = self.num(ctx, NumOpcode::I32Shl, vec![mark, two]);
-        let base = self.num(ctx, NumOpcode::I32Add, vec![data, offset]);
-        for (index, &value) in values.iter().enumerate() {
-            self.store(ctx, MemKind::I32, base, index as u32 * 4, value);
-        }
-        self.store(ctx, MemKind::I32, stack, root_stack::LENGTH, end);
         if self.state.count_roots {
             let counter = self.i32_const(ctx, crate::DATA_BASE as i32);
             let before = self.load(ctx, MemKind::I64, counter, 0);
-            let count = self.i64_const(ctx, values.len() as u64);
+            let count = self.i64_const(ctx, u64::from(count));
             let total = self.num(ctx, NumOpcode::I64Add, vec![before, count]);
             self.store(ctx, MemKind::I64, counter, 0, total);
         }
+        let slots = self.i32_const(ctx, count as i32);
+        if count > INLINE_ROOT_FRAME {
+            return self.runtime(ctx, Runtime::RootsFrame, vec![slots]);
+        }
+        let stack = self.root_stack(ctx);
+        let top = self.load(ctx, MemKind::I32, stack, root_stack::TOP);
+        let size = self.i32_const(ctx, (count * 4) as i32);
+        let end = self.num(ctx, NumOpcode::I32Add, vec![top, size]);
+        let bottom = self.load(ctx, MemKind::I32, stack, root_stack::BOTTOM);
+        let limit = self.load(ctx, MemKind::I32, stack, root_stack::LIMIT);
+        let above = self.num(ctx, NumOpcode::I32GeU, vec![top, bottom]);
+        let within = self.num(ctx, NumOpcode::I32LeU, vec![end, limit]);
+        let fits = self.num(ctx, NumOpcode::I32And, vec![above, within]);
+        let i32 = i32_type(ctx);
+        let reserved = self.new_block(ctx, vec![i32]);
+        let bump = self.new_block(ctx, vec![]);
+        let chunk = self.new_block(ctx, vec![]);
+        self.cond_br(ctx, fits, (bump, vec![]), (chunk, vec![]));
+        self.block = chunk;
+        let base = self.runtime(ctx, Runtime::RootsFrame, vec![slots]);
+        self.br(ctx, reserved, vec![base]);
+        self.block = bump;
+        self.store(ctx, MemKind::I32, stack, root_stack::TOP, end);
+        if zero {
+            let null = self.i32_const(ctx, 0);
+            for slot in 0..count {
+                self.store(ctx, MemKind::I32, top, slot * 4, null);
+            }
+        }
+        self.join_value(ctx, reserved, top)
+    }
+
+    /// Root `value` until the returned mark is restored.
+    pub(super) fn publish_root(&mut self, ctx: &mut Context, value: Value) -> Value {
+        let mark = self.reserve_roots(ctx, 1, false);
+        self.store(ctx, MemKind::I32, mark, 0, value);
         mark
+    }
+
+    /// Root `values` in consecutive slots at the returned mark until it is restored.
+    pub(super) fn publish_roots(&mut self, ctx: &mut Context, values: &[Value]) -> Result<Value> {
+        let Ok(count) = u32::try_from(values.len()) else {
+            bail_internal!("{} roots exceed one root frame", values.len());
+        };
+        let mark = self.reserve_roots(ctx, count, false);
+        for (offset, &value) in (0..).step_by(4).zip(values) {
+            self.store(ctx, MemKind::I32, mark, offset, value);
+        }
+        Ok(mark)
     }
 
     /// Enter the current export's task, and with it the collector: the task's scheduler
@@ -409,14 +413,84 @@ impl FunctionLowering<'_, '_> {
     pub(super) fn alloc(&mut self, ctx: &mut Context, size: Value) -> Value {
         let area = self.runtime(ctx, Runtime::Alloc, vec![size]);
         if self.canonical_borrows {
-            self.publish_roots(ctx, &[area]);
+            self.publish_root(ctx, area);
         }
         area
     }
 
-    pub(super) fn enter_roots(&mut self, ctx: &mut Context) {
-        if self.state.collectible {
-            self.root_base = Some(self.root_mark(ctx));
+    /// Reserve the activation's root frame, giving each reference live at a safe point a slot
+    /// it is stored in where it is defined (see [RootFrame]). Every exit restores the frame's
+    /// mark; `restore` keeps the entry mark for exits even when no value needs a slot.
+    pub(super) fn enter_roots(
+        &mut self,
+        ctx: &mut Context,
+        mir: &pliron::builtin::ops::FuncOp,
+        restore: bool,
+    ) -> Result<()> {
+        if !self.state.collectible {
+            return Ok(());
+        }
+        let shared: &Context = ctx;
+        let plan = RootFrame::plan(
+            shared,
+            self.state.live,
+            mir,
+            |op| self.collection(shared, op) != Collection::None,
+            |value| {
+                let resident = self
+                    .frame
+                    .as_ref()
+                    .is_some_and(|frame| frame.slots.contains_key(&value));
+                Ok(!resident
+                    && !perry_mir::is_constant(shared, &value)
+                    && repr(shared, value.get_type(shared))? == Repr::Ref)
+            },
+        )?;
+        let size = plan.size();
+        self.root_frame = plan;
+        self.root_base = if size != 0 {
+            Some(self.reserve_roots(ctx, size, true))
+        } else if restore {
+            Some(self.root_mark(ctx))
+        } else {
+            None
+        };
+        Ok(())
+    }
+
+    /// Store the rooted values among `values`, just defined, into their root slots. A static
+    /// address needs no root, and its slot keeps its stale state.
+    pub(super) fn root_definitions(&mut self, ctx: &mut Context, values: &[Value]) -> Result<()> {
+        let Some(base) = self.root_base else {
+            return Ok(());
+        };
+        for value in values {
+            let Some(slot) = self.root_frame.slot(value) else {
+                continue;
+            };
+            let reference = self.mapped(ctx, *value)?;
+            if !reference
+                .defining_op()
+                .is_some_and(|op| Operation::is_op::<pliron::builtin::ops::ConstantOp>(op, ctx))
+            {
+                self.root_frame.define(slot);
+                self.store(ctx, MemKind::I32, base, slot * 4, reference);
+            }
+        }
+        Ok(())
+    }
+
+    /// Zero the root slots of references that died since the last safe point.
+    pub(super) fn zero_stale_roots(&mut self, ctx: &mut Context) {
+        let Some(base) = self.root_base else {
+            return;
+        };
+        let stale = self.root_frame.flush();
+        if !stale.is_empty() {
+            let null = self.i32_const(ctx, 0);
+            for slot in stale {
+                self.store(ctx, MemKind::I32, base, slot * 4, null);
+            }
         }
     }
 
@@ -431,62 +505,38 @@ impl FunctionLowering<'_, '_> {
         }
     }
 
-    pub(super) fn safe_point(
-        &mut self,
-        ctx: &mut Context,
-        op: Ptr<Operation>,
-    ) -> Result<Option<Value>> {
-        if self.atomic_construction {
-            return Ok(None);
+    /// Whether and how `op` can collect. References live before it are rooted either way.
+    fn collection(&self, ctx: &Context, op: Ptr<Operation>) -> Collection {
+        if !self.state.collectible || self.atomic_construction {
+            return Collection::None;
         }
-        let call_effect = Operation::get_op::<CallOp>(op, ctx)
-            .and_then(|call| self.state.program_facts.effects(&call.callee(ctx)));
-        let atomic_call = call_effect.is_some_and(|e| e.effects.atomic_construction);
-        let collecting_call = Operation::get_op::<CallOp>(op, ctx).is_some()
-            && call_effect
-                .is_none_or(|effect| effect.effects.may_collect || effect.effects.allocates);
-        if !self.state.collectible
-            || !(perry_mir::allocates(ctx, op)
-                || collecting_call
-                || Operation::get_op::<AsyncCallOp>(op, ctx).is_some())
-        {
-            return Ok(None);
+        if perry_mir::allocates(ctx, op) || Operation::get_op::<AsyncCallOp>(op, ctx).is_some() {
+            return Collection::Check;
         }
-        let live = self.state.live.before(op);
-        self.clear_dead_frame_slots(ctx, live);
-        let mut values = Vec::new();
-        for value in live.values() {
-            if repr(ctx, value.get_type(ctx))? == Repr::Ref {
-                let pointer = self.mapped(ctx, value)?;
-                if !pointer
-                    .defining_op()
-                    .is_some_and(|op| Operation::is_op::<pliron::builtin::ops::ConstantOp>(op, ctx))
-                {
-                    values.push(pointer);
-                }
+        let Some(call) = Operation::get_op::<CallOp>(op, ctx) else {
+            return Collection::None;
+        };
+        match self.state.program_facts.effects(&call.callee(ctx)) {
+            None => Collection::Check,
+            Some(effect) if !(effect.effects.may_collect || effect.effects.allocates) => {
+                Collection::None
             }
+            Some(effect) if effect.effects.atomic_construction => Collection::Check,
+            Some(_) => Collection::Callee,
         }
-        let atomic = self.state.resources.is_empty()
-            && (perry_mir::allocation(ctx, op) == perry_mir::Allocation::Atomic || atomic_call);
-        let resume = atomic.then(|| {
-            let due = self.runtime(ctx, Runtime::GcDue, vec![]);
-            self.enter_if(ctx, due)
-        });
-        let mark = (!values.is_empty()).then(|| self.publish_roots(ctx, &values));
-        self.runtime_void(ctx, Runtime::GcCheck, vec![]);
-        self.drain_resources(ctx);
-        if let Some(resume) = resume {
-            self.end_safe_point(ctx, mark);
-            self.br(ctx, resume, vec![]);
-            self.block = resume;
-            return Ok(None);
-        }
-        Ok(mark)
     }
 
-    pub(super) fn end_safe_point(&mut self, ctx: &mut Context, mark: Option<Value>) {
-        if let Some(mark) = mark {
-            self.reset_roots(ctx, mark);
+    /// Before `op`: clear dead frame slots and, unless the callee checks itself, collect when due.
+    pub(super) fn safe_point(&mut self, ctx: &mut Context, op: Ptr<Operation>) {
+        let collection = self.collection(ctx, op);
+        if collection == Collection::None {
+            return;
+        }
+        self.clear_dead_frame_slots(ctx, self.state.live.before(op));
+        self.zero_stale_roots(ctx);
+        if collection == Collection::Check {
+            self.runtime_void(ctx, Runtime::GcCheck, vec![]);
+            self.drain_resources(ctx);
         }
     }
 

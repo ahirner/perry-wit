@@ -36,7 +36,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 if name == "omitPadding" {
                     return b.truthy(ctx, value);
                 }
-                let value = b.box_json(ctx, value);
                 let absent = b.intrinsic(ctx, Intrinsic::JsonIsUndefined, vec![value]);
                 b.choose(
                     ctx,

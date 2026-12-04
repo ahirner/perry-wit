@@ -289,7 +289,8 @@ pub(crate) struct Counters {
 }
 
 /// Shapes are static arrays `[stride, number_of_offsets, offsets…]`. A zero stride traces
-/// a single object, and a nonzero stride repeats the offsets across array storage.
+/// a single object, and a nonzero stride repeats the offsets across array storage. A stride of
+/// [perry_abi::TAIL] | `start` traces the offsets once, then every pointer from `start` on.
 /// Offsets identify native pointer fields.
 pub(crate) struct Collector {
     pages: Vec<Option<Box<Page>>>,
@@ -622,6 +623,11 @@ impl Collector {
                     }
                     continue;
                 }
+                let (stride, tail) = if stride & perry_abi::TAIL as usize == 0 {
+                    (stride, None)
+                } else {
+                    (0, Some(stride & !(perry_abi::TAIL as usize)))
+                };
                 let mut base = 0;
                 loop {
                     for field in 0..count {
@@ -638,6 +644,13 @@ impl Collector {
                         break;
                     }
                     base += stride;
+                }
+                if let Some(start) = tail {
+                    let word = core::mem::size_of::<*mut u8>();
+                    for at in (start..header.size.saturating_sub(word - 1)).step_by(word) {
+                        // SAFETY: `at` addresses a whole pointer inside the payload.
+                        self.mark(unsafe { object.add(at).cast::<*mut u8>().read_unaligned() });
+                    }
                 }
             }
             #[cfg(any(feature = "ephemerons", test))]
@@ -870,6 +883,19 @@ mod tests {
                 heap.allocate(8, ptr::null());
             }
             assert_eq!(heap.counters().reserved_bytes, after);
+            heap.collect(&[]);
+            // A tail shape traces its fixed field once, skips the word before the tail, then
+            // traces every tail word.
+            let word = core::mem::size_of::<usize>();
+            let shape = [perry_abi::TAIL | (2 * word as u32), 1, 0];
+            let node = heap.allocate(4 * word, shape.as_ptr());
+            for index in 0..4 {
+                node.cast::<*mut u8>()
+                    .add(index)
+                    .write(heap.allocate(8, ptr::null()));
+            }
+            heap.collect(&[node]);
+            assert_eq!(heap.counters().live_bytes, 4 * word + 3 * 8);
         }
     }
     #[test]

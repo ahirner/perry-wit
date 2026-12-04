@@ -171,8 +171,7 @@ pub(crate) fn lower(
     // Step: the body, entered through a dispatch on the frame's state.
     let step_ty = FunctionType::get(ctx, vec![i32], vec![]);
     let step = FuncOp::new(ctx, step_name(&name), step_ty);
-    let dispatch = step.get_entry_block(ctx);
-    let frame = dispatch.deref(ctx).get_argument(0);
+    let frame = step.get_entry_block(ctx).deref(ctx).get_argument(0);
     let results = values::signature(ctx, mir_results.iter().copied())?;
     let mut step_frame = Frame {
         mir: *mir,
@@ -180,15 +179,17 @@ pub(crate) fn lower(
         slots,
         resumes: Vec::new(),
     };
-    let start = {
+    // Reserving the root frame can branch; dispatch continues where it ends.
+    let (start, dispatch) = {
         let mut b = FunctionLowering::glue(state, ctx, &step);
         b.throws = true;
         b.results = results;
         b.frame = Some(&mut step_frame);
-        b.enter_roots(ctx);
+        b.enter_roots(ctx, mir, true)?;
+        let dispatch = b.block;
         let start = b.map_blocks(ctx, mir, None)?;
         b.translate(ctx, mir)?;
-        start
+        (start, dispatch)
     };
 
     // Dispatch: state 0 starts with the parameters from the frame; state k resumes await k.

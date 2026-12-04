@@ -347,7 +347,14 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// The value of a record field read: `undefined` normalized, 64-bit integers as bigint.
     pub(crate) fn field_read(&mut self, ctx: &mut Context, op: FieldGetOp) -> Result<Value> {
         let loaded = self.emit_value(op, ctx);
-        let loaded = self.normalize_optional_read(ctx, loaded)?;
+        let ty = loaded.get_type(ctx);
+        let loaded = if optional_value(ctx, ty).is_some() && admits_undefined(ctx, ty) {
+            let is_undef = self.emit_value(IsUndefinedOp::new(ctx, loaded), ctx);
+            let undef = self.emit_value(UndefinedOp::with_type(ctx, ty), ctx);
+            self.choose(ctx, ty, is_undef, |_, _| Ok(undef), |_, _| Ok(loaded))?
+        } else {
+            loaded
+        };
         Ok(self.bigint_view(ctx, loaded))
     }
 

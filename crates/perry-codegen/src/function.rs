@@ -4,10 +4,11 @@ use crate::{
     async_split,
     module::ModuleState,
     repr::i32_type,
+    root_frame::RootFrame,
     values::{self, Carriers},
 };
 use perry_mir::{CaughtOp, PlironResultExt as _};
-use perry_wit_diagnostics::Result;
+use perry_wit_diagnostics::{Result, bail_internal};
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
@@ -16,7 +17,7 @@ use pliron::{
         types::FunctionType,
     },
     context::{Context, Ptr},
-    linked_list::ContainsLinkedList,
+    linked_list::{ContainsLinkedList, LinkedList},
     operation::Operation,
     region::Region,
     r#type::{TypeHandle, Typed},
@@ -51,8 +52,10 @@ pub(crate) struct FunctionLowering<'s, 'e> {
     pub(crate) frame: Option<&'s mut async_split::Frame>,
     /// The runtime's table of one-character ASCII strings, once loaded.
     pub(crate) ascii_strings: Option<Value>,
-    /// Root stack length at entry, restored on every exit.
+    /// The activation's root frame, or the root stack top at entry; restored on every exit.
     pub(crate) root_base: Option<Value>,
+    /// Root slots of references live at safe points.
+    pub(crate) root_frame: RootFrame,
     /// The root stack descriptor, once loaded.
     pub(crate) root_stack: Option<Value>,
     /// Bounded activation storage of the frame-tier records, if any.
@@ -85,6 +88,7 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
             frame: None,
             ascii_strings: None,
             root_base: None,
+            root_frame: RootFrame::default(),
             root_stack: None,
             local_frame: None,
             frame_slots: HashMap::new(),
@@ -121,9 +125,7 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
         lowering.atomic_construction = effects.atomic_construction;
         lowering.results = results;
         lowering.map_blocks(ctx, mir, Some(entry))?;
-        if effects.may_collect {
-            lowering.enter_roots(ctx);
-        }
+        lowering.enter_roots(ctx, mir, effects.may_collect)?;
         lowering.prepare_frame_storage(ctx, mir)?;
         lowering
             .blocks
@@ -173,20 +175,24 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
         for mir_block in mir_blocks {
             self.block = self.blocks[&mir_block];
             let args: Vec<_> = mir_block.deref(ctx).arguments().collect();
-            self.spill(ctx, &args);
-            let ops: Vec<_> = mir_block.deref(ctx).iter(ctx).collect();
+            self.root_frame.enter(ctx, live, mir_block);
+            self.spill(ctx, &args)?;
             let mut index = 0;
-            while index < ops.len() {
-                let op = ops[index];
+            let mut next = mir_block.deref(ctx).get_head();
+            while let Some(op) = next {
+                next = op.deref(ctx).get_next();
                 if Operation::get_op::<perry_mir::AwaitOp>(op, ctx).is_some() {
                     self.clear_dead_frame_slots(ctx, live.before(op));
                 }
-                let root_mark = self.safe_point(ctx, op)?;
+                self.safe_point(ctx, op);
+                let terminator = next.is_none();
+                if terminator {
+                    // Leave the block with no stale root slot; its operands die here.
+                    self.root_frame.retire(index);
+                    self.zero_stale_roots(ctx);
+                }
                 // `op; status = perry.caught`: route the exception of `op` to `status`.
-                let caught = ops
-                    .get(index + 1)
-                    .copied()
-                    .filter(|next| Operation::get_op::<CaughtOp>(*next, ctx).is_some());
+                let caught = next.filter(|&op| Operation::is_op::<CaughtOp>(op, ctx));
                 if caught.is_some() {
                     let mir_types: Vec<_> =
                         op.deref(ctx).results().map(|r| r.get_type(ctx)).collect();
@@ -203,51 +209,58 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
                 let landing = self.landing.take();
                 lowered?;
                 let results: Vec<_> = op.deref(ctx).results().collect();
-                self.spill(ctx, &results);
-                if let (Some(caught), Some((landing, _))) = (caught, landing) {
-                    let zero = self.i32_const(ctx, 0);
-                    let mut args = vec![zero];
-                    for result in &results {
-                        args.extend(self.values[result].iter());
+                let caught = match (caught, landing) {
+                    (Some(caught), Some((landing, _))) => {
+                        let zero = self.i32_const(ctx, 0);
+                        let mut args = vec![zero];
+                        for result in &results {
+                            args.extend(self.values[result].iter());
+                        }
+                        self.br(ctx, landing, args);
+                        self.block = landing;
+                        let landing_args: Vec<_> = landing.deref(ctx).arguments().collect();
+                        let Some((&status, values)) = landing_args.split_first() else {
+                            bail_internal!("a landing block starts with the status");
+                        };
+                        self.bind_values(ctx, results.iter().copied(), values.iter().copied())?;
+                        Some((caught, status))
                     }
-                    self.br(ctx, landing, args);
-                    self.block = landing;
-                    let landing_args: Vec<_> = landing.deref(ctx).arguments().collect();
-                    let status = landing_args[0];
-                    self.bind_values(
-                        ctx,
-                        results.iter().copied(),
-                        landing_args[1..].iter().copied(),
-                    )?;
-                    self.spill(ctx, &results);
+                    _ => None,
+                };
+                if !terminator {
+                    self.root_frame.retire(index);
+                }
+                self.spill(ctx, &results)?;
+                if let Some((caught, status)) = caught {
                     self.define(ctx, caught, status);
                     let results: Vec<_> = caught.deref(ctx).results().collect();
-                    self.spill(ctx, &results);
+                    self.spill(ctx, &results)?;
+                    next = caught.deref(ctx).get_next();
                     index += 1;
                 }
-                self.end_safe_point(ctx, root_mark);
                 index += 1;
             }
         }
         Ok(())
     }
 
-    /// Store the frame-resident values among `values` into their slots.
-    pub(crate) fn spill(&mut self, ctx: &mut Context, values: &[Value]) {
-        let Some(frame) = &self.frame else {
-            return;
-        };
-        let frame_value = frame.frame;
-        let stores: Vec<_> = values
-            .iter()
-            .filter_map(|v| frame.slots.get(v).map(|slot| (*v, *slot)))
-            .collect();
-        for (value, slot) in stores {
-            if let Some(&wasm) = self.values.get(&value) {
-                for ((offset, kind), carrier) in slot.iter().zip(wasm.iter()) {
-                    self.store(ctx, kind, frame_value, offset, carrier);
+    /// Store the frame-resident values among `values`, just defined, into their frame slots
+    /// and the rooted ones into their root slots.
+    pub(crate) fn spill(&mut self, ctx: &mut Context, values: &[Value]) -> Result<()> {
+        if let Some(frame) = &self.frame {
+            let frame_value = frame.frame;
+            let stores: Vec<_> = values
+                .iter()
+                .filter_map(|v| frame.slots.get(v).map(|slot| (*v, *slot)))
+                .collect();
+            for (value, slot) in stores {
+                if let Some(&wasm) = self.values.get(&value) {
+                    for ((offset, kind), carrier) in slot.iter().zip(wasm.iter()) {
+                        self.store(ctx, kind, frame_value, offset, carrier);
+                    }
                 }
             }
         }
+        self.root_definitions(ctx, values)
     }
 }

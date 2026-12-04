@@ -2,7 +2,7 @@
 use super::*;
 use crate::runtime::{Buffer, bytes};
 use core::ptr::null_mut;
-use perry_rt_sys::json::METADATA;
+use perry_rt_sys::json::{METADATA, keys};
 use perry_rt_sys::layout::{array, descriptor as d, record, variant};
 
 fn read_slot(origin: *mut u8, offset: u32, schema: *mut u8) -> *mut u8 {
@@ -37,37 +37,86 @@ fn field(origin: *mut u8, schema: *mut u8, index: u32) -> *mut u8 {
     }
 }
 
-fn array_slot(origin: *mut u8, schema: *mut u8, index: u32) -> Option<*mut u8> {
-    array_present(origin, index).then(|| unsafe {
-        let stride = array::Elements::decode(word(schema, 8)).stride();
-        read_slot(
-            pointer(origin, array::DATA as usize),
-            index * stride,
-            pointer(schema, 4),
-        )
-    })
-}
-
-fn tuple_slot(origin: *mut u8, schema: *mut u8, index: u32) -> *mut u8 {
+/// The declared field of a record view named by the property key `key`.
+pub(super) fn declared_field(value: Json, key: Json) -> Option<u32> {
     unsafe {
-        if index < word(schema, 4) {
-            return field(origin, schema, index);
+        if tag(value) != VIEW || word(pointer(value, 12), 0) != d::RECORD {
+            return None;
         }
-        let graph = pointer(origin, record::JSON as usize);
-        if graph.is_null() {
-            return null_mut();
-        }
-        index
-            .checked_sub(word(graph, METADATA))
-            .map_or(null_mut(), |i| array_element(graph, i))
+        let Key::String(bytes) = properties::Name::of(key).key() else {
+            return None;
+        };
+        let schema = pointer(value, 12);
+        let count = word(schema, 4);
+        let index = order::lookup_field(field_table(schema, count), count, bytes);
+        (index < count).then_some(index)
     }
 }
 
+/// Store `value` in declared field `index` of a record view as compiled writes do, so compiled
+/// reads see it. False when the field's representation cannot hold `value`.
+pub(super) fn store_field(view: Json, index: u32, value: Json) -> bool {
+    use perry_rt_sys::layout::numeric::Tag;
+    unsafe {
+        let entry = field_descriptor(pointer(view, 12), index);
+        let at = pointer(view, 8).add(word(entry, d::FIELD_OFFSET as usize) as usize);
+        let desc = word(entry, d::FIELD_SCHEMA as usize);
+        let schema = node(desc & d::SCHEMA_MASK as u32);
+        let kind = word(schema, 0);
+        if kind == d::JSON_NUMERIC {
+            let Some((tag, bits)) = (match tag(value) {
+                NULL => Some((Tag::Null as i32, 0)),
+                UNDEFINED => Some((Tag::Undefined as i32, 0)),
+                _ => json_number(value).map(Number::into_numeric),
+            }) else {
+                return false;
+            };
+            at.cast::<i32>().write(tag);
+            at.add(8).cast::<u64>().write(bits);
+            return true;
+        }
+        let base = match kind {
+            d::NUMBER => d::UNDEFINED_BITS,
+            d::BOOLEAN => d::UNDEFINED_BOOL as u64,
+            _ => 0,
+        };
+        let bits = match tag(value) {
+            UNDEFINED if desc & d::UNDEFINED_ALLOWED != 0 => Some(base),
+            NULL if desc & d::NULL_ALLOWED != 0 => Some(base + 1),
+            tag => match kind {
+                d::NUMBER => json_number(value).map(|number| number.as_f64().to_bits()),
+                d::BOOLEAN => (tag == BOOLEAN).then(|| u64::from(std_json_truthy(value))),
+                d::STRING => (tag == STRING).then(|| u64::from(address(value))),
+                d::JSON_VALUE => Some(u64::from(address(value))),
+                d::JSON_BIGINT => (tag == BIGINT).then(|| u64::from(word(value, 8))),
+                _ => (tag == VIEW && word(value, 12) & d::SCHEMA_MASK as u32 == address(schema))
+                    .then(|| u64::from(word(value, 8))),
+            },
+        };
+        bits.map(|bits| at.cast::<u64>().write(bits)).is_some()
+    }
+}
+
+/// Element `index` of an array or tuple view, or `None` for an array hole.
 fn indexed_slot(origin: *mut u8, schema: *mut u8, index: u32) -> Option<*mut u8> {
-    if unsafe { word(schema, 0) } == d::ARRAY {
-        array_slot(origin, schema, index)
-    } else {
-        Some(tuple_slot(origin, schema, index))
+    unsafe {
+        if word(schema, 0) == d::ARRAY {
+            let stride = array::Elements::decode(word(schema, 8)).stride();
+            let data = pointer(origin, array::DATA as usize);
+            return array_present(origin, index)
+                .then(|| read_slot(data, index * stride, pointer(schema, 4)));
+        }
+        if index < word(schema, 4) {
+            return Some(field(origin, schema, index));
+        }
+        let graph = pointer(origin, record::JSON as usize);
+        Some(if graph.is_null() {
+            null_mut()
+        } else {
+            index
+                .checked_sub(word(graph, METADATA))
+                .map_or(null_mut(), |i| array_element(graph, i))
+        })
     }
 }
 
@@ -102,7 +151,7 @@ pub(super) fn array_length(value: Json) -> Option<u32> {
 
 pub(super) fn to_length(value: Json) -> u64 {
     indexed_length(value).map(u64::from).unwrap_or_else(|| {
-        let length = properties::read(value, Key::String(b"length"), false);
+        let length = properties::read(value, Key::String(b"length").into(), false);
         (unsafe { std_json_to_number(length) } as u64).min((1 << 53) - 1)
     })
 }
@@ -149,7 +198,7 @@ pub(crate) unsafe extern "C" fn std_json_array_push(array: *mut u8, args: &array
         if schema.is_none() && word(array, 0) != ARRAY {
             properties::std_json_property_write(
                 array,
-                string_node(b"length"),
+                keys::LENGTH.node(),
                 std_json_from_number(length),
                 false,
             );
@@ -240,8 +289,9 @@ pub(crate) extern "C" fn std_json_iterator_next(
             let live = offset(if map { 2 } else { 1 });
             let seq = |entry: u64| *node(entry as u32).add(sequence).cast::<f64>();
             let start = entries.partition_point(|&entry| seq(entry) < from);
-            entries[start..]
+            entries
                 .iter()
+                .skip(start)
                 .copied()
                 .find(|&entry| word(node(entry as u32), live) != 0)
                 .map(|entry| {
@@ -308,8 +358,9 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
         let (origin, schema) = (pointer(value, 8), pointer(value, 12));
         let count = word(schema, 4);
         let graph_member = |graph| {
-            let entry = member_node(graph, name);
-            (!entry.is_null() && word(data(entry), 0) != ABSENT).then(|| member_value(entry))
+            member_entry(graph, name)
+                .filter(|entry| tag(entry.data()) != ABSENT)
+                .map(Entry::value)
         };
         match word(schema, 0) {
             d::RECORD => {
@@ -347,7 +398,7 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
             d::JSON_VARIANT => {
                 let case = variant_case(origin, schema)?;
                 match name {
-                    b"tag" => Some(std_json_from_string(pointer(case, 0))),
+                    b"tag" => Some(pointer(case, 0)),
                     b"val" if word(case, 4) != 0 => {
                         Some(read_slot(origin, variant::VALUE, pointer(case, 4)))
                     }
@@ -372,7 +423,7 @@ unsafe fn dictionary_graph(origin: *mut u8, schema: *mut u8, values: bool) -> Js
                 } else {
                     null_mut()
                 };
-                (value, std_json_from_string(key))
+                (value, key)
             }),
         )
     }
@@ -390,12 +441,14 @@ pub(super) unsafe fn key_graph(value: Json) -> *mut u8 {
                     return null_mut();
                 };
                 let graph = new_node(OBJECT);
-                append(graph, null_mut(), string_node(b"tag"));
+                append(graph, null_mut(), keys::TAG.node());
                 if word(case, 4) != 0 {
-                    append(graph, null_mut(), string_node(b"val"));
+                    append(graph, null_mut(), keys::VAL.node());
                 }
-                for entry in children(variant_graph(origin, schema)) {
-                    append(graph, entry, pointer(entry, perry_rt_sys::json::KEY));
+                let extra = variant_graph(origin, schema);
+                for (member, entry) in members(extra) {
+                    let key = perry_rt_sys::json::object::key(extra, member);
+                    properties::put_member(graph, key, entry.data(), entry.attributes);
                 }
                 graph
             }
@@ -441,10 +494,7 @@ pub(crate) extern "C" fn std_date_iso(date: *const f64) -> *mut u8 {
 pub(super) fn to_json(value: Json) -> Json {
     #[cfg(target_arch = "wasm32")]
     if native_schema(value, &[d::JSON_DATE]).is_some() {
-        return unsafe {
-            date_text(pointer(value, 8).cast())
-                .map_or_else(|| new_node(NULL), |s| std_json_from_string(s))
-        };
+        return unsafe { date_text(pointer(value, 8).cast()).unwrap_or_else(|| new_node(NULL)) };
     }
     value
 }
@@ -500,7 +550,7 @@ pub(crate) extern "C" fn std_json_snapshot(value: Json) -> *mut u8 {
             return snapshot(
                 ARRAY,
                 (0..length).map(|i| {
-                    let item = indexed_slot(origin, schema, i).unwrap_or_else(|| new_node(ABSENT));
+                    let item = indexed_slot(origin, schema, i).unwrap_or_else(object::hole);
                     (item, null_mut())
                 }),
             );
@@ -509,8 +559,10 @@ pub(crate) extern "C" fn std_json_snapshot(value: Json) -> *mut u8 {
         snapshot(
             OBJECT,
             own_keys(value, Keys::Enumerable).values().map(|name| {
-                let value = property(value, bytes(name)).unwrap_or_default();
-                (value, std_json_from_string(name))
+                let Some(item) = property(value, bytes(name)) else {
+                    panic!("an own key without a value");
+                };
+                (item, name)
             }),
         )
     }

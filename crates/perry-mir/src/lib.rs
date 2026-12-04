@@ -30,6 +30,7 @@ use pliron_control::liveness;
 mod locals;
 mod operation_schema;
 mod optional;
+mod outline;
 mod pipeline;
 mod ranges;
 mod receivers;
@@ -111,7 +112,7 @@ pub use collections::{
     ArrayPresentOp, ArrayPushOp, ArraySetOp, ArrayStoreOp, ArrayTruncateOp, CallableEnvironmentOp,
     ConcatOp, ConcatReuseOp, ConcatSegmentsOp, JsonBoxOp, NativeJsonOp, StringConstOp, StringLenOp,
 };
-pub use constants::integer_constant;
+pub use constants::{integer_constant, is_constant};
 pub use control::{BrOp, BrTableOp, CondBrOp, ReturnOp};
 pub use diagnostics::{
     CallerFrame, CallerRelation, PlironResultExt, SourceSpan, attach_caller_notes,
@@ -120,7 +121,7 @@ pub use diagnostics::{
 pub use effects::{Allocation, Effects, Failure, Summary, allocates, allocation};
 pub use exceptions::{
     CatchOp, CaughtOp, ErrorNewOp, ExceptionIsOp, ExceptionMessageOp, ExitOp, RaiseOp, RethrowOp,
-    set_exit_only,
+    branch_on_throw, set_exit_only,
 };
 pub use facts::{
     FactLimits, ProgramFacts, constrain_signature, specialized_implementation, wit_signature,

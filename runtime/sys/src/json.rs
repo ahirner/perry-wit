@@ -1,6 +1,6 @@
 //! Raw-pointer access to runtime JSON nodes.
 pub use perry_abi::json::*;
-const TAIL: usize = 8;
+pub mod object;
 
 /// Read a 32-bit word at `offset` bytes from `node`.
 ///
@@ -30,6 +30,50 @@ pub fn node(address: u32) -> *mut u8 {
     address as usize as *mut u8
 }
 
+/// A string node naming a property the runtime installs, shared by every object instead of
+/// allocated per use. It is no [ATOM]: a module's compiled atom of the same name is another node.
+#[repr(transparent)]
+pub struct StaticKey(core::cell::UnsafeCell<crate::layout::string::Header>);
+
+// SAFETY: the single guest thread owns the runtime; reads only update the header's cursors.
+unsafe impl Sync for StaticKey {}
+
+impl StaticKey {
+    const fn new(name: &'static str) -> Self {
+        Self(core::cell::UnsafeCell::new(
+            crate::layout::string::Header::new(
+                name.as_ptr().cast_mut(),
+                name.len() as u32,
+                perry_abi::utf8::scalars_length(name.as_bytes()),
+                core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                0,
+            ),
+        ))
+    }
+
+    pub fn node(&'static self) -> *mut u8 {
+        self.0.get().cast()
+    }
+}
+
+/// Property names the runtime installs.
+pub mod keys {
+    use super::StaticKey;
+    pub static CONFIGURABLE: StaticKey = StaticKey::new("configurable");
+    pub static CONSTRUCTOR: StaticKey = StaticKey::new("constructor");
+    pub static ENUMERABLE: StaticKey = StaticKey::new("enumerable");
+    pub static GET: StaticKey = StaticKey::new("get");
+    pub static GLOBAL_THIS: StaticKey = StaticKey::new("globalThis");
+    pub static LENGTH: StaticKey = StaticKey::new("length");
+    pub static PROTOTYPE: StaticKey = StaticKey::new("prototype");
+    pub static SET: StaticKey = StaticKey::new("set");
+    pub static TAG: StaticKey = StaticKey::new("tag");
+    pub static VAL: StaticKey = StaticKey::new("val");
+    pub static VALUE: StaticKey = StaticKey::new("value");
+    pub static WRITABLE: StaticKey = StaticKey::new("writable");
+}
+
 pub fn address(node: *mut u8) -> u32 {
     node as usize as u32
 }
@@ -39,23 +83,29 @@ pub fn address(node: *mut u8) -> u32 {
 pub fn new_node(kind: u32) -> *mut u8 {
     use self::kind::*;
     let shape: &'static [u32] = match kind {
-        STRING => &[0, 3, 4, 8, 24],
-        FUNCTION => &[0, 4, 4, 16, function::PROPERTIES as u32, 24],
-        OBJECT => &[0, 5, 4, 8, PROTOTYPE_OFFSET as u32, 16, 24],
-        EXCEPTION | VIEW | BIGINT | ARRAY | MEMBER | SYMBOL => &[0, 4, 4, 8, 16, 24],
-        _ => &[0, 2, 4, 24],
+        STRING => panic!("a string node is a header the string runtime makes"),
+        FUNCTION => &[
+            0,
+            3,
+            function::ENVIRONMENT as u32,
+            function::PROPERTIES as u32,
+            function::ARCHETYPE as u32,
+        ],
+        OBJECT => return object::new_object(core::ptr::null_mut()),
+        ARRAY => return object::with_capacity(0),
+        EXCEPTION | VIEW | BIGINT | MEMBER | SYMBOL => &[0, 2, 8, 16],
+        _ => &[0, 0],
     };
     allocate_node(kind, shape)
 }
 
 #[inline(never)]
 fn allocate_node(kind: u32, shape: &'static [u32]) -> *mut u8 {
-    let node = unsafe { crate::alloc_shaped(NODE_BYTES, shape) };
     unsafe {
-        core::ptr::write_bytes(node, 0, NODE_BYTES as usize);
+        let node = crate::alloc_zeroed(NODE_BYTES, shape);
         set_word(node, 0, kind);
+        node
     }
-    node
 }
 
 /// Look up a field in the compiler's table sorted by UTF-8 length, then bytes.
@@ -96,22 +146,4 @@ pub unsafe fn field_name(table: *const u32, count: u32, index: u32) -> *mut u8 {
             .find(|entry| entry[1] == index)
             .expect("record field in schema")[0],
     )
-}
-
-/// Append an unlinked child to a JSON container under construction.
-///
-/// # Safety
-/// Both pointers and the container's existing tail must address live, aligned `NODE_BYTES`
-/// blocks in Wasm32 memory. The caller owns the container and child's link fields.
-pub unsafe fn link_child(container: *mut u8, child: *mut u8) {
-    unsafe {
-        let last = word(container, TAIL);
-        if last == 0 {
-            set_word(container, FIRST, address(child));
-        } else {
-            set_word(node(last), NEXT, address(child));
-        }
-        set_word(container, TAIL, address(child));
-        set_word(container, MEMBER_COUNT, word(container, MEMBER_COUNT) + 1);
-    }
 }

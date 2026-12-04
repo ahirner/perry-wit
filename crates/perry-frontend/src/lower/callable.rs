@@ -159,10 +159,12 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let plans = self.shapes.specialization;
         let arms = &plans.instances.boxed;
-        let pos = arms
-            .binary_search_by_key(&arm.index(), |(id, _)| id.index())
-            .map_err(|_| internal!("unreachable function object"))?;
-        let view = &plans.templates[arms[pos].1.identity.template];
+        // Live arms are sorted by id; a function object holds its arm's position.
+        let pos = arms.partition_point(|(id, _)| id.index() < arm.index());
+        let Some((_, found)) = arms.get(pos).filter(|(id, _)| *id == arm) else {
+            bail_internal!("unreachable function object");
+        };
+        let view = &plans.templates[found.identity.template];
         let length = match view.kind {
             TemplateKind::Builtin(b) => b.length,
             _ => view
@@ -231,16 +233,8 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn initialize_builtins(&mut self, ctx: &mut Context) -> Result<()> {
         let spec = self.shapes.specialization;
         let mut builtins = spec
-            .instances
-            .boxed
-            .iter()
-            .filter_map(|&(id, arm)| {
-                let t = &spec.templates[arm.identity.template];
-                let TemplateKind::Builtin(builtin) = t.kind else {
-                    return None;
-                };
-                Some((id, arm.identity, builtin))
-            })
+            .builtin_arms()
+            .map(|(id, arm, builtin)| (id, arm.identity, builtin))
             .peekable();
         if builtins.peek().is_none() {
             return Ok(());
@@ -544,8 +538,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                     values.push(self.fit(ctx, value, param.binding.carrier)?);
                     continue;
                 }
-                let index = (param.position - prefix + usize::from(next_only)) as f64;
-                let value = if param.is_rest {
+                let Some(offset) = param.position.checked_sub(prefix) else {
+                    bail_internal!("a parameter at {} before the call prefix", param.position);
+                };
+                let index = (offset + usize::from(next_only)) as f64;
+                let value = if param.is_rest() {
                     let element = Self::rest_element_type(ctx, param.binding.carrier)?;
                     let pos = self.number(ctx, index);
                     self.slice_between(ctx, packed, pos, argc, Some(element))?
@@ -665,7 +662,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         operand: &'s Expr,
         ty: Ty,
     ) -> Result<Value> {
-        let value = self.callable_operand(ctx, operand, ty)?;
+        let expected = self.shapes.callable_type(ty)?;
+        let value = self.expression_with(ctx, operand, expected)?;
+        let value = match expected {
+            Some(ty) => self.fit(ctx, value, ty)?,
+            None => value,
+        };
         let result = StringType::get(ctx).into();
         let done = self.result_block(ctx, result);
         for (null, label) in [(true, "object"), (false, "undefined")] {
@@ -676,14 +678,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let label = self.string(ctx, "function");
         Ok(self.finish_result(ctx, done, label))
-    }
-    fn callable_operand(&mut self, ctx: &mut Context, operand: &'s Expr, ty: Ty) -> Result<Value> {
-        let expected = self.shapes.callable_type(ty)?;
-        let value = self.expression_with(ctx, operand, expected)?;
-        match expected {
-            Some(ty) => self.fit(ctx, value, ty),
-            None => Ok(value),
-        }
     }
 
     pub(super) fn function_value(

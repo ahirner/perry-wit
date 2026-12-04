@@ -213,12 +213,10 @@ mod arithmetic {
 
     #[unsafe(no_mangle)]
     pub(crate) unsafe extern "C" fn std_bigint_to_number(value: *const Integer) -> f64 {
-        let value = unsafe { &*value };
-        bigint(value).to_f64().unwrap_or(if value.negative == 0 {
-            f64::INFINITY
-        } else {
-            f64::NEG_INFINITY
-        })
+        let Some(number) = bigint(unsafe { &*value }).to_f64() else {
+            panic!("BigInt conversion to f64 saturates");
+        };
+        number
     }
 
     #[unsafe(no_mangle)]

@@ -4,7 +4,7 @@ use perry_rt_sys::layout::numeric;
 use perry_rt_sys::number::{Number, parse_integer};
 
 #[inline(always)]
-pub(super) fn digit_byte(d: u8) -> u8 {
+fn digit_byte(d: u8) -> u8 {
     if d < 10 { b'0' + d } else { b'a' + (d - 10) }
 }
 

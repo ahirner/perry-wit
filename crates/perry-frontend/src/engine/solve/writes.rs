@@ -65,7 +65,7 @@ impl<'h> Solver<'h, '_> {
         mut call: impl FnMut(Site),
     ) {
         let index = self.index;
-        let indexed = &index.regions.rows[region];
+        let indexed = &index.source_regions[region];
         let mut callee = |instance, template| {
             let body = index.view(template).body;
             let found = &mut |region| call((instance, region));
@@ -102,7 +102,7 @@ impl<'h> Solver<'h, '_> {
                 owners[inst.template].push(Some(id));
             }
         }
-        let regions = &self.index.regions.rows;
+        let regions = &self.index.source_regions;
         let mut callers = HashMap::<_, Vec<_>>::new();
         let mut pending = Vec::new();
         for (region, indexed) in regions.iter_enumerated() {

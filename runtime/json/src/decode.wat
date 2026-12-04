@@ -21,9 +21,9 @@
   (import "__perry_helper" "std_json_to_u64" (func $graph-u64 (param i32) (result i64)))
   (import "__perry_helper" "std_json_is_null" (func $graph-null (param i32) (result i32)))
   (import "__perry_helper" "std_json_require_object" (func $graph-object (param i32)))
-  (import "__perry_helper" "std_json_first" (func $graph-first (param i32) (result i32)))
-  (import "__perry_helper" "std_json_next" (func $graph-next (param i32) (result i32)))
-  (import "__perry_helper" "std_json_member" (func $graph-member (param i32 i32) (result i32)))
+  (import "__perry_helper" "std_json_length" (func $graph-length (param i32) (result i32)))
+  (import "__perry_helper" "std_json_element" (func $graph-element (param i32 i32) (result i32)))
+  (import "__perry_helper" "std_json_property_read" (func $graph-member (param i32 i32 i32) (result i32)))
   (import "__perry_helper" "std_json_field" (func $graph-field (param i32 i32) (result i32)))
   (import "__perry_helper" "std_json_keys" (func $graph-keys (param i32) (result i32)))
   (import "__perry_helper" "std_json_type_of" (func $graph-type (param i32) (result i32)))
@@ -40,7 +40,7 @@
   (import "__perry_helper" "json_cursor_string" (func $cursor-string (param i32) (result i32)))
   (import "__perry_helper" "json_cursor_discard" (func $cursor-discard (param i32)))
   (import "__perry_helper" "json_cursor_value" (func $cursor-value (param i32) (result i32)))
-  (import "__perry_helper" "json_cursor_member" (func $cursor-member (param i32 i32) (result i32)))
+  (import "__perry_helper" "json_cursor_graph" (func $cursor-graph (param i32) (result i32)))
   (import "__perry_helper" "json_cursor_extra" (func $cursor-extra (param i32)))
   (import "__perry_helper" "json_cursor_record" (func $cursor-record (param i32 i32)))
   (import "__perry_helper" "json_cursor_tail" (func $cursor-tail (param i32 i32 i32) (result i32)))
@@ -297,9 +297,9 @@
           (br $decoded)
           @input.END_CURSOR@
           @input.GRAPH@
-          (local.set $input (local.get $first))
-          (if (i32.eqz (local.get $tuple))
-            (then (local.set $input (call $graph-field (local.get $source) (i32.load (local.get $field))))))
+          (if (local.get $tuple)
+            (then (local.set $input (call $graph-element (local.get $source) (local.get $first))))
+            (else (local.set $input (call $graph-field (local.get $source) (i32.load (local.get $field))))))
           (call $decode (local.get $child) (i64.extend_i32_u (local.get $input)) (local.get $mode) (i32.const 0) (i32.const 0))
           (br $decoded)
           @input.END_GRAPH@
@@ -313,7 +313,7 @@
         (call $store (local.get $child) (i32.add (local.get $object) (i32.load offset=@descriptor.FIELD_OFFSET@ (local.get $field))) (local.get $bits) (local.get $tag))
         @input.GRAPH@
         (if (local.get $tuple)
-          (then (local.set $first (call $graph-next (local.get $first)))))
+          (then (local.set $first (i32.add (local.get $first) (i32.const 1)))))
         @input.END_GRAPH@
         (local.set $index (i32.add (local.get $index) (i32.const 1)))
         (br $fields)))
@@ -388,6 +388,7 @@
     (local $plan i32) (local $source-schema i32) (local $source-elements i32) (local $source-data i32)
     (local $slot i32) (local $key i32) (local $object i32) (local $value-schema i32)
     (local $bits i64) (local $tag i32) (local $failed i32) (local $errors i32) (local $length i32)
+    (local $position i32) (local $count i32)
     (local.set $child (i32.load offset=4 (local.get $schema)))
     (local.set $elements (i32.load offset=8 (local.get $schema)))
     (local.set $array (call $array-new (i32.const 0) (local.get $elements)))
@@ -402,7 +403,9 @@
       (then
         (local.set $keys (call $graph-keys (local.get $source)))
         (local.set $value-schema (i32.load offset=@descriptor.DICTIONARY_VALUE_SCHEMA@ (local.get $child))))
-      (else (local.set $index (local.get $first))))
+      (else
+        (local.set $count (call $graph-length (local.get $source)))
+        (local.set $position (local.get $first))))
     @input.END_GRAPH@
     @input.CURSOR@
     (local.set $index (local.get $source))
@@ -422,7 +425,9 @@
         @input.GRAPH@
         (if (local.get $dictionary)
           (then (br_if $done (i32.ge_u (local.get $index) (i32.load offset=@array.LEN@ (local.get $keys)))))
-          (else (br_if $done (i32.eqz (local.get $index)))))
+          (else
+            (br_if $done (i32.ge_u (local.get $position) (local.get $count)))
+            (local.set $index (call $graph-element (local.get $source) (local.get $position)))))
         @input.END_GRAPH@
         (loop $item
           (block $read
@@ -458,7 +463,7 @@
             (if (i32.eqz (i32.load (local.get $index)))
               (then
                 (call $array-hole (local.get $array) (i32.load offset=@array.LEN@ (local.get $array)) (local.get $elements))
-                (local.set $index (call $graph-next (local.get $index)))
+                (local.set $position (i32.add (local.get $position) (i32.const 1)))
                 (br $head)))
             @input.END_GRAPH@
             @input.PARSED@
@@ -481,7 +486,7 @@
           @input.GRAPH@
           (if (local.get $dictionary)
             (then (local.set $index (i32.add (local.get $index) (i32.const 1))))
-            (else (local.set $index (call $graph-next (local.get $index)))))
+            (else (local.set $position (i32.add (local.get $position) (i32.const 1)))))
           @input.END_GRAPH@
           (br $head))))
     @input.CURSOR@
@@ -540,7 +545,7 @@
                 drop local.set $failed local.set $bits
                 (local.set $cached (local.get $case)))
               (else
-                (local.set $residue (call $cursor-member (local.get $source) (local.get $residue)))
+                (call $cursor-extra (local.get $source))
                 (if (i32.eq (local.get $key) (i32.const 1))
                   (then (local.set $cached (i32.const 0)) (local.set $bits (i64.const 0)) (local.set $failed (i32.const 0))))))))
         (br_if $close (i32.eq (call $cursor-byte (local.get $source)) (i32.const 125)))
@@ -564,6 +569,7 @@
                     drop local.set $failed local.set $bits)))))
           (else (local.set $bits (i64.const 0)) (local.set $failed (i32.const 0)))))
       (else (local.set $failed (i32.const 1))))
+    (local.set $residue (call $cursor-graph (local.get $source)))
     (call $cursor-consume (local.get $source) (i32.const 125))
     @input.END_CURSOR@
     @input.IMMEDIATE@
@@ -571,7 +577,7 @@
     (local.set $tag (i32.load (local.get $source)))
     @input.END_NATIVE@
     @input.GRAPH@
-    (local.set $tag (call $graph-string (call $graph-member (local.get $source) (i32.load (local.get $table)))))
+    (local.set $tag (call $graph-string (call $graph-member (local.get $source) (i32.load (local.get $table)) (i32.const 0))))
     (local.set $failed (call $status))
     (if (local.get $failed) (then (return (i64.const 0) (local.get $failed) (i32.const 0))))
     @input.END_GRAPH@
@@ -589,7 +595,7 @@
         local.set $tag local.set $bits
         @input.END_NATIVE@
         @input.GRAPH@
-        (local.set $bits (i64.extend_i32_u (call $graph-member (local.get $source) (i32.load offset=8 (local.get $table)))))
+        (local.set $bits (i64.extend_i32_u (call $graph-member (local.get $source) (i32.load offset=8 (local.get $table)) (i32.const 0))))
         (local.set $tag (i32.const 0))
         @input.END_GRAPH@
         (call $decode (local.get $child) (local.get $bits) (local.get $plan) (local.get $tag) (i32.const 1))
@@ -711,7 +717,7 @@
     @input.GRAPH@
     (local.set $source (call $graph-snapshot (local.get $source)))
     (if (local.get $array)
-      (then (local.set $first (call $graph-first (local.get $source))))
+      (then (drop (call $graph-length (local.get $source))) (local.set $first (i32.const 0)))
       (else (call $graph-object (local.get $source))))
     (local.set $failed (call $status))
     (if (local.get $failed) (then (return (i64.const 0) (local.get $failed) (i32.const 0))))

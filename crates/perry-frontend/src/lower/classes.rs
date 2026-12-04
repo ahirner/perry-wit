@@ -11,7 +11,8 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     pub(super) fn json_get(&mut self, ctx: &mut Context, object: Value, name: &str) -> Value {
         let key = self.string(ctx, name);
-        self.intrinsic(ctx, Intrinsic::JsonMember, vec![object, key])
+        let resolve = self.boolean(ctx, false);
+        self.intrinsic(ctx, Intrinsic::JsonPropertyRead, vec![object, key, resolve])
     }
 
     pub(super) fn json_put(&mut self, ctx: &mut Context, object: Value, name: &str, value: Value) {
@@ -205,10 +206,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         };
                         self.json_get(ctx, env, &field.name)
                     }
-                    None => {
-                        let text = self.string(ctx, &field.name);
-                        self.box_json(ctx, text)
-                    }
+                    None => self.string(ctx, &field.name),
                 };
                 let value = match &field.init {
                     Some(init) => self.dynamic_operand(ctx, init)?,

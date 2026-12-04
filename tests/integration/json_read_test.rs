@@ -375,8 +375,9 @@ export function depth(n:number) {
     }
 }
 
-/// Typed records and dynamic values keep their parsed strings across suspension, failed
-/// parses and later exports, while replaced documents and unused input become collectible.
+/// Typed records and dynamic values keep their parsed strings, and values written into parsed
+/// objects, across suspension, failed parses and later exports, while replaced documents and
+/// unused input become collectible.
 #[test]
 fn parsed_json_survives_suspension_and_releases_replaced_documents() {
     let source = r#"
@@ -393,6 +394,7 @@ export async function run(n:number) {
  let input='{"text":"Café 🙂","nested":[{"value":"escaped \\ud83d\\ude42"}],"n":'+n+'}';
  saved=JSON.parse(input);
  view=saved.nested[0].value as string;
+ saved.added={x:n,y:[1,2,3]};
  input+='overwritten input';
  await Promise.resolve(n);
  for(let i=0;i<80;i++) {
@@ -402,6 +404,7 @@ export async function run(n:number) {
   if(temporary.n!==3)return 2;
  }
  if(JSON.stringify(row)!=='{"name":"Café 🙂","n":1,"extra":true}' || saved.n!==n)return 3;
+ if(JSON.stringify(saved.added)!=='{"x":'+n+',"y":[1,2,3]}')return 4;
  return row.name.length+rowView.length;
 }
 export function scalar(n:number) {
@@ -411,6 +414,13 @@ export function scalar(n:number) {
  view='';
  if(n===0 && saved!==42 || n===1 && saved!=='é' || n===2 && saved!=='')return 1;
  return 0;
+}
+export function remove(n:number):number {
+ saved=JSON.parse('{}');
+ const key='x'.repeat(n);
+ saved[key]=new Uint8Array(n);
+ delete saved[key];
+ return Object.keys(saved).length;
 }
 "#;
     let mut program = Program::checked(source, "retained-json.ts");
@@ -431,6 +441,11 @@ export function scalar(n:number) {
             "scalar graphs must release unused input storage"
         );
     }
+    assert_eq!(program.throwing("remove", 32768.0), (0.0, 0));
+    assert!(
+        program.counter(Counter::LiveBytes) < 4096,
+        "an empty object must release its deleted key and value"
+    );
     assert_eq!(program.counter(Counter::Roots), 0);
     assert_eq!(program.counter(Counter::Pins), 0);
     assert!(program.memory_bytes() <= 1024 * 1024);
@@ -438,8 +453,10 @@ export function scalar(n:number) {
 
 #[test]
 fn typed_json_fuel_and_allocations_scale_linearly() {
-    // Bound graph parsing by main's resource use and retain the linear scaling gate.
-    let cases = [(256, 5_500_000, 530), (1024, 21_000_000, 2100)];
+    // Bound graph parsing by main's fuel and retain the linear scaling gate. Each row retains a
+    // traced graph for its undeclared member: the row graph, the nested object and the nested
+    // array, each with inline slots, beside the native record and its string.
+    let cases = [(256, 5_500_000, 1300), (1024, 21_000_000, 5144)];
     let mut fuel = Vec::new();
     for (count, fuel_limit, baseline_allocations) in cases {
         let source = row_benchmark(count);
@@ -470,7 +487,8 @@ fn typed_json_fuel_and_allocations_scale_linearly() {
 }
 
 /// Source of the typed `Row[]` decode benchmark over `count` rows, each carrying an unknown
-/// nested field the decoder must skip; `run` returns the sum of ids and name lengths.
+/// nested field the decoder retains as a traced graph; `run` returns the sum of ids and name
+/// lengths.
 fn row_benchmark(count: u32) -> String {
     let text = serde_json::to_string(
         &(0..count)
@@ -619,6 +637,29 @@ export function write() {{ const rows=JSON.parse({input});let size=0;for(let i=0
 }
 
 #[test]
+fn parsing_distinct_object_keys_scales_with_width() {
+    let parse = |count| {
+        let members = (0..count)
+            .map(|i| format!(r#""key{i}":{i}"#))
+            .collect::<Vec<_>>()
+            .join(",");
+        let source = format!(
+            "export function run(): number {{ const row: any = JSON.parse('{{{members}}}'); return row.key255; }}"
+        );
+        let mut program = Program::checked(&source, "wide-object.ts");
+        let (result, fuel) = program.call("run", &[]);
+        assert_eq!(result[0].unwrap_f64(), 255.0);
+        fuel
+    };
+    let small = parse(256);
+    let large = parse(1024);
+    assert!(
+        large < small * 6,
+        "256 keys used {small} fuel, 1024 used {large}"
+    );
+}
+
+#[test]
 fn immutable_json_lookup_preserves_duplicates_keys_and_copied_container_owners() {
     let members = (0..40)
         .map(|i| format!("\"k{i}\":{i}"))
@@ -692,6 +733,9 @@ export function run() {
  if(JSON.stringify({a:1,b:2}, (key,value) => key === "b" ? 4 : value) !== '{"a":1,"b":4}') return 9;
  if(JSON.stringify({"1":1,"2":2,a:3}, [2,"a",1,2]) !== '{"2":2,"a":3,"1":1}') return 10;
  if(JSON.stringify([1,2], []) !== '[1,2]') return 11;
+ const parsed:any = JSON.parse('{"a":[1,{"b":2},"x"],"c":3}');
+ if(JSON.stringify(parsed, (key,value) => key === "c" ? undefined : value) !== '{"a":[1,{"b":2},"x"]}') return 24;
+ if(JSON.stringify(parsed, JSON.parse('["a","b","a"]')) !== '{"a":[1,{"b":2},"x"]}') return 25;
  const dictionary:Record<string,string> = {a:"A",b:"B"};
  if(JSON.stringify(dictionary,["b"]) !== '{"b":"B"}') return 12;
  const tuple:[number,string] = [1,"one"];

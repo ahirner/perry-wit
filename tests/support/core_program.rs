@@ -12,7 +12,7 @@ pub(crate) enum Counter {
     LiveBytes = 2,
     Pins = 5,
     Roots = 6,
-    RootPublications = 7,
+    RootSlots = 7,
 }
 
 /// One instance of a core module that imports nothing: the runtime is linked in.

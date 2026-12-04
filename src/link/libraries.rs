@@ -803,6 +803,7 @@ mod tests {
             ("std", LibraryId::Std.bytes()),
             ("bytes", LibraryId::Bytes.bytes()),
             ("text", LibraryId::Text.bytes()),
+            ("strings", LibraryId::Strings.bytes()),
         ] {
             let library = Library::parse(bytes).unwrap();
             assert!(

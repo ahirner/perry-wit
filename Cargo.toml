@@ -111,5 +111,4 @@ wasmtime-wasi.workspace = true
 wasmtime-wasi-http.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time", "fs", "io-util"] }
 tempfile.workspace = true
-perry-json = { path = "runtime/json" }
 wasmprinter.workspace = true

@@ -236,7 +236,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         offset: Option<u32>,
     ) -> Result<Value> {
         let regex = self.typed_operand(ctx, regex, Kind::Regex, "a literal regex")?;
-        Ok(self.regex_search(ctx, text, regex, offset))
+        let span = offset.and_then(|offset| self.shapes.locations.call_span(offset));
+        Ok(self.located_intrinsic(ctx, Intrinsic::RegexSearch, vec![text, regex], span))
     }
 
     fn regex_test_text(
@@ -250,17 +251,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         let text = self.display(ctx, text)?;
         let span = offset.and_then(|offset| self.shapes.locations.call_span(offset));
         Ok(self.located_intrinsic(ctx, Intrinsic::RegexTest, vec![text, regex], span))
-    }
-
-    fn regex_search(
-        &mut self,
-        ctx: &mut Context,
-        text: Value,
-        regex: Value,
-        offset: Option<u32>,
-    ) -> Value {
-        let span = offset.and_then(|offset| self.shapes.locations.call_span(offset));
-        self.located_intrinsic(ctx, Intrinsic::RegexSearch, vec![text, regex], span)
     }
 
     fn regex_exec(

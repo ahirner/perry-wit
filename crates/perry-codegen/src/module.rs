@@ -64,6 +64,7 @@ pub(crate) struct Data {
 
 impl Data {
     /// A static string object followed by its bytes (layout of [perry_abi::layout::string]).
+    /// Interned, so it is the module's one atom for its text when used as a property name.
     pub(crate) fn string(&mut self, text: &str) -> u32 {
         if let Some(&address) = self.strings.get(text) {
             return address;
@@ -71,9 +72,11 @@ impl Data {
         let address = self.align(8);
         let scalars = text.chars().count() as u32;
         for word in [
+            perry_abi::json::kind::STRING,
+            perry_abi::json::ATOM,
+            address + perry_abi::layout::string::SIZE,
             text.len() as u32,
             scalars,
-            address + perry_abi::layout::string::SIZE,
             0,
             0,
             0,
@@ -175,9 +178,8 @@ pub(crate) struct ModuleState<'e> {
     pub(crate) collectible: bool,
     pub(crate) program_facts: &'e perry_mir::ProgramFacts,
     pub(crate) live: &'e perry_mir::LiveValues,
-    /// Whether to count compiled roots published at [DATA_BASE] for [Exports::RawChecked].
+    /// Whether to count reserved root slots at [DATA_BASE] for [Exports::RawChecked].
     pub(crate) count_roots: bool,
-    pub(crate) root_helpers: BTreeSet<usize>,
     pub(crate) memory_checks: bool,
     /// Address and slot type of each module binding.
     pub(crate) globals: HashMap<Identifier, (u32, TypeHandle)>,
@@ -352,7 +354,6 @@ pub(crate) fn lower(
         memory_checks,
         program_facts: &effects,
         live: &live,
-        root_helpers: BTreeSet::new(),
         count_roots: matches!(exports, Exports::RawChecked),
         record_layouts: &layouts,
         wit_slots: Default::default(),

@@ -72,6 +72,36 @@ pub(crate) fn type_children(ty: &dyn Type) -> Option<impl Iterator<Item = TypeHa
     )
 }
 
+/// Whether a type reachable from `ty` reaches itself or has unknown children. `leaf` normalizes
+/// a type and, for one whose children are not searched, says whether it counts as a cycle.
+/// `acyclic` holds types already searched without finding one.
+pub(crate) fn reaches_cycle(
+    ctx: &Context,
+    ty: TypeHandle,
+    leaf: &impl Fn(TypeHandle) -> (TypeHandle, Option<bool>),
+    path: &mut Vec<TypeHandle>,
+    acyclic: &mut std::collections::HashSet<TypeHandle>,
+) -> bool {
+    let (ty, cyclic) = leaf(ty);
+    if let Some(cyclic) = cyclic {
+        return cyclic;
+    }
+    if path.contains(&ty) {
+        return true;
+    }
+    if acyclic.contains(&ty) {
+        return false;
+    }
+    path.push(ty);
+    let cyclic = type_children(&*ty.deref(ctx))
+        .is_none_or(|mut children| children.any(|c| reaches_cycle(ctx, c, leaf, path, acyclic)));
+    path.pop();
+    if !cyclic {
+        acyclic.insert(ty);
+    }
+    cyclic
+}
+
 macro_rules! record_kinds {
     ($($kind:ident => $name:literal),+ $(,)?) => {
         /// Logical record role, preserved when numeric storage is specialized.

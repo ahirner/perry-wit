@@ -83,7 +83,7 @@ async fn fetch_sends_requests_and_reads_responses() -> Result<()> {
     let compiled = Standard.compile(WIT, "fetch", "fetch.ts", SOURCE)?;
     let has_json_parser = crate::world::function_names(&compiled.core)?
         .into_iter()
-        .any(|name| matches!(name, "json_measure" | "json_populate_measured"));
+        .any(|name| name == "json_parse_text");
     assert!(!has_json_parser);
     let (mut store, instance) = wasi_host::instantiate(
         &async_engine()?,

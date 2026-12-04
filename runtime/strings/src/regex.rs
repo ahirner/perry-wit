@@ -10,7 +10,6 @@ use perry_rt_sys::layout::regex::{
 #[cfg_attr(target_arch = "wasm32", link(wasm_import_module = "__perry_helper"))]
 unsafe extern "C" {
     fn std_json_object() -> *mut u8;
-    fn std_json_from_string(value: *mut u8) -> *mut u8;
     fn std_json_set(object: *mut u8, key: *mut u8, value: *mut u8);
 }
 
@@ -455,7 +454,7 @@ fn substitute(
 }
 
 /// # Safety
-/// `text` is a live immutable string, and `program` is a compiler-generated DFA table.
+/// `text` is a live immutable string, and `regex` holds a compiler-generated DFA table.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_regex_search(text: *mut u8, regex: &Regex) -> f64 {
     let program = regex.program;
@@ -467,7 +466,7 @@ pub(crate) unsafe extern "C" fn std_regex_search(text: *mut u8, regex: &Regex) -
 /// `s.replace(regex, replacement)` and `s.replaceAll(regex, replacement)`.
 ///
 /// # Safety
-/// `string` and `replacement` are live immutable strings, and `program` is a DFA table.
+/// `string` and `replacement` are live immutable strings, and `regex` holds a DFA table.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_regex_replace(
     string: *mut u8,
@@ -475,7 +474,8 @@ pub(crate) unsafe extern "C" fn std_regex_replace(
     replacement: *mut u8,
 ) -> *mut u8 {
     let program = regex.program;
-    if unsafe { is_global(program) } {
+    let global = unsafe { is_global(program) };
+    if global {
         regex.last_index = 0.0;
     }
     let view = crate::text::view(string);
@@ -486,7 +486,6 @@ pub(crate) unsafe extern "C" fn std_regex_replace(
     } else {
         0
     };
-    let global = unsafe { is_global(program) };
     let names = unsafe { names(program) };
     view.replace(
         unsafe { matches(text, program) },
@@ -534,7 +533,7 @@ struct MatchArray {
 /// `regex.exec(s)`.
 ///
 /// # Safety
-/// `string` is a live immutable string, and `program` is a DFA table.
+/// `string` is a live immutable string, and `regex` holds a DFA table.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_regex_exec(string: *mut u8, regex: &mut Regex) -> *mut u8 {
     let view = crate::text::view(string);
@@ -547,15 +546,23 @@ pub(crate) unsafe extern "C" fn std_regex_exec(string: *mut u8, regex: &mut Rege
 unsafe fn exec_range(view: &crate::text::View, regex: &mut Regex) -> Option<(usize, usize)> {
     let global = unsafe { is_global(regex.program) };
     let from = if global { regex.last_index as u64 } else { 0 };
-    let found = if from <= view.scalars {
-        unsafe { next_match(view.text.as_bytes(), view.offset(from), regex.program) }
-    } else {
-        None
-    };
+    let found = unsafe { find_from(view, regex.program, from) };
     if global {
         regex.last_index = found.map_or(0.0, |(_, end)| f64::from(view.position(end)));
     }
     found
+}
+
+/// The next match at or after scalar position `from`; none past the end of the text.
+unsafe fn find_from(
+    view: &crate::text::View,
+    program: *const u8,
+    from: u64,
+) -> Option<(usize, usize)> {
+    if from > view.scalars {
+        return None;
+    }
+    unsafe { next_match(view.text.as_bytes(), view.offset(from), program) }
 }
 
 #[unsafe(no_mangle)]
@@ -564,24 +571,18 @@ pub(crate) unsafe extern "C" fn std_regex_test(string: *mut u8, regex: &mut Rege
 }
 
 /// # Safety
-/// `string` is live, `program` is a compiler table, and `from` is a scalar position.
+/// `string` is live, `regex` holds a compiler table, and `from` is a scalar position.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_regex_exec_from(
     string: *mut u8,
     regex: &Regex,
     from: f64,
 ) -> *mut u8 {
-    let program = regex.program;
     let view = crate::text::view(string);
-    if from > view.scalars as f64 {
-        return core::ptr::null_mut();
-    }
-    let text = view.text.as_bytes();
-    let Some((start, end)) = (unsafe { next_match(text, view.offset(from as u64), program) })
-    else {
+    let Some((start, end)) = (unsafe { find_from(&view, regex.program, from as u64) }) else {
         return core::ptr::null_mut();
     };
-    unsafe { match_array(&view, program, start, end, string) }
+    unsafe { match_array(&view, regex.program, start, end, string) }
 }
 
 unsafe fn match_array(
@@ -594,10 +595,9 @@ unsafe fn match_array(
     let group_count = unsafe { group_count(program) };
     let cap = (group_count as u32).max(array::MIN_CAPACITY);
     let data =
-        unsafe { runtime::alloc_shaped(cap * array::SLOT, &[array::SLOT, 1, 0]) }.cast::<u64>();
+        unsafe { runtime::alloc_zeroed(cap * array::SLOT, &[array::SLOT, 1, 0]) }.cast::<u64>();
     let result = runtime::object!(MatchArray; array.data, array.holes, input, groups);
     unsafe {
-        core::ptr::write_bytes(data, 0, cap as usize);
         result.write(MatchArray {
             array: array::Header {
                 len: group_count as u32,
@@ -623,13 +623,7 @@ unsafe fn match_array(
         groups = unsafe { std_json_object() };
         for (index, bytes) in names {
             let key = unsafe { runtime::adopt(bytes.as_ptr() as *mut u8, bytes.len() as u32) };
-            let value = slots[index] as *mut u8;
-            let value = if value.is_null() {
-                value
-            } else {
-                unsafe { std_json_from_string(value) }
-            };
-            unsafe { std_json_set(groups, key, value) };
+            unsafe { std_json_set(groups, key, slots[index] as *mut u8) };
         }
     }
     unsafe {
@@ -656,7 +650,7 @@ regex_result_fields! {
 /// `s.match(regex)`.
 ///
 /// # Safety
-/// `string` is a live immutable string, and `program` is a DFA table.
+/// `string` is a live immutable string, and `regex` holds a DFA table.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_regex_match(string: *mut u8, regex: &mut Regex) -> *mut u8 {
     unsafe {
@@ -686,7 +680,7 @@ pub(crate) unsafe extern "C" fn std_regex_match_global(
 /// `s.split(regex)`.
 ///
 /// # Safety
-/// `string` is a live immutable string, and `program` is a DFA table.
+/// `string` is a live immutable string, and `regex` holds a DFA table.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_regex_split(string: *mut u8, regex: &Regex) -> *mut u8 {
     let program = regex.program;

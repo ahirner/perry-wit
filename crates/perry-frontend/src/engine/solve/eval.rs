@@ -1,6 +1,6 @@
 //! Statement, instance, local-slot, cell, and finalization logic for solver instances.
 use super::*;
-use crate::completion::{EMPTY_RETURN, FALLTHROUGH};
+use crate::completion::FALLTHROUGH;
 
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn evaluate_instance(&mut self, inst_id: InstanceId) -> Result<()> {
@@ -74,7 +74,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(());
         }
 
-        self.eval_stmts(&mut s, view.body)?;
+        let falls_through = self.eval_stmts(&mut s, view.body)? & FALLTHROUGH != 0;
         if s.local_changed {
             self.enqueue(inst_id);
         }
@@ -89,16 +89,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(());
         }
         if !has_explicit_return {
-            let mut result_ty = if s.has_return_value {
-                if self.index.has_exit(template, FALLTHROUGH | EMPTY_RETURN) {
-                    self.types.with_absences(s.returned, Absence::Undefined)
-                } else {
-                    s.returned
-                }
-            } else if !self.index.has_exit(template, FALLTHROUGH) {
-                Ty::NEVER
-            } else {
-                Ty::VOID
+            let mut result_ty = match (s.has_return_value, falls_through) {
+                (true, true) => self.types.with_absences(s.returned, Absence::Undefined),
+                (true, false) => s.returned,
+                (false, true) => Ty::VOID,
+                (false, false) => Ty::NEVER,
             };
             self.instances[inst_id].partial_record_result = (self.types.is_open(result_ty)
                 && matches!(self.types.kind(result_ty), TyKind::Object { .. }))
@@ -400,13 +395,12 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn record_site(&mut self, inst: InstanceId, expr: &Expr, res: SiteResolution) {
-        if let Some(site) = self.index.expressions.index(expr) {
-            self.inst_sites[inst]
-                .entry(site, SiteEntry::default)
-                .resolution = Some(res);
-        } else {
-            debug_assert!(false, "unindexed resolution site");
-        }
+        let Some(site) = self.index.expressions.index(expr) else {
+            panic!("a resolved expression outside the lexical site index");
+        };
+        self.inst_sites[inst]
+            .entry(site, SiteEntry::default)
+            .resolution = Some(res);
     }
 
     pub(super) fn eval_stmts(&mut self, s: &mut EvalState<'h>, stmts: &'h [Stmt]) -> Result<u8> {
@@ -652,13 +646,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Some(truth) = known {
                     return self.eval_stmts(s, if truth { then_branch } else { otherwise });
                 }
-                let [then_reaches, else_reaches] = self.index.arms_fall_through(condition)?;
                 let branch = s.guards.branch();
                 self.assume(s, condition, true);
                 let then_flow = self.eval_stmts(s, then_branch)?;
                 let then_writes = s.guards.other_arm(branch);
                 self.assume(s, condition, false);
                 let else_flow = self.eval_stmts(s, otherwise)?;
+                let [then_reaches, else_reaches] =
+                    [then_flow, else_flow].map(|flow| flow & FALLTHROUGH != 0);
                 if let Some(truth) = s
                     .guards
                     .join(branch, then_writes, then_reaches, else_reaches)
@@ -677,13 +672,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let depth = s.guards.depth();
                 self.eval_expr(s, condition)?;
                 self.assume(s, condition, true);
-                self.eval_stmts(s, body)?;
+                let flow = self.eval_stmts(s, body)?;
                 s.guards.truncate(depth);
+                return Ok(loop_exits(flow, matches!(condition, Expr::Bool(true))));
             }
             Stmt::DoWhile { condition, body } => {
                 self.invalidate_writes(s, body, [condition]);
-                self.eval_stmts(s, body)?;
+                let flow = self.eval_stmts(s, body)?;
                 self.eval_expr(s, condition)?;
+                return Ok(loop_exits(flow, matches!(condition, Expr::Bool(true))));
             }
             Stmt::For {
                 init,
@@ -704,19 +701,25 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.eval_expr(s, cond)?;
                     self.assume(s, cond, true);
                 }
-                self.eval_stmts(s, body)?;
+                let flow = self.eval_stmts(s, body)?;
                 s.guards.truncate(depth);
                 if let Some(upd) = update {
                     self.eval_expr(s, upd)?;
                 }
+                let infinite = self.index.locals.for_of(init.as_deref()).is_none()
+                    && condition
+                        .as_ref()
+                        .is_none_or(|c| matches!(c, Expr::Bool(true)));
+                return Ok(loop_exits(flow, infinite));
             }
             Stmt::Try {
                 body,
                 catch,
                 finally,
+                byte_offset,
                 ..
             } => {
-                self.eval_stmts(s, body)?;
+                let mut exits = self.eval_stmts(s, body)?;
                 if let Some(catch) = catch {
                     if let Some((id, _)) = &catch.param
                         && let Some(lidx) = self.index.local_idx(*id)
@@ -724,11 +727,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let err_ty = self.types.named(self.ctx, "Error");
                         self.write_local_value(s, lidx, err_ty)?;
                     }
-                    self.eval_stmts(s, &catch.body)?;
+                    let caught = self.eval_stmts(s, &catch.body)?;
+                    // Perry's using finalizer rethrows the completion saved by this catch.
+                    if finally.is_none() || !self.hir.declarations.using_sites.contains(byte_offset)
+                    {
+                        exits |= caught;
+                    }
                 }
-                if let Some(finally) = finally {
-                    self.eval_stmts(s, finally)?;
-                }
+                let cleanup = match finally {
+                    Some(finally) => self.eval_stmts(s, finally)?,
+                    None => FALLTHROUGH,
+                };
+                return Ok(sequence(cleanup, exits));
             }
             Stmt::Switch {
                 discriminant,
@@ -800,14 +810,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             live_helpers.insert(id.index());
         });
         let writes = self.write_effects(init_inst, &live_instances);
-        let (locations, self_nested_locs, escaping_env_templates) = self.facts.finish();
+        let facts = self.facts.finish();
         Solved {
             writes,
             resources: self.resources,
             init_inst,
             instances: self.instances,
             class_insts: self.class_insts,
-            locations,
+            locations: facts.locations,
             field_locs: self.field_locs,
             boxed: self.boxed,
             boxed_templates: self.boxed_templates,
@@ -817,12 +827,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             inst_sites: self.inst_sites,
             live_instances,
             live_helpers,
-            escaping_env_templates,
-
-            boxed_locals: self.boxed_locals,
-
+            escaping_env_templates: facts.escaping_env_templates,
+            boxed_locals: facts.boxed_locals,
             dict_reads: self.dict_reads,
-            self_nested_locs,
+            self_nested_locs: facts.self_nested_locs,
             sparse_writes: self.sparse_writes,
         }
     }

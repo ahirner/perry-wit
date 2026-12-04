@@ -48,6 +48,18 @@ impl LiveValues {
         }
     }
 
+    /// Values that die in `block` paired with the zero-based operation index of their last use.
+    pub fn last_uses(&self, block: Ptr<BasicBlock>) -> impl Iterator<Item = (usize, Value)> + '_ {
+        let Some(&index) = self.blocks.get(&block) else {
+            panic!("last uses of a block outside the analyzed selection");
+        };
+        self.at(index, 0)
+            .intervals
+            .iter()
+            .filter(|(_, range)| range.end != u32::MAX)
+            .map(|(value, range)| ((range.end - 2) as usize, *value))
+    }
+
     pub fn after(&self, operation: Ptr<Operation>) -> LiveSet<'_> {
         let (block, position) = self.positions[&operation];
         self.at(block, position)

@@ -38,7 +38,7 @@ impl<'s> ConstantStrings<'s> {
         ))
     }
 
-    pub(crate) fn text(&mut self, locals: &Locals, expr: &Expr) -> Option<String> {
+    fn text(&mut self, locals: &Locals, expr: &Expr) -> Option<String> {
         let mut text = String::new();
         self.append(locals, expr, &mut text)?;
         Some(text)

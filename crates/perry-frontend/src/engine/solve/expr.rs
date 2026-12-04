@@ -2,7 +2,7 @@
 use super::*;
 use crate::engine::types::LocalStorage;
 use crate::methods::MethodResult;
-use crate::source::ConstructorSites;
+use crate::source::constructors;
 
 impl<'h, 'a> Solver<'h, 'a> {
     fn static_field_loc(&self, site: &Expr) -> Option<LocId> {
@@ -150,7 +150,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.eval_value(s, value);
         }
         if let Some(SiteResolution::Regex(literal)) = declared {
-            if let Some(args) = self.index.expressions.regexp(expr) {
+            if let Some(args) = constructors::regexp(expr) {
                 let mut operands = args.operands();
                 let pattern = operands
                     .next()
@@ -178,7 +178,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .unwrap_or_default();
             return Ok(self.types.regex(shape));
         }
-        if let Some(constructor) = self.index.expressions.collection(expr) {
+        if let Some(constructor) = constructors::collection(expr) {
             return self.eval_collection_constructor(s, expr, constructor);
         }
         if let Some(decision) = declared
@@ -267,7 +267,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             let joined = self.escaping_type(s.inst, joined);
                             self.write_local_value(s, lidx, joined)?;
                         } else if let TyKind::Cell { loc, kind } = self.types.kind(existing) {
-                            if kind == CellKind::Array {
+                            if kind.is_array() {
                                 let (def, _) = self.types.strip_nullish(val_ty);
                                 match self.types.kind(def) {
                                     TyKind::Array(elem) => self.write_cell(loc, elem),
@@ -285,7 +285,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                             }
                         } else if flags.is_explicit()
                             && !flags.contains(LocalFlags::PARAM)
-                            && self.types.is_open(self.index.locals.rows[lidx].declared)
+                            && [Ty::OPEN, Ty::DYNAMIC]
+                                .contains(&self.index.locals.rows[lidx].declared)
                         {
                             // An `any` or `unknown` binding keeps its first value's type until a
                             // write of another type makes it hold dynamic values.
@@ -593,114 +594,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ))
             }
             Expr::StructuredClone { value, .. } => self.eval_expr(s, value),
-            Expr::Array(elements, _) => {
-                if elements.is_empty() {
-                    return self.alloc_expr_cell(s.inst, expr, CellKind::Array);
-                }
-                let elem_tys = self.eval_args(s, elements)?;
-                if elem_tys.contains(&Ty::BOTTOM) {
-                    return Ok(Ty::BOTTOM);
-                }
-                for &et in &elem_tys {
-                    self.mark_escaping_env(et);
-                }
-                if let [a, b] = elem_tys.as_slice()
-                    && self.types.strip_nullish(*a).0 != self.types.strip_nullish(*b).0
-                    && !self.types.is_open(*a)
-                    && !self.types.is_open(*b)
-                    && !(self.types.has_func(*a) && self.types.has_func(*b))
-                {
-                    return Ok(self.types.tuple(&[*a, *b]));
-                }
-                let joined = elem_tys
-                    .iter()
-                    .copied()
-                    .fold(Ty::BOTTOM, |acc, t| self.types.join(acc, t));
-                let joined = self.escaping_type(s.inst, joined);
-                if self.types.has_func(joined) || joined == Ty::DYNAMIC {
-                    let array = self.callable_array(s.inst, expr, joined)?;
-                    self.coerce_array_write(s.inst, array, elements, &elem_tys);
-                    return Ok(array);
-                }
-                Ok(self.types.array(joined))
-            }
-            Expr::ArraySpread(items) => {
-                let (mut joined, mut has_bottom) = (Ty::BOTTOM, false);
-                let mut functions = Vec::new();
-                for item in items {
-                    let t = match item {
-                        perry_hir::ir::ArrayElement::Expr(e) => {
-                            let v = self.eval_expr(s, e)?;
-                            if self.types.has_func(v) {
-                                functions.push((e, v, false));
-                            }
-                            has_bottom |= v == Ty::BOTTOM;
-                            v
-                        }
-                        perry_hir::ir::ArrayElement::Hole => Ty::VOID,
-                        perry_hir::ir::ArrayElement::Spread(Expr::Array(elems, _))
-                            if elems.is_empty() =>
-                        {
-                            Ty::NEVER
-                        }
-                        perry_hir::ir::ArrayElement::Spread(e) => {
-                            let input = self.eval_expr(s, e)?;
-                            let src = self.resolve_cell_read(s.inst, input);
-                            if src == Ty::BOTTOM {
-                                has_bottom = true;
-                                Ty::BOTTOM
-                            } else {
-                                let element = builtins::iterated_element(self.ctx, self.types, src)
-                                    .unwrap_or(Ty::OPEN);
-                                if self.types.has_func(element) {
-                                    functions.push((e, input, true));
-                                }
-                                element
-                            }
-                        }
-                    };
-                    joined = self.types.join(joined, t);
-                }
-                if has_bottom {
-                    return Ok(Ty::BOTTOM);
-                }
-                let (inner, abs) = self.types.strip_nullish(joined);
-                if inner == Ty::VOID && abs.is_some_and(Absence::admits_null) {
-                    joined = self.types.with_absences(Ty::NUMBER, abs);
-                }
-                if self.types.has_func(joined) {
-                    let array = self.callable_array(s.inst, expr, joined)?;
-                    for (value, ty, spread) in functions {
-                        self.push_argument(s.inst, array, value, ty, spread);
-                    }
-                    return Ok(array);
-                }
-                let array = self.types.array(joined);
-                self.record_site(s.inst, expr, SiteResolution::TypedArray(array));
-                Ok(array)
-            }
-            Expr::ArrayFrom(source, _) => {
-                let input = self.eval_expr(s, source)?;
-                let src = self.resolve_cell_read(s.inst, input);
-                if src == Ty::BOTTOM {
-                    return Ok(Ty::BOTTOM);
-                }
-                if matches!(source.as_ref(), Expr::Object(p) if p.iter().any(|(k, _)| k == "length"))
-                {
-                    return Ok(self.types.array(Ty::OPEN));
-                }
-                Ok(
-                    match builtins::iterated_element(self.ctx, self.types, src) {
-                        Some(element) if self.types.has_func(element) => {
-                            let array = self.callable_array(s.inst, expr, element)?;
-                            self.share_element_layouts(&[array, input]);
-                            array
-                        }
-                        Some(element) => self.types.array(element),
-                        None => Ty::OPEN,
-                    },
-                )
-            }
+            Expr::Array(elements, _) => self.eval_array_literal(s, expr, elements),
+            Expr::ArraySpread(items) => self.eval_array_spread(s, expr, items),
+            Expr::ArrayFrom(source, _) => self.eval_array_from(s, expr, source),
             Expr::Object(fields) => {
                 self.eval_object_fields(s, fields.iter().map(|(n, v)| (n.as_str(), v)))
             }

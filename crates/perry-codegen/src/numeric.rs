@@ -159,8 +159,9 @@ impl FunctionLowering<'_, '_> {
             return Ok(value);
         }
         if source.deref(ctx).is::<perry_mir::BigIntType>() {
-            let magnitude = self.load(ctx, MemKind::I64, value, 8);
-            let negative = self.load(ctx, MemKind::I32, value, 0);
+            use perry_abi::layout::bigint;
+            let magnitude = self.load(ctx, MemKind::I64, value, bigint::MAGNITUDE);
+            let negative = self.load(ctx, MemKind::I32, value, bigint::NEGATIVE);
             let raw = self.apply_integer_sign(ctx, magnitude, negative);
             let source = IntegerType::get(ctx, 64, Signedness::Unsigned).into();
             return self.numeric_cast(ctx, raw, source, target);

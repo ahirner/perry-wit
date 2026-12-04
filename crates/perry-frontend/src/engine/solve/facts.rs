@@ -25,9 +25,17 @@ pub(super) struct Facts {
     parents: IdxVec<LocId, LocId>,
     pub(super) dirty: [BitSet; 3],
     pub(super) escaping: BitSet,
+    pub(super) boxed_locals: BitSet,
     pub(super) dynamic: BitSet,
     declared: BitSet,
     pub(super) self_nested: BitSet,
+}
+
+pub(super) struct ResolvedFacts {
+    pub(super) locations: IdxVec<LocId, Ty>,
+    pub(super) self_nested_locs: BitSet,
+    pub(super) escaping_env_templates: BitSet,
+    pub(super) boxed_locals: BitSet,
 }
 
 impl Facts {
@@ -131,7 +139,7 @@ impl Facts {
         }
     }
 
-    pub(super) fn finish(mut self) -> (IdxVec<LocId, Ty>, BitSet, BitSet) {
+    pub(super) fn finish(mut self) -> ResolvedFacts {
         for alias in self.parents.ids() {
             let root = self.root(alias);
             self.values[alias] = self.values[root];
@@ -139,7 +147,12 @@ impl Facts {
                 self.self_nested.insert(alias.index());
             }
         }
-        (self.values, self.self_nested, self.escaping)
+        ResolvedFacts {
+            locations: self.values,
+            self_nested_locs: self.self_nested,
+            escaping_env_templates: self.escaping,
+            boxed_locals: self.boxed_locals,
+        }
     }
 }
 

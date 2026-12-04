@@ -57,6 +57,7 @@ mod ops;
 mod optional;
 mod regex;
 mod repr;
+mod root_frame;
 mod runtime;
 mod strings;
 mod temporal;

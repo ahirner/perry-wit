@@ -140,34 +140,18 @@ pub(crate) extern "C" fn web_json_settle() {
 }
 
 fn settle_json(promise: *mut u8, contents: &[u8]) {
-    // SAFETY: `from_utf8_lossy` returns a string.
-    let text = unsafe { bytes(perry_rt_sys::from_utf8_lossy(contents, true)) };
-    match parse_json(text) {
-        Ok(root) => resolve(promise, root as usize as u64),
-        Err(offset) => reject_with(
+    let string = perry_rt_sys::from_utf8_lossy(contents, true);
+    // SAFETY: `from_utf8_lossy` returns a live string with immutable UTF-8 bytes.
+    let parsed = unsafe { helper::json_parse_text(string) };
+    if parsed >> 32 == 0 {
+        resolve(promise, parsed);
+    } else {
+        reject_with(
             promise,
             perry_rt_sys::SYNTAX_ERROR,
-            perry_rt_sys::json_syntax_message(text, offset),
-        ),
-    }
-}
-
-/// Decode a JSON graph, returning its root or an error byte offset.
-fn parse_json(text: &[u8]) -> Result<*mut u8, u32> {
-    // SAFETY: helper calls on a live input and a fresh disjoint output of the measured size.
-    unsafe {
-        let measured = helper::json_measure(text.as_ptr(), text.len() as u32);
-        if measured >> 32 != 0 {
-            return Err(measured as u32);
-        }
-        let out = alloc(measured as u32);
-        let root =
-            helper::json_populate_measured(text.as_ptr(), text.len() as u32, out, measured as u32);
-        if root >> 32 == 0 {
-            Ok(root as u32 as usize as *mut u8)
-        } else {
-            Err(root as u32)
-        }
+            // SAFETY: as above.
+            perry_rt_sys::json_syntax_message(unsafe { bytes(string) }, parsed as u32),
+        );
     }
 }
 

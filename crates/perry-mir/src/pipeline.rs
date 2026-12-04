@@ -214,6 +214,7 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
         "expand-append",
         crate::fast_paths::ExpandAppends::default(),
     ));
+    ownership.add_pass(FnPass("split-functions", crate::outline::split_functions));
     ownership.add_pass(FnPass("assign-lifetimes", |root, ctx, analyses| {
         let effects = analyses.get_analysis::<crate::facts::ProgramFacts>(root, ctx)?;
         let mut result = PassResult::default();

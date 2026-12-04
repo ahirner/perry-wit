@@ -639,7 +639,7 @@ impl FunctionLowering<'_, '_> {
             let data = self.load(ctx, MemKind::I32, view, 4);
             let len = self.load(ctx, MemKind::I32, view, 0);
             if self.canonical_borrows {
-                self.publish_roots(ctx, &[data]);
+                self.publish_root(ctx, data);
             } else if self.state.collectible {
                 self.runtime(ctx, Runtime::GcPin, vec![data]);
             }

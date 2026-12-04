@@ -22,12 +22,13 @@ pub mod function {
     pub const CONSTRUCTIBLE: usize = 12;
     pub const ENVIRONMENT: usize = 16;
     pub const PROPERTIES: usize = 20;
+    /// The shared layout of the last instance `new` finished, which the next one follows.
+    pub const ARCHETYPE: usize = 24;
     pub const LENGTH: usize = super::METADATA;
 }
 pub const PROTOTYPE_OFFSET: usize = 12;
 pub mod member {
     pub const VALUE: usize = 8;
-    pub const FLAGS: usize = 12;
     pub const SETTER: usize = 16;
     pub const ENUMERABLE: u32 = 1;
     pub const ACCESSOR: u32 = 2;
@@ -37,10 +38,12 @@ pub mod member {
     pub const PERMANENT: u32 = 32;
 }
 pub const MAX_DEPTH: u32 = 128;
-pub use crate::layout::json::NEXT;
-pub const FIRST: usize = 16;
 pub const MEMBER_COUNT: usize = 20;
-pub const KEY: usize = 24;
+/// A `STRING` node's flags word.
+pub const STRING_FLAGS: usize = crate::layout::string::FLAGS as usize;
+/// String flag of a compiled property name: one node per name and module, so two atoms with
+/// different addresses name different keys.
+pub const ATOM: u32 = 1;
 pub const METADATA: usize = 28;
 pub const NODE_BYTES: u32 = 32;
 pub use crate::layout::record::PACKED_FIELDS;
