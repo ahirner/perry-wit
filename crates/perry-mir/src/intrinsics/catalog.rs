@@ -166,10 +166,12 @@ macro_rules! intrinsic_catalog {
                 WeakDelete = "std_weak_delete" [WeakDelete = "weak_delete" (WeakCollection, Json) -> (Bool), Effectful, None;];
                 JsonCreate = "std_json_create" [JsonCreate = "json_create" (Json, Json) -> (Json), Effectful, Conservative;];
                 JsonDefineProperties = "std_json_define_properties" [JsonDefineProperties = "json_define_properties" (Json, Json) -> (Json), Effectful, Conservative;];
+                JsonObjectToString = "std_json_object_to_string" [JsonObjectToString = "json_object_to_string" (Json) -> (String), Throws, None;];
                 JsonGetPrototype = "std_json_get_prototype" [JsonGetPrototype = "json_get_prototype" (Json) -> (Json), Throws, None;];
                 JsonSetPrototype = "std_json_set_prototype" [JsonSetPrototype = "json_set_prototype" (Json, Json) -> (Json), Throws, None;];
                 JsonPropertyKey = "std_json_property_key" [JsonPropertyKey = "json_property_key" (Json) -> (Json), Throws, Conservative;];
                 JsonFreeze = "std_json_freeze" [JsonFreeze = "json_freeze" (WeakCollection, Json) -> (), Throws, Conservative;];
+                CheckWritableField = "std_check_writable_field" [CheckWritableField = "check_writable_field" (Reference, String) -> (), Throws, None;];
                 CheckMutable = "std_check_mutable" [CheckMutable = "check_mutable" (Reference) -> (), Throws, Conservative;];
                 JsonIsExtensible = "std_json_is_extensible" [JsonIsExtensible = "json_is_extensible" (Json) -> (Bool), Effectful, None;];
                 JsonDescriptors = "std_json_descriptors" [JsonDescriptors = "json_descriptors" (Json) -> (Json), Throws, Conservative;];
@@ -181,6 +183,7 @@ macro_rules! intrinsic_catalog {
                 JsonConstructResult = "std_json_construct_result" [JsonConstructResult = "json_construct_result" (Json, Json) -> (Json), Pure, None;];
                 JsonConstructFinish = "std_json_construct_finish" [JsonConstructFinish = "json_construct_finish" (Json, Json) -> (), Effectful, Conservative;];
                 JsonHasProperty = "std_json_has_property" [JsonHasProperty = "json_has_property" (Json, Json, Bool) -> (Bool), Throws, Conservative;];
+                JsonReflectSet = "std_json_reflect_set" [JsonReflectSet = "json_reflect_set" (Json, Json, Json, Json) -> (Json), Throws, Conservative;];
                 JsonPropertyWrite = "std_json_property_write" [JsonPropertyWrite = "json_property_write" (Json, Json, Json, Bool) -> (Json), Throws, Conservative;];
                 JsonPropertyRead = "std_json_property_read" [JsonPropertyRead = "json_property_read" (Json, Json, Bool) -> (Json), Throws, Conservative;];
                 JsonEnumerableKeys = "std_json_enumerable_keys" [JsonEnumerableKeys = "json_enumerable_keys" (Json) -> (JsonArray), Throws, Conservative;];

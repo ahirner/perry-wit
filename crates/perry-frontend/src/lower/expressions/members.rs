@@ -99,6 +99,13 @@ impl<'p> Member<'p> {
                 {
                     FieldSetOp::private
                 } else {
+                    if b.shapes.specialization.defines_properties
+                        && perry_mir::typed::<RecordType>(ctx, object.get_type(ctx))
+                            .is_some_and(|r| r.deref(ctx).kind() == RecordKind::Object)
+                    {
+                        let key = b.string(ctx, name);
+                        b.intrinsic_void(ctx, Intrinsic::CheckWritableField, vec![object, key]);
+                    }
                     FieldSetOp::new
                 };
                 b.emit(set(ctx, object, name.to_owned(), value), ctx);

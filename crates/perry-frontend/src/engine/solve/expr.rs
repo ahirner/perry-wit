@@ -694,6 +694,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 hir_compat::super_method(expr).map(|(_, args)| Arguments::Plain(args))
             }) =>
             {
+                if let Some((method, _)) = hir_compat::super_method(expr) {
+                    self.member_type(s.inst, expr, Ty::DYNAMIC, method, None)?;
+                }
                 if let Expr::ObjectSuperMethodCall { home, .. } = expr {
                     self.eval_coerced(s, home, Ty::DYNAMIC)?;
                 }
@@ -859,6 +862,23 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     None => Ty::BOOLEAN,
                 })
+            }
+            Expr::ReflectSet {
+                target,
+                key,
+                value,
+                receiver,
+            } => {
+                for operand in [target, key, value, receiver] {
+                    self.eval_coerced(s, operand, Ty::DYNAMIC)?;
+                }
+                let dispatcher = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
+                self.record_site(
+                    s.inst,
+                    expr,
+                    SiteResolution::DynamicMember(Some(dispatcher)),
+                );
+                Ok(Ty::BOOLEAN)
             }
             Expr::ObjectFreeze(value) => {
                 if matches!(value.as_ref(), Expr::Array(items, _) if items.is_empty()) {

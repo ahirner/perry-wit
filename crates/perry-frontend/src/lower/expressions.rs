@@ -219,6 +219,40 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let table = self.weak_table(ctx, "generator_records")?;
                 self.intrinsic(ctx, Intrinsic::JsonGenerator, vec![table, resume])
             }
+            Expr::ReflectSet {
+                target,
+                key,
+                value,
+                receiver,
+            } => {
+                let target = self.dynamic_operand(ctx, target)?;
+                let key = self.dynamic_operand(ctx, key)?;
+                let value = self.dynamic_operand(ctx, value)?;
+                let receiver = if matches!(**receiver, Expr::Undefined) {
+                    target
+                } else {
+                    self.dynamic_operand(ctx, receiver)?
+                };
+                let result = self.intrinsic(
+                    ctx,
+                    Intrinsic::JsonReflectSet,
+                    vec![target, key, value, receiver],
+                );
+                let write = self.boolean(ctx, true);
+                let setter = self.intrinsic(ctx, Intrinsic::JsonAccessor, vec![result, write]);
+                let has_setter = self.truthy(ctx, setter)?;
+                self.choose(
+                    ctx,
+                    write.get_type(ctx),
+                    has_setter,
+                    |b, ctx| {
+                        let packed = b.packed_values(ctx, &[value]);
+                        b.dispatch_packed(ctx, setter, Some(receiver), packed, false)?;
+                        Ok(write)
+                    },
+                    |b, ctx| b.truthy(ctx, result),
+                )?
+            }
             Expr::ObjectFreeze(value) => {
                 let value = self.expression_with(ctx, value, expected)?;
                 self.freeze(ctx, value)?;
@@ -537,7 +571,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .this_slot
                     .ok_or_else(|| internal!("missing super receiver"))?;
                 let env = self.frame.class_env()?;
-                let base = self.json_get(ctx, env, "parent");
+                let constructor = self.json_get(ctx, env, "class");
+                let base = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![constructor]);
                 let this = self.load(ctx, slot)?;
                 let packed = self.pack_arguments(ctx, args)?;
                 let instance = self.construct_parent(ctx, base, this, packed)?;
@@ -547,15 +582,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             _ if let Some((method, args)) = hir_compat::super_method(expr) => {
                 let home = if let Expr::ObjectSuperMethodCall { home, .. } = expr {
-                    let home = self.dynamic_operand(ctx, home)?;
-                    self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![home])
+                    self.dynamic_operand(ctx, home)?
                 } else {
                     let env = self.frame.class_env()?;
-                    let parent = self.json_get(ctx, env, "parent");
-                    self.json_get(ctx, parent, "prototype")
+                    let class = self.json_get(ctx, env, "class");
+                    self.json_get(ctx, class, "prototype")
                 };
                 let key = self.string(ctx, method);
-                let callee = self.dynamic_property(ctx, home, key, None)?;
+                let base = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![home]);
+                let callee = self.dynamic_property(ctx, base, key, None)?;
                 let receiver = self.class_this(ctx)?;
                 let packed = self.pack_arguments(ctx, Arguments::Plain(args))?;
                 self.dispatch_packed(ctx, callee, Some(receiver), packed, false)?
@@ -635,9 +670,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     fields.iter().map(|(k, v)| (k.as_str(), v)).collect();
                 self.record_literal(ctx, &pairs, expected, RecordKind::Object)?
             }
-            _ => {
-                bail_unsupported!("this expression form is not supported yet")
-            }
+            _ => return Err(unsupported_expression(expr)),
         };
         self.narrow_value(ctx, || crate::narrowing::path(expr), value)
             .map(Some)

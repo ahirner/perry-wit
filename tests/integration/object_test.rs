@@ -100,6 +100,28 @@ export function run() {
     const loose: any = reflected;
     if (reflected.a !== 5 || loose.a !== 5 || reflected.z !== 6 || reflected.missing !== 4) return 21;
     if (JSON.stringify(reflected) !== '{"z":6,"a":5,"missing":4}') return 22;
+    const locked: Pair = {z: 7, a: 2};
+    const alias = locked;
+    Object.defineProperty(locked, 'z', {value: 9, writable: false});
+    if (alias.z !== 9) return 23;
+    try { alias.z = 17; return 24; } catch (e) { if (!(e instanceof TypeError)) return 25; }
+    Object.defineProperty(locked, 'missing', {value: 3, writable: false});
+    try { alias.missing = 5; return 26; } catch (e) { if (!(e instanceof TypeError)) return 27; }
+    if (Reflect.set(alias, 'missing', 5) || Reflect.set(alias, 'z', 11)) return 29;
+    if (!Reflect.set(alias, 'a', 8)) return 30;
+    if (Reflect.set(alias, 'a', 11, undefined)) return 31;
+    if (!Reflect.set(alias, 'a', 12, reflected) || alias.a !== 8 || reflected.a !== 12) return 32;
+    const accessor: any = JSON.parse('{}');
+    let calls = 0;
+    Object.defineProperty(accessor, 'value', {set(v: number) {
+        calls += v;
+        if (v === 7) throw new RangeError('setter');
+    }});
+    if (!Reflect.set(accessor, 'value', 2, accessor, calls += 3) || calls !== 5) return 33;
+    try { Reflect.set(accessor, 'value', 7); return 34; }
+    catch (e) { if (!(e instanceof RangeError) || calls !== 12) return 35; }
+    reflected.z = 8;
+    if (locked.z !== 9 || locked.missing !== 3 || locked.a !== 8 || reflected.z !== 8) return 28;
     const tuple = JSON.parse<[number,number]>('[1,2]');
     if (Object.keys(tuple).join(',') !== '0,1') return 16;
     const partial = JSON.parse<{a:unknown,b:unknown}>('{"b":2}');

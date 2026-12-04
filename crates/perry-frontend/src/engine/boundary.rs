@@ -41,6 +41,8 @@ pub(crate) enum Inputs {
     StringIndex,
     ReceiverPacked,
     ReceiverFirst,
+    ReceiverOnly,
+    OwnProperty,
     Three,
 }
 
@@ -103,8 +105,16 @@ const BUILTINS: &[Builtin] = builtins! {
     "Generator.prototype", Name("throw"), 1, false, BoxedBuiltin::Resume(2);
     "Function.prototype", Name("call"), 1, false, BoxedBuiltin::Call;
     "Function.prototype", Name("apply"), 2, false, BoxedBuiltin::Apply;
+    "Object.prototype", Name("toString"), 0, false, Op(JsonObjectToString, ReceiverOnly);
+    "Object.prototype", Name("hasOwnProperty"), 1, false, Op(JsonHasProperty, OwnProperty);
     "Object.prototype", Name("propertyIsEnumerable"), 1, false, Op(JsonEnumerableProperty, ReceiverFirst);
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct PromiseSite {
+    pub(crate) index: ExprIdx,
+    pub(crate) offset: u32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TemplateKind {
@@ -116,8 +126,8 @@ pub(crate) enum TemplateKind {
     ClassMember(ClassId, MemberKind),
     ClassStaticMethod(ClassId),
     Closure(ExprIdx),
-    PromiseResolve(ExprIdx),
-    PromiseReject(ExprIdx),
+    PromiseResolve(PromiseSite),
+    PromiseReject(PromiseSite),
 }
 
 impl TemplateKind {
@@ -129,6 +139,7 @@ impl TemplateKind {
 pub(crate) struct TemplateView<'h> {
     pub(crate) kind: TemplateKind,
     pub(super) freezes_objects: bool,
+    pub(super) defines_properties: bool,
     /// Whether the body reads class environment slots or calls a `super` method.
     uses_class_environment: bool,
     pub(crate) name: std::borrow::Cow<'h, str>,
@@ -197,6 +208,7 @@ impl<'h> TemplateView<'h> {
     fn synthetic(kind: TemplateKind, name: &'h str) -> Self {
         Self {
             kind,
+            defines_properties: false,
             freezes_objects: matches!(kind, TemplateKind::Builtin(b) if b.action == BoxedBuiltin::Freeze),
             uses_class_environment: false,
             name: name.into(),
@@ -548,7 +560,7 @@ struct ScanCtx<'h, 'a> {
     ctx: &'a Context,
     declarations: &'h crate::source::ModuleDeclarations,
     types: &'a mut TypeTable,
-    promise_sites: Vec<(TemplateId, ExprIdx)>,
+    promise_sites: Vec<(TemplateId, PromiseSite)>,
     bindings: Vec<(TemplateId, SourceLocal<'h>)>,
     defined_locals: BitSet,
     pending_captures: Vec<(LocalId, bool, bool)>,

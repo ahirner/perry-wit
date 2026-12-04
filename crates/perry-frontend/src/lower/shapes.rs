@@ -393,7 +393,7 @@ impl<'h, T> Shapes<'h, T> {
 impl Shapes<'_> {
     pub(super) fn define_environments(&mut self, ctx: &Context) -> Result<()> {
         let plans = &self.specialization.instances;
-        for layout in plans.environments.values() {
+        for (identity, layout) in &plans.environments {
             let record = layout.record;
             let fields = plans.environment_fields[layout.fields]
                 .iter()
@@ -405,7 +405,22 @@ impl Shapes<'_> {
                     };
                     Ok((
                         name,
-                        self.storage_binding(ctx, field.storage())?
+                        self.storage_binding(ctx, field.storage())
+                            .map_err(|error| {
+                                use crate::engine::boundary::TemplateKind;
+                                match (field, self.specialization.templates[identity.template].kind)
+                                {
+                                    (crate::engine::EnvironmentField::Capture { local, .. }, _) => {
+                                        self.annotate_local(error, *local)
+                                    }
+                                    (
+                                        _,
+                                        TemplateKind::PromiseResolve(site)
+                                        | TemplateKind::PromiseReject(site),
+                                    ) => self.locations.annotate_call(error, site.offset),
+                                    _ => error,
+                                }
+                            })?
                             .expected_type(ctx),
                     ))
                 })

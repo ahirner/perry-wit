@@ -87,6 +87,29 @@ use program::{Body, Functions, Signature};
 /// functions, otherwise an entry point awaiting module initialization.
 pub const MAIN: &str = "perry_main";
 
+fn unsupported_expression(expr: &Expr) -> Diagnostic {
+    use std::fmt::{self, Write};
+
+    struct Variant(String);
+    impl Write for Variant {
+        fn write_str(&mut self, text: &str) -> fmt::Result {
+            let end = text
+                .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+                .unwrap_or(text.len());
+            self.0.push_str(&text[..end]);
+            if end == text.len() {
+                Ok(())
+            } else {
+                Err(fmt::Error)
+            }
+        }
+    }
+
+    let mut name = Variant(String::new());
+    let _ = write!(name, "{expr:?}");
+    unsupported!("unsupported HIR expression {}", name.0)
+}
+
 fn missing_type_annotation() -> Diagnostic {
     Diagnostic::new(
         codes::MISSING_TYPE_ANNOTATION,

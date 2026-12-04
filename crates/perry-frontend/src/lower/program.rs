@@ -34,6 +34,10 @@ impl<'s> ParamSig<'s> {
         )
     }
 
+    pub(super) fn binds_before_defaults(&self) -> bool {
+        !matches!(self.origin, Parameter::Source(..))
+    }
+
     pub(super) fn default(&self) -> Option<(FuncId, &'s Expr)> {
         match self.origin {
             Parameter::Source(owner, param) => param.default.as_ref().map(|expr| (owner, expr)),
@@ -96,6 +100,14 @@ pub(super) struct CallParameters<'a, 's> {
 }
 
 impl<'s> Signature<'s> {
+    pub(super) fn binding_order(&self) -> impl Iterator<Item = (usize, &ParamSig<'s>)> {
+        let params = self.params.iter().enumerate();
+        params
+            .clone()
+            .filter(|(_, p)| p.binds_before_defaults())
+            .chain(params.filter(|(_, p)| !p.binds_before_defaults()))
+    }
+
     fn native(shapes: &Shapes<'_>, function: &'s crate::engine::NativeFunction) -> Result<Self> {
         Ok(Self {
             name: identifier(&function.name)?,

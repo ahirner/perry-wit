@@ -93,6 +93,15 @@ fn brand(value: Json) -> &'static [u8] {
     }
 }
 
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_object_to_string(value: Json) -> *mut u8 {
+    if is_object(value) && brand(value) == b"Object" {
+        return from_static(static_text!("[object Object]"));
+    }
+    perry_rt_sys::raise_static!(TYPE_ERROR, "toString is unavailable for this receiver");
+    null_mut()
+}
+
 fn builtin_prototype(name: &[u8]) -> Json {
     let registry = REGISTRY.load(Relaxed);
     if registry.is_null() {
@@ -324,6 +333,17 @@ fn store_own(
     }
 }
 
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn std_check_writable_field(record: Json, name: *mut u8) {
+    let graph = unsafe { pointer(record, perry_rt_sys::layout::record::JSON as usize) };
+    if !graph.is_null()
+        && member_entry(graph, unsafe { crate::runtime::bytes(name) })
+            .is_some_and(|entry| entry.attributes & READ_ONLY != 0)
+    {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot write property");
+    }
+}
+
 /// The property object of `value` and its own member named `name`, if writable at all.
 fn target(value: Json, name: Name) -> Option<(Json, Option<Member>)> {
     if !checked(value) {
@@ -479,6 +499,49 @@ fn key_from(value: Json) -> Name<'static> {
     unsafe { Name::of(std_json_property_key(value)) }
 }
 
+enum Write {
+    Stored,
+    Rejected,
+    Setter(Json),
+}
+
+fn set_property(target: Json, key: Json, value: Json, receiver: Json) -> Write {
+    let key = unsafe { std_json_property_key(key) };
+    let name = unsafe { Name::of(key) };
+    if let Some(entry) = lookup(target, name, true) {
+        if entry.attributes & ACCESSOR != 0 {
+            return if member_value(entry.setter()).is_null() {
+                Write::Rejected
+            } else {
+                Write::Setter(entry.slot)
+            };
+        }
+        if entry.attributes & READ_ONLY != 0 {
+            return Write::Rejected;
+        }
+    }
+    if !is_object(receiver)
+        || crate::weak::is_frozen(receiver)
+        || target != receiver
+            && lookup(receiver, name, false)
+                .is_some_and(|entry| entry.attributes & (ACCESSOR | READ_ONLY) != 0)
+    {
+        return Write::Rejected;
+    }
+    if tag(receiver) == ARRAY
+        && let Key::String(name) = name.key()
+        && let Some(index) = array_index(name)
+    {
+        unsafe { object::set_element(receiver, index, element_value(value)) };
+    } else if let Some(place @ (object, _, prior)) = destination(receiver, key) {
+        let attributes = prior.map_or(ENUMERABLE, |member| unsafe {
+            object::attributes(object, member) & !NATIVE_FIELD
+        });
+        store_own(receiver, place, value, null_mut(), attributes);
+    }
+    Write::Stored
+}
+
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_property_write(
     object: Json,
@@ -486,33 +549,30 @@ pub(crate) extern "C" fn std_json_property_write(
     value: Json,
     resolve: bool,
 ) -> Json {
-    let key = unsafe { std_json_property_key(key) };
-    let name = key_from(key);
-    if let Some(entry) = lookup(object, name, true)
-        && entry.attributes & (READ_ONLY | ACCESSOR) != 0
-    {
-        if resolve && entry.attributes & ACCESSOR != 0 && !member_value(entry.setter()).is_null() {
-            return entry.slot;
-        }
-        perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot write property");
-        return value;
-    }
-    if tag(object) == ARRAY
-        && let Key::String(name) = name.key()
-        && let Some(index) = array_index(name)
-    {
-        if crate::weak::is_frozen(object) {
-            perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot write a frozen property");
-        } else {
-            unsafe { object::set_element(object, index, element_value(value)) };
-        }
-    } else if let Some(place @ (target, _, prior)) = destination(object, key) {
-        let attributes = prior.map_or(ENUMERABLE, |member| unsafe {
-            object::attributes(target, member) & !NATIVE_FIELD
-        });
-        store_own(object, place, value, null_mut(), attributes);
+    match set_property(object, key, value, object) {
+        Write::Stored => {}
+        Write::Setter(pair) if resolve => return pair,
+        _ => perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot write property"),
     }
     value
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_reflect_set(
+    target: Json,
+    key: Json,
+    value: Json,
+    receiver: Json,
+) -> Json {
+    if !is_object(target) {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "Reflect.set target must be an object");
+        return null_mut();
+    }
+    match set_property(target, key, value, receiver) {
+        Write::Stored => object::boolean(true),
+        Write::Rejected => object::boolean(false),
+        Write::Setter(pair) => pair,
+    }
 }
 
 #[unsafe(no_mangle)]

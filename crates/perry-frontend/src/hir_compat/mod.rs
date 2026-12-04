@@ -50,6 +50,8 @@ struct Prepare<'a> {
     analysis: &'a mut crate::source::Analysis,
     error: Option<Diagnostic>,
     generators: bool,
+    constructor_counts: classes::ConstructorCounts,
+    unresolved: SyntaxContext,
 }
 
 impl VisitMut for Prepare<'_> {
@@ -102,7 +104,12 @@ impl VisitMut for Prepare<'_> {
 
     fn visit_mut_call_expr(&mut self, call: &mut ast::CallExpr) {
         call.visit_mut_children_with(self);
-        methods::preserve_arguments(call, &self.analysis.classes);
+        methods::preserve_arguments(call, &self.analysis.classes, self.unresolved);
+    }
+
+    fn visit_mut_constructor(&mut self, ctor: &mut ast::Constructor) {
+        self.constructor_counts.preserve(ctor);
+        ctor.visit_mut_children_with(self);
     }
 
     fn visit_mut_class_prop(&mut self, prop: &mut ast::ClassProp) {
@@ -118,7 +125,7 @@ pub(crate) fn lower<'s, 'r>(
 ) -> Result<(crate::source::SourceModule<'s>, Vec<SourceWitness<'r>>)> {
     let mut ast = loaded.module;
     let mut locations = loaded.locations;
-    let (witnesses, top_level) = GLOBALS.set(&Globals::new(), || {
+    let (witnesses, top_level, unresolved) = GLOBALS.set(&Globals::new(), || {
         let unresolved = Mark::new();
         let top_level = Mark::new();
         ast.visit_mut_with(&mut resolver(unresolved, top_level, true));
@@ -130,6 +137,7 @@ pub(crate) fn lower<'s, 'r>(
         Ok::<_, Diagnostic>((
             witnesses::resolve(&ast, &loaded.exports, world, &mut locations, unresolved)?,
             SyntaxContext::empty().apply_mark(top_level),
+            unresolved,
         ))
     })?;
     let mut analysis = crate::source::analyze(&mut ast, &mut locations, top_level);
@@ -137,6 +145,8 @@ pub(crate) fn lower<'s, 'r>(
         analysis: &mut analysis,
         error: None,
         generators: false,
+        constructor_counts: Default::default(),
+        unresolved,
     };
     ast.visit_mut_with(&mut prepare);
     if let Some(error) = prepare.error {
@@ -165,6 +175,9 @@ pub(crate) fn lower<'s, 'r>(
         perry_transform::transform_generators_without_private_frames(&mut module);
     }
     for class in &mut module.classes {
+        if let Some(ctor) = &mut class.constructor {
+            prepare.constructor_counts.bind(ctor);
+        }
         for field in &mut class.fields {
             if private_field(field) {
                 field.name = perry_hir::private_names::private_value_key(class.id, &field.name);

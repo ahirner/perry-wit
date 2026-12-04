@@ -818,8 +818,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.inline_functions.push(function.id);
             let result =
                 self.with_inline_scope(ctx, function.id, self.frame.this_slot, |this, ctx| {
-                    for (param, value) in signature.params.iter().zip(values) {
-                        this.bind_argument(ctx, param, value)?;
+                    for (index, param) in signature.binding_order() {
+                        this.bind_argument(ctx, param, values[index])?;
                     }
                     let result = expected.unwrap_or_else(|| {
                         signature

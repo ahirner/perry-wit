@@ -2,6 +2,94 @@
 use super::{Expr, MemberKey, Stmt, member_assignment};
 use perry_hir::ir::{Class, ClassField};
 use perry_parser::swc_ecma_ast as ast;
+use swc_ecma_visit::{VisitMut, VisitMutWith};
+
+/// Perry binds the implicit arguments object after it lowers constructor defaults.
+/// Keep the read's source offset until the constructor's real parameter ID exists.
+#[derive(Default)]
+pub(super) struct ConstructorCounts(std::collections::HashSet<u32>);
+
+impl VisitMut for ConstructorCounts {
+    fn visit_mut_function(&mut self, _: &mut ast::Function) {}
+    fn visit_mut_arrow_expr(&mut self, _: &mut ast::ArrowExpr) {}
+    fn visit_mut_class(&mut self, _: &mut ast::Class) {}
+
+    fn visit_mut_expr(&mut self, expr: &mut ast::Expr) {
+        if let ast::Expr::Member(m) = expr
+            && matches!(m.obj.as_ref(), ast::Expr::Ident(id) if id.sym == "arguments")
+            && let ast::MemberProp::Ident(key) = &m.prop
+            && key.sym == "length"
+        {
+            self.0.insert(key.span.lo.0);
+            *m.obj = ast::ThisExpr { span: m.span }.into();
+        } else {
+            expr.visit_mut_children_with(self);
+        }
+    }
+}
+
+impl ConstructorCounts {
+    pub(super) fn preserve(&mut self, ctor: &mut ast::Constructor) {
+        let Some(body) = &mut ctor.body else { return };
+        let before = self.0.len();
+        for param in &mut ctor.params {
+            let default = match param {
+                ast::ParamOrTsParamProp::Param(p) => p.pat.as_mut_assign(),
+                ast::ParamOrTsParamProp::TsParamProp(p) => p.param.as_mut_assign(),
+            };
+            if let Some(default) = default {
+                default.right.visit_mut_with(self);
+            }
+        }
+        if self.0.len() != before {
+            body.stmts.push(ast::Stmt::Expr(ast::ExprStmt {
+                span: ctor.span,
+                expr: Box::new(ast::Ident::new_no_ctxt("arguments".into(), ctor.span).into()),
+            }));
+        }
+    }
+
+    pub(super) fn bind(&self, ctor: &mut perry_hir::ir::Function) {
+        let Some(id) = ctor
+            .params
+            .iter()
+            .find(|p| p.arguments_object.is_some())
+            .map(|p| p.id)
+        else {
+            return;
+        };
+        fn bind(
+            expr: &mut Expr,
+            sites: &std::collections::HashSet<u32>,
+            id: perry_hir::types::LocalId,
+        ) -> bool {
+            if let Expr::PropertyGet {
+                object,
+                byte_offset,
+                ..
+            } = expr
+                && sites.contains(byte_offset)
+            {
+                **object = Expr::LocalGet(id);
+                return true;
+            }
+            let mut found = false;
+            perry_hir::walker::walk_expr_children_mut(expr, &mut |child| {
+                found |= bind(child, sites, id)
+            });
+            found
+        }
+        let mut found = false;
+        for expr in ctor.params.iter_mut().filter_map(|p| p.default.as_mut()) {
+            found |= bind(expr, &self.0, id);
+        }
+        if found
+            && matches!(ctor.body.last(), Some(Stmt::Expr(Expr::LocalGet(last))) if *last == id)
+        {
+            ctor.body.pop();
+        }
+    }
+}
 
 pub(crate) fn super_arguments(expr: &Expr) -> Option<crate::source::Arguments<'_>> {
     use crate::source::Arguments;

@@ -22,10 +22,54 @@ impl Preservation {
     }
 }
 
-pub(super) fn preserve_arguments(call: &mut ast::CallExpr, classes: &HashSet<ast::Id>) {
+pub(super) fn preserve_arguments(
+    call: &mut ast::CallExpr,
+    classes: &HashSet<ast::Id>,
+    unresolved: swc_common::SyntaxContext,
+) {
     let ast::Callee::Expr(callee) = &mut call.callee else {
         return;
     };
+    if let ast::Expr::Member(member) = &**callee
+        && matches!(member.obj.as_ref(), ast::Expr::Ident(id) if id.sym == "Reflect" && id.ctxt == unresolved)
+        && (member.prop.is_ident_with("set")
+            || matches!(&member.prop, ast::MemberProp::Computed(k) if matches!(k.expr.as_ref(), ast::Expr::Lit(ast::Lit::Str(s)) if s.value == "set")))
+        && call.args.iter().all(|arg| arg.spread.is_none())
+    {
+        // ReflectSet uses Undefined for an omitted receiver and drops trailing arguments.
+        if call.args.len() > 3 {
+            let span = call.span;
+            let zero = || {
+                Box::new(ast::Expr::Lit(ast::Lit::Num(ast::Number {
+                    span,
+                    value: 0.0,
+                    raw: None,
+                })))
+            };
+            let receiver = if call.args.len() == 4 {
+                ast::Expr::Seq(ast::SeqExpr {
+                    span,
+                    exprs: vec![zero(), call.args.pop().unwrap().expr],
+                })
+            } else {
+                let values = ast::ArrayLit {
+                    span,
+                    elems: call.args.drain(3..).map(Some).collect(),
+                };
+                ast::MemberExpr {
+                    span,
+                    obj: Box::new(values.into()),
+                    prop: ast::MemberProp::Computed(ast::ComputedPropName { span, expr: zero() }),
+                }
+                .into()
+            };
+            call.args.push(ast::ExprOrSpread {
+                spread: None,
+                expr: Box::new(receiver),
+            });
+        }
+        return;
+    }
     // Perry's microtask intrinsics discard the call site. An ordinary call retains it.
     let preserve = match &**callee {
         ast::Expr::Ident(id) => id.sym == "queueMicrotask",

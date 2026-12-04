@@ -165,6 +165,7 @@ pub(crate) struct Specialization<'s> {
     pub(crate) bodies: crate::source::InstanceBodies<'s>,
     pub(crate) sparse_arrays: bool,
     pub(crate) freezes_objects: bool,
+    pub(crate) defines_properties: bool,
     pub(crate) locations: types::IdxVec<types::LocId, types::Ty>,
     pub(crate) dict_reads: BitSet,
     pub(crate) capture_free: BitSet,
@@ -273,11 +274,17 @@ pub(crate) fn lower_module<'r>(
         .collect();
     instances.dispatch_arms = solved.dispatch_arms;
     let capture_free = index.capture_free_templates;
+    let live_templates = || {
+        solved
+            .instances
+            .iter_enumerated()
+            .filter(|(id, _)| solved.live_instances.contains(id.index()))
+            .map(|(_, inst)| &index.views[inst.template])
+    };
     let specialization = Specialization {
         resources: solved.resources,
-        freezes_objects: solved.instances.iter_enumerated().any(|(id, inst)| {
-            solved.live_instances.contains(id.index()) && index.views[inst.template].freezes_objects
-        }),
+        freezes_objects: live_templates().any(|view| view.freezes_objects),
+        defines_properties: live_templates().any(|view| view.defines_properties),
         templates: index.views,
         function_templates: index.functions,
         regions: index.regions,

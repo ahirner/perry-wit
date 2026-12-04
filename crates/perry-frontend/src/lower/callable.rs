@@ -432,6 +432,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                         ]
                     }
                     Inputs::ReceiverPacked => vec![receiver, packed],
+                    Inputs::ReceiverOnly => vec![receiver],
+                    Inputs::OwnProperty => vec![receiver, first, self.boolean(ctx, false)],
                     Inputs::ReceiverFirst => {
                         vec![receiver, first]
                     }
