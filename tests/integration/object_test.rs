@@ -120,6 +120,10 @@ export function run() {
     if (!Reflect.set(accessor, 'value', 2, accessor, calls += 3) || calls !== 5) return 33;
     try { Reflect.set(accessor, 'value', 7); return 34; }
     catch (e) { if (!(e instanceof RangeError) || calls !== 12) return 35; }
+    const frozen = Object.freeze(JSON.parse('{"x":1}'));
+    const inheritor = Object.create(frozen);
+    if (Reflect.set(frozen, 'x', 2, accessor) || Reflect.set(inheritor, 'x', 3)) return 36;
+    if (!Reflect.set(frozen, 'new', 4, accessor) || accessor.new !== 4) return 37;
     reflected.z = 8;
     if (locked.z !== 9 || locked.missing !== 3 || locked.a !== 8 || reflected.z !== 8) return 28;
     const tuple = JSON.parse<[number,number]>('[1,2]');

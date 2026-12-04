@@ -16,6 +16,14 @@ pub(super) struct Entry {
 }
 
 impl Entry {
+    fn descriptor_attributes(self, owner: Json) -> u32 {
+        if crate::weak::is_frozen(owner) || tag(owner) == STRING {
+            self.attributes | READ_ONLY | PERMANENT
+        } else {
+            self.attributes
+        }
+    }
+
     pub(super) fn member(object: Json, member: Member) -> Self {
         unsafe {
             Self {
@@ -344,8 +352,8 @@ pub(crate) unsafe extern "C" fn std_check_writable_field(record: Json, name: *mu
     }
 }
 
-/// The property object of `value` and its own member named `name`, if writable at all.
-fn target(value: Json, name: Name) -> Option<(Json, Option<Member>)> {
+fn destination(value: Json, key: Json) -> Option<(Json, Json, Option<Member>)> {
+    let key = unsafe { std_json_property_key(key) };
     if !checked(value) {
         return None;
     }
@@ -358,13 +366,7 @@ fn target(value: Json, name: Name) -> Option<(Json, Option<Member>)> {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot define property");
         return None;
     }
-    Some((object, own(object, name)))
-}
-
-fn destination(value: Json, key: Json) -> Option<(Json, Json, Option<Member>)> {
-    let key = unsafe { std_json_property_key(key) };
-    let (object, prior) = target(value, key_from(key))?;
-    Some((object, key, prior))
+    Some((object, key, own(object, unsafe { Name::of(key) })))
 }
 
 #[unsafe(no_mangle)]
@@ -451,7 +453,11 @@ pub(crate) extern "C" fn std_json_define_property(object: Json, key: Json, desc:
 }
 
 /// A present property can hold the null pointer used to represent undefined.
-pub(super) fn lookup(mut value: Json, name: Name, inherited: bool) -> Option<Entry> {
+pub(super) fn lookup(value: Json, name: Name, inherited: bool) -> Option<Entry> {
+    find_property(value, name, inherited).map(|(_, entry)| entry)
+}
+
+fn find_property(mut value: Json, name: Name, inherited: bool) -> Option<(Json, Entry)> {
     if !checked(value) {
         return None;
     }
@@ -465,18 +471,15 @@ pub(super) fn lookup(mut value: Json, name: Name, inherited: bool) -> Option<Ent
             let entry = Entry::member(storage, member);
             if tag(entry.slot) != ABSENT {
                 if !native || entry.attributes & NATIVE_FIELD == 0 {
-                    return Some(entry);
+                    return Some((value, entry));
                 }
                 attributes = entry.attributes;
             }
         }
         if let Key::String(bytes) = name.key()
-            && let Some(value) = builtin_property(value, bytes)
+            && let Some(slot) = builtin_property(value, bytes)
         {
-            return Some(Entry {
-                slot: value,
-                attributes,
-            });
+            return Some((value, Entry { slot, attributes }));
         }
         if !inherited {
             break;
@@ -508,7 +511,7 @@ enum Write {
 fn set_property(target: Json, key: Json, value: Json, receiver: Json) -> Write {
     let key = unsafe { std_json_property_key(key) };
     let name = unsafe { Name::of(key) };
-    if let Some(entry) = lookup(target, name, true) {
+    if let Some((owner, entry)) = find_property(target, name, true) {
         if entry.attributes & ACCESSOR != 0 {
             return if member_value(entry.setter()).is_null() {
                 Write::Rejected
@@ -516,12 +519,11 @@ fn set_property(target: Json, key: Json, value: Json, receiver: Json) -> Write {
                 Write::Setter(entry.slot)
             };
         }
-        if entry.attributes & READ_ONLY != 0 {
+        if entry.descriptor_attributes(owner) & READ_ONLY != 0 {
             return Write::Rejected;
         }
     }
-    if !is_object(receiver)
-        || crate::weak::is_frozen(receiver)
+    if !std_json_is_extensible(receiver)
         || target != receiver
             && lookup(receiver, name, false)
                 .is_some_and(|entry| entry.attributes & (ACCESSOR | READ_ONLY) != 0)
@@ -644,10 +646,7 @@ pub(crate) extern "C" fn std_json_descriptor(value: Json, key: Json) -> Json {
     let Some(entry) = lookup(value, name, false) else {
         return null_mut();
     };
-    let mut attrs = entry.attributes;
-    if crate::weak::is_frozen(value) || unsafe { word(value, 0) } == STRING {
-        attrs |= READ_ONLY | PERMANENT;
-    }
+    let mut attrs = entry.descriptor_attributes(value);
     if matches!(name.key(), Key::String(b"length"))
         && (view::array_length(value).is_some() || unsafe { word(value, 0) } == STRING)
     {
