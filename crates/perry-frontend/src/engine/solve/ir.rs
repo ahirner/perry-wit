@@ -3,8 +3,7 @@ use super::super::BitSet;
 use super::super::plans::ExprIdx;
 use super::super::types::{
     ActivationSpan, CaptureOwner, ClassId, ClassInstId, DispatchArmSpan, FieldLocSpan,
-    FuncIdentity, HelperId, Idx, IdxVec, InstanceId, LocId, Pool, TemplateId, Ty, TyKind,
-    TypeTable,
+    FuncIdentity, HelperId, Idx, IdxVec, InstanceId, LocId, TemplateId, Ty, TyKind, TypeTable,
 };
 use super::super::types::{LocalInfo, LocalStorage};
 use crate::hir_compat;
@@ -377,31 +376,15 @@ pub(crate) enum ExportRoot {
     },
 }
 
-pub(crate) struct Solved {
+pub(crate) struct Solved<'h> {
+    pub(crate) state: super::Inference<'h>,
     pub(crate) writes: super::WriteEffects,
-    pub(crate) resources: crate::hir_compat::ResourceClasses<ClassInstId>,
     pub(crate) init_inst: InstanceId,
-    pub(crate) instances: IdxVec<InstanceId, Instance>,
-    pub(crate) class_insts: IdxVec<ClassInstId, ClassInst>,
-    pub(crate) locations: IdxVec<LocId, Ty>,
-    pub(crate) field_locs: Pool<FieldLocSpan, LocId>,
-    pub(crate) dispatch_arms: Pool<DispatchArmSpan, DispatchArm>,
-    pub(crate) boxed: IdxVec<super::BoxedId, DispatchArm>,
-    pub(crate) boxed_templates: IdxVec<TemplateId, Option<super::BoxedId>>,
-    pub(crate) helpers: IdxVec<HelperId, HelperEntry>,
-    pub(in crate::engine) collapsed_locals: IdxVec<super::LocalIdx, Option<LocId>>,
     pub(crate) live_instances: BitSet,
     pub(crate) live_helpers: BitSet,
-    pub(crate) escaping_env_templates: BitSet,
-
-    pub(crate) boxed_locals: BitSet,
-
-    pub(crate) dict_reads: BitSet,
-    pub(crate) self_nested_locs: BitSet,
-    pub(crate) sparse_writes: bool,
 }
 
-impl Solved {
+impl Solved<'_> {
     pub(in crate::engine) fn local_location(
         &self,
         locals: &crate::hir_compat::Locals,
@@ -409,9 +392,9 @@ impl Solved {
         local: super::LocalIdx,
     ) -> Option<LocId> {
         owner.location(
-            &self.instances,
+            &self.state.instances,
             locals.rows[local],
-            self.collapsed_locals[local],
+            self.state.collapsed_locals[local],
         )
     }
 }

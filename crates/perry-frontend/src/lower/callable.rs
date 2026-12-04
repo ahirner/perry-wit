@@ -82,7 +82,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         expr: &'s Expr,
     ) -> Result<Option<Callback<'s>>> {
         let site = self.site(expr)?;
-        let source = self.shapes.specialization;
+        let source = &self.shapes.specialization;
         let callback = match (site.operand, site.resolution) {
             (Some(OperandUse::Callback(target)), _) => {
                 let value = self
@@ -154,7 +154,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         kind: u64,
         prototype: Option<Value>,
     ) -> Result<Value> {
-        let plans = self.shapes.specialization;
+        let plans = &self.shapes.specialization;
         let arms = &plans.instances.boxed;
         // Live arms are sorted by id; a function object holds its arm's position.
         let pos = arms.partition_point(|(id, _)| id.index() < arm.index());
@@ -228,7 +228,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn initialize_builtins(&mut self, ctx: &mut Context) -> Result<()> {
-        let spec = self.shapes.specialization;
+        let spec = &self.shapes.specialization;
         let mut builtins = spec
             .builtin_arms()
             .map(|(id, arm, builtin)| (id, arm.identity, builtin))
@@ -596,7 +596,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         arms: crate::engine::types::DispatchArmSpan,
         args: &[Value],
     ) -> Result<()> {
-        let arms = &self.shapes.specialization.solved.dispatch_arms[arms];
+        let count = self.shapes.specialization.solved.state.dispatch_arms[arms].len();
         let (&callee, args) = args
             .split_first()
             .ok_or_else(|| internal!("missing dispatcher callee"))?;
@@ -616,10 +616,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
         }
         let callee = self.defined(ctx, callee)?;
-        let mut arms = arms.iter().peekable();
-        while let Some(arm) = arms.next() {
+        for i in 0..count {
+            let arm = self.shapes.specialization.solved.state.dispatch_arms[arms][i];
             let field = func_tag(arm.identity);
-            let next = if arms.peek().is_some() {
+            let next = if i + 1 < count {
                 let present = FieldPresentOp::new(ctx, callee, field.clone()).to_diag(ctx)?;
                 let test = self.emit_value(present, ctx);
                 Some(self.enter_case(ctx, test))

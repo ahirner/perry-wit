@@ -108,7 +108,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         if !self.is_optional(ctx, value) {
             return Ok(value);
         }
-        let locations = &self.shapes.locations;
+        let locations = &self.shapes.hir.locations;
         let op =
             UnwrapOp::receiver(ctx, value, || locations.member_span(byte_offset)).to_diag(ctx)?;
         Ok(self.emit_value(op, ctx))

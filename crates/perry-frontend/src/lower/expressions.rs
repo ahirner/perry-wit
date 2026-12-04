@@ -553,8 +553,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 ..
             } => self.web_method(ctx, object, method, args)?,
             _ if let Some(args) = hir_compat::super_arguments(expr) => {
-                let id =
-                    self.shapes.specialization.solved.instances[self.frame.owner].emitted_func_id;
+                let id = self.shapes.specialization.solved.state.instances[self.frame.owner]
+                    .emitted_func_id;
                 let Body::Constructor(class, _) = self.signature(id)?.body else {
                     bail_internal!("super outside constructor")
                 };

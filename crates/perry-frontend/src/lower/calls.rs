@@ -434,6 +434,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let callee_name = self
             .shapes
+            .hir
             .locations
             .display_function_name(signature.name.as_ref());
         let mut argument_index = reserved + values.len();

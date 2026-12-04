@@ -2,7 +2,7 @@
 use super::*;
 use crate::engine::types::{CellKind, Idx, LocId, Ty, TyKind};
 
-impl Shapes<'_, Preparing<'_>> {
+impl Shapes<'_, Preparing> {
     pub(in crate::lower) fn resolved_binding(
         &mut self,
         ctx: &Context,
@@ -70,7 +70,7 @@ impl Shapes<'_> {
             TyKind::Cell {
                 loc,
                 kind: CellKind::Promise,
-            } => self.specialization.solved.locations[loc],
+            } => self.specialization.solved.state.facts[loc],
             _ => ty,
         };
         let settled = self
@@ -80,20 +80,16 @@ impl Shapes<'_> {
     }
 }
 
-impl Shapes<'_, Preparing<'_>> {
+impl Shapes<'_, Preparing> {
     pub(super) fn project_type(
         &mut self,
         ctx: &Context,
         ty: Ty,
         visiting: &mut Vec<LocId>,
     ) -> Result<BindingType> {
-        let facts = self.specialization;
+        let capture_free = &self.specialization.index.capture_free_templates;
         let slot = |this: &mut Self, ty, visiting: &mut Vec<LocId>| {
-            if this
-                .types
-                .source
-                .is_zero_sized_func(ty, &facts.index.capture_free_templates)
-            {
+            if this.types.source.is_zero_sized_func(ty, capture_free) {
                 Ok(BindingType::plain(FP64Type::get(ctx).into()))
             } else {
                 this.project_type(ctx, ty, visiting)
@@ -180,7 +176,7 @@ impl Shapes<'_, Preparing<'_>> {
             }
             TyKind::ClassInst(id) => self.named(
                 ctx,
-                TypeName::new(ctx, facts.bodies.classes[id].name.to_owned()),
+                TypeName::new(ctx, self.specialization.bodies.classes[id].name.to_owned()),
             )?,
             TyKind::Array(elem) => ArrayType::get(ctx, slot(self, elem, visiting)?.carrier).into(),
             TyKind::Promise(inner) => promise(self, inner, visiting)?,
@@ -199,9 +195,7 @@ impl Shapes<'_, Preparing<'_>> {
                     types
                         .object_slice(props)
                         .iter()
-                        .filter(|p| {
-                            !types.is_zero_sized_func(p.ty, &facts.index.capture_free_templates)
-                        })
+                        .filter(|p| !types.is_zero_sized_func(p.ty, capture_free))
                         .copied()
                         .collect()
                 };
@@ -231,7 +225,7 @@ impl Shapes<'_, Preparing<'_>> {
                     };
                 }
                 visiting.push(loc);
-                let elem = facts.solved.locations[loc];
+                let elem = self.specialization.solved.state.facts[loc];
                 let carrier = match kind {
                     CellKind::Array | CellKind::LocalArray => {
                         ArrayType::get(ctx, slot(self, elem, visiting)?.carrier).into()
@@ -240,7 +234,11 @@ impl Shapes<'_, Preparing<'_>> {
                     CellKind::Dict
                         if self.types.source.is_valid_dict_value(
                             elem,
-                            facts.solved.dict_reads.contains(loc.index()),
+                            self.specialization
+                                .solved
+                                .state
+                                .dict_reads
+                                .contains(loc.index()),
                         ) =>
                     {
                         dict(self, elem, visiting)?

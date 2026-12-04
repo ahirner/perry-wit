@@ -62,7 +62,7 @@ macro_rules! lower_calls {
     };
     (@invoke ($b:ident, $ctx:ident, $receiver:ident, $offset:ident) intrinsic ($intrinsic:ident)) => {
         {
-            let span = $offset.and_then(|offset| $b.shapes.locations.member_span(offset));
+            let span = $offset.and_then(|offset| $b.shapes.hir.locations.member_span(offset));
             let op = $b.emit_intrinsic($ctx, Intrinsic::$intrinsic, vec![$receiver], span);
             Ok(op.get_operation().deref($ctx).results().next())
         }
@@ -236,7 +236,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         offset: Option<u32>,
     ) -> Result<Value> {
         let regex = self.typed_operand(ctx, regex, Kind::Regex, "a literal regex")?;
-        let span = offset.and_then(|offset| self.shapes.locations.call_span(offset));
+        let span = offset.and_then(|offset| self.shapes.hir.locations.call_span(offset));
         Ok(self.located_intrinsic(ctx, Intrinsic::RegexSearch, vec![text, regex], span))
     }
 
@@ -249,7 +249,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let text = self.expression(ctx, text)?;
         let text = self.display(ctx, text)?;
-        let span = offset.and_then(|offset| self.shapes.locations.call_span(offset));
+        let span = offset.and_then(|offset| self.shapes.hir.locations.call_span(offset));
         Ok(self.located_intrinsic(ctx, Intrinsic::RegexTest, vec![text, regex], span))
     }
 

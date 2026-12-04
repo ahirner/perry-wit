@@ -22,7 +22,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             .index
                             .template_of_func(id)
                             .ok_or_else(|| Diagnostic::internal("missing export template"))?;
-                        let previous = self.list_exports[tid].get_or_insert(sig.result);
+                        let previous = self.state.list_exports[tid].get_or_insert(sig.result);
                         if previous.map(|v| v.ty) != sig.result.map(|v| v.ty) {
                             *previous = None;
                         }
@@ -119,7 +119,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         (
                             Some(_),
                             Target::Function(id) | Target::Method(_, id) | Target::Static(_, id),
-                        ) => AdapterResult::Inferred(self.instances[id].return_loc),
+                        ) => AdapterResult::Inferred(self.state.instances[id].return_loc),
                         _ => AdapterResult::Declared(Ty::VOID),
                     };
                     ExportRoot::Adapter {
@@ -253,7 +253,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             TyKind::Regex(_) => {
                 declared.is_none_or(|d| self.types.is_open(d) || self.regex_annotation(d))
             }
-            _ => self.arrays.contains(self.types, ty),
+            _ => self.state.arrays.contains(self.types, ty),
         }
     }
 
@@ -271,7 +271,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         } = req;
         let view = self.index.view(template);
         let receiver = if view.captures_this {
-            capture_owner.receiver(&self.instances)
+            capture_owner.receiver(&self.state.instances)
         } else {
             receiver
         };
@@ -334,15 +334,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             args
         };
         let inputs = self.types.tuple(args);
-        let args_key = self.arrays.argument_key(self.types, inputs);
+        let args_key = self.state.arrays.argument_key(self.types, inputs);
         let list_result =
             if self.index.returns_empty_list.contains(template.index()) && !view.explicit_return {
                 let result = match witness {
                     Some(w) => w.signature.as_ref().and_then(|s| s.result),
-                    None => self.list_exports[template].flatten(),
+                    None => self.state.list_exports[template].flatten(),
                 };
                 caller
-                    .and_then(|id| self.instances.get(id))
+                    .and_then(|id| self.state.instances.get(id))
                     .filter(|i| i.template == template)
                     .and_then(|i| i.list_result)
                     .or_else(|| {
@@ -353,7 +353,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 None
             };
         let receiver_key = receiver.map(|receiver| match receiver {
-            Receiver::Object(ty) => Receiver::Object(self.arrays.argument_key(self.types, ty)),
+            Receiver::Object(ty) => {
+                Receiver::Object(self.state.arrays.argument_key(self.types, ty))
+            }
             Receiver::Class(class) => Receiver::Class(class),
         });
         let declaration = GenericOwner::Function(template);
@@ -386,29 +388,29 @@ impl<'h, 'a> Solver<'h, 'a> {
             argc,
             invocation,
         );
-        if let Some(&id) = self.instance_index.get(&key) {
-            self.share_array_layouts(inputs, self.instances[id].args);
+        if let Some(&id) = self.state.instance_index.get(&key) {
+            self.share_array_layouts(inputs, self.state.instances[id].args);
             if let (Some(Receiver::Object(actual)), Some(Receiver::Object(original))) =
-                (receiver, self.instances[id].receiver)
+                (receiver, self.state.instances[id].receiver)
             {
                 self.share_array_layouts(actual, original);
             }
-            self.instances[id].is_witness |= witness.is_some();
-            if self.inst_superseded.remove(id.index()) {
-                bump_count(&mut self.template_counts, template);
+            self.state.instances[id].is_witness |= witness.is_some();
+            if self.state.inst_superseded.remove(id.index()) {
+                bump_count(&mut self.state.template_counts, template);
                 self.enqueue(id);
             }
             return Ok(id);
         }
 
-        if self.template_counts[template] >= INSTANCE_BUDGET {
+        if self.state.template_counts[template] >= INSTANCE_BUDGET {
             self.prune_unreachable();
-            if self.template_counts[template] >= INSTANCE_BUDGET {
+            if self.state.template_counts[template] >= INSTANCE_BUDGET {
                 return Err(self.budget_error(template, args, caller, call_byte_offset));
             }
         }
-        let first_instance = self.template_counts[template] == 0;
-        bump_count(&mut self.template_counts, template);
+        let first_instance = self.state.template_counts[template] == 0;
+        bump_count(&mut self.state.template_counts, template);
 
         if let Some(caller) = caller
             && let Some((param, _)) = view
@@ -425,7 +427,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             );
             let err = self.hir.locations.annotate_call(err, call_byte_offset);
             return Err(attach_inst_chain(
-                &self.instances,
+                &self.state.instances,
                 self.index,
                 &self.hir.locations,
                 err,
@@ -440,7 +442,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             });
         }
         if let Some(class) = receiver.and_then(Receiver::class) {
-            let instance = &self.class_insts[class];
+            let instance = &self.state.class_insts[class];
             let declaration = GenericOwner::Class(instance.class);
             if !self.types.tuple_slice(instance.args).is_empty() {
                 type_bindings.push(TypeScope {
@@ -450,7 +452,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         if let Some(owner) = capture_owner.instance() {
-            type_bindings.extend_from_slice(&self.type_bindings[owner]);
+            type_bindings.extend_from_slice(&self.state.type_bindings[owner]);
         }
         let activation_slots = self.index.activation_slots(template);
         let mut local_slots = Vec::with_capacity(activation_slots);
@@ -510,7 +512,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             };
             local_slots.push(bound_ty);
-            if let Some(cloc) = self.collapsed_locals[local] {
+            if let Some(cloc) = self.state.collapsed_locals[local] {
                 self.write_loc(cloc, bound_ty);
             }
         }
@@ -528,19 +530,21 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .flatten()
         };
         let return_loc = if view.is_async && explicit_return.is_none() {
-            let inner_loc = self.facts.alloc(Ty::BOTTOM);
+            let inner_loc = self.state.facts.alloc(Ty::BOTTOM);
             let cell = self.types.cell(inner_loc, CellKind::Promise);
-            self.facts.alloc(cell)
+            self.state.facts.alloc(cell)
         } else {
-            self.facts.alloc(explicit_return.unwrap_or(Ty::BOTTOM))
+            self.state
+                .facts
+                .alloc(explicit_return.unwrap_or(Ty::BOTTOM))
         };
 
         let keep_original = first_instance && (witness.is_some() || is_monomorphic_plain);
         let emitted_func_id = if keep_original {
             view.func_id
         } else {
-            let id = self.next_func_id;
-            self.next_func_id = self.next_func_id.saturating_add(1);
+            let id = self.state.next_func_id;
+            self.state.next_func_id = self.state.next_func_id.saturating_add(1);
             id
         };
         let emitted_name = if let Some(w) = witness.filter(|w| w.signature.is_none()) {
@@ -558,15 +562,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             format!("{}_instance_{emitted_func_id}", view.raw_name())
         };
-        let activation = self.facts.activation(local_slots);
+        let activation = self.state.facts.activation(local_slots);
         if invocation == Invocation::Boxed {
             for loc in activation.locations().take(view.params.len()) {
-                if self.facts[loc] == Ty::DYNAMIC {
-                    self.facts.declare(loc, Ty::DYNAMIC);
+                if self.state.facts[loc] == Ty::DYNAMIC {
+                    self.state.facts.declare(loc, Ty::DYNAMIC);
                 }
             }
         }
-        let inst_id = self.instances.push(Instance {
+        let inst_id = self.state.instances.push(Instance {
             activation,
             is_witness: witness.is_some(),
             list_result,
@@ -583,16 +587,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             emitted_func_id,
             emitted_name,
         });
-        self.type_bindings.push(type_bindings.into_boxed_slice());
-        self.instance_index.insert(key, inst_id);
-        self.inst_written.push(BitSet::default());
+        self.state
+            .type_bindings
+            .push(type_bindings.into_boxed_slice());
+        self.state.instance_index.insert(key, inst_id);
+        self.state.inst_written.push(BitSet::default());
         let mut sites = super::super::plans::SiteRows::default();
         for &(site, resolve_tid, reject_tid) in self.index.promises(template) {
             sites.0.push((
                 site,
                 SiteEntry {
                     resolution: Some(SiteResolution::PromiseNew {
-                        value_loc: self.facts.alloc(Ty::BOTTOM),
+                        value_loc: self.state.facts.alloc(Ty::BOTTOM),
                         resolve_tid,
                         reject_tid,
                         executor: None,
@@ -601,8 +607,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 },
             ));
         }
-        self.inst_sites.push(sites);
-        self.subscriptions.inputs.push(Vec::new());
+        self.state.inst_sites.push(sites);
+        self.state.subscriptions.inputs.push(Vec::new());
         self.enqueue(inst_id);
         Ok(inst_id)
     }
@@ -616,15 +622,19 @@ impl<'h, 'a> Solver<'h, 'a> {
         reader: Option<InstanceId>,
     ) -> Result<()> {
         let mut read = |loc| {
-            let (root, value) = self.facts.resolve(loc);
+            let (root, value) = self.state.facts.resolve(loc);
             if let Some(reader) = reader {
-                self.subscriptions.read(reader, Fact::Storage(root));
+                self.state.subscriptions.read(reader, Fact::Storage(root));
             }
             (root, value)
         };
         for skip_open in [true, false] {
             for (param, &arg_ty) in params.iter().zip(args) {
-                if skip_open && self.types.is_open_with(arg_ty, &mut read, &self.dict_reads) {
+                if skip_open
+                    && self
+                        .types
+                        .is_open_with(arg_ty, &mut read, &self.state.dict_reads)
+                {
                     continue;
                 }
                 let resolved_arg = self.types.promise_argument(arg_ty, |loc| read(loc).1);
@@ -653,7 +663,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             "generic specialization limit of {INSTANCE_BUDGET} distinct argument lists reached for {name}"
         ));
         if let Some(caller_inst) = caller
-            .map(|c| &self.instances[c])
+            .map(|c| &self.state.instances[c])
             .filter(|i| i.template == template)
         {
             let prev_args = self.types.tuple_slice(caller_inst.args);
@@ -682,10 +692,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         caller: Option<InstanceId>,
     ) -> Result<ClassInstId> {
         let inputs = self.types.tuple(args);
-        let args_key = self.arrays.argument_key(self.types, inputs);
+        let args_key = self.state.arrays.argument_key(self.types, inputs);
         let key = (class, args_key);
-        if let Some(&id) = self.class_index.get(&key) {
-            self.share_array_layouts(inputs, self.class_insts[id].args);
+        if let Some(&id) = self.state.class_index.get(&key) {
+            self.share_array_layouts(inputs, self.state.class_insts[id].args);
             return Ok(id);
         }
         let cinfo = self.index.class(class);
@@ -702,21 +712,24 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => self.index.substitute(self.types, annotation, &[scope]),
             };
             let declared = !self.types.is_open(ty);
-            let loc = self.facts.alloc(if declared { ty } else { Ty::BOTTOM });
+            let loc = self
+                .state
+                .facts
+                .alloc(if declared { ty } else { Ty::BOTTOM });
             if declared {
-                self.facts.declare(loc, ty);
+                self.state.facts.declare(loc, ty);
             }
             field_loc_buf.push(loc);
         }
-        let field_locs = self.field_locs.extend(field_loc_buf);
-        let next_idx = self.class_insts.len();
-        let emitted_name = if !self.class_insts.iter().any(|c| c.class == class) {
+        let field_locs = self.state.field_locs.extend(field_loc_buf);
+        let next_idx = self.state.class_insts.len();
+        let emitted_name = if !self.state.class_insts.iter().any(|c| c.class == class) {
             hir_class.name.clone()
         } else {
             format!("{}__inst_{next_idx}", hir_class.name)
         };
 
-        let cinst_id = self.class_insts.push(ClassInst {
+        let cinst_id = self.state.class_insts.push(ClassInst {
             ty: self.types.named(self.ctx, &emitted_name),
             class,
             args: inputs,
@@ -728,9 +741,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             ctor_inst: None,
             emitted_name,
         });
-        self.class_index.insert(key, cinst_id);
+        self.state.class_index.insert(key, cinst_id);
 
-        self.class_insts[cinst_id].initializer = cinfo
+        self.state.class_insts[cinst_id].initializer = cinfo
             .field_init
             .map(|template| {
                 self.request_instance(
@@ -746,7 +759,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .receiver(Some(Receiver::Class(cinst_id)))
                     .at(byte_offset),
             )?;
-            if let Some(ci) = self.class_insts.get_mut(cinst_id) {
+            if let Some(ci) = self.state.class_insts.get_mut(cinst_id) {
                 ci.ctor_inst = Some(ctor_inst);
             }
         }

@@ -54,7 +54,11 @@ impl Solver<'_, '_> {
         let (site, loc, array) = self.storage_site(inst, expr, CellKind::Array)?;
         site.resolution = Some(SiteResolution::TypedArray(array));
         self.write_loc(loc, element);
-        self.arrays.literals.entry(array).or_insert((loc, element));
+        self.state
+            .arrays
+            .literals
+            .entry(array)
+            .or_insert((loc, element));
         Ok(array)
     }
 
@@ -73,7 +77,7 @@ impl Solver<'_, '_> {
                 return true;
             };
             if let Some(root) = representative {
-                self.facts.share_elements(self.types, root, loc);
+                self.state.facts.share_elements(self.types, root, loc);
                 false
             } else {
                 representative = Some(loc);
@@ -89,19 +93,23 @@ impl Solver<'_, '_> {
     pub(super) fn share_array_layouts(&mut self, actual: Ty, original: Ty) {
         if actual != original {
             for (&left, &right) in self
+                .state
                 .arrays
                 .bindings(actual)
                 .iter()
-                .zip(self.arrays.bindings(original))
+                .zip(self.state.arrays.bindings(original))
             {
-                self.facts.share_elements(self.types, left, right);
+                self.state.facts.share_elements(self.types, left, right);
             }
         }
     }
 
     pub(super) fn share_element_layouts(&mut self, arrays: &[Ty]) {
         let members = arrays.iter().flat_map(|ty| self.types.alternatives(ty));
-        let Some(&(first, _)) = members.clone().find_map(|ty| self.arrays.literals.get(ty)) else {
+        let Some(&(first, _)) = members
+            .clone()
+            .find_map(|ty| self.state.arrays.literals.get(ty))
+        else {
             return;
         };
         let locations: Vec<_> = members
@@ -111,7 +119,7 @@ impl Solver<'_, '_> {
             })
             .collect();
         for other in locations {
-            self.facts.share_elements(self.types, first, other);
+            self.state.facts.share_elements(self.types, first, other);
         }
     }
 }

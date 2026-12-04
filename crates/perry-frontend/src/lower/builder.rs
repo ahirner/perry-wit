@@ -208,7 +208,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
         shapes: &'m mut Shapes<'s>,
     ) -> Self {
         let entry = func.get_entry_block(ctx);
-        let specialization = shapes.specialization;
+        let specialization = &shapes.specialization;
         let region = func.get_operation().deref(ctx).get_region(0);
         Self {
             region,

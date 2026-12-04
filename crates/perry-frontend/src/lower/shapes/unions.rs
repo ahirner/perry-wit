@@ -3,7 +3,7 @@ use super::*;
 use crate::engine::types::{LocId, Ty, TyKind, VariantCase};
 use crate::shapes::generics::Resolver;
 
-impl Shapes<'_, Preparing<'_>> {
+impl Shapes<'_, Preparing> {
     fn runtime_properties(&self, props: PropertiesId) -> impl Iterator<Item = (&str, Ty)> {
         let types = &self.types.source;
 
@@ -22,7 +22,7 @@ impl Shapes<'_, Preparing<'_>> {
         types: &[Ty],
         visiting: &mut Vec<LocId>,
     ) -> Result<TypeHandle> {
-        let mut members = Resolver::new(ctx, self.decls, self.types.source).flatten(types, 0);
+        let mut members = Resolver::new(ctx, self.decls, &mut self.types.source).flatten(types, 0);
         let mut absence = None;
         members.retain(|ty| {
             let state = match *ty {
@@ -133,7 +133,7 @@ impl Shapes<'_, Preparing<'_>> {
                     TyKind::ClassInst(id) => self.specialization.bodies.classes[id].ty,
                     _ => ty,
                 };
-                Resolver::new(ctx, self.decls, self.types.source)
+                Resolver::new(ctx, self.decls, &mut self.types.source)
                     .record(ty, 0)
                     .ok_or_else(|| {
                         Diagnostic::new(

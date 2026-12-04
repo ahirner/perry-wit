@@ -170,7 +170,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let Some(elem) = builtins::iterated_element(self.ctx, self.types, stripped) else {
                 return Ok(None);
             };
-            let input_array = if self.arrays.contains(self.types, raw_obj) {
+            let input_array = if self.state.arrays.contains(self.types, raw_obj) {
                 raw_obj
             } else {
                 stripped
@@ -280,7 +280,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .at(byte_offset),
         )?;
         self.propagate_writes(s.inst, target);
-        let ret = self.read_loc(self.instances[target].return_loc, s.inst);
+        let ret = self.read_loc(self.state.instances[target].return_loc, s.inst);
         Ok((
             DispatchArm {
                 next: None,
@@ -380,7 +380,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             ident
         };
         let cb_view = self.index.view(ident.template);
-        let caller_tid = self.instances[s.inst].template;
+        let caller_tid = self.state.instances[s.inst].template;
         let caller_is_env = self.is_escaping_env(caller_tid, s.inst);
         let keep_inline = literal
             && (matches!(expr, Expr::JsonStringifyFull(..))
@@ -407,7 +407,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(s.inst, callback, SiteResolution::Callback { target });
         }
         Ok(Some(
-            self.read_loc(self.instances[target].return_loc, s.inst),
+            self.read_loc(self.state.instances[target].return_loc, s.inst),
         ))
     }
 }

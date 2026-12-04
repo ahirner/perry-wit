@@ -3,7 +3,7 @@ use super::*;
 use crate::engine::types::WitView;
 use crate::engine::types::{FuncIdentity, Idx, func_tag};
 
-impl Shapes<'_, Preparing<'_>> {
+impl Shapes<'_, Preparing> {
     pub(super) fn foreign_value_type(
         &mut self,
         ctx: &Context,
@@ -40,9 +40,9 @@ impl Shapes<'_> {
     }
 }
 
-impl Shapes<'_, Preparing<'_>> {
+impl Shapes<'_, Preparing> {
     pub(super) fn callable_type(&mut self, ctx: &Context, ty: Ty) -> Result<Option<TypeHandle>> {
-        let types = &*self.types.source;
+        let types = &self.types.source;
         let mut cases = Vec::new();
         let mut absent = None;
         let members = match types.kind(ty) {

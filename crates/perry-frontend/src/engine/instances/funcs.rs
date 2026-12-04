@@ -11,15 +11,20 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
     pub(super) fn cell_init(&self, local: LocalIdx) -> Option<crate::engine::CellInit> {
         use crate::engine::CellInit;
         let flags = self.index.locals.rows[local].flags;
-        self.solved.boxed_locals.contains(local.index()).then(|| {
-            if flags.contains(LocalFlags::FORWARD_CAPTURED) {
-                CellInit::Hoisted
-            } else if flags.contains(LocalFlags::DEFERRED) {
-                CellInit::Deferred
-            } else {
-                CellInit::AtDeclaration
-            }
-        })
+        self.solved
+            .state
+            .facts
+            .boxed_locals
+            .contains(local.index())
+            .then(|| {
+                if flags.contains(LocalFlags::FORWARD_CAPTURED) {
+                    CellInit::Hoisted
+                } else if flags.contains(LocalFlags::DEFERRED) {
+                    CellInit::Deferred
+                } else {
+                    CellInit::AtDeclaration
+                }
+            })
     }
 
     fn capture_fields(&self, ident: FuncIdentity) -> Result<Vec<EnvironmentField>> {
@@ -32,7 +37,7 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
                     self.solved
                         .local_location(&self.index.locals, ident.capture_owner, i)
                 })
-                .map(|loc| self.solved.locations[loc])
+                .map(|loc| self.solved.state.facts[loc])
             {
                 Some(ty) if !matches!(ty, Ty::BOTTOM | Ty::OPEN) => ty,
                 _ => {
@@ -60,10 +65,10 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
             });
         }
         if self.index.view(ident.template).captures_this
-            && let Some(receiver) = ident.capture_owner.receiver(&self.solved.instances)
+            && let Some(receiver) = ident.capture_owner.receiver(&self.solved.state.instances)
         {
             let ty = match receiver {
-                super::Receiver::Class(id) => self.solved.class_insts[id].ty,
+                super::Receiver::Class(id) => self.solved.state.class_insts[id].ty,
                 super::Receiver::Object(ty) => ty,
             };
             fields.push(EnvironmentField::Receiver(ty));
@@ -75,11 +80,11 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
     }
 
     pub(super) fn prepare_environments(&mut self) -> Result<()> {
-        for instance in self.solved.instances.ids() {
+        for instance in self.solved.state.instances.ids() {
             if !self.solved.live_instances.contains(instance.index()) {
                 continue;
             }
-            for &(_, site) in &self.sites[instance].0 {
+            for &(_, site) in &self.solved.state.inst_sites[instance].0 {
                 match site.resolution {
                     Some(
                         SiteResolution::Boxed { identity, .. } | SiteResolution::Closure(identity),
@@ -113,8 +118,12 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
         }
         let fields = match self.index.view(ident.template).kind {
             TemplateKind::PromiseResolve(site) | TemplateKind::PromiseReject(site) => {
-                let loc = super::SiteEntry::promise(self.sites, ident.capture_owner, site.index)?;
-                let elem = self.solved.locations[loc];
+                let loc = super::SiteEntry::promise(
+                    &self.solved.state.inst_sites,
+                    ident.capture_owner,
+                    site.index,
+                )?;
+                let elem = self.solved.state.facts[loc];
 
                 vec![EnvironmentField::Settler(elem)]
             }
@@ -138,7 +147,7 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
     }
 
     pub(super) fn is_env_template(&self, tid: TemplateId) -> bool {
-        self.solved.escaping_env_templates.contains(tid.index())
+        self.solved.state.facts.escaping.contains(tid.index())
     }
 
     pub(super) fn fresh_func_id(&mut self) -> Result<FuncId> {

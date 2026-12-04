@@ -9,13 +9,15 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> FuncIdentity {
         let captures = self.index.template_captures(template);
         let lexical_this = self.index.view(template).captures_this;
-        let receiver = self.instances[owner].receiver.filter(|_| lexical_this);
+        let receiver = self.state.instances[owner]
+            .receiver
+            .filter(|_| lexical_this);
         let capture_owner = if captures.is_empty() && receiver.is_none() {
             CaptureOwner::None
         } else {
-            let instance = &self.instances[owner];
+            let instance = &self.state.instances[owner];
             let owner_template = instance.template;
-            let nested = self.collapsed_closures.contains(template.index())
+            let nested = self.state.collapsed_closures.contains(template.index())
                 || self
                     .types
                     .contains_func_template(instance.args, template, None)
@@ -45,7 +47,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn collapse_closure(&mut self, tid: TemplateId, owner_tid: TemplateId) {
-        if !self.collapsed_closures.insert(tid.index()) {
+        if !self.state.collapsed_closures.insert(tid.index()) {
             return;
         }
         let caps: Vec<LocalId> = self.index.template_captures(tid).to_vec();
@@ -57,23 +59,29 @@ impl<'h, 'a> Solver<'h, 'a> {
             if local.flags.contains(LocalFlags::MODULE) {
                 continue;
             }
-            let cloc =
-                *self.collapsed_locals[lidx].get_or_insert_with(|| self.facts.alloc(Ty::BOTTOM));
-            for (id, inst) in self.instances.iter_enumerated() {
+            let cloc = *self.state.collapsed_locals[lidx]
+                .get_or_insert_with(|| self.state.facts.alloc(Ty::BOTTOM));
+            for (id, inst) in self.state.instances.iter_enumerated() {
                 if inst.template == local.owner
-                    && !self.inst_superseded.contains(id.index())
-                    && let Some(loc) =
-                        CaptureOwner::Instance(id).location(&self.instances, local, Some(cloc))
+                    && !self.state.inst_superseded.contains(id.index())
+                    && let Some(loc) = CaptureOwner::Instance(id).location(
+                        &self.state.instances,
+                        local,
+                        Some(cloc),
+                    )
                 {
-                    self.facts.write(self.types, cloc, self.facts[loc]);
+                    self.state
+                        .facts
+                        .write(self.types, cloc, self.state.facts[loc]);
                 }
             }
         }
         let owners: Vec<InstanceId> = self
+            .state
             .instances
             .iter_enumerated()
             .filter_map(|(id, inst)| {
-                (!self.inst_superseded.contains(id.index()) && inst.template == owner_tid)
+                (!self.state.inst_superseded.contains(id.index()) && inst.template == owner_tid)
                     .then_some(id)
             })
             .collect();
@@ -83,13 +91,15 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn is_escaping_env(&mut self, tid: TemplateId, reader: InstanceId) -> bool {
-        self.subscriptions.read(reader, Fact::Escape(tid));
-        self.facts.escaping.contains(tid.index())
+        self.state.subscriptions.read(reader, Fact::Escape(tid));
+        self.state.facts.escaping.contains(tid.index())
     }
 
     fn track_function_escapes(&mut self, ty: Ty, reader: InstanceId) {
         for id in self.types.func_members(&ty) {
-            self.subscriptions.read(reader, Fact::Escape(id.template));
+            self.state
+                .subscriptions
+                .read(reader, Fact::Escape(id.template));
         }
     }
 
@@ -101,25 +111,26 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.types.is_tagged_func_union(
             ty,
             &self.index.capture_free_templates,
-            &self.facts.escaping,
+            &self.state.facts.escaping,
         )
     }
 
     pub(super) fn mark_escaping_env(&mut self, ty: Ty) {
         for identity in self.types.func_members(&ty) {
-            self.facts.escape(self.index, identity);
+            self.state.facts.escape(self.index, identity);
         }
     }
 
     /// Functions reachable through a dynamic value must be boxed at their definitions.
     pub(super) fn make_dynamic(&mut self, ty: Ty) {
-        self.facts
-            .make_dynamic(self.types, self.index, &self.class_insts, ty);
+        self.state
+            .facts
+            .make_dynamic(self.types, self.index, &self.state.class_insts, ty);
     }
 
     pub(super) fn record_operand_use(&mut self, inst_id: InstanceId, expr: &Expr, c: OperandUse) {
         if let Some(site) = self.index.expressions.index(expr) {
-            self.inst_sites[inst_id]
+            self.state.inst_sites[inst_id]
                 .entry(site, SiteEntry::default)
                 .operand = Some(c);
         } else {
@@ -129,7 +140,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn clear_site(&mut self, inst: InstanceId, expr: &Expr) {
         if let Some(site) = self.index.expressions.index(expr)
-            && let Some(entry) = self.inst_sites[inst].get_mut(site)
+            && let Some(entry) = self.state.inst_sites[inst].get_mut(site)
         {
             entry.resolution = None;
         }
@@ -181,7 +192,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         dst_ty: Ty,
     ) {
         if let Some(id) = self.index.expressions.index(expr)
-            && let Some(entry) = self.inst_sites[inst_id].get_mut(id)
+            && let Some(entry) = self.state.inst_sites[inst_id].get_mut(id)
             && matches!(entry.operand, Some(OperandUse::Value(_)))
         {
             entry.operand = None;
@@ -206,7 +217,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             src_ty,
             dst_ty,
             &self.index.capture_free_templates,
-            &self.facts.escaping,
+            &self.state.facts.escaping,
         ) && !matches!(expr, Expr::Conditional { .. } | Expr::Logical { .. })
         {
             self.record_operand_use(inst_id, expr, OperandUse::Value(conversion));
@@ -227,12 +238,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else if let Some(sp) = self
             .hir
             .locations
-            .function_span(&self.index.view(self.instances[inst_id].template).name)
+            .function_span(&self.index.view(self.state.instances[inst_id].template).name)
         {
             err = err.with_span(sp);
         }
         attach_inst_chain(
-            &self.instances,
+            &self.state.instances,
             self.index,
             &self.hir.locations,
             err,

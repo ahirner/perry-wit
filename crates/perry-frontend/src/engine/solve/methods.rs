@@ -93,7 +93,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         rule: MethodResult,
         mut call: MethodResultArgs<'_>,
     ) -> Ty {
-        if rule == MethodResult::Receiver && self.arrays.contains(self.types, call.receiver) {
+        if rule == MethodResult::Receiver && self.state.arrays.contains(self.types, call.receiver) {
             return call.receiver;
         }
         use perry_mir::SignatureType::{Bool, Number, String};
@@ -284,7 +284,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(args) = call.args.plain() {
             if name == "concat"
                 && self.type_may_be_array(stripped)
-                && self.arrays.contains(self.types, stripped)
+                && self.state.arrays.contains(self.types, stripped)
             {
                 for (value, &ty) in args.iter().zip(&arg_tys) {
                     self.push_argument(s.inst, stripped, value, ty, self.type_may_be_array(ty));
@@ -321,7 +321,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let class = self.resolve_class_inst(s.inst, stripped, byte_offset)?;
         if let Some(cinst_id) = class
             && let Some(method_tid) = self.index.prototype_member(
-                self.class_insts[cinst_id].class,
+                self.state.class_insts[cinst_id].class,
                 name,
                 MemberKind::Method,
             )

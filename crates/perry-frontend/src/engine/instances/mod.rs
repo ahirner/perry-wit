@@ -22,11 +22,7 @@ pub(super) fn build<'h, 'r>(
     locations: &mut crate::hir_compat::Locations<'_>,
     index: &ModuleIndex<'h>,
     types: &TypeTable,
-    (solved, mut sites, exports): (
-        &Solved,
-        super::solve::InstanceSites,
-        Witnesses<'r, super::solve::ExportRoot>,
-    ),
+    (solved, exports): (&Solved<'h>, Witnesses<'r, super::solve::ExportRoot>),
     layouts: (&Context, &mut perry_mir::RecordLayouts),
 ) -> Result<(
     InstanceBodies<'h>,
@@ -35,6 +31,7 @@ pub(super) fn build<'h, 'r>(
     Origins,
 )> {
     let max_inst_fid = solved
+        .state
         .instances
         .iter()
         .map(|i| i.emitted_func_id)
@@ -46,7 +43,6 @@ pub(super) fn build<'h, 'r>(
         index,
         types,
         solved,
-        sites: &sites,
         next_func_id: index.max_func_id.max(max_inst_fid).saturating_add(1),
         layouts,
 
@@ -54,12 +50,12 @@ pub(super) fn build<'h, 'r>(
         native: Default::default(),
         plans: super::InstancePlans {
             targets: super::CallTargets {
-                instances: solved.instances.filled(None),
-                helpers: solved.helpers.filled(None),
+                instances: solved.state.instances.filled(None),
+                helpers: solved.state.helpers.filled(None),
             },
             ..Default::default()
         },
-        locals: solved.instances.filled(Default::default()),
+        locals: solved.state.instances.filled(Default::default()),
     };
     let (bodies, exports) = planner.build_all(exports)?;
     planner.prepare_environments()?;
@@ -69,11 +65,8 @@ pub(super) fn build<'h, 'r>(
         mut locals,
         ..
     } = planner;
-    for instance in solved.instances.ids() {
+    for instance in solved.state.instances.ids() {
         let mut bindings = std::mem::take(&mut locals[instance]);
-        if !solved.live_instances.contains(instance.index()) {
-            sites[instance].0 = Vec::new();
-        }
         bindings.reverse();
         bindings.sort_by_key(|row| row.0);
         bindings.dedup_by_key(|row| row.0);
@@ -82,7 +75,6 @@ pub(super) fn build<'h, 'r>(
             .bindings
             .push(plans.decisions.locals.extend(bindings));
     }
-    plans.decisions.sites = sites;
     Ok((bodies, plans, exports, origins))
 }
 
@@ -91,8 +83,7 @@ struct InstancePlanner<'h, 'a, 's> {
     locations: &'a mut crate::hir_compat::Locations<'s>,
     index: &'a ModuleIndex<'h>,
     types: &'a TypeTable,
-    solved: &'a Solved,
-    sites: &'a super::solve::InstanceSites,
+    solved: &'a Solved<'h>,
     origins: Origins,
     next_func_id: FuncId,
     layouts: (&'a Context, &'a mut perry_mir::RecordLayouts),
@@ -106,8 +97,8 @@ impl<'h> InstancePlanner<'h, '_, '_> {
     fn is_resolved(&self, ty: Ty) -> bool {
         !self.types.is_open_with(
             ty,
-            |loc| (loc, self.solved.locations[loc]),
-            &self.solved.dict_reads,
+            |loc| (loc, self.solved.state.facts[loc]),
+            &self.solved.state.dict_reads,
         )
     }
 
@@ -120,7 +111,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
 
     fn attach_inst_chain(&self, err: Diagnostic, inst_id: InstanceId) -> Diagnostic {
         super::solve::attach_inst_chain(
-            &self.solved.instances,
+            &self.solved.state.instances,
             self.index,
             self.locations,
             err,
@@ -136,7 +127,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         self.prepare_bindings(init_inst)?;
 
         let mut new_functions = indexmap::IndexMap::new();
-        for (inst_id, inst) in self.solved.instances.iter_enumerated() {
+        for (inst_id, inst) in self.solved.state.instances.iter_enumerated() {
             if !self.solved.live_instances.contains(inst_id.index()) {
                 continue;
             }
@@ -185,7 +176,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             .filter(|local| local.flags.contains(LocalFlags::STATIC_FIELD))
             .filter_map(|local| match local.storage {
                 LocalStorage::Module(loc) => {
-                    let ty = self.solved.locations[loc];
+                    let ty = self.solved.state.facts[loc];
                     Some((local.id, self.is_resolved(ty).then_some(ty)))
                 }
                 LocalStorage::Activation(_) => None,
@@ -193,7 +184,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             .collect();
         let mut new_classes = IdxVec::default();
         let mut emitted_classes = std::collections::HashSet::new();
-        for cinst in self.solved.class_insts.iter() {
+        for cinst in self.solved.state.class_insts.iter() {
             emitted_classes.insert(cinst.class);
             new_classes.push(self.plan_class(cinst.class, Some(cinst))?);
         }
@@ -205,7 +196,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 new_classes.push(self.plan_class(id, None)?);
             }
         }
-        for id in self.solved.helpers.ids() {
+        for id in self.solved.state.helpers.ids() {
             if self.solved.live_helpers.contains(id.index()) {
                 self.prepare_helper(id)?;
             }
@@ -226,7 +217,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     if let crate::hir_compat::Target::Function(id) = target {
                         let template = self
                             .index
-                            .view(self.solved.instances[*id].template)
+                            .view(self.solved.state.instances[*id].template)
                             .raw_name();
                         self.locations
                             .record_instantiation(name.clone(), template, 0, None);
@@ -245,7 +236,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                             result: match *result {
                                 super::solve::AdapterResult::Declared(ty) => ty,
                                 super::solve::AdapterResult::Inferred(loc) => {
-                                    self.solved.locations[loc]
+                                    self.solved.state.facts[loc]
                                 }
                             },
                             is_async: false,
@@ -322,7 +313,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         if cls.reflective {
             cls.members
                 .extend(class.members.iter().filter_map(|&(name, kind, template)| {
-                    Some((name, kind, self.solved.boxed_templates[template]?))
+                    Some((name, kind, self.solved.state.boxed_templates[template]?))
                 }));
         }
         cls.constructor = cinst
@@ -339,9 +330,9 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         for (&(field, annotation), &loc) in class
             .fields
             .iter()
-            .zip(&self.solved.field_locs[cinst.field_locs])
+            .zip(&self.solved.state.field_locs[cinst.field_locs])
         {
-            let resolved = self.solved.locations[loc];
+            let resolved = self.solved.state.facts[loc];
             let storage = if self.is_zero_sized_func(resolved) {
                 cls.direct_constructor = false;
                 continue;
@@ -385,7 +376,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         inst_id: InstanceId,
         constructed: Option<Ty>,
     ) -> Result<InstanceFunction<'h>> {
-        let inst = &self.solved.instances[inst_id];
+        let inst = &self.solved.state.instances[inst_id];
         let view = self.index.view(inst.template);
         let lexical = inst.invocation == Invocation::Lexical;
         let is_env_fn = !lexical && self.is_env_template(inst.template);
@@ -396,12 +387,12 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         }
         let receiver = match inst.receiver.filter(|_| !view.captures_this) {
             Some(Receiver::Class(id))
-                if !lexical && self.solved.class_insts[id].prototype.is_some() =>
+                if !lexical && self.solved.state.class_insts[id].prototype.is_some() =>
             {
                 Some(Ty::DYNAMIC)
             }
             Some(Receiver::Class(id)) if !lexical && constructed.is_none() => {
-                Some(self.solved.class_insts[id].ty)
+                Some(self.solved.state.class_insts[id].ty)
             }
             Some(Receiver::Object(ty)) if !lexical => Some(ty),
             _ => None,
@@ -409,11 +400,11 @@ impl<'h> InstancePlanner<'h, '_, '_> {
 
         for (param, param_loc) in view.params.iter().zip(inst.activation.locations()) {
             let local = self.index.param_local(param)?;
-            let param_ty = self.solved.locations[param_loc];
+            let param_ty = self.solved.state.facts[param_loc];
             if !lexical
                 && let Some(ident) = self
                     .types
-                    .erased_function(param_ty, &self.solved.escaping_env_templates)
+                    .erased_function(param_ty, &self.solved.state.facts.escaping)
             {
                 self.locals[inst_id].push((
                     local,
@@ -434,7 +425,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 return Err(self.attach_inst_chain(err, inst_id));
             }
             let ty = resolved.unwrap_or(self.index.locals.rows[local].declared);
-            let storage = if self.solved.boxed_locals.contains(local.index()) {
+            let storage = if self.solved.state.facts.boxed_locals.contains(local.index()) {
                 super::Storage::Boxed {
                     ty,
                     init: super::CellInit::AtDeclaration,
@@ -445,7 +436,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             self.locals[inst_id].push((local, storage));
         }
 
-        let ret_ty = self.solved.locations[inst.return_loc];
+        let ret_ty = self.solved.state.facts[inst.return_loc];
         let void_return = !lexical && self.is_zero_sized_func(ret_ty);
         let result = if let Some(class) = constructed {
             super::InstanceResult::Value(class)
@@ -455,7 +446,9 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             super::InstanceResult::Value(ret_ty)
         } else if self
             .solved
-            .self_nested_locs
+            .state
+            .facts
+            .self_nested
             .contains(inst.return_loc.index())
         {
             let err = diag!(
@@ -478,7 +471,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         if !inst.is_witness
             && let Some(caller) = inst.caller
         {
-            let caller = &self.solved.instances[caller];
+            let caller = &self.solved.state.instances[caller];
             self.locations.record_instantiation(
                 inst.emitted_name.clone(),
                 view.raw_name(),

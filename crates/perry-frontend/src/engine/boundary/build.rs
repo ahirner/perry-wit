@@ -323,20 +323,44 @@ impl<'h> ModuleIndex<'h> {
     }
 }
 
-impl crate::engine::Specialization<'_> {
-    pub(in crate::engine) fn emitted_uses(
+impl ModuleIndex<'_> {
+    pub(in crate::engine) fn mark_globals(
         &mut self,
-        mut origins: Origins,
-        locations: &mut hir_compat::Locations,
+        origins: &mut Origins,
     ) -> perry_wit_diagnostics::Result<()> {
-        for tid in self.index.views.ids() {
+        for tid in self.views.ids() {
             if origins[tid].is_empty()
-                && let Some(parent) = self.index.closure_owner(tid)
+                && let Some(parent) = self.closure_owner(tid)
                 && let Some(&(_, kind, name)) = origins[parent].first()
             {
                 origins[tid].push((None, kind, name));
             }
         }
+        for &(template, id) in &self.external_uses {
+            if origins[template]
+                .iter()
+                .any(|(_, kind, _)| *kind != CallerKind::Initializer)
+            {
+                let local = self
+                    .local_idx(id)
+                    .ok_or_else(|| perry_wit_diagnostics::internal!("unindexed local {id}"))?;
+                if self.locals.rows[local].flags.contains(LocalFlags::MODULE) {
+                    self.locals.rows[local]
+                        .flags
+                        .insert(LocalFlags::GLOBAL_SLOT);
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl crate::engine::Specialization<'_> {
+    pub(in crate::engine) fn emitted_uses(
+        &self,
+        origins: Origins,
+        locations: &mut hir_compat::Locations,
+    ) -> perry_wit_diagnostics::Result<()> {
         if locations.has_imports() {
             let functions = &self.bodies.functions;
             for &((tid, _), expr) in &self.index.events {
@@ -357,22 +381,6 @@ impl crate::engine::Specialization<'_> {
                             kind,
                         );
                     }
-                }
-            }
-        }
-        for &(template, id) in &self.index.external_uses {
-            if origins[template]
-                .iter()
-                .any(|(_, kind, _)| *kind != CallerKind::Initializer)
-            {
-                let local = self.local_id(id)?;
-                if self.index.locals.rows[local]
-                    .flags
-                    .contains(LocalFlags::MODULE)
-                {
-                    self.index.locals.rows[local]
-                        .flags
-                        .insert(LocalFlags::GLOBAL_SLOT);
                 }
             }
         }

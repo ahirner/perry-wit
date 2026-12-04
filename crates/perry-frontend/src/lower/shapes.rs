@@ -72,13 +72,13 @@ enum ShapeKey {
     Structural(PropertiesId),
 }
 
-pub(super) struct Prepared<'h> {
-    pub(super) source: &'h crate::engine::types::TypeTable,
+pub(super) struct Prepared {
+    pub(super) source: crate::engine::types::TypeTable,
     bindings: crate::engine::types::IdxVec<Ty, Result<BindingType>>,
 }
 
-pub(super) struct Preparing<'h> {
-    source: &'h mut crate::engine::types::TypeTable,
+pub(super) struct Preparing {
+    source: crate::engine::types::TypeTable,
     wit_input: bool,
     resolved: [Vec<Option<BindingType>>; 2],
     timer: Option<TypeHandle>,
@@ -86,8 +86,8 @@ pub(super) struct Preparing<'h> {
     projections: HashMap<(ShapeKey, bool), Option<TypeHandle>>,
 }
 
-pub(super) struct Shapes<'h, T = Prepared<'h>> {
-    pub(super) specialization: &'h crate::engine::Specialization<'h>,
+pub(super) struct Shapes<'h, T = Prepared> {
+    pub(super) specialization: crate::engine::Specialization<'h>,
     pub(super) records: perry_mir::RecordLayouts,
     pub(super) types: T,
     pub(super) module: pliron::builtin::ops::ModuleOp,
@@ -98,7 +98,7 @@ pub(super) struct Shapes<'h, T = Prepared<'h>> {
     pub(super) decls: &'h Declarations<'h>,
     callables: crate::engine::BitSet,
     pub(super) class_records: HashMap<TypeHandle, crate::shapes::ClassShape<'h>>,
-    pub(super) locations: &'h crate::hir_compat::Locations<'h>,
+    pub(super) hir: &'h crate::source::SourceModule<'h>,
 }
 
 pub(super) fn identifier(name: &str) -> Result<Identifier> {
@@ -106,20 +106,16 @@ pub(super) fn identifier(name: &str) -> Result<Identifier> {
         .map_err(|_| unsupported!("{name} is not a valid identifier"))
 }
 
-impl<'h> Shapes<'h, Preparing<'h>> {
+impl<'h> Shapes<'h, Preparing> {
     pub(super) fn new(
         module: pliron::builtin::ops::ModuleOp,
         decls: &'h Declarations<'h>,
-        locations: &'h crate::hir_compat::Locations<'h>,
-        specialization: &'h crate::engine::Specialization<'h>,
-        layouts: (
-            &'h mut crate::engine::types::TypeTable,
-            perry_mir::RecordLayouts,
-        ),
+        hir: &'h crate::source::SourceModule<'h>,
+        specialization: crate::engine::Specialization<'h>,
+        layouts: (crate::engine::types::TypeTable, perry_mir::RecordLayouts),
     ) -> Self {
         Shapes {
             records: layouts.1,
-            specialization,
             types: Preparing {
                 source: layouts.0,
                 wit_input: false,
@@ -138,8 +134,9 @@ impl<'h> Shapes<'h, Preparing<'h>> {
             }),
             decls,
             callables: Default::default(),
+            specialization,
             class_records: HashMap::default(),
-            locations,
+            hir,
         }
     }
 
@@ -163,7 +160,7 @@ impl<'h> Shapes<'h, Preparing<'h>> {
             decls: self.decls,
             callables: self.callables,
             class_records: self.class_records,
-            locations: self.locations,
+            hir: self.hir,
         }
     }
 }
@@ -171,7 +168,8 @@ impl<'h> Shapes<'h, Preparing<'h>> {
 impl<'h, T> Shapes<'h, T> {
     pub(super) fn local_name(&self, id: perry_hir::types::LocalId) -> Option<&str> {
         let span = self.specialization.index.locals.row(id)?.span?;
-        self.locations
+        self.hir
+            .locations
             .source_at(span.lo.0)?
             .get(..span.hi.0.checked_sub(span.lo.0)? as usize)
     }
@@ -188,7 +186,7 @@ impl<'h, T> Shapes<'h, T> {
             .row(id)
             .and_then(|r| r.span)
         {
-            Some(span) => error.with_fallback_span(self.locations.span(span)),
+            Some(span) => error.with_fallback_span(self.hir.locations.span(span)),
             None => error,
         }
     }
@@ -199,7 +197,7 @@ impl<'h, T> Shapes<'h, T> {
         byte_offset: u32,
         len: u32,
     ) -> Diagnostic {
-        error.with_fallback_span(self.locations.offset_span(byte_offset, len))
+        error.with_fallback_span(self.hir.locations.offset_span(byte_offset, len))
     }
 
     fn annotate_site(
@@ -224,11 +222,11 @@ impl<'h, T> Shapes<'h, T> {
     }
 
     pub(super) fn annotate_call(&self, error: Diagnostic, byte_offset: u32) -> Diagnostic {
-        self.annotate_site(error, self.locations.call_span(byte_offset))
+        self.annotate_site(error, self.hir.locations.call_span(byte_offset))
     }
 
     pub(super) fn annotate_member(&self, error: Diagnostic, byte_offset: u32) -> Diagnostic {
-        self.annotate_site(error, self.locations.member_span(byte_offset))
+        self.annotate_site(error, self.hir.locations.member_span(byte_offset))
     }
 
     pub(super) fn has_function(&self, name: &str) -> bool {
@@ -325,10 +323,10 @@ impl<'h, T> Shapes<'h, T> {
     }
 }
 
-impl Shapes<'_, Preparing<'_>> {
+impl Shapes<'_, Preparing> {
     pub(super) fn named(&mut self, ctx: &Context, name: TypeName) -> Result<TypeHandle> {
         self.resolve_named(ctx, name)
-            .map_err(|error| error.with_fallback_span(self.locations.type_span(name.get(ctx))))
+            .map_err(|error| error.with_fallback_span(self.hir.locations.type_span(name.get(ctx))))
     }
 }
 
@@ -392,7 +390,7 @@ impl<'h, T> Shapes<'h, T> {
 
 impl Shapes<'_> {
     pub(super) fn define_environments(&mut self, ctx: &Context) -> Result<()> {
-        let plans = &self.specialization.instances;
+        let plans = self.specialization.instances;
         for (identity, layout) in &plans.environments {
             let record = layout.record;
             let fields = plans.environment_fields[layout.fields]
@@ -419,7 +417,7 @@ impl Shapes<'_> {
                                         _,
                                         TemplateKind::PromiseResolve(site)
                                         | TemplateKind::PromiseReject(site),
-                                    ) => self.locations.annotate_call(error, site.offset),
+                                    ) => self.hir.locations.annotate_call(error, site.offset),
                                     _ => error,
                                 }
                             })?
@@ -434,7 +432,7 @@ impl Shapes<'_> {
     }
 }
 
-impl<'h> Shapes<'h, Preparing<'_>> {
+impl<'h> Shapes<'h, Preparing> {
     fn resolve_named(&mut self, ctx: &Context, id: TypeName) -> Result<TypeHandle> {
         if let Some(declaration) = self.decls.declaration(id) {
             let args = self.types.source.type_list(&[]);

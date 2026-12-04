@@ -37,7 +37,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
     }
 
     pub(super) fn prepare_helper(&mut self, id: HelperId) -> Result<()> {
-        let entry = self.solved.helpers[id];
+        let entry = self.solved.state.helpers[id];
         if matches!(entry.spec, HelperSpec::BoxedDispatcher(_)) {
             use perry_mir::Intrinsic::{JsonPropertyRead, JsonPropertyWrite};
             for (arity, access) in [(2, JsonPropertyRead), (3, JsonPropertyWrite)] {
@@ -78,7 +78,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             } => {
                 let args = self
                     .types
-                    .runtime_arguments(arg_tys, &self.solved.escaping_env_templates);
+                    .runtime_arguments(arg_tys, &self.solved.state.facts.escaping);
                 let params = std::iter::once(callee_ty)
                     .chain(recv_ty)
                     .map(NativeParam::Value)
@@ -89,7 +89,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     .collect();
                 let erased =
                     matches!(result, Ty::BOTTOM | Ty::NEVER) || self.is_zero_sized_func(result);
-                let is_async = self.solved.dispatch_arms[arms]
+                let is_async = self.solved.state.dispatch_arms[arms]
                     .iter()
                     .any(|arm| self.index.view(arm.identity.template).is_async);
                 if crate::hir_compat::has_source_offset(entry.byte_offset) {

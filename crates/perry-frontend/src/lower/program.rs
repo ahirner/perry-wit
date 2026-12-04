@@ -189,14 +189,15 @@ impl<'s> Signature<'s> {
 
 pub(crate) fn build_module<'r>(
     ctx: &mut Context,
-    declarations: &crate::source::ModuleDeclarations,
+    hir: &crate::source::SourceModule,
     decls: crate::shapes::Declarations<'_>,
-    locations: &mut hir_compat::Locations<'_>,
-    specialization: &crate::engine::Specialization,
+    specialization: crate::engine::Specialization,
     exports: hir_compat::Witnesses<'r, FuncId>,
     layouts: (crate::engine::types::TypeTable, perry_mir::RecordLayouts),
 ) -> Result<LoweredProgram<'r>> {
-    let bodies = &specialization.bodies;
+    let declarations = &hir.declarations;
+    let locations = &hir.locations;
+    let bodies = specialization.bodies;
     let mut functions = HashMap::new();
     let mut command = None;
     let module = ModuleOp::new(ctx, identifier(&module_name(&declarations.name))?);
@@ -209,13 +210,7 @@ pub(crate) fn build_module<'r>(
     );
     let (mut types, records) = layouts;
     types.applications.retain(|_, app| !app.reads_class_fields);
-    let shapes = Shapes::new(
-        module,
-        &decls,
-        locations,
-        specialization,
-        (&mut types, records),
-    );
+    let shapes = Shapes::new(module, &decls, hir, specialization, (types, records));
     locations.set_mir_frames(ctx, &module);
     let mut shapes = shapes.prepare(ctx);
     shapes.define_environments(ctx)?;
@@ -227,7 +222,7 @@ pub(crate) fn build_module<'r>(
             .filter_map(|class| Some((class.constructor.as_ref()?, Some(class)))),
     ) {
         let display_name = locations.display_function_name(&function.name);
-        let declaration = specialization.template(function.instance);
+        let declaration = shapes.specialization.template(function.instance);
         if declaration.is_generator {
             return Err(locations.annotate_caller(
                 unsupported!("generator function {display_name} is not supported yet")
@@ -256,7 +251,7 @@ pub(crate) fn build_module<'r>(
         let prefix = params.len();
         for (idx, param) in declaration.params.iter().enumerate() {
             use crate::engine::Storage;
-            let ty = match specialization.storage(function.instance, param.id) {
+            let ty = match shapes.specialization.storage(function.instance, param.id) {
                 Some(Storage::ErasedFunction(_)) => continue,
                 Some(Storage::Value(ty) | Storage::Boxed { ty, .. }) => ty,
                 _ => bail_internal!("missing parameter layout for {display_name}"),
@@ -389,7 +384,8 @@ pub(crate) fn build_module<'r>(
     }
     let targets = Functions {
         named: &signatures,
-        solved: specialization
+        solved: shapes
+            .specialization
             .instances
             .targets
             .bind(|id| signatures.get(&id)),
@@ -397,8 +393,8 @@ pub(crate) fn build_module<'r>(
     // Module initialization of named built-in imports (`Writable` from `node:stream`) has
     // nothing to run (calls lower it to nothing); without other statements there is no main
     // function.
-    let has_init = specialization.builtin_arms().next().is_some()
-        || !specialization.solved.resources.is_empty()
+    let has_init = shapes.specialization.builtin_arms().next().is_some()
+        || !shapes.specialization.resources.is_empty()
         || !bodies.static_fields.is_empty()
         || bodies.init.iter().any(|statement| {
             !matches!(statement, Stmt::Expr(Expr::Call { callee, .. })
@@ -408,7 +404,7 @@ pub(crate) fn build_module<'r>(
         // Without exported functions, the top-level statements (with top-level `await`) form
         // the body of a command's `wasi:cli/run`. With exported functions they initialize the
         // module once before the first entry point, and `run` only awaits that initialization.
-        let persistent = !specialization.solved.resources.is_empty()
+        let persistent = !shapes.specialization.resources.is_empty()
             || bodies.functions.values().any(|f| f.is_exported);
         let async_init = declarations.has_top_level_await;
         let settled = BindingType::plain(void_type(ctx));
@@ -454,7 +450,8 @@ pub(crate) fn build_module<'r>(
             Body::Source(f) | Body::Constructor(_, f) => {
                 ensure_unsupported!(
                     f.environment.is_some()
-                        || specialization
+                        || shapes
+                            .specialization
                             .template(f.instance)
                             .captures
                             .iter()

@@ -523,7 +523,7 @@ impl TypeTable {
     pub(crate) fn is_json_encodable_union(
         &self,
         ty: Ty,
-        locations: &IdxVec<LocId, Ty>,
+        locations: &impl std::ops::Index<LocId, Output = Ty>,
         dict_reads: &BitSet,
     ) -> bool {
         let TyKind::Union(span) = self.kind(ty) else {

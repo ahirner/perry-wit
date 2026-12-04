@@ -26,7 +26,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if type_args.is_empty() {
             return Vec::new();
         }
-        let bindings = &self.type_bindings[inst_id];
+        let bindings = &self.state.type_bindings[inst_id];
         type_args
             .iter()
             .map(|ta| {
@@ -100,7 +100,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         )?;
         let call_target = FunctionTarget::Direct(target).call(receiver.is_some());
         self.record_site(inst_id, call.site, SiteResolution::Call(call_target));
-        let return_loc = self.instances[target].return_loc;
+        let return_loc = self.state.instances[target].return_loc;
         Ok(self.read_loc(return_loc, inst_id))
     }
 
@@ -157,7 +157,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.mark_escaping_env(ty);
             }
             self.record_site(s.inst, expr, SiteResolution::ClassNew(class_inst));
-            if self.class_insts[class_inst].prototype.is_some() {
+            if self.state.class_insts[class_inst].prototype.is_some() {
                 self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
             }
             return Ok(self.instance_type(s.inst, class_inst));
@@ -227,15 +227,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             Vec::new()
         };
         let instance = self.request_class_inst(cid, &class_args, byte_offset, caller)?;
-        if self.class_insts[instance].prototype.is_none()
+        if self.state.class_insts[instance].prototype.is_none()
             && let Some(reader) = caller
             && let Some(tid) = self.index.class(cid).identity_template()
             && self.is_dynamic(tid, reader)
         {
-            self.class_insts[instance].prototype = Some(self.boxed_dispatcher(byte_offset));
+            self.state.class_insts[instance].prototype = Some(self.boxed_dispatcher(byte_offset));
             self.class_arm(instance)?;
-            if let Some(arm) = self.class_insts[instance].boxed {
-                self.boxed[arm].receiver = true;
+            if let Some(arm) = self.state.class_insts[instance].boxed {
+                self.state.boxed[arm].receiver = true;
             }
             let class = self.index.class(cid);
             for &(_, _, template) in &class.members {
@@ -245,7 +245,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if self.index.ancestry(parent).any(|base| base == cid) {
                     return Err(Diagnostic::unsupported("cyclic class heritage"));
                 }
-                self.class_insts[instance].parent =
+                self.state.class_insts[instance].parent =
                     Some(self.construct_class(parent, &[], Vec::new(), byte_offset, caller)?);
             }
         }
@@ -253,16 +253,16 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn class_arm(&mut self, class: ClassInstId) -> Result<()> {
-        let ci = &mut self.class_insts[class];
+        let ci = &mut self.state.class_insts[class];
         if ci.boxed.is_none() {
             let target = ci
                 .ctor_inst
                 .or(ci.initializer)
                 .ok_or_else(|| perry_wit_diagnostics::internal!("missing class factory"))?;
-            let arm = self.boxed.push(DispatchArm {
+            let arm = self.state.boxed.push(DispatchArm {
                 next: None,
                 target,
-                identity: self.instances[target].identity(),
+                identity: self.state.instances[target].identity(),
                 receiver: ci.prototype.is_some(),
             });
             ci.boxed = Some(arm);
@@ -273,7 +273,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn instance_type(&mut self, reader: InstanceId, class: ClassInstId) -> Ty {
         if self
             .index
-            .class(self.class_insts[class].class)
+            .class(self.state.class_insts[class].class)
             .identity_template()
             .is_some_and(|id| self.is_dynamic(id, reader))
         {
@@ -521,8 +521,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn is_dynamic(&mut self, template: TemplateId, reader: InstanceId) -> bool {
-        self.subscriptions.read(reader, Fact::Dynamic(template));
-        self.facts.dynamic.contains(template.index())
+        self.state
+            .subscriptions
+            .read(reader, Fact::Dynamic(template));
+        self.state.facts.dynamic.contains(template.index())
     }
 
     /// The boxed dispatcher arm calling `identity` with dynamic arguments. Each identity has
@@ -532,12 +534,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         identity: FuncIdentity,
         caller: InstanceId,
     ) -> Result<BoxedId> {
-        let mut link = self.boxed_templates[identity.template];
+        let mut link = self.state.boxed_templates[identity.template];
         while let Some(index) = link {
-            if self.boxed[index].identity == identity {
+            if self.state.boxed[index].identity == identity {
                 return Ok(index);
             }
-            link = self.boxed[index].next;
+            link = self.state.boxed[index].next;
         }
         let view = self.index.view(identity.template);
         let receiver = view.uses_this && !view.captures_this;
@@ -548,13 +550,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .owner(identity.capture_owner)
                 .receiver(receiver.then_some(Receiver::Object(Ty::DYNAMIC)))
         })?;
-        let index = self.boxed.push(DispatchArm {
-            next: self.boxed_templates[identity.template],
+        let index = self.state.boxed.push(DispatchArm {
+            next: self.state.boxed_templates[identity.template],
             identity,
             target,
             receiver,
         });
-        self.boxed_templates[identity.template] = Some(index);
+        self.state.boxed_templates[identity.template] = Some(index);
         Ok(index)
     }
 
@@ -752,7 +754,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             )?;
             let exp_ret = self.types.intern_hir(self.ctx, &expected.return_type, true);
             if exp_ret != Ty::VOID {
-                self.result_contracts.insert(ResultContract {
+                self.state.result_contracts.insert(ResultContract {
                     caller,
                     parameter: param.id,
                     inst: bound_cb,

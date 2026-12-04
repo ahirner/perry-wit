@@ -146,28 +146,31 @@ pub(crate) struct InstancePlans {
 }
 
 pub(crate) struct Specialization<'s> {
-    pub(crate) index: ModuleIndex<'s>,
-    pub(crate) solved: solve::Solved,
-    pub(crate) bodies: crate::source::InstanceBodies<'s>,
+    pub(crate) index: &'s ModuleIndex<'s>,
+    pub(crate) solved: solve::Solved<'s>,
+    pub(crate) bodies: &'s crate::source::InstanceBodies<'s>,
+    pub(crate) resources: &'s crate::hir_compat::ResourceClasses<types::ClassInstId>,
     pub(crate) sparse_arrays: bool,
     pub(crate) freezes_objects: bool,
     pub(crate) defines_properties: bool,
 
-    pub(crate) instances: InstancePlans,
+    pub(crate) instances: &'s InstancePlans,
 }
 
 impl<'s> Specialization<'s> {
-    pub(crate) fn template(&self, instance: InstanceId) -> &boundary::TemplateView<'s> {
-        self.index.view(self.solved.instances[instance].template)
+    pub(crate) fn template(&self, instance: InstanceId) -> &'s boundary::TemplateView<'s> {
+        self.index
+            .view(self.solved.state.instances[instance].template)
     }
 
     /// The live boxed arms that call builtins.
     pub(crate) fn builtin_arms(
         &self,
-    ) -> impl Iterator<Item = (types::BoxedId, solve::DispatchArm, &'s boundary::Builtin)> + '_
+    ) -> impl Iterator<Item = (types::BoxedId, solve::DispatchArm, &'s boundary::Builtin)> + 's
     {
-        self.instances.boxed.iter().filter_map(|&(id, arm)| {
-            match self.index.views[arm.identity.template].kind {
+        let views = &self.index.views;
+        self.instances.boxed.iter().filter_map(move |&(id, arm)| {
+            match views[arm.identity.template].kind {
                 boundary::TemplateKind::Builtin(builtin) => Some((id, arm, builtin)),
                 _ => None,
             }
@@ -209,10 +212,10 @@ impl<'s> Specialization<'s> {
             .local_location(&self.index.locals, owner, local)?;
         solve::ValueCoercion::into_union(
             types,
-            self.solved.locations[location],
+            self.solved.state.facts[location],
             to,
             &self.index.capture_free_templates,
-            &self.solved.escaping_env_templates,
+            &self.solved.state.facts.escaping,
         )
     }
 
@@ -226,7 +229,7 @@ impl<'s> Specialization<'s> {
             return None;
         };
         self.instances
-            .environment_at(self.instances.decisions.site_at(owner, index))
+            .environment_at(self.solved.site_at(owner, index))
     }
 }
 
@@ -246,7 +249,7 @@ pub(crate) fn lower_module<'r>(
         world,
         &source.locations,
     )?;
-    let index = ModuleIndex::build(
+    let mut index = ModuleIndex::build(
         ctx,
         &source.bodies,
         &source.declarations,
@@ -255,7 +258,7 @@ pub(crate) fn lower_module<'r>(
         &mut types,
     );
     let resources = std::mem::take(&mut source.resources);
-    let (solved, sites, exports) = solve::solve(
+    let (solved, resources, exports) = solve::solve(
         ctx,
         &source,
         (exports, resources),
@@ -264,20 +267,25 @@ pub(crate) fn lower_module<'r>(
         &mut types,
     )?;
     let mut records = perry_mir::RecordLayouts::default();
-    let (bodies, mut instances, exports, origins) = instances::build(
+    let (bodies, mut instances, exports, mut origins) = instances::build(
         &source.bodies,
         &mut source.locations,
         &index,
         &types,
-        (&solved, sites, exports),
+        (&solved, exports),
         (ctx, &mut records),
     )?;
-    instances.dispatcher = solved.helpers.iter_enumerated().find_map(|(id, helper)| {
-        (matches!(helper.spec, solve::HelperSpec::BoxedDispatcher(_))
-            && instances.targets.helper(id).is_ok())
-        .then_some(solve::FunctionTarget::Boxed(id))
-    });
+    instances.dispatcher = solved
+        .state
+        .helpers
+        .iter_enumerated()
+        .find_map(|(id, helper)| {
+            (matches!(helper.spec, solve::HelperSpec::BoxedDispatcher(_))
+                && instances.targets.helper(id).is_ok())
+            .then_some(solve::FunctionTarget::Boxed(id))
+        });
     instances.boxed = solved
+        .state
         .boxed
         .iter_enumerated()
         .filter(|(_, arm)| solved.live_instances.contains(arm.target.index()))
@@ -285,6 +293,7 @@ pub(crate) fn lower_module<'r>(
         .collect();
     let live_templates = || {
         solved
+            .state
             .instances
             .iter_enumerated()
             .filter(|(id, _)| solved.live_instances.contains(id.index()))
@@ -292,23 +301,23 @@ pub(crate) fn lower_module<'r>(
     };
     let freezes_objects = live_templates().any(|view| view.freezes_objects);
     let defines_properties = live_templates().any(|view| view.defines_properties);
-    let mut specialization = Specialization {
+    index.mark_globals(&mut origins)?;
+    let specialization = Specialization {
         freezes_objects,
         defines_properties,
-        index,
-        bodies,
-        sparse_arrays: source.sparse_arrays || solved.sparse_writes,
+        index: &index,
+        bodies: &bodies,
+        resources: &resources,
+        sparse_arrays: source.sparse_arrays || solved.state.sparse_writes,
         solved,
-
-        instances,
+        instances: &instances,
     };
     specialization.emitted_uses(origins, &mut source.locations)?;
     crate::lower::program::build_module(
         ctx,
-        &source.declarations,
+        &source,
         decls,
-        &mut source.locations,
-        &specialization,
+        specialization,
         exports,
         (types, records),
     )
@@ -352,7 +361,7 @@ impl<'s> Specialization<'s> {
     pub(crate) fn selected(&self, owner: InstanceId, expr: &perry_hir::ir::Expr) -> Option<usize> {
         let expressions = &self.index.expressions;
         let control = expressions.controls.get(expressions.index(expr)?)?;
-        match self.instances.decisions.site_at(owner, *control).resolution {
+        match self.solved.site_at(owner, *control).resolution {
             Some(solve::SiteResolution::Selected(arm)) => Some(arm),
             _ => None,
         }
@@ -367,7 +376,7 @@ impl<'s> Specialization<'s> {
             self.index.expressions.index(expr).ok_or_else(|| {
                 perry_wit_diagnostics::internal!("unindexed HIR expression {expr:?}")
             })?;
-        Ok(self.instances.decisions.site_at(owner, index))
+        Ok(self.solved.site_at(owner, index))
     }
 }
 

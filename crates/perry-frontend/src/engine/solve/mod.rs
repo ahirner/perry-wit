@@ -171,7 +171,7 @@ impl EvalState<'_> {
 
 pub(super) fn solve<'h, 'r: 'h>(
     ctx: &Context,
-    hir: &'h SourceModule<'h>,
+    hir: &SourceModule<'h>,
     (witnesses, resources): (
         Vec<hir_compat::SourceWitness<'r>>,
         hir_compat::ResourceClasses<ClassId>,
@@ -179,12 +179,25 @@ pub(super) fn solve<'h, 'r: 'h>(
     index: &ModuleIndex<'h>,
     decls: &Declarations,
     types: &mut TypeTable,
-) -> Result<(Solved, InstanceSites, hir_compat::Witnesses<'r, ExportRoot>)> {
-    let mut solver = Solver::new(ctx, hir, index, decls, types);
+) -> Result<(
+    Solved<'h>,
+    hir_compat::ResourceClasses<ClassInstId>,
+    hir_compat::Witnesses<'r, ExportRoot>,
+)> {
+    let mut state = Inference::new(index);
+    let mut solver = Solver {
+        resources: Default::default(),
+        ctx,
+        hir,
+        index,
+        decls,
+        types,
+        state: &mut state,
+    };
     let (init_inst, exports) = solver.seed_roots(witnesses, resources)?;
     solver.run_worklist()?;
     let live = solver.live_instances(|_| {});
-    if !solver.instances.iter_enumerated().any(|(id, inst)| {
+    if !solver.state.instances.iter_enumerated().any(|(id, inst)| {
         live.contains(id.index())
             && matches!(
                 index.view(inst.template).kind,
@@ -206,48 +219,72 @@ pub(super) fn solve<'h, 'r: 'h>(
     }
     solver.verify_fixed_point()?;
     solver.verify_contracts()?;
-    let (solved, sites) = solver.finish(init_inst);
-    Ok((solved, sites, exports))
+    let mut live_helpers = BitSet::default();
+    let live_instances = solver.live_instances(|id| {
+        live_helpers.insert(id.index());
+    });
+    let writes = solver.write_effects(&live_instances);
+    let resources = solver.resources;
+    state.facts.freeze();
+    for (instance, sites) in state.inst_sites.as_mut_slice().iter_mut().enumerate() {
+        if !live_instances.contains(instance) {
+            sites.0.clear();
+        }
+    }
+    Ok((
+        Solved {
+            state,
+            init_inst,
+            live_instances,
+            live_helpers,
+            writes,
+        },
+        resources,
+        exports,
+    ))
 }
 
 struct Solver<'h, 'a> {
     resources: hir_compat::ResourceClasses<ClassInstId>,
     ctx: &'a Context,
-    hir: &'h SourceModule<'h>,
+    hir: &'a SourceModule<'h>,
     index: &'a ModuleIndex<'h>,
-
     decls: &'a Declarations<'a>,
     types: &'a mut TypeTable,
-    facts: Facts,
+    state: &'a mut Inference<'h>,
+}
+
+pub(crate) struct Inference<'h> {
+    pub(crate) facts: Facts,
     arrays: ArrayLayouts,
     subscriptions: Subscriptions,
     worklist: Vec<InstanceId>,
     queued: BitSet,
-    instances: IdxVec<InstanceId, Instance>,
+    pub(crate) instances: IdxVec<InstanceId, Instance>,
     list_exports: IdxVec<TemplateId, Option<Option<crate::wit::WitValue<'h>>>>,
     instance_index: HashMap<InstanceKey, InstanceId>,
     template_counts: IdxVec<TemplateId, u16>,
-    field_locs: Pool<FieldLocSpan, LocId>,
-    dispatch_arms: Pool<DispatchArmSpan, DispatchArm>,
-    boxed: IdxVec<BoxedId, DispatchArm>,
+    pub(crate) field_locs: Pool<FieldLocSpan, LocId>,
+    pub(crate) dispatch_arms: Pool<DispatchArmSpan, DispatchArm>,
+    pub(crate) boxed: IdxVec<BoxedId, DispatchArm>,
     /// Head of the boxed closure identities for each template.
-    boxed_templates: IdxVec<TemplateId, Option<BoxedId>>,
+    pub(crate) boxed_templates: IdxVec<TemplateId, Option<BoxedId>>,
     dispatch_arm_spans: Vec<DispatchArmSpan>,
-    helpers: IdxVec<HelperId, HelperEntry>,
+    pub(crate) helpers: IdxVec<HelperId, HelperEntry>,
     helper_index: HashMap<HelperSpec, HelperId>,
-    collapsed_locals: IdxVec<LocalIdx, Option<LocId>>,
+    pub(crate) collapsed_locals: IdxVec<LocalIdx, Option<LocId>>,
     inst_written: IdxVec<InstanceId, BitSet>,
-    inst_sites: InstanceSites,
+    pub(in crate::engine) inst_sites: InstanceSites,
     inst_superseded: BitSet,
     collapsed_closures: BitSet,
 
-    dict_reads: BitSet,
-    class_insts: IdxVec<ClassInstId, ClassInst>,
+    pub(crate) dict_reads: BitSet,
+    pub(crate) class_insts: IdxVec<ClassInstId, ClassInst>,
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
     type_bindings: IdxVec<InstanceId, Box<[TypeScope]>>,
     result_contracts: std::collections::BTreeSet<ResultContract<'h>>,
     next_func_id: u32,
-    sparse_writes: bool,
+    pub(crate) sparse_writes: bool,
 }
 
 pub(crate) fn attach_inst_chain(
@@ -291,15 +328,8 @@ impl TypeContext for Solver<'_, '_> {
     }
 }
 
-impl<'h, 'a> Solver<'h, 'a> {
-    fn new(
-        ctx: &'a Context,
-        hir: &'h SourceModule<'h>,
-        index: &'a ModuleIndex<'h>,
-
-        decls: &'a Declarations<'a>,
-        types: &'a mut TypeTable,
-    ) -> Self {
+impl<'h> Inference<'h> {
+    fn new(index: &ModuleIndex<'h>) -> Self {
         let mut values = index.location_types.clone();
         if values.is_empty() {
             values.push(Ty::VOID);
@@ -311,12 +341,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         Self {
-            resources: Default::default(),
-            ctx,
-            hir,
-            index,
-            decls,
-            types,
             facts,
             arrays: Default::default(),
             subscriptions: Subscriptions::default(),
@@ -348,7 +372,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             sparse_writes: false,
         }
     }
+}
 
+impl<'h, 'a> Solver<'h, 'a> {
     fn storage_site(
         &mut self,
         inst: InstanceId,
@@ -360,7 +386,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .expressions
             .index(expr)
             .ok_or_else(|| Diagnostic::internal("missing storage site for expression"))?;
-        let entry = self.inst_sites[inst].entry(index, SiteEntry::default);
+        let entry = self.state.inst_sites[inst].entry(index, SiteEntry::default);
         let loc = match entry.resolution {
             Some(
                 SiteResolution::Cell(loc) | SiteResolution::PromiseReaction { result: loc, .. },
@@ -370,7 +396,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 loc
             }
-            _ => self.facts.alloc(Ty::BOTTOM),
+            _ => self.state.facts.alloc(Ty::BOTTOM),
         };
         Ok((entry, loc, self.types.cell(loc, kind)))
     }
@@ -386,25 +412,25 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn read_loc(&mut self, loc: LocId, reader: InstanceId) -> Ty {
-        let (loc, ty) = self.facts.resolve(loc);
-        self.subscriptions.read(reader, Fact::Storage(loc));
+        let (loc, ty) = self.state.facts.resolve(loc);
+        self.state.subscriptions.read(reader, Fact::Storage(loc));
         ty
     }
 
     fn write_loc(&mut self, loc: LocId, value: Ty) {
-        self.facts.write(self.types, loc, value);
+        self.state.facts.write(self.types, loc, value);
         self.absorb_functions(loc, value);
     }
 
     /// A function written into a dynamic location becomes a dynamic object.
     pub(super) fn absorb_functions(&mut self, loc: LocId, value: Ty) {
-        if self.facts[loc] == Ty::DYNAMIC && self.types.has_func(value) {
+        if self.state.facts[loc] == Ty::DYNAMIC && self.types.has_func(value) {
             self.make_dynamic(value);
         }
     }
 
     fn is_non_site_root(&self, inst_id: InstanceId) -> bool {
-        let inst = &self.instances[inst_id];
+        let inst = &self.state.instances[inst_id];
         inst.caller.is_none()
             || matches!(
                 self.index.view(inst.template).kind,
@@ -422,7 +448,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             FunctionTarget::Direct(target) | FunctionTarget::Closure(target) => instance(target),
             FunctionTarget::Boxed(id) => {
                 helper(id);
-                for arm in self.boxed.iter().filter(|arm| {
+                for arm in self.state.boxed.iter().filter(|arm| {
                     matches!(
                         self.index.view(arm.identity.template).kind,
                         TemplateKind::Builtin(..)
@@ -433,8 +459,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             FunctionTarget::Dispatcher(id) => {
                 helper(id);
-                if let HelperSpec::Dispatcher { arms, .. } = self.helpers[id].spec {
-                    for arm in &self.dispatch_arms[arms] {
+                if let HelperSpec::Dispatcher { arms, .. } = self.state.helpers[id].spec {
+                    for arm in &self.state.dispatch_arms[arms] {
                         instance(arm.target);
                     }
                 }
@@ -450,7 +476,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         match resolution {
             SiteResolution::Call(target) => callback(target),
             SiteResolution::Boxed { arm, .. } | SiteResolution::ClassValue(_, Some(arm)) => {
-                instance(self.boxed[arm].target)
+                instance(self.state.boxed[arm].target)
             }
             SiteResolution::DynamicMember(Some(target)) => function(target),
             SiteResolution::ReadMember(target)
@@ -460,7 +486,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 get.into_iter().chain(set).for_each(instance);
             }
             SiteResolution::ClassNew(class_inst) => {
-                let class = &self.class_insts[class_inst];
+                let class = &self.state.class_insts[class_inst];
                 if let Some(target) = class.prototype {
                     function(target);
                 }
@@ -477,7 +503,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 callback(executor.call);
             }
             SiteResolution::PromiseReaction { helper: id, .. } => {
-                if let HelperSpec::PromiseReaction(reaction) = self.helpers[id].spec {
+                if let HelperSpec::PromiseReaction(reaction) = self.state.helpers[id].spec {
                     for (call, _) in reaction.arguments().into_iter().flatten() {
                         callback(call);
                     }
@@ -485,7 +511,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 helper(id);
             }
             SiteResolution::TimerStart { helper: id } => {
-                if let HelperSpec::TimerRunner { cb_call, .. } = self.helpers[id].spec {
+                if let HelperSpec::TimerRunner { cb_call, .. } = self.state.helpers[id].spec {
                     callback(cb_call);
                 }
                 helper(id);
@@ -498,11 +524,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut live = BitSet::default();
         let mut queue = Vec::new();
         let roots = self
+            .state
             .instances
             .ids()
             .filter(|&id| self.is_non_site_root(id))
             .chain(
-                self.boxed
+                self.state
+                    .boxed
                     .iter()
                     .filter(|arm| {
                         self.index
@@ -512,17 +540,22 @@ impl<'h, 'a> Solver<'h, 'a> {
                     })
                     .map(|arm| arm.target),
             )
-            .chain(self.result_contracts.iter().map(|contract| contract.inst));
+            .chain(
+                self.state
+                    .result_contracts
+                    .iter()
+                    .map(|contract| contract.inst),
+            );
         for id in roots {
             let idx = id.index();
-            if !self.inst_superseded.contains(idx) && live.insert(idx) {
+            if !self.state.inst_superseded.contains(idx) && live.insert(idx) {
                 queue.push(id);
             }
         }
         let mut head = 0usize;
         while let Some(&caller) = queue.get(head) {
             head += 1;
-            for (_, entry) in &self.inst_sites[caller].0 {
+            for (_, entry) in &self.state.inst_sites[caller].0 {
                 self.for_each_site_target(
                     entry,
                     |target| {
@@ -539,50 +572,56 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn prune_unreachable(&mut self) {
         let live = self.live_instances(|_| {});
-        self.template_counts.as_mut_slice().fill(0);
-        for (id, inst) in self.instances.iter_enumerated() {
+        self.state.template_counts.as_mut_slice().fill(0);
+        for (id, inst) in self.state.instances.iter_enumerated() {
             let idx = id.index();
             if live.contains(idx) {
-                bump_count(&mut self.template_counts, inst.template);
-            } else if self.inst_superseded.insert(idx) {
-                self.inst_sites[id].0.clear();
-                self.subscriptions.forget(id);
+                bump_count(&mut self.state.template_counts, inst.template);
+            } else if self.state.inst_superseded.insert(idx) {
+                self.state.inst_sites[id].0.clear();
+                self.state.subscriptions.forget(id);
             }
         }
     }
 
     fn enqueue(&mut self, inst: InstanceId) {
-        if !self.inst_superseded.contains(inst.index()) && self.queued.insert(inst.index()) {
-            self.worklist.push(inst);
+        if !self.state.inst_superseded.contains(inst.index())
+            && self.state.queued.insert(inst.index())
+        {
+            self.state.worklist.push(inst);
         }
     }
 
     fn run_worklist(&mut self) -> Result<()> {
         let mut wave = Vec::new();
         let mut waves = 0usize;
-        while !self.worklist.is_empty() {
-            let wave_limit = 1024usize.max(self.instances.len().saturating_mul(8));
+        while !self.state.worklist.is_empty() {
+            let wave_limit = 1024usize.max(self.state.instances.len().saturating_mul(8));
             if waves >= wave_limit {
                 return Err(Diagnostic::internal(
                     "type inference solver did not reach a fixed point within the wave limit",
                 ));
             }
             waves += 1;
-            std::mem::swap(&mut wave, &mut self.worklist);
+            std::mem::swap(&mut wave, &mut self.state.worklist);
             for inst_id in wave.drain(..) {
-                self.queued.remove(inst_id.index());
-                if !self.inst_superseded.contains(inst_id.index()) {
+                self.state.queued.remove(inst_id.index());
+                if !self.state.inst_superseded.contains(inst_id.index()) {
                     self.evaluate_instance(inst_id)?;
                 }
             }
-            for reader in self.subscriptions.affected(&self.facts.dirty) {
-                if !self.inst_superseded.contains(reader.index())
-                    && self.queued.insert(reader.index())
+            for reader in self.state.subscriptions.affected(&self.state.facts.dirty) {
+                if !self.state.inst_superseded.contains(reader.index())
+                    && self.state.queued.insert(reader.index())
                 {
-                    self.worklist.push(reader);
+                    self.state.worklist.push(reader);
                 }
             }
-            self.facts.dirty.iter_mut().for_each(BitSet::make_empty);
+            self.state
+                .facts
+                .dirty
+                .iter_mut()
+                .for_each(BitSet::make_empty);
         }
         Ok(())
     }
@@ -593,38 +632,43 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let live = self.live_instances(|_| {});
         let live_ids: Vec<InstanceId> = self
+            .state
             .instances
             .iter_enumerated()
             .filter_map(|(id, _)| live.contains(id.index()).then_some(id))
             .collect();
-        let prev_inst_count = self.instances.len();
-        let prev_loc_count = self.facts.len();
-        let prev_collapsed = self.collapsed_closures.clone();
-        self.facts.dirty.iter_mut().for_each(BitSet::make_empty);
+        let prev_inst_count = self.state.instances.len();
+        let prev_loc_count = self.state.facts.len();
+        let prev_collapsed = self.state.collapsed_closures.clone();
+        self.state
+            .facts
+            .dirty
+            .iter_mut()
+            .for_each(BitSet::make_empty);
         for id in live_ids {
             self.evaluate_instance(id)?;
         }
-        if self.collapsed_closures != prev_collapsed {
+        if self.state.collapsed_closures != prev_collapsed {
             return Err(Diagnostic::internal(
                 "fixed-point check collapsed a new closure",
             ));
         }
-        if self.instances.len() != prev_inst_count {
+        if self.state.instances.len() != prev_inst_count {
             return Err(Diagnostic::internal(
                 "fixed-point check spawned a new instance",
             ));
         }
-        if self.facts.len() != prev_loc_count {
+        if self.state.facts.len() != prev_loc_count {
             return Err(Diagnostic::internal(
                 "fixed-point check allocated a storage location",
             ));
         }
-        if !self.worklist.is_empty() {
+        if !self.state.worklist.is_empty() {
             return Err(Diagnostic::internal(
                 "fixed-point check mutated a local frame slot",
             ));
         }
-        if self.facts.dirty.iter().any(|bits| !bits.is_empty()) {
+        if self.state.facts.dirty.iter().any(|bits| !bits.is_empty()) {
             return Err(Diagnostic::internal(
                 "fixed-point check changed a solver fact",
             ));
@@ -633,36 +677,36 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn intern_dispatch_arms(&mut self, arms: &[DispatchArm]) -> DispatchArmSpan {
-        for &span in &self.dispatch_arm_spans {
-            if &self.dispatch_arms[span] == arms {
+        for &span in &self.state.dispatch_arm_spans {
+            if &self.state.dispatch_arms[span] == arms {
                 return span;
             }
         }
-        let span = self.dispatch_arms.extend(arms.iter().copied());
-        self.dispatch_arm_spans.push(span);
+        let span = self.state.dispatch_arms.extend(arms.iter().copied());
+        self.state.dispatch_arm_spans.push(span);
         span
     }
 
     pub(super) fn intern_helper(&mut self, spec: HelperSpec, byte_offset: u32) -> HelperId {
-        if let Some(&id) = self.helper_index.get(&spec) {
-            let offset = &mut self.helpers[id].byte_offset;
+        if let Some(&id) = self.state.helper_index.get(&spec) {
+            let offset = &mut self.state.helpers[id].byte_offset;
             if !hir_compat::has_source_offset(*offset) {
                 *offset = byte_offset;
             }
             return id;
         }
-        let id = self.helpers.push(HelperEntry { spec, byte_offset });
-        self.helper_index.insert(spec, id);
+        let id = self.state.helpers.push(HelperEntry { spec, byte_offset });
+        self.state.helper_index.insert(spec, id);
         id
     }
 
     fn verify_contracts(&mut self) -> Result<()> {
-        for contract in &self.result_contracts {
-            let inst = &self.instances[contract.inst];
-            let raw_actual = self.facts[inst.return_loc];
+        for contract in &self.state.result_contracts {
+            let inst = &self.state.instances[contract.inst];
+            let raw_actual = self.state.facts[inst.return_loc];
             let actual = self
                 .types
-                .promise_argument(raw_actual, |loc| self.facts[loc]);
+                .promise_argument(raw_actual, |loc| self.state.facts[loc]);
             if !self.types.accepts(contract.expected, actual) {
                 return Err(self.hir.locations.annotate_call(
                     diag!(

@@ -3,7 +3,7 @@ use super::*;
 
 impl<'h> InstancePlanner<'h, '_, '_> {
     pub(super) fn prepare_bindings(&mut self, instance: InstanceId) -> Result<()> {
-        let template = self.solved.instances[instance].template;
+        let template = self.solved.state.instances[instance].template;
         for binding in self.index.bindings(template) {
             self.prepare_local(instance, binding)?;
         }
@@ -24,7 +24,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             CaptureOwner::Instance(inst_id),
             binding.local,
         );
-        let resolved = loc.map(|loc| self.solved.locations[loc]);
+        let resolved = loc.map(|loc| self.solved.state.facts[loc]);
         let is_inferred = !local.flags.is_explicit();
         let solved = match resolved {
             // A function declaration boxed at its creation holds a dynamic value.
@@ -72,7 +72,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 .with_help(format!(
                     "Add a concrete element type annotation to '{name}'."
                 ));
-                if self.solved.self_nested_locs.contains(loc.index()) {
+                if self.solved.state.facts.self_nested.contains(loc.index()) {
                     err = err.with_note("its inferred element type nests itself");
                 }
                 let err = self.annotate_local(err, id);
@@ -80,8 +80,9 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             }
             Some(Ty::OPEN)
                 if is_inferred
-                    && loc
-                        .is_some_and(|loc| self.solved.self_nested_locs.contains(loc.index())) =>
+                    && loc.is_some_and(|loc| {
+                        self.solved.state.facts.self_nested.contains(loc.index())
+                    }) =>
             {
                 let err = diag!(
                     codes::MISSING_TYPE_ANNOTATION,

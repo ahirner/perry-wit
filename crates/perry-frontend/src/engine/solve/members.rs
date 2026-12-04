@@ -81,14 +81,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         value: &Expr,
         ty: Ty,
     ) -> Ty {
-        let existing = self.facts[loc];
+        let existing = self.state.facts[loc];
         let mut storage = self.types.normalize_for_storage(self.ctx, self.decls, ty);
         if matches!(value, Expr::Array(items, _) if items.is_empty())
             && let TyKind::Cell { loc: element, .. } = self.types.kind(ty)
         {
             match self.types.kind(existing) {
                 TyKind::Cell { loc: prior, kind } if kind.is_array() => {
-                    self.facts.share_elements(self.types, prior, element);
+                    self.state.facts.share_elements(self.types, prior, element);
                     storage = existing;
                 }
                 TyKind::Array(declared) => {
@@ -103,7 +103,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if self
             .index
-            .class(self.class_insts[class].class)
+            .class(self.state.class_insts[class].class)
             .identity_template()
             .is_some_and(|template| self.is_dynamic(template, inst_id))
         {
@@ -126,7 +126,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let Some(template) =
             self.index
-                .prototype_member(self.class_insts[receiver].class, property, kind)
+                .prototype_member(self.state.class_insts[receiver].class, property, kind)
         else {
             return Ok(None);
         };
@@ -244,11 +244,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let local = self.index.locals.rows[lidx];
         if matches!(
-            self.index.view(self.instances[s.inst].template).kind,
+            self.index.view(self.state.instances[s.inst].template).kind,
             TemplateKind::FieldInitializers(_)
         ) && let Some(Receiver::Class(class)) = s.receiver
-            && let Some(ctor) = self.class_insts[class].ctor_inst
-            && local.owner == self.instances[ctor].template
+            && let Some(ctor) = self.state.class_insts[class].ctor_inst
+            && local.owner == self.state.instances[ctor].template
             && let Some(loc) = self.local_location(ctor, lidx)
         {
             return Ok(self.read_loc(loc, s.inst));
@@ -257,7 +257,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(local.declared);
         };
         if local.flags.contains(LocalFlags::DEFERRED)
-            && !self.inst_written[s.inst].contains(lidx.index())
+            && !self.state.inst_written[s.inst].contains(lidx.index())
             && ty == Ty::BOTTOM
         {
             return Ok(Ty::VOID);
@@ -361,7 +361,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn boxed_members(&self, ty: Ty) -> bool {
         match self.types.kind(ty) {
             TyKind::Dynamic | TyKind::Symbol | TyKind::ClassConstructor(_) => true,
-            TyKind::ClassInst(id) => self.class_insts[id].prototype.is_some(),
+            TyKind::ClassInst(id) => self.state.class_insts[id].prototype.is_some(),
             TyKind::Union(span) => {
                 let members = self.types.ty_slice(span);
                 members.iter().any(|&m| self.boxed_members(m))
@@ -411,8 +411,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.check_timer_member(obj_def, byte_offset)?;
         let idx_ty = self.eval_expr(s, index)?;
         if let TyKind::Cell { loc, kind } = self.types.kind(obj_def) {
-            if kind == CellKind::Dict && self.dict_reads.insert(loc.index()) {
-                self.facts.mark(Fact::Storage(loc));
+            if kind == CellKind::Dict && self.state.dict_reads.insert(loc.index()) {
+                self.state.facts.mark(Fact::Storage(loc));
             }
             if idx_ty != Ty::BOTTOM && !kind.accepts_index(self.types.widened(idx_ty)) {
                 self.write_loc(loc, Ty::OPEN);
@@ -469,7 +469,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if property == "length"
             && let Expr::LocalGet(id) = object
-            && Some(*id) == self.index.view(self.instances[s.inst].template).argc
+            && Some(*id) == self.index.view(self.state.instances[s.inst].template).argc
         {
             self.record_site(s.inst, site, SiteResolution::Local(*id));
             return self.eval_expr(s, object);
@@ -492,8 +492,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             kind: CellKind::Dict,
         } = self.types.kind(stripped)
         {
-            if self.dict_reads.insert(loc.index()) {
-                self.facts.mark(Fact::Storage(loc));
+            if self.state.dict_reads.insert(loc.index()) {
+                self.state.facts.mark(Fact::Storage(loc));
             }
             obj_ty = self.resolve_cell_read(s.inst, obj_ty);
         }
@@ -592,7 +592,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             if let Some(target) = self.request_accessor(inst, class, property, None)? {
                 self.record_site(inst, site, SiteResolution::ReadMember(target));
-                return Ok(Some(self.read_loc(self.instances[target].return_loc, inst)));
+                return Ok(Some(
+                    self.read_loc(self.state.instances[target].return_loc, inst),
+                ));
             }
             self.record_site(inst, site, SiteResolution::DynamicMember(None));
             return Ok(Some(Ty::DYNAMIC));
@@ -603,7 +605,9 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn class_declaration(&self, id: ClassInstId) -> &'h perry_hir::ir::Class {
-        self.index.class(self.class_insts[id].class).declaration
+        self.index
+            .class(self.state.class_insts[id].class)
+            .declaration
     }
 
     pub(super) fn disposal_template(&self, class: ClassInstId) -> Option<TemplateId> {
@@ -617,14 +621,14 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn class_field_loc(&self, cinst_id: ClassInstId, property: &str) -> Option<LocId> {
-        let cinst = &self.class_insts[cinst_id];
+        let cinst = &self.state.class_insts[cinst_id];
         let f_idx = self
             .index
             .class(cinst.class)
             .fields
             .iter()
             .position(|(f, _)| f.name == property)?;
-        self.field_locs[cinst.field_locs].get(f_idx).copied()
+        self.state.field_locs[cinst.field_locs].get(f_idx).copied()
     }
 
     pub(super) fn object_props_of(&mut self, stripped: Ty) -> Option<Vec<ObjectProp>> {

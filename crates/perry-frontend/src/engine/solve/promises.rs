@@ -73,7 +73,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                         byte_offset,
                     ));
                 }
-                let value_loc = SiteEntry::promise(&self.inst_sites, ident.capture_owner, site)?;
+                let value_loc =
+                    SiteEntry::promise(&self.state.inst_sites, ident.capture_owner, site)?;
                 let val = arg_tys.first().copied().unwrap_or(Ty::VOID);
                 if val != Ty::BOTTOM {
                     let val = self.escaping_type(s.inst, val);
@@ -128,7 +129,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             resolve_tid,
             reject_tid,
             ..
-        }) = self.inst_sites[s.inst]
+        }) = self.state.inst_sites[s.inst]
             .get(site)
             .and_then(|entry| entry.resolution.as_ref())
         else {
@@ -177,7 +178,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             let (pass_resolve, pass_reject) = match executor.callee() {
                 Some(FunctionTarget::Direct(target) | FunctionTarget::Closure(target)) => {
-                    let view = self.index.view(self.instances[target].template);
+                    let view = self.index.view(self.state.instances[target].template);
                     let arity = if view.params.iter().any(|p| p.is_rest) {
                         2
                     } else {
@@ -188,7 +189,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Some(FunctionTarget::Dispatcher(_) | FunctionTarget::Boxed(_)) => (true, true),
                 None => (false, false),
             };
-            let entry = self.inst_sites[s.inst]
+            let entry = self.state.inst_sites[s.inst]
                 .get_mut(site)
                 .ok_or_else(|| Diagnostic::internal("missing promise constructor site"))?;
             entry.resolution = Some(SiteResolution::PromiseNew {

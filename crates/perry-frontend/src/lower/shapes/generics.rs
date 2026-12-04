@@ -2,7 +2,7 @@
 use super::*;
 use crate::shapes::generics::{Declaration, Query, Resolver};
 
-impl<'h> Shapes<'h, Preparing<'_>> {
+impl<'h> Shapes<'h, Preparing> {
     /// The MIR type of `base<arguments>`: missing arguments take their declared defaults,
     /// and each distinct instantiation is one named record (or the aliased type).
     pub(super) fn generic(
@@ -14,7 +14,7 @@ impl<'h> Shapes<'h, Preparing<'_>> {
         if self.decls.symbol(written.0).is_some_and(|s| s.reflective) {
             return Ok(perry_mir::JsonType::get(ctx).into());
         }
-        let mut resolver = Resolver::new(ctx, self.decls, self.types.source);
+        let mut resolver = Resolver::new(ctx, self.decls, &mut self.types.source);
         let (base, args) = written;
         let base = base.get(ctx).as_str();
         let (key, value) = if let Some(declaration) = declaration {

@@ -8,7 +8,6 @@ impl<'s> FunctionBuilder<'s, '_> {
     fn guest_class(&self, owner: crate::wit::ResourceId) -> Result<&'s ResourceClass<ClassInstId>> {
         self.shapes
             .specialization
-            .solved
             .resources
             .get(&owner)
             .ok_or_else(|| internal!("missing resource class"))
@@ -38,7 +37,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn initialize_resources(&mut self, ctx: &mut Context) -> Result<()> {
-        for &owner in self.shapes.specialization.solved.resources.keys() {
+        for &owner in self.shapes.specialization.resources.keys() {
             let (slot, layout) = self.resource_table(ctx, owner)?;
             let table = self.alloc_collection_box(ctx, layout);
             self.store(ctx, slot, table);
@@ -78,7 +77,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         mut args: Vec<Value>,
     ) -> Result<()> {
         let number = FP64Type::get(ctx).into();
-        let resources = &self.shapes.specialization.solved.resources;
+        let resources = self.shapes.specialization.resources;
         let registry = |ctx: &Context, ty| {
             resources.get_key_value(
                 &perry_mir::typed::<perry_mir::ResourceType>(ctx, ty)?

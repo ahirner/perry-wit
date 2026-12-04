@@ -144,7 +144,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.binding(ctx, *id, init, storage).map_err(|error| {
                         let error = self.shapes.annotate_local(error, *id);
                         match init {
-                            Some(expr) => self.shapes.locations.annotate_expression(error, expr),
+                            Some(expr) => {
+                                self.shapes.hir.locations.annotate_expression(error, expr)
+                            }
                             None => error,
                         }
                     })?;
@@ -154,8 +156,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.effect(ctx, expr)?;
             }
             Stmt::Return(value, _) => {
-                let id =
-                    self.shapes.specialization.solved.instances[self.frame.owner].emitted_func_id;
+                let id = self.shapes.specialization.solved.state.instances[self.frame.owner]
+                    .emitted_func_id;
                 let erased = self
                     .signatures
                     .named
@@ -473,7 +475,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(());
         }
         if let Some(expr) = init {
-            let source = self.shapes.specialization;
+            let source = &self.shapes.specialization;
             let site = self.site(expr)?;
             let boxed = matches!(
                 site.resolution,
@@ -527,10 +529,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Some(crate::engine::Storage::Value(ty)) => ty,
                     _ => self.shapes.specialization.local(id)?.annotation,
                 };
-                let facts = &self.shapes.specialization.solved;
+                let facts = &self.shapes.specialization.solved.state;
                 if self.shapes.types.source.is_json_encodable_union(
                     ty,
-                    &facts.locations,
+                    &facts.facts,
                     &facts.dict_reads,
                 ) {
                     (

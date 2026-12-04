@@ -54,7 +54,7 @@ impl<T> Shapes<'_, T> {
     }
 }
 
-impl Shapes<'_, Preparing<'_>> {
+impl Shapes<'_, Preparing> {
     pub(super) fn builtin_generic(
         &mut self,
         ctx: &Context,

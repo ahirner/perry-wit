@@ -110,14 +110,14 @@ impl<'h> Solver<'h, '_> {
             .index
             .expressions
             .index(expr)
-            .and_then(|i| self.inst_sites[s.inst].get(i))
+            .and_then(|i| self.state.inst_sites[s.inst].get(i))
             .copied()
             .unwrap_or_default();
         match entry.call_writes(Some(expr), &self.index.expressions) {
             CallWrites::None => {}
             CallWrites::Invalidates(write) => write.invalidate(&mut s.guards, &self.index.locals),
             CallWrites::Body(id) => {
-                let view = self.index.view(self.instances[id].template);
+                let view = self.index.view(self.state.instances[id].template);
                 self.invalidate_region(
                     &mut s.guards,
                     id,
@@ -182,7 +182,7 @@ impl<'h> Solver<'h, '_> {
             match expr {
                 Expr::LocalSet(id, _) | Expr::Update { id, .. } => write(Write::Local(*id)),
                 _ => {
-                    let entry = self.inst_sites[owner]
+                    let entry = self.state.inst_sites[owner]
                         .get(site)
                         .copied()
                         .unwrap_or_default();
@@ -194,12 +194,12 @@ impl<'h> Solver<'h, '_> {
                 }
             }
         }
-        for (_, entry) in self.inst_sites[owner].range(indexed.sites.clone()) {
+        for (_, entry) in self.state.inst_sites[owner].range(indexed.sites.clone()) {
             match entry.call_writes(None, &index.expressions) {
                 CallWrites::None => {}
                 CallWrites::Invalidates(effect) => write(effect),
                 CallWrites::Body(id) => {
-                    let view = index.view(self.instances[id].template);
+                    let view = index.view(self.state.instances[id].template);
                     index.regions.of(
                         &index.expressions,
                         view.body,
@@ -213,7 +213,7 @@ impl<'h> Solver<'h, '_> {
 
     pub(super) fn write_effects(&self, live: &BitSet) -> WriteEffects {
         let mut owners = self.index.views.filled(Vec::new());
-        for (id, inst) in self.instances.iter_enumerated() {
+        for (id, inst) in self.state.instances.iter_enumerated() {
             if live.contains(id.index()) {
                 owners[inst.template].push(id);
             }

@@ -164,10 +164,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .map(|literal| literal.shape(self.ctx))
                 .transpose()
                 .map_err(|error| {
-                    let template = self.index.view(self.instances[s.inst].template);
+                    let template = self.index.view(self.state.instances[s.inst].template);
                     let locations = &self.hir.locations;
                     let error = error.with_fallback_span(locations.function_span(&template.name));
-                    attach_inst_chain(&self.instances, self.index, locations, error, s.inst)
+                    attach_inst_chain(&self.state.instances, self.index, locations, error, s.inst)
                 })?
                 .unwrap_or_default();
             return Ok(self.types.regex(shape));
@@ -216,7 +216,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let key_type = match key {
                 hir_compat::MemberKey::Named(..) => Ty::STRING,
                 hir_compat::MemberKey::Computed(index, _) => {
-                    self.sparse_writes |= self.type_may_be_array(receiver);
+                    self.state.sparse_writes |= self.type_may_be_array(receiver);
                     self.eval_expr(s, index)?
                 }
             };
@@ -250,7 +250,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let ty = self.eval_expr(s, object)?;
                 if ty == Ty::BOTTOM
                     || matches!(self.types.kind(ty), TyKind::ClassInst(id)
-                    if self.index.class(self.class_insts[id].class).declaration.id == *class_id)
+                    if self.index.class(self.state.class_insts[id].class).declaration.id == *class_id)
                 {
                     return Ok(ty);
                 }
@@ -303,7 +303,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.class_arm(class)?;
                 self.record_site(s.inst, expr, SiteResolution::ClassValue(class, member));
                 Ok(
-                    if result == constructor && self.class_insts[class].prototype.is_some() {
+                    if result == constructor && self.state.class_insts[class].prototype.is_some() {
                         Ty::DYNAMIC
                     } else {
                         result
@@ -334,7 +334,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     for &id in captures {
                         if let Some(local) = self.index.local_idx(id) {
                             let info = self.index.locals.rows[local];
-                            if info.owner == self.instances[s.inst].template
+                            if info.owner == self.state.instances[s.inst].template
                                 && info.declared == Ty::OPEN
                                 && info.flags.contains(LocalFlags::WRITTEN_FROM_CLOSURE)
                             {
@@ -559,7 +559,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let receiver = self.types.strip_nullish(ty).0;
                 if let Some(class) = self.resolve_class_inst(s.inst, receiver, 0)?
                     && let Some(template) = self.index.prototype_member(
-                        self.class_insts[class].class,
+                        self.state.class_insts[class].class,
                         "toString",
                         MemberKind::Method,
                     )
@@ -898,7 +898,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if let hir_compat::MemberKey::Computed(index, _) = key {
                         self.eval_expr(s, index)?;
                     }
-                    self.sparse_writes |= self.type_may_be_array(obj_ty);
+                    self.state.sparse_writes |= self.type_may_be_array(obj_ty);
                 } else {
                     self.eval_children(s, expr, None)?;
                 }
