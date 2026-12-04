@@ -509,6 +509,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     incoming
                 }
             };
+            let bound_ty = self.instantiate_annotated_class(bound_ty, call_byte_offset, caller)?;
             local_slots.push(bound_ty);
             if let Some(cloc) = self.collapsed_locals[local] {
                 self.write_loc(cloc, bound_ty);

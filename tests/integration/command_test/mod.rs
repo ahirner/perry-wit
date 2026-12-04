@@ -520,3 +520,30 @@ console.error(failed);
     assert_eq!(run.stderr, "2\n");
     Ok(())
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn event_target_snapshots_each_dispatch_phase() -> Result<()> {
+    let source = r#"
+const target = new EventTarget();
+let order = "";
+function removed() { order += "x"; }
+function later() { order += "L"; }
+target.addEventListener("x", () => {
+    order += "a";
+    target.removeEventListener("x", removed);
+    target.addEventListener("x", later);
+});
+target.addEventListener("x", removed);
+target.addEventListener("x", () => {
+    order += "1";
+    target.dispatchEvent(new Event("x"));
+}, {once: true});
+target.addEventListener("x", () => { order += "C"; }, true);
+target.dispatchEvent(new Event("x"));
+target.dispatchEvent(new Event("x"));
+console.log(order);"#;
+    let run = execute(source).await?;
+    assert!(run.ok, "{}", run.stderr);
+    assert_eq!(run.stdout, "Ca1CaLCaL\n");
+    Ok(())
+}

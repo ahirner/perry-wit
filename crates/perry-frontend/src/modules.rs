@@ -41,7 +41,11 @@ pub(crate) fn load<'s>(
         ) => true,
         _ => false,
     });
-    if !needs_graph {
+    if !needs_graph
+        && web_globals(&initial, SyntaxContext::empty())
+            .next()
+            .is_none()
+    {
         let mut locations = crate::hir_compat::Locations::default();
         locations.add(PathBuf::from(file), source)?;
         crate::source::validate_ast(&initial, &locations)?;
@@ -122,7 +126,17 @@ fn wit_imports(
     }
 }
 
+fn web_globals(module: &ast::Module, context: SyntaxContext) -> impl Iterator<Item = ast::Ident> {
+    ["Event", "EventTarget"]
+        .into_iter()
+        .map(move |name| ast::Ident::new(name.into(), swc_common::DUMMY_SP, context))
+        .filter(|ident| swc_ecma_utils::IdentUsageFinder::find(ident, module))
+}
+
 fn embedded(name: &str) -> Option<(&'static str, &'static str)> {
+    if name == "perry:globals" {
+        return Some(("perry:globals", include_str!("modules/events.ts")));
+    }
     match name.strip_prefix("node:").unwrap_or(name) {
         "buffer" => Some(("node:buffer", include_str!("modules/buffer.ts"))),
         "string_decoder" => Some((
@@ -271,7 +285,30 @@ impl<'s> Graph<'s, '_> {
         }
         let index = self.next;
         self.next += 1;
-        module.visit_mut_with(&mut resolver(Mark::new(), Mark::new(), true));
+        let unresolved = Mark::new();
+        module.visit_mut_with(&mut resolver(unresolved, Mark::new(), true));
+        let unresolved = SyntaxContext::empty().apply_mark(unresolved);
+        let specifiers: Vec<_> = web_globals(&module, unresolved)
+            .map(|local| {
+                ast::ImportSpecifier::Named(ast::ImportNamedSpecifier {
+                    span: local.span,
+                    local,
+                    imported: None,
+                    is_type_only: false,
+                })
+            })
+            .collect();
+        if !specifiers.is_empty() {
+            module.body.insert(
+                0,
+                ast::ImportDecl {
+                    specifiers,
+                    src: Box::new("perry:globals".into()),
+                    ..ast::ImportDecl::dummy()
+                }
+                .into(),
+            );
+        }
         let mut dependencies = HashMap::new();
         for item in &module.body {
             let source = match item {

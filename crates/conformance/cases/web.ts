@@ -165,3 +165,14 @@ console.log(params.get("missing") === null, params.getAll("missing").length, new
 const linked = new URL("https://example.test/?key=a+b#anchor");
 linked.searchParams.append("key", "c d");
 console.log(linked.searchParams.getAll("key").join("|"), linked.href);
+
+const events = new EventTarget();
+const click = new Event("click", { cancelable: true });
+const delivery = { handleEvent(event: Event) {
+  console.log(event === click, event.target === events, event.currentTarget === events, event.eventPhase);
+  event.preventDefault();
+} };
+events.addEventListener("click", delivery, { once: true });
+events.addEventListener("click", delivery);
+console.log(events.dispatchEvent(click), click.defaultPrevented, click.target === events, click.currentTarget === null, click.eventPhase);
+console.log(events.dispatchEvent(new Event("click")));
