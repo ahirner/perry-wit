@@ -86,6 +86,36 @@ declare module "node:string_decoder" {
 }
 declare module "string_decoder" { export { default, StringDecoder } from "node:string_decoder"; }
 
+declare module "node:events" {
+  type EventName = string | symbol;
+  type Listener = (this: EventEmitter, ...args: any[]) => void;
+  export class EventEmitter {
+    static defaultMaxListeners: number;
+    static listenerCount(emitter: EventEmitter, name: EventName): number;
+    on(name: EventName, listener: Listener): this;
+    addListener(name: EventName, listener: Listener): this;
+    prependListener(name: EventName, listener: Listener): this;
+    once(name: EventName, listener: Listener): this;
+    prependOnceListener(name: EventName, listener: Listener): this;
+    off(name: EventName, listener: Listener): this;
+    removeListener(name: EventName, listener: Listener): this;
+    removeAllListeners(name?: EventName): this;
+    emit(name: EventName, ...args: any[]): boolean;
+    listeners(name: EventName): Listener[];
+    listenerCount(name: EventName, listener?: Listener): number;
+    eventNames(): EventName[];
+    getMaxListeners(): number;
+    setMaxListeners(limit: number): this;
+  }
+  export { EventEmitter as default };
+  export function listenerCount(emitter: EventEmitter, name: EventName): number;
+  export function getEventListeners(target: EventEmitter | EventTarget, name: EventName): Function[];
+  export function getMaxListeners(target: EventEmitter | EventTarget): number;
+  export function setMaxListeners(limit?: number, ...targets: (EventEmitter | EventTarget)[]): void;
+  export function once(target: EventEmitter | EventTarget, name: EventName): Promise<any[]>;
+}
+declare module "events" { export { default } from "node:events"; export * from "node:events"; }
+
 declare module "timers" {
   const handle: unique symbol;
   interface Timeout { readonly [handle]: true; }

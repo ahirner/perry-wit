@@ -139,6 +139,7 @@ fn embedded(name: &str) -> Option<(&'static str, &'static str)> {
     }
     match name.strip_prefix("node:").unwrap_or(name) {
         "buffer" => Some(("node:buffer", include_str!("modules/buffer.ts"))),
+        "events" => Some(("node:events", include_str!("modules/node_events.ts"))),
         "string_decoder" => Some((
             "node:string_decoder",
             include_str!("modules/string_decoder.ts"),

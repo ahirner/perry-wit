@@ -20,6 +20,7 @@ ecma.uint8array.conversion
 web.textencoder.subviews
 web.textdecoder.streaming
 node.string_decoder.chunks
+node.events.dispatch
 ecma.json.roundtrip
 node.timers.promises.value
 node.timers.promises.observers

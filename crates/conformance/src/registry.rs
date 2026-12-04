@@ -615,6 +615,10 @@ export function run(x: number): {value: number, trace: number[]} {
         ("ecma.command.numbers", include_str!("../cases/numbers.ts")),
         ("ecma.command.web", include_str!("../cases/web.ts")),
         (
+            "node.events.dispatch",
+            include_str!("../cases/node_events.ts"),
+        ),
+        (
             "ecma.command.narrowing",
             include_str!("../cases/narrowing.ts"),
         ),

@@ -371,6 +371,13 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
     ),
     cli("ecma.command.web", "CLI Web API codecs and byte views"),
     equiv(
+        "node.events.dispatch",
+        "Guest event emitter dispatch and one-shot promises",
+        "https://nodejs.org/api/events.html",
+        "Listener mutation during nested dispatch, receiver, argument order, duplicate removal and listener cleanup on resolution or rejection",
+        &["standard-source"],
+    ),
+    equiv(
         "ecma.command.narrowing",
         "CLI typeof, tag and null narrowing across assignments, loops and handlers",
         "https://tc39.es/ecma262/#sec-typeof-operator",

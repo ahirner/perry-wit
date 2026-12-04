@@ -1,3 +1,5 @@
+export const listenerLimits = { maximum: 10 };
+
 const states = new WeakMap();
 
 export class Event {
@@ -43,27 +45,40 @@ function captures(options: any): boolean {
     return typeof options === "boolean" ? options : !!(options && options.capture);
 }
 
+export const targetStates = new WeakMap<EventTarget, { listeners: Listener[], maxListeners: number }>();
+
 export class EventTarget {
-    private listeners: Listener[] = [];
+    constructor() {
+        const state = Object.create(null);
+        state.listeners = [];
+        state.maxListeners = listenerLimits.maximum;
+        targetStates.set(this, state);
+    }
 
     addEventListener(type: string, callback: any, options: any = false) {
         if (callback == null) return;
         const capture = captures(options);
-        for (const listener of this.listeners) {
+        const state = targetStates.get(this)!;
+        const list = state.listeners;
+        for (const listener of list) {
             if (listener.type === type && listener.callback === callback && listener.capture === capture) return;
         }
-        this.listeners.push({
+        state.listeners = [...list, {
             type, callback, capture, once: !!(options && options.once),
             passive: !!(options && options.passive), removed: false,
-        });
+        }];
     }
 
     removeEventListener(type: string, callback: any, options: any = false) {
         const capture = captures(options);
-        for (const listener of this.listeners) {
+        const state = targetStates.get(this)!;
+        const list = state.listeners;
+        for (const listener of list) {
             if (listener.type === type && listener.callback === callback && listener.capture === capture) {
                 listener.removed = true;
-                this.listeners = this.listeners.filter(other => !other.removed);
+                const remaining = [];
+                for (const entry of list) if (!entry.removed) remaining.push(entry);
+                state.listeners = remaining;
                 return;
             }
         }
@@ -78,7 +93,7 @@ export class EventTarget {
         state.eventPhase = 2;
         try {
             for (let phase = 0; phase < 2 && !state.stopped; phase++) {
-                const list = this.listeners;
+                const list = targetStates.get(this)!.listeners;
                 const length = list.length;
                 for (let i = 0; i < length && !state.immediate; i++) {
                     const listener = list[i]!;
