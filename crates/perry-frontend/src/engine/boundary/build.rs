@@ -9,7 +9,7 @@ impl<'h> ModuleIndex<'h> {
         locations: &crate::hir_compat::Locations<'_>,
         decls: &crate::shapes::Declarations<'h>,
         types: &mut TypeTable,
-    ) -> Self {
+    ) -> (Self, crate::source::ConstantStrings<'h>) {
         let local_ids = declarations.locals.len().max(1);
         let mut idx = Self {
             functions: Vec::with_capacity(bodies.functions.len() + 1),
@@ -41,7 +41,6 @@ impl<'h> ModuleIndex<'h> {
                 .filter(|c| hir_compat::is_object_literal(&c.name))
                 .map(|c| (c.name.as_str(), c.fields.as_slice()))
                 .collect(),
-            regex_constructors: Vec::new(),
             ctx,
             declarations,
             types,
@@ -223,11 +222,6 @@ impl<'h> ModuleIndex<'h> {
                 idx.expressions.static_fields.set(site, local);
             }
         }
-        for (site, args) in scan.regex_constructors {
-            if let Some(literal) = scan.strings.regexp(ctx, &idx.locals, args) {
-                idx.expressions.regex_constants.set(site, literal);
-            }
-        }
         scan.bindings.sort_by_key(|(owner, _)| *owner);
         for group in scan.bindings.chunk_by(|a, b| a.0 == b.0) {
             if let Some((owner, _)) = group.first() {
@@ -319,7 +313,7 @@ impl<'h> ModuleIndex<'h> {
         for local in idx.locals.rows.as_mut_slice() {
             local.span = declarations.local(local.id).map(|d| d.span);
         }
-        idx
+        (idx, scan.strings)
     }
 }
 

@@ -561,7 +561,6 @@ struct ScanCtx<'h, 'a> {
     literals: HashMap<&'h str, &'h [perry_hir::ir::ClassField]>,
     decls: &'a crate::shapes::Declarations<'h>,
     strings: crate::source::ConstantStrings<'h>,
-    regex_constructors: Vec<(ExprIdx, crate::source::RegExpArguments<'h>)>,
     ctx: &'a Context,
     declarations: &'h crate::source::ModuleDeclarations,
     types: &'a mut TypeTable,

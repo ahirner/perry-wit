@@ -102,7 +102,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         site: Option<SiteResolution>,
         required: bool,
     ) -> Result<Operand> {
-        let spec = &self.shapes.specialization;
+        let spec = &mut self.shapes.specialization;
         if !matches!(site, Some(SiteResolution::Boxed { .. }))
             && let Some(id) = spec.reference_at(self.frame.owner, expr, site)?
         {
@@ -163,7 +163,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             _ => {}
         }
-        if let Some(regex) = spec.index.expressions.regex(ctx, expr) {
+        if let Some(regex) = spec
+            .solved
+            .state
+            .strings
+            .regex(ctx, &spec.index.locals, expr)
+        {
             return self
                 .regex_operand(ctx, regex)
                 .map(Operand::emitted)

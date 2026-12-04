@@ -54,7 +54,6 @@ pub(crate) struct Expressions<'h> {
     pub(super) dispose_aliases: &'h [perry_hir::types::LocalId],
     sites: HashMap<*const Expr, ExprIdx>,
     ids: IdxVec<ExprIdx, ()>,
-    pub(super) regex_constants: SiteRows<perry_mir::RegexLiteral>,
     pub(super) symbols: SiteRows<crate::shapes::TypeName>,
     pub(super) static_fields: SiteRows<LocalIdx>,
     pub(super) literals: SiteRows<&'h [perry_hir::ir::ClassField]>,
@@ -146,25 +145,6 @@ impl<'h> Expressions<'h> {
 
     pub(crate) fn wit_member(&self, expr: &Expr) -> Option<crate::wit::BoundMember> {
         self.wit_members.get(self.index(expr)?).copied()
-    }
-
-    pub(crate) fn regex<'a>(
-        &self,
-        ctx: &pliron::context::Context,
-        expr: &'a Expr,
-    ) -> Option<crate::source::constructors::RegexSource<'a>> {
-        use crate::source::constructors::{RegexSource, regexp};
-        Some(match expr {
-            Expr::RegExp { pattern, flags } => RegexSource::Literal(
-                perry_mir::RegexLiteral::intern(ctx, pattern.clone(), flags.clone()),
-            ),
-            _ => RegexSource::Constructor(
-                regexp(expr)?,
-                self.index(expr)
-                    .and_then(|id| self.regex_constants.get(id))
-                    .copied(),
-            ),
-        })
     }
 
     pub(super) fn index(&self, expr: &Expr) -> Option<ExprIdx> {

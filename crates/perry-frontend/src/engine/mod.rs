@@ -261,7 +261,7 @@ pub(crate) fn lower_module<'r>(
         world,
         &source.locations,
     )?;
-    let mut index = ModuleIndex::build(
+    let (mut index, strings) = ModuleIndex::build(
         ctx,
         &source.bodies,
         &source.declarations,
@@ -274,7 +274,7 @@ pub(crate) fn lower_module<'r>(
         ctx,
         &source,
         (exports, resources),
-        &index,
+        (&index, strings),
         &decls,
         &mut types,
     )?;

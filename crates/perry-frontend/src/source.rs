@@ -7,7 +7,6 @@ mod names;
 mod parser;
 mod program;
 mod strings;
-pub(crate) use constructors::RegExpArguments;
 pub(crate) use names::{FreshNames, MODULE_PREFIX, is_reserved_binding, module_binding_name};
 pub(crate) use parser::parse;
 use perry_parser::swc_ecma_ast as ast;

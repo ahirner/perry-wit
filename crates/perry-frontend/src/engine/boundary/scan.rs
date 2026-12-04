@@ -1,6 +1,5 @@
 //! Index expression sites, locals, and control-flow regions during the HIR walk.
 use super::*;
-use crate::source::constructors;
 
 impl<'h> ModuleIndex<'h> {
     pub(super) fn scan_params(
@@ -290,9 +289,6 @@ impl<'h> ModuleIndex<'h> {
                 .set(site, scan.types.intern_hir(scan.ctx, ty, true)),
             Expr::NativeMethodCall { .. } => self.locals.index_iterator_value(expr),
             _ => {}
-        }
-        if let Some(args) = constructors::regexp(expr) {
-            scan.regex_constructors.push((site, args));
         }
         match expr {
             Expr::Call { .. }

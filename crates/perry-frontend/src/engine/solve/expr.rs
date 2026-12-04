@@ -142,7 +142,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if matches!(binding, Some(crate::wit::BoundMember::Absent)) {
             return self.eval_value(s, &Expr::Undefined);
         }
-        if let Some(regex) = self.index.expressions.regex(self.ctx, expr) {
+        if let Some(regex) = self.state.strings.regex(self.ctx, &self.index.locals, expr) {
             if let constructors::RegexSource::Constructor(args, _) = regex {
                 let mut operands = args.operands();
                 let pattern = operands

@@ -1,5 +1,5 @@
 //! Bounded RegExp constructors use the constant text of their lexical operands.
-use super::constructors::RegExpArguments;
+use super::constructors::{RegexSource, regexp};
 use crate::engine::types::{Idx, LocalIdx};
 use crate::hir_compat::Locals;
 use perry_hir::ir::{BinaryOp, Expr};
@@ -25,17 +25,25 @@ impl<'s> ConstantStrings<'s> {
         self.strings[index] = Some(Constant::Initializer(init));
     }
 
-    pub(crate) fn regexp(
+    pub(crate) fn regex<'a>(
         &mut self,
         ctx: &Context,
         locals: &Locals,
-        args: RegExpArguments<'_>,
-    ) -> Option<RegexLiteral> {
-        Some(RegexLiteral::intern(
-            ctx,
-            self.operand(locals, args.pattern)?,
-            self.operand(locals, args.flags)?,
-        ))
+        expr: &'a Expr,
+    ) -> Option<RegexSource<'a>> {
+        if let Expr::RegExp { pattern, flags } = expr {
+            return Some(RegexSource::Literal(RegexLiteral::intern(
+                ctx,
+                pattern.clone(),
+                flags.clone(),
+            )));
+        }
+        let args = regexp(expr)?;
+        let literal = self.operand(locals, args.pattern).and_then(|pattern| {
+            self.operand(locals, args.flags)
+                .map(|flags| RegexLiteral::intern(ctx, pattern, flags))
+        });
+        Some(RegexSource::Constructor(args, literal))
     }
 
     fn text(&mut self, locals: &Locals, expr: &Expr) -> Option<String> {

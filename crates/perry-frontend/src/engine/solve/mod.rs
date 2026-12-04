@@ -179,7 +179,7 @@ pub(super) fn solve<'h, 'r: 'h>(
         Vec<hir_compat::SourceWitness<'r>>,
         hir_compat::ResourceClasses<ClassId>,
     ),
-    index: &ModuleIndex<'h>,
+    (index, strings): (&ModuleIndex<'h>, crate::source::ConstantStrings<'h>),
     decls: &Declarations,
     types: &mut TypeTable,
 ) -> Result<(
@@ -187,7 +187,7 @@ pub(super) fn solve<'h, 'r: 'h>(
     hir_compat::ResourceClasses<ClassInstId>,
     hir_compat::Witnesses<'r, ExportRoot>,
 )> {
-    let mut state = Inference::new(index);
+    let mut state = Inference::new(index, strings);
     let mut solver = Solver::new(
         ctx,
         hir,
@@ -260,6 +260,7 @@ pub(crate) struct Solver<'h, 'a> {
 }
 
 pub(crate) struct Inference<'h> {
+    pub(crate) strings: crate::source::ConstantStrings<'h>,
     pub(crate) facts: Facts,
     arrays: ArrayLayouts,
     pub(crate) instances: IdxVec<InstanceId, Instance>,
@@ -362,7 +363,7 @@ impl Inference<'_> {
 }
 
 impl<'h> Inference<'h> {
-    fn new(index: &ModuleIndex<'h>) -> Self {
+    fn new(index: &ModuleIndex<'h>, strings: crate::source::ConstantStrings<'h>) -> Self {
         let mut values = index.location_types.clone();
         if values.is_empty() {
             values.push(Ty::VOID);
@@ -374,6 +375,7 @@ impl<'h> Inference<'h> {
             }
         }
         Self {
+            strings,
             facts,
             arrays: Default::default(),
             instances: IdxVec::default(),
