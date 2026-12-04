@@ -200,11 +200,10 @@ impl Decisions<'_> {
 
     pub(super) fn site_at(&self, owner: BodyOwner, index: ExprIdx) -> SiteEntry {
         let source = self.expressions.source_resolution(index);
-        match self
-            .bodies
-            .get(&owner)
-            .and_then(|body| lookup(&self.sites[body.sites], index))
-        {
+        let Some(body) = self.bodies.get(&owner) else {
+            panic!("a lowered body without solved sites");
+        };
+        match lookup(&self.sites[body.sites], index) {
             Some(entry) => SiteEntry {
                 resolution: entry.resolution.or(source),
                 ..*entry

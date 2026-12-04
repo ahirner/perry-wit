@@ -400,13 +400,12 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn record_site(&mut self, inst: InstanceId, expr: &Expr, res: SiteResolution) {
-        if let Some(site) = self.index.expressions.index(expr) {
-            self.inst_sites[inst]
-                .entry(site, SiteEntry::default)
-                .resolution = Some(res);
-        } else {
-            debug_assert!(false, "unindexed resolution site");
-        }
+        let Some(site) = self.index.expressions.index(expr) else {
+            panic!("a resolved expression outside the lexical site index");
+        };
+        self.inst_sites[inst]
+            .entry(site, SiteEntry::default)
+            .resolution = Some(res);
     }
 
     pub(super) fn eval_stmts(&mut self, s: &mut EvalState<'h>, stmts: &'h [Stmt]) -> Result<u8> {
