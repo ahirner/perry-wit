@@ -401,6 +401,24 @@
     }
   },
   {
+    "workload": "example: merge_docs",
+    "bytes": 215015,
+    "core_bytes": 208552,
+    "defined_functions": 307,
+    "helper_functions": 301,
+    "optimization": {
+      "cleanup_rounds": 6,
+      "constraint_visits": 359,
+      "numeric_contexts": 1,
+      "parse_stringify_missed": 0,
+      "parse_stringify_rewrites": 0,
+      "range_widenings": 0,
+      "specializations": 0,
+      "summarized_contexts": 0,
+      "summarized_heap_sets": 0
+    }
+  },
+  {
     "workload": "example: merge_task",
     "bytes": 19598,
     "core_bytes": 19206,

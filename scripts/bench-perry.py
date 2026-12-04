@@ -20,6 +20,7 @@ EFFECT_OUTPUTS = {
     "effect": "construct2000=2000 decode20000=20000 ok=20000",
     "effect-equivalence": "comparisons=20000 matches=2857",
 }
+WASMTIME_FLAGS = ["-C", "cache=n", "-S", "p3=y", "-W", "component-model-async=y"]
 
 
 def execute(command, directory, log, timeout=TIMEOUT):
@@ -127,23 +128,40 @@ def main():
         row = {"benchmark": name, "samples": {"node": [], "wasmtime": []}}
         errors = {}
         try:
+            started = time.monotonic()
             execute(["perry-wit", str(entry), "--wit", str(wit), "--world", "benchmark", "-o", "benchmark.wasm"],
                     directory, directory / "compile", COMPILE_TIMEOUT)
+            if name in EFFECT_OUTPUTS:
+                row["compile_ms"] = (time.monotonic() - started) * 1000
+                row["component_bytes"] = (directory / "benchmark.wasm").stat().st_size
         except (RuntimeError, OSError) as error:
             errors["compile"] = str(error)
+        if name in EFFECT_OUTPUTS and "compile" not in errors:
+            try:
+                execute(["wasmtime", "compile", *WASMTIME_FLAGS, "benchmark.wasm", "-o", "benchmark.cwasm"],
+                        directory, directory / "precompile", COMPILE_TIMEOUT)
+                row["samples"]["precompiled"] = []
+            except (RuntimeError, OSError) as error:
+                errors["precompiled"] = str(error)
         for run in range(1, RUNS + 1):
-            for runtime in (("node", "wasmtime") if run % 2 else ("wasmtime", "node")):
+            order = ["node", "wasmtime"] if run % 2 else ["wasmtime", "node"]
+            if "precompiled" in row["samples"]:
+                order.append("precompiled")
+            for runtime in order:
                 if runtime in errors or (runtime == "wasmtime" and "compile" in errors):
                     continue
                 try:
                     command = (["node", str(entry)] if runtime == "node" else
-                               ["wasmtime", "run", "-C", "cache=n", "-S", "p3=y", "-W", "component-model-async=y", "benchmark.wasm"])
+                               ["wasmtime", "run", *WASMTIME_FLAGS, "benchmark.wasm"])
+                    if runtime == "precompiled":
+                        command = ["wasmtime", "run", *WASMTIME_FLAGS, "--allow-precompiled", "benchmark.cwasm"]
                     start = time.monotonic()
                     stdout, peak_rss = execute(command, directory, directory / f"{runtime}-{run}")
                     if name in EFFECT_OUTPUTS:
                         elapsed_ms = (time.monotonic() - start) * 1000
                         if stdout.strip() != EFFECT_OUTPUTS[name]:
                             raise ValueError(f"expected {EFFECT_OUTPUTS[name]!r}, got {stdout.strip()!r}")
+                        row["output"] = stdout.strip()
                     else:
                         elapsed_ms = extract_time_ms(name, stdout)
                     row["samples"][runtime].append({"elapsed_ms": elapsed_ms, "peak_rss_bytes": peak_rss})
