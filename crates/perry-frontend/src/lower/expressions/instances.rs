@@ -34,6 +34,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.instance_value(ctx, expr, expected, site.resolution, required)
         };
 
+        self.invalidate_operand(expr, site)?;
+        result.map_err(|e| self.shapes.hir.locations.annotate_expression(e, expr))
+    }
+    pub(super) fn invalidate_operand(&mut self, expr: &Expr, site: SiteEntry) -> Result<()> {
         if self.variant_guards.depth() != 0 {
             use crate::engine::solve::CallWrites;
             let spec = &self.shapes.specialization;
@@ -57,7 +61,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             }
         }
-        result.map_err(|e| self.shapes.hir.locations.annotate_expression(e, expr))
+        Ok(())
     }
     pub(in crate::lower) fn instance_value(
         &mut self,
@@ -67,6 +71,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         site: Option<SiteResolution>,
         required: bool,
     ) -> Result<Option<Value>> {
+        if let Some(value) = self.final_call(ctx, expr)? {
+            return Ok(value);
+        }
         let spec = &self.shapes.specialization;
         if !matches!(site, Some(SiteResolution::Boxed { .. }))
             && let Some(id) = spec.reference_at(self.frame.owner, expr, site)?

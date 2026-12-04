@@ -419,6 +419,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mut rest_values = Vec::new();
         let mut known_count = 0usize;
         let mut variable_count = None;
+        let callee_name = self
+            .shapes
+            .hir
+            .locations
+            .display_function_name(signature.name.as_ref());
+        let argument_note = |index: usize| {
+            move |error: Diagnostic| {
+                error.with_note(format!("in argument {} of '{callee_name}'", index + 1))
+            }
+        };
         for value in implicit {
             if fixed
                 .peek()
@@ -427,16 +437,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                 known_count += 1;
             }
             if let Some(param) = fixed.next() {
-                values.push(self.fixed_value(ctx, param, value)?);
+                values.push(
+                    self.fixed_value(ctx, param, value)
+                        .map_err(argument_note(param.position))?,
+                );
             } else if let Some(element) = rest_element {
                 rest_values.push(self.fit(ctx, value, element)?);
             }
         }
-        let callee_name = self
-            .shapes
-            .hir
-            .locations
-            .display_function_name(signature.name.as_ref());
         let mut argument_index = reserved + values.len();
         let mut rest_array = None;
         for (expr, spread) in args {
@@ -491,9 +499,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Some(source) => self.record_field(ctx, source, &format!("_{field}"))?,
                     None => self.expression_with(ctx, expr, hint)?,
                 };
-                let note = |error: Diagnostic| {
-                    error.with_note(format!("in argument {} of '{callee_name}'", index + 1))
-                };
+                let note = argument_note(index);
                 if let Some(param) = fixed.next() {
                     values.push(self.fixed_value(ctx, param, value).map_err(note)?);
                 } else if let Some(element) = rest_element {
@@ -508,10 +514,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
         }
         for param in fixed {
-            let position = param.position + 1;
-            values.push(self.missing_argument(ctx, param).map_err(|error| {
-                error.with_note(format!("in argument {position} of '{callee_name}'"))
-            })?);
+            values.push(
+                self.missing_argument(ctx, param)
+                    .map_err(argument_note(param.position))?,
+            );
         }
         if let Some(element) = rest_element {
             values.push(rest_array.unwrap_or_else(|| {

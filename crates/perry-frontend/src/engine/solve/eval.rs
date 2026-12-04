@@ -4,7 +4,9 @@ use crate::completion::FALLTHROUGH;
 
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn evaluate_instance(&mut self, inst_id: InstanceId) -> Result<()> {
-        self.state.subscriptions.forget(inst_id);
+        if let Some(subscriptions) = &mut self.subscriptions {
+            subscriptions.forget(inst_id);
+        }
         let inst = &self.state.instances[inst_id];
         let is_witness = inst.is_witness;
         let activation = inst.activation;

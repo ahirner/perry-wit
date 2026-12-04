@@ -3,6 +3,7 @@ use super::*;
 use crate::lower::methods::Call;
 use crate::lower::{builtins::BytesCreation, json::JSON_CALLBACKS};
 
+mod direct;
 mod instances;
 mod members;
 pub(super) use members::{Assigned, Member};

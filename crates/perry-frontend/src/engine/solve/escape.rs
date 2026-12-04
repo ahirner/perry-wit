@@ -91,15 +91,18 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn is_escaping_env(&mut self, tid: TemplateId, reader: InstanceId) -> bool {
-        self.state.subscriptions.read(reader, Fact::Escape(tid));
+        if let Some(subscriptions) = &mut self.subscriptions {
+            subscriptions.read(reader, Fact::Escape(tid));
+        }
         self.state.facts.escaping.contains(tid.index())
     }
 
     fn track_function_escapes(&mut self, ty: Ty, reader: InstanceId) {
+        let Some(subscriptions) = &mut self.subscriptions else {
+            return;
+        };
         for id in self.types.func_members(&ty) {
-            self.state
-                .subscriptions
-                .read(reader, Fact::Escape(id.template));
+            subscriptions.read(reader, Fact::Escape(id.template));
         }
     }
 

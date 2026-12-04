@@ -279,7 +279,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .type_args(&type_args)
                 .at(byte_offset),
         )?;
-        self.propagate_writes(s.inst, target);
+        if self.subscriptions.is_some() {
+            self.propagate_writes(s.inst, target);
+        }
         let ret = self.read_loc(self.state.instances[target].return_loc, s.inst);
         Ok((
             DispatchArm {

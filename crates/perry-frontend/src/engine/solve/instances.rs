@@ -7,7 +7,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         witnesses: Vec<hir_compat::SourceWitness<'r>>,
         mut pending: hir_compat::ResourceClasses<ClassId>,
-    ) -> Result<(InstanceId, hir_compat::Witnesses<'r, ExportRoot>)> {
+    ) -> Result<(
+        InstanceId,
+        hir_compat::ResourceClasses<ClassInstId>,
+        hir_compat::Witnesses<'r, ExportRoot>,
+    )> {
         let init_inst = self.request_instance(InstanceReq::new(TemplateId::INIT, &[], None))?;
         self.enqueue(init_inst);
         let mut constructors = HashMap::new();
@@ -31,15 +35,19 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
         }
+        let mut resources = hir_compat::ResourceClasses::default();
         while let Some((owner, resource)) = pending.pop_first() {
             self.exported_class(
                 owner,
                 resource,
                 &mut pending,
+                &mut resources,
                 &constructors,
                 &mut Vec::new(),
             )?;
         }
+        let exported_instance =
+            |value: crate::wit::WitValue<'_>| Some(resources.get(&value.resource()?)?.class);
         let mut exports = Vec::with_capacity(witnesses.len());
         for witness in witnesses {
             let Some(target) = witness.target else {
@@ -52,11 +60,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                     sig.params
                         .iter()
                         .chain(&sig.result)
-                        .any(|&value| self.exported_instance(value).is_some())
+                        .any(|&value| exported_instance(value).is_some())
                 });
             let receiver = match target {
                 Target::Method(owner, _) | Target::Destructor(owner, _) => Some(Receiver::Class(
-                    self.resources
+                    resources
                         .get(&owner)
                         .map(|r| r.class)
                         .ok_or_else(|| Diagnostic::internal("missing resource receiver"))?,
@@ -77,7 +85,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         .skip(usize::from(receiver.is_some()))
                         .enumerate()
                     {
-                        let ty = if let Some(class) = self.exported_instance(value) {
+                        let ty = if let Some(class) = exported_instance(value) {
                             self.types.class_inst(class)
                         } else if let Some(p) = view.params.get(i).filter(|p| {
                             self.index.local_idx(p.id).is_some_and(|id| {
@@ -113,7 +121,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         .collect();
                     let params = self.types.tuple(&params);
                     let result = match (signature.result, target) {
-                        (Some(value), _) if self.exported_instance(value).is_some() => {
+                        (Some(value), _) if exported_instance(value).is_some() => {
                             AdapterResult::Declared(self.types.export_type(self.ctx, value))
                         }
                         (
@@ -131,7 +139,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             };
             exports.push(witness.with_target(Some(root)));
         }
-        Ok((init_inst, exports))
+        Ok((init_inst, resources, exports))
     }
 
     pub(super) fn declared_arguments(&mut self, template: TemplateId) -> Result<Vec<Ty>> {
@@ -148,15 +156,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             .collect()
     }
 
-    fn exported_instance(&self, value: crate::wit::WitValue<'_>) -> Option<ClassInstId> {
-        Some(self.resources.get(&value.resource()?)?.class)
-    }
-
     fn exported_class(
         &mut self,
         owner: crate::wit::ResourceId,
         resource: hir_compat::ResourceClass<ClassId>,
         pending: &mut hir_compat::ResourceClasses<ClassId>,
+        resources: &mut hir_compat::ResourceClasses<ClassInstId>,
         constructors: &HashMap<crate::wit::ResourceId, &[crate::wit::WitValue<'_>]>,
         active: &mut Vec<(crate::wit::ResourceId, ClassId)>,
     ) -> Result<ClassInstId> {
@@ -173,11 +178,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.index.class(class).ty
                 }
                 Some(id) if let Some(declaration) = pending.remove(&id) => {
-                    let instance =
-                        self.exported_class(id, declaration, pending, constructors, active)?;
+                    let instance = self.exported_class(
+                        id,
+                        declaration,
+                        pending,
+                        resources,
+                        constructors,
+                        active,
+                    )?;
                     self.types.class_inst(instance)
                 }
-                Some(id) if let Some(done) = self.resources.get(&id) => {
+                Some(id) if let Some(done) = resources.get(&id) => {
                     self.types.class_inst(done.class)
                 }
                 _ => self.types.export_type(self.ctx, param),
@@ -186,7 +197,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         active.pop();
         let instance = self.construct_class(resource.class, &args, Vec::new(), 0, None)?;
-        self.resources.insert(owner, resource.with_class(instance));
+        resources.insert(owner, resource.with_class(instance));
         Ok(instance)
     }
 
@@ -388,6 +399,17 @@ impl<'h, 'a> Solver<'h, 'a> {
             argc,
             invocation,
         );
+        if self.subscriptions.is_none() {
+            return self
+                .state
+                .instance_index
+                .get(&key)
+                .copied()
+                .filter(|id| !self.state.inst_superseded.contains(id.index()))
+                .ok_or_else(|| {
+                    Diagnostic::internal("final evaluation requested an unsolved instance")
+                });
+        }
         if let Some(&id) = self.state.instance_index.get(&key) {
             self.share_array_layouts(inputs, self.state.instances[id].args);
             if let (Some(Receiver::Object(actual)), Some(Receiver::Object(original))) =
@@ -608,7 +630,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             ));
         }
         self.state.inst_sites.push(sites);
-        self.state.subscriptions.inputs.push(Vec::new());
+        if let Some(subscriptions) = &mut self.subscriptions {
+            subscriptions.inputs.push(Vec::new());
+        }
         self.enqueue(inst_id);
         Ok(inst_id)
     }
@@ -623,8 +647,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<()> {
         let mut read = |loc| {
             let (root, value) = self.state.facts.resolve(loc);
-            if let Some(reader) = reader {
-                self.state.subscriptions.read(reader, Fact::Storage(root));
+            if let Some(reader) = reader
+                && let Some(subscriptions) = &mut self.subscriptions
+            {
+                subscriptions.read(reader, Fact::Storage(root));
             }
             (root, value)
         };

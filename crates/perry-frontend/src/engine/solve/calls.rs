@@ -506,8 +506,20 @@ impl<'h, 'a> Solver<'h, 'a> {
             None if let Expr::FuncRef(fid) = callee
                 && let Some(template) = self.index.template_of_func(*fid) =>
             {
-                let identity = template.uncaptured();
-                (self.types.func(identity), None)
+                let function = self.types.func(template.uncaptured());
+                if let Some(args) = call.args.plain() {
+                    return evaluate_call(
+                        &mut (self, s),
+                        args,
+                        |(solver, s), arg| Ok((solver.argument_type(s, arg)?, ())),
+                        |(solver, s), types, _, _| {
+                            solver
+                                .named_target(s, function, call, types)
+                                .map(|(ty, _)| ty)
+                        },
+                    );
+                }
+                (function, None)
             }
             _ => (self.eval_expr(s, callee)?, None),
         };
@@ -521,9 +533,9 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn is_dynamic(&mut self, template: TemplateId, reader: InstanceId) -> bool {
-        self.state
-            .subscriptions
-            .read(reader, Fact::Dynamic(template));
+        if let Some(subscriptions) = &mut self.subscriptions {
+            subscriptions.read(reader, Fact::Dynamic(template));
+        }
         self.state.facts.dynamic.contains(template.index())
     }
 
@@ -628,7 +640,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             (CallTarget::ThrowTypeError, Ty::NEVER)
         };
-        if let CallOrigin::Source(call) = invocation {
+        if let CallOrigin::Source(call) = invocation
+            && self.subscriptions.is_some()
+        {
             if let crate::source::Callee::Value(member) = call.callee
                 && hir_compat::member(member).is_some()
                 && (target == CallTarget::ThrowTypeError
@@ -650,10 +664,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Vec<Ty>> {
         let mut expanded = Vec::new();
         for (expr, spread) in args {
-            let ty = match self.literal_type(expr) {
-                Some(literal) => literal,
-                None => self.eval_expr(s, expr)?,
-            };
+            let ty = self.argument_type(s, expr)?;
             if spread && ty != Ty::BOTTOM {
                 let (ty, _) = self.types.strip_nullish(ty);
                 let ty = self.resolve_cell_read(s.inst, ty);
@@ -754,7 +765,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             )?;
             let exp_ret = self.types.intern_hir(self.ctx, &expected.return_type, true);
             if exp_ret != Ty::VOID {
-                self.state.result_contracts.insert(ResultContract {
+                self.result_contracts.insert(ResultContract {
                     caller,
                     parameter: param.id,
                     inst: bound_cb,

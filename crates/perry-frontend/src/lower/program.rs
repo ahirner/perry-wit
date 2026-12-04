@@ -197,6 +197,7 @@ pub(crate) fn build_module<'r>(
 ) -> Result<LoweredProgram<'r>> {
     let declarations = &hir.declarations;
     let locations = &hir.locations;
+    let before = specialization.solved.state.fixed_point();
     let bodies = specialization.bodies;
     let mut functions = HashMap::new();
     let mut command = None;
@@ -528,6 +529,11 @@ pub(crate) fn build_module<'r>(
             ))
         })
         .collect::<Result<_>>()?;
+    shapes
+        .specialization
+        .solved
+        .state
+        .check_fixed_point(before)?;
     Ok(LoweredProgram { module, exports })
 }
 
