@@ -338,3 +338,12 @@ function byteTag(value: Uint8Array | string): string {
   return "text " + value.toUpperCase();
 }
 console.log("builtin-typeof", typeof new Uint8Array(2), typeof new Date(0), byteTag(new Uint8Array(3)), byteTag("ab"));
+interface CaptureOptions {
+  capture?: boolean;
+}
+// After a negative typeof guard, an optional chain reads the remaining case of the union.
+function captures(options?: boolean | CaptureOptions | null): boolean {
+  return typeof options === "boolean" ? options : options?.capture === true;
+}
+console.log("typeof-optional-chain", captures(true), captures({ capture: true }), captures(null),
+  captures(), captures({}));

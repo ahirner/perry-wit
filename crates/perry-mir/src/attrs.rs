@@ -58,6 +58,18 @@ impl Absence {
     pub fn join_optional(left: Option<Self>, right: Option<Self>) -> Option<Self> {
         left.into_iter().chain(right).reduce(Self::join)
     }
+
+    /// The states admitted here but not by `excluded`; `None` when none remain.
+    pub fn without(self, excluded: Self) -> Option<Self> {
+        let null = self.admits_null() && !excluded.admits_null();
+        let undefined = self.admits_undefined() && !excluded.admits_undefined();
+        match (null, undefined) {
+            (true, true) => Some(Self::Both),
+            (true, false) => Some(Self::Null),
+            (false, true) => Some(Self::Undefined),
+            (false, false) => None,
+        }
+    }
 }
 
 /// Arithmetic on IEEE-754 doubles with ECMAScript semantics (`%` is `fmod`).

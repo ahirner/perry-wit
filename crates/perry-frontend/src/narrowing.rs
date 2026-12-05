@@ -332,8 +332,9 @@ impl<'s> Guards<'s> {
         })
     }
 
-    pub(crate) fn excluded(&self, id: LocalId) -> Option<Absence> {
-        self.facts(&Path::local(id))
+    /// The absence states the guards exclude for the value `path` reads.
+    pub(crate) fn excluded(&self, path: &Path<'s>) -> Option<Absence> {
+        self.facts(path)
             .filter_map(|fact| match fact {
                 Fact::Excludes(state) => Some(state),
                 _ => None,
