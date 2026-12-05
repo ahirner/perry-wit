@@ -1123,6 +1123,42 @@ fn static_modules_resolve_aliases_namespaces_and_reexports() -> Result<()> {
     Ok(())
 }
 
+/// As in Node, `import type` does not evaluate its module, an import with only inline `type`
+/// specifiers does, and a class of a module never evaluated is rejected as a type.
+#[test]
+fn static_modules_evaluate_only_for_value_imports() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    std::fs::write(
+        directory.path().join("log.ts"),
+        "export const log: string[] = [];",
+    )?;
+    std::fs::write(
+        directory.path().join("side.ts"),
+        "import { log } from './log'; log.push('side'); \
+         export interface Shape { y: number } export class Box { x = 1; }",
+    )?;
+    let entry = directory.path().join("main.ts");
+    let entry = entry.to_string_lossy();
+    let run = "import { log } from './log'; \
+               export function run(x: number): number { const shape: Shape = { y: x }; return log.length * 10 + shape.y; }";
+    for (imports, expected) in [
+        ("import type { Shape } from './side';", 5.0),
+        ("import { type Shape } from './side';", 15.0),
+    ] {
+        let source = format!("{imports} {run}");
+        let mut program =
+            crate::core_program::Program::from_wasm(perry_wit::compile_core(&source, &entry)?);
+        assert_eq!(program.number("run", 5.0), expected, "{imports}");
+    }
+    let class_type = "import type { Box } from './side'; \
+                      export function run(x: number): number { const box: Box | undefined = undefined; return x; }";
+    assert!(matches!(
+        perry_wit::compile_core(class_type, &entry),
+        Err(error) if error.to_string().contains("Class 'Box' is used as a type")
+    ));
+    Ok(())
+}
+
 #[test]
 fn static_modules_preserve_pattern_bindings_and_property_keys() -> Result<()> {
     let declarations = r#"
