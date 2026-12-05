@@ -694,6 +694,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 hir_compat::super_method(expr).map(|(_, args)| Arguments::Plain(args))
             }) =>
             {
+                if let Some((method, _)) = hir_compat::super_method(expr) {
+                    self.member_type(s.inst, expr, Ty::DYNAMIC, method, None)?;
+                }
                 if let Expr::ObjectSuperMethodCall { home, .. } = expr {
                     self.eval_coerced(s, home, Ty::DYNAMIC)?;
                 }

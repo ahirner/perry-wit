@@ -49,13 +49,26 @@ const read = left.reader()(), other = { n: 99, read };
 console.log(left["callback"](mark(2)));
 left.n = 5;
 console.log(other.read(), right.reader()()(), read === left.reader()());
+function count(a?: number, b: number = arguments.length) { return b; }
+class Args {
+    n = 1;
+    count(a?: number, b: number = arguments.length) { return this.n + b; }
+}
+const args = new Args();
+console.log(count(), count(undefined), count(1, undefined), count(1, 9));
+console.log(args.count(), args.count(1, undefined));
+function outer(n: number) {
+    function inner(a?: number, b: number = arguments.length) { return n + b; }
+    return inner(undefined);
+}
+console.log(outer(40));
 "#,
     )
     .await?;
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n"
+        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n41\n"
     );
     Ok(())
 }
@@ -75,6 +88,15 @@ async fn inference_engine_specializes_generics_classes_cells_and_fixed_points() 
         writeln!(copies, "const a{i}=Array.from(a{});", i - 1)?;
     }
     copies.push_str("a1030.push(twice); console.log(a0.length, a0[0](4), a1030[1](4));");
+
+    let mut dispatch = String::from("let n = 0;\n");
+    let mut switch = String::from("function sum(k: number) { let n = 0; switch (k) {\n");
+    for i in 0..600 {
+        dispatch.push_str("n = n + await Promise.resolve(1);\n");
+        writeln!(switch, "case {i}: n++;")?;
+    }
+    dispatch.push_str("console.log(n);");
+    switch.push_str("} return n; } console.log(sum(0), sum(598), sum(-1));");
 
     let cases: &[(&str, &str, &str)] = &[
         ("late_write_through_array_copy_chain", &copies, "1 5 8\n"),
@@ -276,6 +298,8 @@ console.log(new Mode("b").mode, late.n);
             "b 3\n",
         ),
         ("deep_call_chain_300", chain.as_str(), "301\n"),
+        ("async_dispatch", &dispatch, "600\n"),
+        ("fallthrough_switch", &switch, "600 2 0\n"),
         (
             "function_identities_in_storage_and_object_methods",
             r#"

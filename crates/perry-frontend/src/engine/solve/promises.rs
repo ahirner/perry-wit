@@ -61,6 +61,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let view = self.index.view(ident.template);
         match view.kind {
             TemplateKind::PromiseResolve(site) => {
+                let site = site.index;
                 if let Some(&arg0) = arg_tys.first()
                     && self.types.is_promise_ty(arg0)
                 {

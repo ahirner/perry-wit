@@ -24,8 +24,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         let proto = self.json_get(ctx, class, "prototype");
         let base = self.json_get(ctx, parent, "prototype");
         self.intrinsic(ctx, Intrinsic::JsonSetPrototype, vec![proto, base]);
-        let env = self.function_environment(ctx, class);
-        self.json_put(ctx, env, "parent", parent);
         self.intrinsic(ctx, Intrinsic::JsonSetPrototype, vec![class, parent]);
     }
 
@@ -156,6 +154,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             .boxed
             .ok_or_else(|| internal!("missing class constructor arm"))?;
         let constructor = self.new_function(ctx, arm, env, 2, Some(object))?;
+        self.json_put(ctx, env, "class", constructor);
         if let Some(parent) = parent {
             self.inherit_class(ctx, constructor, parent);
         }
