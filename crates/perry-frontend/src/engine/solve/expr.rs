@@ -63,6 +63,36 @@ impl<'h, 'a> Solver<'h, 'a> {
         })
     }
 
+    pub(crate) fn leaf(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        argument: bool,
+    ) -> Result<Option<Ty>> {
+        let ty = match expr {
+            Expr::LocalGet(id) => self.eval_local_get(s, *id)?,
+            Expr::This => match self.state.instances[s.inst].receiver {
+                Some(Receiver::Class(c)) => self.instance_type(s.inst, c),
+                Some(Receiver::Object(ty)) => ty,
+                None => Ty::OPEN,
+            },
+            Expr::Null | Expr::Undefined | Expr::BigInt(_) => {
+                builtins::leaf_expr_type(self.ctx, self.types, expr)
+            }
+            Expr::String(_) | Expr::Bool(_) | Expr::Integer(_) | Expr::Number(_) if !argument => {
+                builtins::leaf_expr_type(self.ctx, self.types, expr)
+            }
+            _ => {
+                return Ok(if argument {
+                    self.literal_type(expr)
+                } else {
+                    None
+                });
+            }
+        };
+        Ok(Some(ty))
+    }
+
     /// A function value: static until its template becomes dynamic, then a boxed `FUNCTION`
     /// created here, so each evaluation of a function expression has its own identity.
     fn boxed_value(
@@ -241,11 +271,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.coerce_array_write(s.inst, receiver, std::slice::from_ref(value), &[ty]);
             return Ok(ty);
         }
-        if let Some(value) = (&mut *self, &mut *s).arithmetic(expr)? {
+        if let Some(value) = (&mut *self, &mut *s).operator(expr)? {
             return Ok(value);
         }
+        if let Some(ty) = self.leaf(s, expr, false)? {
+            return Ok(ty);
+        }
         match expr {
-            Expr::LocalGet(id) => self.eval_local_get(s, *id),
             Expr::LocalSet(id, value) => self.eval_local_set(s, expr, *id, value),
             Expr::PrivateGuard {
                 class_id,
@@ -361,11 +393,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_coerced(s, obj, Ty::DYNAMIC)?;
                 Ok(Ty::DYNAMIC)
             }
-            Expr::This => Ok(match s.receiver {
-                Some(Receiver::Class(c)) => self.instance_type(s.inst, c),
-                Some(Receiver::Object(ty)) => ty,
-                None => Ty::OPEN,
-            }),
             Expr::FuncRef(fid) => {
                 let Some(template) = self.index.template_of_func(*fid) else {
                     return Ok(Ty::OPEN);
@@ -388,7 +415,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 let identity = self.closure_identity(s.inst, template);
                 let ty = self.types.func(identity);
-                if self.index.view(template).captures_this && s.receiver.is_some() {
+                if self.index.view(template).captures_this
+                    && self.state.instances[s.inst].receiver.is_some()
+                {
                     self.mark_escaping_env(ty);
                 }
                 if self.is_escaping_env(template, s.inst) {
@@ -544,24 +573,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(self.types.object(&kept, None));
                 }
                 Ok(Ty::OPEN)
-            }
-            Expr::StringCoerce(object) | Expr::TemplateStringCoerce(object) => {
-                let ty = self.eval_expr(s, object)?;
-                let receiver = self.types.strip_nullish(ty).0;
-                if let Some(class) = self.resolve_class_inst(s.inst, receiver, 0)?
-                    && let Some(template) = self.index.prototype_member(
-                        self.state.class_insts[class].class,
-                        "toString",
-                        MemberKind::Method,
-                    )
-                {
-                    let target = self.request_instance(
-                        InstanceReq::new(template, &[], Some(s.inst))
-                            .receiver(Some(Receiver::Class(class))),
-                    )?;
-                    self.record_site(s.inst, expr, SiteResolution::ReadMember(target));
-                }
-                Ok(Ty::STRING)
             }
             Expr::PropertyUpdate {
                 object,

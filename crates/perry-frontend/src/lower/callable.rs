@@ -101,7 +101,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             _ => {
                 let id = match expr {
                     Expr::Closure { func_id, .. } => Some(*func_id),
-                    _ => source.reference_at(self.frame.owner, expr, site.resolution)?,
+                    _ => source.reference_at(self.evaluation.inst, expr, site.resolution)?,
                 };
                 let Some(id) = id else { return Ok(None) };
                 if let Some(signature) = self.signatures.named.get(&id) {

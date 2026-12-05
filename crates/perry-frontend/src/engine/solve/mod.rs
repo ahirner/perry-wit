@@ -150,20 +150,18 @@ impl<'a> InstanceReq<'a> {
 }
 
 pub(crate) struct EvalState<'h> {
-    inst: InstanceId,
-    receiver: Option<Receiver>,
+    pub(crate) inst: InstanceId,
     returned: Ty,
     has_return_value: bool,
-    guards: Guards<'h>,
+    pub(crate) guards: Guards<'h>,
     local_changed: bool,
     current_span: Option<swc_common::Span>,
 }
 
 impl EvalState<'_> {
-    fn new(inst: InstanceId, receiver: Option<Receiver>) -> Self {
+    pub(crate) fn new(inst: InstanceId) -> Self {
         Self {
             inst,
-            receiver,
             returned: Ty::BOTTOM,
             has_return_value: false,
             guards: Guards::default(),
@@ -762,11 +760,9 @@ impl<'h> super::Specialization<'h> {
         hir: &SourceModule<'h>,
         decls: &Declarations,
         types: &mut TypeTable,
-        (inst, guards): (InstanceId, &mut Guards<'h>),
+        s: &mut EvalState<'h>,
         evaluate: impl FnOnce(&mut Solver<'h, '_>, &mut EvalState<'h>) -> Result<R>,
     ) -> Result<R> {
-        let mut s = EvalState::new(inst, self.solved.state.instances[inst].receiver);
-        std::mem::swap(&mut s.guards, guards);
         let mut solver = Solver::new(
             ctx,
             hir,
@@ -776,8 +772,6 @@ impl<'h> super::Specialization<'h> {
             &mut self.solved.state,
             None,
         );
-        let result = evaluate(&mut solver, &mut s);
-        std::mem::swap(&mut s.guards, guards);
-        result
+        evaluate(&mut solver, s)
     }
 }

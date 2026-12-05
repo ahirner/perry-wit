@@ -788,10 +788,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(self.emit_value(UndefinedOp::with_type(ctx, carrier), ctx));
         }
         if let Some((owner, default)) = param.default() {
-            let saved = std::mem::replace(&mut self.frame.owner, owner);
-            let value = self.expression_with(ctx, default, Some(carrier));
-            self.frame.owner = saved;
-            return self.fit(ctx, value?, carrier);
+            let value = self.with_instance(ctx, owner, |b, ctx| {
+                b.expression_with(ctx, default, Some(carrier))
+            })?;
+            return self.fit(ctx, value, carrier);
         }
         if carrier.deref(ctx).is::<JsonType>() {
             return self.absent_literal(ctx, false, Some(carrier));

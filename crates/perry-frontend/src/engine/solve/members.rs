@@ -246,7 +246,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if matches!(
             self.index.view(self.state.instances[s.inst].template).kind,
             TemplateKind::FieldInitializers(_)
-        ) && let Some(Receiver::Class(class)) = s.receiver
+        ) && let Some(Receiver::Class(class)) = self.state.instances[s.inst].receiver
             && let Some(ctor) = self.state.class_insts[class].ctor_inst
             && local.owner == self.state.instances[ctor].template
             && let Some(loc) = self.local_location(ctor, lidx)

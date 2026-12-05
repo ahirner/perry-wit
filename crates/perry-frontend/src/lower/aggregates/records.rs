@@ -43,7 +43,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 EnvironmentField::Capture { local, ty, .. } => {
                     if let Some(conversion) = self.shapes.specialization.capture_conversion(
                         &self.shapes.types.source,
-                        self.frame.owner,
+                        self.evaluation.inst,
                         identity,
                         local,
                         ty,

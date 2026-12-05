@@ -62,7 +62,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         |b, ctx| b.absent_literal(ctx, false, Some(element_ty)),
                     )?;
                     let binding = self.initialized_local(ctx, value);
-                    self.variant_guards.assign(element.id);
+                    self.evaluation.guards.assign(element.id);
                     self.locals.insert(element.id, binding)?;
                     let done = self.not(ctx, available);
                     self.store(ctx, self.local(element.done)?, done);
@@ -156,7 +156,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.effect(ctx, expr)?;
             }
             Stmt::Return(value, _) => {
-                let id = self.shapes.specialization.solved.state.instances[self.frame.owner]
+                let id = self.shapes.specialization.solved.state.instances[self.evaluation.inst]
                     .emitted_func_id;
                 let erased = self
                     .signatures
@@ -235,7 +235,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 if let Some(truth) = self
                     .shapes
                     .specialization
-                    .selected(self.frame.owner, condition)
+                    .selected(self.evaluation.inst, condition)
                 {
                     self.effect(ctx, condition)?;
                     return self.statements(
@@ -259,12 +259,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.switch_to(then);
                 // Stores in one arm do not reach the other arm, nor the join unless the arm
                 // falls through to it.
-                let arms = self.variant_guards.branch();
+                let arms = self.evaluation.guards.branch();
                 self.assume(condition, true);
                 self.statements(ctx, then_branch)?;
                 let then_reachable = self.reachable(ctx, self.block);
                 self.jump(ctx, join);
-                let then_stores = self.variant_guards.other_arm(arms);
+                let then_stores = self.evaluation.guards.other_arm(arms);
                 self.assume(condition, false);
                 let mut else_reachable = true;
                 if let Some(else_branch) = else_branch {
@@ -273,7 +273,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                     else_reachable = self.reachable(ctx, self.block);
                     self.jump(ctx, join);
                 }
-                self.variant_guards
+                self.evaluation
+                    .guards
                     .join(arms, then_stores, then_reachable, else_reachable);
                 self.switch_to(join);
             }
@@ -350,9 +351,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                         break_to: exit,
                     });
                     // A `break` reaches the exit before the narrowings that follow it.
-                    let guards = self.variant_guards.depth();
+                    let guards = self.evaluation.guards.depth();
                     let res = self.statements(ctx, std::slice::from_ref(body));
-                    self.variant_guards.truncate(guards);
+                    self.evaluation.guards.truncate(guards);
                     self.frame.controls.pop();
                     res?;
                     self.jump(ctx, exit);
@@ -407,7 +408,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn local_storage(&self, id: LocalId) -> Option<crate::engine::Storage> {
-        self.shapes.specialization.storage(self.frame.owner, id)
+        self.shapes.specialization.storage(self.evaluation.inst, id)
     }
 
     fn declared_local(
@@ -478,14 +479,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             let source = &self.shapes.specialization;
             let site = self.site(expr)?;
             let erased = (site.resolution.is_some()
-                || source.boxed_function(self.frame.owner, expr).is_none())
+                || source.boxed_function(self.evaluation.inst, expr).is_none())
                 && match expr {
-                    Expr::Closure { func_id, .. } => {
-                        source.closure_value(self.frame.owner, *func_id).is_none()
-                    }
+                    Expr::Closure { func_id, .. } => source
+                        .closure_value(self.evaluation.inst, *func_id)
+                        .is_none(),
                     _ => source
-                        .reference_at(self.frame.owner, expr, site.resolution)?
-                        .is_some_and(|id| source.closure_value(self.frame.owner, id).is_none()),
+                        .reference_at(self.evaluation.inst, expr, site.resolution)?
+                        .is_some_and(|id| source.closure_value(self.evaluation.inst, id).is_none()),
                 };
             if erased && site.conversion().is_none() {
                 return Ok(());

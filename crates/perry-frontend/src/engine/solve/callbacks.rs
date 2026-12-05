@@ -395,7 +395,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             InstanceReq::new(ident.template, inputs, Some(s.inst)).owner(ident.capture_owner);
         if !pass_env {
             request = request
-                .receiver(keep_inline.then_some(s.receiver).flatten())
+                .receiver(
+                    keep_inline
+                        .then_some(self.state.instances[s.inst].receiver)
+                        .flatten(),
+                )
                 .callback(keep_inline);
         }
         let target = self.request_instance(request)?;

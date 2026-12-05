@@ -57,7 +57,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.shapes.hir,
             self.shapes.decls,
             &mut self.shapes.types.source,
-            (self.frame.owner, &mut self.variant_guards),
+            &mut self.evaluation,
             evaluate,
         )
     }
@@ -171,7 +171,10 @@ impl<'s> crate::engine::solve::Evaluation<'s> for (&mut FunctionBuilder<'s, '_>,
                 Dynamic(None) => Ok(b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
                 Length(expr) => b.number_or(ctx, expr, 0.0),
                 Number(expr) => b.number_operand(ctx, expr),
-                CoerceNumber(expr) => b.number_coerce(ctx, expr),
+                CoerceNumber(expr) => {
+                    let value = b.expression(ctx, expr)?;
+                    b.number_coerce(ctx, value)
+                }
                 Required(expr, kind, label) => b.typed_operand(ctx, expr, kind, label),
                 Display(expr) => {
                     let value = b.expression(ctx, expr)?;
@@ -188,6 +191,28 @@ impl<'s> crate::engine::solve::Evaluation<'s> for (&mut FunctionBuilder<'s, '_>,
         let ty =
             crate::engine::builtins::intrinsic_result(ctx, &mut b.shapes.types.source, op, expr);
         Ok((Some(ty), b.intrinsic(ctx, op, values)))
+    }
+
+    fn convert(
+        &mut self,
+        expr: &'s Expr,
+        target: &perry_hir::types::Type,
+        (_, value): Self::Value,
+    ) -> Result<Self::Value> {
+        let (b, ctx) = self;
+        let ty = b.shapes.types.source.intern_hir(ctx, target, false);
+        let value = match ty {
+            Ty::BIGINT => b.bigint_coerce(ctx, value)?,
+            Ty::NUMBER => b.number_coerce(ctx, value)?,
+            Ty::STRING => match b.site(expr)?.resolution {
+                Some(SiteResolution::ReadMember(id)) => {
+                    Member::Accessor(b.defined(ctx, value)?, id).read(b, ctx)?
+                }
+                _ => b.display(ctx, value)?,
+            },
+            _ => return Err(internal!("unexpected HIR coercion result")),
+        };
+        Ok((Some(ty), value))
     }
 
     fn logical_not(&mut self, expr: &'s Expr) -> Result<Self::Value> {

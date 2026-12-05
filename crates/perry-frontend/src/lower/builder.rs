@@ -59,7 +59,7 @@ pub(super) struct FunctionBuilder<'s, 'm> {
     pub(super) frame: frame::Frame<'s>,
     pub(super) handler: Option<Handler>,
     pub(super) locals: bindings::Bindings<'s, LocalBinding>,
-    pub(super) variant_guards: crate::narrowing::Guards<'s>,
+    pub(super) evaluation: crate::engine::solve::EvalState<'s>,
     pub(super) never_values: HashSet<Value>,
     pub(super) global_slots: HashSet<Value>,
     pub(super) inline_functions: Vec<FuncId>,
@@ -91,6 +91,9 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             signatures,
             shapes,
         );
+        if let Some(function) = signature.source() {
+            builder.evaluation.inst = function.instance;
+        }
         let globals: Vec<_> = builder
             .shapes
             .global_bindings()
@@ -104,7 +107,6 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             Body::Initializer(statements) => statements,
             Body::Command => &[][..],
             Body::Source(function) | Body::Inline(function) => {
-                builder.frame.owner = function.instance;
                 builder
                     .shapes
                     .specialization
@@ -113,7 +115,6 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             }
             Body::Constructor(class, function) => {
                 let inputs = builder.entry.deref(ctx).arguments().collect::<Vec<_>>();
-                builder.frame.owner = function.instance;
                 let arguments = signature.params.iter().zip(&inputs);
                 for (param, &value) in arguments.clone().filter(|(p, _)| p.binds_before_defaults())
                 {
@@ -215,10 +216,10 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             entry,
             ins: IRInserter::new_at_block_end(entry),
             block: entry,
-            frame: frame::Frame::new(specialization.solved.init_inst, None),
+            frame: frame::Frame::new(None),
             handler: None,
             locals: bindings::Bindings::new(&specialization.index.locals),
-            variant_guards: Default::default(),
+            evaluation: crate::engine::solve::EvalState::new(specialization.solved.init_inst),
             never_values: HashSet::new(),
             global_slots: HashSet::new(),
             inline_functions: Vec::new(),
@@ -419,7 +420,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             loaded
         };
         let loaded = match (
-            self.variant_guards.excluded(id),
+            self.evaluation.guards.excluded(id),
             optional_parts(ctx, loaded.get_type(ctx)),
         ) {
             (Some(excluded), Some((_, states)))
@@ -479,7 +480,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             self.entry_slot(ctx, layout.slot)
         };
-        self.variant_guards.assign(id);
+        self.evaluation.guards.assign(id);
         self.locals.insert(id, layout.at(slot))?;
         Ok(slot)
     }
@@ -737,13 +738,13 @@ impl FunctionBuilder<'_, '_> {
         let no = self.new_block(ctx, "else");
         self.branch(ctx, condition, yes, no);
         self.switch_to(yes);
-        let guards = self.variant_guards.branch();
+        let guards = self.evaluation.guards.branch();
         let left = then(self, ctx)?;
         let left_end = self.block;
-        let left_guards = self.variant_guards.other_arm(guards);
+        let left_guards = self.evaluation.guards.other_arm(guards);
         self.switch_to(no);
         let right = otherwise(self, ctx)?;
-        self.variant_guards.join(
+        self.evaluation.guards.join(
             guards,
             left_guards,
             self.reachable(ctx, left_end),

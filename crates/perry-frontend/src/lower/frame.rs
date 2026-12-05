@@ -9,7 +9,6 @@ pub(super) struct PatternIterator {
 }
 
 pub(super) struct Frame<'s> {
-    pub(super) owner: InstanceId,
     pub(super) patterns: Vec<PatternIterator>,
     pub(super) this_slot: Option<Value>,
     pub(super) class_environment: Option<(crate::source::ClassId, Value)>,
@@ -18,9 +17,8 @@ pub(super) struct Frame<'s> {
 }
 
 impl<'s> Frame<'s> {
-    pub(super) fn new(owner: InstanceId, this_slot: Option<Value>) -> Self {
+    pub(super) fn new(this_slot: Option<Value>) -> Self {
         Self {
-            owner,
             this_slot,
             class_environment: None,
             patterns: Vec::new(),
@@ -76,6 +74,23 @@ impl<'s> Frame<'s> {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
+    pub(super) fn with_instance<T>(
+        &mut self,
+        ctx: &mut Context,
+        inst: InstanceId,
+        run: impl FnOnce(&mut Self, &mut Context) -> Result<T>,
+    ) -> Result<T> {
+        let mut outer = std::mem::replace(
+            &mut self.evaluation,
+            crate::engine::solve::EvalState::new(inst),
+        );
+        self.evaluation.guards = std::mem::take(&mut outer.guards);
+        let result = run(self, ctx);
+        outer.guards = std::mem::take(&mut self.evaluation.guards);
+        self.evaluation = outer;
+        result
+    }
+
     pub(super) fn with_inline_scope<T>(
         &mut self,
         ctx: &mut Context,
@@ -83,14 +98,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         this_slot: Option<Value>,
         lower: impl FnOnce(&mut Self, &mut Context) -> Result<T>,
     ) -> Result<T> {
-        let callee = Frame::new(owner, this_slot);
+        let callee = Frame::new(this_slot);
         let caller = std::mem::replace(&mut self.frame, callee);
         // The callee sees captured locals and caller guards. Writes can invalidate inherited guards.
         let bindings = self.locals.scope();
-        let guards = self.variant_guards.depth();
-        let result = lower(self, ctx);
+        let guards = self.evaluation.guards.depth();
+        let result = self.with_instance(ctx, owner, lower);
         self.locals.restore(bindings);
-        self.variant_guards.truncate(guards);
+        self.evaluation.guards.truncate(guards);
         self.frame = caller;
         result
     }

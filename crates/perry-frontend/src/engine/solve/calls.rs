@@ -570,26 +570,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(index)
     }
 
-    pub(crate) fn leaf(
-        &mut self,
-        s: &mut EvalState<'h>,
-        expr: &'h Expr,
-        argument: bool,
-    ) -> Result<Option<Ty>> {
-        match expr {
-            Expr::LocalGet(id) => return self.eval_local_get(s, *id).map(Some),
-            Expr::Undefined => return Ok(Some(Ty::VOID)),
-            Expr::Null => return Ok(Some(Ty::NULL)),
-            _ => {}
-        }
-        let literal = self.literal_type(expr);
-        Ok(if argument {
-            literal
-        } else {
-            literal.map(|ty| self.types.widened(ty))
-        })
-    }
-
     pub(super) fn eval_callable(
         &mut self,
         s: &mut EvalState<'h>,

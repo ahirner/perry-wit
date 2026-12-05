@@ -162,8 +162,8 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     /// `BigInt(value)` of a number or bigint.
-    pub(super) fn bigint_coerce(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
-        let value = self.defined_operand(ctx, expr)?;
+    pub(super) fn bigint_coerce(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+        let value = self.defined(ctx, value)?;
         Ok(match kind(ctx, value)? {
             Kind::BigInt => value,
             Kind::Number => self.intrinsic(ctx, Intrinsic::BigIntFromNumber, vec![value]),
@@ -172,8 +172,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     /// `Number(value)`.
-    pub(super) fn number_coerce(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
-        let value = self.expression(ctx, expr)?;
+    pub(super) fn number_coerce(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         let value = self.arithmetic(ctx, value);
         ensure_unsupported!(
             kind(ctx, value)? != Kind::ValueUnion,

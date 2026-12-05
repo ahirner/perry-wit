@@ -221,6 +221,18 @@ impl<'h, T> Shapes<'h, T> {
         }
     }
 
+    pub(super) fn annotate_operation(
+        &self,
+        error: Diagnostic,
+        expr: &perry_hir::Expr,
+    ) -> Diagnostic {
+        self.annotate_site(
+            error,
+            expr.byte_offset()
+                .and_then(|offset| self.hir.locations.call_span(offset)),
+        )
+    }
+
     pub(super) fn annotate_call(&self, error: Diagnostic, byte_offset: u32) -> Diagnostic {
         self.annotate_site(error, self.hir.locations.call_span(byte_offset))
     }

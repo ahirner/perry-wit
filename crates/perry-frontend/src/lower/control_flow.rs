@@ -93,7 +93,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             .map_or(done, |(_, &block)| block);
         for (case, &block) in cases.iter().zip(&blocks) {
             if let Some(test) = &case.test {
-                match self.shapes.specialization.selected(self.frame.owner, test) {
+                match self
+                    .shapes
+                    .specialization
+                    .selected(self.evaluation.inst, test)
+                {
                     Some(0) => continue,
                     Some(_) => {
                         self.jump(ctx, block);
@@ -113,12 +117,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             label,
             break_to: done,
         });
-        let guards = self.variant_guards.depth();
+        let guards = self.evaluation.guards.depth();
         let mut fallthrough = false;
         let discriminant = crate::narrowing::Guards::switch_discriminant(discriminant, cases);
         for (index, (case, &block)) in cases.iter().zip(&blocks).enumerate() {
-            self.variant_guards.truncate(guards);
-            self.variant_guards
+            self.evaluation.guards.truncate(guards);
+            self.evaluation
+                .guards
                 .switch_case(discriminant, case, cases, fallthrough);
             self.switch_to(block);
             if self.reachable(ctx, block) {
@@ -127,7 +132,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             fallthrough = self.reachable(ctx, self.block);
             self.jump(ctx, blocks.get(index + 1).copied().unwrap_or(done));
         }
-        self.variant_guards.truncate(guards);
+        self.evaluation.guards.truncate(guards);
         self.frame.controls.pop();
         self.switch_to(done);
         Ok(())
@@ -193,19 +198,19 @@ impl<'s> FunctionBuilder<'s, '_> {
             .or(rethrow_block)
             .ok_or_else(|| Diagnostic::internal("try without catch or finally"))?;
 
-        let guards = self.variant_guards.depth();
+        let guards = self.evaluation.guards.depth();
         self.with_handler(ctx, Some(first), finally, |b, ctx| b.statements(ctx, body))?;
         if !self.terminated(ctx) {
             self.statements(ctx, finally.unwrap_or_default())?;
             self.jump(ctx, join);
         }
-        self.variant_guards.truncate(guards);
+        self.evaluation.guards.truncate(guards);
 
         if let (Some(clause), Some(block)) = (catch, catch_block) {
             let exception = self.catch_exception(ctx, block);
             if let Some((id, _)) = &clause.param {
                 let binding = self.initialized_local(ctx, exception);
-                self.variant_guards.assign(*id);
+                self.evaluation.guards.assign(*id);
                 self.locals.insert(*id, binding)?;
             }
             let handler = rethrow_block.or(self.handler);
@@ -216,7 +221,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.statements(ctx, finally.unwrap_or_default())?;
                 self.jump(ctx, join);
             }
-            self.variant_guards.truncate(guards);
+            self.evaluation.guards.truncate(guards);
         }
 
         if let Some(block) = rethrow_block {
@@ -226,7 +231,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let again = self.emit_value(RaiseOp::new(ctx, exception), ctx);
                 self.propagate(ctx, again);
             }
-            self.variant_guards.truncate(guards);
+            self.evaluation.guards.truncate(guards);
         }
         self.switch_to(join);
         Ok(())
@@ -286,10 +291,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             LoopCondition::After(condition) => Some(condition),
             LoopCondition::Indices(..) => None,
         };
-        let guards = self.variant_guards.depth();
+        let guards = self.evaluation.guards.depth();
         self.invalidate_inline_writes(body, tested.into_iter().chain(update.expression));
         let emit_body = |b: &mut Self, ctx: &mut Context, next, done| {
-            let depth = b.variant_guards.depth();
+            let depth = b.evaluation.guards.depth();
             if let LoopCondition::Before(Some(test)) = condition {
                 b.assume(test, true);
             }
@@ -299,7 +304,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 break_to: done,
             });
             let lowered = b.statements(ctx, body);
-            b.variant_guards.truncate(depth);
+            b.evaluation.guards.truncate(depth);
             b.frame.controls.pop();
             lowered
         };
@@ -312,7 +317,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }),
             None => self.repeat(ctx, "source", condition, update, None, emit_body),
         };
-        self.variant_guards.truncate(guards);
+        self.evaluation.guards.truncate(guards);
         lowered
     }
 

@@ -4,7 +4,7 @@ use crate::engine::solve::{CallWrites, SiteEntry, SiteResolution};
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(in crate::lower) fn site(&self, expr: &Expr) -> Result<SiteEntry> {
-        self.shapes.specialization.site(self.frame.owner, expr)
+        self.shapes.specialization.site(self.evaluation.inst, expr)
     }
 
     pub(in crate::lower) fn erased_operand(&self, expr: &Expr) -> Result<bool> {
@@ -42,10 +42,9 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Operand> {
         let site = self.site(expr)?;
         if let Some(call) = self.named_call(expr, site) {
-            return self.emit_named_call(ctx, call).map(|(ty, value)| Operand {
-                ty: Some(ty),
-                value,
-            });
+            return self
+                .emit_named_call(ctx, call)
+                .map(|(ty, value)| Operand::new(ty, value));
         }
         let result = if let Some(conversion) = site.conversion() {
             if !conversion.reads_operand() {
@@ -62,7 +61,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.instance_value(ctx, expr, expected, site.resolution, required)
         };
 
-        if self.variant_guards.depth() != 0 {
+        if self.evaluation.guards.depth() != 0 {
             self.invalidate_call(
                 site.call_writes(Some(expr), &self.shapes.specialization.index.expressions),
             )?;
@@ -70,12 +69,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         result
     }
     pub(super) fn invalidate_call(&mut self, writes: CallWrites) -> Result<()> {
-        if self.variant_guards.depth() != 0 {
+        if self.evaluation.guards.depth() != 0 {
             let spec = &self.shapes.specialization;
             match writes {
                 CallWrites::None => {}
                 CallWrites::Invalidates(write) => {
-                    write.invalidate(&mut self.variant_guards, &spec.index.locals)
+                    write.invalidate(&mut self.evaluation.guards, &spec.index.locals)
                 }
                 CallWrites::Body(id) => {
                     if let Some(f) = self.signatures.solved.instance(id)?.source() {
@@ -84,10 +83,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                             f.instance,
                             view.body,
                             view.params.iter().filter_map(|p| p.default.as_ref()),
-                            &mut self.variant_guards,
+                            &mut self.evaluation.guards,
                         );
                     } else {
-                        self.variant_guards.reenter(&spec.index.locals);
+                        self.evaluation.guards.reenter(&spec.index.locals);
                     }
                 }
             }
@@ -104,19 +103,18 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Operand> {
         let spec = &mut self.shapes.specialization;
         if site.is_none()
-            && let Some(arm) = spec.boxed_function(self.frame.owner, expr)
+            && let Some(arm) = spec.boxed_function(self.evaluation.inst, expr)
         {
-            let value = self.boxed_function(ctx, arm, !matches!(expr, Expr::Closure { .. }))?;
-            return Ok(Operand {
-                ty: Some(Ty::DYNAMIC),
-                value: Some(value),
-            });
+            return self
+                .boxed_function(ctx, arm, !matches!(expr, Expr::Closure { .. }))
+                .map(|value| Operand::new(Ty::DYNAMIC, value))
+                .map_err(|error| self.shapes.annotate_operation(error, expr));
         }
-        if let Some(id) = spec.reference_at(self.frame.owner, expr, site)? {
+        if let Some(id) = spec.reference_at(self.evaluation.inst, expr, site)? {
             let value = self
                 .shapes
                 .specialization
-                .closure_value(self.frame.owner, id)
+                .closure_value(self.evaluation.inst, id)
                 .ok_or_else(|| unsupported_expression(expr))?;
             return self
                 .closure_value(ctx, value, expected)
@@ -128,7 +126,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let value = self
                     .local_set(ctx, *id, rhs)
                     .map_err(|e| self.shapes.annotate_local(e, *id))?;
-                self.variant_guards.assigned(*id, Some(fact), || {
+                self.evaluation.guards.assigned(*id, Some(fact), || {
                     self.shapes
                         .specialization
                         .index
@@ -144,14 +142,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             Some(site) => {
                 return self
                     .solved_value(ctx, expr, expected, site, required)
-                    .map_err(|error| match expr.byte_offset() {
-                        Some(offset) => self.shapes.annotate_call(error, offset),
-                        None => error,
-                    });
+                    .map_err(|error| self.shapes.annotate_operation(error, expr));
             }
         };
         if let Expr::Closure { func_id, .. } = expr
-            && let Some(identity) = spec.closure_value(self.frame.owner, *func_id)
+            && let Some(identity) = spec.closure_value(self.evaluation.inst, *func_id)
         {
             return self
                 .closure_value(ctx, identity, expected)
@@ -179,10 +174,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self
                 .regex_operand(ctx, regex)
                 .map(Operand::emitted)
-                .map_err(|error| match expr.byte_offset() {
-                    Some(offset) => self.shapes.annotate_call(error, offset),
-                    None => error,
-                });
+                .map_err(|error| self.shapes.annotate_operation(error, expr));
         }
         if hir_compat::global_receiver(expr) {
             let global =
@@ -190,7 +182,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.load(ctx, global).map(Operand::emitted);
         }
         if let Some((object, key)) = hir_compat::member(expr) {
-            if let Some(id) = spec.template(self.frame.owner).argument_count(expr) {
+            if let Some(id) = spec.template(self.evaluation.inst).argument_count(expr) {
                 return self.load_local(ctx, id).map(Operand::emitted);
             }
             if let (Expr::ClassRef(class), Some(property)) = (object, key.name())
@@ -242,12 +234,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 prefix,
                 ..
             } => self.property_update(ctx, object, property, op, *prefix, (get, set))?,
-            Expr::StringCoerce(object) | Expr::TemplateStringCoerce(object)
-                if let Some(id) = get =>
-            {
-                let object = self.expression(ctx, object)?;
-                Member::Accessor(self.defined(ctx, object)?, id).read(self, ctx)?
-            }
             _ => return self.source_operand(ctx, expr, expected, required),
         };
         Ok(Operand::emitted(value))
@@ -303,10 +289,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             (ObjectSpread(ty), Expr::ObjectSpread { parts }) => {
                 let value = self.object_spread(ctx, parts, expected, Some(ty))?;
-                return Ok(Operand {
-                    ty: Some(ty),
-                    value: Some(value),
-                });
+                return Ok(Operand::new(ty, value));
             }
             (BranchResult(ty) | TypedArray(ty), _) => {
                 let carrier = match expected {
@@ -333,10 +316,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .ok_or_else(|| internal!("solved call requires a call expression"))?;
                 let ty = target.result(&self.shapes.specialization.solved.state);
                 let value = self.invoke_site(ctx, target, call)?;
-                return Ok(Operand {
-                    ty: Some(ty),
-                    value,
-                });
+                return Ok(Operand::new(ty, value));
             }
             (
                 PromiseNew {

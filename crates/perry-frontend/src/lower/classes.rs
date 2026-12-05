@@ -187,54 +187,54 @@ impl<'s> FunctionBuilder<'s, '_> {
         instance: Value,
         class: &crate::source::InstanceClass<'s>,
     ) -> Result<()> {
-        let record = perry_mir::typed::<RecordType>(ctx, instance.get_type(ctx));
-        let previous = self.frame.owner;
-        self.frame.owner = class
+        let owner = class
             .initializer
             .unwrap_or(self.shapes.specialization.solved.init_inst);
-        for field in &class.declaration.fields {
-            if !field.origin.is_definition() {
-                continue;
+        self.with_instance(ctx, owner, |b, ctx| {
+            let record = perry_mir::typed::<RecordType>(ctx, instance.get_type(ctx));
+            for field in &class.declaration.fields {
+                if !field.origin.is_definition() {
+                    continue;
+                }
+                let Some(record) = record else {
+                    let key = match &field.key_expr {
+                        Some(_) => {
+                            let env = match b.frame.class_environment {
+                                Some((owner, env)) if owner.0 == class.declaration.id => env,
+                                _ => b.shared_class_environment(ctx, class.declaration.id)?,
+                            };
+                            b.json_get(ctx, env, &field.name)
+                        }
+                        None => b.string(ctx, &field.name),
+                    };
+                    let value = match &field.init {
+                        Some(init) => b.dynamic_operand(ctx, init)?,
+                        None => b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
+                    };
+                    b.define_member(
+                        ctx,
+                        instance,
+                        key,
+                        value,
+                        None,
+                        !hir_compat::private_field(field),
+                    );
+                    continue;
+                };
+                let (index, ty) = record.deref(ctx).field(&field.name).ok_or_else(|| {
+                    internal!("missing declared field {} in class layout", field.name)
+                })?;
+                let assigned = match &field.init {
+                    Some(expr) => expressions::Assigned::Expression(expr),
+                    None => expressions::Assigned::Value(
+                        b.emit_value(UndefinedOp::with_type(ctx, ty), ctx),
+                    ),
+                };
+                expressions::Member::Field(instance, &field.name, index, ty)
+                    .write(b, ctx, assigned)?;
             }
-            let Some(record) = record else {
-                let key = match &field.key_expr {
-                    Some(_) => {
-                        let env = match self.frame.class_environment {
-                            Some((owner, env)) if owner.0 == class.declaration.id => env,
-                            _ => self.shared_class_environment(ctx, class.declaration.id)?,
-                        };
-                        self.json_get(ctx, env, &field.name)
-                    }
-                    None => self.string(ctx, &field.name),
-                };
-                let value = match &field.init {
-                    Some(init) => self.dynamic_operand(ctx, init)?,
-                    None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
-                };
-                self.define_member(
-                    ctx,
-                    instance,
-                    key,
-                    value,
-                    None,
-                    !hir_compat::private_field(field),
-                );
-                continue;
-            };
-            let (index, ty) = record.deref(ctx).field(&field.name).ok_or_else(|| {
-                internal!("missing declared field {} in class layout", field.name)
-            })?;
-            let assigned = match &field.init {
-                Some(expr) => expressions::Assigned::Expression(expr),
-                None => expressions::Assigned::Value(
-                    self.emit_value(UndefinedOp::with_type(ctx, ty), ctx),
-                ),
-            };
-            expressions::Member::Field(instance, &field.name, index, ty)
-                .write(self, ctx, assigned)?;
-        }
-        self.frame.owner = previous;
-        Ok(())
+            Ok(())
+        })
     }
 
     pub(super) fn class_this(&mut self, ctx: &mut Context) -> Result<Value> {

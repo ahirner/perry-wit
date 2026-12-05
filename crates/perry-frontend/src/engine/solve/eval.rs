@@ -24,7 +24,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         ) {
             return Ok(());
         }
-        let mut s = EvalState::new(inst_id, receiver);
+        let mut s = EvalState::new(inst_id);
 
         for (p_idx, param) in view.params.iter().enumerate() {
             if let Some(default_expr) = &param.default {

@@ -405,12 +405,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
         };
         let rhs = |b: &mut Self, ctx: &mut Context| {
-            let depth = b.variant_guards.depth();
+            let depth = b.evaluation.guards.depth();
             if !matches!(op, LogicalOp::Coalesce) {
                 b.assume(left, matches!(op, LogicalOp::And));
             }
             let value = b.branch_operand(ctx, right, solved);
-            b.variant_guards.truncate(depth);
+            b.evaluation.guards.truncate(depth);
             value
         };
         match op {
@@ -468,7 +468,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         if self
             .shapes
             .specialization
-            .reference(self.frame.owner, expr)?
+            .reference(self.evaluation.inst, expr)?
             .is_some()
             || matches!(expr, Expr::Closure { .. })
         {
@@ -497,10 +497,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 lhs.get_type(ctx),
                 eval_rhs,
                 |b, ctx| {
-                    let mark = b.variant_guards.depth();
+                    let mark = b.evaluation.guards.depth();
                     b.assume(left, is_and);
                     let value = b.condition(ctx, right);
-                    b.variant_guards.truncate(mark);
+                    b.evaluation.guards.truncate(mark);
                     value
                 },
                 |_, _| Ok(lhs),

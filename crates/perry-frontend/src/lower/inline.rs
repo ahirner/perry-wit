@@ -15,10 +15,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         body: &'s [Stmt],
         exprs: impl IntoIterator<Item = &'s Expr>,
     ) {
-        if self.variant_guards.depth() != 0 {
-            let guards = &mut self.variant_guards;
+        if self.evaluation.guards.depth() != 0 {
+            let guards = &mut self.evaluation.guards;
             let specialization = &self.shapes.specialization;
-            specialization.invalidate_writes(self.frame.owner, body, exprs, guards);
+            specialization.invalidate_writes(self.evaluation.inst, body, exprs, guards);
         }
     }
 

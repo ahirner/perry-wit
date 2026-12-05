@@ -9,7 +9,7 @@ use perry_mir::{VariantNewOp, VariantPayloadOp, VariantTagOp, VariantType};
 
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn assume(&mut self, expr: &'s Expr, truth: bool) {
-        self.variant_guards.condition(expr, truth);
+        self.evaluation.guards.condition(expr, truth);
         self.invalidate_inline_writes(&[], [expr]);
     }
 
@@ -28,7 +28,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let cases = perry_mir::variant_cases(ctx, ty).to_diag(ctx)?;
         let mut possible = cases.iter().filter(|(tag, _)| {
-            self.variant_guards
+            self.evaluation
+                .guards
                 .tags(&path, Discriminant::TypeOf)
                 .all(|(guard, equal)| (tag == guard) == equal)
         });
@@ -40,7 +41,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let result = *result;
         let asserted = self
-            .variant_guards
+            .evaluation
+            .guards
             .tags(&path, Discriminant::TypeOf)
             .any(|(guard, equal)| equal && guard == tag);
         // Negative typeof guards alone do not remove null or undefined.
@@ -79,7 +81,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         for (tag, ty) in variant.deref(ctx).cases() {
             if let Some(path) = &path
                 && !self
-                    .variant_guards
+                    .evaluation
+                    .guards
                     .tags(path, Discriminant::Tag)
                     .all(|(guard, equal)| (tag == guard) == equal)
             {

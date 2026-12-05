@@ -12,6 +12,12 @@ pub(crate) trait Evaluation<'h> {
         right: Self::Value,
     ) -> Result<Self::Value>;
     fn unary(&mut self, op: UnaryOp, operand: Self::Value) -> Result<Self::Value>;
+    fn convert(
+        &mut self,
+        site: &'h Expr,
+        target: &HirType,
+        value: Self::Value,
+    ) -> Result<Self::Value>;
     fn logical_not(&mut self, expr: &'h Expr) -> Result<Self::Value>;
 
     fn intrinsic(
@@ -28,8 +34,19 @@ pub(crate) trait Evaluation<'h> {
         self.intrinsic(expr, op, inputs).map(Some)
     }
 
-    fn arithmetic(&mut self, expr: &'h Expr) -> Result<Option<Self::Value>> {
+    fn operator(&mut self, expr: &'h Expr) -> Result<Option<Self::Value>> {
         Ok(Some(match expr {
+            Expr::BigIntCoerce(operand)
+            | Expr::NumberCoerce(operand)
+            | Expr::StringCoerce(operand)
+            | Expr::TemplateStringCoerce(operand) => {
+                let value = self.operand(operand)?;
+                self.convert(
+                    expr,
+                    &perry_hir::analysis::infer_expr_type(expr, &()),
+                    value,
+                )?
+            }
             Expr::Binary {
                 op, left, right, ..
             } => {
@@ -99,6 +116,27 @@ impl<'h> Evaluation<'h> for (&mut Solver<'h, '_>, &mut EvalState<'h>) {
             op,
             expr,
         ))
+    }
+
+    fn convert(&mut self, expr: &'h Expr, target: &HirType, ty: Ty) -> Result<Ty> {
+        let (solver, s) = self;
+        if *target == HirType::String {
+            let receiver = solver.types.strip_nullish(ty).0;
+            if let Some(class) = solver.resolve_class_inst(s.inst, receiver, 0)?
+                && let Some(template) = solver.index.prototype_member(
+                    solver.state.class_insts[class].class,
+                    "toString",
+                    MemberKind::Method,
+                )
+            {
+                let target = solver.request_instance(
+                    InstanceReq::new(template, &[], Some(s.inst))
+                        .receiver(Some(Receiver::Class(class))),
+                )?;
+                solver.record_site(s.inst, expr, SiteResolution::ReadMember(target));
+            }
+        }
+        Ok(solver.types.intern_hir(solver.ctx, target, false))
     }
 
     fn logical_not(&mut self, expr: &'h Expr) -> Result<Ty> {

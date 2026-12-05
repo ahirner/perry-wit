@@ -16,11 +16,15 @@ pub(in crate::lower) struct Operand {
 }
 
 impl Operand {
-    fn emitted(value: impl Into<Option<Value>>) -> Self {
+    fn new(ty: impl Into<Option<Ty>>, value: impl Into<Option<Value>>) -> Self {
         Self {
-            ty: None,
+            ty: ty.into(),
             value: value.into(),
         }
+    }
+
+    fn emitted(value: impl Into<Option<Value>>) -> Self {
+        Self::new(None, value)
     }
 }
 
@@ -173,22 +177,38 @@ impl<'s> FunctionBuilder<'s, '_> {
             };
         }
         use crate::engine::solve::Evaluation;
-        if let Some((ty, value)) = (&mut *self, &mut *ctx).arithmetic(expr)? {
-            return Ok(Operand {
-                ty,
-                value: Some(value),
-            });
+        if let Some((ty, value)) = (&mut *self, &mut *ctx).operator(expr)? {
+            return Ok(Operand::new(ty, value));
         }
         let builtin = self.shapes.is_builtin(expr);
         if let Some((ty, value)) = (&mut *self, &mut *ctx).eval_intrinsic(expr, builtin)? {
             let value = self.narrow_value(ctx, || crate::narrowing::path(expr), value)?;
-            return Ok(Operand {
-                ty,
-                value: Some(value),
-            });
+            return Ok(Operand::new(ty, value));
         }
-        self.source_value(ctx, expr, expected, required)
-            .map(Operand::emitted)
+        match expr {
+            Expr::ScopedTemp { id, value, body } => self.with_temp(ctx, *id, value, |this, ctx| {
+                this.evaluate_operand(ctx, body, expected, required)
+            }),
+            Expr::Void(operand) => {
+                self.effect(ctx, operand)?;
+                Ok(Operand::new(
+                    Ty::VOID,
+                    self.absent_literal(ctx, false, expected)?,
+                ))
+            }
+            Expr::Sequence(parts) => {
+                let Some((last, effects)) = parts.split_last() else {
+                    return Ok(Operand::new(Ty::VOID, None));
+                };
+                for part in effects {
+                    self.effect(ctx, part)?;
+                }
+                self.evaluate_operand(ctx, last, expected, required)
+            }
+            _ => self
+                .source_value(ctx, expr, expected, required)
+                .map(Operand::emitted),
+        }
     }
 
     fn source_value(
@@ -279,12 +299,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 exclude_keys,
             } => self.object_rest(ctx, object, exclude_keys, expected)?,
             Expr::BigInt(text) => self.bigint_literal(ctx, text)?,
-            Expr::BigIntCoerce(expr) => self.bigint_coerce(ctx, expr)?,
-            Expr::NumberCoerce(expr) => self.number_coerce(ctx, expr)?,
-            Expr::StringCoerce(expr) | Expr::TemplateStringCoerce(expr) => {
-                let value = self.expression(ctx, expr)?;
-                self.display(ctx, value)?
-            }
             Expr::SymbolFor(key) => {
                 let name = self.dynamic_operand(ctx, key)?;
                 self.intern_symbol(ctx, name, true)?
@@ -315,24 +329,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::Integer(value) => self.number(ctx, *value as f64),
             Expr::Bool(value) => self.boolean(ctx, *value),
             Expr::String(text) => self.string(ctx, text),
-            Expr::ScopedTemp { id, value, body } => {
-                return self.with_temp(ctx, *id, value, |this, ctx| {
-                    this.instance_operand(ctx, body, expected, required)
-                });
-            }
-            Expr::Void(operand) => {
-                self.effect(ctx, operand)?;
-                self.absent_literal(ctx, false, expected)?
-            }
-            Expr::Sequence(parts) => {
-                let Some((last, effects)) = parts.split_last() else {
-                    return Ok(None);
-                };
-                for part in effects {
-                    self.effect(ctx, part)?;
-                }
-                return self.instance_operand(ctx, last, expected, required);
-            }
             Expr::Undefined if !required => return Ok(None),
             Expr::Call {
                 callee,
@@ -573,7 +569,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 ..
             } => self.web_method(ctx, object, method, args)?,
             _ if let Some(args) = hir_compat::super_arguments(expr) => {
-                let id = self.shapes.specialization.solved.state.instances[self.frame.owner]
+                let id = self.shapes.specialization.solved.state.instances[self.evaluation.inst]
                     .emitted_func_id;
                 let Body::Constructor(class, _) = self.signature(id)?.body else {
                     bail_internal!("super outside constructor")
@@ -838,7 +834,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             );
         }
         let result = self.assign_local(ctx, local, assigned)?;
-        self.variant_guards.assign(id);
+        self.evaluation.guards.assign(id);
         Ok(result)
     }
 
@@ -854,7 +850,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let old = self.load_local(ctx, id)?;
         let (old, new) = self.numeric_update(ctx, old, op)?;
         let stored = self.assign_local(ctx, local, new)?;
-        self.variant_guards.assign(id);
+        self.evaluation.guards.assign(id);
         Ok(if prefix { stored } else { old })
     }
 
