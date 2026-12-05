@@ -453,6 +453,15 @@ export class Buffer extends Uint8Array {
     }
     return decode(view.subarray(from, to), encoding === undefined ? "utf8" : encodingOf(encoding));
   }
+
+  toJSON(): { type: "Buffer"; data: number[] } {
+    const view: Uint8Array = this;
+    const data: number[] = [];
+    for (let index = 0; index < view.length; index++) {
+      data.push(view[index]);
+    }
+    return { type: "Buffer", data };
+  }
 }
 
 /** The module object of `import buffer from "node:buffer"`. */

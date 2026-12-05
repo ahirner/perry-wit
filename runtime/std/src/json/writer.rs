@@ -89,6 +89,14 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
                 }
             } else {
                 match tag(current) {
+                    OBJECT | VIEW if properties::inherits_to_json(current) => {
+                        // Calling the method needs guest dispatch from the serializer.
+                        perry_rt_sys::raise_static!(
+                            TYPE_ERROR,
+                            "JSON.stringify of a value with a toJSON method is not supported"
+                        );
+                        return true;
+                    }
                     VIEW if !stack.is_full() && view::write_numeric_array(text, current) => {}
                     VIEW => {
                         current = view::std_json_snapshot(view::to_json(current));

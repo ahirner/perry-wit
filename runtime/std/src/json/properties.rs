@@ -177,6 +177,26 @@ fn prototype_from_storage(value: Json, storage: Json) -> Json {
         .map_or_else(|| builtin_prototype(brand(value)), NonNull::as_ptr)
 }
 
+/// Whether the prototype chain `value` carries itself, as a class or `Uint8Array` subclass
+/// instance does, holds a `toJSON` method. JSON.stringify would call it. The walk reads only
+/// stored prototypes, so serialization links no built-in prototype lookup.
+pub(super) fn inherits_to_json(value: Json) -> bool {
+    let storage = property_storage(value, false);
+    if storage.is_null() {
+        return false;
+    }
+    let mut prototype = unsafe { pointer(storage, PROTOTYPE_OFFSET) };
+    while tag(prototype) == OBJECT {
+        if own(prototype, Key::String(b"toJSON").into())
+            .is_some_and(|member| tag(Entry::member(prototype, member).data()) == FUNCTION)
+        {
+            return true;
+        }
+        prototype = unsafe { pointer(prototype, PROTOTYPE_OFFSET) };
+    }
+    false
+}
+
 fn ancestors(value: Json) -> impl Iterator<Item = Json> {
     core::iter::successors(NonNull::new(value), |p| NonNull::new(prototype(p.as_ptr())))
         .map(NonNull::as_ptr)
