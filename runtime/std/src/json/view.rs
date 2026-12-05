@@ -388,7 +388,8 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
                         f64::from(i),
                     )))
                 }),
-                None => graph_member(storage(value, false)),
+                // SAFETY: a byte view's origin is a live `Bytes`.
+                None => graph_member((*origin.cast::<perry_rt_sys::Bytes>()).properties),
             },
             d::ARRAY | d::JSON_TUPLE => {
                 let length = array_length(value)?;
