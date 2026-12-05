@@ -281,6 +281,35 @@ fn record_uniform_field_type(ctx: &Context, rec: TypedHandle<RecordType>) -> Opt
     )
 }
 
+/// The value union of a closed record's differing field types, one per JavaScript type, with
+/// the absences of its fields.
+fn record_field_union(ctx: &Context, rec: TypedHandle<RecordType>) -> Result<TypeHandle> {
+    let fields = rec.deref(ctx).fields().to_diag(ctx)?.to_vec();
+    let mut cases: Vec<(String, Option<TypeHandle>)> = Vec::with_capacity(fields.len());
+    for &(_, ty) in &fields {
+        let present = present_type(ctx, ty);
+        let tag = perry_mir::value_tag(ctx, present).ok_or_else(|| {
+            Diagnostic::unsupported(
+                "dynamic indexing on a closed record requires fields of one type or of distinct scalar types, or use Record<string, V>",
+            )
+        })?;
+        match cases.iter().find(|(name, _)| name == tag) {
+            Some((_, payload)) => ensure_unsupported!(
+                *payload == Some(present),
+                "dynamic indexing on a closed record requires one field shape per JavaScript type"
+            ),
+            None => cases.push((tag.to_owned(), Some(present))),
+        }
+    }
+    let variants = perry_mir::VariantType::get(ctx, cases).into();
+    let union = perry_mir::ValueUnionType::get(ctx, variants).into();
+    Ok(fields.iter().fold(union, |union, &(_, ty)| {
+        absence(ctx, ty).map_or(union, |state| {
+            crate::lower::coerce::admitting(ctx, union, state)
+        })
+    }))
+}
+
 impl Yield<Value> {
     pub(super) fn into_value(self, b: &mut FunctionBuilder, ctx: &mut Context) -> Result<Value> {
         self.materialize(Ok, |[key, value]| b.pair(ctx, key, value))

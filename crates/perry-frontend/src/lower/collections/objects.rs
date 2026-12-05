@@ -24,7 +24,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(dict)
     }
 
-    /// Dynamic string indexing `rec[key]` on a closed `RecordType` when all fields share a uniform type.
+    /// Dynamic string indexing `rec[key]` on a closed `RecordType`: a dynamic property read
+    /// converted to the field type, or to the value union of differing scalar field types.
     pub(crate) fn record_dynamic_get(
         &mut self,
         ctx: &mut Context,
@@ -32,9 +33,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         key: Value,
         rec_handle: TypedHandle<RecordType>,
     ) -> Result<Value> {
-        let uniform_ty = record_uniform_field_type(ctx, rec_handle).ok_or_else(|| Diagnostic::unsupported("dynamic indexing on a closed record requires all fields to share the same type, or use Record<string, V>"))?;
-        let opt_ty =
-            crate::lower::coerce::admitting(ctx, uniform_ty, perry_mir::Absence::Undefined);
+        let field_ty = match record_uniform_field_type(ctx, rec_handle) {
+            Some(uniform) => uniform,
+            None => record_field_union(ctx, rec_handle)?,
+        };
+        let opt_ty = crate::lower::coerce::admitting(ctx, field_ty, perry_mir::Absence::Undefined);
         let value = self.dynamic_property(ctx, rec, key, None)?;
         self.fit(ctx, value, opt_ty)
     }
