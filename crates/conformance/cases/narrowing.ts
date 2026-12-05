@@ -349,6 +349,37 @@ function byteTag(value: Uint8Array | string): string {
   return "text " + value.toUpperCase();
 }
 console.log("builtin-typeof", typeof new Uint8Array(2), typeof new Date(0), byteTag(new Uint8Array(3)), byteTag("ab"));
+
+// `instanceof` of a primitive, of a class without instances and of an empty rest element.
+class Constructed {
+  value = 1;
+  read(): number {
+    return this.value;
+  }
+}
+class NeverConstructed {
+  other = 2;
+}
+function classify<T>(x: T): number {
+  if (x instanceof Constructed) {
+    return x.read();
+  } else if (x instanceof NeverConstructed) {
+    return x.other;
+  }
+  return 0;
+}
+function classifyAll(n: number, ...xs: Constructed[]): number {
+  if (xs.length === 0) {
+    return n;
+  }
+  let sum = n;
+  for (let i = 0; i < xs.length; i++) {
+    sum += classify(xs[i]);
+  }
+  return sum;
+}
+console.log("instanceof", classifyAll(1), classifyAll(2, new Constructed()), classify("text"),
+  classify(undefined), classify(5));
 interface CaptureOptions {
   capture?: boolean;
 }

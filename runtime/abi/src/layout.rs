@@ -191,6 +191,9 @@ pub mod exception {
         pub value: u64,
         pub cause: *mut u8,
         pub owner: *mut u8,
+        /// The object of the error's own properties, such as Node's `code`, or null until
+        /// the error is first read as a dynamic value.
+        pub properties: *mut u8,
     }
 
     pub const KIND: u32 = 0;

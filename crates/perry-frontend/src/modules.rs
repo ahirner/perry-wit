@@ -41,7 +41,7 @@ pub(crate) fn load<'s>(
             ast::ModuleDecl::ExportNamed(_) | ast::ModuleDecl::ExportAll(_),
         ) => true,
         _ => false,
-    });
+    }) || names_global(&initial);
     if !needs_graph {
         let mut locations = crate::hir_compat::Locations::default();
         locations.add(PathBuf::from(file), source)?;
@@ -133,8 +133,9 @@ fn local(name: &str) -> bool {
 }
 
 /// Node built-in modules implemented in TypeScript and compiled like source modules.
-const BUILTINS: [(&str, &str); 4] = [
+const BUILTINS: [(&str, &str); 5] = [
     ("node:buffer", include_str!("node/buffer.ts")),
+    ("node:events", include_str!("node/events.ts")),
     ("node:path", include_str!("node/path.ts")),
     ("node:querystring", include_str!("node/querystring.ts")),
     (
@@ -142,6 +143,40 @@ const BUILTINS: [(&str, &str); 4] = [
         include_str!("node/string_decoder.ts"),
     ),
 ];
+
+/// Web globals implemented in TypeScript. A free reference to one of [GLOBAL_NAMES] in any module
+/// reads the export of that name.
+const WEB_GLOBALS: (&str, &str) = ("web:globals", include_str!("web/globals.ts"));
+const GLOBAL_NAMES: [&str; 2] = ["Event", "EventTarget"];
+
+/// Whether `module` mentions a global name, free or not: such a module joins the graph, which binds
+/// the free references.
+fn names_global(module: &ast::Module) -> bool {
+    struct Names(bool);
+    impl Visit for Names {
+        fn visit_ident(&mut self, id: &ast::Ident) {
+            self.0 |= GLOBAL_NAMES.contains(&id.sym.as_ref());
+        }
+    }
+    let mut names = Names(false);
+    module.visit_with(&mut names);
+    names.0
+}
+
+/// The free references to global names in a resolved module whose unresolved context is `free`.
+fn free_globals(module: &ast::Module, free: SyntaxContext) -> BTreeSet<ast::Id> {
+    struct Free(SyntaxContext, BTreeSet<ast::Id>);
+    impl Visit for Free {
+        fn visit_ident(&mut self, id: &ast::Ident) {
+            if id.ctxt == self.0 && GLOBAL_NAMES.contains(&id.sym.as_ref()) {
+                self.1.insert(id.to_id());
+            }
+        }
+    }
+    let mut found = Free(free, BTreeSet::new());
+    module.visit_with(&mut found);
+    found.1
+}
 
 /// The `node:` specifier of a built-in module, imported with or without the scheme.
 fn builtin(name: &str) -> Option<&'static str> {
@@ -151,9 +186,9 @@ fn builtin(name: &str) -> Option<&'static str> {
         .find(|specifier| *specifier == name || specifier.strip_prefix("node:") == Some(name))
 }
 
-/// Relative paths and built-in modules join the flattened module graph.
+/// Relative paths, built-in modules and the globals module join the flattened module graph.
 fn in_graph(name: &str) -> bool {
-    local(name) || builtin(name).is_some()
+    local(name) || builtin(name).is_some() || name == WEB_GLOBALS.0
 }
 
 pub(crate) fn candidates(parent: &Path, name: &str) -> Result<Vec<PathBuf>> {
@@ -192,6 +227,20 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
 fn resolve(parent: &Path, name: &str, sources: &BTreeMap<String, String>) -> Result<PathBuf> {
     if let Some(specifier) = builtin(name) {
         return Ok(PathBuf::from(specifier));
+    }
+    // Built-in modules import the internals of the globals module; source modules cannot.
+    if name == WEB_GLOBALS.0 {
+        if BUILTINS
+            .iter()
+            .any(|(specifier, _)| parent == Path::new(specifier))
+        {
+            return Ok(PathBuf::from(name));
+        }
+        bail_diag!(
+            codes::UNRESOLVED_MODULE,
+            "Cannot resolve '{name}' from {}",
+            parent.display()
+        );
     }
     candidates(parent, name)?
         .into_iter()
@@ -290,6 +339,7 @@ impl<'a> Graph<'a, '_> {
         }
         BUILTINS
             .iter()
+            .chain([&WEB_GLOBALS])
             .find(|(specifier, _)| path == Path::new(specifier))
             .map(|(_, text)| *text)
             .or_else(|| {
@@ -302,10 +352,7 @@ impl<'a> Graph<'a, '_> {
     fn dependency(&mut self, parent: &Path, source: &ast::Str) -> Result<PathBuf> {
         let path = resolve(parent, &source.value.to_string_lossy(), self.sources)
             .map_err(|error| self.locations.annotate(error, source.span))?;
-        if self.loaded.contains_key(&path) {
-            return Ok(path);
-        }
-        if self.active.contains(&path) {
+        if !self.loaded.contains_key(&path) && self.active.contains(&path) {
             return Err(self.locations.annotate(
                 diag!(
                     codes::CYCLIC_IMPORT,
@@ -315,9 +362,15 @@ impl<'a> Graph<'a, '_> {
                 source.span,
             ));
         }
-        let module = parse(self.text(&path)?, &path.to_string_lossy())?;
-        let exports = self.module(&path, module)?;
-        self.loaded.insert(path.clone(), exports);
+        self.require(path)
+    }
+    /// Load the module at `path` once.
+    fn require(&mut self, path: PathBuf) -> Result<PathBuf> {
+        if !self.loaded.contains_key(&path) {
+            let module = parse(self.text(&path)?, &path.to_string_lossy())?;
+            let exports = self.module(&path, module)?;
+            self.loaded.insert(path.clone(), exports);
+        }
         Ok(path)
     }
     /// Append the statements of a module after those of the modules it evaluates, once.
@@ -399,9 +452,16 @@ impl<'a> Graph<'a, '_> {
         }
         let index = self.next;
         self.next += 1;
-        module.visit_mut_with(&mut resolver(Mark::new(), Mark::new(), true));
+        let unresolved = Mark::new();
+        module.visit_mut_with(&mut resolver(unresolved, Mark::new(), true));
+        let globals = free_globals(&module, SyntaxContext::empty().apply_mark(unresolved));
+        let globals_path = if globals.is_empty() {
+            None
+        } else {
+            Some(self.require(PathBuf::from(WEB_GLOBALS.0))?)
+        };
         let mut dependencies = HashMap::new();
-        let mut evaluated = Vec::new();
+        let mut evaluated: Vec<PathBuf> = globals_path.iter().cloned().collect();
         for item in &module.body {
             let ast::ModuleItem::ModuleDecl(declaration) = item else {
                 continue;
@@ -430,6 +490,18 @@ impl<'a> Graph<'a, '_> {
                 &self.loaded[&dependencies[&source.value]]
             })?;
         let mut items = Vec::new();
+        if let Some(path) = globals_path {
+            let exports = self
+                .loaded
+                .get(&path)
+                .ok_or_else(|| internal!("the globals module is not loaded"))?;
+            for id in globals {
+                let binding = exports
+                    .get(id.0.as_ref())
+                    .ok_or_else(|| internal!("the globals module does not export {}", id.0))?;
+                renamer.names.insert(id, binding.clone());
+            }
+        }
         for item in module.body {
             let mut item = match item {
                 ast::ModuleItem::ModuleDecl(ast::ModuleDecl::Import(import))

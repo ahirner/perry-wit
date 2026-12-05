@@ -20,6 +20,29 @@ impl<'s> Arguments<'s> {
             _ => None,
         }
     }
+
+    /// The receiver and arguments that `f.call(receiver, ...args)`, or with `apply`
+    /// `f.apply(receiver, args)`, passes to `f`: `None` for a spread receiver, or an `apply`
+    /// list that is neither absent nor one expression.
+    pub(crate) fn forwarded(self, apply: bool) -> Option<(Option<&'s Expr>, Self)> {
+        let (receiver, rest) = match self {
+            Self::Plain([receiver, rest @ ..]) => (Some(receiver), Self::Plain(rest)),
+            Self::Spread([perry_hir::CallArg::Expr(receiver), rest @ ..]) => {
+                (Some(receiver), Self::Spread(rest))
+            }
+            Self::Plain([]) | Self::Spread([]) => (None, Self::Plain(&[])),
+            Self::Spread(_) | Self::OneSpread(_) => return None,
+        };
+        Some((
+            receiver,
+            match rest {
+                _ if !apply => rest,
+                Self::Plain([] | [Expr::Undefined | Expr::Null]) => Self::Plain(&[]),
+                Self::Plain([list]) => Self::OneSpread(list),
+                _ => return None,
+            },
+        ))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -340,7 +363,7 @@ impl crate::engine::InstancePlans<'_> {
         call: SourceCall<'_>,
     ) -> Result<Option<FuncId>> {
         match (self.site(owner, call.site)?.resolution, call.callee) {
-            (Some(SiteResolution::Call(target)), _) => {
+            (Some(SiteResolution::Call(target) | SiteResolution::Forward { target, .. }), _) => {
                 target.callee().map(|f| self.targets.callee(f)).transpose()
             }
             (_, Callee::Value(expr)) => self.reference(owner, expr),

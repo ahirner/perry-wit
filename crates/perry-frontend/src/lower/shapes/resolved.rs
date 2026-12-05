@@ -29,7 +29,8 @@ impl Shapes<'_> {
     ) -> Result<(BindingType, bool)> {
         Ok(match param {
             crate::engine::NativeParam::Value(ty)
-            | crate::engine::NativeParam::Argument { ty, .. } => {
+            | crate::engine::NativeParam::Argument { ty, .. }
+            | crate::engine::NativeParam::Rest { ty, .. } => {
                 (self.resolved_binding(ty)?, ty == Ty::NEVER)
             }
             crate::engine::NativeParam::Environment(id) => (

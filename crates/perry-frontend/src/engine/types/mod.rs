@@ -299,13 +299,29 @@ impl TypeTable {
                 l.name == r.name
                     && l.optional == r.optional
                     && l.readonly == r.readonly
-                    && (l.ty == r.ty || l.ty == Ty::DYNAMIC || r.ty == Ty::DYNAMIC)
+                    && (l.ty == r.ty
+                        || l.ty == Ty::DYNAMIC
+                        || r.ty == Ty::DYNAMIC
+                        || self.is_function_set(l.ty) && self.is_function_set(r.ty))
             })
         {
-            let props = left
+            // Which function a field holds does not distinguish shapes: the field joins the
+            // identities, and a call through it dispatches over them.
+            let pairs = left
                 .iter()
-                .zip(right)
-                .map(|(l, r)| if l.ty == Ty::DYNAMIC { *l } else { *r })
+                .copied()
+                .zip(right.iter().copied())
+                .collect::<Vec<_>>();
+            let props = pairs
+                .into_iter()
+                .map(|(l, r)| match (l.ty, r.ty) {
+                    (Ty::DYNAMIC, _) => l,
+                    (_, Ty::DYNAMIC) => r,
+                    (left, right) => ObjectProp {
+                        ty: self.union(&[left, right]),
+                        ..l
+                    },
+                })
                 .collect::<Vec<_>>();
             self.object(&props, None)
         } else {
@@ -817,6 +833,17 @@ impl TypeTable {
 
     pub(crate) fn has_func(&self, ty: Ty) -> bool {
         self.func_members(&ty).next().is_some()
+    }
+
+    /// Whether `ty` is a set of function identities, possibly absent.
+    pub(crate) fn is_function_set(&self, ty: Ty) -> bool {
+        self.has_func(ty)
+            && self.alternatives(&ty).iter().all(|&member| {
+                matches!(
+                    self.kind(member),
+                    TyKind::Func(_) | TyKind::Null | TyKind::Void
+                )
+            })
     }
 
     pub(crate) fn contains_func_template(

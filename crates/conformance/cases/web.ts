@@ -1,4 +1,6 @@
-// Headers, Response and Request values, body JSON, aborted timers, Error values and settled promises.
+// Headers, Response and Request values, body JSON, aborted timers, Error values, settled promises,
+// EventTarget and node:events.
+import events, { EventEmitter, getEventListeners, getMaxListeners, listenerCount, once, setMaxListeners } from "node:events";
 import { setTimeout } from "node:timers/promises";
 
 const binary = "\x00\xff";
@@ -165,3 +167,94 @@ console.log(params.get("missing") === null, params.getAll("missing").length, new
 const linked = new URL("https://example.test/?key=a+b#anchor");
 linked.searchParams.append("key", "c d");
 console.log(linked.searchParams.getAll("key").join("|"), linked.href);
+
+// EventTarget: registration order, duplicates, `once`, removal by identity and `this`.
+const eventLog: string[] = [];
+const eventTarget = new EventTarget();
+const sharedListener = (event: Event) => { eventLog.push(`shared ${event.type}`); };
+function makeListener(n: number) {
+  return () => { eventLog.push(`made ${n}`); };
+}
+const madeOne = makeListener(1);
+eventTarget.addEventListener("x", sharedListener);
+eventTarget.addEventListener("x", sharedListener);
+eventTarget.addEventListener("x", madeOne);
+eventTarget.addEventListener("x", makeListener(2), { once: true });
+eventTarget.addEventListener("x", function (this: EventTarget, event: Event) {
+  eventLog.push(`plain ${this === eventTarget} ${event.target === eventTarget} ${event.eventPhase}`);
+});
+console.log("event-target", eventTarget.dispatchEvent(new Event("x")), eventLog.join(","));
+eventLog.splice(0);
+eventTarget.removeEventListener("x", makeListener(1));
+eventTarget.removeEventListener("x", sharedListener, true);
+eventTarget.removeEventListener("x", madeOne);
+eventTarget.dispatchEvent(new Event("x"));
+console.log("event-target-removed", eventLog.join(","));
+const cancelable = new Event("c", { cancelable: true });
+eventTarget.addEventListener("c", (event: Event) => {
+  event.preventDefault();
+  event.stopImmediatePropagation();
+});
+eventTarget.addEventListener("c", () => { eventLog.push("after stop"); });
+console.log("event-cancel", eventTarget.dispatchEvent(cancelable), cancelable.defaultPrevented,
+  eventTarget.dispatchEvent(new Event("c")), eventLog.includes("after stop"));
+try {
+  eventTarget.addEventListener("x", 1 as unknown as () => void);
+} catch (error) {
+  console.log("event-target-reject", (error as Error & { code?: string }).code, (error as Error).message);
+}
+
+// node:events: order, once, removal, counts, names, maxima and unhandled errors.
+const emitter = new EventEmitter();
+const emitted: unknown[] = [];
+const onValue = (value: unknown) => { emitted.push(value); };
+emitter.on("x", onValue);
+emitter.prependListener("x", () => { emitted.push("first"); });
+emitter.once("x", (...args: unknown[]) => { emitted.push(args.length); });
+emitter.on("2", () => { emitted.push("index"); });
+console.log("emitter", emitter.emit("x", 7, 8), emitter.emit("x", 9), emitter.emit("none"),
+  JSON.stringify(emitted), emitter.listenerCount("x"), emitter.listenerCount("x", onValue));
+console.log("emitter-names", emitter.eventNames().join(","), listenerCount(emitter, "x"),
+  events.listenerCount(emitter, "2"), getEventListeners(emitter, "x").length,
+  getEventListeners(eventTarget, "c").length);
+emitter.off("x", onValue);
+emitter.removeAllListeners("2");
+console.log("emitter-removed", emitter.listenerCount("x"), emitter.eventNames().join(","));
+const typedError = new TypeError("typed");
+for (const emit of [
+  () => new EventEmitter().emit("error"),
+  () => new EventEmitter().emit("error", "boom"),
+  () => new EventEmitter().emit("error", 42),
+  () => new EventEmitter().emit("error", typedError),
+]) {
+  try {
+    emit();
+  } catch (error) {
+    console.log("emitter-unhandled", (error as Error & { code?: string }).code, (error as Error).message,
+      error === typedError);
+  }
+}
+setMaxListeners(4, eventTarget);
+const limited = new EventEmitter().setMaxListeners(7);
+const defaultMax = events.defaultMaxListeners;
+setMaxListeners(3);
+console.log("emitter-max", getMaxListeners(eventTarget), getMaxListeners(limited),
+  new EventEmitter().getMaxListeners(), events === EventEmitter);
+setMaxListeners(defaultMax);
+for (const run of [() => setMaxListeners(-1), () => setMaxListeners(1, {} as unknown as EventEmitter), () => emitter.on("x", null as unknown as () => void)]) {
+  try {
+    run();
+  } catch (error) {
+    console.log("emitter-reject", (error as Error & { code?: string }).code, (error as Error).message);
+  }
+}
+const pending = once(emitter, "ready");
+emitter.emit("ready", "a", 1);
+console.log("emitter-once", JSON.stringify(await pending), emitter.listenerCount("error"));
+const failing = once(emitter, "later");
+emitter.emit("error", new Error("failed"));
+try {
+  await failing;
+} catch (error) {
+  console.log("emitter-once-reject", (error as Error).message, emitter.listenerCount("later"));
+}

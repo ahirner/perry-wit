@@ -7,7 +7,13 @@ pub(super) enum Fact {
     Storage(LocId),
     /// The template's function values are dynamic objects from their creation.
     Dynamic(TemplateId),
+    /// The closure template's values are compared with each other, so each evaluation allocates
+    /// an environment that identifies it, even without captures.
+    Identity(TemplateId),
 }
+
+/// The number of [Fact] kinds.
+const KINDS: usize = 4;
 
 impl Fact {
     fn key(self) -> (usize, usize) {
@@ -15,6 +21,7 @@ impl Fact {
             Self::Escape(id) => (0, id.index()),
             Self::Storage(id) => (1, id.index()),
             Self::Dynamic(id) => (2, id.index()),
+            Self::Identity(id) => (3, id.index()),
         }
     }
 }
@@ -23,10 +30,11 @@ impl Fact {
 pub(super) struct Facts {
     values: IdxVec<LocId, Ty>,
     parents: IdxVec<LocId, LocId>,
-    pub(super) dirty: [BitSet; 3],
+    pub(super) dirty: [BitSet; KINDS],
     pub(super) escaping: BitSet,
     pub(super) boxed_locals: BitSet,
     pub(super) dynamic: BitSet,
+    pub(super) identified: BitSet,
     declared: BitSet,
     pub(super) self_nested: BitSet,
 }
@@ -167,7 +175,7 @@ impl Index<LocId> for Facts {
 #[derive(Default)]
 pub(super) struct Subscriptions {
     pub(super) inputs: IdxVec<InstanceId, Vec<Fact>>,
-    readers: [Vec<Vec<InstanceId>>; 3],
+    readers: [Vec<Vec<InstanceId>>; KINDS],
 }
 
 impl Subscriptions {
@@ -197,7 +205,7 @@ impl Subscriptions {
 
     pub(super) fn affected<'a>(
         &'a self,
-        dirty: &'a [BitSet; 3],
+        dirty: &'a [BitSet; KINDS],
     ) -> impl Iterator<Item = InstanceId> + 'a {
         dirty
             .iter()

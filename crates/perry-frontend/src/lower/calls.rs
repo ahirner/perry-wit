@@ -3,8 +3,20 @@ use super::*;
 use crate::engine::solve::{CallTarget, FunctionTarget};
 use crate::lower::{builder::LocalBinding, hir_compat::RuntimeCall, inline::InlineResult};
 
-enum SpreadInput {
+/// The arguments after the implicit values: a source argument, possibly spread, or the elements
+/// of an array as the arguments from a position on.
+enum Supplied<'s> {
+    Source(&'s Expr, bool),
+    Items(usize, Value),
+}
+
+/// An argument after the implicit values.
+#[derive(Clone, Copy)]
+enum Operand<'s> {
+    Expr(&'s Expr),
+    /// A spread tuple: each field is one argument.
     Tuple(Value, usize),
+    /// A spread array: each element is one argument.
     Items(Value),
 }
 
@@ -313,7 +325,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.locals.insert(local, binding)?;
                 }
             }
-            program::Parameter::Native => bail_internal!("native argument in source function"),
+            program::Parameter::Native | program::Parameter::NativeRest => {
+                bail_internal!("native argument in source function")
+            }
         }
         Ok(())
     }
@@ -322,18 +336,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         expr: &'s Expr,
         element: Option<TypeHandle>,
-    ) -> Result<SpreadInput> {
+    ) -> Result<Operand<'s>> {
         let source = self.spread_operand(ctx, expr, element)?;
         let source = self.defined(ctx, source)?;
         if let Some(record) = perry_mir::typed::<RecordType>(ctx, source.get_type(ctx))
             && record.deref(ctx).kind() == RecordKind::Tuple
         {
-            return Ok(SpreadInput::Tuple(
+            return Ok(Operand::Tuple(
                 source,
                 record.deref(ctx).fields().to_diag(ctx)?.len(),
             ));
         }
-        Ok(SpreadInput::Items(self.spread_items(ctx, source, element)?))
+        Ok(Operand::Items(self.spread_items(ctx, source, element)?))
     }
 
     pub(super) fn invoke_site(
@@ -385,6 +399,39 @@ impl<'s> FunctionBuilder<'s, '_> {
         target.invoke(self, ctx, callable, receiver, args)
     }
 
+    /// `f.call(receiver, ...)` or `f.apply(receiver, list)` calling the known functions `f`.
+    pub(super) fn invoke_forwarded(
+        &mut self,
+        ctx: &mut Context,
+        target: CallTarget,
+        function: &'s Expr,
+        receiver: Option<&'s Expr>,
+        args: Arguments<'s>,
+    ) -> Result<Option<Value>> {
+        let callable = if target.needs_value() {
+            Some(self.expression(ctx, function)?)
+        } else {
+            self.discard_function_operand(ctx, function)?;
+            None
+        };
+        let receiver = match receiver {
+            Some(expr) if target.needs_receiver() => Some(self.expression(ctx, expr)?),
+            Some(expr) => {
+                self.effect(ctx, expr)?;
+                None
+            }
+            None if target.needs_receiver() => Some(self.absent_literal(ctx, false, None)?),
+            None => None,
+        };
+        target.invoke(
+            self,
+            ctx,
+            callable,
+            receiver,
+            CallArguments::Expressions(args),
+        )
+    }
+
     pub(super) fn invoke_arguments(
         &mut self,
         ctx: &mut Context,
@@ -393,7 +440,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         args: impl IntoIterator<Item = (&'s Expr, bool)>,
         result: Option<InlineResult>,
     ) -> Result<Option<Value>> {
-        let values = self.bind_arguments(ctx, signature, 0, implicit, args)?;
+        let values = self.bind_arguments(ctx, signature, 0, implicit, args, None)?;
         self.emit_signature_call(ctx, signature, values, result)
     }
 
@@ -404,6 +451,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         reserved: usize,
         implicit: impl Iterator<Item = Value>,
         args: impl IntoIterator<Item = (&'s Expr, bool)>,
+        items: Option<(usize, Value)>,
     ) -> Result<Vec<Value>> {
         let program::CallParameters {
             fixed,
@@ -438,40 +486,78 @@ impl<'s> FunctionBuilder<'s, '_> {
             .display_function_name(signature.name.as_ref());
         let mut argument_index = reserved + values.len();
         let mut rest_array = None;
-        for (expr, spread) in args {
-            let (tuple, count) = if spread {
-                let hint = rest_element.filter(|_| fixed.len() == 0);
-                match self.call_spread_input(ctx, expr, hint)? {
-                    SpreadInput::Tuple(value, count) => (Some(value), count),
-                    SpreadInput::Items(source) => {
-                        ensure_unsupported!(
-                            fixed.len() == 0,
-                            "spreading into fixed parameters requires a tuple"
-                        );
-                        if let Some(element) = rest_element {
-                            let array = *rest_array.get_or_insert_with(|| {
-                                self.emit_value(
-                                    ArrayNewOp::new(ctx, element, std::mem::take(&mut rest_values)),
-                                    ctx,
-                                )
-                            });
-                            let ty = array.get_type(ctx);
-                            let source = self.fit(ctx, source, ty)?;
-                            self.emit(perry_mir::ArrayExtendOp::new(ctx, array, source), ctx);
-                        }
-                        if argc {
-                            let len = self.array_length(ctx, source);
-                            variable_count = Some(match variable_count {
-                                Some(prior) => self.binary(ctx, BinaryKind::Add, prior, len),
-                                None => len,
-                            });
-                        }
-                        argument_index += 1;
-                        continue;
-                    }
+        // The source arguments, then the elements of `items` as arguments from its position on.
+        let mut args = args
+            .into_iter()
+            .map(|(expr, spread)| Supplied::Source(expr, spread))
+            .chain(items.map(|(position, source)| Supplied::Items(position, source)))
+            .peekable();
+        while let Some(argument) = args.next() {
+            let hint = rest_element.filter(|_| fixed.len() == 0);
+            let operand = match argument {
+                Supplied::Source(expr, true) => self.call_spread_input(ctx, expr, hint)?,
+                Supplied::Source(expr, false) => Operand::Expr(expr),
+                Supplied::Items(position, source) => {
+                    argument_index = position;
+                    Operand::Items(self.spread_items(ctx, source, hint)?)
                 }
-            } else {
-                (None, 1)
+            };
+            let count = match operand {
+                Operand::Expr(_) => 1,
+                Operand::Tuple(_, count) => count,
+                Operand::Items(source) => {
+                    ensure_unsupported!(
+                        fixed.len() == 0 || args.peek().is_none(),
+                        "an array spread into fixed parameters must be the last argument"
+                    );
+                    // Each fixed parameter takes the element at its position or
+                    // `undefined`, and a rest parameter the elements after them.
+                    for param in fixed.by_ref() {
+                        let offset = param
+                            .position
+                            .checked_sub(argument_index)
+                            .ok_or_else(|| internal!("a parameter before its argument"))?;
+                        let index = self.number(ctx, offset as f64);
+                        let read = ArrayGetOp::new(ctx, source, index).to_diag(ctx)?;
+                        let item = self.emit_value(read, ctx);
+                        values.push(self.fixed_value(ctx, param, item).map_err(|error| {
+                            error.with_note(format!(
+                                "in argument {} of '{callee_name}'",
+                                param.position + 1
+                            ))
+                        })?);
+                    }
+                    if let (Some(element), Some(rest)) = (rest_element, rest) {
+                        let array = *rest_array.get_or_insert_with(|| {
+                            self.emit_value(
+                                ArrayNewOp::new(ctx, element, std::mem::take(&mut rest_values)),
+                                ctx,
+                            )
+                        });
+                        // The elements the fixed parameters took.
+                        let skipped = rest.position.saturating_sub(argument_index);
+                        let tail = if skipped == 0 {
+                            source
+                        } else {
+                            let len = self.array_length(ctx, source);
+                            let start = self.number(ctx, skipped as f64);
+                            let start = self.intrinsic(ctx, Intrinsic::MathMin, vec![start, len]);
+                            self.slice_between(ctx, source, start, len, Some(element))?
+                        };
+                        let ty = array.get_type(ctx);
+                        let tail = self.fit(ctx, tail, ty)?;
+                        self.emit(perry_mir::ArrayExtendOp::new(ctx, array, tail), ctx);
+                    }
+                    if argc {
+                        let len = self.array_length(ctx, source);
+                        variable_count = Some(match variable_count {
+                            Some(prior) => self.binary(ctx, BinaryKind::Add, prior, len),
+                            None => len,
+                        });
+                    }
+                    argument_index += 1;
+                    continue;
+                }
             };
             known_count += count;
             for field in 0..count {
@@ -479,16 +565,19 @@ impl<'s> FunctionBuilder<'s, '_> {
                 argument_index += 1;
                 let param = fixed.peek().copied();
                 if param.or(rest).is_none_or(|next| index < next.position) {
-                    if tuple.is_none() {
+                    if let Operand::Expr(expr) = operand {
                         self.discard_function_operand(ctx, expr)?;
                     }
                     continue;
                 }
                 let hint =
                     param.map_or(rest_element, |p| (!p.is_never).then_some(p.binding.carrier));
-                let value = match tuple {
-                    Some(source) => self.record_field(ctx, source, &format!("_{field}"))?,
-                    None => self.expression_with(ctx, expr, hint)?,
+                let value = match operand {
+                    Operand::Tuple(source, _) => {
+                        self.record_field(ctx, source, &format!("_{field}"))?
+                    }
+                    Operand::Expr(expr) => self.expression_with(ctx, expr, hint)?,
+                    Operand::Items(_) => bail_internal!("spread elements bound one by one"),
                 };
                 let note = |error: Diagnostic| {
                     error.with_note(format!("in argument {} of '{callee_name}'", index + 1))

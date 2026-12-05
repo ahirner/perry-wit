@@ -194,6 +194,12 @@ impl Decisions<'_> {
         self.bodies.insert(owner, body);
     }
 
+    /// Whether an instance of `owner` was evaluated: a closure in a branch that no evaluation
+    /// takes has none.
+    pub(super) fn has_body(&self, owner: BodyOwner) -> bool {
+        self.bodies.contains_key(&owner)
+    }
+
     pub(super) fn site(&self, owner: BodyOwner, expr: &Expr) -> Option<SiteEntry> {
         Some(self.site_at(owner, self.expressions.index(expr)?))
     }
