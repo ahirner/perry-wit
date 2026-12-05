@@ -276,6 +276,7 @@ pub(crate) extern "C" fn std_json_own_keys(value: *mut u8) -> *mut u8 {
 
 fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
     let enumerable = matches!(keys, Keys::Enumerable | Keys::EnumerableProperties);
+    let property_keys = matches!(keys, Keys::All | Keys::EnumerableProperties);
     if !checked(value) {
         return crate::runtime::ReferenceArray::with_capacity(0);
     }
@@ -285,32 +286,13 @@ fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
             perry_rt_sys::raise_static!(TYPE_ERROR, "Reflect.ownKeys requires an object");
             return crate::runtime::ReferenceArray::with_capacity(0);
         }
-        if let Some(len) = view::indexed_length(value) {
-            let bytes = view::bytes_length(value).is_some();
-            let mut out = crate::runtime::ReferenceArray::with_capacity(len);
-            if keys != Keys::Symbols {
-                let sparse = view::native_schema(value, &[descriptor::ARRAY]).is_some();
-                for i in 0..len {
-                    let present = if kind == ARRAY {
-                        tag(object::element(value, i)) != ABSENT
-                    } else {
-                        !sparse || view::array_present(pointer(value, 8), i)
-                    };
-                    if present {
-                        out.push(index_text(i));
-                    }
-                }
-                if !enumerable && !bytes {
-                    out.push(keys::LENGTH.node());
-                }
-            }
-            if bytes {
-                push_members(&mut out, view::storage(value, false), keys);
-            }
-            return out;
-        }
+        let indexed = view::indexed_length(value);
+        // A byte view lists its stored properties after its indices; arrays and strings store
+        // none.
         let graph = if kind == VIEW {
             view::key_graph(value)
+        } else if indexed.is_some() {
+            core::ptr::null_mut()
         } else {
             properties::storage(value)
         };
@@ -319,27 +301,38 @@ fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
         } else {
             word(graph, MEMBER_COUNT)
         };
-        let mut out = crate::runtime::ReferenceArray::with_capacity(count);
-        push_members(&mut out, graph, keys);
-        out
-    }
-}
-
-/// Append the keys `keys` selects from the members of `graph`, which may be null.
-fn push_members(out: &mut crate::runtime::ReferenceArray, graph: *mut u8, keys: Keys) {
-    let enumerable = matches!(keys, Keys::Enumerable | Keys::EnumerableProperties);
-    let property_keys = matches!(keys, Keys::All | Keys::EnumerableProperties);
-    for (member, entry) in members(graph) {
-        let key = unsafe { object::key(graph, member) };
-        let flags = entry.attributes;
-        let listed = !enumerable || flags & member::ENUMERABLE != 0;
-        if flags & member::SYMBOL_KEY != 0 {
-            if listed && (keys == Keys::Symbols || property_keys) {
+        let mut out = crate::runtime::ReferenceArray::with_capacity(indexed.unwrap_or(count));
+        if let Some(len) = indexed
+            && keys != Keys::Symbols
+        {
+            let sparse = view::native_schema(value, &[descriptor::ARRAY]).is_some();
+            for i in 0..len {
+                let present = if kind == ARRAY {
+                    tag(object::element(value, i)) != ABSENT
+                } else {
+                    !sparse || view::array_present(pointer(value, 8), i)
+                };
+                if present {
+                    out.push(index_text(i));
+                }
+            }
+            if !enumerable && view::bytes_length(value).is_none() {
+                out.push(keys::LENGTH.node());
+            }
+        }
+        for (member, entry) in members(graph) {
+            let key = object::key(graph, member);
+            let flags = entry.attributes;
+            let listed = !enumerable || flags & member::ENUMERABLE != 0;
+            if flags & member::SYMBOL_KEY != 0 {
+                if listed && (keys == Keys::Symbols || property_keys) {
+                    out.push(key);
+                }
+            } else if listed && keys != Keys::Symbols && tag(entry.data()) != ABSENT {
                 out.push(key);
             }
-        } else if listed && keys != Keys::Symbols && tag(entry.data()) != ABSENT {
-            out.push(key);
         }
+        out
     }
 }
 
