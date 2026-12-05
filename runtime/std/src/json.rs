@@ -399,11 +399,9 @@ pub(crate) fn to_number(value: Json) -> Option<f64> {
         if tag(value) == BIGINT {
             perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot convert a BigInt value to a number");
         } else {
-            // ToPrimitive would call the object's own valueOf or toString.
-            perry_rt_sys::raise_static!(
-                TYPE_ERROR,
-                "Converting an object to a number is not supported"
-            );
+            // ToPrimitive would call the object's valueOf or toString, which
+            // std_json_to_number rejects the same way.
+            perry_rt_sys::raise_static!(TYPE_ERROR, "JSON value is not a number");
         }
     }
     number

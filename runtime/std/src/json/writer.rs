@@ -92,10 +92,7 @@ fn value_text<const METHODS: bool>(text: &mut Buffer, value: Json) -> bool {
                 match tag(current) {
                     OBJECT | VIEW if METHODS && properties::has_to_json_method(current) => {
                         // Calling the method needs guest dispatch from the serializer.
-                        perry_rt_sys::raise_static!(
-                            TYPE_ERROR,
-                            "JSON.stringify of a value with a toJSON method is not supported"
-                        );
+                        perry_rt_sys::raise_static!(TYPE_ERROR, "toJSON methods are not supported");
                         return true;
                     }
                     VIEW if !stack.is_full() && view::write_numeric_array(text, current) => {}

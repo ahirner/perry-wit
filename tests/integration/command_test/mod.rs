@@ -219,7 +219,7 @@ console.log(show(unmarked));
     )
     .await?;
     assert!(run.ok, "{}", run.stderr);
-    let rejected = "JSON.stringify of a value with a toJSON method is not supported";
+    let rejected = "toJSON methods are not supported";
     assert_eq!(
         run.stdout,
         format!(
