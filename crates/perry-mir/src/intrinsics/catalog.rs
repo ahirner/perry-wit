@@ -347,6 +347,8 @@ macro_rules! intrinsic_catalog {
                 JsonIsView = "std_json_is_view" [JsonIsView = "json_is_view" (Json) -> (Bool), Pure, None;];
                 JsonIsFinite = "std_json_is_finite" [JsonIsFinite = "json_is_finite" (Json) -> (Bool), Pure, None;];
                 JsonBytesNew = "std_json_bytes_new" [JsonBytesNew = "json_bytes_new" (Json, Json, Json) -> (Bytes), Throws, Conservative;];
+                JsonBytesSubarray = "std_json_bytes_subarray" [JsonBytesSubarray = "json_bytes_subarray" (Json, JsonArray) -> (Bytes), Throws, Conservative;];
+                JsonBytesSet = "std_json_bytes_set" [JsonBytesSet = "json_bytes_set" (Json, JsonArray) -> (Json), Throws, Conservative;];
                 JsonInstallPrototypes = "std_json_install_prototypes" [JsonInstallPrototypes = "json_install_prototypes" (Json, String, String) -> (Json), Effectful, Conservative;];
                 JsonEnumerableProperty = "std_json_enumerable_property" [JsonEnumerableProperty = "json_enumerable_property" (Json, Json) -> (Bool), Throws, Conservative;];
                 JsonHasPrototype = "std_json_has_prototype" [JsonHasPrototype = "json_has_prototype" (Json, Json) -> (Bool), Pure, Conservative;];

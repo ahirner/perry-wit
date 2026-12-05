@@ -441,7 +441,7 @@ fn define_element(object: Json, key: Json, element: ElementKey, desc: Json) {
         // SAFETY: a fixed ASCII prefix and a property name.
         perry_rt_sys::raise_string(TYPE_ERROR, unsafe { message.into_string() });
     } else if let Some(value) = field(b"value")
-        && let Some(number) = element_number(value)
+        && let Some(number) = to_number(value)
     {
         let bytes = unsafe { pointer(object, 8) };
         crate::bytes::std_bytes_set(bytes, f64::from(index), number);
@@ -607,7 +607,7 @@ pub(crate) extern "C" fn std_json_property_write(
         && let element @ (ElementKey::Element(_) | ElementKey::Invalid) = element_key(key, length)
     {
         // The value converts before the key is checked, so a BigInt throws at any key.
-        if let Some(number) = element_number(value)
+        if let Some(number) = to_number(value)
             && let ElementKey::Element(index) = element
         {
             let bytes = unsafe { pointer(object, 8) };

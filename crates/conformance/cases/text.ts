@@ -197,6 +197,15 @@ for (const key of ["0", "-1", "3"]) {
 }
 console.log("buffer-properties", viewed.toString("hex"), holder.view["-1"], holder.view["1.5"],
   Object.keys(viewed).join(","));
+// Inherited typed array methods called through any receiver keep its class and its bytes.
+const parent = Buffer.from([1, 2, 3]);
+const child = parent.subarray(1);
+child[0] = 9;
+holder.bytes = new Uint8Array(4);
+holder.bytes.set(child, 1);
+holder.bytes.set(JSON.parse("[7]"));
+console.log("buffer-inherited", Buffer.isBuffer(child), child.toString("hex"), parent.toString("hex"),
+  holder.bytes.subarray(-3).length, holder.bytes[0], holder.bytes[1], holder.bytes[2], holder.bytes[3]);
 console.log("buffer-encoding", Buffer.isEncoding("UTF-8"), Buffer.isEncoding(""), Buffer.alloc(2).toString("hex"));
 const unknownEncoding: string = "nope";
 try {

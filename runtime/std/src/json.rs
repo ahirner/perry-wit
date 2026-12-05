@@ -398,9 +398,9 @@ pub(crate) unsafe extern "C" fn std_json_to_number(value: *mut u8) -> f64 {
     0.0
 }
 
-/// ToNumber of a value stored into a typed array element, which rejects a BigInt as
-/// `new Uint8Array([1n])` does. `None` once the conversion has raised.
-pub(crate) fn element_number(value: Json) -> Option<f64> {
+/// ECMAScript ToNumber, which rejects a BigInt, as a typed array element or a typed array
+/// method argument does. `None` once the conversion has raised.
+pub(crate) fn to_number(value: Json) -> Option<f64> {
     let number = primitive_number(value);
     if number.is_none() {
         if tag(value) == BIGINT {
@@ -409,7 +409,7 @@ pub(crate) fn element_number(value: Json) -> Option<f64> {
             // ToPrimitive would call the object's own valueOf or toString.
             perry_rt_sys::raise_static!(
                 TYPE_ERROR,
-                "Converting an object to a typed array element is not supported"
+                "Converting an object to a number is not supported"
             );
         }
     }

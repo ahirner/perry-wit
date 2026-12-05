@@ -92,6 +92,8 @@ const BUILTINS: &[Builtin] = builtins! {
     TYPED_ARRAY, Getter("byteOffset"), 0, false, Op(BytesOffset, BytesReceiver);
     TYPED_ARRAY, Getter("byteLength"), 0, false, Op(BytesLength, BytesReceiver);
     TYPED_ARRAY, Getter("length"), 0, false, Op(BytesLength, BytesReceiver);
+    TYPED_ARRAY, Name("subarray"), 2, false, Op(JsonBytesSubarray, ReceiverPacked);
+    TYPED_ARRAY, Name("set"), 1, false, Op(JsonBytesSet, ReceiverPacked);
     "", Name("Array"), 1, true, BoxedBuiltin::Array;
     "Array", Name("isArray"), 1, false, Op(JsonIsArray, First);
     "Object", Name("freeze"), 1, false, BoxedBuiltin::Freeze;

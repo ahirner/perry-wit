@@ -116,6 +116,7 @@ declare module "node:buffer" {
   type Source = string | Uint8Array | readonly number[];
   export interface Buffer extends Uint8Array {
     toString(encoding?: string, start?: number, end?: number): string;
+    subarray(start?: number, end?: number): Buffer;
   }
   export const Buffer: {
     new (size: number): Buffer;

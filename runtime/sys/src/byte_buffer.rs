@@ -94,7 +94,16 @@ pub unsafe fn buffer_view(owner: *mut ByteBuffer, offset: u32, len: u32) -> *mut
 pub unsafe fn bytes_subview(source: *mut u8, offset: u32, len: u32) -> *mut u8 {
     unsafe {
         let source = &*source.cast::<Bytes>();
-        buffer_view(source.owner, source.offset() + offset, len)
+        let view = buffer_view(source.owner, source.offset() + offset, len);
+        // A subclass instance's view shares its prototype, as `subarray` creates one through
+        // the receiver's constructor. That constructor itself does not run.
+        if !source.properties.is_null() {
+            let prototype = crate::json::pointer(source.properties, crate::json::PROTOTYPE_OFFSET);
+            if !prototype.is_null() {
+                (*view.cast::<Bytes>()).properties = crate::json::object::new_object(prototype);
+            }
+        }
+        view
     }
 }
 
