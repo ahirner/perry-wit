@@ -925,80 +925,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.finish_result(ctx, done, label))
     }
 
-    /// Whether the function values `lhs` and `rhs`, callables with `cases`, hold the same
-    /// function with the same environment, which only the cases tagged in `shared` can. Each
-    /// evaluation of a closure allocates its own environment.
-    pub(super) fn function_equality(
-        &mut self,
-        ctx: &mut Context,
-        [lhs, rhs]: [Value; 2],
-        cases: &[(String, TypeHandle)],
-        shared: &[String],
-    ) -> Result<Value> {
-        let boolean = IntegerType::get(ctx, 1, Signedness::Signless).into();
-        let done = self.result_block(ctx, boolean);
-        for null in [true, false] {
-            if let Some(absent) = self.sentinel_test(ctx, lhs, null) {
-                let same = self
-                    .sentinel_test(ctx, rhs, null)
-                    .ok_or_else(|| internal!("function values of one type differ in absence"))?;
-                self.yield_if(ctx, done, absent, [same]);
-            }
-            if let Some(absent) = self.sentinel_test(ctx, rhs, null) {
-                let differ = self.boolean(ctx, false);
-                self.yield_if(ctx, done, absent, [differ]);
-            }
-        }
-        let (lhs, rhs) = (self.defined(ctx, lhs)?, self.defined(ctx, rhs)?);
-        let several = cases.len() > 1;
-        for (tag, payload) in cases.iter().filter(|(tag, _)| shared.contains(tag)) {
-            let next = self.callable_case(ctx, several.then_some(lhs), tag)?;
-            let differ = self.callable_case(ctx, several.then_some(rhs), tag)?;
-            let equal =
-                if perry_mir::typed::<RecordType>(ctx, present_type(ctx, *payload)).is_some() {
-                    let a = self.record_field(ctx, lhs, tag)?;
-                    let a = self.defined(ctx, a)?;
-                    let b = self.record_field(ctx, rhs, tag)?;
-                    let b = self.defined(ctx, b)?;
-                    self.compare(ctx, CompareKind::Eq, a, b)
-                } else {
-                    self.boolean(ctx, true)
-                };
-            self.emit(BrOp::new(ctx, done, vec![equal]), ctx);
-            if let Some(differ) = differ {
-                self.switch_to(differ);
-                let no = self.boolean(ctx, false);
-                self.emit(BrOp::new(ctx, done, vec![no]), ctx);
-            }
-            if let Some(next) = next {
-                self.switch_to(next);
-            }
-        }
-        if !self.terminated(ctx) {
-            // `lhs` holds a function that `rhs` cannot.
-            let differ = self.boolean(ctx, false);
-            self.emit(BrOp::new(ctx, done, vec![differ]), ctx);
-        }
-        self.switch_to(done);
-        Ok(done.deref(ctx).get_argument(0))
-    }
-
-    /// Enter the case `tag` of `callable`, a callable with several cases, returning the block
-    /// for the others. `None` for a callable with one case, which always holds it.
-    fn callable_case(
-        &mut self,
-        ctx: &mut Context,
-        callable: Option<Value>,
-        tag: &str,
-    ) -> Result<Option<Ptr<BasicBlock>>> {
-        let Some(callable) = callable else {
-            return Ok(None);
-        };
-        let present = FieldPresentOp::new(ctx, callable, tag.to_owned()).to_diag(ctx)?;
-        let test = self.emit_value(present, ctx);
-        Ok(Some(self.enter_case(ctx, test)))
-    }
-
     pub(super) fn function_value(
         &mut self,
         ctx: &mut Context,
@@ -1027,7 +953,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
-    fn sentinel_test(&mut self, ctx: &mut Context, value: Value, null: bool) -> Option<Value> {
+    pub(super) fn sentinel_test(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        null: bool,
+    ) -> Option<Value> {
         let state = absence(ctx, value.get_type(ctx))?;
         if null {
             state

@@ -5,6 +5,7 @@ mod array_layouts;
 mod arrays;
 mod callbacks;
 mod calls;
+mod compare;
 mod escape;
 mod eval;
 mod expr;

@@ -904,64 +904,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         Ok(Ty::NUMBER)
     }
-
-    /// `value instanceof C` for the class named `class`: lowering tests a built-in class by its
-    /// name and reads the binding `binding` of a source class only.
-    pub(super) fn eval_instance_of(
-        &mut self,
-        s: &mut EvalState<'h>,
-        value: &'h Expr,
-        class: &str,
-        binding: Option<&'h Expr>,
-    ) -> Result<Ty> {
-        let value = self.eval_expr(s, value)?;
-        if let Some(binding) = binding.filter(|binding| hir_compat::global_name(binding).is_none())
-        {
-            self.eval_expr(s, binding)?;
-        }
-        // As lowering decides, so that a test selects one branch: no value reaches a test of a
-        // value without type, a primitive, `null` and `undefined` are instances of nothing, an
-        // instance of a static class is an instance of exactly its class, and a plain object of
-        // no class.
-        let primitive = |kind| {
-            matches!(
-                kind,
-                TyKind::Bottom
-                    | TyKind::Never
-                    | TyKind::Void
-                    | TyKind::Null
-                    | TyKind::Number
-                    | TyKind::Int32
-                    | TyKind::Integer(_)
-                    | TyKind::NumberLiteral(_)
-                    | TyKind::String
-                    | TyKind::Literal(_)
-                    | TyKind::Boolean
-                    | TyKind::BooleanLiteral(_)
-                    | TyKind::BigInt
-            )
-        };
-        let alternatives = self.types.alternatives(&value);
-        if alternatives
-            .iter()
-            .all(|&alt| primitive(self.types.kind(alt)))
-        {
-            return Ok(self.types.boolean_literal(false));
-        }
-        let class = |c: &crate::engine::boundary::ClassInfo<'_>| c.declaration.name == class;
-        if !self.index.classes.values().any(class) {
-            return Ok(Ty::BOOLEAN);
-        }
-        Ok(match self.types.kind(value) {
-            TyKind::ClassInst(id) => {
-                let declared = self.index.class(self.class_insts[id].class);
-                self.types.boolean_literal(class(declared))
-            }
-            _ if self.types.closed_record(value).is_some() => self.types.boolean_literal(false),
-            _ => Ty::BOOLEAN,
-        })
-    }
-
     pub(super) fn class_field_loc(&self, cinst_id: ClassInstId, property: &str) -> Option<LocId> {
         let cinst = &self.class_insts[cinst_id];
         let f_idx = self
