@@ -647,31 +647,21 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return self.eval_stmts(s, if truth { then_branch } else { otherwise });
                 }
                 let branch = s.guards.branch();
-                self.assume(s, condition, true);
+                s.guards.condition(condition, true);
                 let then_flow = self.eval_stmts(s, then_branch)?;
-                let then_writes = s.guards.other_arm(branch);
-                self.assume(s, condition, false);
+                let then_arm = s.guards.other_arm(branch);
+                s.guards.condition(condition, false);
                 let else_flow = self.eval_stmts(s, otherwise)?;
                 let [then_reaches, else_reaches] =
                     [then_flow, else_flow].map(|flow| flow & FALLTHROUGH != 0);
-                if let Some(truth) = s
-                    .guards
-                    .join(branch, then_writes, then_reaches, else_reaches)
-                {
-                    self.assume(s, condition, truth);
-                    self.invalidate_writes(
-                        s,
-                        if then_reaches { then_branch } else { otherwise },
-                        [],
-                    );
-                }
+                s.guards.join(branch, then_arm, then_reaches, else_reaches);
                 return Ok(then_flow | else_flow);
             }
             Stmt::While { condition, body } => {
                 self.invalidate_writes(s, body, [condition]);
                 let depth = s.guards.depth();
                 self.eval_expr(s, condition)?;
-                self.assume(s, condition, true);
+                s.guards.condition(condition, true);
                 let flow = self.eval_stmts(s, body)?;
                 s.guards.truncate(depth);
                 return Ok(loop_exits(flow, matches!(condition, Expr::Bool(true))));
@@ -699,7 +689,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let depth = s.guards.depth();
                 if let Some(cond) = condition {
                     self.eval_expr(s, cond)?;
-                    self.assume(s, cond, true);
+                    s.guards.condition(cond, true);
                 }
                 let flow = self.eval_stmts(s, body)?;
                 s.guards.truncate(depth);
@@ -719,15 +709,21 @@ impl<'h, 'a> Solver<'h, 'a> {
                 byte_offset,
                 ..
             } => {
+                // An exception can leave the body or the handler anywhere, so the guards they
+                // establish end with them.
+                let depth = s.guards.depth();
                 let mut exits = self.eval_stmts(s, body)?;
+                s.guards.truncate(depth);
                 if let Some(catch) = catch {
-                    if let Some((id, _)) = &catch.param
-                        && let Some(lidx) = self.index.local_idx(*id)
-                    {
-                        let err_ty = self.types.named(self.ctx, "Error");
-                        self.write_local_value(s, lidx, err_ty)?;
+                    if let Some((id, _)) = &catch.param {
+                        s.guards.assign(*id);
+                        if let Some(lidx) = self.index.local_idx(*id) {
+                            let err_ty = self.types.named(self.ctx, "Error");
+                            self.write_local_value(s, lidx, err_ty)?;
+                        }
                     }
                     let caught = self.eval_stmts(s, &catch.body)?;
+                    s.guards.truncate(depth);
                     // Perry's using finalizer rethrows the completion saved by this catch.
                     if finally.is_none() || !self.hir.declarations.using_sites.contains(byte_offset)
                     {
@@ -738,6 +734,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Some(finally) => self.eval_stmts(s, finally)?,
                     None => FALLTHROUGH,
                 };
+                s.guards.truncate(depth);
                 return Ok(sequence(cleanup, exits));
             }
             Stmt::Switch {
@@ -774,7 +771,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 let mut exits = 0;
                 let mut default = false;
-                for (case, entry) in cases.iter().zip(entries) {
+                let depth = s.guards.depth();
+                for (index, (case, entry)) in cases.iter().zip(entries).enumerate() {
                     let reachable = if case.test.is_none() {
                         default = true;
                         searching
@@ -782,26 +780,28 @@ impl<'h, 'a> Solver<'h, 'a> {
                         entry
                     };
                     if reachable || exits & FALLTHROUGH != 0 {
+                        s.guards.truncate(depth);
+                        if exits & FALLTHROUGH == 0 {
+                            s.guards.switch_case(discriminant, cases, index);
+                        }
                         exits = sequence(exits | FALLTHROUGH, self.eval_stmts(s, &case.body)?);
                     }
                 }
+                s.guards.truncate(depth);
                 if searching && !default || exits & BREAK != 0 {
                     exits |= FALLTHROUGH;
                 }
                 return Ok(exits & !BREAK);
             }
             Stmt::Labeled { body, .. } => {
+                // A `break` reaches the end of the label before the guards that follow it.
+                let depth = s.guards.depth();
                 self.eval_stmt(s, body)?;
+                s.guards.truncate(depth);
             }
             _ => {}
         }
         Ok(FALLTHROUGH)
-    }
-
-    pub(super) fn assume(&self, s: &mut EvalState<'h>, condition: &'h Expr, truth: bool) {
-        s.guards.exclude_absences(condition, truth);
-        s.guards.condition(condition, truth);
-        self.invalidate_writes(s, &[], [condition]);
     }
 
     pub(super) fn finish(self, init_inst: InstanceId) -> Solved {

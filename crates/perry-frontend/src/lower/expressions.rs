@@ -863,11 +863,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         let test = self.condition(ctx, condition)?;
         let guard = crate::narrowing::DefinedGuard::of(condition);
         let arm = |b: &mut Self, ctx: &mut Context, truth, expr, opposite: &Expr| {
-            let depth = b.variant_guards.depth();
             b.variant_guards.condition(condition, truth);
-            let value = b.branch_operand(ctx, expr, solved);
-            b.variant_guards.truncate(depth);
-            let value = value?;
+            let value = b.branch_operand(ctx, expr, solved)?;
             if guard.as_ref().is_some_and(|g| g.proves(truth, expr))
                 && !matches!(opposite, Expr::Undefined)
             {
@@ -876,13 +873,24 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Ok(value)
             }
         };
-        self.choose_with(
+        let branch = self.variant_guards.branch();
+        let mut then_arm = None;
+        let value = self.choose_with(
             ctx,
             test,
-            |b, ctx| arm(b, ctx, true, then_expr, else_expr),
+            |b, ctx| {
+                let value = arm(b, ctx, true, then_expr, else_expr);
+                then_arm = Some(b.variant_guards.other_arm(branch));
+                value
+            },
             |b, ctx| arm(b, ctx, false, else_expr, then_expr),
             |ctx, values| crate::lower::coerce::result_carrier(ctx, solved, &values),
-        )
+        )?;
+        let Some(then_arm) = then_arm else {
+            bail_internal!("a conditional lowered without its then arm");
+        };
+        self.variant_guards.join(branch, then_arm, true, true);
+        Ok(value)
     }
 
     /// `await promise` in an async function.

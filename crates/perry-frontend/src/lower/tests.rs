@@ -155,6 +155,28 @@ export function run(flag: boolean): number {
             "{callback}"
         );
     }
+    // A switch case narrows its discriminant, and a call ends the narrowing of a module
+    // binding only when the callee may assign it.
+    let source = r#"type Shape = { tag: "a"; val: number } | { tag: "b"; val: string };
+let current: Shape = { tag: "a", val: 1 };
+function count(n: number): number { return n > 0 ? count(n - 1) : 0; }
+function flip(): void { current = { tag: "b", val: "x" }; }
+export function run(): number {
+  switch (current.tag) {
+    case "a": CALL; return current.val;
+    default: return current.val.length;
+  }
+}"#;
+    lower_without_foreign(
+        &mut Context::new(),
+        &source.replace("CALL", "count(1)"),
+        "calls.ts",
+    )
+    .unwrap_or_else(|error| panic!("{error}"));
+    assert_eq!(
+        rejection(&source.replace("CALL", "flip()"), "calls.ts").message(),
+        "narrow a heterogeneous variant by its tag before reading val"
+    );
 }
 
 #[test]
