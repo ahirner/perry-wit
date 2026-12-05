@@ -516,7 +516,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 let depth = s.guards.depth();
                 if matches!(op, LogicalOp::And | LogicalOp::Or) {
-                    s.guards.condition(left, *op == LogicalOp::And);
+                    s.guards
+                        .operand_condition(left, *op == LogicalOp::And, right);
                 }
                 let r = self.eval_expr(s, right)?;
                 s.guards.truncate(depth);
@@ -544,13 +545,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 let guard = DefinedGuard::of(condition);
                 let branch = s.guards.branch();
-                s.guards.condition(condition, true);
+                s.guards.operand_condition(condition, true, then_expr);
                 let mut then_ty = self.eval_expr(s, then_expr)?;
                 if guard.as_ref().is_some_and(|g| g.proves(true, then_expr)) {
                     then_ty = self.types.exclude_absences(then_ty, Absence::Undefined);
                 }
                 let then_arm = s.guards.other_arm(branch);
-                s.guards.condition(condition, false);
+                s.guards.operand_condition(condition, false, else_expr);
                 let mut else_ty = self.eval_expr(s, else_expr)?;
                 if guard.as_ref().is_some_and(|g| g.proves(false, else_expr)) {
                     else_ty = self.types.exclude_absences(else_ty, Absence::Undefined);

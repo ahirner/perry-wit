@@ -306,6 +306,22 @@ for (const key of ["text", "count", "flag", "list"]) {
   else console.log("dynamic-typeof", key, typeof value);
 }
 console.log("dynamic-member", typeof dynamicRecord.text === "string" && dynamicRecord.text.startsWith("v"));
+const aliasedRecord = dynamicRecord;
+function overwriteText(): boolean {
+  aliasedRecord.text = 7;
+  return true;
+}
+console.log("dynamic-member-write", typeof dynamicRecord.text === "string" && overwriteText() && typeof dynamicRecord.text);
+function dynamicAliasWrite(text: string): string {
+  const a = JSON.parse(text);
+  const b = a;
+  if (typeof a.x === "string") {
+    b.x = 42;
+    return typeof a.x;
+  }
+  return "none";
+}
+console.log("dynamic-alias", dynamicAliasWrite('{"x":"s"}'));
 function byteTag(value: Uint8Array | string): string {
   if (typeof value === "object") return "bytes " + value.length;
   return "text " + value.toUpperCase();
