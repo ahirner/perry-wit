@@ -37,7 +37,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             self.instance_value(ctx, expr, expected, site.resolution, required)
         };
-
+        if self.variant_guards.depth() != 0 {
+            let guards = &mut self.variant_guards;
+            let specialization = &self.shapes.specialization;
+            specialization.call_written(self.frame.owner, expr, |local| guards.assign(local));
+        }
         result.map_err(|e| self.shapes.locations.annotate_expression(e, expr))
     }
     pub(in crate::lower) fn instance_value(

@@ -2,7 +2,7 @@
 //! guards because Perry HIR carries no flow-sensitive types.
 use crate::Absence;
 use perry_hir::{
-    ir::{CompareOp, Expr, LogicalOp, UnaryOp},
+    ir::{ClassField, CompareOp, Expr, LogicalOp, SwitchCase, UnaryOp},
     types::LocalId,
 };
 
@@ -82,6 +82,23 @@ pub(crate) enum Discriminant {
 enum Fact<'s> {
     Tag(Discriminant, &'s str, bool),
     Excludes(Absence),
+}
+
+/// The `tag` of a variant literal: an object literal or a constructor call whose literal fields
+/// give `tag` a string. `fields` names the constructor's literal fields.
+fn literal_tag<'s>(
+    value: &'s Expr,
+    fields: impl FnOnce() -> Option<&'s [ClassField]>,
+) -> Option<&'s str> {
+    let tag = match value {
+        Expr::New { args, .. } => args.get(fields()?.iter().position(|f| f.name == "tag")?)?,
+        Expr::Object(fields) => &fields.iter().find(|(name, _)| name == "tag")?.1,
+        _ => return None,
+    };
+    match tag {
+        Expr::String(tag) => Some(tag),
+        _ => None,
+    }
 }
 
 struct Guard<'s> {
@@ -165,6 +182,12 @@ pub(crate) struct Branch {
     kills: usize,
 }
 
+/// What one arm of a branch leaves behind: the facts it still holds and the kills it made.
+pub(crate) struct Arm<'s> {
+    facts: Vec<Guard<'s>>,
+    kills: Vec<usize>,
+}
+
 /// The guards in effect, appended as conditions narrow and truncated when branches exit.
 /// An assignment kills the guards on its local in place, so lengths stay valid scope marks.
 #[derive(Default)]
@@ -220,8 +243,15 @@ impl<'s> Guards<'s> {
             .reduce(Absence::join)
     }
 
-    pub(crate) fn exclude_absences(&mut self, condition: &Expr, truth: bool) {
+    /// Record the tag guards and absence exclusions `condition` establishes where it evaluates
+    /// to `truth`.
+    pub(crate) fn condition(&mut self, condition: &'s Expr, truth: bool) {
         comparisons(condition, truth, &mut |op, left, right, truth| {
+            match op {
+                CompareOp::Eq => self.equality(left, right, truth),
+                CompareOp::Ne => self.equality(left, right, !truth),
+                _ => {}
+            }
             if let Some((Expr::LocalGet(local), absence, excluded_when)) =
                 absence_test(op, left, right)
                 && truth == excluded_when
@@ -234,18 +264,27 @@ impl<'s> Guards<'s> {
         });
     }
 
-    /// Record the tag guards `condition` establishes where it evaluates to `truth`.
-    pub(crate) fn condition(&mut self, condition: &'s Expr, truth: bool) {
-        comparisons(condition, truth, &mut |op, left, right, truth| match op {
-            CompareOp::Eq => self.equality(left, right, truth),
-            CompareOp::Ne => self.equality(left, right, !truth),
-            _ => {}
-        });
+    /// Record the guards of entering case `index` from the switch test rather than by falling
+    /// through: its test equals the discriminant, or for `default` no test does.
+    pub(crate) fn switch_case(
+        &mut self,
+        discriminant: &'s Expr,
+        cases: &'s [SwitchCase],
+        index: usize,
+    ) {
+        match cases.get(index).and_then(|case| case.test.as_ref()) {
+            Some(test) => self.equality(discriminant, test, true),
+            None => {
+                for test in cases.iter().filter_map(|case| case.test.as_ref()) {
+                    self.equality(discriminant, test, false);
+                }
+            }
+        }
     }
 
     /// Record that `left === right` is `equal` when one side is a tag or `typeof` of a path
     /// and the other a string.
-    pub(crate) fn equality(&mut self, left: &'s Expr, right: &'s Expr, equal: bool) {
+    fn equality(&mut self, left: &'s Expr, right: &'s Expr, equal: bool) {
         let (object, tag, discriminant) = match (left, right) {
             (
                 Expr::PropertyGet {
@@ -278,10 +317,25 @@ impl<'s> Guards<'s> {
         }
     }
 
-    /// After an assignment, `local` holds the alternative whose `discriminant` is `tag`.
-    pub(crate) fn assign_as(&mut self, local: LocalId, discriminant: Discriminant, tag: &'s str) {
+    /// After `local = value`, end its guards. The value's `typeof`, when the caller knows it,
+    /// or else the tag of a variant literal guards the local from here on. `fields` names a
+    /// constructor's literal fields.
+    pub(crate) fn assigned(
+        &mut self,
+        local: LocalId,
+        value: &'s Expr,
+        fields: impl FnOnce() -> Option<&'s [ClassField]>,
+        type_of: Option<&'s str>,
+    ) {
         self.assign(local);
-        self.push(Path::local(local), Fact::Tag(discriminant, tag, true));
+        let fact = match type_of {
+            Some(tag) => Fact::Tag(Discriminant::TypeOf, tag, true),
+            None => match literal_tag(value, fields) {
+                Some(tag) => Fact::Tag(Discriminant::Tag, tag, true),
+                None => return,
+            },
+        };
+        self.push(Path::local(local), fact);
     }
 
     pub(crate) fn branch(&self) -> Branch {
@@ -291,25 +345,35 @@ impl<'s> Guards<'s> {
         }
     }
 
-    pub(crate) fn other_arm(&mut self, branch: Branch) -> Vec<usize> {
-        self.truncate(branch.depth);
-        self.revive(branch.kills)
+    /// End the arm entered at `branch`, so the next arm starts from the guards before it.
+    pub(crate) fn other_arm(&mut self, branch: Branch) -> Arm<'s> {
+        let facts = self
+            .stack
+            .drain(branch.depth..)
+            .filter(|guard| !guard.killed)
+            .collect();
+        self.kills.retain(|&index| index < branch.depth);
+        Arm {
+            facts,
+            kills: self.revive(branch.kills),
+        }
     }
 
-    /// Keep writes from arms reaching the join. A single surviving arm retains its condition.
+    /// Merge the two arms of `branch` at their join. The kills of every arm that reaches the
+    /// join persist; when only one arm reaches it, its facts do too.
     pub(crate) fn join(
         &mut self,
         branch: Branch,
-        then_writes: Vec<usize>,
+        then: Arm<'s>,
         then_reaches: bool,
         else_reaches: bool,
-    ) -> Option<bool> {
-        self.truncate(branch.depth);
-        if !else_reaches {
-            self.revive(branch.kills);
-        }
-        if then_reaches {
-            for index in then_writes {
+    ) {
+        let otherwise = self.other_arm(branch);
+        for arm in [(&then, then_reaches), (&otherwise, else_reaches)] {
+            if !arm.1 {
+                continue;
+            }
+            for &index in &arm.0.kills {
                 if let Some(guard) = self.stack.get_mut(index)
                     && !guard.killed
                 {
@@ -318,7 +382,11 @@ impl<'s> Guards<'s> {
                 }
             }
         }
-        (then_reaches != else_reaches).then_some(then_reaches)
+        match (then_reaches, else_reaches) {
+            (true, false) => self.stack.extend(then.facts),
+            (false, true) => self.stack.extend(otherwise.facts),
+            _ => {}
+        }
     }
 
     fn revive(&mut self, mark: usize) -> Vec<usize> {

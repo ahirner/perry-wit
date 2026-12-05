@@ -123,13 +123,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         for (index, (case, &block)) in cases.iter().zip(&blocks).enumerate() {
             self.variant_guards.truncate(guards);
             if !fallthrough {
-                if let Some(test) = &case.test {
-                    self.variant_guards.equality(discriminant, test, true);
-                } else {
-                    for test in cases.iter().filter_map(|case| case.test.as_ref()) {
-                        self.variant_guards.equality(discriminant, test, false);
-                    }
-                }
+                self.variant_guards.switch_case(discriminant, cases, index);
             }
             self.switch_to(block);
             if self.reachable(ctx, block) {
@@ -206,6 +200,9 @@ impl<'s> FunctionBuilder<'s, '_> {
 
         let guards = self.variant_guards.depth();
         self.with_handler(ctx, Some(first), finally, |b, ctx| b.statements(ctx, body))?;
+        // Every copy of `finally` starts from the guards before the `try`, as an exception can
+        // leave the body anywhere.
+        self.variant_guards.truncate(guards);
         if !self.terminated(ctx) {
             self.statements(ctx, finally.unwrap_or_default())?;
             self.jump(ctx, join);
@@ -223,6 +220,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.with_handler(ctx, handler, finally, |b, ctx| {
                 b.statements(ctx, &clause.body)
             })?;
+            self.variant_guards.truncate(guards);
             if !self.terminated(ctx) {
                 self.statements(ctx, finally.unwrap_or_default())?;
                 self.jump(ctx, join);

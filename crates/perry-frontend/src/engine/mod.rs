@@ -200,6 +200,19 @@ impl<'s> Specialization<'s> {
             self.writes.locals(region, owner).for_each(&mut write);
         });
     }
+
+    /// Calls `write` with each local that the calls `owner` makes at `expr` may assign.
+    pub(crate) fn call_written(
+        &self,
+        owner: BodyOwner,
+        expr: &perry_hir::ir::Expr,
+        write: impl FnMut(perry_hir::types::LocalId),
+    ) {
+        if let Some(site) = self.instances.expressions().index(expr) {
+            self.writes.call_locals(owner, site).for_each(write);
+        }
+    }
+
     pub(crate) fn closure_value(
         &self,
         owner: BodyOwner,

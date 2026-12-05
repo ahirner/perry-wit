@@ -94,6 +94,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         s.current_span = self.hir.locations.expression_span(expr).or(previous);
         let result = self.eval_value(s, expr);
         s.current_span = previous;
+        self.invalidate_call(s, expr);
         result
     }
 
@@ -254,8 +255,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if self.index.locals.is_release(expr) {
                     return Ok(Ty::VOID);
                 }
-                s.guards.assign(*id);
                 let val_ty = self.eval_expr(s, value)?;
+                let fields = || self.index.expressions.literal(value);
+                s.guards.assigned(*id, value, fields, None);
                 if let Some(lidx) = self.index.local_idx(*id) {
                     if let Some(existing) = self.read_local_value(s.inst, lidx) {
                         let flags = self.index.locals.rows[lidx].flags;
@@ -506,7 +508,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 let depth = s.guards.depth();
                 if matches!(op, LogicalOp::And | LogicalOp::Or) {
-                    self.assume(s, left, *op == LogicalOp::And);
+                    s.guards.condition(left, *op == LogicalOp::And);
                 }
                 let r = self.eval_expr(s, right)?;
                 s.guards.truncate(depth);
@@ -534,18 +536,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 let guard = DefinedGuard::of(condition);
                 let branch = s.guards.branch();
-                self.assume(s, condition, true);
+                s.guards.condition(condition, true);
                 let mut then_ty = self.eval_expr(s, then_expr)?;
                 if guard.as_ref().is_some_and(|g| g.proves(true, then_expr)) {
                     then_ty = self.types.exclude_absences(then_ty, Absence::Undefined);
                 }
-                let then_writes = s.guards.other_arm(branch);
-                self.assume(s, condition, false);
+                let then_arm = s.guards.other_arm(branch);
+                s.guards.condition(condition, false);
                 let mut else_ty = self.eval_expr(s, else_expr)?;
                 if guard.as_ref().is_some_and(|g| g.proves(false, else_expr)) {
                     else_ty = self.types.exclude_absences(else_ty, Absence::Undefined);
                 }
-                s.guards.join(branch, then_writes, true, true);
+                s.guards.join(branch, then_arm, true, true);
                 then_ty = self.contextual_branch(then_expr, then_ty, else_ty);
                 else_ty = self.contextual_branch(else_expr, else_ty, then_ty);
                 let joined = self.types.join(then_ty, else_ty);
