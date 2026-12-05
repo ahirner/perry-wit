@@ -15,11 +15,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         body: &'s [Stmt],
         exprs: impl IntoIterator<Item = &'s Expr>,
     ) {
-        if self.evaluation.guards.depth() != 0 {
-            let guards = &mut self.evaluation.guards;
-            let specialization = &self.shapes.specialization;
-            specialization.invalidate_writes(self.evaluation.inst, body, exprs, guards);
-        }
+        let spec = &self.shapes.specialization;
+        spec.solved.state.invalidate_writes(
+            spec.index,
+            self.evaluation.inst,
+            body,
+            exprs,
+            &mut self.evaluation.guards,
+        );
     }
 
     pub(super) fn inline_body(

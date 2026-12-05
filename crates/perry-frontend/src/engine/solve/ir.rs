@@ -307,13 +307,10 @@ pub(crate) enum SiteResolution {
     ClassValue(ClassInstId, Option<super::BoxedId>),
     ClassNew(ClassInstId),
     Live(InstanceId),
-    BranchResult(Ty),
-    ObjectSpread(Ty),
+    Inferred(Ty),
     DynamicMember(Option<FunctionTarget>),
-    TypedArray(Ty),
     ZeroSizedFieldSet,
     UsingCheck,
-    CollectionNew(Ty),
     Cell(LocId),
     FoldBool(bool),
     PromiseNew {
@@ -389,7 +386,6 @@ pub(crate) enum ExportRoot {
 
 pub(crate) struct Solved<'h> {
     pub(crate) state: super::Inference<'h>,
-    pub(crate) writes: super::WriteEffects,
     pub(crate) init_inst: InstanceId,
     pub(crate) live_instances: BitSet,
     pub(crate) live_helpers: BitSet,

@@ -134,6 +134,10 @@ impl<'s> FunctionBuilder<'s, '_> {
 impl<'s> crate::engine::solve::Evaluation<'s> for (&mut FunctionBuilder<'s, '_>, &mut Context) {
     type Value = (Option<Ty>, Value);
 
+    fn state(&mut self) -> &mut EvalState<'s> {
+        &mut self.0.evaluation
+    }
+
     fn operand(&mut self, expr: &'s Expr) -> Result<Self::Value> {
         self.0.value_with_type(self.1, expr, None, false)
     }

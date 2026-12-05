@@ -63,7 +63,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 shapes::TypeName::new(self.ctx, "Map".into()),
                 &[key, values],
             );
-            self.record_site(s.inst, expr, SiteResolution::BranchResult(map));
+            self.record_site(s.inst, expr, SiteResolution::Inferred(map));
             return Ok(Some(map));
         }
 

@@ -460,7 +460,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 let res = builtins::logical_result(self.types, *op, l, r);
                 let res = self.escaping_type(s.inst, res);
-                self.record_site(s.inst, expr, SiteResolution::BranchResult(res));
+                self.record_site(s.inst, expr, SiteResolution::Inferred(res));
                 self.record_coercion(s.inst, left, l, res);
                 self.record_coercion(s.inst, right, r, res);
                 Ok(res)
@@ -477,24 +477,23 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return self.eval_expr(s, if truth { then_expr } else { else_expr });
                 }
                 let guard = DefinedGuard::of(condition);
-                let branch = s.guards.branch();
-                self.assume(s, condition, true);
-                let mut then_ty = self.eval_expr(s, then_expr)?;
-                if guard.as_ref().is_some_and(|g| g.proves(true, then_expr)) {
-                    then_ty = self.types.exclude_absences(then_ty, Absence::Undefined);
-                }
-                let then_writes = s.guards.other_arm(branch);
-                self.assume(s, condition, false);
-                let mut else_ty = self.eval_expr(s, else_expr)?;
-                if guard.as_ref().is_some_and(|g| g.proves(false, else_expr)) {
-                    else_ty = self.types.exclude_absences(else_ty, Absence::Undefined);
-                }
-                s.guards.join(branch, then_writes, true, true);
+                let arm = |this: &mut (&mut Self, &mut EvalState<'h>), truth, value: &'h Expr| {
+                    this.0.assume(this.1, condition, truth);
+                    let mut ty = this.0.eval_expr(this.1, value)?;
+                    if guard.as_ref().is_some_and(|g| g.proves(truth, value)) {
+                        ty = this.0.types.exclude_absences(ty, Absence::Undefined);
+                    }
+                    Ok((ty, true))
+                };
+                let [mut then_ty, mut else_ty] = (&mut *self, &mut *s).branches(
+                    |this| arm(this, true, then_expr),
+                    |this| arm(this, false, else_expr),
+                )?;
                 then_ty = self.contextual_branch(then_expr, then_ty, else_ty);
                 else_ty = self.contextual_branch(else_expr, else_ty, then_ty);
                 let joined = self.types.join(then_ty, else_ty);
                 let joined = self.escaping_type(s.inst, joined);
-                self.record_site(s.inst, expr, SiteResolution::BranchResult(joined));
+                self.record_site(s.inst, expr, SiteResolution::Inferred(joined));
                 self.record_coercion(s.inst, then_expr, then_ty, joined);
                 self.record_coercion(s.inst, else_expr, else_ty, joined);
                 Ok(joined)
@@ -546,7 +545,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             Expr::ObjectSpread { parts } => {
                 let ty = self.eval_object_spread(s, parts)?;
-                self.record_site(s.inst, expr, SiteResolution::ObjectSpread(ty));
+                self.record_site(s.inst, expr, SiteResolution::Inferred(ty));
                 Ok(ty)
             }
             Expr::ObjectRest {
@@ -809,7 +808,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::ObjectFreeze(value) => {
                 if matches!(value.as_ref(), Expr::Array(items, _) if items.is_empty()) {
                     let array = self.types.array(Ty::DYNAMIC);
-                    self.record_site(s.inst, value, SiteResolution::TypedArray(array));
+                    self.record_site(s.inst, value, SiteResolution::Inferred(array));
                     return Ok(array);
                 }
                 self.eval_coerced(s, value, Ty::DYNAMIC)

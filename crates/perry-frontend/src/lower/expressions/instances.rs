@@ -11,18 +11,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.site(expr)?.erased)
     }
 
-    pub(in crate::lower) fn instance_operand(
-        &mut self,
-        ctx: &mut Context,
-        expr: &'s Expr,
-        expected: Option<TypeHandle>,
-        required: bool,
-    ) -> Result<Option<Value>> {
-        self.evaluate_operand(ctx, expr, expected, required)
-            .map(|operand| operand.value)
-    }
-
-    pub(super) fn evaluate_operand(
+    pub(in crate::lower) fn evaluate_operand(
         &mut self,
         ctx: &mut Context,
         expr: &'s Expr,
@@ -69,28 +58,19 @@ impl<'s> FunctionBuilder<'s, '_> {
         result
     }
     pub(super) fn invalidate_call(&mut self, writes: CallWrites) -> Result<()> {
-        if self.evaluation.guards.depth() != 0 {
-            let spec = &self.shapes.specialization;
-            match writes {
-                CallWrites::None => {}
-                CallWrites::Invalidates(write) => {
-                    write.invalidate(&mut self.evaluation.guards, &spec.index.locals)
-                }
-                CallWrites::Body(id) => {
-                    if let Some(f) = self.signatures.solved.instance(id)?.source() {
-                        let view = spec.template(f.instance);
-                        spec.invalidate_writes(
-                            f.instance,
-                            view.body,
-                            view.params.iter().filter_map(|p| p.default.as_ref()),
-                            &mut self.evaluation.guards,
-                        );
-                    } else {
-                        self.evaluation.guards.reenter(&spec.index.locals);
-                    }
-                }
-            }
+        if self.evaluation.guards.depth() == 0 {
+            return Ok(());
         }
+        let writes = match writes {
+            CallWrites::Body(id) if self.signatures.solved.instance(id)?.source().is_none() => {
+                CallWrites::Invalidates(crate::engine::solve::Write::Reentry)
+            }
+            other => other,
+        };
+        let spec = &self.shapes.specialization;
+        spec.solved
+            .state
+            .invalidate_call(spec.index, writes, &mut self.evaluation.guards);
         Ok(())
     }
     pub(in crate::lower) fn instance_value(
@@ -122,6 +102,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         use SiteResolution::*;
         let (get, set) = match site {
+            Some(Inferred(ty)) => {
+                return self
+                    .source_operand(ctx, expr, Some(ty), expected, required)
+                    .map_err(|error| self.shapes.annotate_operation(error, expr));
+            }
             Some(Assignment(fact)) if let Expr::LocalSet(id, rhs) = expr => {
                 let value = self
                     .local_set(ctx, *id, rhs)
@@ -154,7 +139,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         match spec.index.expressions.wit_member(expr) {
             Some(crate::wit::BoundMember::Absent) => {
-                return self.source_operand(ctx, &Expr::Undefined, expected, required);
+                return self.source_operand(ctx, &Expr::Undefined, None, expected, required);
             }
             Some(crate::wit::BoundMember::Static(id)) => {
                 let (args, _) = hir_compat::call_arguments(expr)
@@ -234,7 +219,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 prefix,
                 ..
             } => self.property_update(ctx, object, property, op, *prefix, (get, set))?,
-            _ => return self.source_operand(ctx, expr, expected, required),
+            _ => return self.source_operand(ctx, expr, None, expected, required),
         };
         Ok(Operand::emitted(value))
     }
@@ -287,26 +272,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 home
             }
-            (ObjectSpread(ty), Expr::ObjectSpread { parts }) => {
-                let value = self.object_spread(ctx, parts, expected, Some(ty))?;
-                return Ok(Operand::new(ty, value));
-            }
-            (BranchResult(ty) | TypedArray(ty), _) => {
-                let carrier = match expected {
-                    Some(ty)
-                        if matches!(
-                            Kind::of(ctx, present_type(ctx, ty)),
-                            Some(Kind::Record | Kind::Variant | Kind::ValueUnion | Kind::Array)
-                        ) =>
-                    {
-                        ty
-                    }
-                    _ => self.shapes.resolved_binding(ty)?.carrier,
-                };
-                let mut operand = self.source_operand(ctx, expr, Some(carrier), required)?;
-                operand.ty = Some(ty);
-                return Ok(operand);
-            }
             (Call(_), Expr::NewDynamic { callee, args, .. }) => {
                 let callee = self.dynamic_operand(ctx, callee)?;
                 self.invoke_constructor(ctx, callee, None, Arguments::Plain(args))?
@@ -326,12 +291,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 },
                 Expr::New { args, .. },
             ) => self.new_promise(ctx, value_loc, executor, args)?,
-            (CollectionNew(ty), _) => {
-                let carrier = self.shapes.resolved_binding(ty)?.carrier;
-                let mut operand = self.source_operand(ctx, expr, Some(carrier), required)?;
-                operand.ty = Some(ty);
-                return Ok(operand);
-            }
             (PromiseReaction { helper, .. }, Expr::Call { callee, args, .. })
                 if let Some((receiver, _)) = hir_compat::member(callee) =>
             {

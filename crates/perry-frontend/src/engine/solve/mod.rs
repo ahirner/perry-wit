@@ -8,7 +8,7 @@ mod calls;
 mod escape;
 mod eval;
 mod evaluation;
-pub(crate) use evaluation::Evaluation;
+pub(crate) use evaluation::{Evaluation, statements};
 mod expr;
 mod facts;
 mod instances;
@@ -42,7 +42,7 @@ use perry_hir::{
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
 use std::collections::HashMap;
-pub(crate) use writes::{CallWrites, WriteEffects};
+pub(crate) use writes::{CallWrites, Write};
 
 const INSTANCE_BUDGET: u16 = 256;
 
@@ -225,7 +225,6 @@ pub(super) fn solve<'h, 'r: 'h>(
     let live_instances = solver.live_instances(|id| {
         live_helpers.insert(id.index());
     });
-    let writes = solver.write_effects(&live_instances);
     state.facts.freeze();
     for (instance, sites) in state.inst_sites.as_mut_slice().iter_mut().enumerate() {
         if !live_instances.contains(instance) {
@@ -238,7 +237,6 @@ pub(super) fn solve<'h, 'r: 'h>(
             init_inst,
             live_instances,
             live_helpers,
-            writes,
         },
         resources,
         exports,
@@ -444,7 +442,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Some(
                 SiteResolution::Cell(loc) | SiteResolution::PromiseReaction { result: loc, .. },
             ) => loc,
-            Some(SiteResolution::TypedArray(ty))
+            Some(SiteResolution::Inferred(ty))
                 if let TyKind::Cell { loc, .. } = self.types.kind(ty) =>
             {
                 loc
@@ -457,7 +455,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn alloc_expr_cell(&mut self, inst: InstanceId, expr: &Expr, kind: CellKind) -> Result<Ty> {
         let (site, loc, cell) = self.storage_site(inst, expr, kind)?;
         site.resolution = Some(if kind.is_array() {
-            SiteResolution::TypedArray(cell)
+            SiteResolution::Inferred(cell)
         } else {
             SiteResolution::Cell(loc)
         });

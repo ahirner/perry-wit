@@ -224,7 +224,6 @@ span_type!(
     EnvFieldSpan,
     CaptureSpan,
     ActivationSpan,
-    WriteSpan,
 );
 
 impl IdxVec<LocId, Ty> {

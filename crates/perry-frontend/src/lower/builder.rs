@@ -738,18 +738,18 @@ impl FunctionBuilder<'_, '_> {
         let no = self.new_block(ctx, "else");
         self.branch(ctx, condition, yes, no);
         self.switch_to(yes);
-        let guards = self.evaluation.guards.branch();
-        let left = then(self, ctx)?;
-        let left_end = self.block;
-        let left_guards = self.evaluation.guards.other_arm(guards);
-        self.switch_to(no);
-        let right = otherwise(self, ctx)?;
-        self.evaluation.guards.join(
-            guards,
-            left_guards,
-            self.reachable(ctx, left_end),
-            self.reachable(ctx, self.block),
-        );
+        use crate::engine::solve::Evaluation;
+        let [(left_end, left), (_, right)] = (&mut *self, &mut *ctx).branches(
+            |(b, ctx)| {
+                let value = then(b, ctx)?;
+                Ok(((b.block, value), b.reachable(ctx, b.block)))
+            },
+            |(b, ctx)| {
+                b.switch_to(no);
+                let value = otherwise(b, ctx)?;
+                Ok(((b.block, value), b.reachable(ctx, b.block)))
+            },
+        )?;
         let ty = result_type(ctx, [left, right]);
         let branches = [(left_end, left), (self.block, right)];
         let join = self.result_block(ctx, ty);

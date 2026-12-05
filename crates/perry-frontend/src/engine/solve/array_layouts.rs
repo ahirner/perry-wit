@@ -52,7 +52,7 @@ impl Solver<'_, '_> {
         element: Ty,
     ) -> Result<Ty> {
         let (site, loc, array) = self.storage_site(inst, expr, CellKind::Array)?;
-        site.resolution = Some(SiteResolution::TypedArray(array));
+        site.resolution = Some(SiteResolution::Inferred(array));
         self.write_loc(loc, element);
         self.state
             .arrays

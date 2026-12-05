@@ -290,12 +290,16 @@ impl<'h> Locals<'h> {
         }
     }
 
-    pub(crate) fn element<'a>(&self, statements: &'a [Stmt]) -> Option<(Element<'h>, &'a [Stmt])> {
-        let [Stmt::Let { id, .. }, Stmt::If { condition, .. }, rest @ ..] = statements else {
+    pub(crate) fn take_element(&self, first: &Stmt, rest: &mut &[Stmt]) -> Option<Element<'h>> {
+        let (Stmt::Let { id, .. }, [Stmt::If { condition, .. }, tail @ ..]) = (first, *rest) else {
             return None;
         };
         let element = self.bound_element(*id)?;
-        std::ptr::eq(condition, element.condition).then_some((*element, rest))
+        if !std::ptr::eq(condition, element.condition) {
+            return None;
+        }
+        *rest = tail;
+        Some(*element)
     }
 
     fn bound_element(&self, id: LocalId) -> Option<&Element<'h>> {

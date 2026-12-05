@@ -41,13 +41,60 @@ impl<'s> FunctionBuilder<'s, '_> {
         expr: &'s Expr,
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
-        match self.instance_operand(ctx, expr, expected, true)? {
+        match self.evaluate_operand(ctx, expr, expected, true)?.value {
             Some(value) => Ok(value),
             None => self.absent_literal(ctx, false, expected),
         }
     }
 
     pub(super) fn source_operand(
+        &mut self,
+        ctx: &mut Context,
+        expr: &'s Expr,
+        inferred: Option<Ty>,
+        expected: Option<TypeHandle>,
+        required: bool,
+    ) -> Result<Operand> {
+        if let Expr::ObjectSpread { parts } = expr {
+            return Ok(Operand::new(
+                inferred,
+                self.object_spread(ctx, parts, expected, inferred)?,
+            ));
+        }
+        if let Some(constructor) = crate::source::constructors::collection(expr) {
+            let ty = if constructor.types.is_empty() {
+                inferred
+            } else {
+                Some(self.evaluate_fact(ctx, |solver, state| {
+                    solver.declared_collection(state.inst, &constructor)
+                })?)
+            };
+            let hint = match ty {
+                Some(ty) => Some(self.shapes.resolved_binding(ty)?.carrier),
+                None => expected,
+            };
+            let value = self.new_collection(ctx, constructor.kind, constructor.init, hint)?;
+            return Ok(Operand::new(ty, value));
+        }
+        let expected = match (inferred, expected) {
+            (Some(ty), hint)
+                if !hint.is_some_and(|hint| {
+                    matches!(
+                        Kind::of(ctx, present_type(ctx, hint)),
+                        Some(Kind::Record | Kind::Variant | Kind::ValueUnion | Kind::Array)
+                    )
+                }) =>
+            {
+                Some(self.shapes.resolved_binding(ty)?.carrier)
+            }
+            _ => expected,
+        };
+        let mut operand = self.emit_operand(ctx, expr, expected, required)?;
+        operand.ty = inferred.or(operand.ty);
+        Ok(operand)
+    }
+
+    fn emit_operand(
         &mut self,
         ctx: &mut Context,
         expr: &'s Expr,
@@ -293,7 +340,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.freeze(ctx, value)?;
                 value
             }
-            Expr::ObjectSpread { parts } => self.object_spread(ctx, parts, expected, None)?,
             Expr::ObjectRest {
                 object,
                 exclude_keys,

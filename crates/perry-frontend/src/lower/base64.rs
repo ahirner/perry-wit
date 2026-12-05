@@ -8,7 +8,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Some(expr) => Some(self.dynamic_operand(ctx, expr)?),
         };
         for extra in args.iter().skip(1) {
-            self.instance_operand(ctx, extra, None, false)?;
+            self.effect(ctx, extra)?;
         }
         Ok(options)
     }

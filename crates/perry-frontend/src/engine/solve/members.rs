@@ -287,6 +287,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ty)
     }
 
+    pub(crate) fn declared_collection(
+        &mut self,
+        inst: InstanceId,
+        constructor: &crate::source::Constructor<'h>,
+    ) -> Result<Ty> {
+        let parameters = self.eval_type_args(inst, constructor.types);
+        let base = shapes::TypeName::new(self.ctx, constructor.kind.name().into());
+        let bound = self.types.generic(base, &parameters);
+        self.instantiate_annotated_class(bound, 0, Some(inst))
+    }
+
     pub(super) fn eval_collection_constructor(
         &mut self,
         s: &mut EvalState<'h>,
@@ -296,14 +307,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         let is_map = constructor.kind == crate::source::CollectionKind::Map;
         let init = constructor.init;
         let input = init.map(|e| self.eval_expr(s, e)).transpose()?;
-        let base = shapes::TypeName::new(self.ctx, constructor.kind.name().into());
         if !constructor.types.is_empty() {
-            let parameters = self.eval_type_args(s.inst, constructor.types);
-            let bound = self.types.generic(base, &parameters);
-            let ty = self.instantiate_annotated_class(bound, 0, Some(s.inst))?;
-            self.record_site(s.inst, expr, SiteResolution::CollectionNew(ty));
-            return Ok(ty);
+            return self.declared_collection(s.inst, &constructor);
         }
+        let base = shapes::TypeName::new(self.ctx, constructor.kind.name().into());
         if input == Some(Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
         }
@@ -340,7 +347,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let ty = self
             .types
             .generic(base, &parameters[..if is_map { 2 } else { 1 }]);
-        self.record_site(s.inst, expr, SiteResolution::CollectionNew(ty));
+        self.record_site(s.inst, expr, SiteResolution::Inferred(ty));
         Ok(ty)
     }
 

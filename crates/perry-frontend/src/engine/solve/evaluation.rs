@@ -1,8 +1,41 @@
 use super::*;
 use perry_hir::ir::{BinaryOp, UnaryOp};
 
+pub(crate) fn statements<'h>(
+    locals: &hir_compat::Locals<'h>,
+    mut body: &'h [Stmt],
+    mut evaluate: impl FnMut(&'h Stmt, Option<hir_compat::Element<'h>>) -> Result<u8>,
+) -> Result<u8> {
+    use crate::completion::{FALLTHROUGH, sequence};
+    let mut exits = FALLTHROUGH;
+    while exits & FALLTHROUGH != 0
+        && let Some(statement) = body.split_off_first()
+    {
+        let element = locals.take_element(statement, &mut body);
+        exits = sequence(exits, evaluate(statement, element)?);
+    }
+    Ok(exits)
+}
+
 pub(crate) trait Evaluation<'h> {
     type Value;
+
+    fn state(&mut self) -> &mut EvalState<'h>;
+
+    fn branches<T>(
+        &mut self,
+        yes: impl FnOnce(&mut Self) -> Result<(T, bool)>,
+        no: impl FnOnce(&mut Self) -> Result<(T, bool)>,
+    ) -> Result<[T; 2]> {
+        let start = self.state().guards.branch();
+        let (left, left_reaches) = yes(self)?;
+        let writes = self.state().guards.other_arm(start);
+        let (right, right_reaches) = no(self)?;
+        self.state()
+            .guards
+            .join(start, writes, left_reaches, right_reaches);
+        Ok([left, right])
+    }
 
     fn operand(&mut self, expr: &'h Expr) -> Result<Self::Value>;
     fn binary(
@@ -69,6 +102,10 @@ pub(crate) trait Evaluation<'h> {
 
 impl<'h> Evaluation<'h> for (&mut Solver<'h, '_>, &mut EvalState<'h>) {
     type Value = Ty;
+
+    fn state(&mut self) -> &mut EvalState<'h> {
+        self.1
+    }
 
     fn operand(&mut self, expr: &'h Expr) -> Result<Ty> {
         self.0.eval_expr(self.1, expr)

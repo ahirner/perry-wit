@@ -178,23 +178,6 @@ impl<'s> Specialization<'s> {
         })
     }
 
-    /// End guards invalidated by a region and its callees.
-    pub(crate) fn invalidate_writes<'t>(
-        &self,
-        owner: InstanceId,
-        body: &[perry_hir::ir::Stmt],
-        tests: impl IntoIterator<Item = &'t perry_hir::ir::Expr>,
-        guards: &mut crate::narrowing::Guards,
-    ) {
-        let expressions = &self.index.expressions;
-        self.index
-            .regions
-            .of(expressions, body, tests, &mut |region| {
-                for write in self.solved.writes.locals(region, owner) {
-                    write.invalidate(guards, &self.index.locals);
-                }
-            });
-    }
     pub(crate) fn capture_conversion(
         &self,
         types: &TypeTable,

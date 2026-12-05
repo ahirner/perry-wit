@@ -19,69 +19,73 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .map_err(|error| self.shapes.annotate_local(error, *id))?;
             }
         }
-        let mut rest = statements;
         let mut loop_cells = Vec::new();
-        while let Some((first, tail)) = rest.split_first() {
-            // Statements after a completed return or throw are dead, as the solver left them.
-            if !self.reachable(ctx, self.block) {
-                break;
-            }
-            rest = match self.shapes.specialization.index.locals.element(rest) {
-                Some((element, rest)) => {
-                    let element_ty = self
-                        .declared_local(ctx, self.local_storage(element.id), element.id)?
-                        .0
-                        .carrier;
-                    let element_ty = crate::lower::coerce::admitting(
-                        ctx,
-                        element_ty,
-                        perry_mir::Absence::Undefined,
-                    );
-                    let done = self.condition(ctx, element.condition)?;
-                    let available = self.choose(
-                        ctx,
-                        done.get_type(ctx),
-                        done,
-                        |b, ctx| Ok(b.boolean(ctx, false)),
-                        |b, ctx| match element.available {
-                            hir_compat::Availability::Test(test) => b.condition(ctx, test),
-                            hir_compat::Availability::Known(value) => Ok(b.boolean(ctx, value)),
-                        },
-                    )?;
-                    let value = self.choose(
-                        ctx,
-                        element_ty,
-                        available,
-                        |b, ctx| {
-                            let value = b.expression_with(ctx, element.value, Some(element_ty))?;
-                            if let Some(advance) = element.advance {
-                                b.effect(ctx, advance)?;
-                            }
-                            Ok(value)
-                        },
-                        |b, ctx| b.absent_literal(ctx, false, Some(element_ty)),
-                    )?;
-                    let binding = self.initialized_local(ctx, value);
-                    self.evaluation.guards.assign(element.id);
-                    self.locals.insert(element.id, binding)?;
-                    let done = self.not(ctx, available);
-                    self.store(ctx, self.local(element.done)?, done);
-                    rest
+        crate::engine::solve::statements(
+            &self.shapes.specialization.index.locals,
+            statements,
+            |first, element| {
+                // Statements after a completed return or throw are dead, as the solver left them.
+                if !self.reachable(ctx, self.block) {
+                    return Ok(0);
                 }
-                None => {
-                    self.statement(ctx, first, None, &loop_cells)
-                        .map_err(|error| match first {
-                            Stmt::Let { id, .. } => self.shapes.annotate_local(error, *id),
-                            _ => error,
-                        })?;
-                    tail
+                match element {
+                    Some(element) => {
+                        let element_ty = self
+                            .declared_local(ctx, self.local_storage(element.id), element.id)?
+                            .0
+                            .carrier;
+                        let element_ty = crate::lower::coerce::admitting(
+                            ctx,
+                            element_ty,
+                            perry_mir::Absence::Undefined,
+                        );
+                        let done = self.condition(ctx, element.condition)?;
+                        let available = self.choose(
+                            ctx,
+                            done.get_type(ctx),
+                            done,
+                            |b, ctx| Ok(b.boolean(ctx, false)),
+                            |b, ctx| match element.available {
+                                hir_compat::Availability::Test(test) => b.condition(ctx, test),
+                                hir_compat::Availability::Known(value) => Ok(b.boolean(ctx, value)),
+                            },
+                        )?;
+                        let value = self.choose(
+                            ctx,
+                            element_ty,
+                            available,
+                            |b, ctx| {
+                                let value =
+                                    b.expression_with(ctx, element.value, Some(element_ty))?;
+                                if let Some(advance) = element.advance {
+                                    b.effect(ctx, advance)?;
+                                }
+                                Ok(value)
+                            },
+                            |b, ctx| b.absent_literal(ctx, false, Some(element_ty)),
+                        )?;
+                        let binding = self.initialized_local(ctx, value);
+                        self.evaluation.guards.assign(element.id);
+                        self.locals.insert(element.id, binding)?;
+                        let done = self.not(ctx, available);
+                        self.store(ctx, self.local(element.done)?, done);
+                    }
+                    None => {
+                        self.statement(ctx, first, None, &loop_cells).map_err(
+                            |error| match first {
+                                Stmt::Let { id, .. } => self.shapes.annotate_local(error, *id),
+                                _ => error,
+                            },
+                        )?;
+                    }
                 }
-            };
-            match first {
-                Stmt::Let { id, .. } if self.per_iteration(*id) => loop_cells.push(*id),
-                _ => loop_cells.clear(),
-            }
-        }
+                match first {
+                    Stmt::Let { id, .. } if self.per_iteration(*id) => loop_cells.push(*id),
+                    _ => loop_cells.clear(),
+                }
+                Ok(crate::completion::FALLTHROUGH)
+            },
+        )?;
         Ok(())
     }
 
@@ -257,25 +261,28 @@ impl<'s> FunctionBuilder<'s, '_> {
                 };
                 self.branch(ctx, test, then, otherwise);
                 self.switch_to(then);
-                // Stores in one arm do not reach the other arm, nor the join unless the arm
-                // falls through to it.
-                let arms = self.evaluation.guards.branch();
-                self.assume(condition, true);
-                self.statements(ctx, then_branch)?;
-                let then_reachable = self.reachable(ctx, self.block);
-                self.jump(ctx, join);
-                let then_stores = self.evaluation.guards.other_arm(arms);
-                self.assume(condition, false);
-                let mut else_reachable = true;
-                if let Some(else_branch) = else_branch {
-                    self.switch_to(otherwise);
-                    self.statements(ctx, else_branch)?;
-                    else_reachable = self.reachable(ctx, self.block);
-                    self.jump(ctx, join);
-                }
-                self.evaluation
-                    .guards
-                    .join(arms, then_stores, then_reachable, else_reachable);
+                use crate::engine::solve::Evaluation;
+                let arm = |b: &mut Self, ctx: &mut Context, branch| {
+                    b.statements(ctx, branch)?;
+                    let reachable = b.reachable(ctx, b.block);
+                    b.jump(ctx, join);
+                    Ok(((), reachable))
+                };
+                (&mut *self, &mut *ctx).branches(
+                    |(b, ctx)| {
+                        b.assume(condition, true);
+                        arm(b, ctx, then_branch)
+                    },
+                    |(b, ctx)| {
+                        b.assume(condition, false);
+                        if let Some(branch) = else_branch {
+                            b.switch_to(otherwise);
+                            arm(b, ctx, branch)
+                        } else {
+                            Ok(((), true))
+                        }
+                    },
+                )?;
                 self.switch_to(join);
             }
             Stmt::While { condition, body } => self.loop_(
@@ -594,7 +601,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         expr: &'s Expr,
         expected: Option<TypeHandle>,
     ) -> Result<Option<Value>> {
-        let result = self.instance_operand(ctx, expr, expected, false)?;
+        let result = self.evaluate_operand(ctx, expr, expected, false)?.value;
         Ok(result.filter(|value| !self.never_values.contains(value)))
     }
 

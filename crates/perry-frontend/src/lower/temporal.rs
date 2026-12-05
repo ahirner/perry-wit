@@ -415,7 +415,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 };
                 let arg = match args {
                     [] => None,
-                    [arg] => self.instance_operand(ctx, arg, None, false)?,
+                    [arg] => self.evaluate_operand(ctx, arg, None, false)?.value,
                     _ => bail_diag!(
                         codes::TYPE_MISMATCH,
                         "Temporal.Now.{factory} takes at most one time zone argument"

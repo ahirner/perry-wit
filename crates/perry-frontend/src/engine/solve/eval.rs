@@ -407,13 +407,8 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn eval_stmts(&mut self, s: &mut EvalState<'h>, stmts: &'h [Stmt]) -> Result<u8> {
-        use crate::completion::*;
-        let mut exits = FALLTHROUGH;
-        let mut remaining = stmts;
-        while exits & FALLTHROUGH != 0
-            && let Some((stmt, rest)) = remaining.split_first()
-        {
-            if let Some((element, tail)) = self.index.locals.element(remaining) {
+        super::statements(&self.index.locals, stmts, |stmt, element| {
+            if let Some(element) = element {
                 let value = self.eval_expr(s, element.value)?;
                 let ty = match element.available {
                     hir_compat::Availability::Known(true) => value,
@@ -426,13 +421,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.write_local_value(s, local, ty)?;
                     self.mark_written(s.inst, local);
                 }
-                remaining = tail;
+                Ok(FALLTHROUGH)
             } else {
-                exits = sequence(exits, self.eval_stmt(s, stmt)?);
-                remaining = rest;
+                self.eval_stmt(s, stmt)
             }
-        }
-        Ok(exits)
+        })
     }
 
     pub(super) fn eval_stmt(&mut self, s: &mut EvalState<'h>, stmt: &'h Stmt) -> Result<u8> {
@@ -654,16 +647,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Some(truth) = known {
                     return self.eval_stmts(s, if truth { then_branch } else { otherwise });
                 }
-                let branch = s.guards.branch();
-                self.assume(s, condition, true);
-                let then_flow = self.eval_stmts(s, then_branch)?;
-                let then_writes = s.guards.other_arm(branch);
-                self.assume(s, condition, false);
-                let else_flow = self.eval_stmts(s, otherwise)?;
-                let [then_reaches, else_reaches] =
-                    [then_flow, else_flow].map(|flow| flow & FALLTHROUGH != 0);
-                s.guards
-                    .join(branch, then_writes, then_reaches, else_reaches);
+                let arm = |this: &mut (&mut Self, &mut EvalState<'h>), truth, stmts| {
+                    this.0.assume(this.1, condition, truth);
+                    let flow = this.0.eval_stmts(this.1, stmts)?;
+                    Ok((flow, flow & FALLTHROUGH != 0))
+                };
+                let [then_flow, else_flow] = (self, s).branches(
+                    |this| arm(this, true, then_branch),
+                    |this| arm(this, false, otherwise),
+                )?;
                 return Ok(then_flow | else_flow);
             }
             Stmt::While { condition, body } => {

@@ -94,7 +94,7 @@ impl<'h> Solver<'h, '_> {
             return Ok(array);
         }
         let array = self.types.array(joined);
-        self.record_site(s.inst, expr, SiteResolution::TypedArray(array));
+        self.record_site(s.inst, expr, SiteResolution::Inferred(array));
         Ok(array)
     }
 
