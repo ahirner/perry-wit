@@ -71,9 +71,6 @@ pub(crate) struct Instance {
     pub(in crate::engine) activation: ActivationSpan,
     pub(crate) is_witness: bool,
     pub(crate) list_result: Option<Ty>,
-    /// The WIT result type of an unannotated export, whose inferred result takes it where
-    /// it is dynamic.
-    pub(crate) boundary: Option<Ty>,
     pub(crate) template: TemplateId,
     pub(crate) receiver: Option<Receiver>,
     pub(crate) capture_owner: CaptureOwner,

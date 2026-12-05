@@ -465,7 +465,7 @@ pub(crate) fn build_module<'r>(
                 );
                 f.is_exported
             }
-            Body::Native(body) => matches!(body, crate::engine::NativeBody::Resource(_)),
+            Body::Native(body) => matches!(body, crate::engine::NativeBody::Export(_)),
             Body::Inline(_) | Body::Initializer(_) | Body::Command => continue,
         };
         let func =

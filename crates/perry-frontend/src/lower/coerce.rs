@@ -343,6 +343,38 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
+    /// Convert an export's result to its WIT type as [`Self::fit`] does, choosing by the
+    /// representation of each dynamic `Uint8Array` part: an array of numbers converts as
+    /// `new Uint8Array(array)` does, and a byte view passes through.
+    pub(super) fn boundary_fit(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        target: TypeHandle,
+    ) -> Result<Value> {
+        let ty = value.get_type(ctx);
+        if ty.deref(ctx).is::<JsonType>() && target.deref(ctx).is::<BytesType>() {
+            let array = self.intrinsic(ctx, Intrinsic::JsonIsArray, vec![value]);
+            return self.choose(
+                ctx,
+                target,
+                array,
+                |b, ctx| {
+                    let absent = b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+                    Ok(b.intrinsic(ctx, Intrinsic::JsonBytesNew, vec![value, absent, absent]))
+                },
+                |b, ctx| b.fit(ctx, value, target),
+            );
+        }
+        if ty != target
+            && let Some(record) = record_projection(ctx, ty, target)
+        {
+            let record = self.copy_record(ctx, value, record, Self::boundary_fit)?;
+            return self.fit(ctx, record, target);
+        }
+        self.fit(ctx, value, target)
+    }
+
     pub(super) fn require_string(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         let string = StringType::get(ctx).into();
         if value.get_type(ctx) == string {

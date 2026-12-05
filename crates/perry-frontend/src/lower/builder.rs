@@ -147,7 +147,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                 let args = builder.entry.deref(ctx).arguments().collect::<Vec<_>>();
                 match body {
                     NativeBody::Property(access) => builder.property_body(ctx, *access, &args)?,
-                    NativeBody::Resource(target) => builder.resource_adapter(ctx, *target, args)?,
+                    NativeBody::Export(target) => builder.export_adapter(ctx, *target, args)?,
                     NativeBody::Helper(HelperSpec::BoxedDispatcher(_)) => {
                         builder.boxed_dispatch(ctx, &args)?
                     }

@@ -70,7 +70,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         op.get_operation().deref(ctx).get_result(0)
     }
 
-    pub(super) fn resource_adapter(
+    pub(super) fn export_adapter(
         &mut self,
         ctx: &mut Context,
         target: Target<crate::engine::types::InstanceId>,
@@ -127,7 +127,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let rep = self.insert_resource(ctx, table, value)?;
                     self.resource_conversion(ctx, &resource.binding.create, rep, binding.carrier)
                 } else {
-                    self.fit(ctx, value, binding.carrier)?
+                    self.boundary_fit(ctx, value, binding.carrier)?
                 },
             ),
             _ => bail_diag!(

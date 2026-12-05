@@ -206,6 +206,7 @@ pub(crate) fn solve<'h, 'r: 'h>(
     }
     solver.verify_fixed_point()?;
     solver.verify_contracts()?;
+    let exports = solver.boundary_adapters(exports);
     Ok((solver.finish(init_inst), exports))
 }
 

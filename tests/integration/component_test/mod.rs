@@ -753,6 +753,9 @@ world boundary {
     record fields { names: list<string>, title: string, ok: bool, bytes: list<u8>, digits: list<u8> }
     export decode: func(text: string) -> result<string, string>;
     export fields: func(text: string) -> fields;
+    export value: func(text: string) -> string;
+    export kind: func(text: string) -> string;
+    export view: func(count: u32) -> list<u8>;
 }
 "#
     );
@@ -764,6 +767,12 @@ export function fields(text: string) {
     const raw = JSON.parse(text);
     return { names: raw.names, title: raw.title, ok: raw.ok, bytes: raw.bytes, digits: [1, 2] };
 }
+// The conversion applies to the export's result only, so an internal call reads the parsed
+// value.
+export function value(text: string) { return JSON.parse(text); }
+export function kind(text: string): string { return typeof value(text); }
+// A dynamic `list<u8>` part may hold a byte view as well as an array.
+export function view(count: number) { const bytes: any = new Uint8Array(count); return bytes; }
 interface Row { count: number; label: string; active: boolean; optional: number | null | undefined }
 interface Document { rows: Row[]; title: string }
 export function decode(text: string) {
@@ -802,6 +811,9 @@ export function decode(text: string) {
         (r#"{"names":["a","é"],"title":"hé","ok":true,"bytes":[104,195,169]}"#,),
         &fields,
     )?;
+    component.check("value", (r#""s""#,), &"s".to_owned())?;
+    component.check("kind", ("42",), &"number".to_owned())?;
+    component.check("view", (2u32,), &vec![0u8, 0])?;
     Ok(())
 }
 

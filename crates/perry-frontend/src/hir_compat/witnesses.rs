@@ -97,7 +97,7 @@ pub(crate) struct Exports<'r> {
 }
 
 pub(crate) fn adapter_name(export: usize) -> String {
-    format!("resource_adapter_{export}")
+    format!("export_adapter_{export}")
 }
 
 #[derive(Default)]
