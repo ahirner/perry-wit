@@ -430,7 +430,7 @@ fn element_key(key: Json, length: u32) -> ElementKey {
 /// data property, whose value converts as an element write does.
 fn define_element(object: Json, key: Json, element: ElementKey, desc: Json) {
     let ElementKey::Element(index) = element else {
-        perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid typed array index");
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::InvalidTypedArrayIndex));
         return;
     };
     let field = |name| lookup(desc, Key::String(name).into()).map(Entry::value);
@@ -442,7 +442,9 @@ fn define_element(object: Json, key: Json, element: ElementKey, desc: Json) {
         || fixed(b"writable")
     {
         let name = unsafe { crate::runtime::bytes(std_json_property_key(key)) };
-        let prefix = b"Cannot redefine property: ".as_slice();
+        let prefix = messages::text(Message::RedefineProperty)
+            .as_str()
+            .as_bytes();
         let message = crate::runtime::Buffer::join([prefix, name], b"");
         // SAFETY: a fixed ASCII prefix and a property name.
         perry_rt_sys::raise_string(TYPE_ERROR, unsafe { message.into_string() });

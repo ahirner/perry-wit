@@ -4,6 +4,7 @@
 //! elements, in property order (see `perry_rt_sys::json::object`).
 mod properties;
 use perry_rt_sys::json::{keys, member, object};
+use perry_rt_sys::messages::{self, Message};
 use properties::{Entry, Key, data};
 mod order;
 pub(crate) mod reflection;
@@ -397,7 +398,7 @@ pub(crate) fn to_number(value: Json) -> Option<f64> {
     let number = primitive_number(value);
     if number.is_none() {
         if tag(value) == BIGINT {
-            perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot convert a BigInt value to a number");
+            perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::BigIntToNumber));
         } else {
             // ToPrimitive would call the object's valueOf or toString, which
             // std_json_to_number rejects the same way.

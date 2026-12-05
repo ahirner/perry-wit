@@ -111,7 +111,7 @@ fn bytes_receiver(value: Json) -> Option<*mut u8> {
     let bytes =
         view::native_schema(value, &[descriptor::JSON_BYTES]).map(|_| unsafe { pointer(value, 8) });
     if bytes.is_none() {
-        perry_rt_sys::raise_static!(TYPE_ERROR, "this is not a typed array.");
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::NotTypedArray));
     }
     bytes
 }
