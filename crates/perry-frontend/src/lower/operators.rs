@@ -408,7 +408,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let depth = b.variant_guards.depth();
             if !matches!(op, LogicalOp::Coalesce) {
                 b.variant_guards
-                    .operand_condition(left, matches!(op, LogicalOp::And), right);
+                    .condition(left, matches!(op, LogicalOp::And));
             }
             let value = b.branch_operand(ctx, right, solved);
             b.variant_guards.truncate(depth);
@@ -506,7 +506,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 eval_rhs,
                 |b, ctx| {
                     let mark = b.variant_guards.depth();
-                    b.variant_guards.operand_condition(left, is_and, right);
+                    b.variant_guards.condition(left, is_and);
                     let value = b.condition(ctx, right);
                     b.variant_guards.truncate(mark);
                     value

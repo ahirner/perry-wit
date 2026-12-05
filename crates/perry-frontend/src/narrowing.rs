@@ -105,80 +105,6 @@ struct Guard<'s> {
     path: Path<'s>,
     fact: Fact<'s>,
     killed: bool,
-    /// The operand that the `&&`, `||` or `?:` expression of this guard's condition evaluates
-    /// under it; `None` for a statement's condition.
-    operand: Option<&'s Expr>,
-}
-
-/// How evaluating an expression proceeds up to a given read.
-enum Reach {
-    Read,
-    Pure,
-    Effect,
-}
-
-/// Whether evaluating `expr` performs `read` before anything that may run guest code or write
-/// a property. A property read counts as neither: should a getter change the value, the
-/// checked conversion of the narrowed read throws. A `typeof` operand is not narrowed.
-fn reaches(expr: &Expr, read: &Expr) -> Reach {
-    let sequence = |parts: &mut dyn Iterator<Item = &Expr>| {
-        parts
-            .map(|part| reaches(part, read))
-            .find(|reach| !matches!(reach, Reach::Pure))
-            .unwrap_or(Reach::Pure)
-    };
-    let call = |reach| match reach {
-        Reach::Pure => Reach::Effect,
-        reach => reach,
-    };
-    if std::ptr::eq(expr, read) {
-        return Reach::Read;
-    }
-    match expr {
-        Expr::LocalGet(_)
-        | Expr::Undefined
-        | Expr::Null
-        | Expr::Bool(_)
-        | Expr::Number(_)
-        | Expr::String(_)
-        | Expr::TypeOf(_) => Reach::Pure,
-        Expr::PropertyGet { object, .. }
-        | Expr::Unary {
-            op: UnaryOp::Not,
-            operand: object,
-        } => reaches(object, read),
-        Expr::Compare {
-            op: CompareOp::Eq | CompareOp::Ne,
-            left,
-            right,
-            ..
-        }
-        | Expr::Logical { left, right, .. } => {
-            sequence(&mut [left, right].into_iter().map(|e| &**e))
-        }
-        Expr::Conditional {
-            condition,
-            then_expr,
-            else_expr,
-            ..
-        } => match reaches(condition, read) {
-            Reach::Pure => match (reaches(then_expr, read), reaches(else_expr, read)) {
-                (Reach::Read, _) | (_, Reach::Read) => Reach::Read,
-                (Reach::Pure, Reach::Pure) => Reach::Pure,
-                _ => Reach::Effect,
-            },
-            reach => reach,
-        },
-        Expr::Call { callee, args, .. } => {
-            call(sequence(&mut std::iter::once(&**callee).chain(args)))
-        }
-        Expr::NativeMethodCall {
-            object: Some(object),
-            args,
-            ..
-        } => call(sequence(&mut std::iter::once(&**object).chain(args))),
-        _ => Reach::Effect,
-    }
 }
 
 fn absence_test<'a>(
@@ -287,7 +213,6 @@ impl<'s> Guards<'s> {
             path,
             fact,
             killed: false,
-            operand: None,
         });
     }
 
@@ -298,27 +223,16 @@ impl<'s> Guards<'s> {
             .map(|g| g.fact)
     }
 
-    /// The primitive `typeof` tag a guard asserts for the path `expr` reads, which narrows a
+    /// The primitive `typeof` tag a guard asserts for the local `expr` reads, which narrows a
     /// dynamic value read there to that primitive. Assignments end the guards on a local. A
-    /// guard on a property path holds only for the reads of its operand that
-    /// [`reaches`] performs before anything could change the property.
+    /// property read stays dynamic, since a getter may return another value on each read.
     pub(crate) fn primitive(&self, expr: &'s Expr) -> Option<&'s str> {
-        let path = path(expr)?;
-        let local = path.1.is_empty();
-        self.stack
-            .iter()
-            .filter(|guard| !guard.killed && guard.path == path)
-            .find_map(|guard| match guard.fact {
-                Fact::Tag(Discriminant::TypeOf, tag @ ("string" | "number" | "boolean"), true)
-                    if local
-                        || guard.operand.is_some_and(|operand| {
-                            matches!(reaches(operand, expr), Reach::Read)
-                        }) =>
-                {
-                    Some(tag)
-                }
-                _ => None,
-            })
+        let Expr::LocalGet(local) = expr else {
+            return None;
+        };
+        self.tags(&Path::local(*local), Discriminant::TypeOf)
+            .find(|&(tag, equal)| equal && matches!(tag, "string" | "number" | "boolean"))
+            .map(|(tag, _)| tag)
     }
 
     pub(crate) fn tags<'a>(
@@ -361,21 +275,6 @@ impl<'s> Guards<'s> {
         truthy_locals(condition, truth, &mut |local| {
             self.push(Path::local(local), Fact::Excludes(Absence::Both));
         });
-    }
-
-    /// Record the guards `condition` establishes where it evaluates to `truth`, for evaluating
-    /// `operand`, the other operand of its `&&`, `||` or `?:` expression.
-    pub(crate) fn operand_condition(
-        &mut self,
-        condition: &'s Expr,
-        truth: bool,
-        operand: &'s Expr,
-    ) {
-        let start = self.stack.len();
-        self.condition(condition, truth);
-        for guard in self.stack.iter_mut().skip(start) {
-            guard.operand = Some(operand);
-        }
     }
 
     /// Record the guards of entering case `index` from the switch test rather than by falling

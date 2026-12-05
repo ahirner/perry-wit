@@ -305,7 +305,18 @@ for (const key of ["text", "count", "flag", "list"]) {
   else if (typeof value === "boolean") console.log("dynamic-typeof", key, value ? "yes" : "no");
   else console.log("dynamic-typeof", key, typeof value);
 }
-console.log("dynamic-member", typeof dynamicRecord.text === "string" && dynamicRecord.text.startsWith("v"));
+function changingGetter(): any {
+  let reads = 0;
+  return {
+    get x() {
+      reads++;
+      return reads === 1 ? "text" : 42;
+    },
+  };
+}
+// Each read of a dynamic property may run a getter, so a typeof guard does not narrow it.
+const changing = changingGetter();
+console.log("dynamic-getter", typeof changing.x === "string" && changing.x === "text", typeof changing.x);
 const aliasedRecord = dynamicRecord;
 function overwriteText(): boolean {
   aliasedRecord.text = 7;
