@@ -247,6 +247,24 @@ class Receiver {
 console.log("querystring-codec", stringify({ a: "B" }, "&", "=", new Receiver()),
   JSON.stringify(parse("a=b", "&", "=", new Receiver())));
 console.log("querystring-escape", escape("a b/✓"), unescape("a%20b%zz"), unescape("a+b%41", true));
+// Node's test for its default scanner reads the options first, then its general scanner reads
+// a numeric maxKeys three times and a decoder twice.
+let maxKeysReads = 0;
+const countedLimit = {
+  get maxKeys() {
+    maxKeysReads++;
+    return 1;
+  },
+};
+let decoderReads = 0;
+const countedDecoder = {
+  get decodeURIComponent() {
+    decoderReads++;
+    return (text: string) => text.toUpperCase();
+  },
+};
+console.log("querystring-option-reads", JSON.stringify(parse("a=1&b=2", "&", "=", countedLimit)), maxKeysReads,
+  JSON.stringify(parse("a=b", undefined, undefined, countedDecoder)), decoderReads);
 
 console.log("path", path.join("/a/b", "../c", "./d"), path.dirname("/a/b/c/"),
   path.normalize("a//b/../c/"), path.basename("/x/y.ts", ".ts"), path.extname("a.b.c"),
