@@ -581,7 +581,7 @@ impl Solver {
         // The objects and, transitively, the owners of every cell that may hold one of them.
         let heap = &self.analysis.heap;
         let roots = objects.iter().copied().chain(heap.cells[cell].owner);
-        let ancestors: BTreeSet<usize> = crate::reachable(roots, |object| {
+        let reached: BTreeSet<usize> = crate::reachable(roots, |object| {
             heap.objects[object]
                 .containers
                 .iter()
@@ -589,6 +589,13 @@ impl Solver {
         })
         .into_iter()
         .collect();
+        // By type, each in ascending order.
+        let mut ancestors: HashMap<TypeHandle, Vec<usize>> = HashMap::new();
+        for (id, object) in heap.objects.iter().enumerate() {
+            if reached.contains(&id) {
+                ancestors.entry(object.ty).or_default().push(id);
+            }
+        }
         // Nested slots of a recursive layout may hold their ancestors: link them, then descend.
         let mut visited: BTreeSet<usize> = objects.iter().copied().collect();
         let mut pending = objects.to_vec();
@@ -597,10 +604,8 @@ impl Solver {
             for index in 0..self.analysis.heap.objects[object].contents.slots().len() {
                 let slot = self.analysis.heap.objects[object].contents.slots()[index];
                 let slot_ty = payload(ctx, self.analysis.heap.cells[slot].ty);
-                for &ancestor in &ancestors {
-                    if self.analysis.heap.objects[ancestor].ty == slot_ty {
-                        self.add_layout_object(slot, ancestor);
-                    }
+                for &ancestor in ancestors.get(&slot_ty).into_iter().flatten() {
+                    self.add_layout_object(slot, ancestor);
                 }
                 let nested = &self.analysis.heap.cells[slot].layout_objects;
                 pending.extend(nested.iter().filter(|&&nested| visited.insert(nested)));

@@ -63,6 +63,29 @@ impl<'h, 'a> Solver<'h, 'a> {
         })
     }
 
+    /// The closure templates that strict equality between the function sets `l` and `r` cannot
+    /// tell apart: an identity without an environment on both sides.
+    fn unidentified_closures(&self, l: Ty, r: Ty) -> Vec<TemplateId> {
+        self.types
+            .alternatives(&l)
+            .iter()
+            .filter_map(|&member| match self.types.kind(member) {
+                TyKind::Func(identity)
+                    if matches!(
+                        self.index.view(identity.template).kind,
+                        TemplateKind::Closure(_)
+                    ) && self
+                        .types
+                        .is_zero_sized_func(member, &self.index.capture_free_templates)
+                        && self.types.func_members(&r).any(|other| other == identity) =>
+                {
+                    Some(identity.template)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// A function value: static until its template becomes dynamic, then a boxed `FUNCTION`
     /// created here, so each evaluation of a function expression has its own identity.
     fn boxed_value(
@@ -418,9 +441,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             Expr::InstanceOf {
                 expr: value,
+                ty,
                 ty_expr,
                 ..
-            } => self.eval_instance_of(s, value, ty_expr.as_deref()),
+            } => self.eval_instance_of(s, value, ty, ty_expr.as_deref()),
             Expr::LinkGeneratorPrototype { obj, .. } => {
                 if let Expr::Closure { captures, .. } = obj.as_ref() {
                     for &id in captures {
@@ -905,6 +929,37 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 (a == b) == matches!(op, CompareOp::Eq | CompareOp::LooseEq),
                             ),
                         );
+                    } else if self.types.is_function_set(l) && self.types.is_function_set(r) {
+                        // After identification no value holds the identity without environment.
+                        let mut unidentified = self.unidentified_closures(l, r);
+                        unidentified.retain(|&template| !self.is_identified(template, s.inst));
+                        if unidentified.is_empty() {
+                            // Lowering compares the functions and their environments, so both
+                            // operands need runtime values in one tagged set.
+                            self.mark_escaping_env(l);
+                            self.mark_escaping_env(r);
+                            let joined = self.types.union(&[l, r]);
+                            self.record_coercion(s.inst, left, l, joined);
+                            self.record_coercion(s.inst, right, r, joined);
+                            let held: Vec<_> = self.types.func_members(&r).collect();
+                            let shared: Vec<Ty> = (self.types.alternatives(&l).iter().copied())
+                                .filter(|&member| {
+                                    matches!(self.types.kind(member),
+                                        TyKind::Func(identity) if held.contains(&identity))
+                                })
+                                .collect();
+                            let shared = self.types.union(&shared);
+                            self.record_site(
+                                s.inst,
+                                expr,
+                                SiteResolution::FunctionEquality { ty: joined, shared },
+                            );
+                        } else {
+                            // The operands change once each evaluation has an environment.
+                            for template in unidentified {
+                                self.identify(template);
+                            }
+                        }
                     } else if !matches!(l, Ty::NULL | Ty::VOID) && !matches!(r, Ty::NULL | Ty::VOID)
                     {
                         self.record_coercion(s.inst, left, l, Ty::DYNAMIC);

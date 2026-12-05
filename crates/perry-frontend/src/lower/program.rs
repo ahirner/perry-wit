@@ -11,6 +11,7 @@ pub(super) enum Parameter<'s> {
     Receiver,
     Environment(crate::engine::types::FuncIdentity),
     Native,
+    NativeRest,
 }
 
 pub(super) struct ParamSig<'s> {
@@ -25,6 +26,7 @@ pub(super) struct ParamSig<'s> {
 impl<'s> ParamSig<'s> {
     pub(super) fn is_rest(&self) -> bool {
         matches!(self.origin, Parameter::Source(_, p) | Parameter::Capture(p, _) if p.is_rest)
+            || matches!(self.origin, Parameter::NativeRest)
     }
 
     pub(super) fn class_capture(&self) -> bool {
@@ -53,7 +55,8 @@ impl<'s> ParamSig<'s> {
     ) -> Result<Self> {
         let (binding, is_never) = shapes.native_param(ty)?;
         let position = match ty {
-            crate::engine::NativeParam::Argument { position, .. } => position,
+            crate::engine::NativeParam::Argument { position, .. }
+            | crate::engine::NativeParam::Rest { position, .. } => position,
             _ => position,
         };
         Ok(Self {
@@ -119,7 +122,13 @@ impl<'s> Signature<'s> {
                 .params
                 .iter()
                 .enumerate()
-                .map(|(index, &p)| ParamSig::native(shapes, p, Parameter::Native, index))
+                .map(|(index, &p)| {
+                    let origin = match p {
+                        crate::engine::NativeParam::Rest { .. } => Parameter::NativeRest,
+                        _ => Parameter::Native,
+                    };
+                    ParamSig::native(shapes, p, origin, index)
+                })
                 .collect::<Result<_>>()?,
             result: shapes.solved_result(function.result, function.is_async)?,
         })

@@ -381,6 +381,7 @@ impl ModuleIndex<'_> {
             if origins[tid].is_empty()
                 && let Some(parent) = self.closure_owner(tid)
                 && let Some(&(_, kind, name)) = origins[parent].first()
+                && plans.decisions.solved(BodyOwner::Function(view.func_id))
             {
                 origins[tid].push((BodyOwner::Function(view.func_id), kind, name));
             }

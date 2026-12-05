@@ -199,6 +199,43 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.comparison_values(ctx, op, lhs, rhs)
     }
 
+    /// Lower `left op right` for strict equality between functions of the set `ty`, of which
+    /// both operands can hold those in `shared`.
+    pub(super) fn function_comparison(
+        &mut self,
+        ctx: &mut Context,
+        op: &CompareOp,
+        [left, right]: [&'s Expr; 2],
+        [ty, shared]: [crate::engine::types::Ty; 2],
+    ) -> Result<Value> {
+        let kind = match op {
+            CompareOp::Eq => CompareKind::Eq,
+            CompareOp::Ne => CompareKind::Ne,
+            CompareOp::LooseEq | CompareOp::LooseNe => {
+                bail_unsupported!("loose equality is not supported; use === or !==")
+            }
+            _ => bail_internal!("ordered comparison of functions"),
+        };
+        let callable = self
+            .shapes
+            .callable_type(ty)?
+            .ok_or_else(|| internal!("function set without a callable type"))?;
+        let record = perry_mir::typed::<RecordType>(ctx, present_type(ctx, callable))
+            .ok_or_else(|| internal!("callable type without a record"))?;
+        let cases = record.deref(ctx).fields().to_diag(ctx)?.to_vec();
+        let types = &self.shapes.types.source;
+        let shared: Vec<String> = types
+            .func_members(&shared)
+            .map(crate::engine::types::func_tag)
+            .collect();
+        let lhs = self.expression_with(ctx, left, Some(callable))?;
+        let lhs = self.fit(ctx, lhs, callable)?;
+        let rhs = self.expression_with(ctx, right, Some(callable))?;
+        let rhs = self.fit(ctx, rhs, callable)?;
+        let equal = self.function_equality(ctx, [lhs, rhs], &cases, &shared)?;
+        Ok(self.equality_result(ctx, kind, equal))
+    }
+
     pub(super) fn comparison_values(
         &mut self,
         ctx: &mut Context,

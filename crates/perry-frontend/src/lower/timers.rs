@@ -20,6 +20,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             1,
             std::iter::empty(),
             Arguments::Plain(args),
+            None,
         )?;
         let controller = self.intrinsic(ctx, Intrinsic::AbortNew, vec![]);
         let cancelled = self.boolean(ctx, false);

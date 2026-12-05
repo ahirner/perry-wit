@@ -487,7 +487,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             return;
         };
         match resolution {
-            SiteResolution::Call(target) => callback(target),
+            SiteResolution::Call(target) | SiteResolution::Forward { target, .. } => {
+                callback(target)
+            }
             SiteResolution::Boxed { arm, .. } => instance(self.boxed[arm].target),
             SiteResolution::ClassValue(class, member) => {
                 if let Some(arm) = self.class_insts[class].boxed {

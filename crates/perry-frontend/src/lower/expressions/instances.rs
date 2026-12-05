@@ -293,6 +293,17 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .ok_or_else(|| internal!("solved call requires a call expression"))?;
                 return self.invoke_site(ctx, target, call);
             }
+            (Forward { target, apply }, call) => {
+                let forwarded = crate::source::SourceCall::of(call).and_then(|call| {
+                    let crate::source::Callee::Value(callee) = call.callee else {
+                        return None;
+                    };
+                    Some((hir_compat::member(callee)?.0, call.args.forwarded(apply)?))
+                });
+                let (function, (receiver, args)) =
+                    forwarded.ok_or_else(|| internal!("a forwarded call reads call or apply"))?;
+                return self.invoke_forwarded(ctx, target, function, receiver, args);
+            }
             (
                 PromiseNew {
                     value_loc,
@@ -426,6 +437,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.string(ctx, "function")
                 }
             },
+            (
+                FunctionEquality { ty, shared },
+                Expr::Compare {
+                    op, left, right, ..
+                },
+            ) => self.function_comparison(ctx, op, [left, right], [ty, shared])?,
 
             _ => bail_internal!("solved operation does not match its source expression"),
         };

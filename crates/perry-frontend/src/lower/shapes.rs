@@ -494,6 +494,15 @@ impl<'h> Shapes<'h, Preparing<'_>> {
                     field.optional = true;
                 }
             }
+            // A field whose type only values determine, and that no value reached, holds nothing:
+            // values written to it would have given it their type.
+            for field in &mut fields {
+                if self.types.source.is_open(field.ty)
+                    || matches!(self.types.source.kind(field.ty), TyKind::Signature { .. })
+                {
+                    field.ty = Ty::VOID;
+                }
+            }
             ShapeKey::Application(key)
         } else {
             for field in &mut fields {

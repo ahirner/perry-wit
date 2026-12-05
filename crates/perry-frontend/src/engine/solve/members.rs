@@ -90,6 +90,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             || self.dict_cell(receiver) && self.resolve_cell_read(s.inst, receiver) == Ty::OPEN
             || self.empty_record(receiver)
             || key.name().is_none() && matches!(self.types.kind(receiver), TyKind::ClassInst(_))
+            || key
+                .name()
+                .is_some_and(|name| self.own_error_property(receiver, name))
         {
             self.record_site(s.inst, expr, SiteResolution::DynamicMember(None));
             self.record_coercion(s.inst, value, ty, Ty::DYNAMIC);
@@ -562,6 +565,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
             return Ok(Ty::DYNAMIC);
         }
+        if self.own_error_property(stripped, property) {
+            self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+            return Ok(Ty::DYNAMIC);
+        }
         if self.types.closed_record(stripped).is_some() {
             if self.hir.locations.is_pattern_key(byte_offset) {
                 return Ok(Ty::VOID);
@@ -573,6 +580,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::DYNAMIC);
         }
         Ok(Ty::OPEN)
+    }
+
+    /// Whether `property` of `receiver` is an own property of an `Error` object such as
+    /// Node's `code`, kept in the property storage all dynamic views of the error share.
+    pub(super) fn own_error_property(&mut self, receiver: Ty, property: &str) -> bool {
+        receiver == self.types.named(self.ctx, "Error")
+            && !matches!(property, "payload" | "val")
+            && builtins::property_type(self.ctx, self.decls, self.types, receiver, property)
+                .is_none()
     }
 
     fn guarded_payload(
@@ -853,8 +869,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.observe_reflectively(s.inst, op, Some(&operands))
     }
 
-    /// `value instanceof C`: lowering tests a built-in class by its name and reads the binding
-    /// of a source class only.
     pub(super) fn eval_property_update(
         &mut self,
         s: &mut EvalState<'h>,
@@ -891,17 +905,61 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(Ty::NUMBER)
     }
 
+    /// `value instanceof C` for the class named `class`: lowering tests a built-in class by its
+    /// name and reads the binding `binding` of a source class only.
     pub(super) fn eval_instance_of(
         &mut self,
         s: &mut EvalState<'h>,
         value: &'h Expr,
-        class: Option<&'h Expr>,
+        class: &str,
+        binding: Option<&'h Expr>,
     ) -> Result<Ty> {
-        self.eval_expr(s, value)?;
-        if let Some(class) = class.filter(|class| hir_compat::global_name(class).is_none()) {
-            self.eval_expr(s, class)?;
+        let value = self.eval_expr(s, value)?;
+        if let Some(binding) = binding.filter(|binding| hir_compat::global_name(binding).is_none())
+        {
+            self.eval_expr(s, binding)?;
         }
-        Ok(Ty::BOOLEAN)
+        // As lowering decides, so that a test selects one branch: no value reaches a test of a
+        // value without type, a primitive, `null` and `undefined` are instances of nothing, an
+        // instance of a static class is an instance of exactly its class, and a plain object of
+        // no class.
+        let primitive = |kind| {
+            matches!(
+                kind,
+                TyKind::Bottom
+                    | TyKind::Never
+                    | TyKind::Void
+                    | TyKind::Null
+                    | TyKind::Number
+                    | TyKind::Int32
+                    | TyKind::Integer(_)
+                    | TyKind::NumberLiteral(_)
+                    | TyKind::String
+                    | TyKind::Literal(_)
+                    | TyKind::Boolean
+                    | TyKind::BooleanLiteral(_)
+                    | TyKind::BigInt
+            )
+        };
+        let alternatives = self.types.alternatives(&value);
+        if alternatives
+            .iter()
+            .all(|&alt| primitive(self.types.kind(alt)))
+        {
+            return Ok(self.types.boolean_literal(false));
+        }
+        let class = |c: &crate::engine::boundary::ClassInfo<'_>| c.declaration.name == class;
+        if !self.index.classes.values().any(class) {
+            return Ok(Ty::BOOLEAN);
+        }
+        Ok(match self.types.kind(value) {
+            TyKind::ClassInst(id) => {
+                let declared = self.index.class(self.class_insts[id].class);
+                self.types.boolean_literal(class(declared))
+            }
+            _ if self.types.closed_record(value).is_some() => self.types.boolean_literal(false),
+            _ => Ty::BOOLEAN,
+        })
     }
 
     pub(super) fn class_field_loc(&self, cinst_id: ClassInstId, property: &str) -> Option<LocId> {

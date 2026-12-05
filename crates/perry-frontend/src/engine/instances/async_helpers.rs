@@ -75,6 +75,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 arms,
                 arg_tys,
                 recv_ty,
+                spread,
             } => {
                 let args = self
                     .types
@@ -82,9 +83,13 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 let params = std::iter::once(callee_ty)
                     .chain(recv_ty)
                     .map(NativeParam::Value)
-                    .chain(args.map(|(index, ty)| NativeParam::Argument {
-                        position: 1 + usize::from(recv_ty.is_some()) + index,
-                        ty,
+                    .chain(args.map(|(index, ty)| {
+                        let position = 1 + usize::from(recv_ty.is_some()) + index;
+                        if spread == Some(index) {
+                            NativeParam::Rest { position, ty }
+                        } else {
+                            NativeParam::Argument { position, ty }
+                        }
                     }))
                     .collect();
                 let erased =
