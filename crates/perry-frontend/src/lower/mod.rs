@@ -87,6 +87,16 @@ use program::{Body, Functions, Signature};
 /// functions, otherwise an entry point awaiting module initialization.
 pub const MAIN: &str = "perry_main";
 
+/// Name the HIR variant that lowering does not support; a variant without fields prints whole.
+fn unsupported_expression(expr: &Expr) -> Diagnostic {
+    let text = format!("{expr:?}");
+    let end = text.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+    unsupported!(
+        "unsupported HIR expression {}",
+        &text[..end.unwrap_or(text.len())]
+    )
+}
+
 fn missing_type_annotation() -> Diagnostic {
     Diagnostic::new(
         codes::MISSING_TYPE_ANNOTATION,

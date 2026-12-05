@@ -101,7 +101,9 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
 
     let native_wit = "package test:errors; world boundary { record failure {name:string,message:string} export run:func(which:f64)->result<string,failure>; }";
     let native_source = r#"
+        interface Pair { z: number; missing?: number }
         export function run(which: number) {
+            const locked: Pair = { z: 7 };
             if (which === 0) new Date(NaN).toISOString();
             if (which === 1) new TextDecoder('invalid');
             if (which === 2) new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array([255]));
@@ -109,6 +111,8 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
             if (which === 4) new Uint8Array(-1);
             if (which === 5) Temporal.Instant.from('bad');
             if (which === 6) atob('!');
+            if (which === 7) Object.defineProperty(locked, 'z', { value: 9, writable: false });
+            if (which === 8) Object.defineProperty(locked, 'missing', { value: 3 });
             return 'unexpected success';
         }
     "#;
@@ -128,6 +132,16 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
         (4.0, "RangeError", "Invalid typed array length"),
         (5.0, "RangeError", "Invalid time value for Temporal"),
         (6.0, "InvalidCharacterError", "Invalid character"),
+        (
+            7.0,
+            "TypeError",
+            "Cannot define a read-only or accessor declared field",
+        ),
+        (
+            8.0,
+            "TypeError",
+            "Cannot define a read-only or accessor declared field",
+        ),
     ] {
         assert_eq!(
             run.call(&mut store, (which,))?.0,

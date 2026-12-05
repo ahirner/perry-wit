@@ -257,7 +257,7 @@ impl<'h> ModuleIndex<'h> {
             let span = promises.extend(group.iter().map(|&(_, site)| {
                 let mut settle = |kind, name| idx.add_template(TemplateView::synthetic(kind, name));
                 (
-                    site,
+                    site.index,
                     settle(TemplateKind::PromiseResolve(site), "resolve"),
                     settle(TemplateKind::PromiseReject(site), "reject"),
                 )

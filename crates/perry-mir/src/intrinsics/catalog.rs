@@ -166,6 +166,7 @@ macro_rules! intrinsic_catalog {
                 WeakDelete = "std_weak_delete" [WeakDelete = "weak_delete" (WeakCollection, Json) -> (Bool), Effectful, None;];
                 JsonCreate = "std_json_create" [JsonCreate = "json_create" (Json, Json) -> (Json), Effectful, Conservative;];
                 JsonDefineProperties = "std_json_define_properties" [JsonDefineProperties = "json_define_properties" (Json, Json) -> (Json), Effectful, Conservative;];
+                JsonObjectToString = "std_json_object_to_string" [JsonObjectToString = "json_object_to_string" (Json) -> (String), Throws, None;];
                 JsonGetPrototype = "std_json_get_prototype" [JsonGetPrototype = "json_get_prototype" (Json) -> (Json), Throws, None;];
                 JsonSetPrototype = "std_json_set_prototype" [JsonSetPrototype = "json_set_prototype" (Json, Json) -> (Json), Throws, None;];
                 JsonPropertyKey = "std_json_property_key" [JsonPropertyKey = "json_property_key" (Json) -> (Json), Throws, Conservative;];

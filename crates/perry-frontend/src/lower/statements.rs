@@ -141,8 +141,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                         self.local_set(ctx, *id, value)?;
                     }
                 } else {
-                    self.binding(ctx, *id, init, storage)
-                        .map_err(|error| self.shapes.annotate_local(error, *id))?;
+                    self.binding(ctx, *id, init, storage).map_err(|error| {
+                        let error = self.shapes.annotate_local(error, *id);
+                        match init {
+                            Some(expr) => self.shapes.locations.annotate_expression(error, expr),
+                            None => error,
+                        }
+                    })?;
                 }
             }
             Stmt::Expr(expr) => {

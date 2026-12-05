@@ -93,6 +93,15 @@ fn brand(value: Json) -> &'static [u8] {
     }
 }
 
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_object_to_string(value: Json) -> *mut u8 {
+    if is_object(value) && brand(value) == b"Object" {
+        return from_static(static_text!("[object Object]"));
+    }
+    perry_rt_sys::raise_static!(TYPE_ERROR, "toString is unavailable for this receiver");
+    null_mut()
+}
+
 fn builtin_prototype(name: &[u8]) -> Json {
     let registry = REGISTRY.load(Relaxed);
     if registry.is_null() {
@@ -314,8 +323,11 @@ fn store_own(
     let Some(index) = view::declared_field(owner, key) else {
         return store(object, prior, key, value, setter, flags);
     };
-    if flags & ACCESSOR != 0 {
-        perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot define an accessor for a declared field");
+    if flags & (ACCESSOR | READ_ONLY) != 0 {
+        perry_rt_sys::raise_static!(
+            TYPE_ERROR,
+            "Cannot define a read-only or accessor declared field"
+        );
     } else if flags & NATIVE_FIELD == 0 && !view::store_field(owner, index, value) {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid value for a declared field");
     } else {

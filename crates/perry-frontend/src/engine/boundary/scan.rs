@@ -341,8 +341,18 @@ impl<'h> ModuleIndex<'h> {
             | Expr::Update { .. } => {
                 self.events.push(((owner, site), expr));
             }
-            Expr::New { class_name, .. } if class_name == "Promise" => {
-                scan.promise_sites.push((owner, site));
+            Expr::New {
+                class_name,
+                byte_offset,
+                ..
+            } if class_name == "Promise" => {
+                scan.promise_sites.push((
+                    owner,
+                    PromiseSite {
+                        index: site,
+                        offset: *byte_offset,
+                    },
+                ));
             }
             _ => {}
         }

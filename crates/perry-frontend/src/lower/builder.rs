@@ -111,10 +111,8 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                 let inputs = builder.entry.deref(ctx).arguments().collect::<Vec<_>>();
                 builder.frame.owner = BodyOwner::Function(function.id);
                 let arguments = signature.params.iter().zip(&inputs);
-                let early = |p: &program::ParamSig| {
-                    p.class_capture() || matches!(p.origin, program::Parameter::Receiver)
-                };
-                for (param, &value) in arguments.clone().filter(|(p, _)| early(p)) {
+                for (param, &value) in arguments.clone().filter(|(p, _)| p.binds_before_defaults())
+                {
                     builder.bind_argument(ctx, param, value)?;
                 }
                 let instance = builder.construct(
@@ -126,7 +124,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                     if !class.runtime_parent() || class.declaration.constructor.is_none() {
                         builder.initialize_class_fields(ctx, instance, class)?;
                     }
-                    for (param, &value) in arguments.filter(|(p, _)| !early(p)) {
+                    for (param, &value) in arguments.filter(|(p, _)| !p.binds_before_defaults()) {
                         builder.bind_argument(ctx, param, value)?;
                     }
                     builder.inline_body(
@@ -168,7 +166,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                 return Ok(func);
             }
         };
-        for (index, param) in signature.params.iter().enumerate() {
+        for (index, param) in signature.binding_order() {
             let value = builder.entry.deref(ctx).get_argument(index);
             builder.bind_argument(ctx, param, value)?;
         }

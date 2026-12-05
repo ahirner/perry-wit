@@ -56,7 +56,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .shapes
                 .specialization
                 .closure_value(self.frame.owner, id)
-                .ok_or_else(|| unsupported!("this expression form is not supported yet"))?;
+                .ok_or_else(|| unsupported_expression(expr))?;
             return self.closure_value(ctx, value, expected).map(Some);
         }
         use SiteResolution::*;
