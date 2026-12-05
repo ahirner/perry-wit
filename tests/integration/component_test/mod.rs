@@ -1123,6 +1123,47 @@ fn static_modules_resolve_aliases_namespaces_and_reexports() -> Result<()> {
     Ok(())
 }
 
+/// Each name the SDK declares for a built-in module binds to an export of the compiled module.
+#[test]
+fn built_in_modules_export_every_sdk_declaration() -> Result<()> {
+    use anyhow::Context;
+    let declarations = include_str!("../../../crates/perry-frontend/src/sdk/runtime.d.ts");
+    let mut checked = 0;
+    for block in declarations.split("declare module \"").skip(1) {
+        let Some((specifier, body)) = block.split_once("\" {") else {
+            continue;
+        };
+        if !matches!(
+            specifier,
+            "node:buffer" | "node:path" | "node:querystring" | "node:string_decoder"
+        ) {
+            continue;
+        }
+        let names: std::collections::BTreeSet<&str> = body
+            .lines()
+            .filter_map(|line| {
+                let declaration = line.trim().strip_prefix("export ")?;
+                let (kind, rest) = declaration.split_once(' ')?;
+                (kind != "default")
+                    .then(|| {
+                        rest.split(|c: char| !c.is_alphanumeric() && c != '_')
+                            .next()
+                    })
+                    .flatten()
+            })
+            .collect();
+        let names = names.into_iter().collect::<Vec<_>>().join(", ");
+        let source = format!(
+            "import type {{ {names} }} from '{specifier}'; export function run(x: number): number {{ return x; }}"
+        );
+        perry_wit::compile_core(&source, "main.ts")
+            .with_context(|| format!("{specifier} exports {names}"))?;
+        checked += 1;
+    }
+    assert_eq!(checked, 4);
+    Ok(())
+}
+
 /// As in Node, `import type` does not evaluate its module, an import with only inline `type`
 /// specifiers does, and a class of a module never evaluated is rejected as a type.
 #[test]

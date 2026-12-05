@@ -3,6 +3,21 @@
 
 import { Buffer } from "node:buffer";
 
+type Value = string | number | bigint | boolean | null | undefined;
+export interface ParsedUrlQuery {
+  [key: string]: string | string[] | undefined;
+}
+export interface ParsedUrlQueryInput {
+  [key: string]: Value | readonly Value[];
+}
+export interface ParseOptions {
+  maxKeys?: number;
+  decodeURIComponent?: (text: string) => string;
+}
+export interface StringifyOptions {
+  encodeURIComponent?: (text: string) => string;
+}
+
 function hexValue(code: number | undefined): number {
   if (code === undefined) {
     return -1;

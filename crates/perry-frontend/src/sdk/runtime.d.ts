@@ -111,7 +111,7 @@ declare module "node:fs/promises" {
   export { readFile, writeFile, stat, mkdir, unlink, rmdir, readdir, default } from "fs/promises";
 }
 
-// Node modules compiled from TypeScript; a default import reads the named exports.
+// Node modules compiled from TypeScript; a default import is the module object.
 declare module "node:buffer" {
   type Source = string | Uint8Array | readonly number[];
   export interface Buffer extends Uint8Array {
