@@ -58,7 +58,7 @@ fn property_storage(value: Json, create: bool) -> Json {
             EXCEPTION => pointer(value, 16),
             FUNCTION if create => reflection::function_properties(value, null_mut()),
             FUNCTION => pointer(value, function::PROPERTIES),
-            VIEW => view::record_storage(value, create),
+            VIEW => view::storage(value, create),
             _ => null_mut(),
         }
     }
@@ -175,6 +175,12 @@ fn prototype_from_storage(value: Json, storage: Json) -> Json {
     NonNull::new(storage)
         .and_then(|object| NonNull::new(unsafe { pointer(object.as_ptr(), PROTOTYPE_OFFSET) }))
         .map_or_else(|| builtin_prototype(brand(value)), NonNull::as_ptr)
+}
+
+/// Whether the `toJSON` property `value` has, its own or the first inherited one, is a method
+/// or a getter, which JSON.stringify would call.
+pub(super) fn has_to_json_method(value: Json) -> bool {
+    lookup(value, Key::String(b"toJSON").into()).is_some_and(|entry| tag(entry.data()) == FUNCTION)
 }
 
 fn ancestors(value: Json) -> impl Iterator<Item = Json> {
@@ -381,8 +387,85 @@ pub(crate) extern "C" fn std_json_define(
     store_own(value, place, getter, setter, flags);
 }
 
+/// How a byte view resolves a property key, per CanonicalNumericIndexString.
+#[derive(Clone, Copy)]
+enum ElementKey {
+    /// An element below the view's length.
+    Element(u32),
+    /// A numeric key that names no element, such as "-1", "-0", "1.5" or an index past the end:
+    /// a write is ignored and a definition is rejected.
+    Invalid,
+    /// An ordinary property name.
+    Property,
+}
+
+/// The element `key` names on a byte view of `length` elements.
+fn element_key(key: Json, length: u32) -> ElementKey {
+    let key = unsafe { std_json_property_key(key) };
+    let Key::String(name) = unsafe { Name::of(key) }.key() else {
+        return ElementKey::Property;
+    };
+    if let Some(index) = array_index(name) {
+        return if index < length {
+            ElementKey::Element(index)
+        } else {
+            ElementKey::Invalid
+        };
+    }
+    // Only a digit, a minus sign, "Infinity" or "NaN" starts a number's string form.
+    if !matches!(name.first(), Some(b'0'..=b'9' | b'-' | b'I' | b'N')) {
+        return ElementKey::Property;
+    }
+    let mut text = [0; 40];
+    // A JSON string node is its string header.
+    let written = crate::runtime::number_format(unsafe { std_string_to_number(key) }, &mut text);
+    if name == b"-0" || text.get(..written) == Some(name) {
+        ElementKey::Invalid
+    } else {
+        ElementKey::Property
+    }
+}
+
+/// [[DefineOwnProperty]] of a byte view element: only a writable, enumerable and configurable
+/// data property, whose value converts as an element write does.
+fn define_element(object: Json, key: Json, element: ElementKey, desc: Json) {
+    let ElementKey::Element(index) = element else {
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::InvalidTypedArrayIndex));
+        return;
+    };
+    let field = |name| lookup(desc, Key::String(name).into()).map(Entry::value);
+    let fixed = |name| field(name).is_some_and(|flag| std_json_truthy(flag) == 0);
+    if field(b"get").is_some()
+        || field(b"set").is_some()
+        || fixed(b"configurable")
+        || fixed(b"enumerable")
+        || fixed(b"writable")
+    {
+        let name = unsafe { crate::runtime::bytes(std_json_property_key(key)) };
+        let prefix = messages::text(Message::RedefineProperty)
+            .as_str()
+            .as_bytes();
+        let message = crate::runtime::Buffer::join([prefix, name], b"");
+        // SAFETY: a fixed ASCII prefix and a property name.
+        perry_rt_sys::raise_string(TYPE_ERROR, unsafe { message.into_string() });
+    } else if let Some(value) = field(b"value")
+        && let Some(number) = to_number(value)
+    {
+        let bytes = unsafe { pointer(object, 8) };
+        crate::bytes::std_bytes_set(bytes, f64::from(index), number);
+    }
+}
+
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_define_property(object: Json, key: Json, desc: Json) -> Json {
+    if let Some(length) = view::bytes_length(object)
+        && let element @ (ElementKey::Element(_) | ElementKey::Invalid) = element_key(key, length)
+    {
+        if checked(desc) {
+            define_element(object, key, element, desc);
+        }
+        return object;
+    }
     let Some(place @ (target, _, prior)) = destination(object, key) else {
         return object;
     };
@@ -527,6 +610,16 @@ pub(crate) extern "C" fn std_json_property_write(
             perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot write a frozen property");
         } else {
             unsafe { object::set_element(object, index, element_value(value)) };
+        }
+    } else if let Some(length) = view::bytes_length(object)
+        && let element @ (ElementKey::Element(_) | ElementKey::Invalid) = element_key(key, length)
+    {
+        // The value converts before the key is checked, so a BigInt throws at any key.
+        if let Some(number) = to_number(value)
+            && let ElementKey::Element(index) = element
+        {
+            let bytes = unsafe { pointer(object, 8) };
+            crate::bytes::std_bytes_set(bytes, f64::from(index), number);
         }
     } else if let Some(place @ (target, _, prior)) = destination(object, key) {
         let attributes = prior.map_or(ENUMERABLE, |member| unsafe {

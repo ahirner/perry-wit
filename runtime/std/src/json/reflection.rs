@@ -4,7 +4,7 @@ use core::ptr::null_mut;
 use perry_rt_sys::static_text;
 use perry_rt_sys::{
     json::{function, keys, kind::*},
-    layout::{descriptor, exception::*},
+    layout::{array, descriptor, exception::*},
     number::Number,
 };
 
@@ -86,19 +86,87 @@ pub(crate) extern "C" fn std_json_bytes_new(value: Json, offset: Json, length: J
             };
         }
         if is_object(value) {
-            let result = std_bytes_new(view::to_length(value) as f64);
-            for i in 0..std_bytes_length(result) as u32 {
-                std_bytes_set(
-                    result,
-                    f64::from(i),
-                    std_json_to_number(std_json_index(value, f64::from(i))),
-                );
-            }
-            result
+            array_like_bytes(value)
         } else {
             std_bytes_new(std_json_to_number(value))
         }
     }
+}
+
+/// The elements of an array-like object, converted as typed array elements.
+fn array_like_bytes(value: Json) -> *mut u8 {
+    use crate::bytes::*;
+    let result = std_bytes_new(view::to_length(value) as f64);
+    for i in 0..std_bytes_length(result) as u32 {
+        let Some(element) = to_number(std_json_index(value, f64::from(i))) else {
+            return result;
+        };
+        std_bytes_set(result, f64::from(i), element);
+    }
+    result
+}
+
+/// The byte view behind the receiver of a `%TypedArray%.prototype` method called as a value.
+fn bytes_receiver(value: Json) -> Option<*mut u8> {
+    let bytes =
+        view::native_schema(value, &[descriptor::JSON_BYTES]).map(|_| unsafe { pointer(value, 8) });
+    if bytes.is_none() {
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::NotTypedArray));
+    }
+    bytes
+}
+
+/// Argument `index` of a packed argument list; `None` when absent or `undefined`.
+fn argument(args: &array::Header, index: u32) -> Option<Json> {
+    // SAFETY: a packed argument list holds `len` initialized node words.
+    let words = unsafe { core::slice::from_raw_parts(args.data, args.len as usize) };
+    let value = node(*words.get(index as usize)? as u32);
+    (!matches!(tag(value), UNDEFINED | ABSENT)).then_some(value)
+}
+
+/// `%TypedArray%.prototype.subarray` called as a value: a view of the same class sharing the
+/// receiver's bytes.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_bytes_subarray(receiver: Json, args: &array::Header) -> *mut u8 {
+    let Some(bytes) = bytes_receiver(receiver) else {
+        return null_mut();
+    };
+    let Some(start) = argument(args, 0).map_or(Some(0.0), to_number) else {
+        return null_mut();
+    };
+    let Some(end) = argument(args, 1).map_or(Some(f64::INFINITY), to_number) else {
+        return null_mut();
+    };
+    unsafe { crate::bytes::std_bytes_subarray(bytes, start, end) }
+}
+
+/// `%TypedArray%.prototype.set` called as a value, from a typed array or an array-like object.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_bytes_set(receiver: Json, args: &array::Header) -> Json {
+    let Some(target) = bytes_receiver(receiver) else {
+        return null_mut();
+    };
+    let Some(offset) = argument(args, 1).map_or(Some(0.0), to_number) else {
+        return null_mut();
+    };
+    let source = match argument(args, 0) {
+        Some(source) if view::native_schema(source, &[descriptor::JSON_BYTES]).is_some() => unsafe {
+            pointer(source, 8)
+        },
+        Some(source)
+            if is_object(source)
+                && view::native_schema(source, &[descriptor::JSON_BUFFER]).is_none() =>
+        {
+            array_like_bytes(source)
+        }
+        // A primitive source would be read through its wrapper object.
+        _ => {
+            perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
+            return null_mut();
+        }
+    };
+    crate::bytes::std_bytes_set_from(target, source, offset);
+    null_mut()
 }
 
 #[unsafe(no_mangle)]

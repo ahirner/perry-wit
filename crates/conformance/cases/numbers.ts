@@ -63,3 +63,5 @@ for (const digits of [0.9, NaN, 100, 101, -1]) {
   try { console.log("to-fixed-digits", (1 / 3).toFixed(digits).length); }
   catch (error) { console.log("to-fixed-digits", error instanceof RangeError); }
 }
+
+console.log("number-boolean", Number(true), Number(false), Number(true) + Number(false) * 2);

@@ -132,9 +132,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 crate::lower::methods::CallReceiver::Expression(expr) => {
                     self.expression(ctx, expr)?
                 }
-                crate::lower::methods::CallReceiver::Local(id) => self
-                    .load_local(ctx, id)
-                    .map_err(|error| self.shapes.annotate_local(error, id))?,
+                crate::lower::methods::CallReceiver::Local(id) => {
+                    let value = self
+                        .load_local(ctx, id)
+                        .map_err(|error| self.shapes.annotate_local(error, id))?;
+                    self.narrow_value(ctx, || Some(crate::narrowing::Path::local(id)), value)?
+                }
             };
             let receiver = self.defined(ctx, receiver)?;
             return match call.lower(self, ctx, receiver, None)? {

@@ -92,7 +92,15 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_expr(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
         let previous = s.current_span;
         s.current_span = self.hir.locations.expression_span(expr).or(previous);
-        let result = self.eval_value(s, expr);
+        let result = self.eval_value(s, expr).map(|ty| match ty {
+            Ty::DYNAMIC => match s.guards.primitive(expr) {
+                Some("string") => Ty::STRING,
+                Some("number") => Ty::NUMBER,
+                Some("boolean") => Ty::BOOLEAN,
+                _ => ty,
+            },
+            _ => ty,
+        });
         s.current_span = previous;
         self.invalidate_call(s, expr);
         result
@@ -853,11 +861,21 @@ impl<'h, 'a> Solver<'h, 'a> {
                         SiteResolution::FuncTypeOf(has_nullish.then_some(op_ty)),
                     );
                 }
-                Ok(self.types.typeof_result(self.ctx, op_ty))
+                let result = self.types.typeof_result(self.ctx, op_ty);
+                Ok(
+                    if s.absent_element
+                        .is_some_and(|read| std::ptr::eq(read, &**operand))
+                    {
+                        let undefined = self.types.literal(self.ctx, "undefined");
+                        self.types.join(result, undefined)
+                    } else {
+                        result
+                    },
+                )
             }
             Expr::ArrayIsArray(value) => {
                 let ty = self.eval_expr(s, value)?;
-                Ok(match self.types.is_array_test(ty) {
+                Ok(match self.types.is_array_test(self.ctx, ty) {
                     Some(known) => {
                         self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                         self.types.boolean_literal(known)

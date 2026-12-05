@@ -218,10 +218,10 @@ impl FunctionLowering<'_, '_> {
         let schema = self.i32_const(ctx, schema as i32);
         let (bits, tag) = self.json_carrier_bits(ctx, ty, value);
         let stringify = Operation::is_op::<perry_mir::JsonStringifyOp>(op, ctx);
-        let runtime = if stringify {
-            Runtime::StdJsonStringify
-        } else {
-            Runtime::StdJsonBox
+        let runtime = match (stringify, self.state.callables) {
+            (true, true) => Runtime::StdJsonStringifyMethods,
+            (true, false) => Runtime::StdJsonStringify,
+            (false, _) => Runtime::StdJsonBox,
         };
         let result = self.runtime(ctx, runtime, vec![bits, tag, schema]);
         if stringify {

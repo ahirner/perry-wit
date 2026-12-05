@@ -230,7 +230,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                                 }
                             },
                             is_async: false,
-                            body: NativeBody::Resource(*target),
+                            body: NativeBody::Export(*target),
                         },
                     ));
                     Some(id)

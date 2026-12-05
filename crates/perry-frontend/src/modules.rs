@@ -6,15 +6,16 @@ use crate::{
 };
 use perry_parser::swc_ecma_ast as ast;
 use perry_wit_diagnostics::{
-    Diagnostic, Result, bail_diag, bail_unsupported, codes, diag, ensure_unsupported, unsupported,
+    Diagnostic, Result, bail_diag, bail_unsupported, codes, diag, ensure_unsupported, internal,
+    unsupported,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 use swc_common::{GLOBALS, Globals, Mark, SyntaxContext, util::take::Take};
 use swc_ecma_transforms_base::{hygiene::hygiene, resolver};
-use swc_ecma_visit::{VisitMut, VisitMutWith};
+use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 type Exports = BTreeMap<String, ast::Ident>;
 
@@ -34,7 +35,7 @@ pub(crate) fn load<'s>(
     wit_imports(&mut initial, foreign, Path::new(file), sources);
     let needs_graph = initial.body.iter().any(|item| match item {
         ast::ModuleItem::ModuleDecl(ast::ModuleDecl::Import(import)) => {
-            local(&import.src.value.to_string_lossy())
+            in_graph(&import.src.value.to_string_lossy())
         }
         ast::ModuleItem::ModuleDecl(
             ast::ModuleDecl::ExportNamed(_) | ast::ModuleDecl::ExportAll(_),
@@ -65,6 +66,7 @@ pub(crate) fn load<'s>(
             foreign,
             sources,
             loaded: BTreeMap::new(),
+            pending: BTreeMap::new(),
             active: BTreeSet::new(),
             body: Vec::new(),
             next: 0,
@@ -74,6 +76,8 @@ pub(crate) fn load<'s>(
         };
         let path = normalize(Path::new(file));
         let exports = graph.module(&path, initial)?;
+        graph.evaluate(&path);
+        graph.reject_unevaluated_class_types()?;
         let mut module = ast::Module {
             body: graph.body,
             ..Default::default()
@@ -128,6 +132,30 @@ fn local(name: &str) -> bool {
     name.starts_with("./") || name.starts_with("../")
 }
 
+/// Node built-in modules implemented in TypeScript and compiled like source modules.
+const BUILTINS: [(&str, &str); 4] = [
+    ("node:buffer", include_str!("node/buffer.ts")),
+    ("node:path", include_str!("node/path.ts")),
+    ("node:querystring", include_str!("node/querystring.ts")),
+    (
+        "node:string_decoder",
+        include_str!("node/string_decoder.ts"),
+    ),
+];
+
+/// The `node:` specifier of a built-in module, imported with or without the scheme.
+fn builtin(name: &str) -> Option<&'static str> {
+    BUILTINS
+        .iter()
+        .map(|(specifier, _)| *specifier)
+        .find(|specifier| *specifier == name || specifier.strip_prefix("node:") == Some(name))
+}
+
+/// Relative paths and built-in modules join the flattened module graph.
+fn in_graph(name: &str) -> bool {
+    local(name) || builtin(name).is_some()
+}
+
 pub(crate) fn candidates(parent: &Path, name: &str) -> Result<Vec<PathBuf>> {
     ensure_unsupported!(local(name), "Re-exports require a local TypeScript module");
     let path = normalize(&parent.parent().unwrap_or(Path::new("")).join(name));
@@ -162,6 +190,9 @@ pub(crate) fn normalize(path: &Path) -> PathBuf {
 }
 
 fn resolve(parent: &Path, name: &str, sources: &BTreeMap<String, String>) -> Result<PathBuf> {
+    if let Some(specifier) = builtin(name) {
+        return Ok(PathBuf::from(specifier));
+    }
     candidates(parent, name)?
         .into_iter()
         .find(|path| sources.contains_key(path.to_string_lossy().as_ref()))
@@ -189,10 +220,61 @@ pub(crate) fn imports(module: &ast::Module) -> impl Iterator<Item = String> + '_
         .filter(|name| local(name))
 }
 
+/// Whether an import or re-export runs the module it names. As in Node, `import type` and
+/// `export type` do not; neither does one binding only types of a built-in module, whose
+/// initialization has no observable effect.
+fn evaluates(declaration: &ast::ModuleDecl) -> bool {
+    let (type_only, source, binds_only_types) = match declaration {
+        ast::ModuleDecl::Import(import) => (
+            import.type_only,
+            &import.src,
+            import.specifiers.iter().all(|specifier| {
+                matches!(specifier, ast::ImportSpecifier::Named(named) if named.is_type_only)
+            }),
+        ),
+        ast::ModuleDecl::ExportNamed(ast::NamedExport {
+            type_only,
+            src: Some(source),
+            specifiers,
+            ..
+        }) => (
+            *type_only,
+            source,
+            specifiers.iter().all(|specifier| {
+                matches!(specifier, ast::ExportSpecifier::Named(named) if named.is_type_only)
+            }),
+        ),
+        ast::ModuleDecl::ExportAll(export) => (export.type_only, &export.src, false),
+        _ => return false,
+    };
+    !type_only && !(binds_only_types && builtin(&source.value.to_string_lossy()).is_some())
+}
+
+/// Interfaces and type aliases, which a module provides without being evaluated.
+fn type_declaration(item: &ast::ModuleItem) -> bool {
+    matches!(
+        item,
+        ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDecl(ast::ExportDecl {
+            decl: ast::Decl::TsInterface(_) | ast::Decl::TsTypeAlias(_),
+            ..
+        })) | ast::ModuleItem::Stmt(ast::Stmt::Decl(
+            ast::Decl::TsInterface(_) | ast::Decl::TsTypeAlias(_)
+        ))
+    )
+}
+
+/// The runtime part of a loaded module: the modules its imports evaluate and its own statements.
+struct Evaluation {
+    dependencies: Vec<PathBuf>,
+    items: Vec<ast::ModuleItem>,
+}
+
 struct Graph<'a, 'f> {
     sources: &'a BTreeMap<String, String>,
     foreign: &'f HashMap<String, crate::wit::Foreign<'f>>,
     loaded: BTreeMap<PathBuf, Exports>,
+    /// Loaded modules that no evaluating import has reached yet.
+    pending: BTreeMap<PathBuf, Evaluation>,
     active: BTreeSet<PathBuf>,
     body: Vec<ast::ModuleItem>,
     next: usize,
@@ -200,7 +282,23 @@ struct Graph<'a, 'f> {
     entry_path: PathBuf,
     entry_source: &'a str,
 }
-impl Graph<'_, '_> {
+impl<'a> Graph<'a, '_> {
+    /// The text of a resolved module: the entry, a built-in or an acquired source file.
+    fn text(&self, path: &Path) -> Result<&'a str> {
+        if path == self.entry_path {
+            return Ok(self.entry_source);
+        }
+        BUILTINS
+            .iter()
+            .find(|(specifier, _)| path == Path::new(specifier))
+            .map(|(_, text)| *text)
+            .or_else(|| {
+                self.sources
+                    .get(path.to_string_lossy().as_ref())
+                    .map(String::as_str)
+            })
+            .ok_or_else(|| internal!("Missing module source: {}", path.display()))
+    }
     fn dependency(&mut self, parent: &Path, source: &ast::Str) -> Result<PathBuf> {
         let path = resolve(parent, &source.value.to_string_lossy(), self.sources)
             .map_err(|error| self.locations.annotate(error, source.span))?;
@@ -217,11 +315,68 @@ impl Graph<'_, '_> {
                 source.span,
             ));
         }
-        let source = &self.sources[path.to_string_lossy().as_ref()];
-        let module = parse(source, &path.to_string_lossy())?;
+        let module = parse(self.text(&path)?, &path.to_string_lossy())?;
         let exports = self.module(&path, module)?;
         self.loaded.insert(path.clone(), exports);
         Ok(path)
+    }
+    /// Append the statements of a module after those of the modules it evaluates, once.
+    fn evaluate(&mut self, path: &Path) {
+        let Some(evaluation) = self.pending.remove(path) else {
+            return;
+        };
+        for dependency in &evaluation.dependencies {
+            self.evaluate(dependency);
+        }
+        self.body.extend(evaluation.items);
+    }
+    /// Reject a type naming a class of a module that no evaluating import reaches: Perry types
+    /// an instance by its class's runtime declaration.
+    fn reject_unevaluated_class_types(&self) -> Result<()> {
+        let classes: HashSet<ast::Id> = self
+            .pending
+            .values()
+            .flat_map(|evaluation| &evaluation.items)
+            .filter_map(|item| match item {
+                ast::ModuleItem::Stmt(ast::Stmt::Decl(ast::Decl::Class(class))) => {
+                    Some(class.ident.to_id())
+                }
+                _ => None,
+            })
+            .collect();
+        struct ClassTypes<'c> {
+            classes: &'c HashSet<ast::Id>,
+            first: Option<ast::Ident>,
+        }
+        impl Visit for ClassTypes<'_> {
+            fn visit_ts_entity_name(&mut self, name: &ast::TsEntityName) {
+                match name {
+                    ast::TsEntityName::Ident(id) if self.classes.contains(&id.to_id()) => {
+                        self.first.get_or_insert_with(|| id.clone());
+                    }
+                    _ => name.visit_children_with(self),
+                }
+            }
+        }
+        let mut types = ClassTypes {
+            classes: &classes,
+            first: None,
+        };
+        if !classes.is_empty() {
+            self.body
+                .iter()
+                .for_each(|item| item.visit_with(&mut types));
+        }
+        match types.first {
+            Some(class) => Err(self.locations.annotate(
+                unsupported!(
+                    "Class '{}' is used as a type, but its module is only imported with `import type` and never evaluated; import the class as a value",
+                    crate::hir_compat::display_name(&class.sym)
+                ),
+                class.span,
+            )),
+            None => Ok(()),
+        }
     }
     fn module(&mut self, path: &Path, mut module: ast::Module) -> Result<Exports> {
         wit_imports(&mut module, self.foreign, path, self.sources);
@@ -235,58 +390,50 @@ impl Graph<'_, '_> {
                 }
             }
         }
-        let text = if path == self.entry_path {
-            self.entry_source
-        } else {
-            &self.sources[path.to_string_lossy().as_ref()]
-        };
-        let offset = self.locations.add(path.to_owned(), text)?;
+        let offset = self.locations.add(path.to_owned(), self.text(path)?)?;
         module.visit_mut_with(&mut Rebase(offset));
         crate::source::validate_ast(&module, &self.locations)?;
         self.active.insert(path.to_owned());
         if path.to_string_lossy().ends_with(".d.ts") {
-            module.body.retain(|item| {
-                matches!(
-                    item,
-                    ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDecl(ast::ExportDecl {
-                        decl: ast::Decl::TsInterface(_) | ast::Decl::TsTypeAlias(_),
-                        ..
-                    })) | ast::ModuleItem::Stmt(ast::Stmt::Decl(
-                        ast::Decl::TsInterface(_) | ast::Decl::TsTypeAlias(_)
-                    ))
-                )
-            });
+            module.body.retain(type_declaration);
         }
         let index = self.next;
         self.next += 1;
         module.visit_mut_with(&mut resolver(Mark::new(), Mark::new(), true));
         let mut dependencies = HashMap::new();
+        let mut evaluated = Vec::new();
         for item in &module.body {
-            let source = match item {
-                ast::ModuleItem::ModuleDecl(ast::ModuleDecl::Import(import))
-                    if local(&import.src.value.to_string_lossy()) =>
+            let ast::ModuleItem::ModuleDecl(declaration) = item else {
+                continue;
+            };
+            let source = match declaration {
+                ast::ModuleDecl::Import(import)
+                    if in_graph(&import.src.value.to_string_lossy()) =>
                 {
                     Some(import.src.as_ref())
                 }
-                ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportNamed(export)) => {
-                    export.src.as_deref()
-                }
-                ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportAll(export)) => {
-                    Some(export.src.as_ref())
-                }
+                ast::ModuleDecl::ExportNamed(export) => export.src.as_deref(),
+                ast::ModuleDecl::ExportAll(export) => Some(export.src.as_ref()),
                 _ => None,
             };
             if let Some(source) = source {
-                dependencies.insert(&source.value, self.dependency(path, source)?);
+                let dependency = self.dependency(path, source)?;
+                if evaluates(declaration) {
+                    evaluated.push(dependency.clone());
+                }
+                dependencies.insert(&source.value, dependency);
             }
         }
-        let (mut renamer, exports) = bind_module(&module, index, &self.locations, |source| {
-            &self.loaded[&dependencies[&source.value]]
-        })?;
+        let entry = path == self.entry_path;
+        let (mut renamer, exports) =
+            bind_module(&module, index, entry, &self.locations, |source| {
+                &self.loaded[&dependencies[&source.value]]
+            })?;
+        let mut items = Vec::new();
         for item in module.body {
             let mut item = match item {
                 ast::ModuleItem::ModuleDecl(ast::ModuleDecl::Import(import))
-                    if local(&import.src.value.to_string_lossy()) =>
+                    if in_graph(&import.src.value.to_string_lossy()) =>
                 {
                     continue;
                 }
@@ -296,14 +443,38 @@ impl Graph<'_, '_> {
                 ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDecl(export)) => {
                     ast::ModuleItem::Stmt(ast::Stmt::Decl(export.decl))
                 }
+                ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDefaultExpr(export)) => {
+                    ast::ModuleItem::Stmt(ast::Stmt::Decl(ast::Decl::Var(Box::new(ast::VarDecl {
+                        span: export.span,
+                        kind: ast::VarDeclKind::Const,
+                        decls: vec![ast::VarDeclarator {
+                            span: export.span,
+                            name: default_binding(index, export.span).into(),
+                            init: Some(export.expr),
+                            definite: false,
+                        }],
+                        ..Default::default()
+                    }))))
+                }
                 item => item,
             };
             item.visit_mut_with(&mut renamer);
-            self.body.push(item);
+            if type_declaration(&item) {
+                self.body.push(item);
+            } else {
+                items.push(item);
+            }
         }
         if let Some((error, span)) = renamer.error {
             return Err(self.locations.annotate(error, span));
         }
+        self.pending.insert(
+            path.to_owned(),
+            Evaluation {
+                dependencies: evaluated,
+                items,
+            },
+        );
         self.active.remove(path);
         Ok(exports)
     }
@@ -311,6 +482,7 @@ impl Graph<'_, '_> {
 fn bind_module<'a>(
     module: &ast::Module,
     index: usize,
+    entry: bool,
     locations: &Locations<'_>,
     dependency_exports: impl Fn(&ast::Str) -> &'a Exports,
 ) -> Result<(Rename<'a>, Exports)> {
@@ -340,8 +512,18 @@ fn bind_module<'a>(
                 }
             }
             ast::ModuleItem::ModuleDecl(ast::ModuleDecl::Import(import)) => {
-                if local(&import.src.value.to_string_lossy()) {
+                if in_graph(&import.src.value.to_string_lossy()) {
+                    let source = import.src.value.to_string_lossy();
                     let dependency = dependency_exports(&import.src);
+                    let export = |name: &str, span| {
+                        dependency.get(name).cloned().ok_or_else(|| {
+                            let error = diag!(
+                                codes::UNKNOWN_EXPORT,
+                                "Module '{source}' has no export '{name}'"
+                            );
+                            locations.annotate(error, span)
+                        })
+                    };
                     for specifier in &import.specifiers {
                         match specifier {
                             ast::ImportSpecifier::Named(named) => {
@@ -349,27 +531,23 @@ fn bind_module<'a>(
                                     named.imported.as_ref().map(ast::ModuleExportName::atom);
                                 let original: &str =
                                     imported.as_deref().unwrap_or(&named.local.sym);
+                                names.insert(named.local.to_id(), export(original, named.span)?);
+                            }
+                            ast::ImportSpecifier::Default(default) => {
                                 names.insert(
-                                    named.local.to_id(),
-                                    dependency
-                                        .get(original)
-                                        .ok_or_else(|| {
-                                            diag!(
-                                                codes::UNKNOWN_EXPORT,
-                                                "Module '{}' has no export '{original}'",
-                                                import.src.value.to_string_lossy()
-                                            )
-                                        })?
-                                        .clone(),
+                                    default.local.to_id(),
+                                    export("default", default.span)?,
                                 );
                             }
                             ast::ImportSpecifier::Namespace(namespace) => {
                                 namespaces.insert(
                                     namespace.local.to_id(),
-                                    (import.src.value.to_string_lossy().into_owned(), dependency),
+                                    Namespace {
+                                        specifier: source.clone().into_owned(),
+                                        exports: dependency,
+                                    },
                                 );
                             }
-                            _ => bail_unsupported!("Local modules require named imports"),
                         }
                     }
                 } else {
@@ -416,8 +594,20 @@ fn bind_module<'a>(
             }
             ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportAll(export)) => {
                 for (name, binding) in dependency_exports(&export.src) {
-                    insert_export(&mut exports, name.clone(), binding.clone())?;
+                    if name != "default" {
+                        insert_export(&mut exports, name.clone(), binding.clone())?;
+                    }
                 }
+            }
+            ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDefaultExpr(export)) if !entry => {
+                insert_export(
+                    &mut exports,
+                    "default".to_owned(),
+                    default_binding(index, export.span),
+                )?;
+            }
+            ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDefaultDecl(_)) if !entry => {
+                bail_unsupported!("A module's default export must be an expression")
             }
             ast::ModuleItem::ModuleDecl(
                 ast::ModuleDecl::ExportDefaultDecl(_) | ast::ModuleDecl::ExportDefaultExpr(_),
@@ -471,9 +661,24 @@ fn declared(decl: &ast::Decl) -> Result<Vec<&ast::Ident>> {
         ),
     })
 }
+/// The binding of `export default <expr>` in the module numbered `index`.
+fn default_binding(index: usize, span: swc_common::Span) -> ast::Ident {
+    ast::Ident::new(
+        crate::source::module_binding_name(index, "default").into(),
+        span,
+        SyntaxContext::empty(),
+    )
+}
+
+/// A namespace import of a graph module, read by static member.
+struct Namespace<'a> {
+    specifier: String,
+    exports: &'a Exports,
+}
+
 struct Rename<'a> {
     names: HashMap<ast::Id, ast::Ident>,
-    namespaces: HashMap<ast::Id, (String, &'a Exports)>,
+    namespaces: HashMap<ast::Id, Namespace<'a>>,
     error: Option<(Diagnostic, swc_common::Span)>,
 }
 impl VisitMut for Rename<'_> {
@@ -521,7 +726,7 @@ impl VisitMut for Rename<'_> {
     fn visit_mut_expr(&mut self, expression: &mut ast::Expr) {
         if let ast::Expr::Member(member) = expression
             && let ast::Expr::Ident(namespace) = member.obj.as_ref()
-            && let Some((specifier, exports)) = self.namespaces.get(&namespace.to_id())
+            && let Some(Namespace { specifier, exports }) = self.namespaces.get(&namespace.to_id())
         {
             match &member.prop {
                 ast::MemberProp::Ident(id) => {
@@ -561,10 +766,13 @@ impl VisitMut for Rename<'_> {
         if let Some(name) = self.names.get(&id.to_id()) {
             id.sym = name.sym.clone();
             id.ctxt = name.ctxt;
-        } else if self.namespaces.contains_key(&id.to_id()) {
+        } else if let Some(namespace) = self.namespaces.get(&id.to_id()) {
             self.error.get_or_insert_with(|| {
                 (
-                    unsupported!("Local namespaces may only be used for static member access"),
+                    unsupported!(
+                        "Module '{}' is imported as a namespace here, which may only be used for static member access",
+                        namespace.specifier
+                    ),
                     id.span,
                 )
             });
