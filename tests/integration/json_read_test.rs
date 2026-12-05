@@ -947,6 +947,12 @@ export function presence() {
  if(Object.keys({...partialBox.value}).join(',')!=='b') return 14;
  partial.a = undefined;
  if(Object.keys({...partialBox.value}).join(',')!=='b,a') return 15;
+ const text:any = 'ab';
+ if(JSON.stringify({...text})!=='{"0":"a","1":"b"}') return 21;
+ const child = Object.create({inherited:1});
+ child.own = 2;
+ const copy = {...child};
+ if(JSON.stringify(copy)!=='{"own":2}' || 'inherited' in copy) return 22;
  return 0;
 }
 "#,

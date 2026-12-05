@@ -275,6 +275,7 @@ macro_rules! intrinsic_catalog {
                 StdBigintNegate = "std_bigint_negate" [BigIntNegate = "bigint_negate" (BigInt) -> (BigInt), Pure, Atomic;];
                 StdBigintToNumber = "std_bigint_to_number" [BigIntToNumber = "bigint_to_number" (BigInt) -> (Number), Pure, None;];
                 StdBigintToString = "std_bigint_to_string" [BigIntToString = "bigint_to_string" (BigInt, Number) -> (String), Throws, Atomic;];
+                StdBigintDisplay = "std_bigint_display" [BigIntDisplay = "bigint_display" (BigInt) -> (String), Pure, Atomic;];
                 BufferNew = "std_buffer_new" [BufferNew = "buffer_new" (Number) -> (ByteBuffer), Throws, Conservative;];
                 StdBufferLength = "std_buffer_length" [BufferLength = "buffer_length" (ByteBuffer) -> (Number), Effectful, None => UnsignedCount;];
                 StdBytesAdopt = "std_bytes_adopt" (I32, I32) -> I32;

@@ -446,8 +446,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(match kind(ctx, value)? {
             Kind::BigInt => {
                 let value = self.bigint_view(ctx, value);
-                let radix = self.number(ctx, 10.0);
-                self.intrinsic(ctx, Intrinsic::BigIntToString, vec![value, radix])
+                self.intrinsic(ctx, Intrinsic::BigIntDisplay, vec![value])
             }
             Kind::String => value,
             Kind::Exception => self.intrinsic(ctx, Intrinsic::ExceptionDisplay, vec![value]),
