@@ -322,6 +322,17 @@ function dynamicAliasWrite(text: string): string {
   return "none";
 }
 console.log("dynamic-alias", dynamicAliasWrite('{"x":"s"}'));
+const noBytes: Uint8Array[] = [];
+const noNumbers: number[] = [];
+function caughtArray(): boolean {
+  try {
+    throw [1, 2];
+  } catch (error) {
+    return Array.isArray(error);
+  }
+}
+console.log("caught-array", caughtArray());
+console.log("absent-element", typeof noBytes[2] === "object", typeof noNumbers[1] === "number", typeof "ab"[5] === "string");
 function byteTag(value: Uint8Array | string): string {
   if (typeof value === "object") return "bytes " + value.length;
   return "text " + value.toUpperCase();

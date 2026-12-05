@@ -36,7 +36,8 @@ impl TypeTable {
     }
 
     /// The `typeof` tag of one alternative, when its static type decides it. Every built-in
-    /// value type, such as `Uint8Array` or `Date`, is an object.
+    /// value type, such as `Uint8Array` or `Date`, is an object, except `Error`, which also
+    /// carries a caught value of any kind.
     fn typeof_tag(&self, ctx: &Context, ty: Ty) -> Option<&'static str> {
         Some(match self.kind(self.widened(ty)) {
             TyKind::Number | TyKind::Int32 | TyKind::Integer(_) => "number",
@@ -52,7 +53,10 @@ impl TypeTable {
             | TyKind::Tuple(_)
             | TyKind::ClassInst(_)
             | TyKind::Regex(_) => "object",
-            TyKind::Named(name) if crate::methods::Kind::builtin(name.get(ctx)).is_some() => {
+            TyKind::Named(name)
+                if crate::methods::Kind::builtin(name.get(ctx))
+                    .is_some_and(|kind| kind != crate::methods::Kind::Exception) =>
+            {
                 "object"
             }
             _ => return None,

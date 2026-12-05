@@ -862,7 +862,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                         SiteResolution::FuncTypeOf(has_nullish.then_some(op_ty)),
                     );
                 }
-                Ok(self.types.typeof_result(self.ctx, op_ty))
+                let result = self.types.typeof_result(self.ctx, op_ty);
+                Ok(
+                    if s.absent_element
+                        .is_some_and(|read| std::ptr::eq(read, &**operand))
+                    {
+                        let undefined = self.types.literal(self.ctx, "undefined");
+                        self.types.join(result, undefined)
+                    } else {
+                        result
+                    },
+                )
             }
             Expr::ArrayIsArray(value) => {
                 let ty = self.eval_expr(s, value)?;

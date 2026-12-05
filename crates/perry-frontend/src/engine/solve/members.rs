@@ -342,6 +342,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
         }
         let position = self.index.expressions.tuple_position(index);
+        if position.is_none() || !matches!(self.types.kind(receiver), TyKind::Tuple(_)) {
+            s.absent_element = Some(site);
+        }
         if position.is_none() && self.mixed_record(receiver) {
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
             return Ok(Ty::DYNAMIC);
