@@ -58,7 +58,7 @@ fn property_storage(value: Json, create: bool) -> Json {
             EXCEPTION => pointer(value, 16),
             FUNCTION if create => reflection::function_properties(value, null_mut()),
             FUNCTION => pointer(value, function::PROPERTIES),
-            VIEW => view::record_storage(value, create),
+            VIEW => view::storage(value, create),
             _ => null_mut(),
         }
     }
@@ -527,6 +527,21 @@ pub(crate) extern "C" fn std_json_property_write(
             perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot write a frozen property");
         } else {
             unsafe { object::set_element(object, index, element_value(value)) };
+        }
+    } else if view::bytes_length(object).is_some()
+        && let Key::String(name) = name.key()
+        && let Some(index) = array_index(name)
+    {
+        // Converting a string would link string-to-number into every dynamic write.
+        match json_number(value) {
+            Some(number) => {
+                let bytes = unsafe { pointer(object, 8) };
+                crate::bytes::std_bytes_set(bytes, f64::from(index), number.as_f64());
+            }
+            None => perry_rt_sys::raise_static!(
+                TYPE_ERROR,
+                "A Uint8Array element written through a dynamic value must be a number"
+            ),
         }
     } else if let Some(place @ (target, _, prior)) = destination(object, key) {
         let attributes = prior.map_or(ENUMERABLE, |member| unsafe {

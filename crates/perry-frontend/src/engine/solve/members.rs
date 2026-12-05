@@ -283,6 +283,26 @@ impl<'h, 'a> Solver<'h, 'a> {
             .is_some_and(|props| self.types.object_slice(props).is_empty())
     }
 
+    /// A closed record whose fields differ in type, so a computed key reads a dynamic value.
+    fn mixed_record(&mut self, ty: Ty) -> bool {
+        let Some(props) = self.types.closed_record(ty) else {
+            return false;
+        };
+        let fields: Vec<Ty> = self
+            .types
+            .object_slice(props)
+            .iter()
+            .map(|p| p.ty)
+            .collect();
+        let mut present = fields.into_iter().map(|field| {
+            let (inner, _) = self.types.strip_nullish(field);
+            self.types.widened(inner)
+        });
+        present
+            .next()
+            .is_some_and(|first| present.any(|ty| ty != first))
+    }
+
     pub(super) fn eval_index(
         &mut self,
         s: &mut EvalState<'h>,
@@ -322,6 +342,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
         }
         let position = self.index.expressions.tuple_position(index);
+        if position.is_none() && self.mixed_record(receiver) {
+            self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+            return Ok(Ty::DYNAMIC);
+        }
         if matches!(self.types.kind(obj_def), TyKind::ClassInst(_)) {
             self.make_dynamic(obj_def);
             return Ok(Ty::DYNAMIC);

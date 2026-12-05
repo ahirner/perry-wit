@@ -37,12 +37,36 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             self.instance_value(ctx, expr, expected, site.resolution, required)
         };
+        let result = match result {
+            Ok(Some(value)) => self.guarded_primitive(ctx, expr, value).map(Some),
+            other => other,
+        };
         if self.variant_guards.depth() != 0 {
             let guards = &mut self.variant_guards;
             let specialization = &self.shapes.specialization;
             specialization.call_written(self.frame.owner, expr, |local| guards.assign(local));
         }
         result.map_err(|e| self.shapes.locations.annotate_expression(e, expr))
+    }
+
+    /// A dynamic value read where a `typeof` guard proves it primitive converts to that type,
+    /// as the solver types the read.
+    fn guarded_primitive(
+        &mut self,
+        ctx: &mut Context,
+        expr: &'s Expr,
+        value: Value,
+    ) -> Result<Value> {
+        if !value.get_type(ctx).deref(ctx).is::<JsonType>() {
+            return Ok(value);
+        }
+        let target: TypeHandle = match self.variant_guards.primitive(expr) {
+            Some("string") => perry_mir::StringType::get(ctx).into(),
+            Some("number") => FP64Type::get(ctx).into(),
+            Some("boolean") => IntegerType::get(ctx, 1, Signedness::Signless).into(),
+            _ => return Ok(value),
+        };
+        self.fit(ctx, value, target)
     }
     pub(in crate::lower) fn instance_value(
         &mut self,

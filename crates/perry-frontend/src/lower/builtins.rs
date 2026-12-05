@@ -186,6 +186,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn number_coerce(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
         let value = self.expression(ctx, expr)?;
         let value = self.arithmetic(ctx, value);
+        let value = self.boolean_number(ctx, value)?;
         ensure_unsupported!(
             kind(ctx, value)? != Kind::ValueUnion,
             "narrow the value union before numeric conversion"
@@ -194,7 +195,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             Kind::BigInt => self.intrinsic(ctx, Intrinsic::BigIntToNumber, vec![value]),
             Kind::String => self.intrinsic(ctx, Intrinsic::StringToNumber, vec![value]),
             Kind::Number => value,
-            _ => bail_unsupported!("Number conversion requires a number, bigint or string"),
+            _ => {
+                bail_unsupported!("Number conversion requires a number, bigint, string or boolean")
+            }
         })
     }
 

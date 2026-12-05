@@ -335,21 +335,31 @@ fn variant_graph(origin: *mut u8, schema: *mut u8) -> *mut u8 {
     }
 }
 
-pub(super) unsafe fn record_storage(value: Json, create: bool) -> *mut u8 {
+/// The property storage of a view: a record's ordered graph, or a byte view's own properties.
+pub(super) unsafe fn storage(value: Json, create: bool) -> *mut u8 {
     unsafe {
-        let schema = pointer(value, 12);
-        if word(schema, 0) != d::RECORD {
-            return null_mut();
+        let (origin, schema) = (pointer(value, 8), pointer(value, 12));
+        match word(schema, 0) {
+            d::RECORD => {
+                let graph = pointer(origin, record::JSON as usize);
+                if !graph.is_null() || !create {
+                    return graph;
+                }
+                let count = word(schema, 4);
+                let graph = order::order_graph(origin, field_table(schema, count), count);
+                set_word(origin, record::JSON as usize, address(graph));
+                graph
+            }
+            d::JSON_BYTES => {
+                // SAFETY: a byte view's origin is a live `Bytes`.
+                let view = &mut *origin.cast::<perry_rt_sys::Bytes>();
+                if view.properties.is_null() && create {
+                    view.properties = new_node(OBJECT);
+                }
+                view.properties
+            }
+            _ => null_mut(),
         }
-        let origin = pointer(value, 8);
-        let graph = pointer(origin, record::JSON as usize);
-        if !graph.is_null() || !create {
-            return graph;
-        }
-        let count = word(schema, 4);
-        let graph = order::order_graph(origin, field_table(schema, count), count);
-        set_word(origin, record::JSON as usize, address(graph));
-        graph
     }
 }
 

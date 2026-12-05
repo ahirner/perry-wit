@@ -92,7 +92,15 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_expr(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
         let previous = s.current_span;
         s.current_span = self.hir.locations.expression_span(expr).or(previous);
-        let result = self.eval_value(s, expr);
+        let result = self.eval_value(s, expr).map(|ty| match ty {
+            Ty::DYNAMIC => match s.guards.primitive(expr) {
+                Some("string") => Ty::STRING,
+                Some("number") => Ty::NUMBER,
+                Some("boolean") => Ty::BOOLEAN,
+                _ => ty,
+            },
+            _ => ty,
+        });
         s.current_span = previous;
         self.invalidate_call(s, expr);
         result
@@ -857,7 +865,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             Expr::ArrayIsArray(value) => {
                 let ty = self.eval_expr(s, value)?;
-                Ok(match self.types.is_array_test(ty) {
+                Ok(match self.types.is_array_test(self.ctx, ty) {
                     Some(known) => {
                         self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                         self.types.boolean_literal(known)

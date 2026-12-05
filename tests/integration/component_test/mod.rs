@@ -746,12 +746,24 @@ export function encode(text: string, bytes: Uint8Array, textFirst: boolean) {
 
 #[test]
 fn typed_json_decodes_closed_native_records_and_dense_arrays() -> Result<()> {
-    let mut component = Instance::compile(
+    boundary!(
         r#"
 package test:json;
-world boundary { export decode: func(text: string) -> result<string, string>; }
-"#,
+world boundary {
+    record fields { names: list<string>, title: string, ok: bool, bytes: list<u8>, digits: list<u8> }
+    export decode: func(text: string) -> result<string, string>;
+    export fields: func(text: string) -> fields;
+}
+"#
+    );
+    let mut component = Instance::compile(
+        WIT,
         r#"
+// An unannotated export converts each JSON-typed part of its result to its WIT type.
+export function fields(text: string) {
+    const raw = JSON.parse(text);
+    return { names: raw.names, title: raw.title, ok: raw.ok, bytes: raw.bytes, digits: [1, 2] };
+}
 interface Row { count: number; label: string; active: boolean; optional: number | null | undefined }
 interface Document { rows: Row[]; title: string }
 export function decode(text: string) {
@@ -778,6 +790,18 @@ export function decode(text: string) {
     ] {
         component.check("decode", (invalid,), &invalid_schema)?;
     }
+    let fields = Fields {
+        names: vec!["a".into(), "é".into()],
+        title: "hé".into(),
+        ok: true,
+        bytes: "hé".as_bytes().to_vec(),
+        digits: vec![1, 2],
+    };
+    component.check(
+        "fields",
+        (r#"{"names":["a","é"],"title":"hé","ok":true,"bytes":[104,195,169]}"#,),
+        &fields,
+    )?;
     Ok(())
 }
 
@@ -1054,10 +1078,17 @@ fn static_modules_resolve_aliases_namespaces_and_reexports() -> Result<()> {
         directory.path().join("right.ts"),
         "export function value(x: number): number { const values = new Set<number>([x]); return values.size * x * 2; }",
     )?;
+    // A default import reads the default export; one of a built-in module reads its named
+    // exports.
+    std::fs::write(
+        directory.path().join("base.ts"),
+        "export const scale = 1000; export default { scale: 10 };",
+    )?;
     let entry = directory.path().join("main.ts");
     let entry = entry.to_string_lossy();
     let source = "import { value as left } from './left'; import * as right from './right.js'; \
-                  export function run(x: number) { return right.value(left(x)); } \
+                  import base from './base'; import path from 'node:path'; \
+                  export function run(x: number) { return right.value(left(x)) + base.scale + path.join('a', '..', 'bc').length; } \
                   export { value as reexported } from './left.js';";
     let mut program =
         crate::core_program::Program::from_wasm(perry_wit::compile_core(source, &entry)?);
@@ -1069,7 +1100,7 @@ fn static_modules_resolve_aliases_namespaces_and_reexports() -> Result<()> {
                 .any(|bytes| bytes == marker.as_bytes())
         );
     }
-    assert_eq!(program.number("run", 5.0), 12.0);
+    assert_eq!(program.number("run", 5.0), 24.0);
     assert_eq!(program.number("reexported", 5.0), 6.0);
     Ok(())
 }

@@ -1,4 +1,10 @@
-// String operations, UTF-16 code units, regex search and scalar iteration.
+// String operations, UTF-16 code units, regex search, scalar iteration and the Node modules
+// buffer, string_decoder, querystring and path.
+
+import { Buffer } from "node:buffer";
+import path from "node:path";
+import { escape, parse, stringify, unescape } from "node:querystring";
+import { StringDecoder } from "node:string_decoder";
 
 function present(value: string | undefined): number {
   return !value ? 0 : value.length;
@@ -140,3 +146,46 @@ console.log(clonedPattern.source, clonedPattern.flags, clonedPattern === globalP
     clonedPattern.test("Aa"), clonedPattern.lastIndex, globalPattern.lastIndex);
 console.log(clonedPattern.exec("Aa") === null, clonedPattern.lastIndex);
 console.log(RegExp(globalPattern) === globalPattern, new RegExp(globalPattern) === globalPattern);
+
+type Encoding = "utf8" | "hex" | "base64" | "base64url" | "latin1" | "ascii";
+const encodings: Encoding[] = ["utf8", "hex", "base64", "base64url", "latin1", "ascii"];
+for (const encoding of encodings) {
+  const bytes = Buffer.from("x🌍é=", encoding);
+  console.log("buffer", encoding, bytes.length, bytes.toString("hex"), bytes.toString(encoding),
+    Buffer.byteLength("x🌍é=", encoding));
+}
+console.log("buffer-decode", Buffer.from("0aFFg1", "hex").toString("base64"),
+  Buffer.from("aGV sbG8", "base64").toString(), Buffer.from([0xef, 0xbb, 0xbf, 0x41]).toString());
+const joined = Buffer.concat([Buffer.from("ab"), new Uint8Array([99]), Buffer.from([100, 356, -1])], 5);
+joined[0] = 65;
+console.log("buffer-concat", joined.toString("utf8", 0, 4), joined.toString("hex", -2, 99),
+  joined instanceof Uint8Array, Buffer.isBuffer(joined), Buffer.isBuffer(new Uint8Array(1)));
+console.log("buffer-encoding", Buffer.isEncoding("UTF-8"), Buffer.isEncoding(""), Buffer.alloc(2).toString("hex"));
+const unknownEncoding: string = "nope";
+try {
+  Buffer.from("x", unknownEncoding as Encoding);
+} catch (error) {
+  console.log("buffer-reject", error instanceof TypeError, (error as Error).message);
+}
+
+const utf8 = new StringDecoder("utf-8");
+const base64 = new StringDecoder("base64");
+let utf8Text = "";
+let base64Text = "";
+for (const piece of [[0xf0, 0x9f], [0x8c, 0x8d, 0xc3], [0xa9, 0x41]]) {
+  utf8Text += "|" + utf8.write(Buffer.from(piece));
+  base64Text += "|" + base64.write(Buffer.from(piece));
+}
+console.log("decoder", utf8.encoding, utf8Text + "|" + utf8.end(Buffer.from([0xe2])), base64.encoding,
+  base64Text + "|" + base64.end());
+
+const query = parse("a=1&a=2+3&b=%zz&c=%E2%9C%93&&d&e=5", undefined, undefined, { maxKeys: 5 });
+console.log("querystring", JSON.stringify(query), JSON.stringify(parse("x:1;y:2", ";", ":")));
+console.log("querystring-stringify", stringify({ a: ["1", "x y"], b: true, c: "", d: null }),
+  stringify({ k: "v" }, ";", ":"));
+console.log("querystring-escape", escape("a b/✓"), unescape("a%20b%zz"), unescape("a+b%41", true));
+
+console.log("path", path.join("/a/b", "../c", "./d"), path.dirname("/a/b/c/"),
+  path.normalize("a//b/../c/"), path.basename("/x/y.ts", ".ts"), path.extname("a.b.c"),
+  JSON.stringify(path.parse("/home/u/f.txt")), path.format({ dir: "/d", name: "n", ext: ".e" }),
+  path.isAbsolute("./x"), path.sep);

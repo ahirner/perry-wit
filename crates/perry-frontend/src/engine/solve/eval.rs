@@ -95,6 +95,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 (false, true) => Ty::VOID,
                 (false, false) => Ty::NEVER,
             };
+            if let Some(declared) = self.instances[inst_id].boundary {
+                result_ty = self.boundary_type(result_ty, declared);
+            }
             self.instances[inst_id].partial_record_result = (self.types.is_open(result_ty)
                 && matches!(self.types.kind(result_ty), TyKind::Object { .. }))
             .then_some(result_ty);
@@ -117,6 +120,74 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         Ok(())
+    }
+
+    /// An export's inferred result with each dynamic part replaced by that part of its WIT
+    /// type, so the return converts it as jco converts a dynamic value at the boundary. A
+    /// dynamic part holds JSON, whose bytes are an array of numbers.
+    fn boundary_type(&mut self, inferred: Ty, declared: Ty) -> Ty {
+        let dynamic = self.types.strip_nullish(inferred).0 == Ty::DYNAMIC;
+        let wit = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+            .structure(declared)
+            .unwrap_or(declared);
+        match (self.types.kind(inferred), self.types.kind(wit)) {
+            // jco accepts an array for `list<u8>`.
+            (TyKind::Array(item), TyKind::Named(name)) if name.get(self.ctx) == "Uint8Array" => {
+                let item = self.boundary_type(item, Ty::NUMBER);
+                self.types.array(item)
+            }
+            (_, TyKind::Named(name)) if dynamic && name.get(self.ctx) == "Uint8Array" => {
+                self.types.array(Ty::NUMBER)
+            }
+            (_, TyKind::Array(item)) if dynamic => {
+                let item = self.boundary_type(Ty::DYNAMIC, item);
+                self.types.array(item)
+            }
+            (_, TyKind::Object { props, index: None }) if dynamic => {
+                let fields: Vec<_> = self
+                    .types
+                    .object_slice(props)
+                    .to_vec()
+                    .into_iter()
+                    .map(|field| ObjectProp {
+                        ty: self.boundary_type(Ty::DYNAMIC, field.ty),
+                        ..field
+                    })
+                    .collect();
+                self.types.object(&fields, None)
+            }
+            (_, TyKind::Union(members)) if dynamic => {
+                let members: Vec<_> = self
+                    .types
+                    .ty_slice(members)
+                    .to_vec()
+                    .into_iter()
+                    .map(|member| self.boundary_type(Ty::DYNAMIC, member))
+                    .collect();
+                self.types.union(&members)
+            }
+            _ if dynamic => declared,
+            (TyKind::Object { props, index: None }, TyKind::Object { props: wit, .. }) => {
+                let fields = self.types.object_slice(props).to_vec();
+                let wit = self.types.object_slice(wit).to_vec();
+                let merged: Vec<_> = fields
+                    .into_iter()
+                    .map(|field| match wit.iter().find(|w| w.name == field.name) {
+                        Some(w) => ObjectProp {
+                            ty: self.boundary_type(field.ty, w.ty),
+                            ..field
+                        },
+                        None => field,
+                    })
+                    .collect();
+                self.types.object(&merged, None)
+            }
+            (TyKind::Array(item), TyKind::Array(wit)) => {
+                let item = self.boundary_type(item, wit);
+                self.types.array(item)
+            }
+            _ => inferred,
+        }
     }
 
     pub(super) fn local_location(&self, inst: InstanceId, local: LocalIdx) -> Option<LocId> {
@@ -839,7 +910,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.types
             .alternatives(&ty)
             .iter()
-            .any(|&member| self.types.is_array_test(member) == Some(true))
+            .any(|&member| self.types.is_array_test(self.ctx, member) == Some(true))
     }
 }
 

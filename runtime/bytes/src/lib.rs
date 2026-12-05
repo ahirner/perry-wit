@@ -79,7 +79,7 @@ pub(crate) unsafe extern "C" fn std_bytes_offset(view: *mut u8) -> f64 {
         if view.detached() {
             0.0
         } else {
-            f64::from(view.offset)
+            f64::from(view.offset())
         }
     }
 }
@@ -158,7 +158,7 @@ fn offset_out_of_bounds() {
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_data_view_offset(view: *mut u8) -> f64 {
     if attached(view) {
-        f64::from(unsafe { (*view.cast::<Bytes>()).offset })
+        f64::from(unsafe { (*view.cast::<Bytes>()).offset() })
     } else {
         0.0
     }

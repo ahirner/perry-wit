@@ -223,6 +223,15 @@ impl<'s> Guards<'s> {
             .map(|g| g.fact)
     }
 
+    /// The primitive `typeof` tag a guard asserts for the path `expr` reads, which narrows a
+    /// dynamic value read there to that primitive.
+    pub(crate) fn primitive(&self, expr: &'s Expr) -> Option<&'s str> {
+        let path = path(expr)?;
+        self.tags(&path, Discriminant::TypeOf)
+            .find(|&(tag, equal)| equal && matches!(tag, "string" | "number" | "boolean"))
+            .map(|(tag, _)| tag)
+    }
+
     pub(crate) fn tags<'a>(
         &'a self,
         path: &'a Path<'s>,

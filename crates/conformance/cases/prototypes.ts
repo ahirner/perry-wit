@@ -233,3 +233,24 @@ for (let round = 0; round < 3; round++) {
   if (round === 1) reset = [];
 }
 console.log(JSON.stringify(reset));
+
+class Bytes extends Uint8Array {
+  constructor(size: number) {
+    super(size);
+  }
+  static pair(first: number, second: number): Bytes {
+    const bytes = new Bytes(2);
+    bytes[0] = first;
+    bytes[1] = second;
+    return bytes;
+  }
+  total(): number {
+    let sum = 0;
+    for (let i = 0; i < this.length; i++) sum += this[i];
+    return sum;
+  }
+}
+const pair = Bytes.pair(3, 4);
+pair[1] = 300;
+console.log("byte-subclass", pair instanceof Uint8Array, pair instanceof Bytes, pair.length, pair.total(),
+  [...pair].join(","));

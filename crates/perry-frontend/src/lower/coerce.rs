@@ -89,6 +89,20 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
+    /// ToNumber of a boolean (1 or 0); other values pass through.
+    pub(super) fn boolean_number(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+        if Kind::of(ctx, value.get_type(ctx)) != Some(Kind::Boolean) {
+            return Ok(value);
+        }
+        self.choose(
+            ctx,
+            pliron::builtin::types::FP64Type::get(ctx).into(),
+            value,
+            |b, ctx| Ok(b.number(ctx, 1.0)),
+            |b, ctx| Ok(b.number(ctx, 0.0)),
+        )
+    }
+
     /// Extract the defined value of `T | undefined`, throwing `TypeError` on `undefined`.
     pub(super) fn defined(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         if !self.is_optional(ctx, value) {

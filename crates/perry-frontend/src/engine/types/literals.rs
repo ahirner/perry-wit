@@ -35,8 +35,9 @@ impl TypeTable {
         })
     }
 
-    /// The `typeof` tag of one alternative, when its static type decides it.
-    fn typeof_tag(&self, ty: Ty) -> Option<&'static str> {
+    /// The `typeof` tag of one alternative, when its static type decides it. Every built-in
+    /// value type, such as `Uint8Array` or `Date`, is an object.
+    fn typeof_tag(&self, ctx: &Context, ty: Ty) -> Option<&'static str> {
         Some(match self.kind(self.widened(ty)) {
             TyKind::Number | TyKind::Int32 | TyKind::Integer(_) => "number",
             TyKind::String => "string",
@@ -51,6 +52,9 @@ impl TypeTable {
             | TyKind::Tuple(_)
             | TyKind::ClassInst(_)
             | TyKind::Regex(_) => "object",
+            TyKind::Named(name) if crate::methods::Kind::builtin(name.get(ctx)).is_some() => {
+                "object"
+            }
             _ => return None,
         })
     }
@@ -61,7 +65,7 @@ impl TypeTable {
         let tags: Option<Vec<&'static str>> = self
             .alternatives(&ty)
             .iter()
-            .map(|&alternative| self.typeof_tag(alternative))
+            .map(|&alternative| self.typeof_tag(ctx, alternative))
             .collect();
         match tags {
             Some(tags) if !tags.is_empty() => tags.into_iter().fold(Ty::BOTTOM, |result, tag| {
@@ -73,11 +77,11 @@ impl TypeTable {
     }
 
     /// `Array.isArray` of a value of `ty`, when every alternative decides it alike.
-    pub(crate) fn is_array_test(&self, ty: Ty) -> Option<bool> {
+    pub(crate) fn is_array_test(&self, ctx: &Context, ty: Ty) -> Option<bool> {
         let mut answers = self.alternatives(&ty).iter().map(|&t| match self.kind(t) {
             TyKind::Array(_) | TyKind::Tuple(_) => Some(true),
             TyKind::Cell { kind, .. } if kind.is_array() => Some(true),
-            _ => self.typeof_tag(t).map(|_| false),
+            _ => self.typeof_tag(ctx, t).map(|_| false),
         });
         let first = answers.next()??;
         answers.all(|answer| answer == Some(first)).then_some(first)

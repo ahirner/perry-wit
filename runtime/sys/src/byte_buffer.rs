@@ -21,13 +21,17 @@ impl ByteBuffer {
     }
 }
 
-/// Cached view bounds and a shared, detachable owner. Only the owner is a traced field.
+/// Cached view bounds and a shared, detachable owner. The owner and the property storage are
+/// the traced fields. An attached view's byte offset is `data - owner.data`, which keeps a
+/// view in 16 bytes.
 #[repr(C)]
 pub struct Bytes {
     pub len: u32,
     pub data: *mut u8,
     pub owner: *mut ByteBuffer,
-    pub offset: u32,
+    /// The view's own properties and prototype, such as a `Uint8Array` subclass instance's;
+    /// null until a program sets one.
+    pub properties: *mut u8,
 }
 
 impl Bytes {
@@ -42,6 +46,15 @@ impl Bytes {
     /// The owner is live for this view's lifetime.
     pub unsafe fn detached(&self) -> bool {
         unsafe { (*self.owner).detached }
+    }
+
+    /// The view's start within its owner.
+    ///
+    /// # Safety
+    /// The owner is live and attached.
+    pub unsafe fn offset(&self) -> u32 {
+        // Views and their owners stay within the 32-bit wasm address space.
+        unsafe { self.data.offset_from_unsigned((*self.owner).data) as u32 }
     }
 }
 
@@ -62,13 +75,13 @@ pub fn bytes_view(len: u32, data: *mut u8) -> *mut u8 {
 /// # Safety
 /// The attached buffer contains `offset + len` initialized bytes.
 pub unsafe fn buffer_view(owner: *mut ByteBuffer, offset: u32, len: u32) -> *mut u8 {
-    let view = object!(Bytes; owner);
+    let view = object!(Bytes; owner, properties);
     unsafe {
         view.write(Bytes {
             len,
             data: (*owner).data.wrapping_add(offset as usize),
             owner,
-            offset,
+            properties: ptr::null_mut(),
         });
     }
     view.cast()
@@ -81,7 +94,7 @@ pub unsafe fn buffer_view(owner: *mut ByteBuffer, offset: u32, len: u32) -> *mut
 pub unsafe fn bytes_subview(source: *mut u8, offset: u32, len: u32) -> *mut u8 {
     unsafe {
         let source = &*source.cast::<Bytes>();
-        buffer_view(source.owner, source.offset + offset, len)
+        buffer_view(source.owner, source.offset() + offset, len)
     }
 }
 
@@ -92,11 +105,11 @@ pub unsafe fn bytes_subview(source: *mut u8, offset: u32, len: u32) -> *mut u8 {
 pub unsafe fn bytes_transfer(source: *mut u8) -> *mut u8 {
     unsafe {
         let source = &*source.cast::<Bytes>();
+        let offset = source.offset();
         let owner = &mut *source.owner;
         let result = bytes_view(owner.len, owner.data);
         let result = &mut *result.cast::<Bytes>();
-        result.offset = source.offset;
-        result.data = result.data.wrapping_add(source.offset as usize);
+        result.data = result.data.wrapping_add(offset as usize);
         result.len = source.len;
         owner.data = ptr::null_mut();
         owner.len = 0;
@@ -115,7 +128,6 @@ pub unsafe fn normalize_bytes(view: *mut u8) -> *mut u8 {
         if value.detached() {
             value.len = 0;
             value.data = ptr::NonNull::<u8>::dangling().as_ptr();
-            value.offset = 0;
         }
     }
     view

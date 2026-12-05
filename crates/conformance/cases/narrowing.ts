@@ -296,3 +296,18 @@ const countArguments: any = selectMode(0);
 const addArguments: any = selectMode(1);
 console.log(countArguments(), countArguments(undefined), countArguments(0, 0, 0));
 console.log(addArguments(40, 2), addArguments(2)(40));
+
+const dynamicRecord = JSON.parse('{"text":"value","count":2,"flag":true,"list":[1]}');
+for (const key of ["text", "count", "flag", "list"]) {
+  const value = dynamicRecord[key];
+  if (typeof value === "string") console.log("dynamic-typeof", key, value.endsWith("e"), value.length);
+  else if (typeof value === "number") console.log("dynamic-typeof", key, value.toFixed(1));
+  else if (typeof value === "boolean") console.log("dynamic-typeof", key, value ? "yes" : "no");
+  else console.log("dynamic-typeof", key, typeof value);
+}
+console.log("dynamic-member", typeof dynamicRecord.text === "string" && dynamicRecord.text.startsWith("v"));
+function byteTag(value: Uint8Array | string): string {
+  if (typeof value === "object") return "bytes " + value.length;
+  return "text " + value.toUpperCase();
+}
+console.log("builtin-typeof", typeof new Uint8Array(2), typeof new Date(0), byteTag(new Uint8Array(3)), byteTag("ab"));

@@ -518,14 +518,16 @@ impl<'h, 'a> Solver<'h, 'a> {
 
         let explicit_return = if invocation == Invocation::Boxed && !view.is_async {
             Some(Ty::DYNAMIC)
+        } else if view.explicit_return {
+            let ret = self
+                .index
+                .substitute(self.types, view.result, &type_bindings);
+            // A return annotation resolves like a parameter's, so a subclass of a built-in is
+            // dynamic here too.
+            let ret = self.instantiate_annotated_class(ret, 0, None)?;
+            (!self.types.is_open(ret)).then_some(ret)
         } else {
-            view.explicit_return
-                .then(|| {
-                    let ret = view.result;
-                    let ret = self.index.substitute(self.types, ret, &type_bindings);
-                    (!self.types.is_open(ret)).then_some(ret)
-                })
-                .flatten()
+            None
         };
         let return_loc = if view.is_async && explicit_return.is_none() {
             let inner_loc = self.facts.alloc(Ty::BOTTOM);
@@ -566,10 +568,19 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
         }
+        let boundary = match witness {
+            Some(w) if explicit_return.is_none() && !view.is_async => w
+                .signature
+                .as_ref()
+                .and_then(|signature| signature.result)
+                .map(|result| self.types.export_type(self.ctx, result)),
+            _ => None,
+        };
         let inst_id = self.instances.push(Instance {
             activation,
             is_witness: witness.is_some(),
             list_result,
+            boundary,
             template,
             receiver,
             capture_owner,

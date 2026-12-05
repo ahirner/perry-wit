@@ -14,24 +14,44 @@ pub struct SourceSpan {
 
 impl SourceSpan {
     pub fn new(file: impl Into<PathBuf>, source: &str, start: usize, end: usize) -> Self {
+        LineStarts::new(source).span(file, source, start, end)
+    }
+}
+
+/// The byte offsets after each line terminator of a source, so that the line and column of an
+/// offset take a binary search and a scan of its own line. A CRLF ends one line, at its CR.
+#[derive(Debug, Clone, Default)]
+pub struct LineStarts(Vec<usize>);
+
+impl LineStarts {
+    pub fn new(source: &str) -> Self {
+        let mut starts = Vec::new();
+        let mut after_cr = false;
+        for (byte, ch) in source.char_indices() {
+            match ch {
+                '\n' if after_cr => {}
+                '\r' | '\n' | '\u{2028}' | '\u{2029}' => starts.push(byte + ch.len_utf8()),
+                _ => {}
+            }
+            after_cr = ch == '\r';
+        }
+        Self(starts)
+    }
+
+    /// The span of bytes `start..end` of `source`, the text these line starts were taken from.
+    /// Offsets clamp to character boundaries and `end` to at least `start`.
+    pub fn span(
+        &self,
+        file: impl Into<PathBuf>,
+        source: &str,
+        start: usize,
+        end: usize,
+    ) -> SourceSpan {
         let start_byte = source.floor_char_boundary(start);
         let end_byte = source.floor_char_boundary(end.max(start_byte));
-        let mut chars = source.char_indices().peekable();
-        let mut position = (1, 1);
-        let mut after_cr = false;
         let [(start_line, start_column), (end_line, end_column)] =
-            [start_byte, end_byte].map(|offset| {
-                while let Some((_, ch)) = chars.next_if(|(byte, _)| *byte < offset) {
-                    match ch {
-                        '\n' if after_cr => {}
-                        '\r' | '\n' | '\u{2028}' | '\u{2029}' => position = (position.0 + 1, 1),
-                        _ => position.1 += 1,
-                    }
-                    after_cr = ch == '\r';
-                }
-                position
-            });
-        Self {
+            [start_byte, end_byte].map(|offset| self.position(source, offset));
+        SourceSpan {
             file: file.into(),
             start_line,
             start_column,
@@ -40,6 +60,30 @@ impl SourceSpan {
             start_byte,
             end_byte,
         }
+    }
+
+    /// The one-based line and column, in characters, of a character boundary of `source`.
+    fn position(&self, source: &str, offset: usize) -> (u32, u32) {
+        let terminators = self.0.partition_point(|&start| start <= offset);
+        // The first line starts at 0, each later one after the last terminator before `offset`.
+        let start = terminators
+            .checked_sub(1)
+            .and_then(|last| self.0.get(last))
+            .copied()
+            .unwrap_or(0);
+        // The LF of a CRLF continues the terminator its CR began.
+        let bytes = source.as_bytes();
+        let feed = offset > start
+            && bytes.get(start) == Some(&b'\n')
+            && start.checked_sub(1).and_then(|cr| bytes.get(cr)) == Some(&b'\r');
+        let characters = source
+            .bytes()
+            .skip(start)
+            .take(offset - start)
+            .filter(|byte| byte & 0xC0 != 0x80)
+            .count();
+        let number = |count: usize| u32::try_from(count + 1).unwrap_or(u32::MAX);
+        (number(terminators), number(characters - usize::from(feed)))
     }
 }
 
@@ -542,6 +586,18 @@ mod tests {
         ] {
             let span = SourceSpan::new("input.ts", source, start, end);
             assert_eq!((span.start_byte, span.end_byte), bytes);
+            assert_eq!(
+                (
+                    (span.start_line, span.start_column),
+                    (span.end_line, span.end_column)
+                ),
+                columns
+            );
+        }
+        // Each LF, line separator and lone CR ends a line.
+        let source = "a\n\nb\u{2028}c\r\rd";
+        for (start, end, columns) in [(3, 10, ((3, 1), (6, 1))), (8, 11, ((4, 2), (6, 2)))] {
+            let span = SourceSpan::new("input.ts", source, start, end);
             assert_eq!(
                 (
                     (span.start_line, span.start_column),
