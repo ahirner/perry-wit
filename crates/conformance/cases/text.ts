@@ -206,6 +206,17 @@ const query = parse("a=1&a=2+3&b=%zz&c=%E2%9C%93&&d&e=5", undefined, undefined, 
 console.log("querystring", JSON.stringify(query), JSON.stringify(parse("x:1;y:2", ";", ":")));
 console.log("querystring-stringify", stringify({ a: ["1", "x y"], b: true, c: "", d: null }),
   stringify({ k: "v" }, ";", ":"));
+// Node calls a custom codec without a receiver.
+class Receiver {
+  encodeURIComponent(text: string): string {
+    return this === undefined ? "standalone" : "method";
+  }
+  decodeURIComponent(text: string): string {
+    return this === undefined ? "standalone" : "method";
+  }
+}
+console.log("querystring-codec", stringify({ a: "B" }, "&", "=", new Receiver()),
+  JSON.stringify(parse("a=b", "&", "=", new Receiver())));
 console.log("querystring-escape", escape("a b/✓"), unescape("a%20b%zz"), unescape("a+b%41", true));
 
 console.log("path", path.join("/a/b", "../c", "./d"), path.dirname("/a/b/c/"),

@@ -154,27 +154,30 @@ function stringifyPrimitive(value: any): string {
   return "";
 }
 
-function encodeValue(value: any, options: any): string {
+/** `escape`, or the custom `encodeURIComponent`, called without a receiver as Node calls it. */
+function encodeValue(value: any, encode: any): string {
   const text = stringifyPrimitive(value);
-  if (options && typeof options.encodeURIComponent === "function") {
-    return options.encodeURIComponent(text);
-  }
-  return escape(text);
+  return encode === undefined ? escape(text) : encode(text);
+}
+
+/** The function an option names, read once per call as Node reads it, or `undefined`. */
+function codec(options: any, name: string): any {
+  return options && typeof options[name] === "function" ? options[name] : undefined;
 }
 
 export function stringify(obj: any, sep?: any, eq?: any, options?: any): string {
   // A positive test, so the solver drops the body for a primitive `obj`.
   if (typeof obj === "object" && obj !== null) {
-    return fields(obj, sep ? sep : "&", eq ? eq : "=", options);
+    return fields(obj, sep ? sep : "&", eq ? eq : "=", codec(options, "encodeURIComponent"));
   }
   return "";
 }
 
-function fields(obj: any, separator: any, equals: any, options: any): string {
+function fields(obj: any, separator: any, equals: any, encode: any): string {
   let text = "";
   for (const key of Object.keys(obj)) {
     const value = obj[key];
-    const prefix = encodeValue(key, options) + equals;
+    const prefix = encodeValue(key, encode) + equals;
     if (Array.isArray(value)) {
       if (value.length === 0) {
         continue;
@@ -186,13 +189,13 @@ function fields(obj: any, separator: any, equals: any, options: any): string {
         if (j) {
           text += separator;
         }
-        text += prefix + encodeValue(value[j], options);
+        text += prefix + encodeValue(value[j], encode);
       }
     } else {
       if (text) {
         text += separator;
       }
-      text += prefix + encodeValue(value, options);
+      text += prefix + encodeValue(value, encode);
     }
   }
   return text;
@@ -209,15 +212,16 @@ function codePoints(text: string): number[] {
   return codes;
 }
 
-function decodeText(text: string, options: any): string {
-  if (options && typeof options.decodeURIComponent === "function") {
-    try {
-      return options.decodeURIComponent(text);
-    } catch {
-      return unescape(text, true);
-    }
+/** `unescape`, or the custom `decodeURIComponent`, falling back to `unescape` where it throws. */
+function decodeText(text: string, decode: any): string {
+  if (decode === undefined) {
+    return unescape(text);
   }
-  return unescape(text);
+  try {
+    return decode(text);
+  } catch {
+    return unescape(text, true);
+  }
 }
 
 function add(
@@ -226,10 +230,10 @@ function add(
   value: string,
   keyEncoded: boolean,
   valueEncoded: boolean,
-  options: any,
+  decode: any,
 ): void {
-  const name = key.length > 0 && keyEncoded ? decodeText(key, options) : key;
-  const decoded = value.length > 0 && valueEncoded ? decodeText(value, options) : value;
+  const name = key.length > 0 && keyEncoded ? decodeText(key, decode) : key;
+  const decoded = value.length > 0 && valueEncoded ? decodeText(value, decode) : value;
   const values = result.get(name);
   if (values === undefined) {
     result.set(name, [decoded]);
@@ -246,10 +250,8 @@ function pairs(qs: string, sepCodes: number[], eqCodes: number[], options: any):
   if (options && typeof options.maxKeys === "number") {
     remaining = options.maxKeys > 0 ? options.maxKeys : -1;
   }
-  let custom = false;
-  if (options && typeof options.decodeURIComponent === "function") {
-    custom = true;
-  }
+  const decode = codec(options, "decodeURIComponent");
+  const custom = decode !== undefined;
   const plus = custom ? "%20" : " ";
   let lastPos = 0;
   let sepIdx = 0;
@@ -281,7 +283,7 @@ function pairs(qs: string, sepCodes: number[], eqCodes: number[], options: any):
         } else if (lastPos < end) {
           value += qs.slice(lastPos, end);
         }
-        add(result, key, value, keyEncoded, valueEncoded, options);
+        add(result, key, value, keyEncoded, valueEncoded, decode);
         remaining--;
         if (remaining === 0) {
           return result;
@@ -367,7 +369,7 @@ function pairs(qs: string, sepCodes: number[], eqCodes: number[], options: any):
   } else if (eqIdx === 0 && key.length === 0) {
     return result;
   }
-  add(result, key, value, keyEncoded, valueEncoded, options);
+  add(result, key, value, keyEncoded, valueEncoded, decode);
   return result;
 }
 
