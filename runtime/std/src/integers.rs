@@ -15,8 +15,52 @@ pub(crate) fn compare_number(value: &Integer, number: runtime::number::Number) -
 
 pub(crate) use arithmetic::{
     std_bigint_add, std_bigint_compare, std_bigint_div, std_bigint_from_number, std_bigint_mul,
-    std_bigint_pow, std_bigint_rem, std_bigint_sub, std_bigint_to_number, std_bigint_to_string,
+    std_bigint_pow, std_bigint_rem, std_bigint_sub, std_bigint_to_number,
 };
+
+/// `value` in decimal. Display needs no BigInt arithmetic, so it links none of num-bigint.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_bigint_display(value: &Integer) -> *mut u8 {
+    let negative = value.negative != 0;
+    if value.extra_len == 0 {
+        let mut digits = [0; 66];
+        return runtime::from_bytes(runtime::number::format_integer(
+            value.magnitude,
+            negative,
+            10,
+            &mut digits,
+        ));
+    }
+    // SAFETY: a runtime integer holds `extra_len` limbs after its inline magnitude.
+    let limbs = unsafe { value.limbs() };
+    // Division needs one mutable copy; the integer itself is immutable.
+    let quotient = runtime::alloc(core::mem::size_of_val(limbs) as u32).cast::<u32>();
+    // SAFETY: fresh storage for `limbs.len()` limbs, owned here.
+    let quotient = unsafe { core::slice::from_raw_parts_mut(quotient, limbs.len()) };
+    quotient.copy_from_slice(limbs);
+    let mut len = quotient.len();
+    let mut digits = runtime::Buffer::new();
+    while len != 0 {
+        let mut remainder = 0u64;
+        for limb in quotient.iter_mut().take(len).rev() {
+            let dividend = (remainder << 32) | u64::from(*limb);
+            *limb = (dividend / 10) as u32;
+            remainder = dividend % 10;
+        }
+        digits.push(b'0' + remainder as u8);
+        len = quotient
+            .iter()
+            .take(len)
+            .rposition(|&limb| limb != 0)
+            .map_or(0, |last| last + 1);
+    }
+    if negative {
+        digits.push(b'-');
+    }
+    digits.as_mut_slice().reverse();
+    // SAFETY: the buffer holds ASCII digits and a sign.
+    unsafe { digits.into_string() }
+}
 
 #[cfg(all(target_arch = "wasm32", not(feature = "bigint")))]
 mod arithmetic {
@@ -34,7 +78,6 @@ mod arithmetic {
         pub(crate) safe fn std_bigint_pow(a: &Integer, b: &Integer) -> *mut Integer;
         pub(crate) safe fn std_bigint_compare(a: &Integer, b: &Integer) -> i32;
         pub(crate) fn std_bigint_to_number(value: *const Integer) -> f64;
-        pub(crate) fn std_bigint_to_string(value: *const Integer, radix: f64) -> *mut u8;
     }
 }
 

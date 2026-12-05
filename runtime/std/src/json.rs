@@ -197,7 +197,7 @@ pub(crate) unsafe extern "C" fn std_json_field(value: *mut u8, name: *mut u8) ->
     let entry = if tag(value) == OBJECT {
         member_entry(value, name)
     } else {
-        properties::lookup(value, Key::String(name).into(), false)
+        properties::own_entry(value, Key::String(name).into())
     };
     entry.map_or(core::ptr::null_mut(), |entry| {
         properties::materialized(entry.data())
@@ -426,14 +426,15 @@ pub(crate) extern "C" fn std_json_to_bool(value: *mut u8) -> u32 {
 /// ECMAScript truthiness of a dynamic value.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_truthy(value: *mut u8) -> u32 {
+    // Numbers are read without `std_json_to_number`, which links string and BigInt conversion.
+    if let Some(number) = json_number(value) {
+        let n = number.as_f64();
+        return u32::from(n != 0.0 && !n.is_nan());
+    }
     unsafe {
         match tag(value) {
             ABSENT | UNDEFINED | NULL => 0,
             BOOLEAN => word(value, 8),
-            NUMBER | INT64 | UINT64 => {
-                let n = std_json_to_number(value);
-                u32::from(n != 0.0 && !n.is_nan())
-            }
             STRING => u32::from(word(value, 12) != 0),
             BIGINT => {
                 u32::from(!(&*pointer(value, 8).cast::<crate::integers::Integer>()).is_zero())
@@ -508,7 +509,10 @@ pub(crate) extern "C" fn std_json_assign(object: *mut u8, source: *mut u8) {
         return;
     }
     for key in own_keys(source, Keys::EnumerableProperties).values() {
-        let value = properties::std_json_property_read(source, key, false);
+        // Every key is an own key, so the read skips the prototype walk.
+        let value = properties::own_entry(source, properties::key_from(key))
+            .filter(|entry| entry.attributes & member::ACCESSOR == 0)
+            .map_or(core::ptr::null_mut(), Entry::value);
         properties::std_json_define(
             object,
             key,

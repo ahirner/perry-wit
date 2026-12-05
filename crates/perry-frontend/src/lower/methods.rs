@@ -291,6 +291,9 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         if kind(ctx, number)? == Kind::BigInt {
             let number = self.bigint_view(ctx, number);
+            if matches!(radix, None | Some(Expr::Undefined)) {
+                return Ok(self.call_intrinsic(ctx, Intrinsic::BigIntDisplay, vec![number]));
+            }
             let radix = self.number_or(ctx, radix, 10.0)?;
             return Ok(self.call_intrinsic(ctx, Intrinsic::BigIntToString, vec![number, radix]));
         }

@@ -389,7 +389,7 @@ pub(crate) extern "C" fn std_json_define_property(object: Json, key: Json, desc:
     if !checked(desc) {
         return object;
     }
-    let field = |name| lookup(desc, Key::String(name).into(), true).map(Entry::value);
+    let field = |name| lookup(desc, Key::String(name).into()).map(Entry::value);
     let get = field(b"get");
     let set = field(b"set");
     let value = field(b"value");
@@ -442,38 +442,48 @@ pub(crate) extern "C" fn std_json_define_property(object: Json, key: Json, desc:
     object
 }
 
+/// The property `name` of `value` or of its nearest prototype that has one.
 /// A present property can hold the null pointer used to represent undefined.
-pub(super) fn lookup(mut value: Json, name: Name, inherited: bool) -> Option<Entry> {
+pub(super) fn lookup(mut value: Json, name: Name) -> Option<Entry> {
     if !checked(value) {
         return None;
     }
     while !matches!(tag(value), NULL | UNDEFINED | ABSENT) {
-        let native = tag(value) == VIEW;
-        let function_field =
-            tag(value) == FUNCTION && matches!(name.key(), Key::String(b"length" | b"prototype"));
-        let storage = property_storage(value, function_field);
-        let mut attributes = ENUMERABLE;
-        if let Some(member) = own(storage, name) {
-            let entry = Entry::member(storage, member);
-            if tag(entry.slot) != ABSENT {
-                if !native || entry.attributes & NATIVE_FIELD == 0 {
-                    return Some(entry);
-                }
-                attributes = entry.attributes;
+        if let Some(entry) = own_entry(value, name) {
+            return Some(entry);
+        }
+        value = prototype(value);
+    }
+    None
+}
+
+/// The property `name` of `value` itself. Without the prototype walk, a caller that reads only
+/// own properties links no prototype code.
+pub(super) fn own_entry(value: Json, name: Name) -> Option<Entry> {
+    if !checked(value) {
+        return None;
+    }
+    let native = tag(value) == VIEW;
+    let function_field =
+        tag(value) == FUNCTION && matches!(name.key(), Key::String(b"length" | b"prototype"));
+    let storage = property_storage(value, function_field);
+    let mut attributes = ENUMERABLE;
+    if let Some(member) = own(storage, name) {
+        let entry = Entry::member(storage, member);
+        if tag(entry.slot) != ABSENT {
+            if !native || entry.attributes & NATIVE_FIELD == 0 {
+                return Some(entry);
             }
+            attributes = entry.attributes;
         }
-        if let Key::String(bytes) = name.key()
-            && let Some(value) = builtin_property(value, bytes)
-        {
-            return Some(Entry {
-                slot: value,
-                attributes,
-            });
-        }
-        if !inherited {
-            break;
-        }
-        value = prototype_from_storage(value, storage);
+    }
+    if let Key::String(bytes) = name.key()
+        && let Some(value) = builtin_property(value, bytes)
+    {
+        return Some(Entry {
+            slot: value,
+            attributes,
+        });
     }
     None
 }
@@ -487,7 +497,7 @@ pub(crate) unsafe extern "C" fn std_json_property_key(key: Json) -> Json {
     }
 }
 
-fn key_from(value: Json) -> Name<'static> {
+pub(super) fn key_from(value: Json) -> Name<'static> {
     unsafe { Name::of(std_json_property_key(value)) }
 }
 
@@ -500,7 +510,7 @@ pub(crate) extern "C" fn std_json_property_write(
 ) -> Json {
     let key = unsafe { std_json_property_key(key) };
     let name = key_from(key);
-    if let Some(entry) = lookup(object, name, true)
+    if let Some(entry) = lookup(object, name)
         && entry.attributes & (READ_ONLY | ACCESSOR) != 0
     {
         if resolve && entry.attributes & ACCESSOR != 0 && !member_value(entry.setter()).is_null() {
@@ -537,7 +547,7 @@ pub(super) fn read(value: Json, name: Name, resolve: bool) -> Json {
         let text = reflection::std_symbol_description(value);
         return NonNull::new(text).map_or(null_mut(), |s| s.as_ptr());
     }
-    match lookup(value, name, true) {
+    match lookup(value, name) {
         Some(entry) if entry.attributes & ACCESSOR == 0 => entry.value(),
         Some(entry) if resolve => {
             let pair = entry.slot;
@@ -573,7 +583,13 @@ pub(crate) unsafe extern "C" fn std_json_has_property(
         perry_rt_sys::raise_static!(TYPE_ERROR, "right operand of 'in' must be an object");
         return false;
     }
-    lookup(value, key_from(key), inherited).is_some()
+    let name = key_from(key);
+    if inherited {
+        lookup(value, name)
+    } else {
+        own_entry(value, name)
+    }
+    .is_some()
 }
 
 #[unsafe(no_mangle)]
@@ -593,7 +609,7 @@ pub(crate) extern "C" fn std_json_descriptors(value: Json) -> Json {
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_descriptor(value: Json, key: Json) -> Json {
     let name = key_from(key);
-    let Some(entry) = lookup(value, name, false) else {
+    let Some(entry) = own_entry(value, name) else {
         return null_mut();
     };
     let mut attrs = entry.attributes;
@@ -624,7 +640,7 @@ pub(crate) extern "C" fn std_json_descriptor(value: Json, key: Json) -> Json {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_enumerable_property(object: Json, key: Json) -> bool {
-    lookup(object, key_from(key), false).is_some_and(|entry| entry.attributes & ENUMERABLE != 0)
+    own_entry(object, key_from(key)).is_some_and(|entry| entry.attributes & ENUMERABLE != 0)
 }
 
 #[unsafe(no_mangle)]
@@ -634,7 +650,7 @@ pub(crate) extern "C" fn std_json_delete(value: Json, key: Json) -> bool {
     }
     let key = key_from(key);
     if crate::weak::is_frozen(value) {
-        return lookup(value, key, false).is_none();
+        return own_entry(value, key).is_none();
     }
     if let Some(len) = view::array_length(value)
         && let Key::String(name) = key.key()
