@@ -118,10 +118,11 @@ declare module "node:buffer" {
     toString(encoding?: string, start?: number, end?: number): string;
   }
   export const Buffer: {
+    new (size: number): Buffer;
     new (value: Source, encoding?: string): Buffer;
     readonly prototype: Buffer;
     from(value: Source, encoding?: string): Buffer;
-    alloc(size: number): Buffer;
+    alloc(size: number, fill?: string | number | Uint8Array, encoding?: string): Buffer;
     isBuffer(value: unknown): value is Buffer;
     byteLength(text: string, encoding?: string): number;
     isEncoding(encoding: unknown): boolean;

@@ -155,7 +155,24 @@ for (const encoding of encodings) {
     Buffer.byteLength("x🌍é=", encoding));
 }
 console.log("buffer-decode", Buffer.from("0aFFg1", "hex").toString("base64"),
-  Buffer.from("aGV sbG8", "base64").toString(), Buffer.from([0xef, 0xbb, 0xbf, 0x41]).toString());
+  Buffer.from("aGV sbG8", "base64").toString(), Buffer.from([0xef, 0xbb, 0xbf, 0x41]).toString(),
+  Buffer.from("ŁŁ", "hex").toString("hex"), Buffer.from("QU\u013dJD", "base64").toString("hex"));
+console.log("buffer-fill", Buffer.alloc(5, 65).toString(), Buffer.alloc(5, "é", "latin1").toString("hex"),
+  Buffer.alloc(5, "6162", "hex").toString(), Buffer.alloc(3, new Uint8Array([1, 2])).toString("hex"),
+  new Buffer(2.5).length);
+const invalidSizes: any[] = JSON.parse('[-1, "3", 9007199254740992]');
+for (const size of [NaN, ...invalidSizes]) {
+  try {
+    Buffer.alloc(size);
+  } catch (error) {
+    console.log("buffer-size", (error as Error).name, (error as Error).message);
+  }
+}
+try {
+  Buffer.alloc(5, "zz", "hex");
+} catch (error) {
+  console.log("buffer-fill-reject", (error as Error).name, (error as Error).message);
+}
 const joined = Buffer.concat([Buffer.from("ab"), new Uint8Array([99]), Buffer.from([100, 356, -1])], 5);
 joined[0] = 65;
 console.log("buffer-concat", joined.toString("utf8", 0, 4), joined.toString("hex", -2, 99),
