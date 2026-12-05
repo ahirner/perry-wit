@@ -54,3 +54,6 @@ export class StringDecoder {
     return text + rest;
   }
 }
+
+/** The module object of `import stringDecoder from "node:string_decoder"`. */
+export default { StringDecoder };

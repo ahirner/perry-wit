@@ -203,3 +203,18 @@ export function format(pathObject: FormatInputPathObject): string {
 export function toNamespacedPath(path: string): string {
   return path;
 }
+
+/** The module object of `import path from "node:path"`. */
+export default {
+  sep,
+  delimiter,
+  normalize,
+  join,
+  isAbsolute,
+  basename,
+  dirname,
+  extname,
+  parse,
+  format,
+  toNamespacedPath,
+};

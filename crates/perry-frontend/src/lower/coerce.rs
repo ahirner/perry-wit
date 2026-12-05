@@ -343,9 +343,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
-    /// Convert an export's result to its WIT type as [`Self::fit`] does, choosing by the
-    /// representation of each dynamic `Uint8Array` part: an array of numbers converts as
-    /// `new Uint8Array(array)` does, and a byte view passes through.
+    /// Convert an export's result to its WIT type as [`Self::fit`] does, also through the
+    /// elements of arrays and the fields of records, choosing by the representation of each
+    /// dynamic `Uint8Array` part: an array of numbers converts as `new Uint8Array(array)` does,
+    /// and a byte view passes through.
     pub(super) fn boundary_fit(
         &mut self,
         ctx: &mut Context,
@@ -353,6 +354,19 @@ impl<'s> FunctionBuilder<'s, '_> {
         target: TypeHandle,
     ) -> Result<Value> {
         let ty = value.get_type(ctx);
+        let elements =
+            |ty| perry_mir::typed::<ArrayType>(ctx, ty).map(|array| array.deref(ctx).element());
+        if let (Some(from), Some(to)) = (elements(ty), elements(target))
+            && from != to
+        {
+            use crate::lower::control_flow::{ArrayOutput, Holes, Input};
+            let converted = self.collect_items(
+                ctx,
+                Input::Array(value, Holes::Dense),
+                |b, ctx, item, _, _| b.boundary_fit(ctx, item, to).map(ArrayOutput::Item),
+            )?;
+            return self.fit(ctx, converted, target);
+        }
         if ty.deref(ctx).is::<JsonType>() && target.deref(ctx).is::<BytesType>() {
             let array = self.intrinsic(ctx, Intrinsic::JsonIsArray, vec![value]);
             return self.choose(

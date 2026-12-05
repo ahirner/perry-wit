@@ -415,22 +415,15 @@ fn bind_module<'a>(
                                     imported.as_deref().unwrap_or(&named.local.sym);
                                 names.insert(named.local.to_id(), export(original, named.span)?);
                             }
-                            ast::ImportSpecifier::Default(default) if local(&source) => {
+                            ast::ImportSpecifier::Default(default) => {
                                 names.insert(
                                     default.local.to_id(),
                                     export("default", default.span)?,
                                 );
                             }
-                            ast::ImportSpecifier::Namespace(ast::ImportStarAsSpecifier {
-                                local: binding,
-                                ..
-                            })
-                            | ast::ImportSpecifier::Default(ast::ImportDefaultSpecifier {
-                                local: binding,
-                                ..
-                            }) => {
+                            ast::ImportSpecifier::Namespace(namespace) => {
                                 namespaces.insert(
-                                    binding.to_id(),
+                                    namespace.local.to_id(),
                                     Namespace {
                                         specifier: source.clone().into_owned(),
                                         exports: dependency,
@@ -559,8 +552,7 @@ fn default_binding(index: usize, span: swc_common::Span) -> ast::Ident {
     )
 }
 
-/// A namespace import of a graph module, or a default import of a built-in module, whose default
-/// export in Node carries the named exports as properties. Either is read by static member.
+/// A namespace import of a graph module, read by static member.
 struct Namespace<'a> {
     specifier: String,
     exports: &'a Exports,

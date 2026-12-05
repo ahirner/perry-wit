@@ -303,3 +303,6 @@ export class Buffer extends Uint8Array {
     return decode(view.subarray(from, to), encoding === undefined ? "utf8" : encodingOf(encoding));
   }
 }
+
+/** The module object of `import buffer from "node:buffer"`. */
+export default { Buffer };

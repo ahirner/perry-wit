@@ -354,3 +354,14 @@ export function parse(qs: any, sep?: any, eq?: any, options?: any): any {
 }
 
 export { parse as decode, stringify as encode };
+
+/** The module object of `import querystring from "node:querystring"`. */
+export default {
+  parse,
+  decode: parse,
+  stringify,
+  encode: stringify,
+  escape,
+  unescape,
+  unescapeBuffer,
+};

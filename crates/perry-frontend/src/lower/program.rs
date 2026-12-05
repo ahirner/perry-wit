@@ -412,7 +412,7 @@ pub(crate) fn build_module<'r>(
         // the body of a command's `wasi:cli/run`. With exported functions they initialize the
         // module once before the first entry point, and `run` only awaits that initialization.
         let persistent = !specialization.resources.is_empty()
-            || bodies.functions.values().any(|f| f.is_exported);
+            || exports.iter().any(|witness| witness.target.is_some());
         let async_init = declarations.has_top_level_await;
         let settled = BindingType::plain(void_type(ctx));
         let mut entries = vec![Signature {

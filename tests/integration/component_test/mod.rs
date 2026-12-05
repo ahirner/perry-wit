@@ -814,6 +814,13 @@ export function decode(text: string) {
     component.check("value", (r#""s""#,), &"s".to_owned())?;
     component.check("kind", ("42",), &"number".to_owned())?;
     component.check("view", (2u32,), &vec![0u8, 0])?;
+    // The conversion reaches array elements, and an adapted export alone still runs the
+    // top-level statements before its first call.
+    let mut adapted = Instance::compile(
+        "package test:json-elements; world boundary { export run: func() -> list<f64>; }",
+        "const parsed = JSON.parse('[1, 2]'); export function run() { return [...parsed]; }",
+    )?;
+    adapted.check("run", (), &vec![1.0f64, 2.0])?;
     Ok(())
 }
 
@@ -1090,8 +1097,7 @@ fn static_modules_resolve_aliases_namespaces_and_reexports() -> Result<()> {
         directory.path().join("right.ts"),
         "export function value(x: number): number { const values = new Set<number>([x]); return values.size * x * 2; }",
     )?;
-    // A default import reads the default export; one of a built-in module reads its named
-    // exports.
+    // A default import binds the default export, of a built-in module too, as a value.
     std::fs::write(
         directory.path().join("base.ts"),
         "export const scale = 1000; export default { scale: 10 };",
@@ -1100,7 +1106,7 @@ fn static_modules_resolve_aliases_namespaces_and_reexports() -> Result<()> {
     let entry = entry.to_string_lossy();
     let source = "import { value as left } from './left'; import * as right from './right.js'; \
                   import base from './base'; import path from 'node:path'; \
-                  export function run(x: number) { return right.value(left(x)) + base.scale + path.join('a', '..', 'bc').length; } \
+                  export function run(x: number) { const posix = path; return right.value(left(x)) + base.scale + posix.join('a', '..', 'bc').length; } \
                   export { value as reexported } from './left.js';";
     let mut program =
         crate::core_program::Program::from_wasm(perry_wit::compile_core(source, &entry)?);
