@@ -381,14 +381,15 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
                 }
                 graph_member(pointer(origin, record::JSON as usize))
             }
-            d::JSON_BYTES => array_index(name)
-                .filter(|&i| f64::from(i) < crate::bytes::std_bytes_length(origin))
-                .map(|i| {
+            d::JSON_BYTES => match array_index(name) {
+                Some(i) => (f64::from(i) < crate::bytes::std_bytes_length(origin)).then(|| {
                     std_json_from_number(f64::from_bits(crate::bytes::std_bytes_get(
                         origin,
                         f64::from(i),
                     )))
                 }),
+                None => graph_member(storage(value, false)),
+            },
             d::ARRAY | d::JSON_TUPLE => {
                 let length = array_length(value)?;
                 if name == b"length" {
