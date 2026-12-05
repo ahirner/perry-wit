@@ -195,6 +195,12 @@ for (const piece of [[0xf0, 0x9f], [0x8c, 0x8d, 0xc3], [0xa9, 0x41]]) {
 }
 console.log("decoder", utf8.encoding, utf8Text + "|" + utf8.end(Buffer.from([0xe2])), base64.encoding,
   base64Text + "|" + base64.end());
+// A held character is decoded whole once a later write completes or interrupts it.
+for (const pieces of [[[0xe0, 0x80], [0xaf]], [[0xff, 0xc3], [0xa9]], [[0xf0, 0x9f, 0x98], [0x41]]]) {
+  const decoder = new StringDecoder("utf8");
+  const parts = pieces.map((piece) => decoder.write(Buffer.from(piece)));
+  console.log("decoder-boundaries", JSON.stringify(parts), JSON.stringify(decoder.end()));
+}
 
 const query = parse("a=1&a=2+3&b=%zz&c=%E2%9C%93&&d&e=5", undefined, undefined, { maxKeys: 5 });
 console.log("querystring", JSON.stringify(query), JSON.stringify(parse("x:1;y:2", ";", ":")));
