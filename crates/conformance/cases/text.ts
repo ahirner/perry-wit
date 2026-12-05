@@ -177,6 +177,26 @@ const joined = Buffer.concat([Buffer.from("ab"), new Uint8Array([99]), Buffer.fr
 joined[0] = 65;
 console.log("buffer-concat", joined.toString("utf8", 0, 4), joined.toString("hex", -2, 99),
   joined instanceof Uint8Array, Buffer.isBuffer(joined), Buffer.isBuffer(new Uint8Array(1)));
+// A byte view's element keys convert written values; other numeric keys name no property.
+const viewed = Buffer.from([42, 1, 2]);
+const holder: any = JSON.parse('{"text": "7", "flag": true}');
+holder.view = viewed;
+holder.view["0"] = holder.text;
+holder.view[1] = holder.flag;
+holder.view["-1"] = 5;
+holder.view["1.5"] = 5;
+holder.view["01"] = 5;
+holder.view.extra = "x";
+Object.defineProperty(viewed, "2", { value: 9 });
+for (const key of ["0", "-1", "3"]) {
+  try {
+    Object.defineProperty(viewed, key, { value: 3, writable: false });
+  } catch (error) {
+    console.log("buffer-define-reject", (error as Error).name, (error as Error).message);
+  }
+}
+console.log("buffer-properties", viewed.toString("hex"), holder.view["-1"], holder.view["1.5"],
+  Object.keys(viewed).join(","));
 console.log("buffer-encoding", Buffer.isEncoding("UTF-8"), Buffer.isEncoding(""), Buffer.alloc(2).toString("hex"));
 const unknownEncoding: string = "nope";
 try {

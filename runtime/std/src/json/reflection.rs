@@ -88,11 +88,10 @@ pub(crate) extern "C" fn std_json_bytes_new(value: Json, offset: Json, length: J
         if is_object(value) {
             let result = std_bytes_new(view::to_length(value) as f64);
             for i in 0..std_bytes_length(result) as u32 {
-                std_bytes_set(
-                    result,
-                    f64::from(i),
-                    std_json_to_number(std_json_index(value, f64::from(i))),
-                );
+                let Some(element) = element_number(std_json_index(value, f64::from(i))) else {
+                    return result;
+                };
+                std_bytes_set(result, f64::from(i), element);
             }
             result
         } else {
