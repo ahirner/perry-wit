@@ -25,8 +25,17 @@ pub(crate) fn std_json_from_exception(exception: *mut u8) -> Json {
             };
         }
     }
+    // Every dynamic view of one error shares its own properties.
+    let error = exception.cast::<Exception>();
+    // SAFETY: `exception` is a live exception object.
+    let mut properties = unsafe { (*error).properties };
+    if properties.is_null() {
+        properties = new_node(OBJECT);
+        // SAFETY: as above; the reference map traces `properties`.
+        unsafe { (*error).properties = properties };
+    }
     let value = scalar_node(EXCEPTION, address(exception));
-    unsafe { set_word(value, 16, address(new_node(OBJECT))) };
+    unsafe { set_word(value, 16, address(properties)) };
     value
 }
 

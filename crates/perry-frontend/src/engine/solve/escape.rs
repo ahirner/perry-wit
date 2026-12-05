@@ -10,34 +10,35 @@ impl<'h, 'a> Solver<'h, 'a> {
         let captures = self.index.template_captures(template);
         let lexical_this = self.index.view(template).captures_this;
         let receiver = self.instances[owner].receiver.filter(|_| lexical_this);
-        let capture_owner = if captures.is_empty() && receiver.is_none() {
-            CaptureOwner::None
-        } else {
-            let instance = &self.instances[owner];
-            let owner_template = instance.template;
-            let nested = self.collapsed_closures.contains(template.index())
-                || self
-                    .types
-                    .contains_func_template(instance.args, template, None)
-                || captures.iter().any(|&id| {
-                    self.index
-                        .local_idx(id)
-                        .and_then(|local| self.read_local_value(owner, local))
-                        .is_some_and(|ty| {
-                            self.types.contains_func_template(
-                                ty,
-                                template,
-                                Some(CaptureOwner::Instance(owner)),
-                            )
-                        })
-                });
-            if nested {
-                self.collapse_closure(template, owner_template);
-                CaptureOwner::Template(owner_template, receiver)
+        let capture_owner =
+            if captures.is_empty() && receiver.is_none() && !self.is_identified(template, owner) {
+                CaptureOwner::None
             } else {
-                CaptureOwner::Instance(owner)
-            }
-        };
+                let instance = &self.instances[owner];
+                let owner_template = instance.template;
+                let nested = self.collapsed_closures.contains(template.index())
+                    || self
+                        .types
+                        .contains_func_template(instance.args, template, None)
+                    || captures.iter().any(|&id| {
+                        self.index
+                            .local_idx(id)
+                            .and_then(|local| self.read_local_value(owner, local))
+                            .is_some_and(|ty| {
+                                self.types.contains_func_template(
+                                    ty,
+                                    template,
+                                    Some(CaptureOwner::Instance(owner)),
+                                )
+                            })
+                    });
+                if nested {
+                    self.collapse_closure(template, owner_template);
+                    CaptureOwner::Template(owner_template, receiver)
+                } else {
+                    CaptureOwner::Instance(owner)
+                }
+            };
         FuncIdentity {
             template,
             capture_owner,
@@ -85,6 +86,18 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn is_escaping_env(&mut self, tid: TemplateId, reader: InstanceId) -> bool {
         self.subscriptions.read(reader, Fact::Escape(tid));
         self.facts.escaping.contains(tid.index())
+    }
+
+    pub(super) fn is_identified(&mut self, template: TemplateId, reader: InstanceId) -> bool {
+        self.subscriptions.read(reader, Fact::Identity(template));
+        self.facts.identified.contains(template.index())
+    }
+
+    /// Give each evaluation of the closure `template` an environment that identifies it.
+    pub(super) fn identify(&mut self, template: TemplateId) {
+        if self.facts.identified.insert(template.index()) {
+            self.facts.mark(Fact::Identity(template));
+        }
     }
 
     fn track_function_escapes(&mut self, ty: Ty, reader: InstanceId) {
@@ -192,6 +205,30 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             self.write_cell(loc, Ty::DYNAMIC);
         }
+        if let (Some(source), Some(destination)) = (
+            self.types.closed_record(src_ty),
+            self.types.closed_record(dst_ty),
+        ) && source != destination
+            && let Some(fields) = self.literal_fields(expr)
+        {
+            // A literal written into another shape writes each operand into its field.
+            let field = |props, name: &str| {
+                self.types
+                    .object_slice(props)
+                    .iter()
+                    .find(|prop| self.types.name_str(prop.name) == name)
+                    .map(|prop| prop.ty)
+            };
+            let operands = fields
+                .into_iter()
+                .filter_map(|(name, value)| {
+                    Some((value, field(source, name)?, field(destination, name)?))
+                })
+                .collect::<Vec<_>>();
+            for (value, from, to) in operands {
+                self.record_coercion(inst_id, value, from, to);
+            }
+        }
         if src_ty == Ty::BOTTOM
             || !(dst_ty == Ty::DYNAMIC || matches!(self.types.kind(dst_ty), TyKind::Union(_)))
         {
@@ -210,6 +247,25 @@ impl<'h, 'a> Solver<'h, 'a> {
         ) && !matches!(expr, Expr::Conditional { .. } | Expr::Logical { .. })
         {
             self.record_operand_use(inst_id, expr, OperandUse::Value(conversion));
+        }
+    }
+
+    /// The named operands of an object literal, in source order.
+    fn literal_fields<'e>(&self, expr: &'e Expr) -> Option<Vec<(&'e str, &'e Expr)>>
+    where
+        'h: 'e,
+    {
+        match expr {
+            Expr::Object(fields) => Some(fields.iter().map(|(n, v)| (n.as_str(), v)).collect()),
+            Expr::ObjectSpread { parts } => hir_compat::literal_properties(parts),
+            Expr::New { args, .. } => self.index.expressions.literal(expr).map(|fields| {
+                fields
+                    .iter()
+                    .map(|field| field.name.as_str())
+                    .zip(args)
+                    .collect()
+            }),
+            _ => None,
         }
     }
 

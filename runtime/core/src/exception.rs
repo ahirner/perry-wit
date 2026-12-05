@@ -7,9 +7,10 @@
 //! `perry.unwrap` or array holes materialize an exception object when caught.
 //!
 //! Layout, read inline by compiled code: `kind: u32` at 0 (the status), `tag: u32` at 4,
-//! `value: u64` at 8, `cause: u32` at 16, `owner: u32` at 20. `Error` objects have tag
-//! [TAG_STRING] and their message in `value`, with a JSON value or null in `cause`.
-//! Other thrown values keep their slot bits. The owner retains referenced payloads.
+//! `value: u64` at 8, `cause: u32` at 16, `owner: u32` at 20, `properties: u32` at 24.
+//! `Error` objects have tag [TAG_STRING] and their message in `value`, with a JSON value or
+//! null in `cause`. Other thrown values keep their slot bits. The owner retains referenced
+//! payloads, and `properties` the own properties every dynamic view of the error shares.
 use crate::region::current;
 use core::ptr;
 
@@ -24,11 +25,12 @@ pub(crate) const EXIT: u32 = 5;
 /// A new exception object in the current task.
 #[unsafe(no_mangle)]
 pub extern "C" fn perry_exception_new(kind: u32, tag: u32, value: u64) -> *mut u8 {
-    static SHAPE: [u32; 4] = [
+    static SHAPE: [u32; 5] = [
         0,
-        2,
+        3,
         core::mem::offset_of!(Exception, cause) as u32,
         core::mem::offset_of!(Exception, owner) as u32,
+        core::mem::offset_of!(Exception, properties) as u32,
     ];
     // SAFETY: the map lists only explicit reference fields.
     let exception = unsafe {
@@ -46,6 +48,7 @@ pub extern "C" fn perry_exception_new(kind: u32, tag: u32, value: u64) -> *mut u
             } else {
                 ptr::null_mut()
             },
+            properties: ptr::null_mut(),
         })
     };
     exception as *mut u8

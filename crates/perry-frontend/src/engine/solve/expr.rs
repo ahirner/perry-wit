@@ -246,6 +246,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 || self.dict_cell(receiver) && self.resolve_cell_read(s.inst, receiver) == Ty::OPEN
                 || self.empty_record(receiver)
                 || key.name().is_none() && matches!(self.types.kind(receiver), TyKind::ClassInst(_))
+                || key
+                    .name()
+                    .is_some_and(|name| self.own_error_property(receiver, name))
             {
                 self.record_site(s.inst, expr, SiteResolution::DynamicMember(None));
                 self.record_coercion(s.inst, value, ty, Ty::DYNAMIC);
@@ -851,38 +854,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     MethodResultArgs::receiver_only(arr),
                 ))
             }
-            Expr::TypeOf(operand) => {
-                let op_ty = self.eval_expr(s, operand)?;
-                if op_ty != Ty::BOTTOM && self.types.has_func(op_ty) {
-                    let has_nullish = self.types.strip_nullish(op_ty).1.is_some();
-                    self.record_site(
-                        s.inst,
-                        expr,
-                        SiteResolution::FuncTypeOf(has_nullish.then_some(op_ty)),
-                    );
-                }
-                let result = self.types.typeof_result(self.ctx, op_ty);
-                Ok(
-                    if s.absent_element
-                        .is_some_and(|read| std::ptr::eq(read, &**operand))
-                    {
-                        let undefined = self.types.literal(self.ctx, "undefined");
-                        self.types.join(result, undefined)
-                    } else {
-                        result
-                    },
-                )
-            }
-            Expr::ArrayIsArray(value) => {
-                let ty = self.eval_expr(s, value)?;
-                Ok(match self.types.is_array_test(self.ctx, ty) {
-                    Some(known) => {
-                        self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
-                        self.types.boolean_literal(known)
-                    }
-                    None => Ty::BOOLEAN,
-                })
-            }
+            Expr::TypeOf(operand) => self.eval_typeof(s, expr, operand),
+            Expr::ArrayIsArray(value) => self.eval_is_array(s, expr, value),
             Expr::ObjectFreeze(value) => {
                 if matches!(value.as_ref(), Expr::Array(items, _) if items.is_empty()) {
                     let array = self.types.array(Ty::DYNAMIC);
@@ -901,52 +874,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 Ok(Ty::DYNAMIC)
             }
+            Expr::InstanceOf {
+                expr: value, ty, ..
+            } => self.eval_instance_of(s, value, ty),
             Expr::Compare {
                 op, left, right, ..
-            } => {
-                let (l, r) = (self.eval_expr(s, left)?, self.eval_expr(s, right)?);
-                self.clear_site(s.inst, expr);
-                let l = self.literal_type(left).unwrap_or(l);
-                let r = self.literal_type(right).unwrap_or(r);
-                // An unchecked index read may still produce `undefined`: keep those tests.
-                let undefined_test = matches!(
-                    (left.as_ref(), right.as_ref()),
-                    (Expr::TypeOf(_), Expr::String(tag)) | (Expr::String(tag), Expr::TypeOf(_))
-                        if tag == "undefined"
-                );
-                if !undefined_test && let Some(truth) = self.types.compare_literals(*op, l, r) {
-                    return Ok(self.types.boolean_literal(truth));
-                }
-                if matches!(
-                    op,
-                    CompareOp::Eq | CompareOp::Ne | CompareOp::LooseEq | CompareOp::LooseNe
-                ) && l != Ty::BOTTOM
-                    && r != Ty::BOTTOM
-                    && (self.types.has_func(l) || self.types.has_func(r))
-                {
-                    if let (TyKind::Func(a), TyKind::Func(b)) =
-                        (self.types.kind(l), self.types.kind(r))
-                        && (a.template != b.template
-                            || !matches!(
-                                self.index.view(a.template).kind,
-                                TemplateKind::Closure(_)
-                            ))
-                    {
-                        self.record_site(
-                            s.inst,
-                            expr,
-                            SiteResolution::FoldBool(
-                                (a == b) == matches!(op, CompareOp::Eq | CompareOp::LooseEq),
-                            ),
-                        );
-                    } else if !matches!(l, Ty::NULL | Ty::VOID) && !matches!(r, Ty::NULL | Ty::VOID)
-                    {
-                        self.record_coercion(s.inst, left, l, Ty::DYNAMIC);
-                        self.record_coercion(s.inst, right, r, Ty::DYNAMIC);
-                    }
-                }
-                Ok(Ty::BOOLEAN)
-            }
+            } => self.eval_compare(s, expr, *op, left, right),
             Expr::ArrayPush {
                 array_id, value, ..
             }

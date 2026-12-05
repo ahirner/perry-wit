@@ -435,6 +435,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(ty) = self.member_type(s.inst, site, stripped, property, class)? {
             return Ok(ty);
         }
+        if self.own_error_property(stripped, property) {
+            self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+            return Ok(Ty::DYNAMIC);
+        }
         if self.types.closed_record(stripped).is_some() {
             if self.hir.locations.is_pattern_key(byte_offset) {
                 return Ok(Ty::VOID);
@@ -446,6 +450,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::DYNAMIC);
         }
         Ok(Ty::OPEN)
+    }
+
+    /// Whether `property` of `receiver` is an own property of an `Error` object such as
+    /// Node's `code`, kept in the property storage all dynamic views of the error share.
+    pub(super) fn own_error_property(&mut self, receiver: Ty, property: &str) -> bool {
+        receiver == self.types.named(self.ctx, "Error")
+            && !matches!(property, "payload" | "val")
+            && builtins::property_type(self.ctx, self.decls, self.types, receiver, property)
+                .is_none()
     }
 
     fn guarded_payload(

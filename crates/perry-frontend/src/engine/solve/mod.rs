@@ -4,6 +4,7 @@ mod array_layouts;
 mod arrays;
 mod callbacks;
 mod calls;
+mod compare;
 mod escape;
 mod eval;
 mod expr;
@@ -452,7 +453,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             return;
         };
         match resolution {
-            SiteResolution::Call(target) => callback(target),
+            SiteResolution::Call(target) | SiteResolution::Forward { target, .. } => {
+                callback(target)
+            }
             SiteResolution::Boxed { arm, .. } | SiteResolution::ClassValue(_, Some(arm)) => {
                 instance(self.boxed[arm].target)
             }

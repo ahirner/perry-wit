@@ -4,14 +4,16 @@ use crate::engine::types::WitView;
 
 #[derive(Clone, Copy)]
 pub(super) enum CallOrigin<'h> {
-    Source(SourceCall<'h>),
+    /// A source call. After an array spread, at the given input, the inputs stand for any
+    /// number of arguments.
+    Source(SourceCall<'h>, Option<usize>),
     Callback(u32, &'h [HirType]),
 }
 
 impl CallOrigin<'_> {
     pub(super) fn offset(self) -> u32 {
         match self {
-            Self::Source(call) => call.offset,
+            Self::Source(call, _) => call.offset,
             Self::Callback(offset, _) => offset,
         }
     }
@@ -312,8 +314,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         use crate::shapes::Imported;
         if self.index.builtin(callee).is_some() {
             let value = self.eval_expr(s, callee)?;
-            let inputs = self.call_argument_types(s, call.args)?;
-            return self.eval_callable(s, call, value, None, &inputs);
+            let (inputs, spread) = self.call_inputs(s, call.args)?;
+            return self.eval_callable(s, call, value, None, &inputs, spread);
         }
         let binding = self
             .index
@@ -513,8 +515,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             _ => (self.eval_expr(s, callee)?, None),
         };
-        let arg_tys = self.call_argument_types(s, call.args)?;
-        self.eval_callable(s, call, callee_ty, receiver, &arg_tys)
+        let (arg_tys, spread) = self.call_inputs(s, call.args)?;
+        self.eval_callable(s, call, callee_ty, receiver, &arg_tys, spread)
     }
 
     pub(super) fn boxed_dispatcher(&mut self, offset: u32) -> FunctionTarget {
@@ -567,9 +569,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         callee: Ty,
         receiver: Option<Ty>,
         inputs: &[Ty],
+        spread: Option<usize>,
     ) -> Result<Ty> {
-        let (result, _) =
-            self.resolve_invocation(s, callee, receiver, inputs, CallOrigin::Source(call))?;
+        let origin = CallOrigin::Source(call, spread);
+        let (result, _) = self.resolve_invocation(s, callee, receiver, inputs, origin)?;
         Ok(result)
     }
 
@@ -611,7 +614,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             || matches!(self.types.kind(callee), TyKind::Signature { .. })
             || self.types.has_func(callee)
         {
-            if let CallOrigin::Source(call) = invocation
+            if let CallOrigin::Source(call, _) = invocation
                 && let Some(args) = call.args.plain()
             {
                 self.coerce_arguments(s.inst, args, inputs, Ty::DYNAMIC);
@@ -628,7 +631,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             (CallTarget::ThrowTypeError, Ty::NEVER)
         };
-        if let CallOrigin::Source(call) = invocation {
+        if let CallOrigin::Source(call, _) = invocation {
             if let crate::source::Callee::Value(member) = call.callee
                 && hir_compat::member(member).is_some()
                 && (target == CallTarget::ThrowTypeError
@@ -648,26 +651,65 @@ impl<'h, 'a> Solver<'h, 'a> {
         s: &mut EvalState<'h>,
         args: Arguments<'h>,
     ) -> Result<Vec<Ty>> {
-        let mut expanded = Vec::new();
+        Ok(self.call_inputs(s, args)?.0)
+    }
+
+    /// One input per argument, a tuple spread giving its elements and an array spread its
+    /// element type, with the input of the first array spread.
+    pub(super) fn call_inputs(
+        &mut self,
+        s: &mut EvalState<'h>,
+        args: Arguments<'h>,
+    ) -> Result<(Vec<Ty>, Option<usize>)> {
+        let mut inputs = (Vec::new(), None);
         for (expr, spread) in args {
-            let ty = match self.literal_type(expr) {
-                Some(literal) => literal,
-                None => self.eval_expr(s, expr)?,
-            };
-            if spread && ty != Ty::BOTTOM {
-                let (ty, _) = self.types.strip_nullish(ty);
-                let ty = self.resolve_cell_read(s.inst, ty);
-                match self.types.kind(ty) {
-                    TyKind::Tuple(span) => expanded.extend_from_slice(self.types.ty_slice(span)),
-                    _ => expanded.push(
-                        builtins::iterated_element(self.ctx, self.types, ty).unwrap_or(Ty::OPEN),
-                    ),
-                }
-            } else {
-                expanded.push(ty);
-            }
+            self.push_input(s, &mut inputs, expr, spread)?;
         }
-        Ok(expanded)
+        Ok(inputs)
+    }
+
+    /// Evaluate an argument into `inputs` and return its type.
+    pub(super) fn push_input(
+        &mut self,
+        s: &mut EvalState<'h>,
+        (expanded, first_spread): &mut (Vec<Ty>, Option<usize>),
+        expr: &'h Expr,
+        spread: bool,
+    ) -> Result<Ty> {
+        let ty = match self.literal_type(expr) {
+            Some(literal) => literal,
+            None => self.eval_expr(s, expr)?,
+        };
+        if spread && ty != Ty::BOTTOM {
+            let (present, _) = self.types.strip_nullish(ty);
+            let present = self.resolve_cell_read(s.inst, present);
+            match self.types.kind(present) {
+                TyKind::Tuple(span) => expanded.extend_from_slice(self.types.ty_slice(span)),
+                _ => {
+                    first_spread.get_or_insert(expanded.len());
+                    expanded.push(
+                        builtins::iterated_element(self.ctx, self.types, present)
+                            .unwrap_or(Ty::OPEN),
+                    );
+                }
+            }
+        } else {
+            expanded.push(ty);
+        }
+        Ok(ty)
+    }
+
+    /// The inputs of `width` positional parameters bound from a call whose inputs from `spread`
+    /// on stand for any number of arguments: each takes one of them or `undefined`.
+    pub(super) fn spread_inputs(&mut self, inputs: &[Ty], spread: usize, width: usize) -> Vec<Ty> {
+        let (known, variadic) = inputs.split_at(spread.min(inputs.len()));
+        let element = variadic
+            .iter()
+            .fold(Ty::BOTTOM, |joined, &ty| self.types.join(joined, ty));
+        let optional = self.types.union(&[element, Ty::VOID]);
+        let mut expanded = known.to_vec();
+        expanded.resize(width.max(known.len()), optional);
+        expanded
     }
 
     pub(super) fn check_host_arguments(
