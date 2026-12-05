@@ -71,8 +71,9 @@ pub(super) fn omitted(entry: Json) -> bool {
     matches!(tag(data(entry)), ABSENT | UNDEFINED | FUNCTION | SYMBOL)
 }
 
-/// Traverse containers on a bounded stack shared by native and graph values.
-fn value_text(text: &mut Buffer, value: Json) -> bool {
+/// Traverse containers on a bounded stack shared by native and graph values. `METHODS` is
+/// whether the module creates callable nodes, so that a value may have a `toJSON` method.
+fn value_text<const METHODS: bool>(text: &mut Buffer, value: Json) -> bool {
     #[derive(Clone, Copy)]
     struct Open {
         node: *mut u8,
@@ -89,7 +90,7 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
                 }
             } else {
                 match tag(current) {
-                    OBJECT | VIEW if properties::inherits_to_json(current) => {
+                    OBJECT | VIEW if METHODS && properties::has_to_json_method(current) => {
                         // Calling the method needs guest dispatch from the serializer.
                         perry_rt_sys::raise_static!(
                             TYPE_ERROR,
@@ -165,15 +166,25 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_stringify(bits: u64, tag: i32, schema: *mut u8) -> *mut u8 {
-    std_json_serialize(reflection::box_slot(bits, tag, schema))
+    serialize::<false>(reflection::box_slot(bits, tag, schema))
 }
 
-pub(crate) fn std_json_serialize(value: Json) -> *mut u8 {
+/// [std_json_stringify] for a module that creates callable nodes.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_stringify_methods(
+    bits: u64,
+    tag: i32,
+    schema: *mut u8,
+) -> *mut u8 {
+    serialize::<true>(reflection::box_slot(bits, tag, schema))
+}
+
+fn serialize<const METHODS: bool>(value: Json) -> *mut u8 {
     if omitted(value) {
         return core::ptr::null_mut();
     }
     let mut text = Buffer::new();
-    if !value_text(&mut text, value) {
+    if !value_text::<METHODS>(&mut text, value) {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Converting circular structure to JSON");
         return core::ptr::null_mut();
     }
