@@ -519,6 +519,8 @@ fn snapshot(kind: u32, members: impl Iterator<Item = (*mut u8, *mut u8)>) -> *mu
 }
 
 /// A dense numeric buffer can be streamed directly without allocating a graph per element.
+/// Inlined into each serializer instantiation, so a module that links one pays no call.
+#[inline(always)]
 pub(super) fn write_numeric_array(text: &mut Buffer, value: Json) -> bool {
     let Some(schema) = native_schema(value, &[d::ARRAY]) else {
         return false;
