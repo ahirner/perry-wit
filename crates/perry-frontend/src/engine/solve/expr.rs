@@ -636,20 +636,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 property,
                 byte_offset,
                 ..
-            } => {
-                let ty = self.eval_expr(s, object)?;
-                let receiver = self.types.strip_nullish(ty).0;
-                if let Some(class) = self.resolve_class_inst(s.inst, receiver, *byte_offset)?
-                    && self.class_field_loc(class, property).is_none()
-                {
-                    let get = self.request_accessor(s.inst, class, property, None)?;
-                    let set = self.request_accessor(s.inst, class, property, Some(Ty::NUMBER))?;
-                    if get.is_some() || set.is_some() {
-                        self.record_site(s.inst, expr, SiteResolution::UpdateMember { get, set });
-                    }
-                }
-                Ok(Ty::NUMBER)
-            }
+            } => self.eval_property_update(s, expr, object, property, *byte_offset),
             Expr::JsonParseTyped { text, .. } => {
                 self.eval_expr(s, text)?;
                 let ty = self.index.expressions.annotation(expr)?;
@@ -739,6 +726,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 args,
                 ..
             } => {
+                if let Some((op, inputs)) = builtins::hir_intrinsic(expr, false) {
+                    self.eval_intrinsic(s, expr, op, inputs)?;
+                    return Ok(builtins::leaf_expr_type(self.ctx, self.types, expr));
+                }
                 let arg_tys = self.eval_args(s, args)?;
                 if hir_compat::is_bytes_from_base64(expr) {
                     let (index, _) = crate::methods::Base64::Decode.options();
@@ -869,6 +860,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_coerced(s, proto, Ty::DYNAMIC)
             }
             Expr::ObjectAssign { target, sources } => {
+                if !self.reads_enumerable_keys(s.inst) {
+                    self.facts.mutates_dynamic = true;
+                }
                 for expr in std::iter::once(target.as_ref()).chain(sources) {
                     self.eval_coerced(s, expr, Ty::DYNAMIC)?;
                 }

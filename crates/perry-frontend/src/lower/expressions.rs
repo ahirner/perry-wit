@@ -70,7 +70,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     if matches!(
                         Kind::of(ctx, present_type(ctx, ty)),
                         Some(Kind::Json | Kind::String)
-                    ) || self.shapes.iterable_record(ctx, ty)
+                    ) || (self.shapes.specialization.mutates_iterator
+                        && Kind::of(ctx, present_type(ctx, ty)) == Some(Kind::Array))
+                        || self.shapes.iterable_record(ctx, ty)
                     {
                         let json = JsonType::get(ctx).into();
                         let source = self.fit(ctx, value, json)?;

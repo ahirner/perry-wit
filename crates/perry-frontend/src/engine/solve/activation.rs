@@ -50,6 +50,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         exact: bool,
         read: impl Fn(BuiltinKey) -> bool,
     ) {
+        if read(BuiltinKey::Name("constructor")) {
+            self.facts.reads_constructor = true;
+        }
         for (template, first) in self.index.builtins().zip(&mut self.builtin_readers) {
             if let TemplateKind::Builtin(builtin) = self.index.view(template).kind
                 && builtin.matches(&read)
@@ -81,6 +84,27 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    /// Records that `reader` reads numeric-named class methods/statics (such as `"7"` or `"NaN"`).
+    pub(super) fn record_numeric_class_reads(&mut self, reader: InstanceId) {
+        let is_numeric_name = |name: &str| name.parse::<f64>().is_ok();
+        for class in self.index.classes.values() {
+            for &(name, template) in &class.statics {
+                let first = &mut self.static_readers[template];
+                if first.is_none() && is_numeric_name(name) {
+                    *first = Some(reader);
+                }
+            }
+            for &(name, kind, template) in &class.members {
+                if kind == MemberKind::Method {
+                    let first = &mut self.static_readers[template];
+                    if first.is_none() && is_numeric_name(name) {
+                        *first = Some(reader);
+                    }
+                }
+            }
+        }
+    }
+
     /// Records that `reader` reads the built-in functions the computed key `index` of type `key`
     /// can name: the row of a well-known symbol, none for an index, the names of a string literal
     /// or a union of them, every symbol row for another symbol, and any for another key.
@@ -95,6 +119,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.read_builtins(reader, |key| key == BuiltinKey::Symbol(symbol));
         }
         if self.is_index(key) {
+            self.record_numeric_class_reads(reader);
             return;
         }
         let names: Option<Vec<String>> = (self.types.alternatives(&key).iter())
@@ -119,7 +144,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// Whether `reader` is a `runtime.ts` function, which reads computed keys and key lists only
     /// for enumerable own properties and replacer lists (see [Self::read_key]).
-    fn reads_enumerable_keys(&self, reader: InstanceId) -> bool {
+    pub(super) fn reads_enumerable_keys(&self, reader: InstanceId) -> bool {
         crate::modules::in_runtime(&self.index.view(self.instances[reader].template).name)
     }
 
@@ -203,12 +228,33 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if op == JsonSetPrototype {
             // Mutating an object's prototype can replace or remove `Symbol.iterator`.
+            self.facts.mutates_iterator = true;
             self.request_runtime()?;
+        }
+        if matches!(op, JsonDefineProperty | JsonDefineProperties)
+            && !self.reads_enumerable_keys(reader)
+        {
+            let symbol_key = match second.flatten() {
+                Some((index, key)) => {
+                    matches!(index, Expr::WellKnownSymbol(_))
+                        || key == Ty::SYMBOL
+                        || key == Ty::DYNAMIC
+                        || key == Ty::OPEN
+                }
+                None => true,
+            };
+            if symbol_key {
+                self.facts.mutates_iterator = true;
+                self.request_runtime()?;
+            }
         }
         if matches!(
             op,
             JsonDefineProperty | JsonDefineProperties | JsonCreate | JsonSetPrototype
         ) {
+            if op != JsonCreate && !self.reads_enumerable_keys(reader) {
+                self.facts.mutates_dynamic = true;
+            }
             self.place(Ty::DYNAMIC)?;
         }
         Ok(())
@@ -243,6 +289,16 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// value. These facts only grow, so the order in which they arrive does not matter.
     pub(super) fn activate_builtins(&mut self) -> Result<()> {
         loop {
+            if self.facts.reads_constructor && self.facts.mutates_dynamic {
+                for (&cid, class) in &self.index.classes {
+                    if class
+                        .identity_template()
+                        .is_some_and(|template| self.facts.dynamic.contains(template.index()))
+                    {
+                        self.facts.escape_constructor(self.index, cid);
+                    }
+                }
+            }
             let homes = self.facts.homes;
             let mut rows: Vec<_> = self
                 .index
@@ -257,15 +313,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                 })
                 .collect();
             for (&cid, class) in &self.index.classes {
-                if self.facts.escaped_constructors.contains(cid.0 as usize) {
+                let dynamic = class
+                    .identity_template()
+                    .is_some_and(|template| self.facts.dynamic.contains(template.index()));
+                if self.facts.escaped_constructors.contains(cid.0 as usize)
+                    || (self.facts.reads_constructor && dynamic)
+                {
                     rows.extend(class.statics.iter().filter_map(|&(_, template)| {
                         Some((template, self.static_readers[template]?, true))
                     }));
                 }
-                if class
-                    .identity_template()
-                    .is_some_and(|template| self.facts.dynamic.contains(template.index()))
-                {
+                if dynamic {
                     rows.extend(class.members.iter().filter_map(|&(_, kind, template)| {
                         (kind == MemberKind::Method)
                             .then(|| Some((template, self.static_readers[template]?, true)))

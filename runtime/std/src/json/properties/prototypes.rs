@@ -43,12 +43,13 @@ pub(crate) extern "C" fn std_json_install_to_string_tag(symbol: Json) {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_object_to_string(value: Json) -> *mut u8 {
-    if is_object(value) {
+    let custom: Option<*mut u8> = if !value.is_null() && is_object(value) {
         #[cfg(not(feature = "own-array-elements"))]
         {
             let sym = TO_STRING_TAG.load(Relaxed);
             if !sym.is_null() {
                 let name = Name::from(Key::Symbol(unsafe { word(sym, 8) }));
+                let mut found = None;
                 for holder in ancestors(value) {
                     let storage = property_storage(holder, false);
                     if let Some(member) = own(storage, name) {
@@ -56,25 +57,42 @@ pub(crate) extern "C" fn std_json_object_to_string(value: Json) -> *mut u8 {
                         if entry.attributes & ACCESSOR == 0 {
                             let tag_val = entry.value();
                             if tag(tag_val) == STRING {
-                                const OBJECT_TAG: &[u8] = b"[object Object]";
-                                let mut text = crate::runtime::Buffer::new();
-                                text.extend_from_slice(&OBJECT_TAG[..8]);
-                                text.extend_from_slice(string_bytes(tag_val));
-                                text.push(OBJECT_TAG[14]);
-                                return unsafe { text.into_string() };
+                                found = Some(tag_val);
                             }
                         }
                         break;
                     }
                 }
+                found
+            } else {
+                None
             }
         }
-        if brand(value) == b"Object" {
-            return from_static(static_text!("[object Object]"));
+        #[cfg(feature = "own-array-elements")]
+        {
+            None
         }
+    } else {
+        None
+    };
+    let tag_bytes = if let Some(tag_val) = custom {
+        string_bytes(tag_val)
+    } else if value.is_null() || tag(value) == UNDEFINED {
+        b"Undefined".as_slice()
+    } else if tag(value) == NULL {
+        b"Null".as_slice()
+    } else {
+        brand(value)
+    };
+    if custom.is_none() && tag_bytes == b"Object" {
+        return from_static(static_text!("[object Object]"));
     }
-    perry_rt_sys::raise_static!(TYPE_ERROR, "toString is unavailable for this receiver");
-    null_mut()
+    const OBJECT_TAG: &[u8] = b"[object Object]";
+    let mut text = crate::runtime::Buffer::new();
+    text.extend_from_slice(&OBJECT_TAG[..8]);
+    text.extend_from_slice(tag_bytes);
+    text.push(OBJECT_TAG[14]);
+    unsafe { text.into_string() }
 }
 
 /// Whether `value`'s prototype is `null`, as `Object.create(null)` sets it.

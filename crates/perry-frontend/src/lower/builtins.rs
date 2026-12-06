@@ -260,6 +260,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
                 self.guest_intrinsic(ctx, Intrinsic::JsonBytesNew, vec![value, absent, absent])?
             }
+            Kind::Array
+                if self.shapes.specialization.mutates_iterator
+                    && matches!(creation, BytesCreation::Construct) =>
+            {
+                let boxed = self.box_json(ctx, value);
+                let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+                self.guest_intrinsic(ctx, Intrinsic::JsonBytesNew, vec![boxed, absent, absent])?
+            }
             Kind::Array => {
                 ensure_diag!(
                     value.get_type(ctx) == numbers,

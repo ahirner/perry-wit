@@ -312,6 +312,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .and_then(|s| s.class_id())
                 {
                     if self.is_constructor_escaped(cid, s.inst) {
+                        self.facts.escape_constructor(self.index, cid);
+                        self.construct_class(cid, &[], Vec::new(), byte_offset, Some(s.inst))?;
                         self.read_builtins(s.inst, |key| key.named(method));
                         if let Some(args) = call.args.plain() {
                             self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
@@ -581,9 +583,16 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn is_constructor_escaped(&mut self, class: ClassId, reader: InstanceId) -> bool {
-        self.subscriptions
-            .read(reader, Fact::EscapedConstructor(class));
-        self.facts.escaped_constructors.contains(class.0 as usize)
+        let mut escaped = false;
+        for ancestor in self.index.ancestry(class) {
+            self.subscriptions
+                .read(reader, Fact::EscapedConstructor(ancestor));
+            escaped |= self
+                .facts
+                .escaped_constructors
+                .contains(ancestor.0 as usize);
+        }
+        escaped
     }
 
     /// The boxed dispatcher arm calling `identity` with dynamic arguments. Each identity has

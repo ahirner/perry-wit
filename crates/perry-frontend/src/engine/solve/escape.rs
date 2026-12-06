@@ -156,6 +156,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     TyKind::ClassInst(id) => {
                         let instance = &self.class_insts[id];
+                        let class = instance.class;
                         for &field in &self.field_locs[instance.field_locs] {
                             let (root, stored) = self.facts.resolve(field);
                             if self.facts.escaped.insert(root.index()) {
@@ -165,13 +166,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                         if let Some(parent) = instance.parent {
                             pending.push(self.class_insts[parent].ty);
                         }
-                        self.index.class(instance.class).identity_template()
+                        if self.facts.reads_constructor && self.facts.mutates_dynamic {
+                            self.facts.escape_constructor(self.index, class);
+                        }
+                        self.index.class(class).identity_template()
                     }
                     TyKind::ClassConstructor(id) => {
-                        if self.facts.escaped_constructors.insert(id.0 as usize) {
-                            self.facts.mark(Fact::EscapedConstructor(id));
-                        }
-                        self.index.class(id).identity_template()
+                        self.facts.escape_constructor(self.index, id);
+                        continue;
                     }
                     _ => continue,
                 };

@@ -349,14 +349,28 @@ function fromArrayLike(value: any): Uint8Array {
   return view;
 }
 
+/** Return `value` as a genuine `Uint8Array` by internal brand (regardless of prototype), or `undefined`. */
+function asUint8Array(value: unknown): Uint8Array | undefined {
+  if (!ArrayBuffer.isView(value)) {
+    return undefined;
+  }
+  try {
+    const bytes: Uint8Array = value as any;
+    if (bytes.byteLength >= 0) {
+      return bytes;
+    }
+  } catch {}
+  return undefined;
+}
+
 /**
  * `TypedArray.prototype.set(source, offset)` as Node's primordial calls it: a byte view copies
  * its internal length, without reading `length`; another source reads `length`, then each
  * element. Either throws when it does not fit.
  */
 function setFrom(target: Uint8Array, source: any, offset: number): void {
-  if (source instanceof Uint8Array) {
-    const bytes: Uint8Array = source;
+  const bytes = asUint8Array(source);
+  if (bytes !== undefined) {
     if (bytes.byteLength + offset > target.byteLength) {
       throw new RangeError("offset is out of bounds");
     }
@@ -525,22 +539,22 @@ function fillBytes(view: Uint8Array, value: unknown, encoding: unknown): void {
       return;
     }
     bytes = encode(value, name);
-  } else if (typeof value === "object") {
-    if (value === null) {
-      view.fill(0);
-      return;
+  } else if (ArrayBuffer.isView(value)) {
+    const typed = asUint8Array(value);
+    if (typed !== undefined) {
+      bytes = typed;
+    } else {
+      const dv: DataView = value as any;
+      bytes = new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength);
     }
-    if (!(value instanceof Uint8Array)) {
-      throw new TypeError(
-        "Buffer fill values are strings, numbers, booleans or Uint8Arrays; converting another object to a number is not supported",
-      );
+    if (bytes.buffer === view.buffer) {
+      bytes = bytes.slice();
     }
-    bytes = value;
   } else {
     if (typeof value === "bigint") {
       throw new TypeError("Cannot convert a BigInt value to a number");
     }
-    view.fill(Number(value));
+    view.fill(+(value as any));
     return;
   }
   if (bytes.length === 0) {
@@ -621,29 +635,29 @@ export class Buffer extends Uint8Array {
     }
     for (let i = 0; i < list.length; i++) {
       const item = list[i];
-      if (!(item instanceof Uint8Array)) {
+      const bytes = asUint8Array(item);
+      if (bytes === undefined) {
         throw invalidArgument('"list[' + i + ']" argument', "an instance of Buffer or Uint8Array", item);
       }
       if (totalLength === undefined) {
-        const bytes: Uint8Array = item;
         length += bytes.byteLength;
       }
     }
     const buffer = allocate(length);
+    const target: Uint8Array = buffer;
     let offset = 0;
     for (let i = 0; i < list.length; i++) {
       const bytes: Uint8Array = list[i];
       const count = bytes.byteLength;
       if (totalLength !== undefined && offset + count > length) {
-        setFrom(buffer, bytes.subarray(0, length - offset), offset);
+        target.set(bytes.subarray(0, length - offset), offset);
         offset = length;
         break;
       }
-      setFrom(buffer, bytes, offset);
+      target.set(bytes, offset);
       offset += count;
     }
     if (offset < length) {
-      const target: Uint8Array = buffer;
       target.fill(0, offset, length);
     }
     return buffer;
@@ -687,9 +701,9 @@ export class Buffer extends Uint8Array {
           );
         }
       }
-      if (start >= stop) {
-        return this;
-      }
+    }
+    if (start >= stop) {
+      return this;
     }
     if (start > length || stop > length) {
       throw new RangeError("Attempt to write outside buffer bounds");

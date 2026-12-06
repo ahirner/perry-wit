@@ -455,8 +455,8 @@ pub(super) unsafe fn storage(value: Json, create: bool) -> *mut u8 {
                 set_word(origin, record::JSON as usize, address(graph));
                 graph
             }
-            d::JSON_BYTES => {
-                // SAFETY: a byte view's origin is a live `Bytes`.
+            d::JSON_BYTES | d::JSON_DATA_VIEW => {
+                // SAFETY: a byte view or DataView origin is a live `Bytes`.
                 let view = &mut *origin.cast::<perry_rt_sys::Bytes>();
                 if view.properties.is_null() && create {
                     view.properties = new_node(OBJECT);
@@ -492,6 +492,10 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
                     });
                 }
                 // SAFETY: a byte view's origin is a live `Bytes`.
+                (*origin.cast::<perry_rt_sys::Bytes>()).properties
+            }
+            d::JSON_DATA_VIEW => {
+                // SAFETY: a DataView's origin is a live `Bytes`.
                 (*origin.cast::<perry_rt_sys::Bytes>()).properties
             }
             d::ARRAY | d::JSON_TUPLE => {

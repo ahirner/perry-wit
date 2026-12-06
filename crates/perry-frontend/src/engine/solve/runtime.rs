@@ -28,6 +28,8 @@ pub(crate) enum Runtime {
     OpenIterator,
     /// `stepIterator(state, position)`, advance a dynamic iterator opened by `openIterator`.
     StepIterator,
+    /// `iteratorValue(state)`, read the current element from a dynamic iterator state.
+    IteratorValue,
     /// `closeIterator(state, abrupt)`, close a dynamic iterator on early loop exit.
     CloseIterator,
     /// `arrayIterLength(source)`, accessor-aware length for `%ArrayIterator%.prototype.next`.
@@ -39,7 +41,7 @@ pub(crate) enum Runtime {
 }
 
 impl Runtime {
-    const ALL: [Self; 15] = [
+    const ALL: [Self; 16] = [
         Self::ToPrimitive,
         Self::Join,
         Self::DefineProperty,
@@ -51,6 +53,7 @@ impl Runtime {
         Self::ArgumentList,
         Self::OpenIterator,
         Self::StepIterator,
+        Self::IteratorValue,
         Self::CloseIterator,
         Self::ArrayIterLength,
         Self::ArrayIterValue,
@@ -71,6 +74,7 @@ impl Runtime {
             Self::ArgumentList => ("argumentList", 2),
             Self::OpenIterator => ("openIterator", 2),
             Self::StepIterator => ("stepIterator", 2),
+            Self::IteratorValue => ("iteratorValue", 1),
             Self::CloseIterator => ("closeIterator", 2),
             Self::ArrayIterLength => ("arrayIterLength", 1),
             Self::ArrayIterValue => ("arrayIterValue", 2),

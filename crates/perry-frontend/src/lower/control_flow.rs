@@ -68,7 +68,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         input: DynamicInput,
     ) -> Result<Value> {
         if input.runtime {
-            Ok(self.json_get(ctx, input.source, "v"))
+            self.runtime_call(
+                ctx,
+                crate::engine::solve::Runtime::IteratorValue,
+                &[input.source],
+            )?
+            .ok_or_else(|| internal!("missing runtime iteratorValue"))
         } else {
             let zero = self.number(ctx, 0.0);
             self.element_at(ctx, input.output, zero)
@@ -398,6 +403,10 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     pub(super) fn iterable_input(&mut self, ctx: &mut Context, value: Value) -> Result<Input> {
         Ok(match kind(ctx, value)? {
+            Kind::Array if self.shapes.specialization.mutates_iterator => {
+                let boxed = self.box_json(ctx, value);
+                Input::Dynamic(self.dynamic_input(ctx, boxed, false)?)
+            }
             Kind::Array => Input::LiveArray(value),
             Kind::Json => Input::Dynamic(self.dynamic_input(ctx, value, false)?),
             Kind::String => Input::String(value),

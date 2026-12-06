@@ -198,9 +198,22 @@ console.log("buffer-to-json-hidden", JSON.stringify(unmarked));
   sub[0] = 9;
   const filled = Buffer.alloc(4);
   const filledRef = filled.fill("ab");
+  const overlap = Buffer.from([1, 2, 3, 4]);
+  overlap.fill(overlap.subarray(0, 2), 1);
+  let fillReads = 0;
+  const coerced = Buffer.alloc(3).fill({ valueOf() { fillReads++; return 65; } } as any);
+  const nullProtoBytes = new Uint8Array([5, 6]);
+  Object.setPrototypeOf(nullProtoBytes, null);
+  const dvMem = new ArrayBuffer(4);
+  new Uint8Array(dvMem).set([7, 8, 9, 10]);
+  const dvFill = Buffer.alloc(3).fill(new DataView(dvMem, 1, 2) as any);
+  const zeroFill = Buffer.alloc(0).fill(new Uint8Array(0));
   console.log("buffer-pool", first.buffer === second.buffer, second.byteOffset - first.byteOffset,
     joined.buffer === first.buffer, joined.byteOffset - first.byteOffset, first.buffer.byteLength, fromSubclass,
     Buffer.concat([new Bytes([5, 6])]).toString("hex"), Buffer.concat([new ByteLen([5, 6])]).toString("hex"),
     Buffer.isBuffer(sub), sliced[0], filledRef === filled, filled.toString("hex"),
+    overlap.toString("hex"), coerced.toString() + ":" + fillReads,
+    Buffer.concat([nullProtoBytes]).toString("hex"), Buffer.alloc(4).fill(nullProtoBytes).toString("hex"),
+    dvFill.toString("hex"), zeroFill.length,
     new Uint8Array(memory)[1], view.length, view.buffer === memory, listItem);
 }

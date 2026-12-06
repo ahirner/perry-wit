@@ -519,6 +519,34 @@ class Scale {
   Object.defineProperty(tagged, Symbol.toStringTag, { get() { return "Mine"; } });
   const byteIdx = new Uint8Array([7, 8]);
   const symKey: any = Symbol.iterator;
+  class BaseStat {
+    static x = 3;
+    static f() { return 7; }
+    read() { return 7; }
+    "7"() { return 42; }
+  }
+  class ChildStat extends BaseStat {}
+  const readerInst: any = new BaseStat();
+  const readKey = "read";
+  const childCtor: any = ChildStat;
+  const directInherited = ChildStat.f();
+  const aliasInherited = childCtor.f();
+  readerInst.constructor.f = () => 8;
+  const afterCtorWrite = BaseStat.f() + ":" + readerInst.constructor.f();
+  BaseStat.x++;
+  const staticFieldVal = BaseStat["x"];
+  const delCtor: any = BaseStat;
+  const delOk = delete delCtor.f;
+  let afterDel = "";
+  try { afterDel = String(BaseStat.f()); } catch (e) { afterDel = (e as Error).name; }
+  let elideSteps = 0;
+  let elideCloses = 0;
+  const elideIter: any = JSON.parse("[]");
+  elideIter[Symbol.iterator] = () => ({
+    next() { elideSteps++; return { done: false, get value() { throw new Error("value"); } }; },
+    return() { elideCloses++; return {}; },
+  });
+  const [,] = elideIter;
   console.log("function-name",
     declared.name, declared.length, expr.name, anon.name,
     NamedClass.name, NamedClass.make.name, NamedClass.prototype.run.name,
@@ -530,5 +558,7 @@ class Scale {
     desc.writable, desc.enumerable, desc.configurable,
     __obj_method_abc_123.name, compMethodObj[k].name,
     genClosed.join(","), firstOnly, bodyErrMsg + ":" + closeGetterCount, JSON.stringify(borrowedNext),
-    Object.prototype.toString.call(tagged), byteIdx["0"], typeof byteIdx[symKey]);
+    Object.prototype.toString.call(tagged), byteIdx["0"], typeof byteIdx[symKey],
+    readerInst[readKey](), readerInst[7](), directInherited, aliasInherited, afterCtorWrite,
+    staticFieldVal, delOk + ":" + afterDel, elideSteps + ":" + elideCloses);
 }

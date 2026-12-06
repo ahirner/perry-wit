@@ -110,12 +110,20 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Expr::IndexGet { object, .. } = expr
             && let Some(pattern) = self.frame.pattern(object)
         {
+            if !required {
+                return Ok(None);
+            }
             return self.dynamic_value(ctx, pattern.input).map(Some);
         }
         if let Some((object, key)) = hir_compat::member(expr) {
             if let (Expr::ClassRef(class), Some(property)) = (object, key.name())
                 && plans.expressions().static_field(object).is_some()
             {
+                if let Some(reflective) = self.reflective_class(object) {
+                    let constructor = self.class_object(ctx, reflective)?;
+                    let key = self.string(ctx, property);
+                    return self.dynamic_property(ctx, constructor, key, None).map(Some);
+                }
                 return self
                     .load_local(ctx, self.shapes.static_field(object, class, property)?)
                     .map(Some);

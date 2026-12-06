@@ -166,7 +166,7 @@ export function stepIterator(state: unknown, position: unknown): number {
     if (step.done) {
       return Infinity;
     }
-    state.v = step.value;
+    state.v = step;
     return +position;
   }
   const i = +position;
@@ -175,6 +175,11 @@ export function stepIterator(state: unknown, position: unknown): number {
   }
   state.v = state.i[i];
   return i;
+}
+
+/** Read the current element from a dynamic iterator state (honoring step.value getters lazily). */
+export function iteratorValue(state: unknown): unknown {
+  return state.l < 0 ? state.v.value : state.v;
 }
 
 /** Close a dynamic iterator on early exit (`break`/`return`/`throw`), per IteratorClose. */
@@ -200,13 +205,27 @@ export function closeIterator(state: unknown, abrupt: unknown): number {
   return 0;
 }
 
+/** Extract a genuine `Uint8Array` by internal brand (independent of prototype), or `undefined`. */
+function asUint8Array(value: unknown): Uint8Array | undefined {
+  if (!ArrayBuffer.isView(value)) {
+    return undefined;
+  }
+  try {
+    const bytes: Uint8Array = value as any;
+    if (bytes.byteLength >= 0) {
+      return bytes;
+    }
+  } catch {}
+  return undefined;
+}
+
 /** Compute array/typed-array iterator length through getters (or -1 if exhausted). */
 export function arrayIterLength(source: unknown): number {
   if (source === undefined || source === null) {
     return -1;
   }
-  if (source instanceof Uint8Array) {
-    const bytes: Uint8Array = source;
+  const bytes = asUint8Array(source);
+  if (bytes !== undefined) {
     return bytes.length;
   }
   return lengthOf(source);
@@ -239,7 +258,7 @@ export function toStringTag(value: unknown): any {
  * elements up to its length, read through getters; each converts with ToNumber.
  */
 export function bytes(source: unknown, offset: unknown, length: unknown): Uint8Array {
-  if (!isObject(source) || source instanceof Uint8Array || source instanceof ArrayBuffer) {
+  if (!isObject(source) || asUint8Array(source) !== undefined || source instanceof ArrayBuffer) {
     return new Uint8Array(source, offset, length);
   }
   const method: any = source[Symbol.iterator];
@@ -248,7 +267,7 @@ export function bytes(source: unknown, offset: unknown, length: unknown): Uint8A
     const state: any = openWithMethod(source, method);
     const values: any[] = [];
     while (stepIterator(state, 0) !== Infinity) {
-      values.push(state.v);
+      values.push(state.v.value);
     }
     const result = new Uint8Array(values.length);
     for (let i = 0; i < values.length; i++) {

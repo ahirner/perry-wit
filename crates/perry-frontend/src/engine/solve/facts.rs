@@ -42,6 +42,12 @@ pub(super) struct Facts {
     pub(super) reads_function_name: bool,
     /// Whether any reachable read can observe `Function.prototype.length`.
     pub(super) reads_function_length: bool,
+    /// Whether any reachable dynamic read can observe `.constructor` on an instance.
+    pub(super) reads_constructor: bool,
+    /// Whether any reachable expression mutates or deletes a property on a dynamic object.
+    pub(super) mutates_dynamic: bool,
+    /// Whether any reachable expression can mutate an iterator protocol entry (`Symbol.iterator` or prototype).
+    pub(super) mutates_iterator: bool,
     /// Whether any reachable expression observes `globalThis`.
     pub(super) uses_global_this: bool,
 }
@@ -53,6 +59,7 @@ pub(super) struct ResolvedFacts {
     pub(super) boxed_locals: BitSet,
     pub(super) reads_function_name: bool,
     pub(super) reads_function_length: bool,
+    pub(super) mutates_iterator: bool,
     pub(super) uses_global_this: bool,
 }
 
@@ -79,6 +86,21 @@ impl Facts {
     pub(super) fn mark(&mut self, fact: Fact) {
         let (kind, id) = fact.key();
         self.dirty[kind].insert(id);
+    }
+
+    /// Marks `id` and every superclass in its heritage chain as an escaped constructor whose
+    /// statics and prototype methods may be observed or mutated dynamically.
+    pub(super) fn escape_constructor(&mut self, index: &ModuleIndex<'_>, id: ClassId) {
+        for ancestor in index.ancestry(id) {
+            if self.escaped_constructors.insert(ancestor.0 as usize) {
+                self.mark(Fact::EscapedConstructor(ancestor));
+            }
+            if let Some(template) = index.class(ancestor).identity_template()
+                && self.dynamic.insert(template.index())
+            {
+                self.mark(Fact::Dynamic(template));
+            }
+        }
     }
     pub(super) fn len(&self) -> usize {
         self.values.len()
@@ -179,6 +201,7 @@ impl Facts {
             boxed_locals: self.boxed_locals,
             reads_function_name: self.reads_function_name,
             reads_function_length: self.reads_function_length,
+            mutates_iterator: self.mutates_iterator,
             uses_global_this: self.uses_global_this,
         }
     }

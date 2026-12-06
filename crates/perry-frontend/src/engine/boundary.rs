@@ -653,10 +653,12 @@ impl<'h> ModuleIndex<'h> {
             })
     }
     pub(super) fn static_method(&self, class: ClassId, name: &str) -> Option<TemplateId> {
-        self.class(class)
-            .statics
-            .iter()
-            .find_map(|&(key, template)| (key == name).then_some(template))
+        self.ancestry(class).find_map(|id| {
+            self.class(id)
+                .statics
+                .iter()
+                .find_map(|&(key, template)| (key == name).then_some(template))
+        })
     }
     pub(crate) fn local_idx(&self, id: LocalId) -> Option<LocalIdx> {
         self.locals.index(id)
