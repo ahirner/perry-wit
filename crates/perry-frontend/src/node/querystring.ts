@@ -248,7 +248,8 @@ function pairs(qs: string, sepCodes: number[], eqCodes: number[], options: any):
   // A non-positive `maxKeys` means no limit; the count is checked for exactly 0.
   let remaining = 1000;
   if (options && typeof options.maxKeys === "number") {
-    remaining = options.maxKeys > 0 ? options.maxKeys : -1;
+    // Node reads the option twice more; ToNumber stands in for its later numeric conversions.
+    remaining = options.maxKeys > 0 ? Number(options.maxKeys) : -1;
   }
   const decode = codec(options, "decodeURIComponent");
   const custom = decode !== undefined;
@@ -379,9 +380,17 @@ export function parse(qs: any, sep?: any, eq?: any, options?: any): any {
   if (typeof qs !== "string" || qs.length === 0) {
     return obj;
   }
+  // Node's test for its default scanner reads these options. When it passes, they hold no
+  // setting and are not read again.
+  const settings =
+    (sep === undefined || sep === "&") &&
+    (eq === undefined || eq === "=") &&
+    (!options || (options.maxKeys === undefined && options.decodeURIComponent === undefined))
+      ? undefined
+      : options;
   const sepCodes = sep ? codePoints(String(sep)) : [38];
   const eqCodes = eq ? codePoints(String(eq)) : [61];
-  for (const [key, values] of pairs(qs, sepCodes, eqCodes, options)) {
+  for (const [key, values] of pairs(qs, sepCodes, eqCodes, settings)) {
     if (values.length === 1) {
       obj[key] = values[0];
     } else {

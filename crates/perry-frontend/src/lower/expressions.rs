@@ -866,7 +866,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let test = self.condition(ctx, condition)?;
         let guard = crate::narrowing::DefinedGuard::of(condition);
         let arm = |b: &mut Self, ctx: &mut Context, truth, expr, opposite: &Expr| {
-            b.variant_guards.operand_condition(condition, truth, expr);
+            b.variant_guards.condition(condition, truth);
             let value = b.branch_operand(ctx, expr, solved)?;
             if guard.as_ref().is_some_and(|g| g.proves(truth, expr))
                 && !matches!(opposite, Expr::Undefined)

@@ -189,25 +189,43 @@ console.log("unreachable");
 }
 
 /// The runtime serializer cannot call a `toJSON` method, so JSON.stringify rejects a dynamic value
-/// whose class defines one, such as a Buffer, instead of writing its fields. A direct call
-/// matches Node.
+/// whose own or first inherited `toJSON` is one, such as a Buffer's, instead of writing its
+/// fields. A non-callable own `toJSON` hides an inherited method. A direct call matches Node.
 #[tokio::test(flavor = "current_thread")]
 async fn json_stringify_rejects_values_with_a_to_json_method() -> Result<()> {
     let run = execute(
         r#"
 import { Buffer } from "node:buffer";
+function show(value: any): string {
+  try { return JSON.stringify(value); } catch (error) { return (error as Error).message; }
+}
 const bytes = Buffer.from([1, 2]);
 console.log(JSON.stringify(bytes.toJSON()), JSON.stringify(new Uint8Array([3])));
-try { console.log(JSON.stringify(bytes)); } catch (error) { console.log((error as Error).message); }
-try { console.log(JSON.stringify({ bytes })); } catch (error) { console.log((error as Error).message); }
+console.log(show(bytes));
+console.log(show({ bytes }));
+const up: any = { toJSON() { return "up"; } };
+const inherited: any = Object.create(up);
+inherited.x = 1;
+console.log(show(inherited));
+const shadowed: any = Object.create(up);
+shadowed.toJSON = null;
+shadowed.x = 1;
+console.log(show(shadowed));
+const unmarked: any = Buffer.from([3, 4]);
+unmarked.toJSON = undefined;
+unmarked.label = "b";
+console.log(show(unmarked));
 "#,
     )
     .await?;
     assert!(run.ok, "{}", run.stderr);
-    let rejected = "JSON.stringify of a value with a toJSON method is not supported";
+    let rejected = "toJSON methods are not supported";
     assert_eq!(
         run.stdout,
-        format!("{{\"type\":\"Buffer\",\"data\":[1,2]}} {{\"0\":3}}\n{rejected}\n{rejected}\n")
+        format!(
+            "{{\"type\":\"Buffer\",\"data\":[1,2]}} {{\"0\":3}}\n{rejected}\n{rejected}\n{rejected}\n\
+             {{\"toJSON\":null,\"x\":1}}\n{{\"0\":3,\"1\":4,\"label\":\"b\"}}\n"
+        )
     );
     Ok(())
 }

@@ -344,9 +344,9 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     /// Convert an export's result to its WIT type as [`Self::fit`] does, also through the
-    /// elements of arrays and the fields of records, choosing by the representation of each
-    /// dynamic `Uint8Array` part: an array of numbers converts as `new Uint8Array(array)` does,
-    /// and a byte view passes through.
+    /// elements of arrays, the fields of records and the payloads of options, choosing by the
+    /// representation of each dynamic `Uint8Array` part: an array of numbers converts as
+    /// `new Uint8Array(array)` does, and a byte view passes through.
     pub(super) fn boundary_fit(
         &mut self,
         ctx: &mut Context,
@@ -367,18 +367,40 @@ impl<'s> FunctionBuilder<'s, '_> {
             )?;
             return self.fit(ctx, converted, target);
         }
-        if ty.deref(ctx).is::<JsonType>() && target.deref(ctx).is::<BytesType>() {
-            let array = self.intrinsic(ctx, Intrinsic::JsonIsArray, vec![value]);
-            return self.choose(
-                ctx,
-                target,
-                array,
-                |b, ctx| {
-                    let absent = b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
-                    Ok(b.intrinsic(ctx, Intrinsic::JsonBytesNew, vec![value, absent, absent]))
-                },
-                |b, ctx| b.fit(ctx, value, target),
-            );
+        if ty.deref(ctx).is::<JsonType>() && ty != target {
+            if target.deref(ctx).is::<BytesType>() {
+                let array = self.intrinsic(ctx, Intrinsic::JsonIsArray, vec![value]);
+                return self.choose(
+                    ctx,
+                    target,
+                    array,
+                    |b, ctx| {
+                        let absent = b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+                        Ok(b.intrinsic(ctx, Intrinsic::JsonBytesNew, vec![value, absent, absent]))
+                    },
+                    |b, ctx| b.fit(ctx, value, target),
+                );
+            }
+            if let Some(payload) = optional_value(ctx, target)
+                && self.dynamic_byte_parts(ctx, payload)?.is_some()
+            {
+                let nullish = self.is_nullish(ctx, value)?;
+                return self.choose(
+                    ctx,
+                    target,
+                    nullish,
+                    // Decoding maps `null` and `undefined` to the absent value.
+                    |b, ctx| b.fit(ctx, value, target),
+                    |b, ctx| {
+                        let present = b.boundary_fit(ctx, value, payload)?;
+                        b.fit(ctx, present, target)
+                    },
+                );
+            }
+            if let Some(parts) = self.dynamic_byte_parts(ctx, target)? {
+                let decoded = self.decode_json(ctx, value, parts)?;
+                return self.boundary_fit(ctx, decoded, target);
+            }
         }
         if ty != target
             && let Some(record) = record_projection(ctx, ty, target)
@@ -387,6 +409,46 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.fit(ctx, record, target);
         }
         self.fit(ctx, value, target)
+    }
+
+    /// `ty` with each `Uint8Array` part in arrays, object records and options replaced by a
+    /// dynamic value, or `None` when it has no such part. A dynamic export result decodes to
+    /// this type, so that [`Self::boundary_fit`] then converts each part by its representation.
+    fn dynamic_byte_parts(
+        &mut self,
+        ctx: &mut Context,
+        ty: TypeHandle,
+    ) -> Result<Option<TypeHandle>> {
+        if ty.deref(ctx).is::<BytesType>() {
+            return Ok(Some(JsonType::get(ctx).into()));
+        }
+        if let Some(payload) = optional_value(ctx, ty) {
+            // A dynamic value carries its own absence.
+            let parts = self.dynamic_byte_parts(ctx, payload)?;
+            return Ok(parts.map(|_| JsonType::get(ctx).into()));
+        }
+        if let Some(array) = perry_mir::typed::<ArrayType>(ctx, ty) {
+            let element = array.deref(ctx).element();
+            let parts = self.dynamic_byte_parts(ctx, element)?;
+            return Ok(parts.map(|element| ArrayType::get(ctx, element).into()));
+        }
+        let Some(record) = perry_mir::typed::<RecordType>(ctx, ty)
+            .filter(|record| record.deref(ctx).kind() == RecordKind::Object)
+        else {
+            return Ok(None);
+        };
+        let fields = record.deref(ctx).fields().to_diag(ctx)?.to_vec();
+        let mut dynamic = false;
+        let mut parts = Vec::with_capacity(fields.len());
+        for (name, field) in fields {
+            let part = self.dynamic_byte_parts(ctx, field)?;
+            dynamic |= part.is_some();
+            parts.push((name, part.unwrap_or(field)));
+        }
+        if !dynamic {
+            return Ok(None);
+        }
+        Ok(Some(self.shapes.mir_record(ctx, parts)?.into()))
     }
 
     pub(super) fn require_string(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {

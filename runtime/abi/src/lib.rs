@@ -7,6 +7,7 @@ extern crate std;
 pub mod ephemeron;
 pub mod json;
 pub mod layout;
+pub mod messages;
 pub mod number;
 pub mod utf8;
 pub mod whitespace;
@@ -81,5 +82,21 @@ mod tests {
             assert_eq!(error_stem(status), Some(stem));
         }
         assert!((0..64).all(|status| is(ERRORS, status) == error_stem(status).is_some()));
+    }
+
+    #[test]
+    fn messages_follow_their_rows() {
+        use crate::messages::{Message::*, text};
+        let rows = [
+            (NotTypedArray, "this is not a typed array."),
+            (InvalidTypedArrayIndex, "Invalid typed array index"),
+            (RedefineProperty, "Cannot redefine property: "),
+            (BigIntToNumber, "Cannot convert a BigInt value to a number"),
+            (ToJsonMethod, "toJSON methods are not supported"),
+        ];
+        for (message, expected) in rows {
+            assert_eq!(text(message).as_str(), expected);
+            assert_eq!(text(message).scalar_len() as usize, expected.len());
+        }
     }
 }

@@ -751,8 +751,11 @@ fn typed_json_decodes_closed_native_records_and_dense_arrays() -> Result<()> {
 package test:json;
 world boundary {
     record fields { names: list<string>, title: string, ok: bool, bytes: list<u8>, digits: list<u8> }
+    record packet { bytes: list<u8>, parts: list<list<u8>> }
     export decode: func(text: string) -> result<string, string>;
     export fields: func(text: string) -> fields;
+    export packet: func(text: string) -> packet;
+    export maybe: func(text: string) -> option<list<u8>>;
     export value: func(text: string) -> string;
     export kind: func(text: string) -> string;
     export view: func(count: u32) -> list<u8>;
@@ -773,6 +776,9 @@ export function value(text: string) { return JSON.parse(text); }
 export function kind(text: string): string { return typeof value(text); }
 // A dynamic `list<u8>` part may hold a byte view as well as an array.
 export function view(count: number) { const bytes: any = new Uint8Array(count); return bytes; }
+// A wholly dynamic result converts its `list<u8>` parts in records, lists and options.
+export function packet(text: string) { return JSON.parse(text); }
+export function maybe(text: string) { return JSON.parse(text); }
 interface Row { count: number; label: string; active: boolean; optional: number | null | undefined }
 interface Document { rows: Row[]; title: string }
 export function decode(text: string) {
@@ -814,6 +820,17 @@ export function decode(text: string) {
     component.check("value", (r#""s""#,), &"s".to_owned())?;
     component.check("kind", ("42",), &"number".to_owned())?;
     component.check("view", (2u32,), &vec![0u8, 0])?;
+    let packet = Packet {
+        bytes: vec![1, 2],
+        parts: vec![vec![3], vec![4, 5]],
+    };
+    component.check(
+        "packet",
+        (r#"{"bytes":[1,2],"parts":[[3],[4,5]]}"#,),
+        &packet,
+    )?;
+    component.check("maybe", ("[6]",), &Some(vec![6u8]))?;
+    component.check("maybe", ("null",), &None::<Vec<u8>>)?;
     // The conversion reaches array elements, and an adapted export alone still runs the
     // top-level statements before its first call.
     let mut adapted = Instance::compile(

@@ -75,6 +75,9 @@ const scalarText = "é漢abc  ";
 for (const x of [0, 1, -0.5, 2.5, -2.5, 7, NaN]) {
   console.log("positions", x, scalarText.charAt(x), scalarText.indexOf("a", x), scalarText.slice(-4, x), scalarText.substring(x, 1), scalarText.toUpperCase().codePointAt(0), scalarText.trim().length, scalarText.lastIndexOf("b"), scalarText.includes("漢"));
 }
+// Reading ahead and then slicing from an earlier position steps back over multibyte scalars.
+const stepped = "aé漢bé漢cé漢dé漢";
+console.log("steps-back", [10, 9, 6, 7, 4, 8, 2, 12].map((i) => stepped.charAt(i) + stepped.slice(i - 3, i)).join(","));
 
 function codeUnit(text: string, position: number | undefined): number {
   // @ts-expect-error JavaScript accepts undefined and defaults its position to zero.
@@ -247,6 +250,24 @@ class Receiver {
 console.log("querystring-codec", stringify({ a: "B" }, "&", "=", new Receiver()),
   JSON.stringify(parse("a=b", "&", "=", new Receiver())));
 console.log("querystring-escape", escape("a b/✓"), unescape("a%20b%zz"), unescape("a+b%41", true));
+// Node's test for its default scanner reads the options first, then its general scanner reads
+// a numeric maxKeys three times and a decoder twice.
+let maxKeysReads = 0;
+const countedLimit = {
+  get maxKeys() {
+    maxKeysReads++;
+    return 1;
+  },
+};
+let decoderReads = 0;
+const countedDecoder = {
+  get decodeURIComponent() {
+    decoderReads++;
+    return (text: string) => text.toUpperCase();
+  },
+};
+console.log("querystring-option-reads", JSON.stringify(parse("a=1&b=2", "&", "=", countedLimit)), maxKeysReads,
+  JSON.stringify(parse("a=b", undefined, undefined, countedDecoder)), decoderReads);
 
 console.log("path", path.join("/a/b", "../c", "./d"), path.dirname("/a/b/c/"),
   path.normalize("a//b/../c/"), path.basename("/x/y.ts", ".ts"), path.extname("a.b.c"),

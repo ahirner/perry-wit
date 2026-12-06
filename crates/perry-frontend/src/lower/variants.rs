@@ -56,15 +56,16 @@ impl<'s> FunctionBuilder<'s, '_> {
             .variant_guards
             .tags(&path, Discriminant::TypeOf)
             .any(|(guard, equal)| equal && guard == tag);
-        // Negative typeof guards alone do not remove null or undefined, so the value keeps
-        // its absences around the remaining case.
-        let states = absence(ctx, value.get_type(ctx));
-        if self.is_optional(ctx, value)
-            && (!asserted || (tag == "object" && states.is_some_and(|state| state.admits_null())))
+        // Negative typeof guards alone do not remove null or undefined, so the value keeps the
+        // absences no guard excludes around the remaining case. With none left, the read is the
+        // checked payload, as the test that excluded them may be on another read of the path.
+        let excluded = self.variant_guards.excluded(&path);
+        let states = absence(ctx, value.get_type(ctx))
+            .and_then(|state| excluded.map_or(Some(state), |excluded| state.without(excluded)));
+        if let Some(states) = states
+            && (!asserted || (tag == "object" && states.admits_null()))
         {
-            let target = states.map_or(result, |state| {
-                crate::lower::coerce::admitting(ctx, result, state)
-            });
+            let target = crate::lower::coerce::admitting(ctx, result, states);
             return self.fit(ctx, value, target);
         }
         let value = self.defined(ctx, value)?;

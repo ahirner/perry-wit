@@ -162,7 +162,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::VOID);
         }
         if !local.flags.contains(LocalFlags::WRITTEN_FROM_CLOSURE)
-            && let Some(ex) = s.guards.excluded(id)
+            && let Some(ex) = s.guards.excluded(&crate::narrowing::Path::local(id))
         {
             ty = self.types.exclude_absences(ty, ex);
         }

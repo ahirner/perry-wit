@@ -367,56 +367,59 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
     unsafe {
         let (origin, schema) = (pointer(value, 8), pointer(value, 12));
         let count = word(schema, 4);
-        let graph_member = |graph| {
-            member_entry(graph, name)
-                .filter(|entry| tag(entry.data()) != ABSENT)
-                .map(Entry::value)
-        };
-        match word(schema, 0) {
+        // Records, byte views and variants keep their other properties in a member graph.
+        let graph = match word(schema, 0) {
             d::RECORD => {
                 let index = order::lookup_field(field_table(schema, count), count, name);
                 if index < count {
                     return order::field_present(origin, count, index, name)
                         .then(|| field(origin, schema, index));
                 }
-                graph_member(pointer(origin, record::JSON as usize))
+                pointer(origin, record::JSON as usize)
             }
-            d::JSON_BYTES => array_index(name)
-                .filter(|&i| f64::from(i) < crate::bytes::std_bytes_length(origin))
-                .map(|i| {
-                    std_json_from_number(f64::from_bits(crate::bytes::std_bytes_get(
-                        origin,
-                        f64::from(i),
-                    )))
-                }),
+            d::JSON_BYTES => {
+                if let Some(i) = array_index(name) {
+                    return (f64::from(i) < crate::bytes::std_bytes_length(origin)).then(|| {
+                        std_json_from_number(f64::from_bits(crate::bytes::std_bytes_get(
+                            origin,
+                            f64::from(i),
+                        )))
+                    });
+                }
+                // SAFETY: a byte view's origin is a live `Bytes`.
+                (*origin.cast::<perry_rt_sys::Bytes>()).properties
+            }
             d::ARRAY | d::JSON_TUPLE => {
                 let length = array_length(value)?;
                 if name == b"length" {
                     return Some(std_json_from_number(f64::from(length)));
                 }
-                indexed_slot(origin, schema, array_index(name).filter(|&i| i < length)?)
+                return indexed_slot(origin, schema, array_index(name).filter(|&i| i < length)?);
             }
             d::JSON_DICTIONARY => {
                 let schema = node(count);
                 let data = pointer(origin, array::DATA as usize);
-                (0..word(origin, array::LEN as usize)).rev().find_map(|i| {
+                return (0..word(origin, array::LEN as usize)).rev().find_map(|i| {
                     let entry = pointer(data, i as usize * 8);
                     let key = reflection::std_json_display(field(entry, schema, 0));
                     (bytes(key) == name).then(|| field(entry, schema, 1))
-                })
+                });
             }
             d::JSON_VARIANT => {
                 let case = variant_case(origin, schema)?;
                 match name {
-                    b"tag" => Some(pointer(case, 0)),
+                    b"tag" => return Some(pointer(case, 0)),
                     b"val" if word(case, 4) != 0 => {
-                        Some(read_slot(origin, variant::VALUE, pointer(case, 4)))
+                        return Some(read_slot(origin, variant::VALUE, pointer(case, 4)));
                     }
-                    _ => graph_member(variant_graph(origin, schema)),
+                    _ => variant_graph(origin, schema),
                 }
             }
-            _ => None,
-        }
+            _ => return None,
+        };
+        member_entry(graph, name)
+            .filter(|entry| tag(entry.data()) != ABSENT)
+            .map(Entry::value)
     }
 }
 
@@ -445,6 +448,8 @@ pub(super) unsafe fn key_graph(value: Json) -> *mut u8 {
         let count = word(schema, 4);
         match word(schema, 0) {
             d::RECORD => order::order_graph(origin, field_table(schema, count), count),
+            // SAFETY: a byte view's origin is a live `Bytes`.
+            d::JSON_BYTES => (*origin.cast::<perry_rt_sys::Bytes>()).properties,
             d::JSON_DICTIONARY => dictionary_graph(origin, node(count), false),
             d::JSON_VARIANT => {
                 let Some(case) = variant_case(origin, schema) else {
@@ -518,6 +523,8 @@ fn snapshot(kind: u32, members: impl Iterator<Item = (*mut u8, *mut u8)>) -> *mu
 }
 
 /// A dense numeric buffer can be streamed directly without allocating a graph per element.
+/// Inlined into each serializer instantiation, so a module that links one pays no call.
+#[inline(always)]
 pub(super) fn write_numeric_array(text: &mut Buffer, value: Json) -> bool {
     let Some(schema) = native_schema(value, &[d::ARRAY]) else {
         return false;
