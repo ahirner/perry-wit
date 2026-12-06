@@ -96,7 +96,7 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
                         current = view::std_json_snapshot(view::to_json(current));
                         continue;
                     }
-                    EXCEPTION => {
+                    EXCEPTION | ITERATOR => {
                         current = properties::storage(current);
                         continue;
                     }

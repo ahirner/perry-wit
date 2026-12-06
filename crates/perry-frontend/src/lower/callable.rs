@@ -2,7 +2,7 @@
 use super::*;
 use crate::engine::ClosureValue;
 use crate::engine::boundary::{
-    BoxedBuiltin, Builtin, BuiltinKey, Inputs, TYPED_ARRAY_CHAIN, TemplateKind,
+    BoxedBuiltin, Builtin, BuiltinKey, Home, Inputs, TYPED_ARRAY_CHAIN, TemplateKind,
 };
 use crate::engine::solve::{CallTarget, OperandUse, Runtime, SiteResolution, ValueCoercion};
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, Ty, func_tag};
@@ -252,20 +252,65 @@ impl<'s> FunctionBuilder<'s, '_> {
             let slot = self.named_global_slot(ctx, name.into(), value.get_type(ctx))?;
             self.store(ctx, slot, value);
         }
+        let mut iter_protos = [false; 4];
         for (id, identity, builtin) in builtins {
             let value = self.boxed_function(ctx, id, identity, None, true)?;
-            let name = match builtin.key {
-                BuiltinKey::Symbol(symbol) => self.well_known_symbol(ctx, symbol)?,
-                key => self.string(ctx, key.name()),
+            for key in std::iter::once(builtin.key).chain(builtin.alias.iter().copied()) {
+                let name = match key {
+                    BuiltinKey::Symbol(symbol) => self.well_known_symbol(ctx, symbol)?,
+                    key => self.string(ctx, key.name()),
+                };
+                let getter = self.boolean(ctx, matches!(key, BuiltinKey::Getter(_)));
+                for home in std::iter::once(builtin.home).chain(builtin.also.iter().copied()) {
+                    let home = self.string(ctx, home.path());
+                    self.intrinsic_void(
+                        ctx,
+                        Intrinsic::JsonInstallBuiltin,
+                        vec![global, home, name, value, getter],
+                    );
+                }
+            }
+            match builtin.home {
+                Home::GeneratorPrototype => iter_protos[0] = true,
+                Home::ArrayIteratorPrototype => iter_protos[1] = true,
+                Home::StringIteratorPrototype => iter_protos[2] = true,
+                Home::CollectionIteratorPrototype => iter_protos[3] = true,
+                _ => {}
+            }
+        }
+        if iter_protos.iter().any(|&used| used) {
+            let iter_name = self.string(ctx, "%Iterator%");
+            let iter_proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![iter_name]);
+            let sym_tag = if iter_protos[1] || iter_protos[2] {
+                let sym = self.well_known_symbol(ctx, "toStringTag")?;
+                self.intrinsic_void(ctx, Intrinsic::JsonInstallToStringTag, vec![sym]);
+                Some(sym)
+            } else {
+                None
             };
-            let getter = self.boolean(ctx, matches!(builtin.key, BuiltinKey::Getter(_)));
-            for home in std::iter::once(builtin.home).chain(builtin.also.iter().copied()) {
-                let home = self.string(ctx, home.path());
-                self.intrinsic_void(
-                    ctx,
-                    Intrinsic::JsonInstallBuiltin,
-                    vec![global, home, name, value, getter],
-                );
+            let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+            let read_only = self.i32(ctx, u64::from(perry_mir::property_flags::READ_ONLY));
+            for (used, name, tag) in [
+                (iter_protos[0], "Generator", None),
+                (iter_protos[1], "%ArrayIterator%", Some("Array Iterator")),
+                (iter_protos[2], "%StringIterator%", Some("String Iterator")),
+                (iter_protos[3], "%CollectionIterator%", None),
+            ] {
+                if !used {
+                    continue;
+                }
+                let name = self.string(ctx, name);
+                let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
+                self.intrinsic(ctx, Intrinsic::JsonSetPrototype, vec![proto, iter_proto]);
+                if let (Some(sym), Some(tag)) = (sym_tag, tag) {
+                    let tag = self.string(ctx, tag);
+                    let tag = self.box_json(ctx, tag);
+                    self.intrinsic_void(
+                        ctx,
+                        Intrinsic::JsonDefine,
+                        vec![proto, sym, tag, absent, read_only],
+                    );
+                }
             }
         }
         Ok(())
@@ -410,6 +455,46 @@ impl<'s> FunctionBuilder<'s, '_> {
         let builtin = row.action;
         Ok(match builtin {
             BoxedBuiltin::IteratorSelf => receiver,
+            BoxedBuiltin::ArrayIterator(subkind) => {
+                let receiver = self.defined(ctx, receiver)?;
+                let obj = self.intrinsic(ctx, Intrinsic::JsonToObject, vec![receiver]);
+                let name = self.string(ctx, "%ArrayIterator%");
+                let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
+                let subkind = self.i32(ctx, u64::from(subkind));
+                self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![obj, subkind, proto])
+            }
+            BoxedBuiltin::BytesIterator(subkind) => {
+                let _ = self.fit(ctx, receiver, BytesType::get(ctx).into())?;
+                let name = self.string(ctx, "%ArrayIterator%");
+                let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
+                let subkind = self.i32(ctx, u64::from(subkind));
+                self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![receiver, subkind, proto])
+            }
+            BoxedBuiltin::StringIterator => {
+                let receiver = self.defined(ctx, receiver)?;
+                let text = self.display(ctx, receiver)?;
+                let text = self.box_json(ctx, text);
+                let name = self.string(ctx, "%StringIterator%");
+                let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
+                let subkind = self.i32(ctx, 3);
+                self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![text, subkind, proto])
+            }
+            BoxedBuiltin::CollectionIterator => {
+                let name = self.string(ctx, "%CollectionIterator%");
+                let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
+                let subkind = self.i32(ctx, 4);
+                self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![receiver, subkind, proto])
+            }
+            BoxedBuiltin::IterNext(group) => {
+                let done_key = self.string(ctx, "done");
+                let done_key = self.box_json(ctx, done_key);
+                if group == 2 {
+                    self.intrinsic(ctx, Intrinsic::JsonCollectionIterNext, vec![receiver, done_key])
+                } else {
+                    let group = self.i32(ctx, u64::from(group));
+                    self.intrinsic(ctx, Intrinsic::JsonIterNext, vec![receiver, group, done_key])
+                }
+            }
             BoxedBuiltin::Method(method) => {
                 self.boxed_method(ctx, row, method, receiver, packed)?
             }

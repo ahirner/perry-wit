@@ -420,3 +420,36 @@ class Scale {
   console.log("class-statics", alias.apply(2), Scale.factor, dynamic.factor, typeof dynamic.apply,
     holder.Scale.apply(1), Object.keys(Scale).join());
 }
+{
+  // Dynamic iteration shares the iterator protocol across for-of, spread, Array.from and Uint8Array.
+  const a: any = JSON.parse("[1,2,3]");
+  const f: any = a[Symbol.iterator];
+  const it: any = f.call(a);
+  const proto: any = Object.getPrototypeOf(a);
+  const origIter: any = proto[Symbol.iterator];
+  proto[Symbol.iterator] = function* () { yield 7; };
+  const fromProto: any[] = [];
+  for (const x of a) fromProto.push(x);
+  const spreadProto = [...a].join(",");
+  const arrayFromProto = Array.from(a).join(",");
+  a[Symbol.iterator] = function* () { yield 8; yield 9; };
+  const fromOwn: any[] = [];
+  for (const x of a) fromOwn.push(x);
+  const ownBytes = String(new Uint8Array(a));
+  delete a[Symbol.iterator];
+  const src: any = JSON.parse("[0,2]");
+  src[0] = { valueOf() { src[1] = 9; return 5; } };
+  proto[Symbol.iterator] = null;
+  const disabledBytes = new Uint8Array(src);
+  let disabledErr = "";
+  try { for (const x of src) disabledErr += x; } catch (e) { disabledErr = (e as Error).name; }
+  proto[Symbol.iterator] = origIter;
+  const s: any = JSON.parse('"ab"');
+  const b: any = new Uint8Array([4, 5]);
+  console.log("dynamic-iterators", typeof f, f === a.values, Symbol.iterator in a,
+    JSON.stringify(it.next()), typeof it.next, typeof it.return, Object.prototype.toString.call(it),
+    fromProto.join(","), spreadProto, arrayFromProto, fromOwn.join(","), ownBytes,
+    disabledBytes[0] + ":" + disabledBytes[1], disabledErr,
+    JSON.stringify(s[Symbol.iterator]().next()), JSON.stringify(b[Symbol.iterator]().next()),
+    typeof b.values, typeof b.entries);
+}

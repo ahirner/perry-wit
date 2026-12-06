@@ -93,7 +93,7 @@ pub fn new_node(kind: u32) -> *mut u8 {
         ],
         OBJECT => return object::new_object(core::ptr::null_mut()),
         ARRAY => return object::with_capacity(0),
-        EXCEPTION | VIEW | BIGINT | MEMBER | SYMBOL => &[0, 2, 8, 16],
+        EXCEPTION | VIEW | BIGINT | MEMBER | SYMBOL | ITERATOR => &[0, 2, 8, 16],
         _ => &[0, 0],
     };
     allocate_node(kind, shape)

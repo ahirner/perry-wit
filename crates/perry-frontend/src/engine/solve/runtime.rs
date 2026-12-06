@@ -24,10 +24,14 @@ pub(crate) enum Runtime {
     /// `argumentList(target, list)`, the callable check and CreateListFromArrayLike of
     /// `Function.prototype.apply`.
     ArgumentList,
+    /// `openIterator(source, arrayLike)`, open a dynamic iterable or array-like.
+    OpenIterator,
+    /// `stepIterator(state, position)`, advance a dynamic iterator opened by `openIterator`.
+    StepIterator,
 }
 
 impl Runtime {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 11] = [
         Self::ToPrimitive,
         Self::Join,
         Self::DefineProperty,
@@ -37,6 +41,8 @@ impl Runtime {
         Self::Stringify,
         Self::Bytes,
         Self::ArgumentList,
+        Self::OpenIterator,
+        Self::StepIterator,
     ];
 
     /// The function's name in `runtime.ts` and its parameter count.
@@ -51,6 +57,8 @@ impl Runtime {
             Self::Stringify => ("stringify", 2),
             Self::Bytes => ("bytes", 3),
             Self::ArgumentList => ("argumentList", 2),
+            Self::OpenIterator => ("openIterator", 2),
+            Self::StepIterator => ("stepIterator", 2),
         }
     }
 }

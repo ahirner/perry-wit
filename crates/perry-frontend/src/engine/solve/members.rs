@@ -380,6 +380,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let receiver = self.types.strip_nullish(obj_ty).0;
+        if idx_ty == Ty::SYMBOL || matches!(index, Expr::WellKnownSymbol(_)) {
+            self.reach_homes(receiver);
+            self.read_key(s.inst, index, idx_ty);
+            self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+            return Ok(Ty::DYNAMIC);
+        }
         if receiver == Ty::DYNAMIC {
             self.read_key(s.inst, index, idx_ty);
         }
@@ -467,6 +473,23 @@ impl<'h, 'a> Solver<'h, 'a> {
         let class = self.resolve_class_inst(s.inst, stripped, byte_offset)?;
         if let Some(ty) = self.member_type(s.inst, site, stripped, property, class)? {
             return Ok(ty);
+        }
+        let receiver_homes = match self.types.kind(stripped) {
+            TyKind::Named(name) => Homes::instance(name.get(self.ctx)),
+            TyKind::Array(_) | TyKind::Tuple(_) => Homes::of(&[Home::ArrayPrototype]),
+            TyKind::String | TyKind::Literal(_) => Homes::of(&[Home::StringPrototype]),
+            _ => Homes::default(),
+        };
+        if receiver_homes != Homes::default()
+            && self.index.builtins().any(|template| {
+                matches!(self.index.view(template).kind, TemplateKind::Builtin(b)
+                    if b.homes().intersects(receiver_homes) && b.matches(&|key| key.named(property)))
+            })
+        {
+            self.facts.homes.insert(receiver_homes);
+            self.read_builtins(s.inst, |key| key.named(property));
+            self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
+            return Ok(Ty::DYNAMIC);
         }
         if self.types.closed_record(stripped).is_some() {
             if self.hir.locations.is_pattern_key(byte_offset) {
@@ -582,7 +605,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         for (template, first) in self.index.builtins().zip(&mut self.builtin_readers) {
             if let TemplateKind::Builtin(builtin) = self.index.view(template).kind
                 && first.is_none()
-                && read(builtin.key)
+                && builtin.matches(&read)
             {
                 *first = Some(reader);
             }
@@ -642,10 +665,15 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     /// `receiver[key] = value`. A key that is not an index can name a conversion method.
+    /// Writing a symbol key (such as `Symbol.iterator = null`) can also disable iteration even
+    /// without a boxed guest function.
     pub(super) fn write_member(&mut self, receiver: Ty, key: Ty, value: Ty) -> Result<()> {
         self.write_cell_indexed(receiver, key, value);
         if self.is_index(key) {
             return Ok(());
+        }
+        if key == Ty::SYMBOL {
+            self.request_runtime()?;
         }
         self.place(value)
     }
@@ -834,32 +862,61 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// values reach, and each such static method of a class whose constructor is a dynamic
     /// value. These facts only grow, so the order in which they arrive does not matter.
     pub(super) fn activate_builtins(&mut self) -> Result<()> {
-        let homes = self.facts.homes;
-        let mut rows: Vec<_> = self
-            .index
-            .builtins()
-            .zip(&self.builtin_readers)
-            .filter_map(|(template, &reader)| match self.index.view(template).kind {
-                TemplateKind::Builtin(builtin) if builtin.homes().intersects(homes) => {
-                    Some((template, reader?))
+        loop {
+            let homes = self.facts.homes;
+            let mut rows: Vec<_> = self
+                .index
+                .builtins()
+                .zip(&self.builtin_readers)
+                .filter_map(|(template, &reader)| match self.index.view(template).kind {
+                    TemplateKind::Builtin(builtin) if builtin.homes().intersects(homes) => {
+                        Some((template, reader?))
+                    }
+                    _ => None,
+                })
+                .collect();
+            for class in self.index.classes.values() {
+                if class
+                    .identity_template()
+                    .is_some_and(|template| self.facts.dynamic.contains(template.index()))
+                {
+                    rows.extend(
+                        class.statics.iter().filter_map(|&(_, template)| {
+                            Some((template, self.static_readers[template]?))
+                        }),
+                    );
                 }
-                _ => None,
-            })
-            .collect();
-        for class in self.index.classes.values() {
-            if class
-                .identity_template()
-                .is_some_and(|template| self.facts.dynamic.contains(template.index()))
-            {
-                rows.extend(
-                    class.statics.iter().filter_map(|&(_, template)| {
-                        Some((template, self.static_readers[template]?))
-                    }),
-                );
             }
-        }
-        for (template, reader) in rows {
-            self.boxed_arm(template.uncaptured(), reader)?;
+            let before = self.facts.homes;
+            let mut extra = Vec::new();
+            for &(template, reader) in &rows {
+                if let TemplateKind::Builtin(builtin) = self.index.view(template).kind {
+                    use crate::engine::boundary::BoxedBuiltin::*;
+                    let needed: &[Home] = match builtin.action {
+                        ArrayIterator(_) | BytesIterator(_) => {
+                            &[Home::ArrayIteratorPrototype, Home::IteratorPrototype]
+                        }
+                        StringIterator => &[Home::StringIteratorPrototype, Home::IteratorPrototype],
+                        CollectionIterator => {
+                            &[Home::CollectionIteratorPrototype, Home::IteratorPrototype]
+                        }
+                        _ if builtin.home == Home::GeneratorPrototype => &[Home::IteratorPrototype],
+                        _ => &[],
+                    };
+                    for &home in needed {
+                        extra.push((reader, home));
+                    }
+                }
+            }
+            for (reader, home) in extra {
+                self.read_home(reader, home);
+            }
+            for (template, reader) in rows {
+                self.boxed_arm(template.uncaptured(), reader)?;
+            }
+            if self.facts.homes == before {
+                break;
+            }
         }
         Ok(())
     }

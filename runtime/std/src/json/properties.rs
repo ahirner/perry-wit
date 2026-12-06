@@ -51,11 +51,16 @@ pub(super) fn storage(value: Json) -> Json {
     property_storage(value, true)
 }
 
+pub(super) fn existing_storage(value: Json) -> Json {
+    property_storage(value, false)
+}
+
 fn property_storage(value: Json, create: bool) -> Json {
     unsafe {
         match tag(value) {
             OBJECT => value,
-            EXCEPTION => pointer(value, 16),
+            ARRAY => object::array_properties(value, create),
+            EXCEPTION | ITERATOR => pointer(value, 16),
             FUNCTION if create => reflection::function_properties(value, null_mut()),
             FUNCTION => pointer(value, function::PROPERTIES),
             VIEW => view::storage(value, create),
@@ -65,6 +70,7 @@ fn property_storage(value: Json, create: bool) -> Json {
 }
 
 static REGISTRY: AtomicPtr<u8> = AtomicPtr::new(null_mut());
+static TO_STRING_TAG: AtomicPtr<u8> = AtomicPtr::new(null_mut());
 
 /// The class name of `value`. Not inlined: each inlined copy of its name table lands in the
 /// data section, which every program copies whole.
@@ -97,9 +103,41 @@ pub(super) fn brand(value: Json) -> &'static [u8] {
 }
 
 #[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_install_to_string_tag(symbol: Json) {
+    TO_STRING_TAG.store(symbol, Relaxed);
+}
+
+#[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_object_to_string(value: Json) -> *mut u8 {
-    if is_object(value) && brand(value) == b"Object" {
-        return from_static(static_text!("[object Object]"));
+    if is_object(value) {
+        #[cfg(not(feature = "own-array-elements"))]
+        {
+            let sym = TO_STRING_TAG.load(Relaxed);
+            if !sym.is_null() {
+                let name = Name::from(Key::Symbol(unsafe { word(sym, 8) }));
+                for holder in ancestors(value) {
+                    let storage = property_storage(holder, false);
+                    if let Some(member) = own(storage, name) {
+                        let entry = Entry::member(storage, member);
+                        if entry.attributes & ACCESSOR == 0 {
+                            let tag_val = entry.value();
+                            if tag(tag_val) == STRING {
+                                const OBJECT_TAG: &[u8] = b"[object Object]";
+                                let mut text = crate::runtime::Buffer::new();
+                                text.extend_from_slice(&OBJECT_TAG[..8]);
+                                text.extend_from_slice(string_bytes(tag_val));
+                                text.push(OBJECT_TAG[14]);
+                                return unsafe { text.into_string() };
+                            }
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        if brand(value) == b"Object" {
+            return from_static(static_text!("[object Object]"));
+        }
     }
     perry_rt_sys::raise_static!(TYPE_ERROR, "toString is unavailable for this receiver");
     null_mut()
@@ -123,6 +161,11 @@ fn builtin_prototype(name: &[u8]) -> Json {
     let result = object::new_object(null_mut());
     put_member(registry, string_node(name), result, 0);
     result
+}
+
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn std_json_builtin_prototype(name: *mut u8) -> Json {
+    builtin_prototype(unsafe { crate::runtime::bytes(name) })
 }
 
 #[unsafe(no_mangle)]
@@ -970,19 +1013,21 @@ pub(crate) extern "C" fn std_json_delete(value: Json, key: Json) -> bool {
             perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot delete property 'length' of an array");
             return false;
         }
-        if let Some(index) = array_index(name).filter(|i| *i < len) {
-            unsafe {
-                if word(value, 0) == ARRAY {
-                    object::set_element(value, index, object::hole());
-                } else {
-                    let schema = pointer(value, 12);
-                    if word(schema, 0) == descriptor::ARRAY {
-                        perry_rt_sys::array_hole(pointer(value, 8), index, word(schema, 8));
+        if let Some(index) = array_index(name) {
+            if index < len {
+                unsafe {
+                    if word(value, 0) == ARRAY {
+                        object::set_element(value, index, object::hole());
+                    } else {
+                        let schema = pointer(value, 12);
+                        if word(schema, 0) == descriptor::ARRAY {
+                            perry_rt_sys::array_hole(pointer(value, 8), index, word(schema, 8));
+                        }
                     }
                 }
             }
+            return true;
         }
-        return true;
     }
     let object = storage(value);
     if let Some(member) = own(object, key) {

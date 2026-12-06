@@ -368,6 +368,47 @@ pub(crate) extern "C" fn std_json_argument_list(target: Json, list: Json) -> *mu
     crate::runtime::ReferenceArray::with_capacity(0).finish()
 }
 
+/// Next live entry of a boxed `Map` or `Set` at or after insertion sequence `from`.
+pub(super) fn collection_next(value: Json, from: f64) -> Option<(f64, Json)> {
+    unsafe {
+        let schema = native_schema(value, &[d::JSON_MAP, d::JSON_SET])?;
+        let map = word(schema, 0) == d::JSON_MAP;
+        let entries = field_descriptor(schema, 0);
+        let array = pointer(
+            pointer(value, 8),
+            word(entries, d::FIELD_OFFSET as usize) as usize,
+        );
+        let schema = pointer(pointer(entries, d::FIELD_SCHEMA as usize), 4);
+        if word(array, array::LEN as usize) == 0 {
+            return None;
+        }
+        let entries = core::slice::from_raw_parts(
+            pointer(array, array::DATA as usize).cast::<u64>(),
+            word(array, array::LEN as usize) as usize,
+        );
+        let offset = |i| word(field_descriptor(schema, i), d::FIELD_OFFSET as usize) as usize;
+        let sequence = offset(if map { 3 } else { 2 });
+        let live = offset(if map { 2 } else { 1 });
+        let seq = |entry: u64| *node(entry as u32).add(sequence).cast::<f64>();
+        let start = entries.partition_point(|&entry| seq(entry) < from);
+        entries
+            .iter()
+            .skip(start)
+            .copied()
+            .find(|&entry| word(node(entry as u32), live) != 0)
+            .map(|entry| {
+                let key = field(node(entry as u32), schema, 0);
+                let item = if map {
+                    let val = field(node(entry as u32), schema, 1);
+                    snapshot(ARRAY, [key, val].into_iter().map(|v| (v, null_mut())))
+                } else {
+                    key
+                };
+                (seq(entry), item)
+            })
+    }
+}
+
 /// Return the yielded position, or infinity on exhaustion. Collection positions use insertion
 /// sequence numbers so compaction between steps preserves a live iterator's place.
 #[unsafe(no_mangle)]
@@ -383,43 +424,8 @@ pub(crate) extern "C" fn std_json_iterator_next(
             .or_else(|| indexed_length(value).map(f64::from));
         let item = if let Some(length) = length {
             (from < length).then(|| (from, std_json_index(value, from)))
-        } else if let Some(schema) = native_schema(value, &[d::JSON_MAP, d::JSON_SET]) {
-            let map = word(schema, 0) == d::JSON_MAP;
-            let entries = field_descriptor(schema, 0);
-            let array = pointer(
-                pointer(value, 8),
-                word(entries, d::FIELD_OFFSET as usize) as usize,
-            );
-            let schema = pointer(pointer(entries, d::FIELD_SCHEMA as usize), 4);
-            if word(array, array::LEN as usize) == 0 {
-                return f64::INFINITY;
-            }
-            let entries = core::slice::from_raw_parts(
-                pointer(array, array::DATA as usize).cast::<u64>(),
-                word(array, array::LEN as usize) as usize,
-            );
-            let offset = |i| word(field_descriptor(schema, i), d::FIELD_OFFSET as usize) as usize;
-            let sequence = offset(if map { 3 } else { 2 });
-            let live = offset(if map { 2 } else { 1 });
-            let seq = |entry: u64| *node(entry as u32).add(sequence).cast::<f64>();
-            let start = entries.partition_point(|&entry| seq(entry) < from);
-            entries
-                .iter()
-                .skip(start)
-                .copied()
-                .find(|&entry| word(node(entry as u32), live) != 0)
-                .map(|entry| {
-                    let key = field(node(entry as u32), schema, 0);
-                    let item = if map {
-                        let val = field(node(entry as u32), schema, 1);
-                        snapshot(ARRAY, [key, val].into_iter().map(|v| (v, null_mut())))
-                    } else {
-                        key
-                    };
-                    (seq(entry), item)
-                })
         } else {
-            None
+            collection_next(value, from)
         };
         item.map_or(f64::INFINITY, |(position, value)| {
             set_word(pointer(output, array::DATA as usize), 0, address(value));

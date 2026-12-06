@@ -151,6 +151,7 @@ pub(crate) fn link_helpers_with(
         matches!(
             *name,
             "std_json_install_prototypes"
+                | "std_json_install_to_string_tag"
                 | "std_json_get_prototype"
                 | "std_json_set_prototype"
         )

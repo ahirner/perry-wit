@@ -346,11 +346,16 @@ macro_rules! intrinsic_catalog {
                 JsonBytesSubarray = "std_json_bytes_subarray" [JsonBytesSubarray = "json_bytes_subarray" (Json, JsonArray) -> (Bytes), Throws, Conservative;];
                 JsonBytesSet = "std_json_bytes_set" [JsonBytesSet = "json_bytes_set" (Json, JsonArray) -> (Json), Throws, Conservative;];
                 JsonInstallPrototypes = "std_json_install_prototypes" [JsonInstallPrototypes = "json_install_prototypes" (Json, String, String) -> (Json), Effectful, Conservative;];
+                JsonBuiltinPrototype = "std_json_builtin_prototype" [JsonBuiltinPrototype = "json_builtin_prototype" (String) -> (Json), Effectful, Conservative;];
+                JsonInstallToStringTag = "std_json_install_to_string_tag" [JsonInstallToStringTag = "json_install_to_string_tag" (Json) -> (), Effectful, Atomic;];
                 JsonEnumerableProperty = "std_json_enumerable_property" [JsonEnumerableProperty = "json_enumerable_property" (Json, Json) -> (Bool), Throws, Conservative;];
                 JsonHasPrototype = "std_json_has_prototype" [JsonHasPrototype = "json_has_prototype" (Json, Json) -> (Bool), Pure, Conservative;];
                 JsonInstanceOf = "std_json_instanceof" [JsonInstanceOf = "json_instanceof" (Json, String) -> (Bool), Pure, Conservative;];
                 JsonInstallBuiltin = "std_json_install_builtin" [JsonInstallBuiltin = "json_install_builtin" (Json, String, Json, Json, Bool) -> (), Effectful, Conservative;];
                 JsonGenerator = "std_json_generator" [JsonGenerator = "json_generator" (WeakCollection, Json) -> (Json), Effectful, Conservative;];
+                JsonIterNew = "std_json_iter_new" [JsonIterNew = "json_iter_new" (Json, Index, Json) -> (Json), Effectful, Conservative;];
+                JsonIterNext = "std_json_iter_next" [JsonIterNext = "json_iter_next" (Json, Index, Json) -> (Json), Throws, Conservative;];
+                JsonCollectionIterNext = "std_json_collection_iter_next" [JsonCollectionIterNext = "json_collection_iter_next" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonArrayPush = "std_json_array_push" [JsonArrayPush = "json_array_push" (Json, JsonArray) -> (Number), Throws, Conservative;];
                 JsonArrayJoin = "std_json_array_join" [JsonArrayJoin = "json_array_join" (Json, Json) -> (String), Throws, Conservative;];
                 JsonArgumentList = "std_json_argument_list" [JsonArgumentList = "json_argument_list" (Json, Json) -> (JsonArray), Throws, Conservative;];

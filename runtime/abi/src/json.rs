@@ -16,6 +16,7 @@ pub mod kind {
     pub const FUNCTION: u32 = 14;
     pub const SYMBOL: u32 = 15;
     pub const MEMBER: u32 = 16;
+    pub const ITERATOR: u32 = 17;
 }
 pub mod function {
     pub const INDEX: usize = 8;

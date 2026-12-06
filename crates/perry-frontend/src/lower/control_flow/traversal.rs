@@ -141,10 +141,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Input::Bytes(value) => {
                         b.intrinsic(ctx, Intrinsic::BytesGet, vec![value, current])
                     }
-                    Input::Dynamic(DynamicInput { output, .. }) => {
-                        let zero = b.number(ctx, 0.0);
-                        b.element_at(ctx, output, zero)?
-                    }
+                    Input::Dynamic(input) => b.dynamic_value(ctx, input)?,
                     Input::LiveArray(value) => b.array_value(ctx, value, current)?,
                     Input::String(value) => {
                         b.intrinsic(ctx, Intrinsic::StringIndex, vec![value, current])

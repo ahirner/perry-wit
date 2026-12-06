@@ -374,7 +374,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             .and_then(|ty| perry_mir::typed::<ArrayType>(ctx, ty))
             .map(|array| array.deref(ctx).element());
         let input = if src_ty.deref(ctx).is::<JsonType>() {
-            Input::Dynamic(self.dynamic_input(ctx, src_val, true))
+            Input::Dynamic(self.dynamic_input(ctx, src_val, true)?)
         } else if self.shapes.iterable_record(ctx, src_ty)
             || perry_mir::typed::<ArrayType>(ctx, src_ty).is_some()
         {

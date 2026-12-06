@@ -32,6 +32,11 @@ pub(crate) enum BoxedBuiltin {
     MapArray,
     Resume(u8),
     IteratorSelf,
+    ArrayIterator(u32),
+    BytesIterator(u32),
+    StringIterator,
+    CollectionIterator,
+    IterNext(u32),
     Freeze,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -83,6 +88,12 @@ pub(crate) enum Home {
     StringPrototype,
     FunctionPrototype,
     GeneratorPrototype,
+    IteratorPrototype,
+    ArrayIteratorPrototype,
+    StringIteratorPrototype,
+    CollectionIteratorPrototype,
+    MapPrototype,
+    SetPrototype,
     DatePrototype,
     TypedArrayPrototype,
     ArrayBufferPrototype,
@@ -101,6 +112,12 @@ impl Home {
             Self::StringPrototype => "String.prototype",
             Self::FunctionPrototype => "Function.prototype",
             Self::GeneratorPrototype => "Generator.prototype",
+            Self::IteratorPrototype => "%Iterator%.prototype",
+            Self::ArrayIteratorPrototype => "%ArrayIterator%.prototype",
+            Self::StringIteratorPrototype => "%StringIterator%.prototype",
+            Self::CollectionIteratorPrototype => "%CollectionIterator%.prototype",
+            Self::MapPrototype => "Map.prototype",
+            Self::SetPrototype => "Set.prototype",
             Self::DatePrototype => "Date.prototype",
             Self::TypedArrayPrototype => "%TypedArray%.prototype",
             Self::ArrayBufferPrototype => "ArrayBuffer.prototype",
@@ -110,13 +127,13 @@ impl Home {
 
 /// A set of [Home]s.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Homes(u16);
+pub(crate) struct Homes(u32);
 
 impl Homes {
-    pub(crate) const ALL: Self = Self(u16::MAX);
+    pub(crate) const ALL: Self = Self(u32::MAX);
 
     pub(crate) fn of(homes: &[Home]) -> Self {
-        Self(homes.iter().fold(0, |bits, &home| bits | 1 << home as u16))
+        Self(homes.iter().fold(0, |bits, &home| bits | 1 << home as u32))
     }
 
     pub(crate) fn insert(&mut self, other: Self) {
@@ -131,6 +148,8 @@ impl Homes {
     pub(crate) fn instance(name: &str) -> Self {
         Self::of(match name {
             "Date" => &[Home::DatePrototype],
+            "Map" => &[Home::MapPrototype],
+            "Set" => &[Home::SetPrototype],
             // A byte view's `buffer` is an `ArrayBuffer`.
             "Uint8Array" | "%TypedArray%" => {
                 &[Home::TypedArrayPrototype, Home::ArrayBufferPrototype]
@@ -164,6 +183,8 @@ pub(crate) struct Builtin {
     /// Other prototypes that hold the same function object.
     pub(crate) also: &'static [Home],
     pub(crate) key: BuiltinKey<'static>,
+    /// Additional property keys (e.g. `Symbol.iterator` aliasing `values`) bound to the same function object.
+    pub(crate) alias: &'static [BuiltinKey<'static>],
     pub(crate) length: usize,
     pub(crate) constructible: bool,
     pub(crate) action: BoxedBuiltin,
@@ -176,6 +197,11 @@ impl Builtin {
         homes.insert(Homes::of(&[self.home]));
         homes
     }
+
+    /// Whether `read` matches this built-in's primary key or alias.
+    pub(crate) fn matches(&self, read: &impl Fn(BuiltinKey) -> bool) -> bool {
+        read(self.key) || self.alias.iter().copied().any(read)
+    }
 }
 
 pub(crate) const TYPED_ARRAY_CHAIN: [&str; 2] = ["Uint8Array", "%TypedArray%"];
@@ -186,8 +212,8 @@ use Home::*;
 use Inputs::*;
 use Intrinsic::*;
 macro_rules! builtins {
-    ($( $home:expr, $key:expr, $length:literal, $constructible:literal, $action:expr $(, also $also:expr)?; )*) => {
-        &[$(Builtin {home: $home, also: &[$($also)?], key: $key, length: $length, constructible: $constructible, action: $action}),*]
+    ($( $home:expr, $key:expr, $length:literal, $constructible:literal, $action:expr $(, also $also:expr)? $(, alias $alias:expr)?; )*) => {
+        &[$(Builtin {home: $home, also: &[$($also)?], key: $key, alias: &[$($alias)?], length: $length, constructible: $constructible, action: $action}),*]
     };
 }
 const BUILTINS: &[Builtin] = builtins! {
@@ -206,6 +232,9 @@ const BUILTINS: &[Builtin] = builtins! {
     TypedArrayPrototype, Name("subarray"), 2, false, Op(JsonBytesSubarray, ReceiverPacked);
     TypedArrayPrototype, Name("set"), 1, false, Op(JsonBytesSet, ReceiverPacked);
     TypedArrayPrototype, Name("join"), 1, false, Op(JsonArrayJoin, BytesFirst);
+    TypedArrayPrototype, Name("values"), 0, false, BoxedBuiltin::BytesIterator(0), alias Symbol("iterator");
+    TypedArrayPrototype, Name("keys"), 0, false, BoxedBuiltin::BytesIterator(1);
+    TypedArrayPrototype, Name("entries"), 0, false, BoxedBuiltin::BytesIterator(2);
     ArrayBufferPrototype, Getter("byteLength"), 0, false, Method(M::BufferLength);
     DatePrototype, Name("toJSON"), 1, false, Method(M::DateToJSON);
     DatePrototype, Name("valueOf"), 0, false, Method(M::DateGetTime);
@@ -235,6 +264,9 @@ const BUILTINS: &[Builtin] = builtins! {
     ArrayPrototype, Name("push"), 1, false, Op(JsonArrayPush, ReceiverPacked);
     ArrayPrototype, Name("join"), 1, false, Op(JsonArrayJoin, ReceiverFirst);
     ArrayPrototype, Name("toString"), 0, false, Op(JsonArrayJoin, ReceiverUndefined), also TypedArrayPrototype;
+    ArrayPrototype, Name("values"), 0, false, BoxedBuiltin::ArrayIterator(0), alias Symbol("iterator");
+    ArrayPrototype, Name("keys"), 0, false, BoxedBuiltin::ArrayIterator(1);
+    ArrayPrototype, Name("entries"), 0, false, BoxedBuiltin::ArrayIterator(2);
     StringPrototype, Name("charAt"), 1, false, Method(M::StringCharAt);
     StringPrototype, Name("charCodeAt"), 1, false, Method(M::StringCharCodeAt);
     StringPrototype, Name("codePointAt"), 1, false, Method(M::StringCodePointAt);
@@ -256,7 +288,13 @@ const BUILTINS: &[Builtin] = builtins! {
     StringPrototype, Name("toUpperCase"), 0, false, Method(M::StringToUpperCase);
     StringPrototype, Name("toLocaleUpperCase"), 0, false, Method(M::StringToUpperCase);
     StringPrototype, Name("repeat"), 1, false, Method(M::StringRepeat);
-    GeneratorPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::IteratorSelf;
+    StringPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::StringIterator;
+    MapPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::CollectionIterator;
+    SetPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::CollectionIterator;
+    IteratorPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::IteratorSelf;
+    ArrayIteratorPrototype, Name("next"), 0, false, BoxedBuiltin::IterNext(0);
+    StringIteratorPrototype, Name("next"), 0, false, BoxedBuiltin::IterNext(1);
+    CollectionIteratorPrototype, Name("next"), 0, false, BoxedBuiltin::IterNext(2);
     GeneratorPrototype, Name("next"), 1, false, BoxedBuiltin::Resume(0);
     GeneratorPrototype, Name("return"), 1, false, BoxedBuiltin::Resume(1);
     GeneratorPrototype, Name("throw"), 1, false, BoxedBuiltin::Resume(2);

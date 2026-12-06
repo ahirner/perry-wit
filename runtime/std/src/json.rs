@@ -40,7 +40,7 @@ pub(crate) fn identity(value: Json) -> Json {
 }
 
 pub(crate) fn is_object(value: *mut u8) -> bool {
-    matches!(tag(value), OBJECT | ARRAY | FUNCTION | VIEW | EXCEPTION)
+    matches!(tag(value), OBJECT | ARRAY | FUNCTION | VIEW | EXCEPTION | ITERATOR)
 }
 
 /// Graph nodes carry the same three numeric representations as generated code.
@@ -297,11 +297,11 @@ fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
             return crate::runtime::ReferenceArray::with_capacity(0);
         }
         let indexed = view::indexed_length(value);
-        // A byte view lists its stored properties after its indices; arrays and strings store
-        // none.
         let graph = if kind == VIEW {
             view::key_graph(value)
-        } else if indexed.is_some() {
+        } else if kind == ARRAY {
+            properties::existing_storage(value)
+        } else if kind == STRING {
             core::ptr::null_mut()
         } else {
             properties::storage(value)
@@ -500,7 +500,7 @@ pub(crate) extern "C" fn std_json_truthy(value: *mut u8) -> u32 {
             BIGINT => {
                 u32::from(!(&*pointer(value, 8).cast::<crate::integers::Integer>()).is_zero())
             }
-            ARRAY | OBJECT | EXCEPTION | VIEW | FUNCTION | SYMBOL => 1,
+            ARRAY | OBJECT | EXCEPTION | VIEW | FUNCTION | SYMBOL | ITERATOR => 1,
             _ => unreachable!("JSON tag"),
         }
     }

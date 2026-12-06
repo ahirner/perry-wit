@@ -54,7 +54,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             && let Some(pattern) = self.frame.pattern(source)
         {
             let position = self.load(ctx, pattern.position)?;
-            let current = self.dynamic_step(ctx, pattern.input, position);
+            let current = self.dynamic_step(ctx, pattern.input, position)?;
             let one = self.number(ctx, 1.0);
             let next = self.binary(ctx, BinaryKind::Add, current, one);
             self.store(ctx, pattern.position, next);
@@ -64,8 +64,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Expr::IndexGet { object, .. } = expr
             && let Some(pattern) = self.frame.pattern(object)
         {
-            let zero = self.number(ctx, 0.0);
-            return self.array_value(ctx, pattern.input.output, zero).map(Some);
+            return self.dynamic_value(ctx, pattern.input).map(Some);
         }
         if let Some(record) = locals.expression(expr) {
             return match record {
@@ -80,7 +79,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     {
                         let json = JsonType::get(ctx).into();
                         let source = self.fit(ctx, value, json)?;
-                        let input = self.dynamic_input(ctx, source, false);
+                        let input = self.dynamic_input(ctx, source, false)?;
                         let zero = self.number(ctx, 0.0);
                         let position = self.entry_slot(ctx, zero.get_type(ctx));
                         self.store(ctx, position, zero);

@@ -118,6 +118,65 @@ function lengthOf(value: unknown): number {
   return length > 0 ? length : 0;
 }
 
+/** Open an iterator by calling `method` on `source` and snapshotting its `next`. */
+function openWithMethod(source: unknown, method: unknown): any {
+  const iterator: any = Reflect.apply(method, source, []);
+  if (!isObject(iterator)) {
+    throw new TypeError("Result of the Symbol.iterator method is not an object");
+  }
+  const state: unknown = {};
+  state.i = iterator;
+  state.n = iterator.next;
+  state.l = -1;
+  return state;
+}
+
+/**
+ * Open a dynamic iterable (or array-like when `arrayLike` is true). Reads `Symbol.iterator` once;
+ * a present method opens the iterator protocol, while a nullish method snapshots `length` in
+ * array-like mode or throws `TypeError`.
+ */
+export function openIterator(source: unknown, arrayLike: unknown): any {
+  if (source === undefined || source === null) {
+    throw new TypeError("value is not iterable");
+  }
+  const method: any = source[Symbol.iterator];
+  if (method !== undefined && method !== null) {
+    return openWithMethod(source, method);
+  }
+  if (arrayLike) {
+    const state: unknown = {};
+    state.i = source;
+    state.l = lengthOf(source);
+    return state;
+  }
+  throw new TypeError("value is not iterable");
+}
+
+/**
+ * Advance an iterator state from `openIterator`, storing the yielded value in `state.v` and
+ * returning `position`, or `Infinity` once exhausted.
+ */
+export function stepIterator(state: unknown, position: unknown): number {
+  if (state.l < 0) {
+    const step: any = Reflect.apply(state.n, state.i, []);
+    if (!isObject(step)) {
+      throw new TypeError("Iterator result " + text(step, []) + " is not an object");
+    }
+    if (step.done) {
+      return Infinity;
+    }
+    state.v = step.value;
+    return +position;
+  }
+  const i = +position;
+  if (i >= state.l) {
+    return Infinity;
+  }
+  state.v = state.i[i];
+  return i;
+}
+
 /**
  * `new Uint8Array(source, offset, length)`. The native constructor takes a byte view, a buffer
  * or a length. Another object's values come from its iterator when it has one, else from its
@@ -127,42 +186,25 @@ export function bytes(source: unknown, offset: unknown, length: unknown): Uint8A
   if (!isObject(source) || source instanceof Uint8Array || source instanceof ArrayBuffer) {
     return new Uint8Array(source, offset, length);
   }
-  const iterator: any = source[Symbol.iterator];
-  const values: any[] = [];
-  if (iterator !== undefined && iterator !== null) {
+  const method: any = source[Symbol.iterator];
+  if (method !== undefined && method !== null) {
     // The values of an iterable are all read before the first is converted.
-    const items: any = Reflect.apply(iterator, source, []);
-    if (!isObject(items)) {
-      throw new TypeError("Result of the Symbol.iterator method is not an object");
+    const state: any = openWithMethod(source, method);
+    const values: any[] = [];
+    while (stepIterator(state, 0) !== Infinity) {
+      values.push(state.v);
     }
-    const next: any = items.next;
-    for (;;) {
-      const step: any = Reflect.apply(next, items, []);
-      if (!isObject(step)) {
-        throw new TypeError("Iterator result " + text(step, []) + " is not an object");
-      }
-      if (step.done) {
-        break;
-      }
-      values.push(step.value);
-    }
-  } else if (Array.isArray(source)) {
-    // An array without an iterator property has the original one, which reads the length
-    // before each element.
-    for (let i = 0; i < source.length; i++) {
-      values.push(source[i]);
-    }
-  } else {
-    // An array-like object: each element is read and stored in turn.
-    const result = new Uint8Array(lengthOf(source));
-    for (let i = 0; i < result.length; i++) {
-      result[i] = toNumber(source[i]);
+    const result = new Uint8Array(values.length);
+    for (let i = 0; i < values.length; i++) {
+      result[i] = toNumber(values[i]);
     }
     return result;
   }
-  const result = new Uint8Array(values.length);
-  for (let i = 0; i < values.length; i++) {
-    result[i] = toNumber(values[i]);
+  // An array-like object (including an array whose Symbol.iterator is null or undefined):
+  // each element is read and stored in turn.
+  const result = new Uint8Array(lengthOf(source));
+  for (let i = 0; i < result.length; i++) {
+    result[i] = toNumber(source[i]);
   }
   return result;
 }

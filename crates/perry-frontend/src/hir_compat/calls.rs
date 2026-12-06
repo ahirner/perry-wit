@@ -76,6 +76,11 @@ pub(crate) fn member(callee: &Expr) -> Option<(&Expr, MemberKey<'_>)> {
             byte_offset,
             ..
         } => Some((object, MemberKey::Computed(index, *byte_offset))),
+        Expr::Uint8ArrayGet { array, index }
+            if matches!(index.as_ref(), Expr::WellKnownSymbol(_) | Expr::String(_)) =>
+        {
+            Some((array, MemberKey::Computed(index, 0)))
+        }
         _ => None,
     }
 }

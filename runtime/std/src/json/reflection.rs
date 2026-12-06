@@ -263,6 +263,117 @@ pub(crate) extern "C" fn std_symbol_key_for(value: Json) -> *mut u8 {
 }
 
 #[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_iter_new(source: Json, subkind: u32, proto: Json) -> Json {
+    let iter = new_node(ITERATOR);
+    unsafe {
+        set_word(iter, 4, subkind);
+        set_word(iter, 8, address(source));
+        set_word(iter, 16, address(object::new_object(proto)));
+    }
+    iter
+}
+
+fn iter_result(value: Json, done: bool, done_key: Json) -> Json {
+    let result = new_node(OBJECT);
+    properties::put_member(result, keys::VALUE.node(), value, member::ENUMERABLE);
+    properties::put_member(result, done_key, object::boolean(done), member::ENUMERABLE);
+    result
+}
+
+/// Advance a built-in Array, TypedArray or String iterator (`group`: 0 = Array/TypedArray, 1 = String).
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_iter_next(iter: Json, group: u32, done_key: Json) -> Json {
+    if tag(iter) != ITERATOR {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
+        return null_mut();
+    }
+    let subkind = unsafe { word(iter, 4) };
+    let matches_group = match subkind {
+        0..=2 => group == 0,
+        3 => group == 1,
+        _ => false,
+    };
+    if !matches_group {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
+        return null_mut();
+    }
+    let source = unsafe { pointer(iter, 8) };
+    let index = unsafe { word(iter, 12) };
+    let (value, done) = if source.is_null() {
+        (null_mut(), true)
+    } else if subkind == 3 {
+        let bytes = string_bytes(source);
+        let pos = index as usize;
+        if pos >= bytes.len() {
+            unsafe { set_word(iter, 8, 0) };
+            (null_mut(), true)
+        } else {
+            let lead = bytes[pos];
+            let step = if lead < 0x80 {
+                1
+            } else if lead < 0xE0 {
+                2
+            } else if lead < 0xF0 {
+                3
+            } else {
+                4
+            };
+            unsafe { set_word(iter, 12, index + step as u32) };
+            (string_node(&bytes[pos..pos + step]), false)
+        }
+    } else {
+        let len = view::bytes_length(source)
+            .map(u64::from)
+            .unwrap_or_else(|| view::to_length(source));
+        if u64::from(index) >= len {
+            unsafe { set_word(iter, 8, 0) };
+            (null_mut(), true)
+        } else {
+            unsafe { set_word(iter, 12, index + 1) };
+            let val = match subkind {
+                1 => std_json_from_number(f64::from(index)),
+                0 => std_json_index(source, f64::from(index)),
+                _ => unsafe {
+                    let pair = object::with_capacity(2);
+                    object::push(pair, std_json_from_number(f64::from(index)));
+                    object::push(pair, std_json_index(source, f64::from(index)));
+                    pair
+                },
+            };
+            (val, false)
+        }
+    };
+    iter_result(value, done, done_key)
+}
+
+/// Advance a built-in Map or Set iterator (`subkind == 4`). Linked separately from
+/// [std_json_iter_next] so components without Map/Set do not pull in `collection_next`.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_collection_iter_next(iter: Json, done_key: Json) -> Json {
+    if tag(iter) != ITERATOR || unsafe { word(iter, 4) } != 4 {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
+        return null_mut();
+    }
+    let source = unsafe { pointer(iter, 8) };
+    let index = unsafe { word(iter, 12) };
+    let (value, done) = if source.is_null() {
+        (null_mut(), true)
+    } else {
+        match view::collection_next(source, f64::from(index)) {
+            Some((seq, item)) => {
+                unsafe { set_word(iter, 12, seq as u32 + 1) };
+                (item, false)
+            }
+            None => {
+                unsafe { set_word(iter, 8, 0) };
+                (null_mut(), true)
+            }
+        }
+    };
+    iter_result(value, done, done_key)
+}
+
+#[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_closure(
     index: u32,
     env: Json,

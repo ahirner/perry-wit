@@ -28,7 +28,12 @@ static OBJECT_SHAPE: [u32; 5] = [
     super::PROTOTYPE_OFFSET as u32,
     SLOTS as u32,
 ];
-static ARRAY_SHAPE: [u32; 3] = [crate::TAIL | NODE_BYTES, 1, SLOTS as u32];
+static ARRAY_SHAPE: [u32; 4] = [
+    crate::TAIL | NODE_BYTES,
+    2,
+    super::PROTOTYPE_OFFSET as u32,
+    SLOTS as u32,
+];
 
 /// A layout shared by several objects; it never changes.
 const SHARED: u32 = 1 << 31;
@@ -878,4 +883,21 @@ pub unsafe fn push(array: *mut u8, value: *mut u8) {
 /// `array` is a live `ARRAY` node.
 pub unsafe fn length(array: *mut u8) -> u32 {
     unsafe { word(array, COUNT) }
+}
+
+/// Lazy ordinary-property object attached to an `ARRAY` node at offset 12 (traced by
+/// `ARRAY_SHAPE`), holding non-index own properties and any overridden prototype.
+///
+/// # Safety
+/// `array` is a live `ARRAY` node.
+pub unsafe fn array_properties(array: *mut u8, create: bool) -> *mut u8 {
+    unsafe {
+        let existing = pointer(array, super::PROTOTYPE_OFFSET);
+        if !existing.is_null() || !create {
+            return existing;
+        }
+        let object = new_object(core::ptr::null_mut());
+        set_word(array, super::PROTOTYPE_OFFSET, address(object));
+        object
+    }
 }
