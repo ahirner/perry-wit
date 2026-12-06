@@ -232,16 +232,21 @@ pub(crate) extern "C" fn std_json_index(value: *mut u8, index: f64) -> *mut u8 {
     array_element(value, index as u32)
 }
 
-/// Element `index` of an array as [[Get]] reads it without calling a getter: its own value, or
-/// at a hole or past its length what its prototype chain holds there.
-fn array_element(value: *mut u8, index: u32) -> *mut u8 {
+/// Own element `index` of a graph array, or `None` at a hole or past its length.
+fn own_array_element(value: *mut u8, index: u32) -> Option<*mut u8> {
     if index < unsafe { word(value, MEMBER_COUNT) } {
         let element = unsafe { object::element(value, index) };
         if tag(data(element)) != ABSENT {
-            return member_value(element);
+            return Some(member_value(element));
         }
     }
-    properties::inherited_element(value, index)
+    None
+}
+
+/// Element `index` of an array as [[Get]] reads it without calling a getter: its own value, or
+/// at a hole or past its length what its prototype chain holds there.
+fn array_element(value: *mut u8, index: u32) -> *mut u8 {
+    own_array_element(value, index).unwrap_or_else(|| properties::inherited_element(value, index))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

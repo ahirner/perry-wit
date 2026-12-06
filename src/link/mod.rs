@@ -147,6 +147,15 @@ pub(crate) fn link_helpers_with(
         .iter()
         .any(|(_, (_, name))| *name == "std_weak_new");
 
+    let inherited_elements = helper_imports.iter().any(|(_, (_, name))| {
+        matches!(
+            *name,
+            "std_json_install_prototypes"
+                | "std_json_get_prototype"
+                | "std_json_set_prototype"
+        )
+    });
+
     struct PreparedLibrary<'a> {
         id: LibraryId,
         lib: Library<'static>,
@@ -170,7 +179,7 @@ pub(crate) fn link_helpers_with(
         let prep = match selected.entry(id) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
-                let lib = Library::parse(id.for_memory(collectible, weak))?;
+                let lib = Library::parse(id.for_memory(collectible, weak, inherited_elements))?;
                 let type_indices = vec![None; lib.module.types.len()];
                 entry.insert(PreparedLibrary {
                     id,

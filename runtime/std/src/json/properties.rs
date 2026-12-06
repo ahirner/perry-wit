@@ -187,13 +187,34 @@ fn prototype_from_storage(value: Json, storage: Json) -> Json {
 
 /// What the prototype chain of `array` holds at `index`, which the array itself lacks, as
 /// [[Get]] reads it without calling a getter. Keys compare with the index's digits, so the walk
-/// parses no key.
+/// parses no key. In the `own-array-elements` build (linked when no prototype can be observed or
+/// installed), arrays have no inherited elements so the walk is omitted.
+#[cfg(feature = "own-array-elements")]
+#[inline(always)]
+pub(super) fn inherited_element(_array: Json, _index: u32) -> Json {
+    null_mut()
+}
+
+#[cfg(not(feature = "own-array-elements"))]
 pub(super) fn inherited_element(array: Json, index: u32) -> Json {
+    if view::bytes_length(array).is_some() {
+        return null_mut();
+    }
     let mut digits = [0; 66];
     let name = Name::from(Key::String(index_digits(index, &mut digits)));
     for holder in ancestors(prototype(array)) {
-        if tag(holder) == ARRAY || view::bytes_length(holder).is_some() {
-            return view::element(holder, index);
+        if let Some(len) = view::bytes_length(holder) {
+            return if index < len {
+                view::own_element(holder, index).unwrap_or(null_mut())
+            } else {
+                null_mut()
+            };
+        }
+        if tag(holder) == ARRAY || view::array_length(holder).is_some() {
+            if let Some(value) = view::own_element(holder, index) {
+                return value;
+            }
+            continue;
         }
         let storage = property_storage(holder, false);
         if let Some(member) = own(storage, name) {

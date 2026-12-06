@@ -111,11 +111,12 @@ fn indexed_slot(origin: *mut u8, schema: *mut u8, index: u32) -> Option<*mut u8>
             return Some(field(origin, schema, index));
         }
         let graph = pointer(origin, record::JSON as usize);
-        (!graph.is_null()).then(|| {
-            index
-                .checked_sub(word(graph, METADATA))
-                .map_or(null_mut(), |i| array_element(graph, i))
-        })
+        if graph.is_null() {
+            return None;
+        }
+        index
+            .checked_sub(word(graph, METADATA))
+            .and_then(|i| own_array_element(graph, i))
     }
 }
 
@@ -299,21 +300,25 @@ pub(super) fn element_text(text: &mut Buffer, item: Json, outer: Json) -> bool {
     }
 }
 
-/// Element `index` of an array, tuple or byte view. Their elements are data properties, so the
-/// read calls no getter; where an array has none, its prototype chain is read.
-pub(super) fn element(value: Json, index: u32) -> Json {
+/// Own element `index` of an array, tuple or byte view, or `None` at a hole or past its length.
+pub(super) fn own_element(value: Json, index: u32) -> Option<Json> {
     if tag(value) == ARRAY {
-        return array_element(value, index);
+        return own_array_element(value, index);
     }
     unsafe {
         let (origin, schema) = (pointer(value, 8), pointer(value, 12));
         if word(schema, 0) == d::JSON_BYTES {
             let bits = crate::bytes::std_bytes_get(origin, f64::from(index));
-            return std_json_from_number(f64::from_bits(bits));
+            return Some(std_json_from_number(f64::from_bits(bits)));
         }
         indexed_slot(origin, schema, index)
-            .unwrap_or_else(|| properties::inherited_element(value, index))
     }
+}
+
+/// Element `index` of an array, tuple or byte view. Their elements are data properties, so the
+/// read calls no getter; where an array has none, its prototype chain is read.
+pub(super) fn element(value: Json, index: u32) -> Json {
+    own_element(value, index).unwrap_or_else(|| properties::inherited_element(value, index))
 }
 
 pub(super) fn bytes_length(value: Json) -> Option<u32> {

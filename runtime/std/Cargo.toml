@@ -8,6 +8,7 @@ description = "Built-ins (dynamic values, BigInt, weak collections, random) link
 
 [features]
 bigint = []
+own-array-elements = []
 
 [dependencies]
 perry-bytes = { path = "../bytes" }
@@ -23,5 +24,6 @@ workspace = true
 [package.metadata.perry]
 artifacts = [
   { name = "std", profile = "release" },
+  { name = "std-own-array-elements", profile = "release", features = ["own-array-elements"] },
   { name = "bigint", profile = "release", features = ["bigint"] },
 ]
