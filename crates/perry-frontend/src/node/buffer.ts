@@ -183,65 +183,193 @@ function stringEncoding(encoding: string | undefined): Encoding {
 }
 
 /**
- * The bytes of a `Buffer.from` source, in the order of Node's `from` and `fromObject`: a string,
- * the string or object `valueOf` returns, an array-like object, a Buffer's JSON form, and the
- * string `Symbol.toPrimitive` returns. An array-like object whose length is not a number is empty.
+ * Node's pool for small buffers: an `ArrayBuffer` of `poolSize` bytes and 64 bytes of padding
+ * that aligns it. `Buffer.from`, `Buffer.concat` and `Buffer.allocUnsafe` cut their results from
+ * it, at offsets aligned to 8. Node creates the first pool when it loads `node:buffer`, with the
+ * default `Buffer.poolSize`; here it is created at its first use, with that size.
  */
-function source(value: any, encoding: string | undefined): Uint8Array {
+let allocPool: ArrayBuffer | undefined;
+let poolSize = 65536;
+let poolOffset = 0;
+
+function createPool(size: number): ArrayBuffer {
+  poolSize = size;
+  poolOffset = 0;
+  const pool = new ArrayBuffer(size === 0 ? 0 : size + 64);
+  allocPool = pool;
+  return pool;
+}
+
+/** The pool, replaced by a new one of `Buffer.poolSize` bytes when `size` bytes do not fit. */
+function poolFor(size: number): ArrayBuffer {
+  let pool = allocPool === undefined ? createPool(65536) : allocPool;
+  if (size > poolSize - poolOffset) {
+    pool = createPool(Buffer.poolSize);
+  }
+  return pool;
+}
+
+/** Moves the pool offset past `size` bytes, to the next multiple of 8. */
+function advancePool(size: number): void {
+  poolOffset += size;
+  if (poolOffset & 7) {
+    poolOffset |= 7;
+    poolOffset++;
+  }
+}
+
+/** Node's `allocate`: `size` bytes from the pool below half of `Buffer.poolSize`. */
+function allocate(size: number): Buffer {
+  if (size <= 0) {
+    return new Buffer(0);
+  }
+  if (!(size < Buffer.poolSize >>> 1)) {
+    return new Buffer(size);
+  }
+  const buffer = new Buffer(poolFor(size), poolOffset, size);
+  advancePool(size);
+  return buffer;
+}
+
+/**
+ * The bytes of Node's `Buffer.from`, in the order of its `from` and `fromObject`, as a view that
+ * the `Buffer` constructor shares.
+ */
+function from(value: any, encodingOrOffset: any, length: any): Uint8Array {
   if (typeof value === "string") {
-    return encode(value, stringEncoding(encoding));
+    return fromString(value, encodingOrOffset);
   }
   if (typeof value === "object" && value !== null) {
-    const unwrapped: any = value.valueOf && value.valueOf();
+    if (value instanceof ArrayBuffer) {
+      return fromArrayBuffer(value, encodingOrOffset, length);
+    }
+    const valueOf: any = value.valueOf && value.valueOf();
     if (
-      unwrapped !== null &&
-      unwrapped !== undefined &&
-      unwrapped !== value &&
-      (typeof unwrapped === "string" || typeof unwrapped === "object")
+      valueOf !== null &&
+      valueOf !== undefined &&
+      valueOf !== value &&
+      (typeof valueOf === "string" || typeof valueOf === "object")
     ) {
-      return source(unwrapped, encoding);
+      return from(valueOf, encodingOrOffset, length);
     }
     if (value.length !== undefined || value.buffer instanceof ArrayBuffer) {
-      return typeof value.length === "number" ? arrayLike(value) : new Uint8Array(0);
+      return typeof value.length === "number" ? fromArrayLike(value) : new Uint8Array(0);
     }
     if (value.type === "Buffer" && Array.isArray(value.data)) {
-      return arrayLike(value.data);
+      return fromArrayLike(value.data);
     }
     if (typeof value[Symbol.toPrimitive] === "function") {
-      const text: any = Reflect.apply(value[Symbol.toPrimitive], value, ["string"]);
-      if (typeof text === "string") {
-        return encode(text, stringEncoding(encoding));
+      const primitive: any = Reflect.apply(value[Symbol.toPrimitive], value, ["string"]);
+      if (typeof primitive === "string") {
+        return fromString(primitive, encodingOrOffset);
       }
     }
   }
   throw new TypeError(
-    "The first argument must be a string, Buffer, Array or array-like object; ArrayBuffer sources are not supported",
+    "The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. " +
+      receivedNonString(value),
   );
 }
 
 /**
- * Node's `fromArrayLike`. Below half of `Buffer.poolSize` it stores the elements in turn, as
- * `TypedArray.prototype.set` does, without reading the source's iterator; a longer source goes
- * through the typed array constructor, which follows it. Either copies a byte view unchanged.
+ * Node's `fromString` and `fromStringFast`: a string whose bytes are below half of
+ * `Buffer.poolSize`, by its length or at most 4 bytes per code unit, is encoded into the pool.
  */
-function arrayLike(value: any): Uint8Array {
+function fromString(text: string, encoding: any): Uint8Array {
+  const name = !encoding || encoding === "utf8" || typeof encoding !== "string" ? "utf8" : encodingOf(encoding);
+  if (text.length === 0) {
+    return new Uint8Array(0);
+  }
+  const maxLength = Buffer.poolSize >>> 1;
+  let length = text.length;
+  if (length >= maxLength) {
+    return createFromString(text, name, byteLength(text, name));
+  }
+  length *= 4;
+  if (length >= maxLength) {
+    length = byteLength(text, name);
+  }
+  if (length >= maxLength) {
+    return createFromString(text, name, length);
+  }
+  const pool = poolFor(length);
+  const bytes = encode(text, name);
+  const view = new Uint8Array(pool, poolOffset, bytes.length);
+  view.set(bytes);
+  advancePool(bytes.length);
+  return view;
+}
+
+/** Node's `createFromString`: the bytes written into a buffer of the counted `length`. */
+function createFromString(text: string, encoding: Encoding, length: number): Uint8Array {
+  const bytes = encode(text, encoding);
+  const view = new Uint8Array(new ArrayBuffer(length), 0, bytes.length);
+  view.set(bytes);
+  return view;
+}
+
+/** Node's `fromArrayBuffer`: a view of `value`, whose offset and length it checks. */
+function fromArrayBuffer(value: ArrayBuffer, byteOffset: any, length: any): Uint8Array {
+  let offset = byteOffset === undefined ? 0 : +byteOffset;
+  if (Number.isNaN(offset)) {
+    offset = 0;
+  }
+  const maxLength = value.byteLength - offset;
+  if (maxLength < 0) {
+    throw new RangeError('"offset" is outside of buffer bounds');
+  }
+  if (length === undefined) {
+    return new Uint8Array(value, offset);
+  }
+  let count = +length;
+  if (!(count > 0)) {
+    count = 0;
+  } else if (count > maxLength) {
+    throw new RangeError('"length" is outside of buffer bounds');
+  }
+  return new Uint8Array(value, offset, count);
+}
+
+/**
+ * Node's `fromArrayLike`. It reads `length` once; below half of `Buffer.poolSize` it fills a
+ * buffer from the pool as `TypedArray.prototype.set` does, without reading the source's
+ * iterator, and a longer source goes through the typed array constructor, which follows it.
+ */
+function fromArrayLike(value: any): Uint8Array {
   const length: any = value.length;
   if (length <= 0) {
     return new Uint8Array(0);
   }
-  if (!(length < Buffer.poolSize >>> 1) || value instanceof Uint8Array) {
+  if (!(length < Buffer.poolSize >>> 1)) {
     return new Uint8Array(value);
   }
-  const bytes = new Uint8Array(Math.trunc(length));
-  // `set` reads the length again.
-  const count = Math.trunc(+value.length);
-  if (count > bytes.length) {
+  const view = new Uint8Array(poolFor(length), poolOffset, length);
+  setFrom(view, value, 0);
+  advancePool(length);
+  return view;
+}
+
+/**
+ * `TypedArray.prototype.set(source, offset)` as Node's primordial calls it: a byte view copies
+ * its internal length, without reading `length`; another source reads `length`, then each
+ * element. Either throws when it does not fit.
+ */
+function setFrom(target: Uint8Array, source: any, offset: number): void {
+  if (source instanceof Uint8Array) {
+    const bytes: Uint8Array = source;
+    if (bytes.byteLength + offset > target.byteLength) {
+      throw new RangeError("offset is out of bounds");
+    }
+    target.set(bytes, offset);
+    return;
+  }
+  const length = Math.min(Math.max(Math.trunc(+source.length) || 0, 0), MAX_LENGTH);
+  if (length + offset > target.byteLength) {
     throw new RangeError("offset is out of bounds");
   }
-  for (let i = 0; i < count; i++) {
-    bytes[i] = value[i];
+  for (let i = 0; i < length; i++) {
+    target[offset + i] = source[i];
   }
-  return bytes;
 }
 
 /**
@@ -276,8 +404,25 @@ function byteLength(text: string, name: string | undefined): number {
   }
 }
 
+/** Node's type error for an argument that is not `expected`; `value` may be of any type. */
+function invalidArgument(name: string, expected: string, value: unknown): TypeError {
+  return new TypeError("The " + name + " must be " + expected + ". " + received(value));
+}
+
 /** Node's `Received ...` description of an argument in a type error. */
 function received(value: any): string {
+  if (typeof value === "string") {
+    let shown = quoted(value);
+    if (shown.length > 28) {
+      shown = shown.slice(0, 25) + "...";
+    }
+    return "Received type string (" + shown + ")";
+  }
+  return receivedNonString(value);
+}
+
+/** [received] of a value that is not a string, which needs no quoting. */
+function receivedNonString(value: any): string {
   if (value === undefined || value === null) {
     return "Received " + value;
   }
@@ -287,7 +432,7 @@ function received(value: any): string {
   if (typeof value === "object") {
     return "Received an instance of " + value.constructor.name;
   }
-  let shown = typeof value === "string" ? quoted(value) : typeof value === "bigint" ? value + "n" : Object.is(value, -0) ? "-0" : String(value);
+  let shown = typeof value === "bigint" ? value + "n" : Object.is(value, -0) ? "-0" : String(value);
   if (shown.length > 28) {
     shown = shown.slice(0, 25) + "...";
   }
@@ -413,30 +558,27 @@ export class Buffer extends Uint8Array {
   /** The size of Node's preallocated pool, which `Buffer.from` reads on each call. */
   static poolSize = 65536;
 
-  /** The deprecated constructor: `Buffer.alloc(size)` for a number, else `Buffer.from(value)`. */
-  constructor(value: any, encoding?: string) {
+  /** The deprecated constructor: `Buffer.alloc(size)` for a number, else `Buffer.from`. */
+  constructor(value: any, encodingOrOffset?: any, length?: any) {
     if (typeof value === "number") {
-      if (typeof encoding === "string") {
+      if (typeof encodingOrOffset === "string") {
         throw new TypeError('The "string" argument must be of type string. ' + received(value));
       }
-      checkedLength(value, "size", false);
-    }
-    const bytes = typeof value === "number" ? undefined : source(value, encoding);
-    super(bytes === undefined ? value : bytes.length);
-    if (bytes !== undefined) {
-      const view: Uint8Array = this;
-      view.set(bytes);
+      super(checkedLength(value, "size", false));
+    } else {
+      const bytes = from(value, encodingOrOffset, length);
+      super(bytes.buffer, bytes.byteOffset, bytes.length);
     }
   }
 
-  static from(value: any, encoding?: string): Buffer {
+  static from(value: any, encodingOrOffset?: any, length?: any): Buffer {
     if (typeof value === "number") {
       throw new TypeError(
         "The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. " +
           received(value),
       );
     }
-    return new Buffer(value, encoding);
+    return new Buffer(value, encodingOrOffset, length);
   }
 
   static alloc(size: any, fill?: any, encoding?: any): Buffer {
@@ -459,30 +601,46 @@ export class Buffer extends Uint8Array {
     return typeof encoding === "string" && lookup(encoding) !== undefined;
   }
 
-  static concat(list: Uint8Array[], totalLength?: any): Buffer {
-    // Node returns an empty list's buffer before it reads the length.
+  /**
+   * Node's `concat`: the items must be byte views, whose internal lengths it sums and copies. A
+   * given length truncates the last item copied or fills the rest with zeros.
+   */
+  static concat(value: unknown, totalLength?: any): Buffer {
+    if (!Array.isArray(value)) {
+      throw invalidArgument('"list" argument', "an instance of Array", value);
+    }
+    const list: any[] = value;
     if (list.length === 0) {
       return new Buffer(0);
     }
     let length = 0;
-    if (totalLength === undefined) {
-      for (const item of list) {
-        length += item.length;
-      }
-    } else {
+    if (totalLength !== undefined) {
       length = checkedLength(totalLength, "length", true);
     }
-    const buffer = new Buffer(length);
-    const view: Uint8Array = buffer;
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i];
+      if (!(item instanceof Uint8Array)) {
+        throw invalidArgument('"list[' + i + ']" argument', "an instance of Buffer or Uint8Array", item);
+      }
+      if (totalLength === undefined) {
+        length += item.byteLength;
+      }
+    }
+    const buffer = allocate(length);
     let offset = 0;
-    for (const item of list) {
-      if (offset >= view.length) {
+    for (let i = 0; i < list.length; i++) {
+      const bytes: Uint8Array = list[i];
+      const count = bytes.byteLength;
+      if (totalLength !== undefined && offset + count > length) {
+        setFrom(buffer, bytes.subarray(0, length - offset), offset);
+        offset = length;
         break;
       }
-      // A list that mixes buffers and plain byte arrays holds dynamic values.
-      const bytes: Uint8Array = item;
-      view.set(bytes.subarray(0, view.length - offset), offset);
-      offset += bytes.length;
+      setFrom(buffer, bytes, offset);
+      offset += count;
+    }
+    if (offset < length) {
+      buffer.fill(0, offset, length);
     }
     return buffer;
   }

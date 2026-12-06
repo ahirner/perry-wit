@@ -162,3 +162,34 @@ console.log("buffer-to-json-hidden", JSON.stringify(unmarked));
     Buffer.from(guarded).toString("hex"), Buffer.from(wrapped).toString(), Buffer.from(hinted).toString(),
     Buffer.from(serialized).toString("hex"), thrown, Number(big[0]), iterated.length, iterated[0], indexed, iteratedShort);
 }
+{
+  // Small results share Node's pool at offsets aligned to 8, a byte view's internal length is
+  // what `from` and `concat` copy, and an ArrayBuffer source is viewed, not copied.
+  class Bytes extends Uint8Array {
+    get length() { return 1; }
+  }
+  const first = Buffer.from([1]);
+  const second = Buffer.from("ab");
+  const joined = Buffer.concat([first, second]);
+  let fromSubclass = "";
+  try {
+    Buffer.from(new Bytes([5, 6]));
+  } catch (error) {
+    fromSubclass = (error as Error).name;
+  }
+  const memory = new ArrayBuffer(4);
+  const view = Buffer.from(memory, 1, 2);
+  view[0] = 9;
+  let listItem = "";
+  try {
+    const items: any = JSON.parse("[0, 3]");
+    items[0] = first;
+    Buffer.concat(items);
+  } catch (error) {
+    listItem = (error as Error).message;
+  }
+  console.log("buffer-pool", first.buffer === second.buffer, second.byteOffset - first.byteOffset,
+    joined.buffer === first.buffer, joined.byteOffset - first.byteOffset, first.buffer.byteLength, fromSubclass,
+    Buffer.concat([new Bytes([5, 6])]).toString("hex"), new Uint8Array(memory)[1], view.length,
+    view.buffer === memory, listItem);
+}

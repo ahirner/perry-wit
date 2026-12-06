@@ -122,8 +122,10 @@ declare module "node:buffer" {
   export const Buffer: {
     new (size: number): Buffer;
     new (value: Source, encoding?: string): Buffer;
+    new (value: ArrayBuffer, byteOffset?: number, length?: number): Buffer;
     readonly prototype: Buffer;
     from(value: Source, encoding?: string): Buffer;
+    from(value: ArrayBuffer, byteOffset?: number, length?: number): Buffer;
     alloc(size: number, fill?: string | number | Uint8Array, encoding?: string): Buffer;
     isBuffer(value: unknown): value is Buffer;
     byteLength(text: string, encoding?: string): number;

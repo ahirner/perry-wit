@@ -85,6 +85,7 @@ pub(crate) enum Home {
     GeneratorPrototype,
     DatePrototype,
     TypedArrayPrototype,
+    ArrayBufferPrototype,
 }
 
 impl Home {
@@ -102,6 +103,7 @@ impl Home {
             Self::GeneratorPrototype => "Generator.prototype",
             Self::DatePrototype => "Date.prototype",
             Self::TypedArrayPrototype => "%TypedArray%.prototype",
+            Self::ArrayBufferPrototype => "ArrayBuffer.prototype",
         }
     }
 }
@@ -129,7 +131,11 @@ impl Homes {
     pub(crate) fn instance(name: &str) -> Self {
         Self::of(match name {
             "Date" => &[Home::DatePrototype],
-            "Uint8Array" | "%TypedArray%" => &[Home::TypedArrayPrototype],
+            // A byte view's `buffer` is an `ArrayBuffer`.
+            "Uint8Array" | "%TypedArray%" => {
+                &[Home::TypedArrayPrototype, Home::ArrayBufferPrototype]
+            }
+            "ArrayBuffer" => &[Home::ArrayBufferPrototype],
             _ => &[],
         })
     }
@@ -200,6 +206,7 @@ const BUILTINS: &[Builtin] = builtins! {
     TypedArrayPrototype, Name("subarray"), 2, false, Op(JsonBytesSubarray, ReceiverPacked);
     TypedArrayPrototype, Name("set"), 1, false, Op(JsonBytesSet, ReceiverPacked);
     TypedArrayPrototype, Name("join"), 1, false, Op(JsonArrayJoin, BytesFirst);
+    ArrayBufferPrototype, Getter("byteLength"), 0, false, Method(M::BufferLength);
     DatePrototype, Name("toJSON"), 1, false, Method(M::DateToJSON);
     DatePrototype, Name("valueOf"), 0, false, Method(M::DateGetTime);
     DatePrototype, Name("getTime"), 0, false, Method(M::DateGetTime);

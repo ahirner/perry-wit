@@ -126,6 +126,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.display(ctx, this)?
             }
             Home::TypedArrayPrototype => self.fit(ctx, this, BytesType::get(ctx).into())?,
+            Home::ArrayBufferPrototype => {
+                self.fit(ctx, this, perry_mir::ByteBufferType::get(ctx).into())?
+            }
             Home::DatePrototype => self.intrinsic(ctx, Intrinsic::JsonDate, vec![this]),
             home => bail_internal!("{home:?} holds no catalog methods"),
         };
