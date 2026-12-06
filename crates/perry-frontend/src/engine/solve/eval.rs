@@ -847,6 +847,26 @@ impl<'h, 'a> Solver<'h, 'a> {
             .iter()
             .any(|&member| self.types.is_array_test(self.ctx, member) == Some(true))
     }
+
+    pub(super) fn unsupported_global_value(
+        &self,
+        s: &EvalState<'h>,
+        property: &str,
+        byte_offset: u32,
+    ) -> Diagnostic {
+        let (name, span) = match self.hir.locations.member_text(byte_offset) {
+            Some(text) => (text, self.hir.locations.member_span(byte_offset)),
+            None => (
+                property,
+                self.hir
+                    .locations
+                    .offset_span(byte_offset, property.len() as u32),
+            ),
+        };
+        let error = Diagnostic::unsupported(format!("global '{name}' is unsupported as a value"))
+            .with_fallback_span(span);
+        self.annotate_expr_error(s, error, byte_offset)
+    }
 }
 
 pub(super) fn first_type_var_name(ty: &HirType) -> Option<&str> {

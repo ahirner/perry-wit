@@ -209,6 +209,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(call) = SourceCall::of(expr) {
             return self.eval_call(s, call);
         }
+        if let Expr::PropertyGet {
+            object,
+            property,
+            byte_offset,
+            ..
+        } = expr
+            && matches!(object.as_ref(), Expr::GlobalGet(0))
+        {
+            return Err(self.unsupported_global_value(s, property, *byte_offset));
+        }
         if let Some((object, key)) = hir_compat::member(expr) {
             self.clear_site(s.inst, expr);
             return match key {
