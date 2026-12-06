@@ -393,3 +393,16 @@ console.log("byte-subclass", pair instanceof Uint8Array, pair instanceof Bytes, 
     date.valueOf(), JSON.stringify(date), bytes.slice(1).join(), bytes.fill(9, 2) === bytes, bytes.join(),
     bytes.length, caught, text.trimStart.length, text.padStart.length);
 }
+{
+  // A hole reads what the array's prototype chain holds at its index, in every reader.
+  const holes: any = JSON.parse("[0,1]");
+  const arrayPrototype: any = Object.getPrototypeOf(holes);
+  delete holes[0];
+  arrayPrototype[0] = "7";
+  const increment: any = (x: string, y: number) => x + y;
+  const read: any[] = [];
+  for (const x of holes) read.push(x);
+  console.log("inherited-holes", holes[0], holes.join("-"), String([...holes]), String(read), Array.from(holes).join(),
+    JSON.stringify(holes), Reflect.apply(increment, null, holes));
+  delete arrayPrototype[0];
+}

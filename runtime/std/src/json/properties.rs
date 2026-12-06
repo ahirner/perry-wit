@@ -185,6 +185,29 @@ fn prototype_from_storage(value: Json, storage: Json) -> Json {
         .map_or_else(|| builtin_prototype(brand(value)), NonNull::as_ptr)
 }
 
+/// What the prototype chain of `array` holds at `index`, which the array itself lacks, as
+/// [[Get]] reads it without calling a getter. Keys compare with the index's digits, so the walk
+/// parses no key.
+pub(super) fn inherited_element(array: Json, index: u32) -> Json {
+    let mut digits = [0; 66];
+    let name = Name::from(Key::String(index_digits(index, &mut digits)));
+    for holder in ancestors(prototype(array)) {
+        if tag(holder) == ARRAY || view::bytes_length(holder).is_some() {
+            return view::element(holder, index);
+        }
+        let storage = property_storage(holder, false);
+        if let Some(member) = own(storage, name) {
+            let entry = Entry::member(storage, member);
+            return if entry.attributes & ACCESSOR == 0 {
+                entry.value()
+            } else {
+                null_mut()
+            };
+        }
+    }
+    null_mut()
+}
+
 fn ancestors(value: Json) -> impl Iterator<Item = Json> {
     core::iter::successors(NonNull::new(value), |p| NonNull::new(prototype(p.as_ptr())))
         .map(NonNull::as_ptr)

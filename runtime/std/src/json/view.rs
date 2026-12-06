@@ -97,7 +97,8 @@ pub(super) fn store_field(view: Json, index: u32, value: Json) -> bool {
     }
 }
 
-/// Element `index` of an array or tuple view, or `None` for an array hole.
+/// Element `index` of an array or tuple view, or `None` where it has none: an array hole, or past
+/// the end of a tuple without extra elements.
 fn indexed_slot(origin: *mut u8, schema: *mut u8, index: u32) -> Option<*mut u8> {
     unsafe {
         if word(schema, 0) == d::ARRAY {
@@ -110,9 +111,7 @@ fn indexed_slot(origin: *mut u8, schema: *mut u8, index: u32) -> Option<*mut u8>
             return Some(field(origin, schema, index));
         }
         let graph = pointer(origin, record::JSON as usize);
-        Some(if graph.is_null() {
-            null_mut()
-        } else {
+        (!graph.is_null()).then(|| {
             index
                 .checked_sub(word(graph, METADATA))
                 .map_or(null_mut(), |i| array_element(graph, i))
@@ -301,8 +300,8 @@ pub(super) fn element_text(text: &mut Buffer, item: Json, outer: Json) -> bool {
 }
 
 /// Element `index` of an array, tuple or byte view. Their elements are data properties, so the
-/// read calls no getter, and a hole reads as undefined.
-fn element(value: Json, index: u32) -> Json {
+/// read calls no getter; where an array has none, its prototype chain is read.
+pub(super) fn element(value: Json, index: u32) -> Json {
     if tag(value) == ARRAY {
         return array_element(value, index);
     }
@@ -312,7 +311,8 @@ fn element(value: Json, index: u32) -> Json {
             let bits = crate::bytes::std_bytes_get(origin, f64::from(index));
             return std_json_from_number(f64::from_bits(bits));
         }
-        indexed_slot(origin, schema, index).unwrap_or(null_mut())
+        indexed_slot(origin, schema, index)
+            .unwrap_or_else(|| properties::inherited_element(value, index))
     }
 }
 

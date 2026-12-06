@@ -225,18 +225,23 @@ pub(crate) extern "C" fn std_json_index(value: *mut u8, index: f64) -> *mut u8 {
             let len = crate::runtime::number_format(index, &mut text);
             return properties::read(value, Key::String(&text[..len]).into(), false);
         }
-        if !(index >= 0.0
-            && libm::trunc(index) == index
-            && index < f64::from(word(value, MEMBER_COUNT)))
-        {
+        if !(index >= 0.0 && libm::trunc(index) == index && index < f64::from(u32::MAX)) {
             return core::ptr::null_mut();
         }
     }
     array_element(value, index as u32)
 }
 
+/// Element `index` of an array as [[Get]] reads it without calling a getter: its own value, or
+/// at a hole or past its length what its prototype chain holds there.
 fn array_element(value: *mut u8, index: u32) -> *mut u8 {
-    member_value(unsafe { object::element(value, index) })
+    if index < unsafe { word(value, MEMBER_COUNT) } {
+        let element = unsafe { object::element(value, index) };
+        if tag(data(element)) != ABSENT {
+            return member_value(element);
+        }
+    }
+    properties::inherited_element(value, index)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
