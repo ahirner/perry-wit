@@ -42,6 +42,20 @@ impl<'s> FunctionBuilder<'s, '_> {
         })
     }
 
+    /// The class whose declared static field `expr` accesses, if the class is a value: its
+    /// constructor object then holds the field. The class environment keeps what the compiler
+    /// stores for itself, such as computed field keys.
+    pub(super) fn value_class(&self, expr: &Expr) -> Option<&'s crate::source::InstanceClass<'s>> {
+        let specialization = self.shapes.specialization;
+        specialization.instances.expressions().static_field(expr)?;
+        let id = self.shapes.symbol(expr)?.class_id()?;
+        specialization
+            .bodies
+            .classes
+            .iter()
+            .find(|class| class.reflective && class.declaration.id == id.0)
+    }
+
     pub(super) fn class_new(
         &mut self,
         ctx: &mut Context,
@@ -154,6 +168,16 @@ impl<'s> FunctionBuilder<'s, '_> {
             .boxed
             .ok_or_else(|| internal!("missing class constructor arm"))?;
         let constructor = self.new_function(ctx, arm, env, 2, Some(object))?;
+        for &(name, arm) in &class.statics {
+            let key = self.string(ctx, name);
+            self.class_member(
+                ctx,
+                constructor,
+                key,
+                env,
+                (crate::source::MemberKind::Method, arm),
+            )?;
+        }
         self.json_put(ctx, env, "class", constructor);
         if let Some(parent) = parent {
             self.inherit_class(ctx, constructor, parent);

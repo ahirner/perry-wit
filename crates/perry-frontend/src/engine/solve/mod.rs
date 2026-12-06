@@ -17,7 +17,7 @@ mod runtime;
 mod writes;
 use super::BitSet;
 use super::boundary::{
-    Builtin, BuiltinKey, GenericOwner, Home, Homes, LocalFlags, ModuleIndex, TemplateKind,
+    BuiltinKey, GenericOwner, Home, Homes, LocalFlags, ModuleIndex, TemplateKind,
 };
 use super::builtins::{self, MethodResultArgs};
 use super::types::{
@@ -250,8 +250,10 @@ struct Solver<'h, 'a> {
     collapsed_closures: BitSet,
 
     dict_reads: BitSet,
-    /// For each built-in function, the first instance that reads its name from a dynamic value.
+    /// For each built-in function, and for each static method template, the first instance that
+    /// reads its name from a dynamic value.
     builtin_readers: Vec<Option<InstanceId>>,
+    static_readers: IdxVec<TemplateId, Option<InstanceId>>,
     class_insts: IdxVec<ClassInstId, ClassInst>,
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
     type_bindings: IdxVec<InstanceId, Box<[TypeScope]>>,
@@ -365,6 +367,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
             dict_reads: BitSet::default(),
             builtin_readers: vec![None; index.builtins().count()],
+            static_readers: index.views.filled(None),
             class_insts: IdxVec::default(),
             class_index: HashMap::with_capacity(16),
             type_bindings: IdxVec::default(),

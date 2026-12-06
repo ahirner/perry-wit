@@ -284,6 +284,7 @@ pub(crate) struct InstanceClass<'s> {
     pub(crate) reflective: bool,
     pub(crate) boxed: Option<crate::engine::types::BoxedId>,
     pub(crate) members: Vec<(&'s str, super::MemberKind, crate::engine::types::BoxedId)>,
+    pub(crate) statics: Vec<(&'s str, crate::engine::types::BoxedId)>,
     pub(crate) initializer: Option<FuncId>,
     pub(crate) parent: Option<crate::engine::types::ClassInstId>,
     pub(crate) constructor: Option<InstanceFunction<'s>>,

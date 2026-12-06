@@ -594,6 +594,18 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.boolean(ctx, self.is_proven_this_class(ctx, class_name))
             }
             Expr::StaticFieldGet { field_name, .. } | Expr::StaticFieldSet { field_name, .. }
+                if let Some(class) = self.value_class(expr) =>
+            {
+                let constructor = self.class_object(ctx, class)?;
+                let key = self.string(ctx, field_name);
+                let assigned = match expr {
+                    Expr::StaticFieldSet { value, .. } => Some(self.dynamic_operand(ctx, value)?),
+                    _ => None,
+                };
+                let read = self.dynamic_property(ctx, constructor, key, assigned)?;
+                assigned.unwrap_or(read)
+            }
+            Expr::StaticFieldGet { field_name, .. } | Expr::StaticFieldSet { field_name, .. }
                 if self
                     .shapes
                     .specialization

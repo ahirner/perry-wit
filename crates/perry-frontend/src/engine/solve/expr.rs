@@ -234,7 +234,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             };
             let ty = self.eval_expr(s, value)?;
             self.write_member(receiver, key_type, ty)?;
+            // A class value is its constructor object, which holds the static members.
+            let constructor = matches!(self.types.kind(receiver), TyKind::ClassConstructor(_));
+            if constructor {
+                self.make_dynamic(receiver);
+            }
             if receiver == Ty::DYNAMIC
+                || constructor
                 || self.dict_cell(receiver) && self.resolve_cell_read(s.inst, receiver) == Ty::OPEN
                 || self.empty_record(receiver)
                 || key.name().is_none() && matches!(self.types.kind(receiver), TyKind::ClassInst(_))

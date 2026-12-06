@@ -90,6 +90,8 @@ impl<'h> ModuleIndex<'h> {
                         .map(|f| (f, scan.types.intern_hir(ctx, &f.ty, true)))
                         .collect(),
                     members: Vec::new(),
+                    statics: Vec::new(),
+                    static_fields: Vec::new(),
                 },
             );
             idx.register_type_params(scan.ctx, GenericOwner::Class(cid), &class.type_params);
@@ -120,8 +122,14 @@ impl<'h> ModuleIndex<'h> {
                     locations.has_explicit_return(&name),
                 );
                 idx.views[tid].name = name.into();
-                if let TemplateKind::ClassMember(_, member) = kind {
-                    idx.classes[&cid].members.push((key, member, tid));
+                match kind {
+                    TemplateKind::ClassMember(_, member) => {
+                        idx.classes[&cid].members.push((key, member, tid));
+                    }
+                    TemplateKind::ClassStaticMethod(_) => {
+                        idx.classes[&cid].statics.push((key, tid))
+                    }
+                    _ => {}
                 }
             };
             use MemberKind::{Getter, Method, Setter};
@@ -193,7 +201,8 @@ impl<'h> ModuleIndex<'h> {
             }
         }
         let mut static_fields = HashMap::new();
-        for class in idx.classes.values() {
+        let mut class_fields = Vec::new();
+        for (&cid, class) in &idx.classes {
             for field in &class.declaration.static_fields {
                 let declared = scan.types.intern_hir(scan.ctx, &field.ty, true);
                 let loc = idx.location_types.push(if declared == Ty::OPEN {
@@ -213,10 +222,14 @@ impl<'h> ModuleIndex<'h> {
                     storage: LocalStorage::Module(loc),
                     flags: LocalFlags::STATIC_FIELD,
                 });
+                class_fields.push((cid, loc));
                 static_fields
                     .entry((class.declaration.name.as_str(), field.name.as_str()))
                     .or_insert(local);
             }
+        }
+        for (cid, loc) in class_fields {
+            idx.classes[&cid].static_fields.push(loc);
         }
         for (site, class, field) in scan.static_uses {
             if let Some(&local) = static_fields.get(&(class, field)) {

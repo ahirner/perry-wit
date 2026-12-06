@@ -406,3 +406,17 @@ console.log("byte-subclass", pair instanceof Uint8Array, pair instanceof Bytes, 
     JSON.stringify(holes), Reflect.apply(increment, null, holes));
   delete arrayPrototype[0];
 }
+// A class value is its constructor object: it holds the static methods and fields, so a write
+// through an alias is what the class name reads.
+class Scale {
+  static factor = 2;
+  static apply(n: number) { return n * Scale.factor; }
+}
+{
+  const alias = Scale;
+  alias.factor = 3;
+  const dynamic: any = Scale;
+  const holder = { Scale };
+  console.log("class-statics", alias.apply(2), Scale.factor, dynamic.factor, typeof dynamic.apply,
+    holder.Scale.apply(1), Object.keys(Scale).join());
+}

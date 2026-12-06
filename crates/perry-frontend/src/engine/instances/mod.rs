@@ -283,6 +283,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             reflective: instantiated.is_some_and(|i| i.prototype.is_some()),
             boxed: instantiated.and_then(|i| i.boxed),
             members: Vec::new(),
+            statics: Vec::new(),
             initializer: own_init.map(|i| self.solved.instances[i].emitted_func_id),
             parent: instantiated.and_then(|i| i.parent),
             constructor: None,
@@ -302,6 +303,10 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             cls.members
                 .extend(class.members.iter().filter_map(|&(name, kind, template)| {
                     Some((name, kind, self.solved.boxed_templates[template]?))
+                }));
+            cls.statics
+                .extend(class.statics.iter().filter_map(|&(name, template)| {
+                    Some((name, self.solved.boxed_templates[template]?))
                 }));
         }
         cls.constructor = cinst

@@ -243,6 +243,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             for &(_, _, template) in &class.members {
                 self.boxed_arm(template.uncaptured(), reader)?;
             }
+            // The constructor object holds the static fields, which any dynamic write can set.
+            for &loc in &class.static_fields {
+                self.write_loc(loc, Ty::DYNAMIC);
+            }
             if let Some(parent) = class.parent {
                 if self.index.ancestry(parent).any(|base| base == cid) {
                     return Err(Diagnostic::unsupported("cyclic class heritage"));

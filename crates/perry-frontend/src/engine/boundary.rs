@@ -50,15 +50,16 @@ pub(crate) enum Inputs {
     Three,
 }
 
+/// The key of a function that a dynamic read can name: a built-in row's, or a static method's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BuiltinKey {
-    Name(&'static str),
-    Getter(&'static str),
-    Symbol(&'static str),
+pub(crate) enum BuiltinKey<'k> {
+    Name(&'k str),
+    Getter(&'k str),
+    Symbol(&'k str),
 }
 
-impl BuiltinKey {
-    pub(crate) fn name(self) -> &'static str {
+impl<'k> BuiltinKey<'k> {
+    pub(crate) fn name(self) -> &'k str {
         match self {
             Self::Name(s) | Self::Getter(s) | Self::Symbol(s) => s,
         }
@@ -156,7 +157,7 @@ pub(crate) struct Builtin {
     pub(crate) home: Home,
     /// Other prototypes that hold the same function object.
     pub(crate) also: &'static [Home],
-    pub(crate) key: BuiltinKey,
+    pub(crate) key: BuiltinKey<'static>,
     pub(crate) length: usize,
     pub(crate) constructible: bool,
     pub(crate) action: BoxedBuiltin,
@@ -411,6 +412,10 @@ pub(crate) struct ClassInfo<'h> {
     pub(super) hierarchy: bool,
     pub(super) fields: Vec<(&'h perry_hir::ir::ClassField, Ty)>,
     pub(super) members: Vec<(&'h str, MemberKind, TemplateId)>,
+    /// Static methods and the locations of static fields. Once the class is a value, its
+    /// constructor object holds both.
+    pub(super) statics: Vec<(&'h str, TemplateId)>,
+    pub(super) static_fields: Vec<LocId>,
 }
 
 impl<'h> ClassInfo<'h> {
@@ -587,13 +592,10 @@ impl<'h> ModuleIndex<'h> {
             })
     }
     pub(super) fn static_method(&self, class: ClassId, name: &str) -> Option<TemplateId> {
-        let method = self
-            .class(class)
-            .declaration
-            .static_methods
+        self.class(class)
+            .statics
             .iter()
-            .find(|m| m.name == name)?;
-        self.template_of_func(method.id)
+            .find_map(|&(key, template)| (key == name).then_some(template))
     }
     pub(crate) fn local_idx(&self, id: LocalId) -> Option<LocalIdx> {
         self.locals.index(id)
