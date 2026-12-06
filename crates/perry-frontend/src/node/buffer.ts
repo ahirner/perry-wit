@@ -183,25 +183,65 @@ function stringEncoding(encoding: string | undefined): Encoding {
 }
 
 /**
- * The bytes of a `Buffer.from` source: a string, an array-like object, or a Buffer's JSON form.
- * An array-like object whose length is not a number is empty, as in Node.
+ * The bytes of a `Buffer.from` source, in the order of Node's `from` and `fromObject`: a string,
+ * the string or object `valueOf` returns, an array-like object, a Buffer's JSON form, and the
+ * string `Symbol.toPrimitive` returns. An array-like object whose length is not a number is empty.
  */
 function source(value: any, encoding: string | undefined): Uint8Array {
   if (typeof value === "string") {
     return encode(value, stringEncoding(encoding));
   }
   if (typeof value === "object" && value !== null) {
-    // A byte array's bytes copy unchanged, and other elements convert as typed array elements do.
-    if (value.length !== undefined) {
-      return new Uint8Array(typeof value.length === "number" ? value : 0);
+    const unwrapped: any = value.valueOf && value.valueOf();
+    if (
+      unwrapped !== null &&
+      unwrapped !== undefined &&
+      unwrapped !== value &&
+      (typeof unwrapped === "string" || typeof unwrapped === "object")
+    ) {
+      return source(unwrapped, encoding);
+    }
+    if (value.length !== undefined || value.buffer instanceof ArrayBuffer) {
+      return typeof value.length === "number" ? arrayLike(value) : new Uint8Array(0);
     }
     if (value.type === "Buffer" && Array.isArray(value.data)) {
-      return new Uint8Array(value.data);
+      return arrayLike(value.data);
+    }
+    if (typeof value[Symbol.toPrimitive] === "function") {
+      const text: any = Reflect.apply(value[Symbol.toPrimitive], value, ["string"]);
+      if (typeof text === "string") {
+        return encode(text, stringEncoding(encoding));
+      }
     }
   }
   throw new TypeError(
     "The first argument must be a string, Buffer, Array or array-like object; ArrayBuffer sources are not supported",
   );
+}
+
+/**
+ * Node's `fromArrayLike`. Below half of `Buffer.poolSize` it stores the elements in turn, as
+ * `TypedArray.prototype.set` does, without reading the source's iterator; a longer source goes
+ * through the typed array constructor, which follows it. Either copies a byte view unchanged.
+ */
+function arrayLike(value: any): Uint8Array {
+  const length: any = value.length;
+  if (length <= 0) {
+    return new Uint8Array(0);
+  }
+  if (!(length < 4096) || value instanceof Uint8Array) {
+    return new Uint8Array(value);
+  }
+  const bytes = new Uint8Array(Math.trunc(length));
+  // `set` reads the length again.
+  const count = Math.trunc(+value.length);
+  if (count > bytes.length) {
+    throw new RangeError("offset is out of bounds");
+  }
+  for (let i = 0; i < count; i++) {
+    bytes[i] = value[i];
+  }
+  return bytes;
 }
 
 /**

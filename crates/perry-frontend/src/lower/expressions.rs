@@ -162,7 +162,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                         Dynamic(None) => Ok(self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
                         Length(expr) => self.number_or(ctx, expr, 0.0),
                         Number(expr) => self.number_operand(ctx, expr),
-                        CoerceNumber(expr) => self.number_coerce(ctx, expr),
+                        CoerceNumber(expr) => {
+                            self.number_coerce(ctx, expr, Intrinsic::JsonToNumber)
+                        }
                         Required(expr, kind, label) => self.typed_operand(ctx, expr, kind, label),
                         Display(expr) => {
                             let value = self.expression(ctx, expr)?;
@@ -234,7 +236,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             } => self.object_rest(ctx, object, exclude_keys, expected)?,
             Expr::BigInt(text) => self.bigint_literal(ctx, text)?,
             Expr::BigIntCoerce(expr) => self.bigint_coerce(ctx, expr)?,
-            Expr::NumberCoerce(expr) => self.number_coerce(ctx, expr)?,
+            Expr::NumberCoerce(expr) => self.number_coerce(ctx, expr, Intrinsic::JsonNumberCall)?,
             Expr::StringCoerce(expr) => {
                 let value = self.expression(ctx, expr)?;
                 self.display_as(ctx, value, coerce::DisplayMode::StringCall)?

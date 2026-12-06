@@ -122,3 +122,35 @@ console.log("buffer-to-json-hidden", JSON.stringify(unmarked));
   console.log("buffer-source-protocol", Buffer.from(lengthy).toString("hex"), reads, new Uint8Array(valued)[0],
     fromGenerator.length, fromGenerator[0], fromGenerator[1], Buffer.from([typed, 2]).toString("hex"));
 }
+
+// `Buffer.from` reads an array-like source by index even when it has an iterator, which the typed
+// array constructor follows, and converts what `valueOf` or `Symbol.toPrimitive` returns. ToNumber
+// of a BigInt element throws, where `Number` converts it.
+{
+  const once = (value: number) => () => {
+    let i = 0;
+    return { next: () => ({ done: i++ > 0, value }) };
+  };
+  const both: any = { 0: 7, length: 1, [Symbol.iterator]: once(9) };
+  const guarded: any = { 0: 7, length: 1, get [Symbol.iterator]() { throw new Error("iterator"); } };
+  const wrapped: any = { valueOf() { return "hi"; } };
+  const hinted: any = { [Symbol.toPrimitive](hint: string) { return hint; } };
+  const serialized: any = { type: "Buffer", data: [1, 2] };
+  const big: any = JSON.parse("[1]");
+  big[0] = 1n;
+  let thrown = "";
+  try {
+    Buffer.from(big);
+  } catch (error) {
+    thrown = (error as Error).name;
+  }
+  const input: any = JSON.parse("[1,2]");
+  const prototype: any = Object.getPrototypeOf(input);
+  const original: any = prototype[Symbol.iterator];
+  prototype[Symbol.iterator] = once(8);
+  const iterated = new Uint8Array(input);
+  prototype[Symbol.iterator] = original;
+  console.log("buffer-source-order", Buffer.from(both).toString("hex"), new Uint8Array(both)[0],
+    Buffer.from(guarded).toString("hex"), Buffer.from(wrapped).toString(), Buffer.from(hinted).toString(),
+    Buffer.from(serialized).toString("hex"), thrown, Number(big[0]), iterated.length, iterated[0]);
+}

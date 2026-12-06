@@ -2,7 +2,7 @@
 use super::*;
 use crate::engine::ClosureValue;
 use crate::engine::boundary::{BoxedBuiltin, BuiltinKey, Inputs, TYPED_ARRAY_CHAIN, TemplateKind};
-use crate::engine::solve::{CallTarget, OperandUse, SiteResolution, ValueCoercion};
+use crate::engine::solve::{CallTarget, OperandUse, Runtime, SiteResolution, ValueCoercion};
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, Ty, func_tag};
 
 #[derive(Clone, Copy)]
@@ -285,10 +285,19 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.packed_values(ctx, &values)
         } else {
             let list = self.dynamic_operand(ctx, args)?;
-            let array = ArrayType::get(ctx, JsonType::get(ctx).into()).into();
-            self.fit(ctx, list, array)?
+            self.argument_list(ctx, list)?
         };
         self.dispatch_packed(ctx, callee, Some(receiver), packed, false)
+    }
+
+    /// CreateListFromArrayLike of a dynamic `list`, which the runtime module reads through
+    /// getters. A program without function values has nothing to call, and needs an array.
+    fn argument_list(&mut self, ctx: &mut Context, list: Value) -> Result<Value> {
+        let list = self
+            .runtime_call(ctx, Runtime::ArgumentList, &[list])?
+            .unwrap_or(list);
+        let array = ArrayType::get(ctx, JsonType::get(ctx).into()).into();
+        self.fit(ctx, list, array)
     }
 
     fn packed_argument(&mut self, ctx: &mut Context, packed: Value, index: f64) -> Result<Value> {
@@ -435,7 +444,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         array,
                         absent,
                         |b, ctx| Ok(b.packed_values(ctx, &[])),
-                        |b, ctx| b.fit(ctx, list, array),
+                        |b, ctx| b.argument_list(ctx, list),
                     )?
                 };
                 self.dispatch_packed(ctx, receiver, Some(first), args, false)?

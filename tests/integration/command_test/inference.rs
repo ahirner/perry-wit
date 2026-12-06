@@ -308,6 +308,18 @@ console.log(count([]), count(empty), count(empty), empty.length);
 "#,
             "object:{\"a\":1} object:[1,2] string:\"s\" number:3 object:{}\n1 1 2 2\n",
         ),
+        (
+            "builtin_function_values_without_closures",
+            r#"
+const number: any = Number;
+const record: any = JSON.parse('{"x":1}');
+record.toJSON = Number;
+const letters: any = JSON.parse('{"0":"a","1":"b","2":"c","length":"2.5"}');
+letters.toString = Array.prototype.join;
+console.log(number("2"), "isFinite" in number, JSON.stringify(record), Reflect.apply(Number, null, { 0: "7", length: 1 }), `${letters}`);
+"#,
+            "2 true 0 7 a,b\n",
+        ),
         ("deep_call_chain_300", chain.as_str(), "301\n"),
         ("async_dispatch", &dispatch, "600\n"),
         ("fallthrough_switch", &switch, "600 2 0\n"),

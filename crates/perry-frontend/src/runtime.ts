@@ -3,7 +3,7 @@
 // function value, generated code calls the exported functions with dynamic values wherever it
 // would run these operations; the Rust runtime cannot call guest code.
 //
-// In this module, `String`, `Number`, `JSON.stringify`, `Object.defineProperty`,
+// In this module, `String`, unary `+`, `JSON.stringify`, `Object.defineProperty`,
 // `Object.defineProperties`, `Object.create` and `Object.assign` are the native operations,
 // which call no guest code. Guest functions are called with `Reflect.apply`, which reads no
 // `call` property. Nothing runs at the top level, so a program that does not call this module
@@ -90,7 +90,7 @@ function joined(array: unknown, separator: unknown, joining: unknown[]): string 
   if (joining.indexOf(array) >= 0) {
     return "";
   }
-  const length: number = array.length;
+  const length = lengthOf(array);
   const between = separator === undefined ? "," : text(separator, joining);
   joining.push(array);
   let result = "";
@@ -107,42 +107,30 @@ function joined(array: unknown, separator: unknown, joining: unknown[]): string 
   return result;
 }
 
-/** ToNumber of `value`. */
+/** ToNumber of `value`, which rejects a BigInt. */
 function toNumber(value: unknown): number {
-  const number: any = primitive(value, "number", []);
-  if (typeof number === "bigint") {
-    throw new TypeError("Cannot convert a BigInt value to a number");
-  }
-  return Number(number);
+  return +primitive(value, "number", []);
+}
+
+/** LengthOfArrayLike of `value`: its `length` as an integer, 0 if not positive. */
+function lengthOf(value: unknown): number {
+  const length = Math.trunc(toNumber(value.length));
+  return length > 0 ? length : 0;
 }
 
 /**
  * `new Uint8Array(source, offset, length)`. The native constructor takes a byte view, a buffer
- * or a length. Of another object this module reads the values of an array or iterable, or else
- * the elements up to its length, through getters, and converts each with ToNumber.
+ * or a length. Another object's values come from its iterator when it has one, else from its
+ * elements up to its length, read through getters; each converts with ToNumber.
  */
 export function bytes(source: unknown, offset: unknown, length: unknown): Uint8Array {
   if (!isObject(source) || source instanceof Uint8Array || source instanceof ArrayBuffer) {
     return new Uint8Array(source, offset, length);
   }
   const iterator: any = source[Symbol.iterator];
-  if (!Array.isArray(source) && (iterator === undefined || iterator === null)) {
-    // An array-like object: each element is read and stored in turn.
-    const count = Math.trunc(toNumber(source.length));
-    const result = new Uint8Array(count > 0 ? count : 0);
-    for (let i = 0; i < result.length; i++) {
-      result[i] = toNumber(source[i]);
-    }
-    return result;
-  }
-  // The values of an iterable are all read before the first is converted; an array's iterator
-  // reads its length before each element.
   const values: any[] = [];
-  if (Array.isArray(source)) {
-    for (let i = 0; i < source.length; i++) {
-      values.push(source[i]);
-    }
-  } else {
+  if (iterator !== undefined && iterator !== null) {
+    // The values of an iterable are all read before the first is converted.
     const items: any = Reflect.apply(iterator, source, []);
     if (!isObject(items)) {
       throw new TypeError("Result of the Symbol.iterator method is not an object");
@@ -158,10 +146,42 @@ export function bytes(source: unknown, offset: unknown, length: unknown): Uint8A
       }
       values.push(step.value);
     }
+  } else if (Array.isArray(source)) {
+    // An array without an iterator property has the original one, which reads the length
+    // before each element.
+    for (let i = 0; i < source.length; i++) {
+      values.push(source[i]);
+    }
+  } else {
+    // An array-like object: each element is read and stored in turn.
+    const result = new Uint8Array(lengthOf(source));
+    for (let i = 0; i < result.length; i++) {
+      result[i] = toNumber(source[i]);
+    }
+    return result;
   }
   const result = new Uint8Array(values.length);
   for (let i = 0; i < values.length; i++) {
     result[i] = toNumber(values[i]);
+  }
+  return result;
+}
+
+/**
+ * CreateListFromArrayLike of `list`: the arguments that `Reflect.apply` and
+ * `Function.prototype.apply` pass, read through the length and element getters.
+ */
+export function argumentList(list: unknown): unknown[] {
+  if (!isObject(list)) {
+    throw new TypeError("CreateListFromArrayLike called on non-object");
+  }
+  const count = lengthOf(list);
+  if (count >= 4294967296) {
+    throw new RangeError("Invalid array length");
+  }
+  const result: unknown[] = [];
+  for (let i = 0; i < count; i++) {
+    result.push(list[i]);
   }
   return result;
 }

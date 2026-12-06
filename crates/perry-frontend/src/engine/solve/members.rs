@@ -381,15 +381,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let receiver = self.types.strip_nullish(obj_ty).0;
         if receiver == Ty::DYNAMIC {
-            match self.types.kind(idx_ty) {
-                TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 | TyKind::Integer(_) => {}
-                TyKind::Literal(name) => {
-                    let name = name.get(self.ctx);
-                    self.read_builtins(s.inst, |view| view.name == name.as_str());
-                }
-                // Any other key can name any built-in function.
-                _ => self.read_builtins(s.inst, |_| true),
-            }
+            self.read_key(s.inst, idx_ty);
         }
         if self.boxed_members(receiver)
             || receiver == Ty::OPEN && self.dict_cell(obj_def)
@@ -596,6 +588,94 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    /// Records that `reader` reads the built-in function a key of type `key` names: none for a
+    /// number, the one a string literal names, and any for another key.
+    fn read_key(&mut self, reader: InstanceId, key: Ty) {
+        match self.types.kind(key) {
+            _ if self.is_index(key) => {}
+            TyKind::Literal(name) => {
+                let name = name.get(self.ctx);
+                self.read_builtins(reader, |view| view.name == name.as_str());
+            }
+            _ => self.read_builtins(reader, |_| true),
+        }
+    }
+
+    fn is_index(&self, key: Ty) -> bool {
+        matches!(
+            self.types.kind(key),
+            TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 | TyKind::Integer(_)
+        )
+    }
+
+    /// `receiver[key] = value`. A key that is not an index can name a conversion method.
+    pub(super) fn write_member(&mut self, receiver: Ty, key: Ty, value: Ty) -> Result<()> {
+        self.write_cell_indexed(receiver, key, value);
+        if self.is_index(key) {
+            return Ok(());
+        }
+        self.place(value)
+    }
+
+    /// `Object.fromEntries(entries)`: a `Record<string, V>` for an array of `[key, V]` pairs.
+    /// Its keys are arbitrary, so it stores a dynamic value as a property does.
+    pub(super) fn eval_from_entries(
+        &mut self,
+        s: &mut EvalState<'h>,
+        entries: &'h Expr,
+    ) -> Result<Ty> {
+        self.place(Ty::DYNAMIC)?;
+        let ent_ty = self.eval_expr(s, entries)?;
+        if ent_ty == Ty::BOTTOM {
+            return Ok(Ty::BOTTOM);
+        }
+        let stripped = self.types.strip_nullish(ent_ty).0;
+        if let TyKind::Array(inner) = self.types.kind(stripped)
+            && let TyKind::Tuple(span) = self.types.kind(inner)
+            && let [_, val] = self.types.ty_slice(span)
+        {
+            let val = *val;
+            return Ok(self.types.generic(
+                shapes::TypeName::new(self.ctx, "Record".into()),
+                &[Ty::STRING, val],
+            ));
+        }
+        Ok(Ty::OPEN)
+    }
+
+    /// `key in object` and `Object.hasOwn(object, key)` observe whether a built-in function is
+    /// installed on what `object` reaches, so they read the name as a property read does.
+    pub(super) fn eval_presence(
+        &mut self,
+        s: &mut EvalState<'h>,
+        object: &'h Expr,
+        key: &'h Expr,
+    ) -> Result<Ty> {
+        let object = self.eval_expr(s, object)?;
+        self.reach_homes(object);
+        let key = self.eval_expr(s, key)?;
+        self.read_key(s.inst, key);
+        Ok(Ty::BOOLEAN)
+    }
+
+    pub(super) fn eval_delete(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        target: &'h Expr,
+    ) -> Result<Ty> {
+        if let Some((object, key)) = hir_compat::member(target) {
+            let obj_ty = self.eval_expr(s, object)?;
+            if let hir_compat::MemberKey::Computed(index, _) = key {
+                self.eval_expr(s, index)?;
+            }
+            self.sparse_writes |= self.type_may_be_array(obj_ty);
+        } else {
+            self.eval_children(s, expr, None)?;
+        }
+        Ok(Ty::BOOLEAN)
+    }
+
     /// Records that a value reaches `home` and that the runtime reads each of its built-in
     /// functions: the iteration protocol calls a generator's methods without naming them.
     pub(super) fn read_home(&mut self, reader: InstanceId, home: Home) {
@@ -606,12 +686,27 @@ impl<'h, 'a> Solver<'h, 'a> {
         );
     }
 
-    /// A property descriptor carries the value of any property, so reading one reads every name.
-    pub(super) fn read_reflectively(&mut self, reader: InstanceId, op: perry_mir::Intrinsic) {
-        use perry_mir::Intrinsic::{JsonDescriptor, JsonDescriptors};
-        if matches!(op, JsonDescriptor | JsonDescriptors) {
-            self.read_builtins(reader, |_| true);
+    /// A property descriptor carries the value of any property, and a key list or a key test of
+    /// any key shows which built-in functions are installed, so `op` reads every name. An
+    /// installed descriptor or prototype stores any value where conversions look.
+    pub(super) fn observe_reflectively(
+        &mut self,
+        reader: InstanceId,
+        op: perry_mir::Intrinsic,
+    ) -> Result<()> {
+        use perry_mir::Intrinsic::{
+            JsonCreate, JsonDefineProperties, JsonDefineProperty, JsonDescriptor, JsonDescriptors,
+            JsonHasProperty, JsonNames, JsonOwnKeys, JsonSetPrototype, JsonSymbols,
+        };
+        match op {
+            JsonDescriptor | JsonDescriptors | JsonOwnKeys | JsonNames | JsonSymbols
+            | JsonHasProperty => self.read_builtins(reader, |_| true),
+            JsonDefineProperty | JsonDefineProperties | JsonCreate | JsonSetPrototype => {
+                self.place(Ty::DYNAMIC)?;
+            }
+            _ => {}
         }
+        Ok(())
     }
 
     /// `value instanceof C`: lowering tests a built-in class by its name and reads the binding

@@ -378,7 +378,8 @@ fn primitive_number(value: Json) -> Option<f64> {
     })
 }
 
-/// ECMAScript ToNumber of a JSON value; an object converts through its built-in methods.
+/// ECMAScript ToNumber of a JSON value, which rejects a BigInt; an object converts through its
+/// built-in methods.
 /// # Safety
 /// `value` must be a JSON node or null.
 #[unsafe(no_mangle)]
@@ -387,7 +388,8 @@ pub(crate) unsafe extern "C" fn std_json_to_number(value: *mut u8) -> f64 {
         return number;
     }
     if tag(value) == BIGINT {
-        return unsafe { crate::integers::std_bigint_to_number(pointer(value, 8).cast()) };
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::BigIntToNumber));
+        return 0.0;
     }
     if is_object(value) {
         // ToPrimitive with the number hint: the built-in `valueOf` of an object other than a
@@ -401,6 +403,17 @@ pub(crate) unsafe extern "C" fn std_json_to_number(value: *mut u8) -> f64 {
     }
     perry_rt_sys::raise_static!(TYPE_ERROR, "JSON value is not a number");
     0.0
+}
+
+/// `Number(value)` of a JSON value: ToNumber, except that a BigInt converts to a number.
+/// # Safety
+/// `value` must be a JSON node or null.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn std_json_number_call(value: *mut u8) -> f64 {
+    if tag(value) == BIGINT {
+        return unsafe { crate::integers::std_bigint_to_number(pointer(value, 8).cast()) };
+    }
+    unsafe { std_json_to_number(value) }
 }
 
 /// ECMAScript ToNumber, which rejects a BigInt, as a typed array element or a typed array

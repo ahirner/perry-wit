@@ -170,6 +170,26 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    /// Records the objects whose built-in functions a value of type `ty` reaches through its
+    /// prototype chain, leaving an object static: a key test reads none of its properties.
+    /// Lowering boxes a function value, which needs its dispatcher arm.
+    pub(super) fn reach_homes(&mut self, ty: Ty) {
+        for alternative in self.types.alternatives(&ty).to_vec() {
+            match self.types.kind(alternative) {
+                TyKind::Func(_) | TyKind::ClassConstructor(_) => self.make_dynamic(alternative),
+                TyKind::Named(name) => {
+                    self.facts.homes.insert(Homes::instance(name.get(self.ctx)));
+                }
+                TyKind::ClassInst(id) => {
+                    if let Some(parent) = self.class_insts[id].parent {
+                        self.reach_homes(self.class_insts[parent].ty);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub(super) fn record_operand_use(&mut self, inst_id: InstanceId, expr: &Expr, c: OperandUse) {
         if let Some(site) = self.index.expressions.index(expr) {
             self.inst_sites[inst_id]

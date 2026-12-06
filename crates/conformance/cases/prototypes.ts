@@ -356,3 +356,14 @@ console.log("byte-subclass", pair instanceof Uint8Array, pair instanceof Bytes, 
   console.log("dynamic-builtins", list.length, typeof list["join"], text[code](1), typeof holder.nested[0][0],
     holder.nested[0][0](), finite.value(1), when instanceof Date);
 }
+
+// Whether a built-in function is installed shows through `in`, `Object.hasOwn` and key lists, and
+// `Reflect.apply` and `Function.prototype.apply` read an array-like argument list by index.
+{
+  const increment: any = (x: number) => x + 1;
+  const list: any = { 0: 7, length: 1 };
+  const name: any = JSON.parse("\"isFinite\"");
+  const number: any = Number;
+  console.log("builtin-presence", Reflect.apply(increment, null, list), increment.apply(null, list), name in number,
+    Object.hasOwn(number, name), Reflect.ownKeys(number).includes(name), "toJSON" in new Date(0));
+}

@@ -258,6 +258,8 @@ struct Solver<'h, 'a> {
     sparse_writes: bool,
     /// The runtime functions' instances, once the program boxes a function value.
     runtime: Runtimes<InstanceId>,
+    /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
+    places_dynamic: bool,
 }
 
 pub(crate) fn attach_inst_chain(
@@ -368,6 +370,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             next_func_id: index.max_func_id.saturating_add(1),
             sparse_writes: false,
             runtime: Runtimes::default(),
+            places_dynamic: false,
         }
     }
 

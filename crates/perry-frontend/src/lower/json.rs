@@ -81,7 +81,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             (Intrinsic::JsonString, &[value]) => {
                 return self.display_as(ctx, value, super::coerce::DisplayMode::StringCall);
             }
-            (Intrinsic::JsonToNumber, &[value]) => {
+            (Intrinsic::JsonToNumber | Intrinsic::JsonNumberCall, &[value]) => {
                 let primitive = self.primitive_operand(ctx, value, "number")?;
                 return Ok(self.intrinsic(ctx, op, vec![primitive]));
             }

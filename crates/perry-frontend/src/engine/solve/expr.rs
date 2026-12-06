@@ -233,7 +233,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             };
             let ty = self.eval_expr(s, value)?;
-            self.write_cell_indexed(receiver, key_type, ty);
+            self.write_member(receiver, key_type, ty)?;
             if receiver == Ty::DYNAMIC
                 || self.dict_cell(receiver) && self.resolve_cell_read(s.inst, receiver) == Ty::OPEN
                 || self.empty_record(receiver)
@@ -799,24 +799,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }),
                 )
             }
-            Expr::ObjectFromEntries(entries) => {
-                let ent_ty = self.eval_expr(s, entries)?;
-                if ent_ty == Ty::BOTTOM {
-                    return Ok(Ty::BOTTOM);
-                }
-                let stripped = self.types.strip_nullish(ent_ty).0;
-                if let TyKind::Array(inner) = self.types.kind(stripped)
-                    && let TyKind::Tuple(span) = self.types.kind(inner)
-                    && let [_, val] = self.types.ty_slice(span)
-                {
-                    let val = *val;
-                    return Ok(self.types.generic(
-                        shapes::TypeName::new(self.ctx, "Record".into()),
-                        &[Ty::STRING, val],
-                    ));
-                }
-                Ok(Ty::OPEN)
-            }
+            Expr::ObjectFromEntries(entries) => self.eval_from_entries(s, entries),
             Expr::CryptoRandomFillSync {
                 buffer,
                 offset,
@@ -952,18 +935,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 Ok(Ty::NUMBER)
             }
-            Expr::Delete(target) => {
-                if let Some((object, key)) = hir_compat::member(target) {
-                    let obj_ty = self.eval_expr(s, object)?;
-                    if let hir_compat::MemberKey::Computed(index, _) = key {
-                        self.eval_expr(s, index)?;
-                    }
-                    self.sparse_writes |= self.type_may_be_array(obj_ty);
-                } else {
-                    self.eval_children(s, expr, None)?;
-                }
-                Ok(Ty::BOOLEAN)
+            Expr::Delete(target) => self.eval_delete(s, expr, target),
+            Expr::In {
+                property: key,
+                object,
             }
+            | Expr::ObjectHasOwn(object, key) => self.eval_presence(s, object, key),
             Expr::Update { id, .. } => {
                 s.guards.assign(*id);
                 if let Some(lidx) = self.index.local_idx(*id) {
@@ -995,7 +972,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     ));
                 }
                 if let Some((op, inputs)) = builtins::hir_intrinsic(expr, false) {
-                    self.read_reflectively(s.inst, op);
+                    self.observe_reflectively(s.inst, op)?;
                     if op == perry_mir::Intrinsic::JsonDefineProperty {
                         let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
                         self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));

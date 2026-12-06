@@ -182,17 +182,34 @@ impl<'s> FunctionBuilder<'s, '_> {
         })
     }
 
-    /// `Number(value)`.
-    pub(super) fn number_coerce(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
+    /// `Number(value)` with `conversion` `JsonNumberCall`, or ToNumber, which `isNaN` and
+    /// `isFinite` take, with `JsonToNumber`: ToNumber throws for a BigInt that `Number` converts.
+    pub(super) fn number_coerce(
+        &mut self,
+        ctx: &mut Context,
+        expr: &'s Expr,
+        conversion: Intrinsic,
+    ) -> Result<Value> {
         let value = self.expression(ctx, expr)?;
-        let value = self.arithmetic(ctx, value)?;
+        let value = match self.json_operand(ctx, value) {
+            Some(json) => self.guest_intrinsic(ctx, conversion, vec![json])?,
+            None => self.arithmetic(ctx, value)?,
+        };
         let value = self.boolean_number(ctx, value)?;
         ensure_unsupported!(
             kind(ctx, value)? != Kind::ValueUnion,
             "narrow the value union before numeric conversion"
         );
         Ok(match kind(ctx, value)? {
-            Kind::BigInt => self.intrinsic(ctx, Intrinsic::BigIntToNumber, vec![value]),
+            Kind::BigInt if conversion == Intrinsic::JsonNumberCall => {
+                self.intrinsic(ctx, Intrinsic::BigIntToNumber, vec![value])
+            }
+            Kind::BigInt => {
+                bail_diag!(
+                    codes::TYPE_MISMATCH,
+                    "ToNumber of a BigInt throws a TypeError"
+                )
+            }
             Kind::String => self.intrinsic(ctx, Intrinsic::StringToNumber, vec![value]),
             Kind::Number => value,
             _ => {

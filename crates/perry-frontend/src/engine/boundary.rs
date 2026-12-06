@@ -179,7 +179,7 @@ macro_rules! builtins {
     };
 }
 const BUILTINS: &[Builtin] = builtins! {
-    Global, Name("Number"), 1, false, Op(JsonToNumber, DefaultString);
+    Global, Name("Number"), 1, false, Op(JsonNumberCall, DefaultString);
     Global, Name("String"), 1, false, Op(JsonString, DefaultString);
     Global, Name("Error"), 1, true, Op(JsonNewError, ErrorOptions);
     Global, Name("Object"), 1, true, Op(JsonToObject, First);

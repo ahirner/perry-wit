@@ -21,10 +21,12 @@ pub(crate) enum Runtime {
     Stringify,
     /// `bytes(source, offset, length)`, `new Uint8Array`.
     Bytes,
+    /// `argumentList(list)`, CreateListFromArrayLike.
+    ArgumentList,
 }
 
 impl Runtime {
-    const ALL: [Self; 8] = [
+    const ALL: [Self; 9] = [
         Self::ToPrimitive,
         Self::Join,
         Self::DefineProperty,
@@ -33,6 +35,7 @@ impl Runtime {
         Self::Assign,
         Self::Stringify,
         Self::Bytes,
+        Self::ArgumentList,
     ];
 
     /// The function's name in `runtime.ts` and its parameter count.
@@ -46,6 +49,7 @@ impl Runtime {
             Self::Assign => ("assign", 2),
             Self::Stringify => ("stringify", 2),
             Self::Bytes => ("bytes", 3),
+            Self::ArgumentList => ("argumentList", 1),
         }
     }
 }
@@ -72,7 +76,8 @@ impl<T: Copy> Runtimes<T> {
 
 impl Solver<'_, '_> {
     /// Instantiate the runtime functions with dynamic arguments once the program boxes its
-    /// first guest function: from then on a dynamic value can reach guest code. An instance
+    /// first guest function, or a built-in one once it stores dynamic values where conversions
+    /// look ([Self::place]): from then on a conversion can reach a function value. An instance
     /// has no caller, so it stays live; code generation drops the ones no code calls.
     pub(super) fn request_runtime(&mut self) -> Result<()> {
         if self.runtime.get(Runtime::ToPrimitive).is_some() {
@@ -96,5 +101,22 @@ impl Solver<'_, '_> {
             *slot = Some(instance);
         }
         Ok(())
+    }
+
+    /// Records that the program stores a value of type `value` in a property, a descriptor or a
+    /// prototype, where a getter, a `toJSON` or a conversion method is looked up. A dynamic value
+    /// can be a boxed built-in function, so from then on boxed built-ins need the runtime too.
+    /// Without such a store a built-in function stays on its home, whose conversions are native;
+    /// a copy (`{ ...value }`, `Object.assign`) moves only stored values or the fields of a
+    /// descriptor, which a conversion looks up only once installed.
+    pub(super) fn place(&mut self, value: Ty) -> Result<()> {
+        if self.places_dynamic || !self.types.alternatives(&value).contains(&Ty::DYNAMIC) {
+            return Ok(());
+        }
+        self.places_dynamic = true;
+        if self.boxed.is_empty() {
+            return Ok(());
+        }
+        self.request_runtime()
     }
 }

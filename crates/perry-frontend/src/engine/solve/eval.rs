@@ -68,6 +68,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 })?;
                 let ty = self.eval_expr(&mut s, init)?;
                 let ty = self.escaping_type(inst_id, ty);
+                self.place(ty)?;
                 let dest = self.write_class_field(inst_id, id, loc, init, ty);
                 self.record_coercion(inst_id, init, ty, dest);
             }

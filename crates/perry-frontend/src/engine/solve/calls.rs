@@ -1,5 +1,6 @@
 //! Call, method and constructor resolution.
 use super::*;
+use crate::engine::boundary::{BoxedBuiltin, Builtin};
 use crate::engine::types::WitView;
 
 #[derive(Clone, Copy)]
@@ -46,6 +47,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let ty = self.eval_expr(s, expr)?;
             self.invalidate_conservative_cell(ty);
             let ty = self.escaping_type(s.inst, ty);
+            self.place(ty)?;
             self.site_mut(s.inst, expr)?.erased = self
                 .types
                 .is_zero_sized_func(ty, &self.index.capture_free_templates);
@@ -383,6 +385,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(op) = hir_compat::LiteralOp::of(name) {
                 use hir_compat::LiteralOp::*;
                 self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
+                if matches!(op, Data | Accessor | Prototype) {
+                    for &ty in arg_tys.iter().skip(1) {
+                        self.place(ty)?;
+                    }
+                }
                 if matches!(op, Data | Accessor | Spread | Prototype)
                     && let Some(Expr::LocalGet(id)) = args.first()
                     && let Some(local) = self.index.local_idx(*id)
@@ -584,8 +591,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.facts
             .homes
             .insert(Homes::of(&[Home::FunctionPrototype]));
-        // A boxed guest function can reach dynamic values as a getter or a method.
-        if !matches!(view.kind, TemplateKind::Builtin(_)) {
+        // A built-in function that tests or lists keys can be called with any key.
+        if let TemplateKind::Builtin(Builtin {
+            action: BoxedBuiltin::Intrinsic(op, _),
+            ..
+        }) = view.kind
+        {
+            self.observe_reflectively(caller, *op)?;
+        }
+        // A boxed guest function can reach dynamic values as a getter or a method, a built-in
+        // one once the program stores dynamic values where conversions look (see [Self::place]).
+        if !matches!(view.kind, TemplateKind::Builtin(_)) || self.places_dynamic {
             self.request_runtime()?;
         }
         Ok(index)
