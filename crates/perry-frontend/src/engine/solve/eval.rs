@@ -166,7 +166,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.write_loc(loc, value);
         } else {
             s.local_changed |= self.facts.join(self.types, loc, value);
-            self.absorb_functions(loc, value);
+            self.absorb(loc, value);
         }
         Ok(())
     }
@@ -577,7 +577,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             Stmt::Throw(e) => {
-                self.eval_expr(s, e)?;
+                // A caught value is dynamic.
+                let thrown = self.eval_expr(s, e)?;
+                self.make_dynamic(thrown);
                 return Ok(0);
             }
             Stmt::Break => return Ok(BREAK),

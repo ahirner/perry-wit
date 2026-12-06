@@ -762,6 +762,7 @@ world boundary {
     export value: func(text: string) -> string;
     export kind: func(text: string) -> string;
     export view: func(count: u32) -> list<u8>;
+    export pair: func(text: string) -> tuple<list<u8>, string>;
 }
 "#
     );
@@ -782,6 +783,7 @@ export function view(count: number) { const bytes: any = new Uint8Array(count); 
 // A wholly dynamic result converts its `list<u8>` parts in records, lists and options.
 export function packet(text: string) { return JSON.parse(text); }
 export function maybe(text: string) { return JSON.parse(text); }
+export function pair(text: string) { return JSON.parse(text); }
 // `null`, `undefined` and a missing property are the absent option value.
 export function label(text: string) { return JSON.parse(text).label; }
 export function named(text: string) { return JSON.parse(text); }
@@ -836,6 +838,7 @@ export function decode(text: string) {
         &packet,
     )?;
     component.check("maybe", ("[6]",), &Some(vec![6u8]))?;
+    component.check("pair", (r#"[[1,2],"x"]"#,), &(vec![1u8, 2], "x".to_owned()))?;
     component.check("maybe", ("null",), &None::<Vec<u8>>)?;
     component.check("label", (r#"{"label":"é"}"#,), &Some("é".to_owned()))?;
     for absent in ["{}", r#"{"label":null}"#] {

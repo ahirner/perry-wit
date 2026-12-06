@@ -3,6 +3,19 @@ use super::{Ty, TyKind, TypeTable};
 use crate::shapes;
 use pliron::context::Context;
 
+impl Ty {
+    /// The type a `typeof` guard with the primitive `tag` proves for a dynamic read; another
+    /// type stays as it is.
+    pub(crate) fn guarded(self, tag: Option<&str>) -> Ty {
+        match (self, tag) {
+            (Ty::DYNAMIC, Some("string")) => Ty::STRING,
+            (Ty::DYNAMIC, Some("number")) => Ty::NUMBER,
+            (Ty::DYNAMIC, Some("boolean")) => Ty::BOOLEAN,
+            _ => self,
+        }
+    }
+}
+
 impl TypeTable {
     pub(crate) fn number_literal(&mut self, n: f64) -> Ty {
         self.intern_kind(TyKind::NumberLiteral(n.to_bits()))

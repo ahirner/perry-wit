@@ -16,7 +16,7 @@ mod promises;
 mod runtime;
 mod writes;
 use super::BitSet;
-use super::boundary::{GenericOwner, LocalFlags, ModuleIndex, TemplateKind};
+use super::boundary::{GenericOwner, Home, Homes, LocalFlags, ModuleIndex, TemplateKind};
 use super::builtins::{self, MethodResultArgs};
 use super::types::{
     ActivationSpan, BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatchArmSpan,
@@ -248,6 +248,8 @@ struct Solver<'h, 'a> {
     collapsed_closures: BitSet,
 
     dict_reads: BitSet,
+    /// For each built-in function, the first instance that reads its name from a dynamic value.
+    builtin_readers: Vec<Option<InstanceId>>,
     class_insts: IdxVec<ClassInstId, ClassInst>,
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
     type_bindings: IdxVec<InstanceId, Box<[TypeScope]>>,
@@ -317,6 +319,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(template) = class.identity_template() {
                 facts.dynamic.insert(template.index());
             }
+            // The class reaches the homes of the class it extends, which an expression can choose
+            // at run time.
+            let declaration = class.declaration;
+            facts
+                .homes
+                .insert(match declaration.extends_name.as_deref() {
+                    Some(name) => Homes::binding(name),
+                    None if declaration.extends_expr.is_some() => Homes::ALL,
+                    None => Homes::default(),
+                });
         }
         Self {
             resources: Default::default(),
@@ -348,6 +360,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             collapsed_closures: BitSet::default(),
 
             dict_reads: BitSet::default(),
+            builtin_readers: vec![None; index.builtins().count()],
             class_insts: IdxVec::default(),
             class_index: HashMap::with_capacity(16),
             type_bindings: IdxVec::default(),
@@ -402,12 +415,14 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn write_loc(&mut self, loc: LocId, value: Ty) {
         self.facts.write(self.types, loc, value);
-        self.absorb_functions(loc, value);
+        self.absorb(loc, value);
     }
 
-    /// A function written into a dynamic location becomes a dynamic object.
-    pub(super) fn absorb_functions(&mut self, loc: LocId, value: Ty) {
-        if self.facts[loc] == Ty::DYNAMIC && self.types.has_func(value) {
+    /// A value written into a dynamic location, or into a cell or class field that a dynamic value
+    /// reaches, becomes dynamic.
+    pub(super) fn absorb(&mut self, loc: LocId, value: Ty) {
+        let (root, stored) = self.facts.resolve(loc);
+        if stored == Ty::DYNAMIC || self.facts.escaped.contains(root.index()) {
             self.make_dynamic(value);
         }
     }
@@ -584,6 +599,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.evaluate_instance(inst_id)?;
                 }
             }
+            self.activate_builtins()?;
             for reader in self.subscriptions.affected(&self.facts.dirty) {
                 if !self.inst_superseded.contains(reader.index())
                     && self.queued.insert(reader.index())

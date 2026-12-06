@@ -69,7 +69,7 @@ static REGISTRY: AtomicPtr<u8> = AtomicPtr::new(null_mut());
 /// The class name of `value`. Not inlined: each inlined copy of its name table lands in the
 /// data section, which every program copies whole.
 #[inline(never)]
-fn brand(value: Json) -> &'static [u8] {
+pub(super) fn brand(value: Json) -> &'static [u8] {
     unsafe {
         match word(value, 0) {
             VIEW => match word(pointer(value, 12), 0) {
@@ -153,11 +153,10 @@ pub(crate) unsafe extern "C" fn std_json_install_builtin(
 ) {
     let home = unsafe { crate::runtime::bytes(home) };
     let object = if home.is_empty() {
-        if unsafe { word(value, function::CONSTRUCTIBLE) } != 0 {
-            let proto = builtin_prototype(string_bytes(name));
-            std_json_define(value, keys::PROTOTYPE.node(), proto, null_mut(), PERMANENT);
-            put_member(proto, keys::CONSTRUCTOR.node(), value, 0);
-        }
+        // A global function is a class whose prototype exists even where `new` is unsupported.
+        let proto = builtin_prototype(string_bytes(name));
+        std_json_define(value, keys::PROTOTYPE.node(), proto, null_mut(), PERMANENT);
+        put_member(proto, keys::CONSTRUCTOR.node(), value, 0);
         global
     } else if let Some(name) = home.strip_suffix(b".prototype") {
         builtin_prototype(name)

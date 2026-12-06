@@ -18,8 +18,8 @@ mod calls;
 mod classes;
 mod dispose;
 pub(crate) use calls::{
-    Delegate, LiteralOp, MemberKey, RuntimeCall, call_arguments, class_receiver, global_receiver,
-    map_group_by, member, member_assignment, runtime_call,
+    Delegate, LiteralOp, MemberKey, RuntimeCall, call_arguments, class_receiver, global_name,
+    global_receiver, map_group_by, member, member_assignment, runtime_call,
 };
 pub(crate) use classes::{
     ClassOp, class_op, direct_constructor, private_field, super_arguments, super_method,

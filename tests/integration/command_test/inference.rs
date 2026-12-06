@@ -297,6 +297,17 @@ console.log(new Mode("b").mode, late.n);
 "#,
             "b 3\n",
         ),
+        (
+            "unknown_parameters_share_one_dynamic_instance",
+            r#"
+function show(x: unknown): string { return typeof x + ":" + JSON.stringify(x); }
+function count(items: unknown[]): number { items.push(1); return items.length; }
+const empty = [];
+console.log(show({ a: 1 }), show([1, 2]), show("s"), show(3), show({ f: () => 1 }));
+console.log(count([]), count(empty), count(empty), empty.length);
+"#,
+            "object:{\"a\":1} object:[1,2] string:\"s\" number:3 object:{}\n1 1 2 2\n",
+        ),
         ("deep_call_chain_300", chain.as_str(), "301\n"),
         ("async_dispatch", &dispatch, "600\n"),
         ("fallthrough_switch", &switch, "600 2 0\n"),

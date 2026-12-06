@@ -19,10 +19,12 @@ pub(crate) enum Runtime {
     Assign,
     /// `stringify(value, replacer)`, JSON.stringify.
     Stringify,
+    /// `bytes(source, offset, length)`, `new Uint8Array`.
+    Bytes,
 }
 
 impl Runtime {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::ToPrimitive,
         Self::Join,
         Self::DefineProperty,
@@ -30,6 +32,7 @@ impl Runtime {
         Self::Create,
         Self::Assign,
         Self::Stringify,
+        Self::Bytes,
     ];
 
     /// The function's name in `runtime.ts` and its parameter count.
@@ -42,6 +45,7 @@ impl Runtime {
             Self::Create => ("create", 2),
             Self::Assign => ("assign", 2),
             Self::Stringify => ("stringify", 2),
+            Self::Bytes => ("bytes", 3),
         }
     }
 }

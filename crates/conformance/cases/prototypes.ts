@@ -301,3 +301,58 @@ console.log("byte-subclass", pair instanceof Uint8Array, pair instanceof Bytes, 
   console.log("descriptor-errors", show(() => Object.defineProperties(primitive, {})));
   console.log("descriptor-errors", show(() => Object.defineProperties({}, { a: primitive })));
 }
+
+// Object.defineProperties takes symbol keys and checks each key's enumerability when it reaches
+// it, and Object.assign writes a string source's characters through setters.
+{
+  const tag = Symbol("tag");
+  const symbolic: any = JSON.parse("{}");
+  symbolic[tag] = { value: 7 };
+  const symbolTarget: any = Object.defineProperties({}, symbolic);
+  const late: any = {
+    get a() { Object.defineProperty(this, "b", { enumerable: false }); return { value: 1 }; },
+    b: { value: 2 },
+  };
+  const lateTarget: any = Object.defineProperties({}, late);
+  let calls = 0;
+  const setter: any = {};
+  Object.defineProperty(setter, "0", { set(text: string) { calls += text.length; } });
+  Object.assign(setter, "x");
+  console.log("define-properties-keys", symbolTarget[tag], lateTarget.a, typeof lateTarget.b, calls);
+}
+
+// Conversions call Symbol.toPrimitive first, String converts a symbol, join reads the length
+// before it converts the separator, and builtin methods reached through a dynamic value are
+// Node's.
+{
+  const exotic: any = {
+    [Symbol.toPrimitive](hint: string) { return "symbol:" + hint; },
+    toString() { return "str"; },
+    valueOf() { return 12; },
+  };
+  const symbol: any = Symbol("x");
+  const growing: any = JSON.parse("[1,2]");
+  const separator: any = { toString() { growing.push(3); return "|"; } };
+  const holder: any = JSON.parse("{}");
+  holder.when = new Date(5);
+  holder.bytes = new Uint8Array([1, 2]);
+  console.log("to-primitive-order", String(exotic), exotic + 1, String(symbol), growing.join(separator),
+    holder.when - 1, JSON.stringify(holder.when), String(holder.bytes), holder.bytes.join("-"),
+    holder.bytes.toString === Array.prototype.toString);
+}
+
+// A dynamic value's built-in methods are found by computed key and through a descriptor, and a
+// function in a nested array of a dynamic object stays callable.
+{
+  const list: any = JSON.parse("[1]");
+  const text: any = JSON.parse("\"ab\"");
+  const method: string = JSON.parse("\"push\"");
+  const code = "charCodeAt";
+  list[method](2);
+  const holder: any = JSON.parse("{}");
+  holder.nested = [[() => 4]];
+  const finite: any = Object.getOwnPropertyDescriptor(Number, "isFinite");
+  const when: any = JSON.parse("1");
+  console.log("dynamic-builtins", list.length, typeof list["join"], text[code](1), typeof holder.nested[0][0],
+    holder.nested[0][0](), finite.value(1), when instanceof Date);
+}

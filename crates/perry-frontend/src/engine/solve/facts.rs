@@ -29,6 +29,11 @@ pub(super) struct Facts {
     pub(super) dynamic: BitSet,
     declared: BitSet,
     pub(super) self_nested: BitSet,
+    /// Roots of the cells and class fields that a dynamic value reaches: a value written into
+    /// one later becomes dynamic too.
+    pub(super) escaped: BitSet,
+    /// The objects holding built-in functions that dynamic values reach.
+    pub(super) homes: Homes,
 }
 
 pub(super) struct ResolvedFacts {
@@ -47,6 +52,13 @@ impl Facts {
         Self {
             values,
             parents,
+            // Every object reaches `Object.prototype`, and the runtime makes arrays and strings
+            // from dynamic values, as `JSON.parse` and string concatenation do.
+            homes: Homes::of(&[
+                Home::ObjectPrototype,
+                Home::ArrayPrototype,
+                Home::StringPrototype,
+            ]),
             ..Self::default()
         }
     }

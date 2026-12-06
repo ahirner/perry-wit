@@ -235,7 +235,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::BigInt(text) => self.bigint_literal(ctx, text)?,
             Expr::BigIntCoerce(expr) => self.bigint_coerce(ctx, expr)?,
             Expr::NumberCoerce(expr) => self.number_coerce(ctx, expr)?,
-            Expr::StringCoerce(expr) | Expr::TemplateStringCoerce(expr) => {
+            Expr::StringCoerce(expr) => {
+                let value = self.expression(ctx, expr)?;
+                self.display_as(ctx, value, coerce::DisplayMode::StringCall)?
+            }
+            Expr::TemplateStringCoerce(expr) => {
                 let value = self.expression(ctx, expr)?;
                 self.display(ctx, value)?
             }
@@ -244,6 +248,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.intern_symbol(ctx, name, true)?
             }
             Expr::WellKnownSymbol(name) => self.well_known_symbol(ctx, name)?,
+            Expr::ReflectApply {
+                func,
+                this_arg,
+                args,
+            } => self.reflect_apply(ctx, func, this_arg, args)?,
             Expr::GetIterator(input) => {
                 let object = self.dynamic_operand(ctx, input)?;
                 let key = self.well_known_symbol(ctx, "iterator")?;

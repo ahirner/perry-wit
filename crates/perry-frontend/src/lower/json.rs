@@ -4,6 +4,20 @@ use crate::engine::solve::Runtime;
 use perry_hir::ir::ObjectPart;
 use perry_mir::JsonSchema;
 
+/// Whether every value of `ty` is a number, a string, a boolean or absent. Such a value has no
+/// getter, `toJSON` or conversion method. An object of a record, array or date type can gain
+/// them through a dynamic alias, which shares its storage.
+fn primitive_type(ctx: &Context, ty: TypeHandle) -> bool {
+    perry_mir::nested_types(ctx, [ty]).all(|ty| {
+        let definition = ty.deref(ctx);
+        definition
+            .downcast_ref::<pliron::builtin::types::IntegerType>()
+            .is_some_and(|integer| integer.width() < 64)
+            || definition.is::<perry_mir::OptionalType>()
+            || matches!(Kind::of(ctx, ty), Some(Kind::Number | Kind::String))
+    })
+}
+
 /// Accepted deviation: JSON revivers and indentation are diagnosed at compile time.
 pub(super) const JSON_CALLBACKS: &str = "JSON revivers and indentation are not supported (accepted profile): parse into a typed shape and transform it in code";
 
@@ -14,10 +28,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.json_text(ctx, value)
     }
 
-    /// The JSON text of `value`. Once the program has function values, a value that can hold
-    /// one can have getters and `toJSON` methods, so the runtime module serializes it.
+    /// The JSON text of `value`. Once the program has function values, an object can have
+    /// getters and `toJSON` methods, so the runtime module serializes it.
     pub(super) fn json_text(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        let text = if self.plain_data(ctx, value.get_type(ctx)) {
+        let text = if primitive_type(ctx, value.get_type(ctx)) {
             None
         } else {
             let undefined = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
@@ -28,24 +42,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let ty = perry_mir::SignatureType::OptString.canonical(ctx);
         self.fit(ctx, text, ty)
-    }
-
-    /// Whether `ty` holds only numbers, strings, booleans, dates, and arrays, tuples and object
-    /// literals of them. Such a value has no getter or `toJSON` method to call.
-    fn plain_data(&self, ctx: &Context, ty: TypeHandle) -> bool {
-        perry_mir::nested_types(ctx, [ty]).all(|ty| {
-            let definition = ty.deref(ctx);
-            if let Some(record) = definition.downcast_ref::<RecordType>() {
-                return matches!(record.kind(), RecordKind::Object | RecordKind::Tuple)
-                    && !self.shapes.class_records.contains_key(&ty);
-            }
-            definition.is::<pliron::builtin::types::IntegerType>()
-                || definition.is::<perry_mir::OptionalType>()
-                || matches!(
-                    Kind::of(ctx, ty),
-                    Some(Kind::Number | Kind::String | Kind::Date | Kind::Array)
-                )
-        })
     }
 
     /// The result of runtime `function` with `arguments` as dynamic values: `None` in the
@@ -80,29 +76,25 @@ impl<'s> FunctionBuilder<'s, '_> {
         op: Intrinsic,
         values: Vec<Value>,
     ) -> Result<Value> {
-        let function = match op {
+        let function = match (op, values.as_slice()) {
             // `String` and `Number` as function values.
-            Intrinsic::JsonDisplay | Intrinsic::JsonToNumber => {
-                let hint = if op == Intrinsic::JsonDisplay {
-                    "string"
-                } else {
-                    "number"
-                };
-                let mut values = values;
-                if let Some(first) = values.first_mut() {
-                    *first = self.primitive_operand(ctx, *first, hint)?;
-                }
-                return Ok(self.intrinsic(ctx, op, values));
+            (Intrinsic::JsonString, &[value]) => {
+                return self.display_as(ctx, value, super::coerce::DisplayMode::StringCall);
             }
-            Intrinsic::JsonDefineProperty => Runtime::DefineProperty,
-            Intrinsic::JsonDefineProperties => Runtime::DefineProperties,
-            Intrinsic::JsonCreate => Runtime::Create,
-            Intrinsic::JsonArrayJoin => Runtime::Join,
+            (Intrinsic::JsonToNumber, &[value]) => {
+                let primitive = self.primitive_operand(ctx, value, "number")?;
+                return Ok(self.intrinsic(ctx, op, vec![primitive]));
+            }
+            (Intrinsic::JsonDefineProperty, _) => Runtime::DefineProperty,
+            (Intrinsic::JsonDefineProperties, _) => Runtime::DefineProperties,
+            (Intrinsic::JsonCreate, _) => Runtime::Create,
+            (Intrinsic::JsonArrayJoin, _) => Runtime::Join,
+            (Intrinsic::JsonBytesNew, _) => Runtime::Bytes,
             _ => return Ok(self.intrinsic(ctx, op, values)),
         };
         if values
             .iter()
-            .all(|value| self.plain_data(ctx, value.get_type(ctx)))
+            .all(|value| primitive_type(ctx, value.get_type(ctx)))
         {
             return Ok(self.intrinsic(ctx, op, values));
         }

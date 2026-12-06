@@ -399,14 +399,17 @@ pub(crate) fn build_module<'r>(
     };
     // Module initialization of named built-in imports (`Writable` from `node:stream`) has
     // nothing to run (calls lower it to nothing); without other statements there is no main
-    // function.
-    let has_init = specialization.builtin_arms().next().is_some()
+    // function. Built-in function objects are installed for code that runs: top-level
+    // statements or exported functions.
+    let statements = bodies.init.iter().any(|statement| {
+        !matches!(statement, Stmt::Expr(Expr::Call { callee, .. })
+            if hir_compat::is_import_initializer(callee))
+    });
+    let entries = statements || exports.iter().any(|witness| witness.target.is_some());
+    let has_init = (entries && specialization.builtin_arms().next().is_some())
         || !specialization.resources.is_empty()
         || !bodies.static_fields.is_empty()
-        || bodies.init.iter().any(|statement| {
-            !matches!(statement, Stmt::Expr(Expr::Call { callee, .. })
-                if hir_compat::is_import_initializer(callee))
-        });
+        || statements;
     if has_init {
         // Without exported functions, the top-level statements (with top-level `await`) form
         // the body of a command's `wasi:cli/run`. With exported functions they initialize the

@@ -111,10 +111,63 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// Functions reachable through a dynamic value must be boxed at their definitions.
+    /// Values reachable through a dynamic value become dynamic: functions are boxed at their
+    /// definitions, cells and class fields make later writes dynamic (see [Self::absorb]), and
+    /// built-in values reach the homes of their methods.
     pub(super) fn make_dynamic(&mut self, ty: Ty) {
-        self.facts
-            .make_dynamic(self.types, self.index, &self.class_insts, ty);
+        let mut pending = vec![ty];
+        while let Some(ty) = pending.pop() {
+            for &alternative in self.types.alternatives(&ty) {
+                let kind = self.types.kind(alternative);
+                let template = match kind {
+                    // A dynamic read reaches every field, index value, element, tuple item and
+                    // type argument.
+                    TyKind::Object { .. }
+                    | TyKind::Array(_)
+                    | TyKind::Tuple(_)
+                    | TyKind::Promise(_)
+                    | TyKind::Generic { .. } => {
+                        pending.extend(self.types.children(kind));
+                        continue;
+                    }
+                    TyKind::Cell { loc, .. } => {
+                        let (root, stored) = self.facts.resolve(loc);
+                        if self.facts.escaped.insert(root.index()) {
+                            pending.push(stored);
+                        }
+                        continue;
+                    }
+                    TyKind::Named(name) => {
+                        self.facts.homes.insert(Homes::instance(name.get(self.ctx)));
+                        continue;
+                    }
+                    TyKind::Func(identity) => {
+                        self.facts.escape(self.index, identity);
+                        Some(identity.template)
+                    }
+                    TyKind::ClassInst(id) => {
+                        let instance = &self.class_insts[id];
+                        for &field in &self.field_locs[instance.field_locs] {
+                            let (root, stored) = self.facts.resolve(field);
+                            if self.facts.escaped.insert(root.index()) {
+                                pending.push(stored);
+                            }
+                        }
+                        if let Some(parent) = instance.parent {
+                            pending.push(self.class_insts[parent].ty);
+                        }
+                        self.index.class(instance.class).identity_template()
+                    }
+                    TyKind::ClassConstructor(id) => self.index.class(id).identity_template(),
+                    _ => continue,
+                };
+                if let Some(template) = template
+                    && self.facts.dynamic.insert(template.index())
+                {
+                    self.facts.mark(Fact::Dynamic(template));
+                }
+            }
+        }
     }
 
     pub(super) fn record_operand_use(&mut self, inst_id: InstanceId, expr: &Expr, c: OperandUse) {
@@ -291,37 +344,6 @@ impl Facts {
                 {
                     self.boxed_locals.insert(local.index());
                 }
-            }
-        }
-    }
-
-    fn make_dynamic(
-        &mut self,
-        types: &TypeTable,
-        index: &ModuleIndex<'_>,
-        classes: &IdxVec<ClassInstId, ClassInst>,
-        ty: Ty,
-    ) {
-        for &alternative in types.alternatives(&ty) {
-            let template = match types.kind(alternative) {
-                TyKind::Object { props, index: None } => {
-                    for field in types.object_slice(props) {
-                        self.make_dynamic(types, index, classes, field.ty);
-                    }
-                    continue;
-                }
-                TyKind::Func(identity) => {
-                    self.escape(index, identity);
-                    Some(identity.template)
-                }
-                TyKind::ClassInst(id) => index.class(classes[id].class).identity_template(),
-                TyKind::ClassConstructor(id) => index.class(id).identity_template(),
-                _ => continue,
-            };
-            if let Some(template) = template
-                && self.dynamic.insert(template.index())
-            {
-                self.mark(Fact::Dynamic(template));
             }
         }
     }

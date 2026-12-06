@@ -372,6 +372,37 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    /// The argument of a parameter annotated `unknown` or `unknown[]`, which holds a dynamic
+    /// value: every call shares the instance of the declared type, and the argument escapes into
+    /// dynamic storage. An empty array literal becomes a dynamic array; a typed array passed to
+    /// `unknown[]` keeps its own instance, since converting it would copy it.
+    fn dynamic_argument(&mut self, declared: Ty, value: Ty) -> Option<Ty> {
+        let cell = match self.types.kind(value) {
+            TyKind::Cell { loc, kind } if kind.is_array() => Some(loc),
+            _ => None,
+        };
+        match self.types.kind(declared) {
+            TyKind::Dynamic => {
+                if let Some(loc) = cell {
+                    self.write_cell(loc, Ty::DYNAMIC);
+                }
+                if value != Ty::BOTTOM {
+                    self.make_dynamic(value);
+                }
+                Some(declared)
+            }
+            TyKind::Array(element) if element == Ty::DYNAMIC => {
+                if let Some(loc) = cell {
+                    self.write_cell(loc, Ty::DYNAMIC);
+                    Some(declared)
+                } else {
+                    (value == declared).then_some(declared)
+                }
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn request_instance(&mut self, req: InstanceReq<'_>) -> Result<InstanceId> {
         let InstanceReq {
             witness,
@@ -398,22 +429,27 @@ impl<'h, 'a> Solver<'h, 'a> {
             Some(_) => self.types.number_literal(args.len() as f64),
         };
         let index = self.index;
-        // Switch parameters keep their literal arguments; others take the widened type.
+        // Switch parameters keep their literal arguments; dynamic parameters take their declared
+        // type; others take the widened type.
         let widened: Vec<Ty> = args
             .iter()
             .enumerate()
             .map(|(i, &ty)| {
                 let value = self.shared_array_argument(ty);
-                let wide = self.types.widened(value);
-                let switch = view
+                let local = view
                     .params
                     .get(i)
+                    .filter(|p| !p.is_rest)
                     .and_then(|p| index.local_idx(p.id))
-                    .is_some_and(|id| {
-                        index.locals.rows[id]
-                            .flags
-                            .contains(LocalFlags::SWITCH_PARAMETER)
-                    });
+                    .and_then(|id| index.locals.rows.get(id));
+                if let Some(declared) =
+                    local.and_then(|row| self.dynamic_argument(row.declared, value))
+                {
+                    return declared;
+                }
+                let wide = self.types.widened(value);
+                let switch =
+                    local.is_some_and(|row| row.flags.contains(LocalFlags::SWITCH_PARAMETER));
                 if wide != value && switch { value } else { wide }
             })
             .collect();

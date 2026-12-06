@@ -107,3 +107,18 @@ const unmarked: any = Buffer.from([3, 4]);
 unmarked.toJSON = undefined;
 unmarked.label = "b";
 console.log("buffer-to-json-hidden", JSON.stringify(unmarked));
+
+// An array-like source is read with Get, an iterable with the iterator protocol, and each element
+// converts with valueOf.
+{
+  let reads = 0;
+  const lengthy: any = { length: 2, get 0() { reads++; return 7; }, get 1() { reads++; return 9; } };
+  const valued: any = JSON.parse("[{}]");
+  valued[0].valueOf = () => 5;
+  function* count() { yield 1; yield 2; }
+  const generated: any = count();
+  const fromGenerator = new Uint8Array(generated);
+  const typed: any = { valueOf() { return 6; } };
+  console.log("buffer-source-protocol", Buffer.from(lengthy).toString("hex"), reads, new Uint8Array(valued)[0],
+    fromGenerator.length, fromGenerator[0], fromGenerator[1], Buffer.from([typed, 2]).toString("hex"));
+}

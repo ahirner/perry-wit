@@ -92,15 +92,9 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_expr(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
         let previous = s.current_span;
         s.current_span = self.hir.locations.expression_span(expr).or(previous);
-        let result = self.eval_value(s, expr).map(|ty| match ty {
-            Ty::DYNAMIC => match s.guards.primitive(expr) {
-                Some("string") => Ty::STRING,
-                Some("number") => Ty::NUMBER,
-                Some("boolean") => Ty::BOOLEAN,
-                _ => ty,
-            },
-            _ => ty,
-        });
+        let result = self
+            .eval_value(s, expr)
+            .map(|ty| ty.guarded(s.guards.primitive(expr)));
         s.current_span = previous;
         self.invalidate_call(s, expr);
         result
@@ -118,16 +112,14 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn eval_value(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
-        let builtin = self.index.builtin(expr);
-        if hir_compat::global_receiver(expr) || builtin.is_some() {
-            for template in self.index.builtins() {
-                self.boxed_arm(template.uncaptured(), s.inst)?;
-            }
-            if builtin.is_none() {
-                return Ok(Ty::DYNAMIC);
-            }
+        if let Some(name) = hir_compat::global_name(expr) {
+            // A global binding reaches its homes; the global object as a receiver reaches none.
+            self.facts.homes.insert(Homes::binding(name));
         }
-        if let Some(template) = builtin {
+        if hir_compat::global_receiver(expr) {
+            return Ok(Ty::DYNAMIC);
+        }
+        if let Some(template) = self.index.builtin(expr) {
             let identity = template.uncaptured();
             let ty = self.types.func(identity);
             self.make_dynamic(ty);
@@ -415,6 +407,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_coerced(s, input, Ty::DYNAMIC)?;
                 Ok(Ty::DYNAMIC)
             }
+            Expr::InstanceOf {
+                expr: value,
+                ty_expr,
+                ..
+            } => self.eval_instance_of(s, value, ty_expr.as_deref()),
             Expr::LinkGeneratorPrototype { obj, .. } => {
                 if let Expr::Closure { captures, .. } = obj.as_ref() {
                     for &id in captures {
@@ -429,14 +426,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                     }
                 }
-                for template in self.index.builtins().filter(|&t| {
-                    matches!(
-                        self.index.view(t).kind,
-                        TemplateKind::Builtin(b) if b.home == "Generator.prototype"
-                    )
-                }) {
-                    self.boxed_arm(template.uncaptured(), s.inst)?;
-                }
+                self.read_home(s.inst, Home::GeneratorPrototype);
                 self.eval_coerced(s, obj, Ty::DYNAMIC)?;
                 Ok(Ty::DYNAMIC)
             }
@@ -706,6 +696,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
                 Ok(Ty::DYNAMIC)
             }
+            Expr::ReflectApply {
+                func,
+                this_arg,
+                args,
+            } => self.eval_reflect_apply(s, expr, [func, this_arg, args]),
             Expr::NewDynamic {
                 callee,
                 args,
@@ -851,16 +846,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                     );
                 }
                 let result = self.types.typeof_result(self.ctx, op_ty);
-                Ok(
-                    if s.absent_element
-                        .is_some_and(|read| std::ptr::eq(read, &**operand))
-                    {
-                        let undefined = self.types.literal(self.ctx, "undefined");
-                        self.types.join(result, undefined)
-                    } else {
-                        result
-                    },
-                )
+                if s.absent_element
+                    .is_some_and(|read| std::ptr::eq(read, &**operand))
+                {
+                    let undefined = self.types.literal(self.ctx, "undefined");
+                    return Ok(self.types.join(result, undefined));
+                }
+                Ok(result)
             }
             Expr::ArrayIsArray(value) => {
                 let ty = self.eval_expr(s, value)?;
@@ -1003,6 +995,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     ));
                 }
                 if let Some((op, inputs)) = builtins::hir_intrinsic(expr, false) {
+                    self.read_reflectively(s.inst, op);
                     if op == perry_mir::Intrinsic::JsonDefineProperty {
                         let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
                         self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));

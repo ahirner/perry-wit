@@ -260,7 +260,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             values.push(value);
         }
         let value = self.emit_value(AllocOp::ordered(ctx, record, values, Vec::new()), ctx);
-        if !callable {
+        // An object's dynamic properties carry over; a decoded tuple's extra word is its source.
+        if record.deref(ctx).kind() == RecordKind::Object {
             self.intrinsic_void(ctx, Intrinsic::JsonSpread, vec![value, source]);
         }
         Ok(value)

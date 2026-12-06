@@ -242,7 +242,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Kind::Json if matches!(creation, BytesCreation::Construct) => {
                 let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
-                self.intrinsic(ctx, Intrinsic::JsonBytesNew, vec![value, absent, absent])
+                self.guest_intrinsic(ctx, Intrinsic::JsonBytesNew, vec![value, absent, absent])?
             }
             Kind::Array => {
                 ensure_diag!(

@@ -10,6 +10,8 @@ use crate::StaticText;
 pub enum Message {
     /// A `%TypedArray%.prototype` method called on another receiver.
     NotTypedArray,
+    /// A `Date.prototype` method called on another receiver.
+    NotDate,
     /// A definition at a numeric key that names no typed array element.
     InvalidTypedArrayIndex,
     /// The prefix of a rejected typed array element redefinition; the key follows.
@@ -38,8 +40,9 @@ pub enum Message {
 }
 
 /// The text of each [Message], in declaration order.
-const ROWS: [&str; 13] = [
+const ROWS: [&str; 14] = [
     "this is not a typed array.",
+    "this is not a Date object.",
     "Invalid typed array index",
     "Cannot redefine property: ",
     "Cannot convert a BigInt value to a number",

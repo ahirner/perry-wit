@@ -267,3 +267,17 @@ console.log("indexed fill", filled.join(","), gaps.join(","), aliasedFill.join("
   console.log("array-define", grown, defined, dynamic.length, JSON.stringify(dynamic));
   try { dynamic.length = -1; } catch (error) { console.log("array-length", (error as Error).name); }
 }
+
+// indexOf and lastIndexOf compare as === does, also a record read through dynamic aliases, and
+// a method of a record inside an array stays callable once the array is dynamic.
+{
+  const record = { n: 1 };
+  const aliases: any = JSON.parse("{}");
+  aliases.first = record;
+  aliases.second = record;
+  const seen: any[] = [aliases.first];
+  const counter = { n: 4, next() { return this.n + 1; } };
+  aliases.nested = [[counter]];
+  console.log("array-index-identity", seen.indexOf(aliases.second), seen.lastIndexOf(aliases.second),
+    seen.includes(aliases.second), seen.indexOf({ n: 1 }), aliases.nested[0][0].next());
+}

@@ -71,7 +71,9 @@ pub(super) fn omitted(entry: Json) -> bool {
     matches!(tag(data(entry)), ABSENT | UNDEFINED | FUNCTION | SYMBOL)
 }
 
-/// Traverse containers on a bounded stack shared by native and graph values.
+/// Traverse containers on a bounded stack shared by native and graph values. False for a
+/// container inside itself, a cycle; true once written or after a raise, such as for a
+/// structure deeper than the stack.
 fn value_text(text: &mut Buffer, value: Json) -> bool {
     #[derive(Clone, Copy)]
     struct Open {
@@ -98,7 +100,13 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
                         current = properties::storage(current);
                         continue;
                     }
-                    ARRAY | OBJECT if stack.is_full() => return false,
+                    ARRAY | OBJECT if stack.iter().any(|open| open.node == current) => {
+                        return false;
+                    }
+                    ARRAY | OBJECT if stack.is_full() => {
+                        view::stack_exceeded();
+                        return true;
+                    }
                     kind @ (ARRAY | OBJECT) => {
                         text.push(if kind == ARRAY { b'[' } else { b'{' });
                         stack.push(Open {

@@ -18,8 +18,17 @@ pub(crate) fn is_source_extern(name: &str, offset: u32) -> bool {
 }
 
 pub(crate) fn global_receiver(expr: &Expr) -> bool {
-    matches!(expr, Expr::GlobalGet(0))
-        || matches!(expr, Expr::PropertyGet {object, property, ..} if property == "globalThis" && matches!(object.as_ref(), Expr::GlobalGet(0)))
+    matches!(expr, Expr::GlobalGet(0)) || global_name(expr) == Some("globalThis")
+}
+
+/// The name of a global binding that `expr` reads, a property of the global object in HIR.
+pub(crate) fn global_name(expr: &Expr) -> Option<&str> {
+    match expr {
+        Expr::PropertyGet {
+            object, property, ..
+        } if matches!(object.as_ref(), Expr::GlobalGet(0)) => Some(property),
+        _ => None,
+    }
 }
 
 pub(crate) fn is_array_insertion(method: &str) -> bool {

@@ -89,6 +89,7 @@ mod tests {
         use crate::messages::{Message::*, text};
         let rows = [
             (NotTypedArray, "this is not a typed array."),
+            (NotDate, "this is not a Date object."),
             (InvalidTypedArrayIndex, "Invalid typed array index"),
             (RedefineProperty, "Cannot redefine property: "),
             (BigIntToNumber, "Cannot convert a BigInt value to a number"),

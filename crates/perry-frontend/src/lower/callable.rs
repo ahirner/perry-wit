@@ -252,19 +252,43 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         for (id, identity, builtin) in builtins {
             let value = self.boxed_function(ctx, id, identity, None, true)?;
-            let home = self.string(ctx, builtin.home);
             let name = match builtin.key {
                 BuiltinKey::Symbol(symbol) => self.well_known_symbol(ctx, symbol)?,
                 key => self.string(ctx, key.name()),
             };
             let getter = self.boolean(ctx, matches!(builtin.key, BuiltinKey::Getter(_)));
-            self.intrinsic_void(
-                ctx,
-                Intrinsic::JsonInstallBuiltin,
-                vec![global, home, name, value, getter],
-            );
+            for home in std::iter::once(builtin.home).chain(builtin.also.iter().copied()) {
+                let home = self.string(ctx, home.path());
+                self.intrinsic_void(
+                    ctx,
+                    Intrinsic::JsonInstallBuiltin,
+                    vec![global, home, name, value, getter],
+                );
+            }
         }
         Ok(())
+    }
+
+    /// `Reflect.apply(func, thisArgument, args)`: a call of a dynamic function with a receiver,
+    /// reading no `call` property. An array literal `args` packs its elements directly.
+    pub(super) fn reflect_apply(
+        &mut self,
+        ctx: &mut Context,
+        func: &'s Expr,
+        this: &'s Expr,
+        args: &'s Expr,
+    ) -> Result<Value> {
+        let callee = self.dynamic_operand(ctx, func)?;
+        let receiver = self.dynamic_operand(ctx, this)?;
+        let packed = if let Expr::Array(items, _) = args {
+            let values = self.dynamic_arguments(ctx, items)?;
+            self.packed_values(ctx, &values)
+        } else {
+            let list = self.dynamic_operand(ctx, args)?;
+            let array = ArrayType::get(ctx, JsonType::get(ctx).into()).into();
+            self.fit(ctx, list, array)?
+        };
+        self.dispatch_packed(ctx, callee, Some(receiver), packed, false)
     }
 
     fn packed_argument(&mut self, ctx: &mut Context, packed: Value, index: f64) -> Result<Value> {
@@ -425,10 +449,17 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Inputs::BytesReceiver => {
                         vec![self.fit(ctx, receiver, BytesType::get(ctx).into())?]
                     }
+                    Inputs::BytesFirst => {
+                        let bytes = self.fit(ctx, receiver, BytesType::get(ctx).into())?;
+                        vec![self.box_json(ctx, bytes), first]
+                    }
+                    Inputs::DateReceiver => {
+                        vec![self.intrinsic(ctx, Intrinsic::JsonDate, vec![receiver])]
+                    }
                     Inputs::StringIndex => {
                         vec![
-                            self.intrinsic(ctx, Intrinsic::JsonDisplay, vec![receiver]),
-                            self.intrinsic(ctx, Intrinsic::JsonToNumber, vec![first]),
+                            self.display(ctx, receiver)?,
+                            self.guest_intrinsic(ctx, Intrinsic::JsonToNumber, vec![first])?,
                         ]
                     }
                     Inputs::ReceiverPacked => vec![receiver, packed],

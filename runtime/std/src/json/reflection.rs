@@ -1,5 +1,7 @@
 //! Exception cause nodes, native reference reflection, and dynamic JSON equality/display.
 use super::*;
+use crate::integers::{self, Integer};
+use core::cmp::Ordering;
 use core::ptr::null_mut;
 use perry_rt_sys::static_text;
 use perry_rt_sys::{
@@ -104,6 +106,19 @@ fn array_like_bytes(value: Json) -> *mut u8 {
         std_bytes_set(result, f64::from(i), element);
     }
     result
+}
+
+/// The Date behind the receiver of a `Date.prototype` method called as a value; null after a
+/// raise.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_date(value: Json) -> *mut u8 {
+    match view::native_schema(value, &[descriptor::JSON_DATE]) {
+        Some(_) => unsafe { pointer(value, 8) },
+        None => {
+            perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::NotDate));
+            null_mut()
+        }
+    }
 }
 
 /// The byte view behind the receiver of a `%TypedArray%.prototype` method called as a value.
@@ -352,7 +367,7 @@ pub(crate) extern "C" fn std_json_same_value(left: Json, right: Json, signed_zer
     }
 }
 
-fn bigint(value: Json) -> Option<&'static crate::integers::Integer> {
+fn bigint(value: Json) -> Option<&'static Integer> {
     (tag(value) == BIGINT).then(|| unsafe { &*pointer(value, 8).cast() })
 }
 
@@ -398,40 +413,56 @@ pub(super) fn object_string(value: Json) -> *mut u8 {
     }
 }
 
+/// A binary arithmetic operator on two values; `integer` applies it to two BigInts.
+fn arithmetic(
+    left: Json,
+    right: Json,
+    float: impl Fn(f64, f64) -> f64,
+    concat: bool,
+    integer: impl Fn(&Integer, &Integer) -> Json,
+) -> *mut u8 {
+    // `+` converts with the default hint, which for a Date is the string hint.
+    let (left, right) = (primitive(left, concat), primitive(right, concat));
+    if concat && [left, right].into_iter().any(|v| tag(v) == STRING) {
+        let parts = [left, right].map(|v| unsafe { crate::runtime::bytes(std_json_display(v)) });
+        return unsafe { crate::runtime::Buffer::join(parts, b"").into_string() };
+    }
+    match (bigint(left), bigint(right)) {
+        (Some(a), Some(b)) => integer(a, b),
+        (None, None) => unsafe {
+            std_json_from_number(float(std_json_to_number(left), std_json_to_number(right)))
+        },
+        _ => {
+            perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot mix BigInt and other types");
+            null_mut()
+        }
+    }
+}
+
+/// Each operator has a variant for programs without BigInt values (see [std_json_order_numeric]).
 macro_rules! arithmetic {
-    ($name:ident, $float:expr, $integer:path, $concat:expr) => {
+    ($($name:ident, $numeric:ident, $float:expr, $integer:path, $concat:expr;)*) => {$(
         #[unsafe(no_mangle)]
         pub(crate) extern "C" fn $name(left: Json, right: Json) -> *mut u8 {
-            // `+` converts with the default hint, which for a Date is the string hint.
-            let (left, right) = (primitive(left, $concat), primitive(right, $concat));
-            if $concat && [left, right].into_iter().any(|v| tag(v) == STRING) {
-                let parts =
-                    [left, right].map(|v| unsafe { crate::runtime::bytes(std_json_display(v)) });
-                return unsafe { crate::runtime::Buffer::join(parts, b"").into_string() };
-            }
-            match (bigint(left), bigint(right)) {
-                (Some(a), Some(b)) => scalar_node(BIGINT, $integer(a, b) as u32),
-                (None, None) => unsafe {
-                    std_json_from_number(($float)(
-                        std_json_to_number(left),
-                        std_json_to_number(right),
-                    ))
-                },
-                _ => {
-                    perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot mix BigInt and other types");
-                    null_mut()
-                }
-            }
+            arithmetic(left, right, $float, $concat, |a, b| {
+                scalar_node(BIGINT, $integer(a, b) as u32)
+            })
         }
-    };
+
+        #[unsafe(no_mangle)]
+        pub(crate) extern "C" fn $numeric(left: Json, right: Json) -> *mut u8 {
+            arithmetic(left, right, $float, $concat, |_, _| unreachable!("a BigInt operand"))
+        }
+    )*};
 }
-use crate::integers;
-arithmetic!(std_json_add, |a, b| a + b, integers::std_bigint_add, true);
-arithmetic!(std_json_sub, |a, b| a - b, integers::std_bigint_sub, false);
-arithmetic!(std_json_mul, |a, b| a * b, integers::std_bigint_mul, false);
-arithmetic!(std_json_div, |a, b| a / b, integers::std_bigint_div, false);
-arithmetic!(std_json_rem, |a, b| a % b, integers::std_bigint_rem, false);
-arithmetic!(std_json_pow, libm::pow, integers::std_bigint_pow, false);
+arithmetic! {
+    std_json_add, std_json_add_numeric, |a, b| a + b, integers::std_bigint_add, true;
+    std_json_sub, std_json_sub_numeric, |a, b| a - b, integers::std_bigint_sub, false;
+    std_json_mul, std_json_mul_numeric, |a, b| a * b, integers::std_bigint_mul, false;
+    std_json_div, std_json_div_numeric, |a, b| a / b, integers::std_bigint_div, false;
+    std_json_rem, std_json_rem_numeric, |a, b| a % b, integers::std_bigint_rem, false;
+    std_json_pow, std_json_pow_numeric, libm::pow, integers::std_bigint_pow, false;
+}
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_is_integer(value: Json) -> bool {
@@ -463,31 +494,46 @@ pub(crate) extern "C" fn std_json_to_bigint(value: Json) -> *const crate::intege
     core::ptr::null()
 }
 
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_order(left: Json, right: Json) -> f64 {
+/// IsLessThan of two values after ToPrimitive with the number hint: -1, 0 or 1, or NaN when
+/// they are unordered. `integer` compares a BigInt with the other primitive.
+fn order(left: Json, right: Json, integer: impl Fn(&Integer, Json) -> Option<Ordering>) -> f64 {
     let (left, right) = (primitive(left, false), primitive(right, false));
-    let number =
-        |v| json_number(v).unwrap_or_else(|| Number::Float(unsafe { std_json_to_number(v) }));
-    let compare = |integer: &crate::integers::Integer, other| {
-        if let Some(b) = bigint(other) {
-            Some(crate::integers::std_bigint_compare(integer, b).cmp(&0))
-        } else if tag(other) == STRING {
-            integers::parse(string_bytes(other))
-                .map(|b| crate::integers::std_bigint_compare(integer, b).cmp(&0))
-        } else {
-            integers::compare_number(integer, number(other))
-        }
-    };
-    let order = if let Some(integer) = bigint(left) {
-        compare(integer, right)
-    } else if let Some(integer) = bigint(right) {
-        compare(integer, left).map(core::cmp::Ordering::reverse)
+    let order = if let Some(a) = bigint(left) {
+        integer(a, right)
+    } else if let Some(b) = bigint(right) {
+        integer(b, left).map(Ordering::reverse)
     } else if tag(left) == STRING && tag(right) == STRING {
         Some(string_bytes(left).cmp(string_bytes(right)))
     } else {
-        number(left).order(number(right))
+        order_number(left).order(order_number(right))
     };
     order.map_or(f64::NAN, |ord| f64::from(ord as i8))
+}
+
+fn order_number(value: Json) -> Number {
+    json_number(value).unwrap_or_else(|| Number::Float(unsafe { std_json_to_number(value) }))
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_order(left: Json, right: Json) -> f64 {
+    order(left, right, |integer, other| {
+        if let Some(b) = bigint(other) {
+            Some(integers::std_bigint_compare(integer, b).cmp(&0))
+        } else if tag(other) == STRING {
+            integers::parse(string_bytes(other))
+                .map(|b| integers::std_bigint_compare(integer, b).cmp(&0))
+        } else {
+            integers::compare_number(integer, order_number(other))
+        }
+    })
+}
+
+/// [std_json_order] without BigInt support. The compiler imports it in place of
+/// [std_json_order] when the program neither boxes nor throws a BigInt, so no JSON value is
+/// one; the same holds for the `_numeric` arithmetic operators.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_order_numeric(left: Json, right: Json) -> f64 {
+    order(left, right, |_, _| unreachable!("a BigInt operand"))
 }
 
 /// Strict equality preserves scalar values and identity of live cause references.
@@ -497,7 +543,7 @@ pub(crate) extern "C" fn std_json_strict_equal(left: Json, right: Json) -> u32 {
         return u32::from(tag(left) == tag(right));
     }
     if let (Some(left), Some(right)) = (json_number(left), json_number(right)) {
-        return u32::from(left.order(right) == Some(core::cmp::Ordering::Equal));
+        return u32::from(left.order(right) == Some(Ordering::Equal));
     }
     unsafe {
         let (left_kind, right_kind) = (word(left, 0), word(right, 0));
@@ -558,6 +604,25 @@ pub(crate) extern "C" fn std_json_exception_is(value: Json, statuses: u32) -> u3
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_display(value: Json) -> *mut u8 {
     primitive_text(value).unwrap_or_else(|| builtin_string(value))
+}
+
+/// `String(value)`, given `primitive`, ToPrimitive of `value` with the string hint: the
+/// descriptive string of a symbol, otherwise ToString of `primitive`.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_string(value: Json, primitive: Json) -> *mut u8 {
+    if tag(value) != SYMBOL {
+        return std_json_display(primitive);
+    }
+    let mut text = crate::runtime::Buffer::new();
+    // A symbol's class name is "Symbol".
+    text.extend_from_slice(properties::brand(value));
+    text.push(b'(');
+    let description = std_symbol_description(value);
+    if !description.is_null() {
+        text.extend_from_slice(unsafe { crate::runtime::bytes(description) });
+    }
+    text.push(b')');
+    unsafe { text.into_string() }
 }
 
 /// ToString of a primitive other than a symbol; `None` for a symbol or an object.

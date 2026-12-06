@@ -4,6 +4,8 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) enum DisplayMode {
     String,
+    /// The `String` function, which also converts a symbol.
+    StringCall,
     Console,
 }
 
@@ -408,7 +410,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                     array,
                     |b, ctx| {
                         let absent = b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
-                        Ok(b.intrinsic(ctx, Intrinsic::JsonBytesNew, vec![value, absent, absent]))
+                        let bytes = vec![value, absent, absent];
+                        b.guest_intrinsic(ctx, Intrinsic::JsonBytesNew, bytes)
                     },
                     |b, ctx| b.fit(ctx, value, target),
                 );
@@ -446,7 +449,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.fit(ctx, value, target)
     }
 
-    /// `ty` with each `Uint8Array` part and each option in arrays and object records replaced by
+    /// `ty` with each `Uint8Array` part and each option in arrays, objects and tuples replaced by
     /// a dynamic value, or `None` when it has no such part. A dynamic export result decodes to
     /// this type, so that [`Self::boundary_fit`] then converts each part by its representation.
     /// The decoder admits only the absence states of its target, while an option at the
@@ -460,11 +463,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             let parts = self.dynamic_parts(ctx, element)?;
             return Ok(parts.map(|element| ArrayType::get(ctx, element).into()));
         }
-        let Some(record) = perry_mir::typed::<RecordType>(ctx, ty)
-            .filter(|record| record.deref(ctx).kind() == RecordKind::Object)
-        else {
+        let Some(record) = perry_mir::typed::<RecordType>(ctx, ty).filter(|record| {
+            matches!(
+                record.deref(ctx).kind(),
+                RecordKind::Object | RecordKind::Tuple
+            )
+        }) else {
             return Ok(None);
         };
+        let kind = record.deref(ctx).kind();
         let fields = record.deref(ctx).fields().to_diag(ctx)?.to_vec();
         let mut dynamic = false;
         let mut parts = Vec::with_capacity(fields.len());
@@ -476,7 +483,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         if !dynamic {
             return Ok(None);
         }
-        Ok(Some(self.shapes.mir_record(ctx, parts)?.into()))
+        let record = self.shapes.records.structural(ctx, kind, parts);
+        Ok(Some(record.to_diag(ctx)?.into()))
     }
 
     pub(super) fn require_string(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
@@ -603,7 +611,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Kind::Number => self.intrinsic(
                 ctx,
                 match mode {
-                    DisplayMode::String => Intrinsic::NumberToString,
+                    DisplayMode::String | DisplayMode::StringCall => Intrinsic::NumberToString,
                     DisplayMode::Console => Intrinsic::NumberInspect,
                 },
                 vec![value],
@@ -618,6 +626,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let value = self.box_json(ctx, value);
                 let primitive = self.primitive_operand(ctx, value, "string")?;
                 self.intrinsic(ctx, Intrinsic::JsonDisplay, vec![primitive])
+            }
+            _ if matches!(mode, DisplayMode::StringCall) => {
+                let value = self.box_json(ctx, value);
+                let primitive = self.primitive_operand(ctx, value, "string")?;
+                self.intrinsic(ctx, Intrinsic::JsonString, vec![value, primitive])
             }
             _ => self.intrinsic(ctx, Intrinsic::JsonDisplay, vec![value]),
         })
@@ -665,10 +678,12 @@ fn record_projection(
     if src.kind() == RecordKind::Callable && dst.kind() == RecordKind::Callable {
         return Some(dst_rec);
     }
-    if src.is_tuple() || dst.is_tuple() {
-        return None;
-    }
     let fields = src.fields().ok()?;
+    if src.is_tuple() || dst.is_tuple() {
+        // Positional records convert element by element.
+        let same = src.kind() == dst.kind() && fields.len() == dst.fields().ok()?.len();
+        return same.then_some(dst_rec);
+    }
     dst.fields()
         .ok()?
         .iter()

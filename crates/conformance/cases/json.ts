@@ -398,3 +398,30 @@ class Stamp {
   const plain = { name: "n", list: [1, 2], flags: [true], when: new Date(0), none: undefined as number | undefined };
   console.log("stringify-holder", rooted, holders.join(), JSON.stringify(plain), JSON.stringify({ stamp: new Stamp(1), plain }), [plain.list, [3]].join(";"));
 }
+
+// A replacer sees what toJSON returned, a cycle throws before user code runs again, and a toJSON
+// method set through a dynamic alias of a typed record is called without reading its `call`.
+{
+  const redacted = JSON.stringify({ d: new Date(0) }, (key: string, value: any) =>
+    typeof value === "string" ? "redacted" : value);
+  const returned = JSON.stringify(1, (key: string, value: any) => key === "" ? new Date(0) : value);
+  const cyclic: any = JSON.parse("{}");
+  cyclic.self = cyclic;
+  let visits = 0;
+  try {
+    JSON.stringify(cyclic, (key: string, value: any) => { if (key === "self") visits++; return value; });
+  } catch (error) {
+    console.log("stringify-cycle", (error as Error).name, visits);
+  }
+  const selfGetter: any = { get me() { return this; } };
+  try { JSON.stringify(selfGetter); } catch (error) { console.log("stringify-cycle-getter", (error as Error).name); }
+  const shared = { a: 1 };
+  const record = { x: 1 };
+  const aliased: any = JSON.parse("{}");
+  aliased.item = record;
+  Object.defineProperty(aliased.item, "toJSON", { value() { return "up"; } });
+  const method: any = function () { return "method"; };
+  method.call = () => "wrong";
+  console.log("stringify-order", redacted, returned, JSON.stringify([shared, shared]), JSON.stringify(record),
+    JSON.stringify(aliased.item), JSON.stringify({ toJSON: method }));
+}

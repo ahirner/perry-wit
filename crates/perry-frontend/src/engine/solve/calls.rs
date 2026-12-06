@@ -517,6 +517,29 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.eval_callable(s, call, callee_ty, receiver, &arg_tys)
     }
 
+    /// `Reflect.apply(func, thisArgument, args)`, a call through the boxed dispatcher. Lowering
+    /// packs the elements of an array literal `args` without building the literal.
+    pub(super) fn eval_reflect_apply(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        [func, this, args]: [&'h Expr; 3],
+    ) -> Result<Ty> {
+        let mut operands = vec![func, this];
+        match args {
+            Expr::Array(items, _) => operands.extend(items),
+            list => operands.push(list),
+        }
+        for operand in operands {
+            if self.eval_coerced(s, operand, Ty::DYNAMIC)? == Ty::BOTTOM {
+                return Ok(Ty::BOTTOM);
+            }
+        }
+        let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
+        self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
+        Ok(Ty::DYNAMIC)
+    }
+
     pub(super) fn boxed_dispatcher(&mut self, offset: u32) -> FunctionTarget {
         let args = self.types.array(Ty::DYNAMIC);
         FunctionTarget::Boxed(self.intern_helper(HelperSpec::BoxedDispatcher(args), offset))
@@ -557,6 +580,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             receiver,
         });
         self.boxed_templates[identity.template] = Some(index);
+        // A function object reaches `Function.prototype`.
+        self.facts
+            .homes
+            .insert(Homes::of(&[Home::FunctionPrototype]));
         // A boxed guest function can reach dynamic values as a getter or a method.
         if !matches!(view.kind, TemplateKind::Builtin(_)) {
             self.request_runtime()?;

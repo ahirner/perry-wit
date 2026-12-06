@@ -238,6 +238,15 @@ pub(crate) extern "C" fn std_json_array_join(array: *mut u8, separator: *mut u8)
     unsafe { text.into_string() }
 }
 
+/// Raise the RangeError of a traversal deeper than its fixed stack, as Node raises one for a
+/// structure deeper than its call stack.
+pub(super) fn stack_exceeded() {
+    perry_rt_sys::raise_static!(
+        crate::runtime::RANGE_ERROR,
+        "Maximum call stack size exceeded"
+    );
+}
+
 /// Append ToString of `item`, an element of `outer` or `outer` itself, as Array.prototype.join
 /// does: null and undefined append nothing, and an object converts with its built-in
 /// `toString`. A nested array or byte view joins its elements with commas, on a stack as deep
@@ -262,10 +271,7 @@ pub(super) fn element_text(text: &mut Buffer, item: Json, outer: Json) -> bool {
                     next: 0,
                 };
                 if open.try_push(entry).is_err() {
-                    perry_rt_sys::raise_static!(
-                        crate::runtime::RANGE_ERROR,
-                        "Maximum call stack size exceeded"
-                    );
+                    stack_exceeded();
                     return false;
                 }
             } else {

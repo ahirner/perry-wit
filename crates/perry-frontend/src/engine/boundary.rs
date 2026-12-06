@@ -38,6 +38,9 @@ pub(crate) enum Inputs {
     DefaultString,
     ErrorOptions,
     BytesReceiver,
+    /// A byte view receiver and the first argument.
+    BytesFirst,
+    DateReceiver,
     StringIndex,
     ReceiverPacked,
     ReceiverFirst,
@@ -63,56 +66,151 @@ impl BuiltinKey {
     }
 }
 
+/// The object that holds a built-in function: the global object, a constructor or a prototype.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Home {
+    Global,
+    NumberConstructor,
+    ArrayConstructor,
+    ObjectConstructor,
+    ObjectPrototype,
+    ArrayPrototype,
+    StringPrototype,
+    FunctionPrototype,
+    GeneratorPrototype,
+    DatePrototype,
+    TypedArrayPrototype,
+}
+
+impl Home {
+    /// The home's path from the global object, where the runtime installs its functions.
+    pub(crate) fn path(self) -> &'static str {
+        match self {
+            Self::Global => "",
+            Self::NumberConstructor => "Number",
+            Self::ArrayConstructor => "Array",
+            Self::ObjectConstructor => "Object",
+            Self::ObjectPrototype => "Object.prototype",
+            Self::ArrayPrototype => "Array.prototype",
+            Self::StringPrototype => "String.prototype",
+            Self::FunctionPrototype => "Function.prototype",
+            Self::GeneratorPrototype => "Generator.prototype",
+            Self::DatePrototype => "Date.prototype",
+            Self::TypedArrayPrototype => "%TypedArray%.prototype",
+        }
+    }
+}
+
+/// A set of [Home]s.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Homes(u16);
+
+impl Homes {
+    pub(crate) const ALL: Self = Self(u16::MAX);
+
+    pub(crate) fn of(homes: &[Home]) -> Self {
+        Self(homes.iter().fold(0, |bits, &home| bits | 1 << home as u16))
+    }
+
+    pub(crate) fn insert(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+
+    pub(crate) fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    /// The homes that an instance of the built-in class `name` reaches.
+    pub(crate) fn instance(name: &str) -> Self {
+        Self::of(match name {
+            "Date" => &[Home::DatePrototype],
+            "Uint8Array" | "%TypedArray%" => &[Home::TypedArrayPrototype],
+            _ => &[],
+        })
+    }
+
+    /// The homes that the global binding `name` reaches: its instances', and as a function
+    /// `Function.prototype` and a constructor's own functions. The global object reaches every
+    /// home.
+    pub(crate) fn binding(name: &str) -> Self {
+        let own: &[Home] = match name {
+            "globalThis" => return Self::ALL,
+            "Number" => &[Home::NumberConstructor],
+            "Object" => &[Home::ObjectConstructor],
+            "Array" => &[Home::ArrayConstructor],
+            _ => &[],
+        };
+        let mut homes = Self::instance(name);
+        homes.insert(Self::of(own));
+        homes.insert(Self::of(&[Home::FunctionPrototype]));
+        homes
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Builtin {
-    pub(crate) home: &'static str,
+    pub(crate) home: Home,
+    /// Other prototypes that hold the same function object.
+    pub(crate) also: &'static [Home],
     pub(crate) key: BuiltinKey,
     pub(crate) length: usize,
     pub(crate) constructible: bool,
     pub(crate) action: BoxedBuiltin,
 }
 
+impl Builtin {
+    /// The objects that hold this function.
+    pub(crate) fn homes(&self) -> Homes {
+        let mut homes = Homes::of(self.also);
+        homes.insert(Homes::of(&[self.home]));
+        homes
+    }
+}
+
 pub(crate) const TYPED_ARRAY_CHAIN: [&str; 2] = ["Uint8Array", "%TypedArray%"];
-const TYPED_ARRAY: &str = "%TypedArray%.prototype";
 use BoxedBuiltin::Intrinsic as Op;
 use BuiltinKey::{Getter, Name, Symbol};
+use Home::*;
 use Inputs::*;
 use Intrinsic::*;
 macro_rules! builtins {
-    ($( $home:expr, $key:expr, $length:literal, $constructible:literal, $action:expr; )*) => {
-        &[$(Builtin {home: $home, key: $key, length: $length, constructible: $constructible, action: $action}),*]
+    ($( $home:expr, $key:expr, $length:literal, $constructible:literal, $action:expr $(, also $also:expr)?; )*) => {
+        &[$(Builtin {home: $home, also: &[$($also)?], key: $key, length: $length, constructible: $constructible, action: $action}),*]
     };
 }
 const BUILTINS: &[Builtin] = builtins! {
-    "", Name("Number"), 1, false, Op(JsonToNumber, DefaultString);
-    "", Name("String"), 1, false, Op(JsonDisplay, DefaultString);
-    "", Name("Error"), 1, true, Op(JsonNewError, ErrorOptions);
-    "", Name("Object"), 1, true, Op(JsonToObject, First);
-    "", Name(TYPED_ARRAY_CHAIN[0]), 3, true, Op(JsonBytesNew, Three);
-    "Number", Name("isFinite"), 1, false, Op(JsonIsFinite, First);
-    TYPED_ARRAY, Getter("buffer"), 0, false, Op(BytesBuffer, BytesReceiver);
-    TYPED_ARRAY, Getter("byteOffset"), 0, false, Op(BytesOffset, BytesReceiver);
-    TYPED_ARRAY, Getter("byteLength"), 0, false, Op(BytesLength, BytesReceiver);
-    TYPED_ARRAY, Getter("length"), 0, false, Op(BytesLength, BytesReceiver);
-    TYPED_ARRAY, Name("subarray"), 2, false, Op(JsonBytesSubarray, ReceiverPacked);
-    TYPED_ARRAY, Name("set"), 1, false, Op(JsonBytesSet, ReceiverPacked);
-    "", Name("Array"), 1, true, BoxedBuiltin::Array;
-    "Array", Name("isArray"), 1, false, Op(JsonIsArray, First);
-    "Object", Name("freeze"), 1, false, BoxedBuiltin::Freeze;
-    "Array.prototype", Name("map"), 1, false, BoxedBuiltin::MapArray;
-    "Array.prototype", Name("push"), 1, false, Op(JsonArrayPush, ReceiverPacked);
-    "Array.prototype", Name("join"), 1, false, Op(JsonArrayJoin, ReceiverFirst);
-    "Array.prototype", Name("toString"), 0, false, Op(JsonArrayJoin, ReceiverUndefined);
-    "String.prototype", Name("charCodeAt"), 1, false, Op(StringCharCodeAt, Inputs::StringIndex);
-    "Generator.prototype", Symbol("iterator"), 0, false, BoxedBuiltin::IteratorSelf;
-    "Generator.prototype", Name("next"), 1, false, BoxedBuiltin::Resume(0);
-    "Generator.prototype", Name("return"), 1, false, BoxedBuiltin::Resume(1);
-    "Generator.prototype", Name("throw"), 1, false, BoxedBuiltin::Resume(2);
-    "Function.prototype", Name("call"), 1, false, BoxedBuiltin::Call;
-    "Function.prototype", Name("apply"), 2, false, BoxedBuiltin::Apply;
-    "Object.prototype", Name("toString"), 0, false, Op(JsonObjectToString, ReceiverOnly);
-    "Object.prototype", Name("hasOwnProperty"), 1, false, Op(JsonHasProperty, OwnProperty);
-    "Object.prototype", Name("propertyIsEnumerable"), 1, false, Op(JsonEnumerableProperty, ReceiverFirst);
+    Global, Name("Number"), 1, false, Op(JsonToNumber, DefaultString);
+    Global, Name("String"), 1, false, Op(JsonString, DefaultString);
+    Global, Name("Error"), 1, true, Op(JsonNewError, ErrorOptions);
+    Global, Name("Object"), 1, true, Op(JsonToObject, First);
+    Global, Name(TYPED_ARRAY_CHAIN[0]), 3, true, Op(JsonBytesNew, Three);
+    NumberConstructor, Name("isFinite"), 1, false, Op(JsonIsFinite, First);
+    TypedArrayPrototype, Getter("buffer"), 0, false, Op(BytesBuffer, BytesReceiver);
+    TypedArrayPrototype, Getter("byteOffset"), 0, false, Op(BytesOffset, BytesReceiver);
+    TypedArrayPrototype, Getter("byteLength"), 0, false, Op(BytesLength, BytesReceiver);
+    TypedArrayPrototype, Getter("length"), 0, false, Op(BytesLength, BytesReceiver);
+    TypedArrayPrototype, Name("subarray"), 2, false, Op(JsonBytesSubarray, ReceiverPacked);
+    TypedArrayPrototype, Name("set"), 1, false, Op(JsonBytesSet, ReceiverPacked);
+    TypedArrayPrototype, Name("join"), 1, false, Op(JsonArrayJoin, BytesFirst);
+    DatePrototype, Name("toJSON"), 1, false, Op(DateJson, DateReceiver);
+    DatePrototype, Name("valueOf"), 0, false, Op(DateTime, DateReceiver);
+    Global, Name("Array"), 1, true, BoxedBuiltin::Array;
+    ArrayConstructor, Name("isArray"), 1, false, Op(JsonIsArray, First);
+    ObjectConstructor, Name("freeze"), 1, false, BoxedBuiltin::Freeze;
+    ArrayPrototype, Name("map"), 1, false, BoxedBuiltin::MapArray;
+    ArrayPrototype, Name("push"), 1, false, Op(JsonArrayPush, ReceiverPacked);
+    ArrayPrototype, Name("join"), 1, false, Op(JsonArrayJoin, ReceiverFirst);
+    ArrayPrototype, Name("toString"), 0, false, Op(JsonArrayJoin, ReceiverUndefined), also TypedArrayPrototype;
+    StringPrototype, Name("charCodeAt"), 1, false, Op(StringCharCodeAt, Inputs::StringIndex);
+    GeneratorPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::IteratorSelf;
+    GeneratorPrototype, Name("next"), 1, false, BoxedBuiltin::Resume(0);
+    GeneratorPrototype, Name("return"), 1, false, BoxedBuiltin::Resume(1);
+    GeneratorPrototype, Name("throw"), 1, false, BoxedBuiltin::Resume(2);
+    FunctionPrototype, Name("call"), 1, false, BoxedBuiltin::Call;
+    FunctionPrototype, Name("apply"), 2, false, BoxedBuiltin::Apply;
+    ObjectPrototype, Name("toString"), 0, false, Op(JsonObjectToString, ReceiverOnly);
+    ObjectPrototype, Name("hasOwnProperty"), 1, false, Op(JsonHasProperty, OwnProperty);
+    ObjectPrototype, Name("propertyIsEnumerable"), 1, false, Op(JsonEnumerableProperty, ReceiverFirst);
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -379,7 +477,7 @@ impl<'h> ModuleIndex<'h> {
             return None;
         }
         self.builtins().find(|&id| {
-            matches!(self.views[id].kind, TemplateKind::Builtin(b) if b.home.is_empty())
+            matches!(self.views[id].kind, TemplateKind::Builtin(b) if b.home == Home::Global)
                 && self.views[id].name == property.as_str()
         })
     }

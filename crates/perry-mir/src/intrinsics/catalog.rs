@@ -316,6 +316,7 @@ macro_rules! intrinsic_catalog {
                 StdJsonRecordField = "std_json_record_field" (I32, I32, I32, I32, I32);
                 StdDateIso = "std_date_iso" [DateIso = "date_iso" (Date) -> (String), Throws, Conservative;];
                 StdDateJson = "std_date_json" [DateJson = "date_json" (Date) -> (NullString), Effectful, Conservative;];
+                StdJsonDate = "std_json_date" [JsonDate = "json_date" (Json) -> (Date), Throws, Conservative;];
                 StdJsonBox = "std_json_box" (I64, I32, I32) -> I32;
                 NumberSameValue = "std_number_same_value" [NumberSameValue = "number_same_value" (Number, Number, Bool) -> (Bool), Pure, None;];
                 JsonSameValue = "std_json_same_value" [JsonSameValue = "json_same_value" (Json, Json, Bool) -> (Bool), Pure, None;];
@@ -359,6 +360,7 @@ macro_rules! intrinsic_catalog {
                 StdJsonToNumber = "std_json_to_number" [JsonToNumber = "json_to_number" (Json) -> (Number), Throws, Conservative;];
                 StdJsonTruthy = "std_json_truthy" [JsonTruthy = "json_truthy" (Json) -> (Bool), Pure, None;];
                 StdJsonDisplay = "std_json_display" [JsonDisplay = "json_display" (Json) -> (String), Throws, Conservative;];
+                StdJsonString = "std_json_string" [JsonString = "json_string" (Json, Json) -> (String), Throws, Conservative;];
                 StdJsonTypeOf = "std_json_type_of" [JsonTypeOf = "json_type_of" (Json) -> (String), Pure, Atomic;];
                 StdMathRandom = "std_math_random" [MathRandom = "math_random" () -> (Number), Effectful, None;];
                 StdNumberToString = "std_number_to_string" (I32, I64) -> I32;
