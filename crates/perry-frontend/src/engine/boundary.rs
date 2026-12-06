@@ -445,12 +445,8 @@ impl<'h> TemplateView<'h> {
         result: Ty,
     ) -> Self {
         let body = crate::source::authored_body(&f.params, &f.body);
-        let js_name = match kind {
-            TemplateKind::Function => hir_compat::display_name(&f.name).into(),
-            _ => "".into(),
-        };
         Self {
-            js_name,
+            js_name: "".into(),
             func_id: f.id,
             params: &f.params,
             result,

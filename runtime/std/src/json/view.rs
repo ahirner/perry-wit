@@ -353,27 +353,6 @@ pub(crate) extern "C" fn std_json_iteration_bound(value: Json, array_like: bool)
     }
 }
 
-/// The arguments `Function.prototype.apply` passes to `target` in a program without getters or
-/// conversion methods, as `runtime.ts` `argumentList`: a `target` that is not callable throws
-/// before `list` is read, then CreateListFromArrayLike of `list`.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_argument_list(target: Json, list: Json) -> *mut u8 {
-    if tag(target) != FUNCTION {
-        perry_rt_sys::raise_static!(TYPE_ERROR, "callee is not a function");
-    } else if !is_object(list) {
-        perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
-    } else if let Ok(count) = u32::try_from(to_length(list)) {
-        let mut arguments = crate::runtime::ReferenceArray::with_capacity(count);
-        for index in 0..count {
-            arguments.push(std_json_index(list, f64::from(index)));
-        }
-        return arguments.finish();
-    } else {
-        perry_rt_sys::raise_static!(crate::runtime::RANGE_ERROR, "Invalid array length");
-    }
-    crate::runtime::ReferenceArray::with_capacity(0).finish()
-}
-
 /// Next live entry of a boxed `Map` or `Set` at or after insertion sequence `from`.
 pub(super) fn collection_next(value: Json, from: f64) -> Option<(f64, Json)> {
     unsafe {

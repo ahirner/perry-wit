@@ -539,7 +539,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut operands = vec![func, this];
         match args {
             Expr::Array(items, _) => operands.extend(items),
-            list => operands.push(list),
+            list => {
+                operands.push(list);
+                self.request_runtime_fn(Runtime::ArgumentList, Some(s.inst))?;
+            }
         }
         for operand in operands {
             if self.eval_coerced(s, operand, Ty::DYNAMIC)? == Ty::BOTTOM {

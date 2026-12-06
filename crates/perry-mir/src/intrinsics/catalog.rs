@@ -358,11 +358,10 @@ macro_rules! intrinsic_catalog {
                 JsonIterNew = "std_json_iter_new" [JsonIterNew = "json_iter_new" (Json, Index, Json) -> (Json), Effectful, Conservative;];
                 JsonIterBegin = "std_json_iter_begin" [JsonIterBegin = "json_iter_begin" (Json) -> (Json), Throws, Conservative;];
                 JsonIterAdvance = "std_json_iter_advance" [JsonIterAdvance = "json_iter_advance" (Json, Number) -> (Number), Effectful, None;];
-                JsonIterNext = "std_json_iter_next" [JsonIterNext = "json_iter_next" (Json, Index, Json) -> (Json), Throws, Conservative;];
+                JsonIterNext = "std_json_iter_next" [JsonIterNext = "json_iter_next" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonCollectionIterNext = "std_json_collection_iter_next" [JsonCollectionIterNext = "json_collection_iter_next" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonArrayPush = "std_json_array_push" [JsonArrayPush = "json_array_push" (Json, JsonArray) -> (Number), Throws, Conservative;];
                 JsonArrayJoin = "std_json_array_join" [JsonArrayJoin = "json_array_join" (Json, Json) -> (String), Throws, Conservative;];
-                JsonArgumentList = "std_json_argument_list" [JsonArgumentList = "json_argument_list" (Json, Json) -> (JsonArray), Throws, Conservative;];
                 JsonIterationBound = "std_json_iteration_bound" [JsonIterationBound = "json_iteration_bound" (Json, Bool) -> (Number), Throws, Conservative;];
                 JsonIteratorNext = "std_json_iterator_next" [JsonIteratorNext = "json_iterator_next" (Json, Number, JsonArray, Number) -> (Number), Throws, Conservative;];
                 StdJsonObject = "std_json_object" [JsonObject = "json_object" () -> (Json), Effectful, Atomic;];

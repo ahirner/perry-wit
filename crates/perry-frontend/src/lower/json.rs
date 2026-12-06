@@ -212,14 +212,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let key = self.property_key(ctx, key)?;
                     let val = self.dynamic_operand(ctx, value)?;
                     if self.shapes.specialization.reads_function_name
-                        && let Expr::Closure { func_id, .. } = value
-                        && self
-                            .shapes
-                            .specialization
-                            .function_template(*func_id)
-                            .is_some_and(|tid| {
-                                self.shapes.specialization.templates[tid].js_name.is_empty()
-                            })
+                        && matches!(value, Expr::Closure { .. })
                     {
                         let zero = self.i32(ctx, 0);
                         self.intrinsic_void(

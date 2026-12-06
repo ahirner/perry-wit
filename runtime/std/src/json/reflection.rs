@@ -280,20 +280,10 @@ fn iter_result(value: Json, done: bool, done_key: Json) -> Json {
     result
 }
 
-/// Advance a built-in Array, TypedArray or String iterator (`group`: 0 = Array/TypedArray, 1 = String).
+/// Advance a built-in String iterator (`subkind == 3`).
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_iter_next(iter: Json, group: u32, done_key: Json) -> Json {
-    if tag(iter) != ITERATOR {
-        perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
-        return null_mut();
-    }
-    let subkind = unsafe { word(iter, 4) };
-    let matches_group = match subkind {
-        0..=2 => group == 0,
-        3 => group == 1,
-        _ => false,
-    };
-    if !matches_group {
+pub(crate) extern "C" fn std_json_iter_next(iter: Json, done_key: Json) -> Json {
+    if tag(iter) != ITERATOR || unsafe { word(iter, 4) } != 3 {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
         return null_mut();
     }
@@ -301,7 +291,7 @@ pub(crate) extern "C" fn std_json_iter_next(iter: Json, group: u32, done_key: Js
     let index = unsafe { word(iter, 12) };
     let (value, done) = if source.is_null() {
         (null_mut(), true)
-    } else if subkind == 3 {
+    } else {
         let bytes = string_bytes(source);
         let pos = index as usize;
         if pos >= bytes.len() {
@@ -320,27 +310,6 @@ pub(crate) extern "C" fn std_json_iter_next(iter: Json, group: u32, done_key: Js
             };
             unsafe { set_word(iter, 12, index + step as u32) };
             (string_node(&bytes[pos..pos + step]), false)
-        }
-    } else {
-        let len = view::bytes_length(source)
-            .map(u64::from)
-            .unwrap_or_else(|| view::to_length(source));
-        if u64::from(index) >= len {
-            unsafe { set_word(iter, 8, 0) };
-            (null_mut(), true)
-        } else {
-            unsafe { set_word(iter, 12, index + 1) };
-            let val = match subkind {
-                1 => std_json_from_number(f64::from(index)),
-                0 => std_json_index(source, f64::from(index)),
-                _ => unsafe {
-                    let pair = object::with_capacity(2);
-                    object::push(pair, std_json_from_number(f64::from(index)));
-                    object::push(pair, std_json_index(source, f64::from(index)));
-                    pair
-                },
-            };
-            (val, false)
         }
     };
     iter_result(value, done, done_key)

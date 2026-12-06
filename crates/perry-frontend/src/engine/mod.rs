@@ -193,13 +193,6 @@ impl<'s> Specialization<'s> {
         })
     }
 
-    pub(crate) fn function_template(
-        &self,
-        id: perry_hir::types::FuncId,
-    ) -> Option<types::TemplateId> {
-        self.function_templates.get(id as usize).copied().flatten()
-    }
-
     /// Calls `write` with each local that `owner` assigns while it runs `body` or `tests`.
     pub(crate) fn written<'t>(
         &self,
@@ -291,7 +284,12 @@ pub(crate) fn lower_module<'r>(
             && instances.targets.helper(id).is_ok())
         .then_some(solve::FunctionTarget::Boxed(id))
     });
-    instances.runtime = solved.runtime.map(solve::FunctionTarget::Direct);
+    instances.runtime = solved.runtime.and_then(|id| {
+        solved
+            .live_instances
+            .contains(id.index())
+            .then_some(solve::FunctionTarget::Direct(id))
+    });
     instances.boxed = solved
         .boxed
         .iter_enumerated()

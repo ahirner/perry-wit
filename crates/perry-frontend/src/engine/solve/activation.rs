@@ -282,8 +282,28 @@ impl<'h, 'a> Solver<'h, 'a> {
             for (reader, exact, home) in extra {
                 self.record_home_read(reader, exact, home);
             }
-            for (template, reader, _) in rows {
-                self.boxed_arm(template.uncaptured(), reader)?;
+            let has_boxed_call = self
+                .helpers
+                .iter()
+                .any(|h| matches!(h.spec, HelperSpec::BoxedDispatcher(_)));
+            for (template, reader, exact) in rows {
+                let arm = self.boxed_arm(template.uncaptured(), reader)?;
+                let target = self.boxed[arm].target;
+                if (exact || has_boxed_call)
+                    && let TemplateKind::Builtin(builtin) = self.index.view(template).kind
+                {
+                    use crate::engine::boundary::BoxedBuiltin::*;
+                    match builtin.action {
+                        Apply => {
+                            self.request_runtime_fn(Runtime::ArgumentList, Some(target))?;
+                        }
+                        IterNext(0) => {
+                            self.request_runtime_fn(Runtime::ArrayIterLength, Some(target))?;
+                            self.request_runtime_fn(Runtime::ArrayIterValue, Some(target))?;
+                        }
+                        _ => {}
+                    }
+                }
             }
             if self.facts.homes == before {
                 break;

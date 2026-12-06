@@ -94,36 +94,59 @@ impl<T: Copy> Runtimes<T> {
         self.0.get(function as usize).copied().flatten()
     }
 
-    pub(crate) fn map<U: Copy>(self, mut f: impl FnMut(T) -> U) -> Runtimes<U> {
-        Runtimes(self.0.map(|value| value.map(&mut f)))
+    pub(crate) fn and_then<U: Copy>(self, mut f: impl FnMut(T) -> Option<U>) -> Runtimes<U> {
+        Runtimes(self.0.map(|value| value.and_then(&mut f)))
     }
 }
 
 impl Solver<'_, '_> {
+    /// Instantiate one `runtime.ts` function with dynamic arguments, parented to `caller`
+    /// (`None` makes it an unconditional root).
+    pub(super) fn request_runtime_fn(
+        &mut self,
+        function: Runtime,
+        caller: Option<InstanceId>,
+    ) -> Result<InstanceId> {
+        if let Some(instance) = self.runtime.get(function) {
+            if let Some(caller) = caller {
+                self.runtime_deps.push((caller, instance));
+            } else {
+                self.instances[instance].caller = None;
+            }
+            return Ok(instance);
+        }
+        let (name, arity) = function.signature();
+        let binding = crate::modules::runtime_function(name);
+        let template = self
+            .index
+            .views
+            .iter_enumerated()
+            .find(|(_, view)| view.kind == TemplateKind::Function && view.name == binding)
+            .map(|(id, _)| id)
+            .ok_or_else(|| Diagnostic::internal(format!("runtime.ts has no {name}")))?;
+        let args = vec![Ty::DYNAMIC; arity];
+        let instance = self.request_instance(InstanceReq::new(template, &args, caller))?;
+        let slot = (self.runtime.0)
+            .get_mut(function as usize)
+            .ok_or_else(|| Diagnostic::internal("runtime function out of range"))?;
+        *slot = Some(instance);
+        if let Some(caller) = caller {
+            self.runtime_deps.push((caller, instance));
+        }
+        Ok(instance)
+    }
+
     /// Instantiate the runtime functions with dynamic arguments once the program boxes its
     /// first guest function, or a built-in one once it stores dynamic values where conversions
     /// look ([Self::place]): from then on a conversion can reach a function value. An instance
     /// has no caller, so it stays live; code generation drops the ones no code calls.
     pub(super) fn request_runtime(&mut self) -> Result<()> {
-        if self.runtime.get(Runtime::ToPrimitive).is_some() {
+        if self.runtime_all {
             return Ok(());
         }
+        self.runtime_all = true;
         for function in Runtime::ALL {
-            let (name, arity) = function.signature();
-            let binding = crate::modules::runtime_function(name);
-            let template = self
-                .index
-                .views
-                .iter_enumerated()
-                .find(|(_, view)| view.kind == TemplateKind::Function && view.name == binding)
-                .map(|(id, _)| id)
-                .ok_or_else(|| Diagnostic::internal(format!("runtime.ts has no {name}")))?;
-            let args = vec![Ty::DYNAMIC; arity];
-            let instance = self.request_instance(InstanceReq::new(template, &args, None))?;
-            let slot = (self.runtime.0)
-                .get_mut(function as usize)
-                .ok_or_else(|| Diagnostic::internal("runtime function out of range"))?;
-            *slot = Some(instance);
+            self.request_runtime_fn(function, None)?;
         }
         Ok(())
     }

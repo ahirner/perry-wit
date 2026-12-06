@@ -261,8 +261,12 @@ struct Solver<'h, 'a> {
     result_contracts: std::collections::BTreeSet<ResultContract<'h>>,
     next_func_id: u32,
     sparse_writes: bool,
-    /// The runtime functions' instances, once the program boxes a function value.
+    /// The runtime functions' instances, once requested.
     runtime: Runtimes<InstanceId>,
+    /// Whether every `runtime.ts` function has been requested as a global root.
+    runtime_all: bool,
+    /// `(caller, runtime_instance)` edges for per-site `runtime.ts` dependencies.
+    runtime_deps: Vec<(InstanceId, InstanceId)>,
     /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
     places_dynamic: bool,
 }
@@ -376,6 +380,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             next_func_id: index.max_func_id.saturating_add(1),
             sparse_writes: false,
             runtime: Runtimes::default(),
+            runtime_all: false,
+            runtime_deps: Vec::new(),
             places_dynamic: false,
         }
     }
@@ -565,6 +571,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 builtin_by_reader[reader].push(self.boxed[arm].target);
             }
+        }
+        for &(caller, target) in &self.runtime_deps {
+            builtin_by_reader[caller].push(target);
         }
         let mut head = 0usize;
         while let Some(&caller) = queue.get(head) {

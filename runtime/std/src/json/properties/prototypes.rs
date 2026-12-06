@@ -180,12 +180,8 @@ pub(in crate::json) fn inherited_element(array: Json, index: u32) -> Json {
     let mut digits = [0; 66];
     let name = Name::from(Key::String(index_digits(index, &mut digits)));
     for holder in ancestors(prototype(array)) {
-        if let Some(len) = view::bytes_length(holder) {
-            return if index < len {
-                view::own_element(holder, index).unwrap_or(null_mut())
-            } else {
-                null_mut()
-            };
+        if view::bytes_length(holder).is_some() {
+            return view::own_element(holder, index).unwrap_or(null_mut());
         }
         if tag(holder) == ARRAY || view::array_length(holder).is_some() {
             if let Some(value) = view::own_element(holder, index) {

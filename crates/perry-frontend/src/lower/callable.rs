@@ -361,14 +361,12 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     /// The arguments `Function.prototype.apply` passes to `callee` from a dynamic `list`: a
-    /// `callee` that is not callable throws before the list is read. The runtime module reads
-    /// the list through getters and conversion methods; a program without it has none, and
-    /// `std_json_argument_list` reads the list.
+    /// `callee` that is not callable throws before the list is read, then `runtime.ts` reads
+    /// the list through getters and conversion methods.
     fn argument_list(&mut self, ctx: &mut Context, callee: Value, list: Value) -> Result<Value> {
-        let list = match self.runtime_call(ctx, Runtime::ArgumentList, &[callee, list])? {
-            Some(list) => list,
-            None => self.intrinsic(ctx, Intrinsic::JsonArgumentList, vec![callee, list]),
-        };
+        let list = self
+            .runtime_call(ctx, Runtime::ArgumentList, &[callee, list])?
+            .ok_or_else(|| internal!("missing argumentList runtime"))?;
         let array = ArrayType::get(ctx, JsonType::get(ctx).into()).into();
         self.fit(ctx, list, array)
     }
@@ -508,16 +506,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let subkind = self.i32(ctx, 4);
                 self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![receiver, subkind, proto])
             }
-            BoxedBuiltin::IterNext(group) => {
-                if group == 0
-                    && self
-                        .shapes
-                        .specialization
-                        .instances
-                        .runtime
-                        .get(crate::engine::solve::Runtime::ArrayIterLength)
-                        .is_some()
-                {
+            BoxedBuiltin::IterNext(group) => match group {
+                0 => {
                     let source = self.intrinsic(ctx, Intrinsic::JsonIterBegin, vec![receiver]);
                     let len = self
                         .runtime_call(
@@ -534,25 +524,22 @@ impl<'s> FunctionBuilder<'s, '_> {
                         &[source, encoded],
                     )?
                     .ok_or_else(|| internal!("missing arrayIterValue runtime"))?
-                } else {
+                }
+                1 => {
                     let done_key = self.string(ctx, "done");
                     let done_key = self.box_json(ctx, done_key);
-                    if group == 2 {
-                        self.intrinsic(
-                            ctx,
-                            Intrinsic::JsonCollectionIterNext,
-                            vec![receiver, done_key],
-                        )
-                    } else {
-                        let group = self.i32(ctx, u64::from(group));
-                        self.intrinsic(
-                            ctx,
-                            Intrinsic::JsonIterNext,
-                            vec![receiver, group, done_key],
-                        )
-                    }
+                    self.intrinsic(ctx, Intrinsic::JsonIterNext, vec![receiver, done_key])
                 }
-            }
+                _ => {
+                    let done_key = self.string(ctx, "done");
+                    let done_key = self.box_json(ctx, done_key);
+                    self.intrinsic(
+                        ctx,
+                        Intrinsic::JsonCollectionIterNext,
+                        vec![receiver, done_key],
+                    )
+                }
+            },
             BoxedBuiltin::Method(method) => {
                 self.boxed_method(ctx, row, method, receiver, packed)?
             }
