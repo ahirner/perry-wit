@@ -346,6 +346,34 @@ pub(crate) extern "C" fn std_json_iter_next(iter: Json, group: u32, done_key: Js
     iter_result(value, done, done_key)
 }
 
+/// Validate an array/typed-array iterator and return its source (or null once exhausted).
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_iter_begin(iter: Json) -> Json {
+    if tag(iter) != ITERATOR || unsafe { word(iter, 4) } > 2 {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
+        return null_mut();
+    }
+    unsafe { pointer(iter, 8) }
+}
+
+/// Advance an array/typed-array iterator against `len`: returns `index * 4 + subkind`, or `-1.0`
+/// once exhausted (clearing the iterator's source).
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_iter_advance(iter: Json, len: f64) -> f64 {
+    if tag(iter) != ITERATOR {
+        return -1.0;
+    }
+    let subkind = unsafe { word(iter, 4) };
+    let source = unsafe { pointer(iter, 8) };
+    let index = unsafe { word(iter, 12) };
+    if source.is_null() || len < 0.0 || f64::from(index) >= len {
+        unsafe { set_word(iter, 8, 0) };
+        return -1.0;
+    }
+    unsafe { set_word(iter, 12, index + 1) };
+    f64::from(index) * 4.0 + f64::from(subkind)
+}
+
 /// Advance a built-in Map or Set iterator (`subkind == 4`). Linked separately from
 /// [std_json_iter_next] so components without Map/Set do not pull in `collection_next`.
 #[unsafe(no_mangle)]

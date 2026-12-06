@@ -47,6 +47,54 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(Ty::STRING)
     }
 
+    pub(super) fn eval_member_assignment(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        object: &'h Expr,
+        key: hir_compat::MemberKey<'h>,
+        value: &'h Expr,
+    ) -> Result<Ty> {
+        self.clear_site(s.inst, expr);
+        let receiver = self.eval_expr(s, object)?;
+        let receiver = self.types.strip_nullish(receiver).0;
+        let key_type = match key {
+            hir_compat::MemberKey::Named(..) => Ty::STRING,
+            hir_compat::MemberKey::Computed(index, _) => {
+                self.sparse_writes |= self.type_may_be_array(receiver);
+                self.eval_expr(s, index)?
+            }
+        };
+        let ty = self.eval_expr(s, value)?;
+        self.write_member(receiver, key_type, ty)?;
+        // A class value is its constructor object, which holds the static members.
+        let constructor = matches!(self.types.kind(receiver), TyKind::ClassConstructor(_));
+        if receiver == Ty::DYNAMIC || self.types.has_func(receiver) || constructor {
+            match key {
+                hir_compat::MemberKey::Named(name, _) => self.note_function_meta_name(name),
+                hir_compat::MemberKey::Computed(..) => self.note_function_meta_key(key_type),
+            }
+        }
+        if constructor {
+            self.make_dynamic(receiver);
+        }
+        if receiver == Ty::DYNAMIC
+            || constructor
+            || self.dict_cell(receiver) && self.resolve_cell_read(s.inst, receiver) == Ty::OPEN
+            || self.empty_record(receiver)
+            || key.name().is_none() && matches!(self.types.kind(receiver), TyKind::ClassInst(_))
+        {
+            self.record_site(s.inst, expr, SiteResolution::DynamicMember(None));
+            self.record_coercion(s.inst, value, ty, Ty::DYNAMIC);
+            return Ok(ty);
+        }
+        if let Some(name) = key.name() {
+            self.assign_property(s, expr, receiver, name, value, ty)?;
+        }
+        self.coerce_array_write(s.inst, receiver, std::slice::from_ref(value), &[ty]);
+        Ok(ty)
+    }
+
     pub(super) fn assign_property(
         &mut self,
         s: &EvalState<'h>,
@@ -380,7 +428,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let receiver = self.types.strip_nullish(obj_ty).0;
-        if idx_ty == Ty::SYMBOL || matches!(index, Expr::WellKnownSymbol(_)) {
+        if idx_ty == Ty::SYMBOL
+            || matches!(index, Expr::WellKnownSymbol(_))
+            || (receiver == self.types.named(self.ctx, "Uint8Array") && !self.is_index(idx_ty))
+        {
             self.reach_homes(receiver);
             self.read_key(s.inst, index, idx_ty);
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
@@ -428,6 +479,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(self.read_static_field(s.inst, object));
         }
         if matches!(object, Expr::ClassRef(_)) {
+            self.note_function_meta_name(property);
             let constructor = self.eval_expr(s, object)?;
             self.make_dynamic(constructor);
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
@@ -563,11 +615,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         // A class value is its constructor object, which holds the static members.
         if stripped == Ty::DYNAMIC || self.types.has_func(stripped) || constructor {
-            if property == "name" {
-                self.facts.reads_function_name = true;
-            } else if property == "length" {
-                self.facts.reads_function_length = true;
-            }
+            self.note_function_meta_name(property);
             self.record_site(inst, site, SiteResolution::DynamicMember(None));
             self.make_dynamic(stripped);
             return Ok(Some(Ty::DYNAMIC));
@@ -600,81 +648,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             .rev()
             .find(|m| hir_compat::dispose_method(m))?;
         self.index.template_of_func(method.function.id)
-    }
-
-    /// Records that `reader` reads, from a dynamic value, each built-in function that `read`
-    /// selects: the one a property name names, or those a computed key can name.
-    /// Records that `reader` reads the built-in functions and static methods whose keys `read`
-    /// selects. [Self::activate_builtins] boxes those whose holder dynamic values reach.
-    pub(super) fn read_builtins(&mut self, reader: InstanceId, read: impl Fn(BuiltinKey) -> bool) {
-        for (template, first) in self.index.builtins().zip(&mut self.builtin_readers) {
-            if let TemplateKind::Builtin(builtin) = self.index.view(template).kind
-                && first.is_none()
-                && builtin.matches(&read)
-            {
-                *first = Some(reader);
-            }
-        }
-        for class in self.index.classes.values() {
-            for &(name, template) in &class.statics {
-                let first = &mut self.static_readers[template];
-                if first.is_none() && read(BuiltinKey::Name(name)) {
-                    *first = Some(reader);
-                }
-            }
-        }
-    }
-
-    /// Records that `reader` reads the built-in functions the computed key `index` of type `key`
-    /// can name: the row of a well-known symbol, none for an index, the names of a string literal
-    /// or a union of them, every symbol row for another symbol, and any for another key.
-    ///
-    /// Another key read in `runtime.ts` names none: the module reads such keys only from
-    /// enumerable own properties and replacer lists. A built-in is installed non-enumerable and
-    /// becomes enumerable only through a definition, which reads the key it names
-    /// ([Self::observe_reflectively]), and `JSON.stringify` reads the names of its replacer list
-    /// where it is called.
-    pub(super) fn read_key(&mut self, reader: InstanceId, index: &Expr, key: Ty) {
-        if let Expr::WellKnownSymbol(symbol) = index {
-            return self.read_builtins(reader, |key| key == BuiltinKey::Symbol(symbol));
-        }
-        if self.is_index(key) {
-            return;
-        }
-        let names: Option<Vec<String>> = (self.types.alternatives(&key).iter())
-            .map(|&alternative| match self.types.kind(alternative) {
-                TyKind::Literal(name) => Some(name.get(self.ctx).to_string()),
-                _ => None,
-            })
-            .collect();
-        if let Some(names) = names {
-            if names.iter().any(|name| name == "name") {
-                self.facts.reads_function_name = true;
-            }
-            if names.iter().any(|name| name == "length") {
-                self.facts.reads_function_length = true;
-            }
-            self.read_builtins(reader, |key| names.iter().any(|name| key.named(name)));
-        } else if key == Ty::SYMBOL {
-            self.read_builtins(reader, |key| matches!(key, BuiltinKey::Symbol(_)));
-        } else if !self.reads_enumerable_keys(reader) {
-            self.facts.reads_function_name = true;
-            self.facts.reads_function_length = true;
-            self.read_builtins(reader, |_| true);
-        }
-    }
-
-    /// Whether `reader` is a `runtime.ts` function, which reads computed keys and key lists only
-    /// for enumerable own properties and replacer lists (see [Self::read_key]).
-    fn reads_enumerable_keys(&self, reader: InstanceId) -> bool {
-        crate::modules::in_runtime(&self.index.view(self.instances[reader].template).name)
-    }
-
-    fn is_index(&self, key: Ty) -> bool {
-        matches!(
-            self.types.kind(key),
-            TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 | TyKind::Integer(_)
-        )
     }
 
     /// `receiver[key] = value`. A key that is not an index can name a conversion method.
@@ -750,20 +723,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(Ty::BOOLEAN)
     }
 
-    /// Records that a value reaches `home` and that the runtime reads each of its built-in
-    /// functions: the iteration protocol calls a generator's methods without naming them.
-    pub(super) fn read_home(&mut self, reader: InstanceId, home: Home) {
-        self.facts.homes.insert(Homes::of(&[home]));
-        for (template, first) in self.index.builtins().zip(&mut self.builtin_readers) {
-            if let TemplateKind::Builtin(builtin) = self.index.view(template).kind
-                && first.is_none()
-                && builtin.home == home
-            {
-                *first = Some(reader);
-            }
-        }
-    }
-
     /// The operands of the intrinsic `op` that `expr` lowers to, in order, and what it observes.
     pub(super) fn eval_intrinsic(
         &mut self,
@@ -792,80 +751,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.observe_reflectively(s.inst, op, Some(&operands))
     }
 
-    /// The built-in functions `op` observes. `operands` are its evaluated operands, or `None`
-    /// when a boxed built-in function calls it with any. A descriptor of a key carries the value
-    /// of the property it names, a key test shows whether it is installed, and a definition of a
-    /// key keeps the attributes it omits, so each reads its key as a computed read does; a
-    /// definition of several reads the names its properties object holds. Own key lists show
-    /// the installed names, symbols, or both. An installed descriptor or prototype stores any
-    /// value where conversions look.
-    pub(super) fn observe_reflectively(
-        &mut self,
-        reader: InstanceId,
-        op: perry_mir::Intrinsic,
-        operands: Option<&[(&Expr, Ty)]>,
-    ) -> Result<()> {
-        use perry_mir::Intrinsic::{
-            JsonCreate, JsonDefineProperties, JsonDefineProperty, JsonDescriptor, JsonDescriptors,
-            JsonHasProperty, JsonNames, JsonOwnKeys, JsonSetPrototype, JsonSymbols,
-        };
-        let second = operands.map(|operands| operands.get(1).copied());
-        let lists = !self.reads_enumerable_keys(reader);
-        match op {
-            JsonDescriptor | JsonHasProperty | JsonDefineProperty => match second.flatten() {
-                Some((index, key)) => self.read_key(reader, index, key),
-                None => {
-                    self.facts.reads_function_name = true;
-                    self.facts.reads_function_length = true;
-                    self.read_builtins(reader, |_| true);
-                }
-            },
-            JsonDefineProperties | JsonCreate => match second {
-                Some(None) => {}
-                Some(Some((_, properties))) => self.read_fields(reader, properties),
-                None => self.read_builtins(reader, |_| true),
-            },
-            JsonNames if lists => {
-                self.facts.reads_function_name = true;
-                self.facts.reads_function_length = true;
-                self.read_builtins(reader, |key| !matches!(key, BuiltinKey::Symbol(_)));
-            }
-            JsonSymbols if lists => {
-                self.read_builtins(reader, |key| matches!(key, BuiltinKey::Symbol(_)));
-            }
-            JsonOwnKeys | JsonDescriptors if lists => {
-                self.facts.reads_function_name = true;
-                self.facts.reads_function_length = true;
-                self.read_builtins(reader, |_| true);
-            }
-            _ => {}
-        }
-        if matches!(
-            op,
-            JsonDefineProperty | JsonDefineProperties | JsonCreate | JsonSetPrototype
-        ) {
-            self.place(Ty::DYNAMIC)?;
-        }
-        Ok(())
-    }
-
-    /// Records that `reader` reads the built-in functions the field names of `object` name, or
-    /// any when its fields are not known.
-    fn read_fields(&mut self, reader: InstanceId, object: Ty) {
-        let stripped = self.types.strip_nullish(object).0;
-        match self.object_props_of(stripped) {
-            Some(props) => {
-                let names: Vec<String> = props
-                    .iter()
-                    .map(|prop| self.types.name_str(prop.name).to_string())
-                    .collect();
-                self.read_builtins(reader, |key| names.iter().any(|name| key.named(name)));
-            }
-            None if self.reads_enumerable_keys(reader) => {}
-            None => self.read_builtins(reader, |_| true),
-        }
-    }
-
     /// `value instanceof C`: lowering tests a built-in class by its name and reads the binding
     /// of a source class only.
     pub(super) fn eval_instance_of(
@@ -879,67 +764,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.eval_expr(s, class)?;
         }
         Ok(Ty::BOOLEAN)
-    }
-
-    /// Boxes each built-in function whose name a dynamic value reads and whose home dynamic
-    /// values reach, and each such static method of a class whose constructor is a dynamic
-    /// value. These facts only grow, so the order in which they arrive does not matter.
-    pub(super) fn activate_builtins(&mut self) -> Result<()> {
-        loop {
-            let homes = self.facts.homes;
-            let mut rows: Vec<_> = self
-                .index
-                .builtins()
-                .zip(&self.builtin_readers)
-                .filter_map(|(template, &reader)| match self.index.view(template).kind {
-                    TemplateKind::Builtin(builtin) if builtin.homes().intersects(homes) => {
-                        Some((template, reader?))
-                    }
-                    _ => None,
-                })
-                .collect();
-            for class in self.index.classes.values() {
-                if class
-                    .identity_template()
-                    .is_some_and(|template| self.facts.dynamic.contains(template.index()))
-                {
-                    rows.extend(class.statics.iter().filter_map(|&(_, template)| {
-                        Some((template, self.static_readers[template]?))
-                    }));
-                }
-            }
-            let before = self.facts.homes;
-            let mut extra = Vec::new();
-            for &(template, reader) in &rows {
-                if let TemplateKind::Builtin(builtin) = self.index.view(template).kind {
-                    use crate::engine::boundary::BoxedBuiltin::*;
-                    let needed: &[Home] = match builtin.action {
-                        ArrayIterator(_) | BytesIterator(_) => {
-                            &[Home::ArrayIteratorPrototype, Home::IteratorPrototype]
-                        }
-                        StringIterator => &[Home::StringIteratorPrototype, Home::IteratorPrototype],
-                        CollectionIterator => {
-                            &[Home::CollectionIteratorPrototype, Home::IteratorPrototype]
-                        }
-                        _ if builtin.home == Home::GeneratorPrototype => &[Home::IteratorPrototype],
-                        _ => &[],
-                    };
-                    for &home in needed {
-                        extra.push((reader, home));
-                    }
-                }
-            }
-            for (reader, home) in extra {
-                self.read_home(reader, home);
-            }
-            for (template, reader) in rows {
-                self.boxed_arm(template.uncaptured(), reader)?;
-            }
-            if self.facts.homes == before {
-                break;
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn class_field_loc(&self, cinst_id: ClassInstId, property: &str) -> Option<LocId> {

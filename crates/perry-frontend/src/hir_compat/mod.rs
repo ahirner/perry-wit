@@ -30,7 +30,7 @@ pub(crate) use calls::{
     is_array_insertion, is_bytes_from_base64, is_response_json, is_source_extern,
 };
 pub(crate) use locations::{Locations, non_null_assertion};
-pub(crate) use locations::{display_name, function_label, has_source_offset};
+pub(crate) use locations::{display_name, function_label, has_source_offset, strip_module_prefix};
 mod iteration;
 pub(crate) use iteration::selected_operand;
 mod methods;

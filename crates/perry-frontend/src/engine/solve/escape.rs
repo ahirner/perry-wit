@@ -180,6 +180,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                 TyKind::Named(name) => {
                     self.facts.homes.insert(Homes::instance(name.get(self.ctx)));
                 }
+                TyKind::Generic { base, .. } => {
+                    self.facts.homes.insert(Homes::instance(base.get(self.ctx)));
+                }
+                TyKind::Array(_) | TyKind::Tuple(_) => {
+                    self.facts.homes.insert(Homes::of(&[Home::ArrayPrototype]));
+                }
+                TyKind::String | TyKind::Literal(_) => {
+                    self.facts.homes.insert(Homes::of(&[Home::StringPrototype]));
+                }
                 TyKind::ClassInst(id) => {
                     if let Some(parent) = self.class_insts[id].parent {
                         self.reach_homes(self.class_insts[parent].ty);

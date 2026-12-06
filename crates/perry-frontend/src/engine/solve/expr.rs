@@ -117,6 +117,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.facts.homes.insert(Homes::binding(name));
         }
         if hir_compat::global_receiver(expr) {
+            if hir_compat::global_name(expr) == Some("globalThis") {
+                self.facts.uses_global_this = true;
+            }
             return Ok(Ty::DYNAMIC);
         }
         if let Some(template) = self.index.builtin(expr) {
@@ -232,38 +235,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             };
         }
         if let Some((object, key, value)) = hir_compat::member_assignment(expr) {
-            self.clear_site(s.inst, expr);
-            let receiver = self.eval_expr(s, object)?;
-            let receiver = self.types.strip_nullish(receiver).0;
-            let key_type = match key {
-                hir_compat::MemberKey::Named(..) => Ty::STRING,
-                hir_compat::MemberKey::Computed(index, _) => {
-                    self.sparse_writes |= self.type_may_be_array(receiver);
-                    self.eval_expr(s, index)?
-                }
-            };
-            let ty = self.eval_expr(s, value)?;
-            self.write_member(receiver, key_type, ty)?;
-            // A class value is its constructor object, which holds the static members.
-            let constructor = matches!(self.types.kind(receiver), TyKind::ClassConstructor(_));
-            if constructor {
-                self.make_dynamic(receiver);
-            }
-            if receiver == Ty::DYNAMIC
-                || constructor
-                || self.dict_cell(receiver) && self.resolve_cell_read(s.inst, receiver) == Ty::OPEN
-                || self.empty_record(receiver)
-                || key.name().is_none() && matches!(self.types.kind(receiver), TyKind::ClassInst(_))
-            {
-                self.record_site(s.inst, expr, SiteResolution::DynamicMember(None));
-                self.record_coercion(s.inst, value, ty, Ty::DYNAMIC);
-                return Ok(ty);
-            }
-            if let Some(name) = key.name() {
-                self.assign_property(s, expr, receiver, name, value, ty)?;
-            }
-            self.coerce_array_write(s.inst, receiver, std::slice::from_ref(value), &[ty]);
-            return Ok(ty);
+            return self.eval_member_assignment(s, expr, object, key, value);
         }
         match expr {
             Expr::LocalGet(id) => self.eval_local_get(s, *id),

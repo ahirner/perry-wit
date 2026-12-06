@@ -28,10 +28,18 @@ pub(crate) enum Runtime {
     OpenIterator,
     /// `stepIterator(state, position)`, advance a dynamic iterator opened by `openIterator`.
     StepIterator,
+    /// `closeIterator(state, abrupt)`, close a dynamic iterator on early loop exit.
+    CloseIterator,
+    /// `arrayIterLength(source)`, accessor-aware length for `%ArrayIterator%.prototype.next`.
+    ArrayIterLength,
+    /// `arrayIterValue(source, encoded)`, accessor-aware step result for `%ArrayIterator%.prototype.next`.
+    ArrayIterValue,
+    /// `toStringTag(value)`, accessor-aware `Symbol.toStringTag` read for `Object.prototype.toString`.
+    ToStringTag,
 }
 
 impl Runtime {
-    const ALL: [Self; 11] = [
+    const ALL: [Self; 15] = [
         Self::ToPrimitive,
         Self::Join,
         Self::DefineProperty,
@@ -43,6 +51,10 @@ impl Runtime {
         Self::ArgumentList,
         Self::OpenIterator,
         Self::StepIterator,
+        Self::CloseIterator,
+        Self::ArrayIterLength,
+        Self::ArrayIterValue,
+        Self::ToStringTag,
     ];
 
     /// The function's name in `runtime.ts` and its parameter count.
@@ -59,6 +71,10 @@ impl Runtime {
             Self::ArgumentList => ("argumentList", 2),
             Self::OpenIterator => ("openIterator", 2),
             Self::StepIterator => ("stepIterator", 2),
+            Self::CloseIterator => ("closeIterator", 2),
+            Self::ArrayIterLength => ("arrayIterLength", 1),
+            Self::ArrayIterValue => ("arrayIterValue", 2),
+            Self::ToStringTag => ("toStringTag", 1),
         }
     }
 }

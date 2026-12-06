@@ -124,7 +124,7 @@ function openWithMethod(source: unknown, method: unknown): any {
   if (!isObject(iterator)) {
     throw new TypeError("Result of the Symbol.iterator method is not an object");
   }
-  const state: unknown = {};
+  const state: unknown = Object.create(null);
   state.i = iterator;
   state.n = iterator.next;
   state.l = -1;
@@ -145,7 +145,7 @@ export function openIterator(source: unknown, arrayLike: unknown): any {
     return openWithMethod(source, method);
   }
   if (arrayLike) {
-    const state: unknown = {};
+    const state: unknown = Object.create(null);
     state.i = source;
     state.l = lengthOf(source);
     return state;
@@ -175,6 +175,59 @@ export function stepIterator(state: unknown, position: unknown): number {
   }
   state.v = state.i[i];
   return i;
+}
+
+/** Close a dynamic iterator on early exit (`break`/`return`/`throw`), per IteratorClose. */
+export function closeIterator(state: unknown, abrupt: unknown): number {
+  if (state.l < 0) {
+    const close: any = state.i.return;
+    if (close !== undefined && close !== null) {
+      if (abrupt) {
+        try {
+          Reflect.apply(close, state.i, []);
+        } catch {}
+      } else {
+        const result: any = Reflect.apply(close, state.i, []);
+        if (!isObject(result)) {
+          throw new TypeError("Iterator result " + text(result, []) + " is not an object");
+        }
+      }
+    }
+  }
+  return 0;
+}
+
+/** Compute array/typed-array iterator length through getters (or -1 if exhausted). */
+export function arrayIterLength(source: unknown): number {
+  if (source === undefined || source === null) {
+    return -1;
+  }
+  if (source instanceof Uint8Array) {
+    const bytes: Uint8Array = source;
+    return bytes.length;
+  }
+  return lengthOf(source);
+}
+
+/** Build an array/typed-array iterator result object, reading elements through getters. */
+export function arrayIterValue(source: unknown, encoded: unknown): any {
+  const code = +encoded;
+  if (code < 0) {
+    return { value: undefined, done: true };
+  }
+  const i = Math.trunc(code / 4);
+  const k = code % 4;
+  const val: any = k === 1 ? i : k === 2 ? [i, source[i]] : source[i];
+  return { value: val, done: false };
+}
+
+/** Read `Symbol.toStringTag` through ordinary property access (honoring getters). */
+export function toStringTag(value: unknown): any {
+  if (!isObject(value)) {
+    return undefined;
+  }
+  const tag: any = value[Symbol.toStringTag];
+  return typeof tag === "string" ? "[object " + tag + "]" : undefined;
 }
 
 /**

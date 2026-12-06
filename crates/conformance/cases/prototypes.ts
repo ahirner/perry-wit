@@ -485,6 +485,22 @@ class Scale {
   const objGetDesc = Object.getOwnPropertyDescriptor(obj, "g")!;
   const objCompGetDesc = Object.getOwnPropertyDescriptor(obj, kg)!;
   const arrValues: any = Array.prototype.values;
+  function __obj_method_abc_123() {}
+  const compMethodObj: any = { [k]() {} };
+  const genClosed: string[] = [];
+  function* closable() {
+    try { yield 10; yield 20; } finally { genClosed.push("closed"); }
+  }
+  const genIter: any = closable();
+  for (const x of genIter) { genClosed.push(String(x)); break; }
+  const iterDestr: any = JSON.parse("[10,20]");
+  iterDestr[Symbol.iterator] = function* () { yield 91; yield 92; };
+  const [dx, dy] = iterDestr;
+  const borrowedNext = Array.prototype.values.call({ get length() { return 1; }, get 0() { return 42; } }).next();
+  const tagged: any = {};
+  Object.defineProperty(tagged, Symbol.toStringTag, { get() { return "Mine"; } });
+  const byteIdx = new Uint8Array([7, 8]);
+  const symKey: any = Symbol.iterator;
   console.log("function-name",
     declared.name, declared.length, expr.name, anon.name,
     NamedClass.name, NamedClass.make.name, NamedClass.prototype.run.name,
@@ -493,5 +509,8 @@ class Scale {
     obj[k].name, obj[sym].name, obj[k + "Named"].name,
     objGetDesc.get!.name, objGetDesc.set!.name, objCompGetDesc.get!.name,
     arrValues.name, Object.getOwnPropertyNames(declared).join(","),
-    desc.writable, desc.enumerable, desc.configurable);
+    desc.writable, desc.enumerable, desc.configurable,
+    __obj_method_abc_123.name, compMethodObj[k].name,
+    genClosed.join(","), dx + ":" + dy, JSON.stringify(borrowedNext),
+    Object.prototype.toString.call(tagged), byteIdx["0"], typeof byteIdx[symKey]);
 }

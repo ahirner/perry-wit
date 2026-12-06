@@ -413,5 +413,6 @@ pub(crate) struct Solved {
     pub(crate) sparse_writes: bool,
     pub(crate) reads_function_name: bool,
     pub(crate) reads_function_length: bool,
+    pub(crate) uses_global_this: bool,
     pub(crate) runtime: super::Runtimes<InstanceId>,
 }

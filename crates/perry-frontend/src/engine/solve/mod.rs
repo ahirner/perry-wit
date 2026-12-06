@@ -1,5 +1,6 @@
 //! Worklist monomorphization and storage-join solver over dense indices.
 use crate::source::{Arguments, MemberKind, SourceCall, SourceModule};
+mod activation;
 mod array_layouts;
 mod arrays;
 mod callbacks;
@@ -252,7 +253,7 @@ struct Solver<'h, 'a> {
     dict_reads: BitSet,
     /// For each built-in function, and for each static method template, the first instance that
     /// reads its name from a dynamic value.
-    builtin_readers: Vec<Option<InstanceId>>,
+    builtin_readers: Vec<Option<(InstanceId, bool)>>,
     static_readers: IdxVec<TemplateId, Option<InstanceId>>,
     class_insts: IdxVec<ClassInstId, ClassInst>,
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
@@ -481,8 +482,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         match resolution {
             SiteResolution::Call(target) => callback(target),
-            SiteResolution::Boxed { arm, .. } | SiteResolution::ClassValue(_, Some(arm)) => {
-                instance(self.boxed[arm].target)
+            SiteResolution::Boxed { arm, .. } => instance(self.boxed[arm].target),
+            SiteResolution::ClassValue(class, member) => {
+                if let Some(arm) = self.class_insts[class].boxed {
+                    instance(self.boxed[arm].target);
+                }
+                if let Some(arm) = member {
+                    instance(self.boxed[arm].target);
+                }
             }
             SiteResolution::DynamicMember(Some(target)) => function(target),
             SiteResolution::ReadMember(target)
@@ -551,9 +558,22 @@ impl<'h, 'a> Solver<'h, 'a> {
                 queue.push(id);
             }
         }
+        let mut builtin_by_reader = self.instances.filled(Vec::new());
+        for (template, reader) in self.index.builtins().zip(&self.builtin_readers) {
+            if let Some((reader, true)) = *reader
+                && let Some(arm) = self.boxed_templates[template]
+            {
+                builtin_by_reader[reader].push(self.boxed[arm].target);
+            }
+        }
         let mut head = 0usize;
         while let Some(&caller) = queue.get(head) {
             head += 1;
+            for &target in &builtin_by_reader[caller] {
+                if live.insert(target.index()) {
+                    queue.push(target);
+                }
+            }
             for (_, entry) in &self.inst_sites[caller].0 {
                 self.for_each_site_target(
                     entry,

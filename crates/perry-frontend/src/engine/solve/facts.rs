@@ -38,6 +38,8 @@ pub(super) struct Facts {
     pub(super) reads_function_name: bool,
     /// Whether any reachable read can observe `Function.prototype.length`.
     pub(super) reads_function_length: bool,
+    /// Whether any reachable expression observes `globalThis`.
+    pub(super) uses_global_this: bool,
 }
 
 pub(super) struct ResolvedFacts {
@@ -47,6 +49,7 @@ pub(super) struct ResolvedFacts {
     pub(super) boxed_locals: BitSet,
     pub(super) reads_function_name: bool,
     pub(super) reads_function_length: bool,
+    pub(super) uses_global_this: bool,
 }
 
 impl Facts {
@@ -172,6 +175,7 @@ impl Facts {
             boxed_locals: self.boxed_locals,
             reads_function_name: self.reads_function_name,
             reads_function_length: self.reads_function_length,
+            uses_global_this: self.uses_global_this,
         }
     }
 }

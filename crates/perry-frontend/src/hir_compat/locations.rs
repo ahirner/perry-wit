@@ -24,18 +24,22 @@ pub(crate) fn function_label(name: &str) -> &str {
     }
 }
 
-/// Strip internal module-mangling prefixes (`__perry_module_<N>_`) and object-literal method
-/// wrappers (`__obj_method_<name>_<N>`) for user-facing diagnostic names.
-pub(crate) fn display_name(name: &str) -> &str {
-    let name = name
-        .strip_prefix(crate::source::MODULE_PREFIX)
+/// Strip only the internal module-mangling prefix (`__perry_module_<N>_`).
+pub(crate) fn strip_module_prefix(name: &str) -> &str {
+    name.strip_prefix(crate::source::MODULE_PREFIX)
         .and_then(|rest| {
             let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
             (digits > 0)
                 .then(|| rest.get(digits..)?.strip_prefix('_'))
                 .flatten()
         })
-        .unwrap_or(name);
+        .unwrap_or(name)
+}
+
+/// Strip internal module-mangling prefixes (`__perry_module_<N>_`) and object-literal method
+/// wrappers (`__obj_method_<name>_<N>`) for user-facing diagnostic names.
+pub(crate) fn display_name(name: &str) -> &str {
+    let name = strip_module_prefix(name);
     name.strip_prefix("__obj_method_")
         .and_then(|rest| {
             let (base, suffix) = rest.rsplit_once('_')?;
@@ -344,6 +348,12 @@ impl<'s> Locations<'s> {
         self.functions
             .get(self.template_name(name))
             .is_some_and(|info| info.explicit_return)
+    }
+
+    pub(crate) fn has_authored_function(&self, name: &str) -> bool {
+        self.functions
+            .get(self.template_name(name))
+            .is_some_and(|info| info.label.is_none())
     }
 
     pub(crate) fn declaration_span(&self, name: &str) -> Option<SourceSpan> {

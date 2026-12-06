@@ -308,10 +308,16 @@ pub(super) fn own_element(value: Json, index: u32) -> Option<Json> {
     unsafe {
         let (origin, schema) = (pointer(value, 8), pointer(value, 12));
         if word(schema, 0) == d::JSON_BYTES {
-            let bits = crate::bytes::std_bytes_get(origin, f64::from(index));
-            return Some(std_json_from_number(f64::from_bits(bits)));
+            let len = crate::bytes::std_bytes_length(origin) as u32;
+            return (index < len).then(|| {
+                let bits = crate::bytes::std_bytes_get(origin, f64::from(index));
+                std_json_from_number(f64::from_bits(bits))
+            });
         }
-        indexed_slot(origin, schema, index)
+        let len = array_length(value)?;
+        (index < len)
+            .then(|| indexed_slot(origin, schema, index))
+            .flatten()
     }
 }
 

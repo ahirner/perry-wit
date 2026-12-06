@@ -53,12 +53,30 @@ impl<'h> ModuleIndex<'h> {
         idx.scan_stmts(&mut scan, &bodies.init, init_tid);
 
         for f in &bodies.functions {
-            idx.register_member(
+            let tid = idx.register_member(
                 &mut scan,
                 TemplateKind::Function,
                 f,
                 locations.has_explicit_return(&f.name),
             );
+            let stripped = hir_compat::strip_module_prefix(&f.name);
+            let js_name = if !locations.has_authored_function(&f.name)
+                && let Some(rest) = stripped.strip_prefix("__obj_method_")
+                && let Some((key, suffix)) = rest.rsplit_once('_')
+                && suffix.parse::<u32>().ok() == Some(f.id)
+            {
+                if key
+                    .strip_prefix("computed_")
+                    .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    ""
+                } else {
+                    key
+                }
+            } else {
+                stripped
+            };
+            idx.views[tid].js_name = js_name.into();
         }
 
         for class in &bodies.classes {

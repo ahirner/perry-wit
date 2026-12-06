@@ -420,7 +420,7 @@ impl<'h> ModuleIndex<'h> {
                 let js_name = if raw_name.is_empty() {
                     "".into()
                 } else {
-                    hir_compat::display_name(raw_name).into()
+                    hir_compat::strip_module_prefix(raw_name).into()
                 };
                 let tid = self.add_template(TemplateView {
                     name: raw_name.into(),

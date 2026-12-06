@@ -107,6 +107,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.named_global_slot(ctx, "globalThis".into(), JsonType::get(ctx).into())?;
             return self.load(ctx, global).map(Some);
         }
+        if let Expr::IndexGet { object, .. } = expr
+            && let Some(pattern) = self.frame.pattern(object)
+        {
+            return self.dynamic_value(ctx, pattern.input).map(Some);
+        }
         if let Some((object, key)) = hir_compat::member(expr) {
             if let (Expr::ClassRef(class), Some(property)) = (object, key.name())
                 && plans.expressions().static_field(object).is_some()

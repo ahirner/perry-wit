@@ -409,21 +409,26 @@ impl FunctionLowering<'_, '_> {
             return Ok(true);
         }
         if let Some(meta_op) = Operation::get_op::<perry_mir::InstallCallableMetaOp>(op, ctx) {
-            let meta = meta_op.meta(ctx);
-            let mut words = Vec::with_capacity(meta.lengths.len() * 2);
-            for (index, &length) in meta.lengths.iter().enumerate() {
-                let name_addr = meta
-                    .names
-                    .get(index)
-                    .map_or(0, |name| self.state.data.string(name.as_str()));
-                words.push(length);
-                words.push(name_addr);
-            }
-            let table = self.state.data.words(words);
-            let name_key = if meta.names.is_empty() {
-                0
-            } else {
-                self.state.data.string("name")
+            let (table, name_key) = {
+                let meta = meta_op
+                    .meta(ctx)
+                    .ok_or_else(|| Diagnostic::internal("missing callable metadata table"))?;
+                let mut words = Vec::with_capacity(meta.lengths.len() * 2);
+                for (index, &length) in meta.lengths.iter().enumerate() {
+                    let name_addr = meta
+                        .names
+                        .get(index)
+                        .map_or(0, |name| self.state.data.string(name.as_str()));
+                    words.push(length);
+                    words.push(name_addr);
+                }
+                let table = self.state.data.words(words);
+                let name_key = if meta.names.is_empty() {
+                    0
+                } else {
+                    self.state.data.string("name")
+                };
+                (table, name_key)
             };
             let table = self.i32_const(ctx, table as i32);
             let name_key = self.i32_const(ctx, name_key as i32);

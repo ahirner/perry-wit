@@ -261,7 +261,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             .builtin_arms()
             .map(|(id, arm, builtin)| (id, arm.identity, builtin))
             .peekable();
-        if builtins.peek().is_none() {
+        if builtins.peek().is_none() && !spec.uses_global_this {
             return Ok(());
         }
         let registry = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
@@ -509,21 +509,48 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![receiver, subkind, proto])
             }
             BoxedBuiltin::IterNext(group) => {
-                let done_key = self.string(ctx, "done");
-                let done_key = self.box_json(ctx, done_key);
-                if group == 2 {
-                    self.intrinsic(
+                if group == 0
+                    && self
+                        .shapes
+                        .specialization
+                        .instances
+                        .runtime
+                        .get(crate::engine::solve::Runtime::ArrayIterLength)
+                        .is_some()
+                {
+                    let source = self.intrinsic(ctx, Intrinsic::JsonIterBegin, vec![receiver]);
+                    let len = self
+                        .runtime_call(
+                            ctx,
+                            crate::engine::solve::Runtime::ArrayIterLength,
+                            &[source],
+                        )?
+                        .ok_or_else(|| internal!("missing arrayIterLength runtime"))?;
+                    let encoded =
+                        self.intrinsic(ctx, Intrinsic::JsonIterAdvance, vec![receiver, len]);
+                    self.runtime_call(
                         ctx,
-                        Intrinsic::JsonCollectionIterNext,
-                        vec![receiver, done_key],
-                    )
+                        crate::engine::solve::Runtime::ArrayIterValue,
+                        &[source, encoded],
+                    )?
+                    .ok_or_else(|| internal!("missing arrayIterValue runtime"))?
                 } else {
-                    let group = self.i32(ctx, u64::from(group));
-                    self.intrinsic(
-                        ctx,
-                        Intrinsic::JsonIterNext,
-                        vec![receiver, group, done_key],
-                    )
+                    let done_key = self.string(ctx, "done");
+                    let done_key = self.box_json(ctx, done_key);
+                    if group == 2 {
+                        self.intrinsic(
+                            ctx,
+                            Intrinsic::JsonCollectionIterNext,
+                            vec![receiver, done_key],
+                        )
+                    } else {
+                        let group = self.i32(ctx, u64::from(group));
+                        self.intrinsic(
+                            ctx,
+                            Intrinsic::JsonIterNext,
+                            vec![receiver, group, done_key],
+                        )
+                    }
                 }
             }
             BoxedBuiltin::Method(method) => {
@@ -627,7 +654,28 @@ impl<'s> FunctionBuilder<'s, '_> {
                     }
                     Inputs::First => vec![first],
                 };
-                self.guest_intrinsic(ctx, op, inputs)?
+                if op == Intrinsic::JsonObjectToString
+                    && let Some(tag) = self.runtime_call(
+                        ctx,
+                        crate::engine::solve::Runtime::ToStringTag,
+                        &[receiver],
+                    )?
+                {
+                    let absent = self.is_undefined(ctx, tag)?;
+                    let json = JsonType::get(ctx).into();
+                    self.choose(
+                        ctx,
+                        json,
+                        absent,
+                        |b, ctx| {
+                            let s = b.guest_intrinsic(ctx, op, inputs)?;
+                            Ok(b.box_json(ctx, s))
+                        },
+                        |_, _| Ok(tag),
+                    )?
+                } else {
+                    self.guest_intrinsic(ctx, op, inputs)?
+                }
             }
         })
     }

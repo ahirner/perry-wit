@@ -295,10 +295,11 @@ impl InstallCallableMetaOp {
         op
     }
 
-    pub fn meta(&self, ctx: &Context) -> crate::attrs::CallableMeta {
+    pub fn meta<'a>(
+        &self,
+        ctx: &'a Context,
+    ) -> Option<std::cell::Ref<'a, crate::attrs::CallableMeta>> {
         self.get_attr_perry_callable_meta(ctx)
-            .map(|attr| attr.clone())
-            .unwrap_or_default()
     }
 }
 

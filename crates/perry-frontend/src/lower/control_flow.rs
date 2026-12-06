@@ -189,15 +189,26 @@ impl<'s> FunctionBuilder<'s, '_> {
             .skip(depth)
             .rev()
             .find_map(|(i, control)| match *control {
-                Control::Finally { body, handler } => Some((i, body, handler)),
+                Control::Finally { body, handler } => Some((i, Ok(body), handler)),
+                Control::IteratorClose { state, handler } => Some((i, Err(state), handler)),
                 _ => None,
             });
-        let Some((index, body, handler)) = cleanup else {
+        let Some((index, action, handler)) = cleanup else {
             return Ok(());
         };
         let inner = self.frame.controls.split_off(index);
         let result = self.with_handler(ctx, handler, None, |b, ctx| {
-            b.statements(ctx, body)?;
+            match action {
+                Ok(body) => b.statements(ctx, body)?,
+                Err(state) => {
+                    let abrupt = b.boolean(ctx, false);
+                    b.runtime_call(
+                        ctx,
+                        crate::engine::solve::Runtime::CloseIterator,
+                        &[state, abrupt],
+                    )?;
+                }
+            }
             if !b.terminated(ctx) {
                 b.run_finallies(ctx, depth)?;
             }

@@ -837,6 +837,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             sparse_writes: self.sparse_writes,
             reads_function_name: facts.reads_function_name,
             reads_function_length: facts.reads_function_length,
+            uses_global_this: facts.uses_global_this,
             runtime: self.runtime,
         }
     }

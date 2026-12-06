@@ -61,11 +61,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             let end = self.number(ctx, f64::INFINITY);
             return Ok(Some(self.compare(ctx, CompareKind::Lt, current, end)));
         }
-        if let Expr::IndexGet { object, .. } = expr
-            && let Some(pattern) = self.frame.pattern(object)
-        {
-            return self.dynamic_value(ctx, pattern.input).map(Some);
-        }
         if let Some(record) = locals.expression(expr) {
             return match record {
                 hir_compat::RecordExpr::Value(value) => self.expression_with(ctx, value, expected),

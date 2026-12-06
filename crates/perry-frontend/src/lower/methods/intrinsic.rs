@@ -41,7 +41,7 @@ impl IntrinsicCall {
                 Argument::Constant(_) | Argument::Missing => None,
                 _ => args.next(),
             };
-            values.push(argument.from_source(builder, ctx, expr)?);
+            values.push(argument.lower_source(builder, ctx, expr)?);
         }
         for extra in args {
             builder.effect(ctx, extra)?;
@@ -69,7 +69,7 @@ impl IntrinsicCall {
                 _ => {
                     let value = builder.packed_argument(ctx, packed, index)?;
                     index += 1.0;
-                    argument.from_json(builder, ctx, value)?
+                    argument.lower_json(builder, ctx, value)?
                 }
             });
         }
@@ -108,7 +108,7 @@ impl IntrinsicCall {
 
 impl Argument {
     /// The argument from its source expression, `None` where the call passes fewer.
-    fn from_source<'s>(
+    fn lower_source<'s>(
         &self,
         builder: &mut FunctionBuilder<'s, '_>,
         ctx: &mut Context,
@@ -143,7 +143,7 @@ impl Argument {
 
     /// The argument from a JSON value, converted as the method converts the parameter:
     /// `undefined` takes the default, another value ToNumber, ToBoolean or ToString.
-    fn from_json(
+    fn lower_json(
         &self,
         builder: &mut FunctionBuilder<'_, '_>,
         ctx: &mut Context,
