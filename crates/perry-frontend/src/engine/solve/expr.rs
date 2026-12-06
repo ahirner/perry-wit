@@ -243,6 +243,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         if self.type_may_be_array(resolved) {
                             self.subscriptions.read(s.inst, Fact::MutatesIterator);
                             if self.facts.mutates_iterator {
+                                self.make_dynamic(resolved);
                                 self.eval_expr(s, index)?;
                                 return Ok(Ty::DYNAMIC);
                             }

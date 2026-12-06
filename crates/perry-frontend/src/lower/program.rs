@@ -407,7 +407,9 @@ pub(crate) fn build_module<'r>(
     });
     let entries = statements || exports.iter().any(|witness| witness.target.is_some());
     let has_init = (entries
-        && (specialization.builtin_arms().next().is_some() || specialization.uses_global_this))
+        && (specialization.builtin_arms().next().is_some()
+            || specialization.uses_global_this
+            || specialization.reads_to_string_tag))
         || !specialization.resources.is_empty()
         || !bodies.static_fields.is_empty()
         || statements;

@@ -529,6 +529,26 @@ function fillEncoding(encoding: any): Encoding {
   return stringEncoding(encoding);
 }
 
+/** Single-byte numeric fast path for `Buffer.prototype.fill(string)`, or -1 if multi-byte. */
+function singleByteFill(text: string, norm: Encoding): number {
+  if (text.length === 0) {
+    return 0;
+  }
+  if (text.length === 1) {
+    const code = text.codePointAt(0);
+    if (code !== undefined) {
+      if (norm === "utf8" || norm === "ascii") {
+        if (code < 128) {
+          return code;
+        }
+      } else if (norm === "latin1" && code <= 0xffff) {
+        return code & 255;
+      }
+    }
+  }
+  return -1;
+}
+
 /** `buffer.fill(value, 0, buffer.length, encoding)` for a fill value other than 0. */
 function fillBytes(view: Uint8Array, value: unknown, encoding: unknown): void {
   let bytes: Uint8Array;
@@ -685,7 +705,8 @@ export class Buffer extends Uint8Array {
     let enc: any = encoding;
     let startArg: any = offset;
     let endArg: any = end;
-    if (typeof value === "string") {
+    let fillVal: any = value;
+    if (typeof fillVal === "string") {
       if (startArg === undefined || typeof startArg === "string") {
         enc = startArg;
         startArg = 0;
@@ -694,37 +715,53 @@ export class Buffer extends Uint8Array {
         enc = endArg;
         endArg = self.length;
       }
-      fillEncoding(enc);
+      const norm = fillEncoding(enc);
+      const byte = singleByteFill(fillVal, norm);
+      if (byte >= 0) {
+        fillVal = byte;
+      }
     } else {
       enc = undefined;
     }
     let start = 0;
-    let stop: number;
+    let rawEnd: any;
     if (startArg === undefined) {
       start = 0;
-      stop = +self.length;
+      rawEnd = self.length;
     } else {
       start = checkedLength(startArg, "offset", true);
       if (endArg === undefined) {
-        stop = +self.length;
+        rawEnd = self.length;
       } else {
-        const len = +self.length;
-        stop = checkedLength(endArg, "end", true);
-        if (stop > len) {
+        const rawLen: any = self.length;
+        const checkedEnd = checkedLength(endArg, "end", true);
+        if (checkedEnd > rawLen) {
           throw new RangeError(
-            'The value of "end" is out of range. It must be >= 0 && <= ' + len + ". Received " + stop,
+            'The value of "end" is out of range. It must be >= 0 && <= ' + (+rawLen) + ". Received " + checkedEnd,
           );
         }
+        rawEnd = checkedEnd;
       }
-      if (start >= stop) {
+      if (start >= rawEnd) {
         return this;
       }
     }
-    const byteLen = view.byteLength;
-    if (start > stop || stop > byteLen) {
+    if (typeof fillVal === "number") {
+      const byteLen = view.byteLength;
+      const fillLength = rawEnd - start;
+      if (start > rawEnd || fillLength + start > byteLen) {
+        throw new RangeError("Attempt to write outside buffer bounds");
+      }
+      const stop = +rawEnd;
+      view.fill(+fillVal, start, stop);
+      return this;
+    }
+    const rawStop = +rawEnd;
+    const stop = Number.isNaN(rawStop) ? 0 : Math.trunc(rawStop);
+    if (start > stop || stop < 0 || stop > view.byteLength) {
       throw new RangeError("Attempt to write outside buffer bounds");
     }
-    fillBytes(view.subarray(start, stop), value, enc);
+    fillBytes(view.subarray(start, stop), fillVal, enc);
     return this;
   }
 

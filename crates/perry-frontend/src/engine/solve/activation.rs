@@ -12,16 +12,23 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.request_runtime()
     }
 
-    /// The element type produced by iterating `ty` in `reader`. When an array iterator may have
-    /// been replaced or deleted, array sources yield `Ty::DYNAMIC`.
+    /// The element type produced by iterating `ty` in `reader`. When an iterator protocol entry
+    /// may have been replaced or deleted, array/Map/Set sources yield `Ty::DYNAMIC` unless their
+    /// elements are Promises (which cannot be boxed into dynamic JSON without losing settlement).
     pub(super) fn iterated_element_of(&mut self, reader: InstanceId, ty: Ty) -> Option<Ty> {
-        if self.type_may_be_array(ty) {
+        let elem = builtins::iterated_element(self.ctx, self.types, ty);
+        let is_promise = elem.is_some_and(|e| {
+            let inner = self.types.strip_nullish(e).0;
+            self.types.is_promise_ty(inner)
+        });
+        if self.type_may_be_iterable_override(ty) && !is_promise {
             self.subscriptions.read(reader, Fact::MutatesIterator);
             if self.facts.mutates_iterator {
+                self.make_dynamic(ty);
                 return Some(Ty::DYNAMIC);
             }
         }
-        builtins::iterated_element(self.ctx, self.types, ty)
+        elem
     }
 
     /// Records that a property read or write touches function `name` or `length` metadata.
@@ -75,9 +82,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         if read(BuiltinKey::Name("constructor")) {
             self.facts.reads_constructor = true;
         }
+        if exact && !self.reads_enumerable_keys(reader) && read(BuiltinKey::Symbol("toStringTag")) {
+            self.facts.reads_to_string_tag = true;
+        }
+        let reads_to_string = read(BuiltinKey::Name("toString"));
         for (template, first) in self.index.builtins().zip(&mut self.builtin_readers) {
             if let TemplateKind::Builtin(builtin) = self.index.view(template).kind
-                && builtin.matches(&read)
+                && (builtin.matches(&read)
+                    || (reads_to_string && builtin.key.symbol_named("toStringTag")))
             {
                 match first {
                     None => *first = Some((reader, exact)),
@@ -138,7 +150,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// where it is called.
     pub(super) fn read_key(&mut self, reader: InstanceId, index: &Expr, key: Ty) {
         if let Expr::WellKnownSymbol(symbol) = index {
-            return self.read_builtins(reader, |key| key == BuiltinKey::Symbol(symbol));
+            return self.read_builtins(reader, |key| key.symbol_named(symbol));
         }
         if self.is_index(key) {
             self.record_numeric_class_reads(reader);
@@ -156,7 +168,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             self.read_builtins(reader, |key| names.iter().any(|name| key.named(name)));
         } else if key == Ty::SYMBOL {
-            self.read_builtins(reader, |key| matches!(key, BuiltinKey::Symbol(_)));
+            self.read_builtins(reader, |key| key.is_symbol());
         } else if !self.reads_enumerable_keys(reader) {
             self.facts.reads_function_name = true;
             self.facts.reads_function_length = true;
@@ -236,10 +248,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             JsonNames if lists => {
                 self.facts.reads_function_name = true;
                 self.facts.reads_function_length = true;
-                self.read_builtins(reader, |key| !matches!(key, BuiltinKey::Symbol(_)));
+                self.read_builtins(reader, |key| !key.is_symbol());
             }
             JsonSymbols if lists => {
-                self.read_builtins(reader, |key| matches!(key, BuiltinKey::Symbol(_)));
+                self.read_builtins(reader, |key| key.is_symbol());
             }
             JsonOwnKeys | JsonDescriptors if lists => {
                 self.facts.reads_function_name = true;

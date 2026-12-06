@@ -5,6 +5,7 @@ use core::sync::atomic::{AtomicPtr, Ordering::Relaxed};
 
 static REGISTRY: AtomicPtr<u8> = AtomicPtr::new(null_mut());
 static TO_STRING_TAG: AtomicPtr<u8> = AtomicPtr::new(null_mut());
+static TYPED_ARRAY_TAG_GETTER: AtomicPtr<u8> = AtomicPtr::new(null_mut());
 
 /// The class name of `value`. Not inlined: each inlined copy of its name table lands in the
 /// data section, which every program copies whole.
@@ -37,62 +38,61 @@ pub(in crate::json) fn brand(value: Json) -> &'static [u8] {
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_install_to_string_tag(symbol: Json) {
+pub(crate) extern "C" fn std_json_install_to_string_tag(symbol: Json, typed_array_getter: Json) {
     TO_STRING_TAG.store(symbol, Relaxed);
-}
-
-#[cfg(feature = "own-array-elements")]
-#[inline(always)]
-fn prototype_tag_intact(_value: Json, _name: &[u8]) -> bool {
-    true
-}
-
-#[cfg(not(feature = "own-array-elements"))]
-fn prototype_tag_intact(value: Json, name: &[u8]) -> bool {
-    let storage = property_storage(value, false);
-    if storage.is_null() || unsafe { pointer(storage, PROTOTYPE_OFFSET) }.is_null() {
-        return true;
+    if !typed_array_getter.is_null() && tag(typed_array_getter) != UNDEFINED {
+        TYPED_ARRAY_TAG_GETTER.store(typed_array_getter, Relaxed);
     }
-    let expected = builtin_prototype(name);
-    !expected.is_null() && ancestors(value).skip(1).any(|proto| proto == expected)
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_object_to_string(value: Json) -> *mut u8 {
-    let (custom, shadowed): (Option<*mut u8>, bool) = if !value.is_null() && is_object(value) {
-        #[cfg(not(feature = "own-array-elements"))]
-        {
-            let sym = TO_STRING_TAG.load(Relaxed);
-            if !sym.is_null() {
-                let name = Name::from(Key::Symbol(unsafe { word(sym, 8) }));
-                let mut found = (None, false);
-                for holder in ancestors(value) {
-                    let storage = property_storage(holder, false);
-                    if let Some(member) = own(storage, name) {
-                        let entry = Entry::member(storage, member);
-                        let val = if entry.attributes & ACCESSOR == 0 {
-                            let tag_val = entry.value();
-                            (tag(tag_val) == STRING).then_some(tag_val)
-                        } else {
-                            None
-                        };
-                        found = (val, true);
-                        break;
+pub(crate) extern "C" fn std_json_bytes_to_string_tag(value: Json) -> Json {
+    if view::bytes_length(value).is_some() {
+        string_node(b"Uint8Array")
+    } else {
+        null_mut()
+    }
+}
+
+#[inline(always)]
+pub(in crate::json) fn object_to_string(value: Json, check_proto: bool) -> *mut u8 {
+    let mut has_tag_registry = false;
+    let mut builtin_bytes_tag = false;
+    let custom: Option<*mut u8> = if check_proto && !value.is_null() && is_object(value) {
+        let sym = TO_STRING_TAG.load(Relaxed);
+        if !sym.is_null() {
+            has_tag_registry = true;
+            let name = Name::from(Key::Symbol(unsafe { word(sym, 8) }));
+            let mut found = None;
+            for holder in ancestors(value) {
+                let storage = property_storage(holder, false);
+                if let Some(member) = own(storage, name) {
+                    let entry = Entry::member(storage, member);
+                    if entry.attributes & ACCESSOR == 0 {
+                        let tag_val = entry.value();
+                        found = (tag(tag_val) == STRING).then_some(tag_val);
+                    } else {
+                        let getter = TYPED_ARRAY_TAG_GETTER.load(Relaxed);
+                        if !getter.is_null()
+                            && entry.value() == getter
+                            && view::bytes_length(value).is_some()
+                        {
+                            builtin_bytes_tag = true;
+                        }
                     }
+                    break;
                 }
-                found
-            } else {
-                (None, false)
             }
-        }
-        #[cfg(feature = "own-array-elements")]
-        {
-            (None, false)
+            found
+        } else {
+            None
         }
     } else {
-        (None, false)
+        None
     };
-    let tag_bytes = if let Some(tag_val) = custom {
+    let tag_bytes = if builtin_bytes_tag {
+        b"Uint8Array".as_slice()
+    } else if let Some(tag_val) = custom {
         string_bytes(tag_val)
     } else if value.is_null() || tag(value) == UNDEFINED {
         b"Undefined".as_slice()
@@ -100,26 +100,22 @@ pub(crate) extern "C" fn std_json_object_to_string(value: Json) -> *mut u8 {
         b"Null".as_slice()
     } else {
         let name = brand(value);
-        // ES6+ views/collections derive their `Object.prototype.toString` tag from their
-        // prototype's `Symbol.toStringTag`, so removing/replacing their prototype or shadowing
-        // `Symbol.toStringTag` with a non-string yields "Object".
-        let proto_name = unsafe {
-            if word(value, 0) == VIEW {
-                match word(pointer(value, 12), 0) {
-                    descriptor::JSON_BYTES => Some(b"%TypedArray%".as_slice()),
-                    descriptor::JSON_BUFFER
-                    | descriptor::JSON_DATA_VIEW
-                    | descriptor::JSON_MAP
-                    | descriptor::JSON_SET => Some(name),
-                    _ => None,
-                }
-            } else {
-                None
-            }
-        };
-        if let Some(proto_name) = proto_name
-            && (shadowed || !prototype_tag_intact(value, proto_name))
-        {
+        // ES6+ views/collections derive their `Object.prototype.toString` tag solely from
+        // `Symbol.toStringTag` on their prototype chain; once those tags are installed, falling
+        // through here means the tag was deleted, shadowed by a non-string, or detached.
+        let es6_tag_only = has_tag_registry
+            && unsafe {
+                word(value, 0) == VIEW
+                    && matches!(
+                        word(pointer(value, 12), 0),
+                        descriptor::JSON_BYTES
+                            | descriptor::JSON_BUFFER
+                            | descriptor::JSON_DATA_VIEW
+                            | descriptor::JSON_MAP
+                            | descriptor::JSON_SET
+                    )
+            };
+        if es6_tag_only {
             b"Object".as_slice()
         } else {
             name
@@ -134,6 +130,16 @@ pub(crate) extern "C" fn std_json_object_to_string(value: Json) -> *mut u8 {
     text.extend_from_slice(tag_bytes);
     text.push(OBJECT_TAG[14]);
     unsafe { text.into_string() }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_object_to_string(value: Json) -> *mut u8 {
+    object_to_string(value, true)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_object_to_string_plain(value: Json) -> *mut u8 {
+    object_to_string(value, false)
 }
 
 /// Whether `value`'s prototype is `null`, as `Object.create(null)` sets it.
@@ -223,15 +229,7 @@ pub(super) fn prototype_from_storage(value: Json, storage: Json) -> Json {
 
 /// What the prototype chain of `array` holds at `index`, which the array itself lacks, as
 /// [[Get]] reads it without calling a getter. Keys compare with the index's digits, so the walk
-/// parses no key. In the `own-array-elements` build (linked when no prototype can be observed or
-/// installed), arrays have no inherited elements so the walk is omitted.
-#[cfg(feature = "own-array-elements")]
-#[inline(always)]
-pub(in crate::json) fn inherited_element(_array: Json, _index: u32) -> Json {
-    null_mut()
-}
-
-#[cfg(not(feature = "own-array-elements"))]
+/// parses no key.
 pub(in crate::json) fn inherited_element(array: Json, index: u32) -> Json {
     if view::bytes_length(array).is_some() {
         return null_mut();

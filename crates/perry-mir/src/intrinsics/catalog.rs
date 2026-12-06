@@ -349,7 +349,8 @@ macro_rules! intrinsic_catalog {
                 JsonBytesSet = "std_json_bytes_set" [JsonBytesSet = "json_bytes_set" (Json, JsonArray) -> (Json), Throws, Conservative;];
                 JsonInstallPrototypes = "std_json_install_prototypes" [JsonInstallPrototypes = "json_install_prototypes" (Json, String, String) -> (Json), Effectful, Conservative;];
                 JsonBuiltinPrototype = "std_json_builtin_prototype" [JsonBuiltinPrototype = "json_builtin_prototype" (String) -> (Json), Effectful, Conservative;];
-                JsonInstallToStringTag = "std_json_install_to_string_tag" [JsonInstallToStringTag = "json_install_to_string_tag" (Json) -> (), Effectful, Atomic;];
+                JsonInstallToStringTag = "std_json_install_to_string_tag" [JsonInstallToStringTag = "json_install_to_string_tag" (Json, Json) -> (), Effectful, Atomic;];
+                JsonBytesToStringTag = "std_json_bytes_to_string_tag" [JsonBytesToStringTag = "json_bytes_to_string_tag" (Json) -> (Json), Pure, None;];
                 JsonEnumerableProperty = "std_json_enumerable_property" [JsonEnumerableProperty = "json_enumerable_property" (Json, Json) -> (Bool), Throws, Conservative;];
                 JsonHasPrototype = "std_json_has_prototype" [JsonHasPrototype = "json_has_prototype" (Json, Json) -> (Bool), Pure, Conservative;];
                 JsonInstanceOf = "std_json_instanceof" [JsonInstanceOf = "json_instanceof" (Json, String) -> (Bool), Pure, Conservative;];

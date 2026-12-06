@@ -16,8 +16,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             Reject => Ty::NEVER,
             Combine(combinator) => {
                 let source = self.resolve_cell_read(s.inst, first);
+                self.subscriptions.read(s.inst, Fact::MutatesIterator);
                 let element = match args {
-                    [Expr::Array(items, _)] if items.is_empty() => Ty::VOID,
+                    [Expr::Array(items, _)] if items.is_empty() && !self.facts.mutates_iterator => {
+                        Ty::VOID
+                    }
+                    [Expr::Array(items, _)] if items.is_empty() => Ty::DYNAMIC,
                     [_] if source == Ty::BOTTOM => return Ok(Ty::BOTTOM),
                     [_] => self.iterated_element_of(s.inst, source).unwrap_or(Ty::OPEN),
                     _ => Ty::OPEN,

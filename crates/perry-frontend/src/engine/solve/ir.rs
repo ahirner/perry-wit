@@ -415,5 +415,6 @@ pub(crate) struct Solved {
     pub(crate) reads_function_length: bool,
     pub(crate) mutates_iterator: bool,
     pub(crate) uses_global_this: bool,
+    pub(crate) reads_to_string_tag: bool,
     pub(crate) runtime: super::Runtimes<InstanceId>,
 }

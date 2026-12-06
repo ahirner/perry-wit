@@ -81,23 +81,38 @@ impl<'s> FunctionBuilder<'s, '_> {
             );
         }
         let view = self.fit(ctx, obj, JsonType::get(ctx).into())?;
-        let keys = self.intrinsic(ctx, Intrinsic::JsonKeys, vec![view]);
         if method == IteratorMethod::Keys {
-            return Ok(keys);
+            return Ok(self.intrinsic(ctx, Intrinsic::JsonKeys, vec![view]));
         }
+        // Snapshot all own string keys per ECMAScript EnumerableOwnProperties so a getter that
+        // flips a later property's enumerability (in either direction) is observed accurately.
+        let keys = self.intrinsic(ctx, Intrinsic::JsonNames, vec![view]);
         let element = record.map(|rec| record_uniform_field_type(ctx, rec).ok_or_else(|| unsupported!(
             "Object.{} on a closed record requires all fields to share a uniform value type", method.name()
         ))).transpose()?;
-        self.collect_items(ctx, Input::Array(keys, Holes::Skip), |b, ctx, key, _, _| {
-            let mut value = b.dynamic_property(ctx, view, key, None)?;
-            if let Some(ty) = element {
-                value = b.fit(ctx, value, ty)?;
-            }
-            method
-                .project([key, value])
-                .into_value(b, ctx)
-                .map(ArrayOutput::Item)
-        })
+        self.collect_items(
+            ctx,
+            Input::Array(keys, Holes::Skip),
+            |b, ctx, key, _, next| {
+                let boxed_key = b.box_json(ctx, key);
+                let still_enum = b.intrinsic(
+                    ctx,
+                    Intrinsic::JsonEnumerableProperty,
+                    vec![view, boxed_key],
+                );
+                let read = b.new_block(ctx, "own_enumerable");
+                b.branch(ctx, still_enum, read, next);
+                b.switch_to(read);
+                let mut value = b.dynamic_property(ctx, view, key, None)?;
+                if let Some(ty) = element {
+                    value = b.fit(ctx, value, ty)?;
+                }
+                method
+                    .project([key, value])
+                    .into_value(b, ctx)
+                    .map(ArrayOutput::Item)
+            },
+        )
     }
 
     /// `Object.fromEntries(entries)`.

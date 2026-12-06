@@ -61,12 +61,13 @@ pub(crate) enum BuiltinKey<'k> {
     Name(&'k str),
     Getter(&'k str),
     Symbol(&'k str),
+    SymbolGetter(&'k str),
 }
 
 impl<'k> BuiltinKey<'k> {
     pub(crate) fn name(self) -> &'k str {
         match self {
-            Self::Name(s) | Self::Getter(s) | Self::Symbol(s) => s,
+            Self::Name(s) | Self::Getter(s) | Self::Symbol(s) | Self::SymbolGetter(s) => s,
         }
     }
 
@@ -75,12 +76,25 @@ impl<'k> BuiltinKey<'k> {
         matches!(self, Self::Name(s) | Self::Getter(s) if s == name)
     }
 
+    pub(crate) fn is_symbol(self) -> bool {
+        matches!(self, Self::Symbol(_) | Self::SymbolGetter(_))
+    }
+
+    pub(crate) fn is_getter(self) -> bool {
+        matches!(self, Self::Getter(_) | Self::SymbolGetter(_))
+    }
+
+    pub(crate) fn symbol_named(self, name: &str) -> bool {
+        matches!(self, Self::Symbol(s) | Self::SymbolGetter(s) if s == name)
+    }
+
     /// The ECMAScript `Function.prototype.name` of this built-in key.
     pub(crate) fn js_name(self) -> std::borrow::Cow<'k, str> {
         match self {
             Self::Name(s) => s.into(),
             Self::Getter(s) => format!("get {s}").into(),
             Self::Symbol(s) => format!("[Symbol.{s}]").into(),
+            Self::SymbolGetter(s) => format!("get [Symbol.{s}]").into(),
         }
     }
 }
@@ -216,7 +230,7 @@ impl Builtin {
 pub(crate) const TYPED_ARRAY_CHAIN: [&str; 2] = ["Uint8Array", "%TypedArray%"];
 use crate::methods::Method as M;
 use BoxedBuiltin::{Intrinsic as Op, Method};
-use BuiltinKey::{Getter, Name, Symbol};
+use BuiltinKey::{Getter, Name, Symbol, SymbolGetter};
 use Home::*;
 use Inputs::*;
 use Intrinsic::*;
@@ -244,6 +258,7 @@ const BUILTINS: &[Builtin] = builtins! {
     TypedArrayPrototype, Name("values"), 0, false, BoxedBuiltin::BytesIterator(0), alias Symbol("iterator");
     TypedArrayPrototype, Name("keys"), 0, false, BoxedBuiltin::BytesIterator(1);
     TypedArrayPrototype, Name("entries"), 0, false, BoxedBuiltin::BytesIterator(2);
+    TypedArrayPrototype, SymbolGetter("toStringTag"), 0, false, Op(JsonBytesToStringTag, ReceiverOnly);
     ArrayBufferPrototype, Getter("byteLength"), 0, false, Method(M::BufferLength);
     DatePrototype, Name("toJSON"), 1, false, Method(M::DateToJSON);
     DatePrototype, Name("valueOf"), 0, false, Method(M::DateGetTime);

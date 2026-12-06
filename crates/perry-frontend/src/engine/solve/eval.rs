@@ -839,6 +839,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             reads_function_length: facts.reads_function_length,
             mutates_iterator: facts.mutates_iterator,
             uses_global_this: facts.uses_global_this,
+            reads_to_string_tag: facts.reads_to_string_tag,
             runtime: self.runtime,
         }
     }
@@ -848,6 +849,17 @@ impl<'h, 'a> Solver<'h, 'a> {
             .alternatives(&ty)
             .iter()
             .any(|&member| self.types.is_array_test(self.ctx, member) == Some(true))
+    }
+
+    pub(super) fn type_may_be_iterable_override(&self, ty: Ty) -> bool {
+        self.types.alternatives(&ty).iter().any(|&member| {
+            self.types.is_array_test(self.ctx, member) == Some(true)
+                || matches!(
+                    self.types.kind(member),
+                    TyKind::Generic { base, .. }
+                        if matches!(base.get(self.ctx).as_str(), "Map" | "Set")
+                )
+        })
     }
 
     pub(super) fn unsupported_global_value(

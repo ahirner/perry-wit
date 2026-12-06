@@ -549,20 +549,26 @@ fn primitive(value: Json, string: bool) -> Json {
 
 /// ToString of an object through its built-in `toString`: an array or byte view joins its
 /// elements. Null after a raise.
-pub(super) fn builtin_string(value: Json) -> *mut u8 {
+#[inline(always)]
+pub(super) fn builtin_string_with(value: Json, inherited: bool) -> *mut u8 {
     let mut text = crate::runtime::Buffer::new();
-    if view::element_text(&mut text, value, null_mut()) {
+    if view::element_text(&mut text, value, null_mut(), inherited) {
         unsafe { text.into_string() }
     } else {
         null_mut()
     }
 }
 
+pub(super) fn builtin_string(value: Json) -> *mut u8 {
+    builtin_string_with(value, true)
+}
+
 /// ToString of a symbol, which raises, or of an object other than an array or byte view
 /// through its built-in `toString`: an error is its name and message, and a plain object is
 /// `[object Object]`. A null-prototype object has no conversion method, and the other classes'
 /// methods are missing here, so both raise. Null after a raise.
-pub(super) fn object_string(value: Json) -> *mut u8 {
+#[inline(always)]
+pub(super) fn object_string(value: Json, check_proto: bool) -> *mut u8 {
     match tag(value) {
         SYMBOL => {
             perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot convert a Symbol value to a string");
@@ -573,7 +579,7 @@ pub(super) fn object_string(value: Json) -> *mut u8 {
             perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot convert object to primitive value");
             null_mut()
         }
-        _ => properties::std_json_object_to_string(value),
+        _ => properties::object_to_string(value, check_proto),
     }
 }
 
@@ -765,17 +771,27 @@ pub(crate) extern "C" fn std_json_exception_is(value: Json, statuses: u32) -> u3
 }
 
 /// ECMAScript ToString of a dynamic value; an object converts through its built-in methods.
+#[inline(always)]
+pub(super) fn json_display(value: Json, inherited: bool) -> *mut u8 {
+    primitive_text(value).unwrap_or_else(|| builtin_string_with(value, inherited))
+}
+
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_display(value: Json) -> *mut u8 {
-    primitive_text(value).unwrap_or_else(|| builtin_string(value))
+    json_display(value, true)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_display_plain(value: Json) -> *mut u8 {
+    json_display(value, false)
 }
 
 /// `String(value)`, given `primitive`, ToPrimitive of `value` with the string hint: the
 /// descriptive string of a symbol, otherwise ToString of `primitive`.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_string(value: Json, primitive: Json) -> *mut u8 {
+#[inline(always)]
+fn json_string(value: Json, primitive: Json, inherited: bool) -> *mut u8 {
     if tag(value) != SYMBOL {
-        return std_json_display(primitive);
+        return json_display(primitive, inherited);
     }
     let mut text = crate::runtime::Buffer::new();
     // A symbol's class name is "Symbol".
@@ -787,6 +803,16 @@ pub(crate) extern "C" fn std_json_string(value: Json, primitive: Json) -> *mut u
     }
     text.push(b')');
     unsafe { text.into_string() }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_string(value: Json, primitive: Json) -> *mut u8 {
+    json_string(value, primitive, true)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_string_plain(value: Json, primitive: Json) -> *mut u8 {
+    json_string(value, primitive, false)
 }
 
 /// ToString of a primitive other than a symbol; `None` for a symbol or an object.

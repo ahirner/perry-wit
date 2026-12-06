@@ -149,11 +149,22 @@ pub(super) fn array_length(value: Json) -> Option<u32> {
     }
 }
 
-pub(super) fn to_length(value: Json) -> u64 {
+#[inline(always)]
+fn to_length_with(value: Json, inherited: bool) -> u64 {
     indexed_length(value).map(u64::from).unwrap_or_else(|| {
-        let length = properties::read(value, Key::String(b"length").into(), false);
-        (unsafe { std_json_to_number(length) } as u64).min((1 << 53) - 1)
+        let name = Key::String(b"length").into();
+        let length = if inherited {
+            properties::read(value, name, false)
+        } else {
+            properties::read_own(value, name)
+        };
+        let n = json_to_number(length, inherited);
+        (n as u64).min((1 << 53) - 1)
     })
+}
+
+pub(super) fn to_length(value: Json) -> u64 {
+    to_length_with(value, true)
 }
 
 /// The time value of a Date, which its built-in `valueOf` returns.
@@ -212,30 +223,45 @@ pub(crate) unsafe extern "C" fn std_json_array_push(array: *mut u8, args: &array
     length
 }
 
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_array_join(array: *mut u8, separator: *mut u8) -> *mut u8 {
+#[inline(always)]
+fn json_array_join(array: *mut u8, separator: *mut u8, inherited: bool) -> *mut u8 {
     if !checked(array) {
         return null_mut();
     }
     let separator = if separator.is_null() {
         b",".as_slice()
     } else {
-        let text = std_json_display(separator);
+        let text = reflection::json_display(separator, inherited);
         if text.is_null() {
             return text;
         }
         unsafe { bytes(text) }
     };
     let mut text = Buffer::new();
-    for index in 0..to_length(array) {
+    for index in 0..to_length_with(array, inherited) {
         if index > 0 {
             text.extend_from_slice(separator);
         }
-        if !element_text(&mut text, std_json_index(array, index as f64), array) {
+        if !element_text(
+            &mut text,
+            json_index(array, index as f64, inherited),
+            array,
+            inherited,
+        ) {
             return null_mut();
         }
     }
     unsafe { text.into_string() }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_array_join(array: *mut u8, separator: *mut u8) -> *mut u8 {
+    json_array_join(array, separator, true)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_array_join_own(array: *mut u8, separator: *mut u8) -> *mut u8 {
+    json_array_join(array, separator, false)
 }
 
 /// Raise the RangeError of a traversal deeper than its fixed stack, as Node raises one for a
@@ -251,7 +277,8 @@ pub(super) fn stack_exceeded() {
 /// does: null and undefined append nothing, and an object converts with its built-in
 /// `toString`. A nested array or byte view joins its elements with commas, on a stack as deep
 /// as JSON nesting, and an array being joined, a cycle, appends nothing. False after a raise.
-pub(super) fn element_text(text: &mut Buffer, item: Json, outer: Json) -> bool {
+#[inline(always)]
+pub(super) fn element_text(text: &mut Buffer, item: Json, outer: Json, inherited: bool) -> bool {
     struct Open {
         array: Json,
         length: u32,
@@ -275,7 +302,7 @@ pub(super) fn element_text(text: &mut Buffer, item: Json, outer: Json) -> bool {
                     return false;
                 }
             } else {
-                let part = reflection::object_string(item);
+                let part = reflection::object_string(item, inherited);
                 if part.is_null() {
                     return false;
                 }
@@ -293,7 +320,11 @@ pub(super) fn element_text(text: &mut Buffer, item: Json, outer: Json) -> bool {
             if entry.next > 0 {
                 text.push(b',');
             }
-            item = element(entry.array, entry.next);
+            item = if inherited {
+                element(entry.array, entry.next)
+            } else {
+                own_element(entry.array, entry.next).unwrap_or(null_mut())
+            };
             entry.next += 1;
             break;
         }
@@ -396,19 +427,14 @@ pub(super) fn collection_next(value: Json, from: f64) -> Option<(f64, Json)> {
 
 /// Return the yielded position, or infinity on exhaustion. Collection positions use insertion
 /// sequence numbers so compaction between steps preserves a live iterator's place.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_iterator_next(
-    value: Json,
-    from: f64,
-    output: *mut u8,
-    bound: f64,
-) -> f64 {
+#[inline(always)]
+fn json_iterator_next(value: Json, from: f64, output: *mut u8, bound: f64, inherited: bool) -> f64 {
     unsafe {
         let length = (bound >= 0.0)
             .then_some(bound)
             .or_else(|| indexed_length(value).map(f64::from));
         let item = if let Some(length) = length {
-            (from < length).then(|| (from, std_json_index(value, from)))
+            (from < length).then(|| (from, json_index(value, from, inherited)))
         } else {
             collection_next(value, from)
         };
@@ -417,6 +443,26 @@ pub(crate) extern "C" fn std_json_iterator_next(
             position
         })
     }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_iterator_next(
+    value: Json,
+    from: f64,
+    output: *mut u8,
+    bound: f64,
+) -> f64 {
+    json_iterator_next(value, from, output, bound, true)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_iterator_next_own(
+    value: Json,
+    from: f64,
+    output: *mut u8,
+    bound: f64,
+) -> f64 {
+    json_iterator_next(value, from, output, bound, false)
 }
 
 pub(super) fn variant_case(origin: *mut u8, schema: *mut u8) -> Option<*mut u8> {
@@ -510,7 +556,7 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
                 let data = pointer(origin, array::DATA as usize);
                 return (0..word(origin, array::LEN as usize)).rev().find_map(|i| {
                     let entry = pointer(data, i as usize * 8);
-                    let key = reflection::std_json_display(field(entry, schema, 0));
+                    let key = reflection::std_json_display_plain(field(entry, schema, 0));
                     (bytes(key) == name).then(|| field(entry, schema, 1))
                 });
             }
@@ -539,7 +585,7 @@ unsafe fn dictionary_graph(origin: *mut u8, schema: *mut u8, values: bool) -> Js
             OBJECT,
             (0..word(origin, array::LEN as usize)).map(|i| {
                 let row = pointer(data, i as usize * 8);
-                let key = std_json_display(field(row, schema, 0));
+                let key = reflection::std_json_display_plain(field(row, schema, 0));
                 let value = if values {
                     field(row, schema, 1)
                 } else {

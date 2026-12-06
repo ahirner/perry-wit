@@ -217,8 +217,8 @@ fn member_value(value: *mut u8) -> *mut u8 {
 }
 
 /// `value[index]` of an array, or `undefined`.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_index(value: *mut u8, index: f64) -> *mut u8 {
+#[inline(always)]
+pub(super) fn json_index(value: *mut u8, index: f64, inherited: bool) -> *mut u8 {
     if !checked(value) {
         return core::ptr::null_mut();
     }
@@ -226,13 +226,34 @@ pub(crate) extern "C" fn std_json_index(value: *mut u8, index: f64) -> *mut u8 {
         if word(value, 0) != ARRAY {
             let mut text = [0; 40];
             let len = crate::runtime::number_format(index, &mut text);
-            return properties::read(value, Key::String(&text[..len]).into(), false);
+            let name = Key::String(&text[..len]).into();
+            return if inherited {
+                properties::read(value, name, false)
+            } else {
+                properties::read_own(value, name)
+            };
         }
         if !(index >= 0.0 && libm::trunc(index) == index && index < f64::from(u32::MAX)) {
             return core::ptr::null_mut();
         }
     }
-    array_element(value, index as u32)
+    if inherited {
+        array_element(value, index as u32)
+    } else {
+        own_array_element(value, index as u32).unwrap_or(core::ptr::null_mut())
+    }
+}
+
+/// `value[index]` of an array, or `undefined` (walks prototype chain on holes).
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_index(value: *mut u8, index: f64) -> *mut u8 {
+    json_index(value, index, true)
+}
+
+/// `value[index]` of an array, or `undefined` (own elements only; links no prototype code).
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_index_own(value: *mut u8, index: f64) -> *mut u8 {
+    json_index(value, index, false)
 }
 
 /// Own element `index` of a graph array, or `None` at a hole or past its length.
@@ -395,8 +416,8 @@ fn primitive_number(value: Json) -> Option<f64> {
 /// built-in methods.
 /// # Safety
 /// `value` must be a JSON node or null.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn std_json_to_number(value: *mut u8) -> f64 {
+#[inline(always)]
+pub(super) fn json_to_number(value: *mut u8, inherited: bool) -> f64 {
     if let Some(number) = primitive_number(value) {
         return number;
     }
@@ -407,7 +428,7 @@ pub(crate) unsafe extern "C" fn std_json_to_number(value: *mut u8) -> f64 {
     if is_object(value) {
         // ToPrimitive with the number hint: the built-in `valueOf` of an object other than a
         // Date returns the object, so its `toString` converts it.
-        let text = reflection::builtin_string(value);
+        let text = reflection::builtin_string_with(value, inherited);
         return if text.is_null() {
             f64::NAN
         } else {
@@ -416,6 +437,16 @@ pub(crate) unsafe extern "C" fn std_json_to_number(value: *mut u8) -> f64 {
     }
     perry_rt_sys::raise_static!(TYPE_ERROR, "JSON value is not a number");
     0.0
+}
+
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn std_json_to_number(value: *mut u8) -> f64 {
+    json_to_number(value, true)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn std_json_to_number_plain(value: *mut u8) -> f64 {
+    json_to_number(value, false)
 }
 
 /// `Number(value)` of a JSON value: ToNumber, except that a BigInt converts to a number.
@@ -573,11 +604,11 @@ pub(crate) extern "C" fn std_json_assign(object: *mut u8, source: *mut u8) {
         return;
     }
     for key in own_keys(source, Keys::EnumerableProperties).values() {
-        // Every key is an own key, so the read skips the prototype walk.
-        let value = properties::own_entry(source, properties::key_from(key))
+        // Every key is an own STRING or SYMBOL key, so skip both ToPropertyKey and prototypes.
+        let value = properties::own_entry(source, unsafe { properties::Name::of(key) })
             .filter(|entry| entry.attributes & member::ACCESSOR == 0)
             .map_or(core::ptr::null_mut(), Entry::value);
-        properties::std_json_define(
+        properties::define_key(
             object,
             key,
             value,

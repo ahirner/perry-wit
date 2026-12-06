@@ -360,7 +360,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             .map(|expr| self.prepare_callback(ctx, expr))
             .transpose()?;
         let src_val = self.defined(ctx, src_val)?;
-        let src_val = if src_val.get_type(ctx).deref(ctx).is::<StringType>() {
+        let is_string = src_val.get_type(ctx).deref(ctx).is::<StringType>();
+        let src_val = if is_string {
             let characters = self.string_characters(ctx, src_val);
             if map_fn.is_none() {
                 return Ok(characters);
@@ -375,8 +376,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             .map(|array| array.deref(ctx).element());
         let input = if src_ty.deref(ctx).is::<JsonType>() {
             Input::Dynamic(self.dynamic_input(ctx, src_val, true)?)
-        } else if self.shapes.specialization.mutates_iterator
-            && perry_mir::typed::<ArrayType>(ctx, src_ty).is_some()
+        } else if !is_string
+            && self.shapes.specialization.mutates_iterator
+            && (perry_mir::typed::<ArrayType>(ctx, src_ty).is_some()
+                || perry_mir::typed::<RecordType>(ctx, src_ty).is_some_and(|r| {
+                    matches!(
+                        r.deref(ctx).kind(),
+                        perry_mir::RecordKind::Map | perry_mir::RecordKind::Set
+                    )
+                }))
         {
             let boxed = self.box_json(ctx, src_val);
             Input::Dynamic(self.dynamic_input(ctx, boxed, true)?)

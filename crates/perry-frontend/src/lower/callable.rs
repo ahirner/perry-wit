@@ -261,7 +261,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             .builtin_arms()
             .map(|(id, arm, builtin)| (id, arm.identity, builtin))
             .peekable();
-        if builtins.peek().is_none() && !spec.uses_global_this {
+        if builtins.peek().is_none() && !spec.uses_global_this && !spec.reads_to_string_tag {
             return Ok(());
         }
         let registry = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
@@ -276,14 +276,28 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.store(ctx, slot, value);
         }
         let mut iter_protos = [false; 4];
+        let mut install_to_string_tags = spec.reads_to_string_tag;
+        let mut typed_array_tag_getter = None;
         for (id, identity, builtin) in builtins {
             let value = self.boxed_function(ctx, id, identity, None, true)?;
+            match builtin.action {
+                BoxedBuiltin::Intrinsic(Intrinsic::JsonObjectToString, _) => {
+                    install_to_string_tags = true;
+                }
+                BoxedBuiltin::Intrinsic(Intrinsic::JsonBytesToStringTag, _) => {
+                    install_to_string_tags = true;
+                    typed_array_tag_getter = Some(value);
+                }
+                _ => {}
+            }
             for key in std::iter::once(builtin.key).chain(builtin.alias.iter().copied()) {
                 let name = match key {
-                    BuiltinKey::Symbol(symbol) => self.well_known_symbol(ctx, symbol)?,
+                    BuiltinKey::Symbol(symbol) | BuiltinKey::SymbolGetter(symbol) => {
+                        self.well_known_symbol(ctx, symbol)?
+                    }
                     key => self.string(ctx, key.name()),
                 };
-                let getter = self.boolean(ctx, matches!(key, BuiltinKey::Getter(_)));
+                let getter = self.boolean(ctx, key.is_getter());
                 for home in std::iter::once(builtin.home).chain(builtin.also.iter().copied()) {
                     let home = self.string(ctx, home.path());
                     self.intrinsic_void(
@@ -301,16 +315,35 @@ impl<'s> FunctionBuilder<'s, '_> {
                 _ => {}
             }
         }
+        let need_sym_tag = install_to_string_tags || iter_protos[1] || iter_protos[2];
+        let sym_tag = if need_sym_tag {
+            let sym = self.well_known_symbol(ctx, "toStringTag")?;
+            let getter = typed_array_tag_getter
+                .unwrap_or_else(|| self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]));
+            self.intrinsic_void(ctx, Intrinsic::JsonInstallToStringTag, vec![sym, getter]);
+            Some(sym)
+        } else {
+            None
+        };
+        if let Some(sym) = sym_tag
+            && install_to_string_tags
+        {
+            let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+            let read_only = self.i32(ctx, u64::from(perry_mir::property_flags::READ_ONLY));
+            for name in ["ArrayBuffer", "DataView", "Map", "Set"] {
+                let proto_name = self.string(ctx, name);
+                let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![proto_name]);
+                let tag = self.box_json(ctx, proto_name);
+                self.intrinsic_void(
+                    ctx,
+                    Intrinsic::JsonDefine,
+                    vec![proto, sym, tag, absent, read_only],
+                );
+            }
+        }
         if iter_protos.iter().any(|&used| used) {
             let iter_name = self.string(ctx, "%Iterator%");
             let iter_proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![iter_name]);
-            let sym_tag = if iter_protos[1] || iter_protos[2] {
-                let sym = self.well_known_symbol(ctx, "toStringTag")?;
-                self.intrinsic_void(ctx, Intrinsic::JsonInstallToStringTag, vec![sym]);
-                Some(sym)
-            } else {
-                None
-            };
             let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
             let read_only = self.i32(ctx, u64::from(perry_mir::property_flags::READ_ONLY));
             for (used, name, tag) in [

@@ -13,10 +13,6 @@ const COLLECTIBLE_RUNTIME: &[u8] = include_bytes!(concat!(
     env!("OUT_DIR"),
     "/runtime/runtime-collectible.wasm"
 ));
-const OWN_ARRAY_ELEMENTS_STD: &[u8] = include_bytes!(concat!(
-    env!("OUT_DIR"),
-    "/runtime/std-own-array-elements.wasm"
-));
 
 macro_rules! libraries {
     ($($variant:ident => $file:literal,)*) => {
@@ -71,18 +67,11 @@ libraries! {
 }
 
 impl LibraryId {
-    pub(crate) fn for_memory(
-        self,
-        collectible: bool,
-        weak: bool,
-        inherited_elements: bool,
-    ) -> &'static [u8] {
+    pub(crate) fn for_memory(self, collectible: bool, weak: bool) -> &'static [u8] {
         if self == Self::Runtime && weak && collectible {
             include_bytes!(concat!(env!("OUT_DIR"), "/runtime/runtime-ephemerons.wasm"))
         } else if self == Self::Runtime && collectible {
             COLLECTIBLE_RUNTIME
-        } else if self == Self::Std && !inherited_elements {
-            OWN_ARRAY_ELEMENTS_STD
         } else {
             self.bytes()
         }
@@ -813,7 +802,6 @@ mod tests {
             ("base64", LibraryId::Base64.bytes()),
             ("json", LibraryId::Json.bytes()),
             ("std", LibraryId::Std.bytes()),
-            ("std_own_array_elements", OWN_ARRAY_ELEMENTS_STD),
             ("bytes", LibraryId::Bytes.bytes()),
             ("text", LibraryId::Text.bytes()),
             ("strings", LibraryId::Strings.bytes()),

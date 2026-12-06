@@ -53,6 +53,8 @@ pub(super) struct Facts {
     pub(super) mutates_iterator: bool,
     /// Whether any reachable expression observes `globalThis`.
     pub(super) uses_global_this: bool,
+    /// Whether any reachable expression observes `Symbol.toStringTag`.
+    pub(super) reads_to_string_tag: bool,
 }
 
 pub(super) struct ResolvedFacts {
@@ -64,6 +66,7 @@ pub(super) struct ResolvedFacts {
     pub(super) reads_function_length: bool,
     pub(super) mutates_iterator: bool,
     pub(super) uses_global_this: bool,
+    pub(super) reads_to_string_tag: bool,
 }
 
 impl Facts {
@@ -206,6 +209,7 @@ impl Facts {
             reads_function_length: self.reads_function_length,
             mutates_iterator: self.mutates_iterator,
             uses_global_this: self.uses_global_this,
+            reads_to_string_tag: self.reads_to_string_tag,
         }
     }
 }

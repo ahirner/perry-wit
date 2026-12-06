@@ -8,9 +8,7 @@ use perry_rt_sys::json::{
     member::{self, ACCESSOR, ENUMERABLE, NATIVE_FIELD, PERMANENT, READ_ONLY},
     object::{self, Member},
 };
-pub(super) use prototypes::{
-    brand, has_null_prototype, inherited_element, std_json_object_to_string,
-};
+pub(super) use prototypes::{brand, has_null_prototype, inherited_element, object_to_string};
 use prototypes::{builtin_prototype, prototype};
 
 /// A resolved property's data or accessor slot and its descriptor flags.
@@ -209,21 +207,18 @@ fn target(value: Json, name: Name) -> Option<(Json, Option<Member>)> {
     Some((object, own(object, name)))
 }
 
-fn destination(value: Json, key: Json) -> Option<(Json, Json, Option<Member>)> {
-    let key = unsafe { std_json_property_key(key) };
-    let (object, prior) = target(value, key_from(key))?;
+fn destination_key(value: Json, key: Json) -> Option<(Json, Json, Option<Member>)> {
+    let (object, prior) = target(value, unsafe { Name::of(key) })?;
     Some((object, key, prior))
 }
 
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_define(
-    value: Json,
-    key: Json,
-    data: Json,
-    setter: Json,
-    flags: u32,
-) {
-    let Some(place @ (object, _, prior)) = destination(value, key) else {
+fn destination(value: Json, key: Json) -> Option<(Json, Json, Option<Member>)> {
+    destination_key(value, unsafe { std_json_property_key(key) })
+}
+
+/// Define a property whose `key` is already a `STRING` or `SYMBOL` node.
+pub(super) fn define_key(value: Json, key: Json, data: Json, setter: Json, flags: u32) {
+    let Some(place @ (object, _, prior)) = destination_key(value, key) else {
         return;
     };
     let entry = prior.map(|member| Entry::member(object, member));
@@ -235,6 +230,23 @@ pub(crate) extern "C" fn std_json_define(
     let getter = preserve(data, Entry::data);
     let setter = preserve(setter, Entry::setter);
     store_own(value, place, getter, setter, flags);
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_define(
+    value: Json,
+    key: Json,
+    data: Json,
+    setter: Json,
+    flags: u32,
+) {
+    define_key(
+        value,
+        unsafe { std_json_property_key(key) },
+        data,
+        setter,
+        flags,
+    );
 }
 
 /// How a byte view resolves a property key, per CanonicalNumericIndexString.
@@ -628,6 +640,17 @@ pub(crate) extern "C" fn std_json_property_write(
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_property_read(value: Json, key: Json, resolve: bool) -> Json {
     read(value, key_from(key), resolve)
+}
+
+pub(super) fn read_own(value: Json, name: Name) -> Json {
+    if matches!(name.key(), Key::String(b"description")) && tag(value) == SYMBOL {
+        let text = reflection::std_symbol_description(value);
+        return NonNull::new(text).map_or(null_mut(), |s| s.as_ptr());
+    }
+    match own_entry(value, name) {
+        Some(entry) if entry.attributes & ACCESSOR == 0 => entry.value(),
+        _ => null_mut(),
+    }
 }
 
 pub(super) fn read(value: Json, name: Name, resolve: bool) -> Json {

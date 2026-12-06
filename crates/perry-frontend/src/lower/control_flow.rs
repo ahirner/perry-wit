@@ -402,8 +402,18 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn iterable_input(&mut self, ctx: &mut Context, value: Value) -> Result<Input> {
+        let mutates = self.shapes.specialization.mutates_iterator;
         Ok(match kind(ctx, value)? {
-            Kind::Array if self.shapes.specialization.mutates_iterator => {
+            Kind::Array
+                if mutates
+                    && !perry_mir::typed::<ArrayType>(ctx, value.get_type(ctx)).is_some_and(
+                        |a| {
+                            present_type(ctx, a.deref(ctx).element())
+                                .deref(ctx)
+                                .is::<PromiseType>()
+                        },
+                    ) =>
+            {
                 let boxed = self.box_json(ctx, value);
                 Input::Dynamic(self.dynamic_input(ctx, boxed, false)?)
             }
@@ -411,7 +421,19 @@ impl<'s> FunctionBuilder<'s, '_> {
             Kind::Json => Input::Dynamic(self.dynamic_input(ctx, value, false)?),
             Kind::String => Input::String(value),
             Kind::Record if self.shapes.iterable_record(ctx, value.get_type(ctx)) => {
-                Input::Collection(value)
+                let is_map_or_set = perry_mir::typed::<RecordType>(ctx, value.get_type(ctx))
+                    .is_some_and(|r| {
+                        matches!(
+                            r.deref(ctx).kind(),
+                            perry_mir::RecordKind::Map | perry_mir::RecordKind::Set
+                        )
+                    });
+                if mutates && is_map_or_set {
+                    let boxed = self.box_json(ctx, value);
+                    Input::Dynamic(self.dynamic_input(ctx, boxed, false)?)
+                } else {
+                    Input::Collection(value)
+                }
             }
             _ => bail_unsupported!(
                 "synchronous for...of requires a dense typed array or string; this receiver has no supported iterator"
