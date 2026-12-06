@@ -140,7 +140,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.eval_expr(s, src)?;
                     Ok(Ty::NUMBER)
                 }
-                hir_compat::RecordExpr::Close => Ok(Ty::VOID),
+                hir_compat::RecordExpr::Close { source, done, .. } => {
+                    self.eval_expr(s, source)?;
+                    self.eval_expr(s, done)?;
+                    Ok(Ty::VOID)
+                }
                 hir_compat::RecordExpr::RestAppend(array, item) => {
                     let array = self.eval_expr(s, array)?;
                     let ty = self.eval_expr(s, item)?;
@@ -359,8 +363,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Home(false) => Ty::DYNAMIC,
                     Reference | Home(true) => constructor,
                 };
-                if !matches!(op, Reference) {
-                    self.make_dynamic(constructor);
+                match op {
+                    Reference => {}
+                    Parent(_) | Home(false) => {
+                        if let Some(template) = self.index.class(id).identity_template()
+                            && self.facts.dynamic.insert(template.index())
+                        {
+                            self.facts.mark(Fact::Dynamic(template));
+                        }
+                    }
+                    _ => self.make_dynamic(constructor),
                 }
                 let ctor = self.index.class(id).ctor;
                 let args =
@@ -368,13 +380,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let class = self.construct_class(id, &args, Vec::new(), 0, Some(s.inst))?;
                 self.class_arm(class)?;
                 self.record_site(s.inst, expr, SiteResolution::ClassValue(class, member));
-                Ok(
-                    if result == constructor && self.class_insts[class].prototype.is_some() {
-                        Ty::DYNAMIC
-                    } else {
-                        result
-                    },
-                )
+                Ok(result)
             }
             Expr::RegisterClassCaptures { captures, .. }
             | Expr::RefreshClassExprCaptures { captures, .. } => {

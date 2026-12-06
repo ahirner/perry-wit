@@ -188,8 +188,19 @@ console.log("buffer-to-json-hidden", JSON.stringify(unmarked));
   } catch (error) {
     listItem = (error as Error).message;
   }
+  class ByteLen extends Uint8Array {
+    get byteLength() {
+      return 1;
+    }
+  }
+  const sliced = Buffer.from([1, 2]);
+  const sub = sliced.slice(0, 1);
+  sub[0] = 9;
+  const filled = Buffer.alloc(4);
+  const filledRef = filled.fill("ab");
   console.log("buffer-pool", first.buffer === second.buffer, second.byteOffset - first.byteOffset,
     joined.buffer === first.buffer, joined.byteOffset - first.byteOffset, first.buffer.byteLength, fromSubclass,
-    Buffer.concat([new Bytes([5, 6])]).toString("hex"), new Uint8Array(memory)[1], view.length,
-    view.buffer === memory, listItem);
+    Buffer.concat([new Bytes([5, 6])]).toString("hex"), Buffer.concat([new ByteLen([5, 6])]).toString("hex"),
+    Buffer.isBuffer(sub), sliced[0], filledRef === filled, filled.toString("hex"),
+    new Uint8Array(memory)[1], view.length, view.buffer === memory, listItem);
 }

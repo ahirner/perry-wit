@@ -70,6 +70,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                     *first = Some(reader);
                 }
             }
+            for &(name, kind, template) in &class.members {
+                if kind == MemberKind::Method {
+                    let first = &mut self.static_readers[template];
+                    if first.is_none() && read(BuiltinKey::Name(name)) {
+                        *first = Some(reader);
+                    }
+                }
+            }
         }
     }
 
@@ -248,13 +256,20 @@ impl<'h, 'a> Solver<'h, 'a> {
                     _ => None,
                 })
                 .collect();
-            for class in self.index.classes.values() {
+            for (&cid, class) in &self.index.classes {
+                if self.facts.escaped_constructors.contains(cid.0 as usize) {
+                    rows.extend(class.statics.iter().filter_map(|&(_, template)| {
+                        Some((template, self.static_readers[template]?, true))
+                    }));
+                }
                 if class
                     .identity_template()
                     .is_some_and(|template| self.facts.dynamic.contains(template.index()))
                 {
-                    rows.extend(class.statics.iter().filter_map(|&(_, template)| {
-                        Some((template, self.static_readers[template]?, true))
+                    rows.extend(class.members.iter().filter_map(|&(_, kind, template)| {
+                        (kind == MemberKind::Method)
+                            .then(|| Some((template, self.static_readers[template]?, true)))
+                            .flatten()
                     }));
                 }
             }

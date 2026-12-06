@@ -7,6 +7,8 @@ pub(super) enum Fact {
     Storage(LocId),
     /// The template's function values are dynamic objects from their creation.
     Dynamic(TemplateId),
+    /// The class constructor itself escaped as a dynamic value.
+    EscapedConstructor(ClassId),
 }
 
 impl Fact {
@@ -15,6 +17,7 @@ impl Fact {
             Self::Escape(id) => (0, id.index()),
             Self::Storage(id) => (1, id.index()),
             Self::Dynamic(id) => (2, id.index()),
+            Self::EscapedConstructor(id) => (3, id.0 as usize),
         }
     }
 }
@@ -23,10 +26,11 @@ impl Fact {
 pub(super) struct Facts {
     values: IdxVec<LocId, Ty>,
     parents: IdxVec<LocId, LocId>,
-    pub(super) dirty: [BitSet; 3],
+    pub(super) dirty: [BitSet; 4],
     pub(super) escaping: BitSet,
     pub(super) boxed_locals: BitSet,
     pub(super) dynamic: BitSet,
+    pub(super) escaped_constructors: BitSet,
     declared: BitSet,
     pub(super) self_nested: BitSet,
     /// Roots of the cells and class fields that a dynamic value reaches: a value written into
@@ -191,7 +195,7 @@ impl Index<LocId> for Facts {
 #[derive(Default)]
 pub(super) struct Subscriptions {
     pub(super) inputs: IdxVec<InstanceId, Vec<Fact>>,
-    readers: [Vec<Vec<InstanceId>>; 3],
+    readers: [Vec<Vec<InstanceId>>; 4],
 }
 
 impl Subscriptions {
@@ -221,7 +225,7 @@ impl Subscriptions {
 
     pub(super) fn affected<'a>(
         &'a self,
-        dirty: &'a [BitSet; 3],
+        dirty: &'a [BitSet; 4],
     ) -> impl Iterator<Item = InstanceId> + 'a {
         dirty
             .iter()

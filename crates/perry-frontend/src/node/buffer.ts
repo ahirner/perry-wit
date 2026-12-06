@@ -516,16 +516,18 @@ function fillEncoding(encoding: any): Encoding {
 }
 
 /** `buffer.fill(value, 0, buffer.length, encoding)` for a fill value other than 0. */
-function fillBytes(view: Uint8Array, value: any, encoding: any): void {
+function fillBytes(view: Uint8Array, value: unknown, encoding: unknown): void {
   let bytes: Uint8Array;
   if (typeof value === "string") {
     const name = fillEncoding(encoding);
     if (value === "") {
+      view.fill(0);
       return;
     }
     bytes = encode(value, name);
   } else if (typeof value === "object") {
     if (value === null) {
+      view.fill(0);
       return;
     }
     if (!(value instanceof Uint8Array)) {
@@ -623,7 +625,8 @@ export class Buffer extends Uint8Array {
         throw invalidArgument('"list[' + i + ']" argument', "an instance of Buffer or Uint8Array", item);
       }
       if (totalLength === undefined) {
-        length += item.byteLength;
+        const bytes: Uint8Array = item;
+        length += bytes.byteLength;
       }
     }
     const buffer = allocate(length);
@@ -640,9 +643,59 @@ export class Buffer extends Uint8Array {
       offset += count;
     }
     if (offset < length) {
-      buffer.fill(0, offset, length);
+      const target: Uint8Array = buffer;
+      target.fill(0, offset, length);
     }
     return buffer;
+  }
+
+  /** Node's `Buffer.prototype.slice` returns a shared-memory Buffer view. */
+  slice(start?: any, end?: any): Buffer {
+    const view: any = this;
+    return view.subarray(start, end);
+  }
+
+  /** Node's `Buffer.prototype.fill`: fills a range with a string, byte view, or number and returns `this`. */
+  fill(value: any, offset?: any, end?: any, encoding?: any): Buffer {
+    const view: Uint8Array = this;
+    const length = view.length;
+    let enc: any = encoding;
+    let startArg: any = offset;
+    let endArg: any = end;
+    if (typeof value === "string") {
+      if (startArg === undefined || typeof startArg === "string") {
+        enc = startArg;
+        startArg = 0;
+        endArg = length;
+      } else if (typeof endArg === "string") {
+        enc = endArg;
+        endArg = length;
+      }
+      fillEncoding(enc);
+    } else {
+      enc = undefined;
+    }
+    let start = 0;
+    let stop = length;
+    if (startArg !== undefined) {
+      start = checkedLength(startArg, "offset", true);
+      if (endArg !== undefined) {
+        stop = checkedLength(endArg, "end", true);
+        if (stop > length) {
+          throw new RangeError(
+            'The value of "end" is out of range. It must be >= 0 && <= ' + length + ". Received " + stop,
+          );
+        }
+      }
+      if (start >= stop) {
+        return this;
+      }
+    }
+    if (start > length || stop > length) {
+      throw new RangeError("Attempt to write outside buffer bounds");
+    }
+    fillBytes(view.subarray(start, stop), value, enc);
+    return this;
   }
 
   /** Node clamps the range before it reads the encoding, and a negative start reads from 0. */

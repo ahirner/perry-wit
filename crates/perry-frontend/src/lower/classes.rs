@@ -42,18 +42,51 @@ impl<'s> FunctionBuilder<'s, '_> {
         })
     }
 
-    /// The class whose declared static field `expr` accesses, if the class is a value: its
-    /// constructor object then holds the field. The class environment keeps what the compiler
-    /// stores for itself, such as computed field keys.
-    pub(super) fn value_class(&self, expr: &Expr) -> Option<&'s crate::source::InstanceClass<'s>> {
-        let specialization = self.shapes.specialization;
-        specialization.instances.expressions().static_field(expr)?;
+    /// The reflective class whose static member `expr` accesses, if the class escapes as a value.
+    pub(super) fn reflective_class(
+        &self,
+        expr: &Expr,
+    ) -> Option<&'s crate::source::InstanceClass<'s>> {
         let id = self.shapes.symbol(expr)?.class_id()?;
-        specialization
+        self.shapes
+            .specialization
             .bodies
             .classes
             .iter()
             .find(|class| class.reflective && class.declaration.id == id.0)
+    }
+
+    /// The class whose declared static field `expr` accesses, if the class is a value: its
+    /// constructor object then holds the field. The class environment keeps what the compiler
+    /// stores for itself, such as computed field keys.
+    pub(super) fn value_class(&self, expr: &Expr) -> Option<&'s crate::source::InstanceClass<'s>> {
+        self.shapes
+            .specialization
+            .instances
+            .expressions()
+            .static_field(expr)?;
+        self.reflective_class(expr)
+    }
+
+    pub(super) fn invoke_static_callee(
+        &mut self,
+        ctx: &mut Context,
+        target: crate::engine::solve::CallTarget,
+        call: crate::source::SourceCall<'s>,
+        args: crate::lower::calls::CallArguments<'s, '_>,
+    ) -> Result<Option<Value>> {
+        if matches!(
+            target.callee(),
+            Some(crate::engine::solve::FunctionTarget::Boxed(_))
+        ) && let Some(class) = self.reflective_class(call.site)
+            && let crate::source::Callee::Static { method, .. } = call.callee
+        {
+            let constructor = self.class_object(ctx, class)?;
+            let key = self.string(ctx, method);
+            let callable = self.dynamic_property(ctx, constructor, key, None)?;
+            return target.invoke(self, ctx, Some(callable), Some(constructor), args);
+        }
+        target.invoke(self, ctx, None, None, args)
     }
 
     pub(super) fn class_new(

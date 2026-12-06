@@ -417,8 +417,13 @@ class Scale {
   alias.factor = 3;
   const dynamic: any = Scale;
   const holder = { Scale };
-  console.log("class-statics", alias.apply(2), Scale.factor, dynamic.factor, typeof dynamic.apply,
-    holder.Scale.apply(1), Object.keys(Scale).join());
+  const a1 = alias.apply(2);
+  const f1 = Scale.factor;
+  const f2 = dynamic.factor;
+  const t1 = typeof dynamic.apply;
+  const h1 = holder.Scale.apply(1);
+  dynamic.apply = (n: number) => n + 100;
+  console.log("class-statics", a1, f1, f2, t1, h1, Scale.apply(2), dynamic.apply(2), Object.keys(Scale).join());
 }
 {
   // Dynamic iteration shares the iterator protocol across for-of, spread, Array.from and Uint8Array.
@@ -446,12 +451,17 @@ class Scale {
   proto[Symbol.iterator] = origIter;
   const s: any = JSON.parse('"ab"');
   const b: any = new Uint8Array([4, 5]);
+  const setHolder: any = JSON.parse("{}");
+  setHolder.items = new Set([7]);
+  setHolder.cb = (v: any) => v;
+  const fromSet: any[] = [];
+  for (const x of setHolder.items) fromSet.push(x);
   console.log("dynamic-iterators", typeof f, f === a.values, Symbol.iterator in a,
     JSON.stringify(it.next()), typeof it.next, typeof it.return, Object.prototype.toString.call(it),
     fromProto.join(","), spreadProto, arrayFromProto, fromOwn.join(","), ownBytes,
     disabledBytes[0] + ":" + disabledBytes[1], disabledErr,
     JSON.stringify(s[Symbol.iterator]().next()), JSON.stringify(b[Symbol.iterator]().next()),
-    typeof b.values, typeof b.entries);
+    typeof b.values, typeof b.entries, fromSet.join(",") + setHolder.cb("!"));
 }
 {
   // Every function object exposes its ECMAScript name and length from a single static table.
@@ -494,8 +504,16 @@ class Scale {
   const genIter: any = closable();
   for (const x of genIter) { genClosed.push(String(x)); break; }
   const iterDestr: any = JSON.parse("[10,20]");
-  iterDestr[Symbol.iterator] = function* () { yield 91; yield 92; };
-  const [dx, dy] = iterDestr;
+  iterDestr[Symbol.iterator] = closable;
+  const [firstOnly] = iterDestr;
+  let closeGetterCount = 0;
+  let bodyErrMsg = "";
+  const throwingClose: any = JSON.parse("[]");
+  throwingClose[Symbol.iterator] = () => ({
+    next() { return { value: 1, done: false }; },
+    get return() { closeGetterCount++; throw new Error("cleanup"); },
+  });
+  try { for (const _item of throwingClose) throw new Error("body"); } catch (e) { bodyErrMsg = (e as Error).message; }
   const borrowedNext = Array.prototype.values.call({ get length() { return 1; }, get 0() { return 42; } }).next();
   const tagged: any = {};
   Object.defineProperty(tagged, Symbol.toStringTag, { get() { return "Mine"; } });
@@ -511,6 +529,6 @@ class Scale {
     arrValues.name, Object.getOwnPropertyNames(declared).join(","),
     desc.writable, desc.enumerable, desc.configurable,
     __obj_method_abc_123.name, compMethodObj[k].name,
-    genClosed.join(","), dx + ":" + dy, JSON.stringify(borrowedNext),
+    genClosed.join(","), firstOnly, bodyErrMsg + ":" + closeGetterCount, JSON.stringify(borrowedNext),
     Object.prototype.toString.call(tagged), byteIdx["0"], typeof byteIdx[symKey]);
 }

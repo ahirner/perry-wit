@@ -114,10 +114,12 @@ declare module "node:fs/promises" {
 // Node modules compiled from TypeScript; a default import is the module object.
 declare module "node:buffer" {
   type Source = string | Uint8Array | readonly number[];
-  export interface Buffer extends Uint8Array {
+  export interface Buffer extends Uint8Array<ArrayBuffer> {
     toString(encoding?: string, start?: number, end?: number): string;
     toJSON(): { type: "Buffer"; data: number[] };
     subarray(start?: number, end?: number): Buffer;
+    slice(start?: number, end?: number): Buffer;
+    fill(value: string | number | Uint8Array, offset?: number | string, end?: number | string, encoding?: string): this;
   }
   export const Buffer: {
     new (size: number): Buffer;

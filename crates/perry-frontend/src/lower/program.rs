@@ -406,7 +406,8 @@ pub(crate) fn build_module<'r>(
             if hir_compat::is_import_initializer(callee))
     });
     let entries = statements || exports.iter().any(|witness| witness.target.is_some());
-    let has_init = (entries && specialization.builtin_arms().next().is_some())
+    let has_init = (entries
+        && (specialization.builtin_arms().next().is_some() || specialization.uses_global_this))
         || !specialization.resources.is_empty()
         || !bodies.static_fields.is_empty()
         || statements;

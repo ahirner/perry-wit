@@ -101,7 +101,31 @@ impl<'s> FunctionBuilder<'s, '_> {
                         Ok(self.array_length(ctx, source))
                     }
                 }
-                hir_compat::RecordExpr::Close => self.absent_literal(ctx, false, expected),
+                hir_compat::RecordExpr::Close {
+                    source,
+                    done,
+                    abrupt,
+                } => {
+                    if let Some(pattern) = self.frame.pattern(source)
+                        && pattern.input.runtime
+                    {
+                        let done = self.expression(ctx, done)?;
+                        let done = self.truthy(ctx, done)?;
+                        let close = self.new_block(ctx, "pattern_close");
+                        let after = self.new_block(ctx, "pattern_close_done");
+                        self.emit(CondBrOp::new(ctx, done, after, vec![], close, vec![]), ctx);
+                        self.switch_to(close);
+                        let flag = self.boolean(ctx, abrupt);
+                        self.runtime_call(
+                            ctx,
+                            crate::engine::solve::Runtime::CloseIterator,
+                            &[pattern.input.source, flag],
+                        )?;
+                        self.jump(ctx, after);
+                        self.switch_to(after);
+                    }
+                    self.absent_literal(ctx, false, expected)
+                }
                 hir_compat::RecordExpr::RestAppend(array, item) => {
                     let array = self.expression(ctx, array)?;
                     self.push_values(ctx, array, std::slice::from_ref(item))?;

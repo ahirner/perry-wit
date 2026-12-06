@@ -180,13 +180,16 @@ export function stepIterator(state: unknown, position: unknown): number {
 /** Close a dynamic iterator on early exit (`break`/`return`/`throw`), per IteratorClose. */
 export function closeIterator(state: unknown, abrupt: unknown): number {
   if (state.l < 0) {
-    const close: any = state.i.return;
-    if (close !== undefined && close !== null) {
-      if (abrupt) {
-        try {
+    if (abrupt) {
+      try {
+        const close: any = state.i.return;
+        if (close !== undefined && close !== null) {
           Reflect.apply(close, state.i, []);
-        } catch {}
-      } else {
+        }
+      } catch {}
+    } else {
+      const close: any = state.i.return;
+      if (close !== undefined && close !== null) {
         const result: any = Reflect.apply(close, state.i, []);
         if (!isObject(result)) {
           throw new TypeError("Iterator result " + text(result, []) + " is not an object");

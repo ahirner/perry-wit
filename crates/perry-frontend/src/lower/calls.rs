@@ -344,7 +344,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         let args = CallArguments::Expressions(call.args);
         let crate::source::Callee::Value(callee) = call.callee else {
-            return target.invoke(self, ctx, None, None, args);
+            return self.invoke_static_callee(ctx, target, call, args);
         };
         let throwing = target == CallTarget::ThrowTypeError;
         let mut receiver = None;

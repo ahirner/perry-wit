@@ -111,6 +111,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    /// The prototype homes that a value of `kind` directly reaches.
+    pub(super) fn direct_homes(&self, kind: TyKind) -> Homes {
+        match kind {
+            TyKind::Named(name) | TyKind::Generic { base: name, .. } => {
+                Homes::instance(name.get(self.ctx))
+            }
+            TyKind::Array(_) | TyKind::Tuple(_) => Homes::of(&[Home::ArrayPrototype]),
+            TyKind::String | TyKind::Literal(_) => Homes::of(&[Home::StringPrototype]),
+            _ => Homes::default(),
+        }
+    }
+
     /// Values reachable through a dynamic value become dynamic: functions are boxed at their
     /// definitions, cells and class fields make later writes dynamic (see [Self::absorb]), and
     /// built-in values reach the homes of their methods.
@@ -119,6 +131,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         while let Some(ty) = pending.pop() {
             for &alternative in self.types.alternatives(&ty) {
                 let kind = self.types.kind(alternative);
+                self.facts.homes.insert(self.direct_homes(kind));
                 let template = match kind {
                     // A dynamic read reaches every field, index value, element, tuple item and
                     // type argument.
@@ -135,10 +148,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                         if self.facts.escaped.insert(root.index()) {
                             pending.push(stored);
                         }
-                        continue;
-                    }
-                    TyKind::Named(name) => {
-                        self.facts.homes.insert(Homes::instance(name.get(self.ctx)));
                         continue;
                     }
                     TyKind::Func(identity) => {
@@ -158,7 +167,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                         self.index.class(instance.class).identity_template()
                     }
-                    TyKind::ClassConstructor(id) => self.index.class(id).identity_template(),
+                    TyKind::ClassConstructor(id) => {
+                        if self.facts.escaped_constructors.insert(id.0 as usize) {
+                            self.facts.mark(Fact::EscapedConstructor(id));
+                        }
+                        self.index.class(id).identity_template()
+                    }
                     _ => continue,
                 };
                 if let Some(template) = template
@@ -175,20 +189,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Lowering boxes a function value, which needs its dispatcher arm.
     pub(super) fn reach_homes(&mut self, ty: Ty) {
         for alternative in self.types.alternatives(&ty).to_vec() {
-            match self.types.kind(alternative) {
+            let kind = self.types.kind(alternative);
+            self.facts.homes.insert(self.direct_homes(kind));
+            match kind {
                 TyKind::Func(_) | TyKind::ClassConstructor(_) => self.make_dynamic(alternative),
-                TyKind::Named(name) => {
-                    self.facts.homes.insert(Homes::instance(name.get(self.ctx)));
-                }
-                TyKind::Generic { base, .. } => {
-                    self.facts.homes.insert(Homes::instance(base.get(self.ctx)));
-                }
-                TyKind::Array(_) | TyKind::Tuple(_) => {
-                    self.facts.homes.insert(Homes::of(&[Home::ArrayPrototype]));
-                }
-                TyKind::String | TyKind::Literal(_) => {
-                    self.facts.homes.insert(Homes::of(&[Home::StringPrototype]));
-                }
                 TyKind::ClassInst(id) => {
                     if let Some(parent) = self.class_insts[id].parent {
                         self.reach_homes(self.class_insts[parent].ty);

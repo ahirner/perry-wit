@@ -240,8 +240,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.boxed[arm].receiver = true;
             }
             let class = self.index.class(cid);
-            for &(_, _, template) in &class.members {
-                self.boxed_arm(template.uncaptured(), reader)?;
+            for &(name, kind, template) in &class.members {
+                if kind != MemberKind::Method || matches!(name, "toJSON" | "toString" | "valueOf") {
+                    self.boxed_arm(template.uncaptured(), reader)?;
+                }
             }
             // The constructor object holds the static fields, which any dynamic write can set.
             for &loc in &class.static_fields {
@@ -308,9 +310,23 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .expressions
                     .symbol(self.decls, expr)
                     .and_then(|s| s.class_id())
-                    && let Some(tid) = self.index.static_method(cid, method)
                 {
-                    return self.class_call(s.inst, call, tid, None, &arg_tys);
+                    if self.is_constructor_escaped(cid, s.inst) {
+                        self.read_builtins(s.inst, |key| key.named(method));
+                        if let Some(args) = call.args.plain() {
+                            self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
+                        } else {
+                            for &ty in &arg_tys {
+                                self.make_dynamic(ty);
+                            }
+                        }
+                        let target = self.boxed_dispatcher(byte_offset).call(true);
+                        self.record_site(s.inst, expr, SiteResolution::Call(target));
+                        return Ok(Ty::DYNAMIC);
+                    }
+                    if let Some(tid) = self.index.static_method(cid, method) {
+                        return self.class_call(s.inst, call, tid, None, &arg_tys);
+                    }
                 }
                 return Ok(Ty::OPEN);
             }
@@ -562,6 +578,12 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn is_dynamic(&mut self, template: TemplateId, reader: InstanceId) -> bool {
         self.subscriptions.read(reader, Fact::Dynamic(template));
         self.facts.dynamic.contains(template.index())
+    }
+
+    pub(super) fn is_constructor_escaped(&mut self, class: ClassId, reader: InstanceId) -> bool {
+        self.subscriptions
+            .read(reader, Fact::EscapedConstructor(class));
+        self.facts.escaped_constructors.contains(class.0 as usize)
     }
 
     /// The boxed dispatcher arm calling `identity` with dynamic arguments. Each identity has

@@ -526,12 +526,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(ty) = self.member_type(s.inst, site, stripped, property, class)? {
             return Ok(ty);
         }
-        let receiver_homes = match self.types.kind(stripped) {
-            TyKind::Named(name) => Homes::instance(name.get(self.ctx)),
-            TyKind::Array(_) | TyKind::Tuple(_) => Homes::of(&[Home::ArrayPrototype]),
-            TyKind::String | TyKind::Literal(_) => Homes::of(&[Home::StringPrototype]),
-            _ => Homes::default(),
-        };
+        let receiver_homes = self.direct_homes(self.types.kind(stripped));
         if receiver_homes != Homes::default()
             && self.index.builtins().any(|template| {
                 matches!(self.index.view(template).kind, TemplateKind::Builtin(b)
