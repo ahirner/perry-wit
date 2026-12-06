@@ -494,7 +494,7 @@ fn unsupported_forms_have_exact_diagnostics() {
         ("export function f(s: string): number { return Temporal.PlainDate.from(s).hour; }".into(), "case.ts:1:47: error[unsupported-construct]: property hour is not supported on Temporal.PlainDate yet".into()),
         ("export function run(): number {\n  return (performance as any).mark();\n}".into(), "case.ts:2:10: error[unsupported-construct]: performance.mark is not supported yet".into()),
         ("export function run(): unknown { const m = Math; return m; }".into(), "case.ts:1:44: error[unsupported-construct]: global 'Math' is unsupported as a value".into()),
-        ("export function run(): string { return typeof Date; }".into(), "case.ts:1:47: error[unsupported-construct]: global 'Date' is unsupported as a value".into()),
+        ("export function run(): unknown { const d = Date; return d; }".into(), "case.ts:1:44: error[unsupported-construct]: global 'Date' is unsupported as a value".into()),
         ("export function run(): unknown { return Math.floor; }".into(), "case.ts:1:41: error[unsupported-construct]: global 'Math' is unsupported as a value".into()),
         ("enum Color { A }\nexport function run(): number { return 0; }".into(), "case.ts:1:1: error[unsupported-construct]: TypeScript enum declarations are not supported yet; use a union of string or number literals instead".into()),
     ];
@@ -530,6 +530,7 @@ fn unsupported_forms_have_exact_diagnostics() {
         "export function run() { return Math.floor(1.5); }",
         "export function run() { const Math = 1; return Math; }",
         "export function run() { return (globalThis as any).Math; }",
+        "export function run() { return typeof SharedArrayBuffer !== \"undefined\"; }",
     ] {
         perry_wit::compile_core(source, "case.ts").expect(source);
     }

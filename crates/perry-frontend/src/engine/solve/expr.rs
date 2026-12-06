@@ -807,7 +807,22 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ))
             }
             Expr::TypeOf(operand) => {
-                let op_ty = self.eval_expr(s, operand)?;
+                let op_ty = if let Expr::PropertyGet {
+                    object,
+                    property,
+                    byte_offset,
+                    ..
+                } = operand.as_ref()
+                    && matches!(object.as_ref(), Expr::GlobalGet(0))
+                    && self.index.builtin(operand).is_none()
+                    && !hir_compat::global_receiver(operand)
+                {
+                    self.facts.uses_global_this = true;
+                    self.clear_site(s.inst, operand);
+                    self.eval_property_get(s, operand, object, property, *byte_offset)?
+                } else {
+                    self.eval_expr(s, operand)?
+                };
                 if op_ty != Ty::BOTTOM && self.types.has_func(op_ty) {
                     let has_nullish = self.types.strip_nullish(op_ty).1.is_some();
                     self.record_site(
