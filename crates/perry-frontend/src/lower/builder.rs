@@ -185,6 +185,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             builder.emit_value(await_, ctx);
         }
         if matches!(signature.body, Body::Initializer(_)) {
+            builder.initialize_function_meta(ctx);
             builder.initialize_builtins(ctx)?;
             builder.initialize_resources(ctx)?;
             for &(id, ty) in &builder.shapes.specialization.bodies.static_fields {

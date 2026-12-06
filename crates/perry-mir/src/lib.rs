@@ -102,7 +102,8 @@ pub use aggregates::{
     block_operations, function_values, functions, operations, reachable_functions,
 };
 pub use attrs::{
-    Absence, BinaryKind, CompareKind, ErrorKind, ErrorStatuses, FieldOrder, NumericConstant, Tier,
+    Absence, BinaryKind, CallableMeta, CompareKind, ErrorKind, ErrorStatuses, FieldOrder,
+    NumericConstant, Tier,
 };
 pub use calls::{
     AsyncCallOp, AwaitOp, CallOp, TimerOp, is_async, is_exported, set_async, set_exported,
@@ -110,7 +111,8 @@ pub use calls::{
 pub use collections::{
     ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayIsDenseOp, ArrayLenOp, ArrayNewOp,
     ArrayPresentOp, ArrayPushOp, ArraySetOp, ArrayStoreOp, ArrayTruncateOp, CallableEnvironmentOp,
-    ConcatOp, ConcatReuseOp, ConcatSegmentsOp, JsonBoxOp, NativeJsonOp, StringConstOp, StringLenOp,
+    ConcatOp, ConcatReuseOp, ConcatSegmentsOp, InstallCallableMetaOp, JsonBoxOp, NativeJsonOp,
+    StringConstOp, StringLenOp,
 };
 pub use constants::{integer_constant, is_constant};
 pub use control::{BrOp, BrTableOp, CondBrOp, ReturnOp};

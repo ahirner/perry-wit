@@ -62,7 +62,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.intrinsic(ctx, Intrinsic::JsonIteratorNext, operands))
     }
 
-    pub(super) fn dynamic_value(&mut self, ctx: &mut Context, input: DynamicInput) -> Result<Value> {
+    pub(super) fn dynamic_value(
+        &mut self,
+        ctx: &mut Context,
+        input: DynamicInput,
+    ) -> Result<Value> {
         if input.runtime {
             Ok(self.json_get(ctx, input.source, "v"))
         } else {

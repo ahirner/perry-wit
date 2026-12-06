@@ -30,6 +30,12 @@ impl<'h> ModuleIndex<'h> {
             scan.defined_locals.insert(param.id as usize);
             if let Some(default) = &param.default {
                 self.scan_expr(scan, default, owner);
+                if let Expr::Closure { func_id, .. } = default
+                    && let Some(tid) = self.template_of_func(*func_id)
+                    && self.views[tid].js_name.is_empty()
+                {
+                    self.views[tid].js_name = param.name.as_str().into();
+                }
             }
         }
     }
@@ -410,12 +416,15 @@ impl<'h> ModuleIndex<'h> {
                     perry_hir::types::Type::Any | perry_hir::types::Type::Unknown
                 );
                 let body = crate::source::authored_body(params, body);
+                let raw_name = scan.declarations.closure_name(*func_id).unwrap_or("");
+                let js_name = if raw_name.is_empty() {
+                    "".into()
+                } else {
+                    hir_compat::display_name(raw_name).into()
+                };
                 let tid = self.add_template(TemplateView {
-                    name: scan
-                        .declarations
-                        .closure_name(*func_id)
-                        .unwrap_or("")
-                        .into(),
+                    name: raw_name.into(),
+                    js_name,
                     func_id: *func_id,
                     params: params.as_slice(),
                     result: scan.types.intern_hir(scan.ctx, return_type, true),

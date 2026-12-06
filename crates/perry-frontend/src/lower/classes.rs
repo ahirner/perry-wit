@@ -162,7 +162,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let object = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
         for &(name, kind, arm) in &class.members {
             let key = self.string(ctx, name);
-            self.class_member(ctx, object, key, env, (kind, arm))?;
+            self.class_member(ctx, object, key, env, (kind, arm), false)?;
         }
         let arm = class
             .boxed
@@ -176,6 +176,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 key,
                 env,
                 (crate::source::MemberKind::Method, arm),
+                false,
             )?;
         }
         self.json_put(ctx, env, "class", constructor);
@@ -192,9 +193,19 @@ impl<'s> FunctionBuilder<'s, '_> {
         key: Value,
         env: Value,
         (kind, arm): (crate::source::MemberKind, crate::engine::types::BoxedId),
+        computed: bool,
     ) -> Result<()> {
         let func = self.new_function(ctx, arm, env, 0, None)?;
         use crate::source::MemberKind::*;
+        if computed && self.shapes.specialization.reads_function_name {
+            let prefix = match kind {
+                Method => 0,
+                Getter => 1,
+                Setter => 2,
+            };
+            let prefix = self.i32(ctx, prefix);
+            self.intrinsic_void(ctx, Intrinsic::JsonSetFunctionName, vec![func, key, prefix]);
+        }
         let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
         let (value, setter) = match kind {
             Method => (func, None),

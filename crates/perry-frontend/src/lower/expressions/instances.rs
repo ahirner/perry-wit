@@ -240,7 +240,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let key = self.dynamic_operand(ctx, key)?;
                     let key = self.property_key(ctx, key)?;
                     let env = self.shared_class_environment(ctx, source.declaration.id)?;
-                    self.class_member(ctx, home, key, env, (kind, arm))?;
+                    self.class_member(ctx, home, key, env, (kind, arm), true)?;
                     return Ok(None);
                 }
                 home

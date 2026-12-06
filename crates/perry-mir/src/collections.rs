@@ -276,6 +276,32 @@ op_schema! {
     check_before Ty::Json.matches(ctx, value.get_type(ctx)) => CollectionErr::Sequence("perry.callable_environment");
 }
 
+use crate::attrs::CallableMeta;
+
+/// Install the static `[length, name_addr]` metadata table for live boxed callable arms.
+#[pliron::derive::pliron_op(
+    name = "perry.install_callable_meta",
+    format = "attr($perry_callable_meta, $CallableMeta)",
+    interfaces = [pliron::builtin::op_interfaces::NOpdsInterface<0>, pliron::builtin::op_interfaces::NResultsInterface<0>],
+    attributes = (perry_callable_meta: CallableMeta),
+    verifier = "succ"
+)]
+pub struct InstallCallableMetaOp;
+
+impl InstallCallableMetaOp {
+    pub fn new(ctx: &mut Context, meta: crate::attrs::CallableMeta) -> Self {
+        let op = Operation::new_op::<Self>(ctx, vec![], vec![], vec![], 0);
+        op.set_attr_perry_callable_meta(ctx, meta);
+        op
+    }
+
+    pub fn meta(&self, ctx: &Context) -> crate::attrs::CallableMeta {
+        self.get_attr_perry_callable_meta(ctx)
+            .map(|attr| attr.clone())
+            .unwrap_or_default()
+    }
+}
+
 op_schema! {
     /// A dynamic JSON value backed by its original native storage.
     pub JsonBoxOp(_value) -> infallible;

@@ -283,3 +283,16 @@ pub(crate) struct FunctionMeta {
     pub(crate) specialized_entry: bool,
     pub(crate) atomic_construction: bool,
 }
+
+/// Static `(length, name)` metadata table for live boxed callable arms, indexed by `function::INDEX`.
+/// When `names` is empty, only `length` is populated and no name strings are emitted.
+#[pliron_attr(
+    name = "perry.callable_meta",
+    format = "`[` vec($lengths, CharSpace(`,`)) `] [` vec($names, CharSpace(`,`)) `]`",
+    verifier = "succ"
+)]
+#[derive(PartialEq, Eq, Clone, Debug, Default, Hash)]
+pub struct CallableMeta {
+    pub lengths: Vec<u32>,
+    pub names: Vec<pliron::builtin::attributes::StringAttr>,
+}

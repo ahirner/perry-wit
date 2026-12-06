@@ -34,6 +34,10 @@ pub(super) struct Facts {
     pub(super) escaped: BitSet,
     /// The objects holding built-in functions that dynamic values reach.
     pub(super) homes: Homes,
+    /// Whether any reachable read can observe `Function.prototype.name`.
+    pub(super) reads_function_name: bool,
+    /// Whether any reachable read can observe `Function.prototype.length`.
+    pub(super) reads_function_length: bool,
 }
 
 pub(super) struct ResolvedFacts {
@@ -41,6 +45,8 @@ pub(super) struct ResolvedFacts {
     pub(super) self_nested_locs: BitSet,
     pub(super) escaping_env_templates: BitSet,
     pub(super) boxed_locals: BitSet,
+    pub(super) reads_function_name: bool,
+    pub(super) reads_function_length: bool,
 }
 
 impl Facts {
@@ -164,6 +170,8 @@ impl Facts {
             self_nested_locs: self.self_nested,
             escaping_env_templates: self.escaping,
             boxed_locals: self.boxed_locals,
+            reads_function_name: self.reads_function_name,
+            reads_function_length: self.reads_function_length,
         }
     }
 }

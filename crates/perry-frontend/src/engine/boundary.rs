@@ -74,6 +74,15 @@ impl<'k> BuiltinKey<'k> {
     pub(crate) fn named(self, name: &str) -> bool {
         matches!(self, Self::Name(s) | Self::Getter(s) if s == name)
     }
+
+    /// The ECMAScript `Function.prototype.name` of this built-in key.
+    pub(crate) fn js_name(self) -> std::borrow::Cow<'k, str> {
+        match self {
+            Self::Name(s) => s.into(),
+            Self::Getter(s) => format!("get {s}").into(),
+            Self::Symbol(s) => format!("[Symbol.{s}]").into(),
+        }
+    }
 }
 
 /// The object that holds a built-in function: the global object, a constructor or a prototype.
@@ -337,6 +346,8 @@ pub(crate) struct TemplateView<'h> {
     /// Whether the body reads class environment slots or calls a `super` method.
     uses_class_environment: bool,
     pub(crate) name: std::borrow::Cow<'h, str>,
+    /// The ECMAScript `Function.prototype.name` for boxed function objects.
+    pub(crate) js_name: std::borrow::Cow<'h, str>,
     pub(crate) func_id: FuncId,
     pub(crate) params: &'h [Param],
     pub(crate) result: Ty,
@@ -405,6 +416,10 @@ impl<'h> TemplateView<'h> {
             freezes_objects: matches!(kind, TemplateKind::Builtin(b) if b.action == BoxedBuiltin::Freeze),
             uses_class_environment: false,
             name: name.into(),
+            js_name: match kind {
+                TemplateKind::Builtin(b) => b.key.js_name(),
+                _ => "".into(),
+            },
             func_id: 0,
             params: &[],
             result: Ty::VOID,
@@ -430,7 +445,12 @@ impl<'h> TemplateView<'h> {
         result: Ty,
     ) -> Self {
         let body = crate::source::authored_body(&f.params, &f.body);
+        let js_name = match kind {
+            TemplateKind::Function => hir_compat::display_name(&f.name).into(),
+            _ => "".into(),
+        };
         Self {
+            js_name,
             func_id: f.id,
             params: &f.params,
             result,

@@ -25,7 +25,6 @@ pub mod function {
     pub const PROPERTIES: usize = 20;
     /// The shared layout of the last instance `new` finished, which the next one follows.
     pub const ARCHETYPE: usize = 24;
-    pub const LENGTH: usize = super::METADATA;
 }
 pub const PROTOTYPE_OFFSET: usize = 12;
 pub mod member {

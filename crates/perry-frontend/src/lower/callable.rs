@@ -163,24 +163,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         let arms = &plans.instances.boxed;
         // Live arms are sorted by id; a function object holds its arm's position.
         let pos = arms.partition_point(|(id, _)| id.index() < arm.index());
-        let Some((_, found)) = arms.get(pos).filter(|(id, _)| *id == arm) else {
+        if arms.get(pos).is_none_or(|(id, _)| *id != arm) {
             bail_internal!("unreachable function object");
-        };
-        let view = &plans.templates[found.identity.template];
-        let length = match view.kind {
-            TemplateKind::Builtin(b) => b.length,
-            _ => view
-                .params
-                .iter()
-                .take_while(|p| {
-                    !p.is_rest
-                        && p.default.is_none()
-                        && p.arguments_object.is_none()
-                        && view.class_capture(p.id).is_none()
-                })
-                .count(),
-        };
-        let length = self.i32(ctx, length as u64);
+        }
         let index = self.i32(ctx, pos as u64);
         let kind = self.i32(ctx, kind);
         let prototype =
@@ -188,8 +173,46 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.intrinsic(
             ctx,
             Intrinsic::JsonClosure,
-            vec![index, env, kind, prototype, length],
+            vec![index, env, kind, prototype],
         ))
+    }
+
+    pub(super) fn initialize_function_meta(&mut self, ctx: &mut Context) {
+        let spec = self.shapes.specialization;
+        let arms = &spec.instances.boxed;
+        if arms.is_empty() || (!spec.reads_function_length && !spec.reads_function_name) {
+            return;
+        }
+        let mut lengths = Vec::with_capacity(arms.len());
+        let mut names = if spec.reads_function_name {
+            Vec::with_capacity(arms.len())
+        } else {
+            Vec::new()
+        };
+        for (_, arm) in arms {
+            let view = &spec.templates[arm.identity.template];
+            let length = match view.kind {
+                TemplateKind::Builtin(b) => b.length,
+                _ => view
+                    .params
+                    .iter()
+                    .take_while(|p| {
+                        !p.is_rest
+                            && p.default.is_none()
+                            && p.arguments_object.is_none()
+                            && view.class_capture(p.id).is_none()
+                    })
+                    .count(),
+            };
+            lengths.push(length as u32);
+            if spec.reads_function_name {
+                names.push(pliron::builtin::attributes::StringAttr::new(
+                    view.js_name.to_string(),
+                ));
+            }
+        }
+        let meta = perry_mir::CallableMeta { lengths, names };
+        self.emit(perry_mir::InstallCallableMetaOp::new(ctx, meta), ctx);
     }
 
     pub(super) fn cached_json(
@@ -489,10 +512,18 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let done_key = self.string(ctx, "done");
                 let done_key = self.box_json(ctx, done_key);
                 if group == 2 {
-                    self.intrinsic(ctx, Intrinsic::JsonCollectionIterNext, vec![receiver, done_key])
+                    self.intrinsic(
+                        ctx,
+                        Intrinsic::JsonCollectionIterNext,
+                        vec![receiver, done_key],
+                    )
                 } else {
                     let group = self.i32(ctx, u64::from(group));
-                    self.intrinsic(ctx, Intrinsic::JsonIterNext, vec![receiver, group, done_key])
+                    self.intrinsic(
+                        ctx,
+                        Intrinsic::JsonIterNext,
+                        vec![receiver, group, done_key],
+                    )
                 }
             }
             BoxedBuiltin::Method(method) => {

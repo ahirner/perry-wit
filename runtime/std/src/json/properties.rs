@@ -801,8 +801,8 @@ pub(super) fn own_entry(value: Json, name: Name) -> Option<Entry> {
         return None;
     }
     let native = tag(value) == VIEW;
-    let function_field =
-        tag(value) == FUNCTION && matches!(name.key(), Key::String(b"length" | b"prototype"));
+    let function_field = tag(value) == FUNCTION
+        && matches!(name.key(), Key::String(b"length" | b"name" | b"prototype"));
     let storage = property_storage(value, function_field);
     let mut attributes = ENUMERABLE;
     if let Some(member) = own(storage, name) {

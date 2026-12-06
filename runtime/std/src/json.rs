@@ -40,7 +40,10 @@ pub(crate) fn identity(value: Json) -> Json {
 }
 
 pub(crate) fn is_object(value: *mut u8) -> bool {
-    matches!(tag(value), OBJECT | ARRAY | FUNCTION | VIEW | EXCEPTION | ITERATOR)
+    matches!(
+        tag(value),
+        OBJECT | ARRAY | FUNCTION | VIEW | EXCEPTION | ITERATOR
+    )
 }
 
 /// Graph nodes carry the same three numeric representations as generated code.

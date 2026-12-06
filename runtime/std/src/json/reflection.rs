@@ -373,20 +373,67 @@ pub(crate) extern "C" fn std_json_collection_iter_next(iter: Json, done_key: Jso
     iter_result(value, done, done_key)
 }
 
+/// Static metadata table `[length: u32, name_string_addr: u32]` indexed by `function::INDEX`,
+/// installed once at module init when `name` or `length` can be observed.
+static FUNCTION_META: core::sync::atomic::AtomicPtr<u32> =
+    core::sync::atomic::AtomicPtr::new(null_mut());
+/// The module's interned `"name"` atom when `name` can be observed, else null.
+static NAME_KEY: core::sync::atomic::AtomicPtr<u8> = core::sync::atomic::AtomicPtr::new(null_mut());
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_install_function_meta(table: *mut u32, name_key: Json) {
+    FUNCTION_META.store(table, core::sync::atomic::Ordering::Relaxed);
+    NAME_KEY.store(name_key, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// Set the `name` property of a computed-key method/accessor (`prefix`: 0 = method, 1 = get, 2 = set).
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_set_function_name(func: Json, key: Json, prefix: u32) {
+    let name_key = NAME_KEY.load(core::sync::atomic::Ordering::Relaxed);
+    if tag(func) != FUNCTION || name_key.is_null() {
+        return;
+    }
+    let props = function_properties(func, null_mut());
+    if let Some(member) = properties::own(props, unsafe { properties::Name::of(name_key) }) {
+        let current = properties::Entry::member(props, member).data();
+        if tag(current) != STRING || !string_bytes(current).is_empty() {
+            return;
+        }
+    }
+    let mut text = crate::runtime::Buffer::new();
+    if prefix == 1 || prefix == 2 {
+        text.extend_from_slice(if prefix == 1 { b"get" } else { b"set" });
+        text.push(b' ');
+    }
+    if tag(key) == SYMBOL {
+        let desc = std_symbol_description(key);
+        if !desc.is_null() {
+            text.push(b'[');
+            text.extend_from_slice(unsafe { crate::runtime::bytes(desc) });
+            text.push(b']');
+        }
+    } else {
+        let key_str = unsafe { properties::std_json_property_key(key) };
+        if tag(key_str) == STRING {
+            text.extend_from_slice(string_bytes(key_str));
+        }
+    }
+    let name_node = unsafe { text.into_string() };
+    properties::put_member(props, name_key, name_node, member::READ_ONLY);
+}
+
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_closure(
     index: u32,
     env: Json,
     kind: u32,
     prototype: Json,
-    length: u32,
 ) -> Json {
     let value = new_node(FUNCTION);
     unsafe {
         set_word(value, function::INDEX, index);
         set_word(value, function::CONSTRUCTIBLE, kind);
         set_word(value, function::ENVIRONMENT, address(env));
-        set_word(value, function::LENGTH, length);
     }
     if kind == 2 {
         function_properties(value, prototype);
@@ -402,8 +449,17 @@ pub(super) fn function_properties(value: Json, prototype: Json) -> Json {
         }
         let object = new_node(OBJECT);
         set_word(value, function::PROPERTIES, address(object));
-        let length = std_json_from_number(f64::from(word(value, function::LENGTH)));
-        properties::put_member(object, keys::LENGTH.node(), length, member::READ_ONLY);
+        let meta = FUNCTION_META.load(core::sync::atomic::Ordering::Relaxed);
+        if !meta.is_null() {
+            let entry = meta.add(word(value, function::INDEX) as usize * 2);
+            let length = std_json_from_number(f64::from(*entry));
+            let key = NAME_KEY.load(core::sync::atomic::Ordering::Relaxed);
+            for (k, v) in [(keys::LENGTH.node(), length), (key, node(*entry.add(1)))] {
+                if !k.is_null() {
+                    properties::put_member(object, k, v, member::READ_ONLY);
+                }
+            }
+        }
         if word(value, function::CONSTRUCTIBLE) != 0 {
             let proto = if prototype.is_null() {
                 new_node(OBJECT)

@@ -563,6 +563,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         // A class value is its constructor object, which holds the static members.
         if stripped == Ty::DYNAMIC || self.types.has_func(stripped) || constructor {
+            if property == "name" {
+                self.facts.reads_function_name = true;
+            } else if property == "length" {
+                self.facts.reads_function_length = true;
+            }
             self.record_site(inst, site, SiteResolution::DynamicMember(None));
             self.make_dynamic(stripped);
             return Ok(Some(Ty::DYNAMIC));
@@ -643,10 +648,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             })
             .collect();
         if let Some(names) = names {
+            if names.iter().any(|name| name == "name") {
+                self.facts.reads_function_name = true;
+            }
+            if names.iter().any(|name| name == "length") {
+                self.facts.reads_function_length = true;
+            }
             self.read_builtins(reader, |key| names.iter().any(|name| key.named(name)));
         } else if key == Ty::SYMBOL {
             self.read_builtins(reader, |key| matches!(key, BuiltinKey::Symbol(_)));
         } else if !self.reads_enumerable_keys(reader) {
+            self.facts.reads_function_name = true;
+            self.facts.reads_function_length = true;
             self.read_builtins(reader, |_| true);
         }
     }
@@ -801,7 +814,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         match op {
             JsonDescriptor | JsonHasProperty | JsonDefineProperty => match second.flatten() {
                 Some((index, key)) => self.read_key(reader, index, key),
-                None => self.read_builtins(reader, |_| true),
+                None => {
+                    self.facts.reads_function_name = true;
+                    self.facts.reads_function_length = true;
+                    self.read_builtins(reader, |_| true);
+                }
             },
             JsonDefineProperties | JsonCreate => match second {
                 Some(None) => {}
@@ -809,12 +826,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                 None => self.read_builtins(reader, |_| true),
             },
             JsonNames if lists => {
+                self.facts.reads_function_name = true;
+                self.facts.reads_function_length = true;
                 self.read_builtins(reader, |key| !matches!(key, BuiltinKey::Symbol(_)));
             }
             JsonSymbols if lists => {
                 self.read_builtins(reader, |key| matches!(key, BuiltinKey::Symbol(_)));
             }
-            JsonOwnKeys | JsonDescriptors if lists => self.read_builtins(reader, |_| true),
+            JsonOwnKeys | JsonDescriptors if lists => {
+                self.facts.reads_function_name = true;
+                self.facts.reads_function_length = true;
+                self.read_builtins(reader, |_| true);
+            }
             _ => {}
         }
         if matches!(
@@ -880,11 +903,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .identity_template()
                     .is_some_and(|template| self.facts.dynamic.contains(template.index()))
                 {
-                    rows.extend(
-                        class.statics.iter().filter_map(|&(_, template)| {
-                            Some((template, self.static_readers[template]?))
-                        }),
-                    );
+                    rows.extend(class.statics.iter().filter_map(|&(_, template)| {
+                        Some((template, self.static_readers[template]?))
+                    }));
                 }
             }
             let before = self.facts.homes;

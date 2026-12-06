@@ -453,3 +453,45 @@ class Scale {
     JSON.stringify(s[Symbol.iterator]().next()), JSON.stringify(b[Symbol.iterator]().next()),
     typeof b.values, typeof b.entries);
 }
+{
+  // Every function object exposes its ECMAScript name and length from a single static table.
+  function declared(a: number, b = 1) { return a + b; }
+  const expr: any = function namedExpr() {};
+  const anon: any = [() => 1][0];
+  const k = "dynKey";
+  const kg = "dynGet";
+  const sym = Symbol("mySym");
+  class NamedClass {
+    static make() {}
+    run() {}
+    get size() { return 1; }
+    set size(_v: number) {}
+    [k]() {}
+    [sym]() {}
+    get [kg]() { return 2; }
+  }
+  const anonClass: any = [class {}][0];
+  const obj: any = {
+    [k]: () => 1,
+    [sym]: () => 2,
+    [k + "Named"]: function explicit() {},
+    get g() { return 3; },
+    set g(_v: number) {},
+    get [kg]() { return 4; },
+  };
+  const desc = Object.getOwnPropertyDescriptor(declared, "name")!;
+  const getDesc = Object.getOwnPropertyDescriptor(NamedClass.prototype, "size")!;
+  const compGetDesc = Object.getOwnPropertyDescriptor(NamedClass.prototype, kg)!;
+  const objGetDesc = Object.getOwnPropertyDescriptor(obj, "g")!;
+  const objCompGetDesc = Object.getOwnPropertyDescriptor(obj, kg)!;
+  const arrValues: any = Array.prototype.values;
+  console.log("function-name",
+    declared.name, declared.length, expr.name, anon.name,
+    NamedClass.name, NamedClass.make.name, NamedClass.prototype.run.name,
+    getDesc.get!.name, getDesc.set!.name, NamedClass.prototype[k].name, NamedClass.prototype[sym].name,
+    compGetDesc.get!.name, anonClass.name,
+    obj[k].name, obj[sym].name, obj[k + "Named"].name,
+    objGetDesc.get!.name, objGetDesc.set!.name, objCompGetDesc.get!.name,
+    arrValues.name, Object.getOwnPropertyNames(declared).join(","),
+    desc.writable, desc.enumerable, desc.configurable);
+}

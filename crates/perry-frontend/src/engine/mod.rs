@@ -168,6 +168,8 @@ pub(crate) struct Specialization<'s> {
     pub(crate) bodies: crate::source::InstanceBodies<'s>,
     pub(crate) sparse_arrays: bool,
     pub(crate) freezes_objects: bool,
+    pub(crate) reads_function_name: bool,
+    pub(crate) reads_function_length: bool,
     pub(crate) locations: types::IdxVec<types::LocId, types::Ty>,
     pub(crate) dict_reads: BitSet,
     pub(crate) capture_free: BitSet,
@@ -188,6 +190,13 @@ impl<'s> Specialization<'s> {
                 _ => None,
             }
         })
+    }
+
+    pub(crate) fn function_template(
+        &self,
+        id: perry_hir::types::FuncId,
+    ) -> Option<types::TemplateId> {
+        self.function_templates.get(id as usize).copied().flatten()
     }
 
     /// Calls `write` with each local that `owner` assigns while it runs `body` or `tests`.
@@ -301,6 +310,8 @@ pub(crate) fn lower_module<'r>(
         writes: solved.writes,
         bodies,
         sparse_arrays: source.sparse_arrays || solved.sparse_writes,
+        reads_function_name: solved.reads_function_name,
+        reads_function_length: solved.reads_function_length,
         locations: solved.locations,
         dict_reads: solved.dict_reads,
         capture_free,

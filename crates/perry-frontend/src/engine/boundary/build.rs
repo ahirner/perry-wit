@@ -95,23 +95,31 @@ impl<'h> ModuleIndex<'h> {
                 },
             );
             idx.register_type_params(scan.ctx, GenericOwner::Class(cid), &class.type_params);
+            let class_js_name: &'h str = match scan.declarations.class_name(cid.0) {
+                Some(name) => hir_compat::display_name(name),
+                None if class.name.starts_with("__anon_class_") => "",
+                None => hir_compat::display_name(&class.name),
+            };
             let mut initializers = class
                 .fields
                 .iter()
                 .filter_map(|field| field.init.as_ref())
                 .peekable();
             if class.constructor.is_none() || initializers.peek().is_some() {
-                let owner = idx.add_template(TemplateView::synthetic(
-                    TemplateKind::FieldInitializers(cid),
-                    &class.name,
-                ));
+                let owner = idx.add_template(TemplateView {
+                    js_name: class_js_name.into(),
+                    ..TemplateView::synthetic(TemplateKind::FieldInitializers(cid), &class.name)
+                });
                 idx.classes[&cid].field_init = Some(owner);
                 for init in initializers {
                     idx.scan_expr(&mut scan, init, owner);
                 }
             }
             idx.classes[&cid].ctor = class.constructor.as_ref().map(|c| {
-                idx.register_member(&mut scan, TemplateKind::ClassConstructor(cid), c, false)
+                let tid =
+                    idx.register_member(&mut scan, TemplateKind::ClassConstructor(cid), c, false);
+                idx.views[tid].js_name = class_js_name.into();
+                tid
             });
             let mut register = |kind, function, prefix: &str, key: &'h str| {
                 let name = format!("{}::{prefix}{key}", class.name);
@@ -122,6 +130,11 @@ impl<'h> ModuleIndex<'h> {
                     locations.has_explicit_return(&name),
                 );
                 idx.views[tid].name = name.into();
+                idx.views[tid].js_name = match kind {
+                    TemplateKind::ClassMember(_, MemberKind::Getter) => format!("get {key}").into(),
+                    TemplateKind::ClassMember(_, MemberKind::Setter) => format!("set {key}").into(),
+                    _ => key.into(),
+                };
                 match kind {
                     TemplateKind::ClassMember(_, member) => {
                         idx.classes[&cid].members.push((key, member, tid));

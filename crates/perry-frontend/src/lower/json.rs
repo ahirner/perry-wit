@@ -210,8 +210,25 @@ impl<'s> FunctionBuilder<'s, '_> {
                 ObjectPart::Computed { key, value } => {
                     let key = self.dynamic_operand(ctx, key)?;
                     let key = self.property_key(ctx, key)?;
-                    let value = self.dynamic_operand(ctx, value)?;
-                    self.define_member(ctx, object, key, value, None, true);
+                    let val = self.dynamic_operand(ctx, value)?;
+                    if self.shapes.specialization.reads_function_name
+                        && let Expr::Closure { func_id, .. } = value
+                        && self
+                            .shapes
+                            .specialization
+                            .function_template(*func_id)
+                            .is_some_and(|tid| {
+                                self.shapes.specialization.templates[tid].js_name.is_empty()
+                            })
+                    {
+                        let zero = self.i32(ctx, 0);
+                        self.intrinsic_void(
+                            ctx,
+                            Intrinsic::JsonSetFunctionName,
+                            vec![val, key, zero],
+                        );
+                    }
+                    self.define_member(ctx, object, key, val, None, true);
                 }
                 ObjectPart::Define(name, expr) => {
                     let key = self.string(ctx, name);
