@@ -153,6 +153,9 @@ struct EvalState<'h> {
     guards: Guards<'h>,
     local_changed: bool,
     current_span: Option<swc_common::Span>,
+    /// The latest element read whose type omits the `undefined` that a read past the end
+    /// yields, so an enclosing `typeof` keeps that tag possible.
+    absent_element: Option<&'h Expr>,
 }
 
 impl EvalState<'_> {
@@ -165,6 +168,7 @@ impl EvalState<'_> {
             guards: Guards::default(),
             local_changed: false,
             current_span: None,
+            absent_element: None,
         }
     }
 }
@@ -206,6 +210,7 @@ pub(crate) fn solve<'h, 'r: 'h>(
     }
     solver.verify_fixed_point()?;
     solver.verify_contracts()?;
+    let exports = solver.boundary_adapters(exports);
     Ok((solver.finish(init_inst), exports))
 }
 

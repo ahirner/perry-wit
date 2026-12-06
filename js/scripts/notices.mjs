@@ -5,16 +5,18 @@ import { readdir, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
 /**
- * Read the repository license and embedded Rust crate notices (`Perry-MIT.txt`, `anyhow-MIT.txt`).
+ * Read the repository license and the notices of embedded code (`Perry-MIT.txt`, `anyhow-MIT.txt`,
+ * `Node-MIT.txt`).
  *
  * @param {string} repositoryDir
  * @param {string} heading
  */
 export async function compilerNotices(repositoryDir, heading) {
-  const [apache, perryMit, anyhowMit] = await Promise.all([
+  const [apache, perryMit, anyhowMit, nodeMit] = await Promise.all([
     readFile(join(repositoryDir, 'LICENSE'), 'utf8'),
     readFile(join(repositoryDir, 'licenses/Perry-MIT.txt'), 'utf8'),
     readFile(join(repositoryDir, 'licenses/anyhow-MIT.txt'), 'utf8'),
+    readFile(join(repositoryDir, 'licenses/Node-MIT.txt'), 'utf8'),
   ]);
   return [
     heading,
@@ -26,6 +28,9 @@ export async function compilerNotices(repositoryDir, heading) {
     '',
     'anyhow (version pinned in Cargo.lock)',
     anyhowMit.trimEnd(),
+    '',
+    'Node.js (lib/path.js and lib/querystring.js, adapted in the embedded node:path and node:querystring modules)',
+    nodeMit.trimEnd(),
     '',
   ].join('\n');
 }

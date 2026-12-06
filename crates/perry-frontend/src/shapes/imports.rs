@@ -38,7 +38,7 @@ impl Module {
             ),
             _ if source.starts_with("node:") || matches!(source, "process" | "crypto") => {
                 bail_unsupported!(
-                    "Unsupported capability import {source}: supported Node imports are callback timers from node:timers, setTimeout from node:timers/promises, asynchronous filesystem operations from node:fs/promises and Writable from node:stream"
+                    "Unsupported capability import {source}: supported Node imports are callback timers from node:timers, setTimeout from node:timers/promises, asynchronous filesystem operations from node:fs/promises, Writable from node:stream, and the modules node:buffer, node:path, node:querystring and node:string_decoder"
                 )
             }
             _ => Self::Other,

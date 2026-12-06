@@ -132,9 +132,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 crate::lower::methods::CallReceiver::Expression(expr) => {
                     self.expression(ctx, expr)?
                 }
-                crate::lower::methods::CallReceiver::Local(id) => self
-                    .load_local(ctx, id)
-                    .map_err(|error| self.shapes.annotate_local(error, id))?,
+                crate::lower::methods::CallReceiver::Local(id) => {
+                    let value = self
+                        .load_local(ctx, id)
+                        .map_err(|error| self.shapes.annotate_local(error, id))?;
+                    self.narrow_value(ctx, || Some(crate::narrowing::Path::local(id)), value)?
+                }
             };
             let receiver = self.defined(ctx, receiver)?;
             return match call.lower(self, ctx, receiver, None)? {
@@ -863,7 +866,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let test = self.condition(ctx, condition)?;
         let guard = crate::narrowing::DefinedGuard::of(condition);
         let arm = |b: &mut Self, ctx: &mut Context, truth, expr, opposite: &Expr| {
-            b.variant_guards.condition(condition, truth);
+            b.variant_guards.operand_condition(condition, truth, expr);
             let value = b.branch_operand(ctx, expr, solved)?;
             if guard.as_ref().is_some_and(|g| g.proves(truth, expr))
                 && !matches!(opposite, Expr::Undefined)

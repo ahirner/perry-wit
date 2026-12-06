@@ -128,21 +128,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             let rhs = self.display(ctx, rhs)?;
             return Ok(self.emit_value(ConcatOp::new(ctx, lhs, rhs), ctx));
         }
-        let boolean_number = |b: &mut Self, ctx: &mut Context, value: Value| -> Result<Value> {
-            if Kind::of(ctx, value.get_type(ctx)) == Some(Kind::Boolean) {
-                b.choose(
-                    ctx,
-                    FP64Type::get(ctx).into(),
-                    value,
-                    |b, ctx| Ok(b.number(ctx, 1.0)),
-                    |b, ctx| Ok(b.number(ctx, 0.0)),
-                )
-            } else {
-                Ok(value)
-            }
-        };
-        let lhs = boolean_number(self, ctx, lhs)?;
-        let rhs = boolean_number(self, ctx, rhs)?;
+        let lhs = self.boolean_number(ctx, lhs)?;
+        let rhs = self.boolean_number(ctx, rhs)?;
         let lhs = self.arithmetic(ctx, lhs);
         let rhs = self.arithmetic(ctx, rhs);
         let kinds = (kind(ctx, lhs)?, kind(ctx, rhs)?);
@@ -421,7 +408,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let depth = b.variant_guards.depth();
             if !matches!(op, LogicalOp::Coalesce) {
                 b.variant_guards
-                    .condition(left, matches!(op, LogicalOp::And));
+                    .operand_condition(left, matches!(op, LogicalOp::And), right);
             }
             let value = b.branch_operand(ctx, right, solved);
             b.variant_guards.truncate(depth);
@@ -519,7 +506,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 eval_rhs,
                 |b, ctx| {
                     let mark = b.variant_guards.depth();
-                    b.variant_guards.condition(left, is_and);
+                    b.variant_guards.operand_condition(left, is_and, right);
                     let value = b.condition(ctx, right);
                     b.variant_guards.truncate(mark);
                     value

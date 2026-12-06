@@ -746,12 +746,33 @@ export function encode(text: string, bytes: Uint8Array, textFirst: boolean) {
 
 #[test]
 fn typed_json_decodes_closed_native_records_and_dense_arrays() -> Result<()> {
-    let mut component = Instance::compile(
+    boundary!(
         r#"
 package test:json;
-world boundary { export decode: func(text: string) -> result<string, string>; }
-"#,
+world boundary {
+    record fields { names: list<string>, title: string, ok: bool, bytes: list<u8>, digits: list<u8> }
+    export decode: func(text: string) -> result<string, string>;
+    export fields: func(text: string) -> fields;
+    export value: func(text: string) -> string;
+    export kind: func(text: string) -> string;
+    export view: func(count: u32) -> list<u8>;
+}
+"#
+    );
+    let mut component = Instance::compile(
+        WIT,
         r#"
+// An unannotated export converts each JSON-typed part of its result to its WIT type.
+export function fields(text: string) {
+    const raw = JSON.parse(text);
+    return { names: raw.names, title: raw.title, ok: raw.ok, bytes: raw.bytes, digits: [1, 2] };
+}
+// The conversion applies to the export's result only, so an internal call reads the parsed
+// value.
+export function value(text: string) { return JSON.parse(text); }
+export function kind(text: string): string { return typeof value(text); }
+// A dynamic `list<u8>` part may hold a byte view as well as an array.
+export function view(count: number) { const bytes: any = new Uint8Array(count); return bytes; }
 interface Row { count: number; label: string; active: boolean; optional: number | null | undefined }
 interface Document { rows: Row[]; title: string }
 export function decode(text: string) {
@@ -778,6 +799,28 @@ export function decode(text: string) {
     ] {
         component.check("decode", (invalid,), &invalid_schema)?;
     }
+    let fields = Fields {
+        names: vec!["a".into(), "é".into()],
+        title: "hé".into(),
+        ok: true,
+        bytes: "hé".as_bytes().to_vec(),
+        digits: vec![1, 2],
+    };
+    component.check(
+        "fields",
+        (r#"{"names":["a","é"],"title":"hé","ok":true,"bytes":[104,195,169]}"#,),
+        &fields,
+    )?;
+    component.check("value", (r#""s""#,), &"s".to_owned())?;
+    component.check("kind", ("42",), &"number".to_owned())?;
+    component.check("view", (2u32,), &vec![0u8, 0])?;
+    // The conversion reaches array elements, and an adapted export alone still runs the
+    // top-level statements before its first call.
+    let mut adapted = Instance::compile(
+        "package test:json-elements; world boundary { export run: func() -> list<f64>; }",
+        "const parsed = JSON.parse('[1, 2]'); export function run() { return [...parsed]; }",
+    )?;
+    adapted.check("run", (), &vec![1.0f64, 2.0])?;
     Ok(())
 }
 
@@ -1054,10 +1097,16 @@ fn static_modules_resolve_aliases_namespaces_and_reexports() -> Result<()> {
         directory.path().join("right.ts"),
         "export function value(x: number): number { const values = new Set<number>([x]); return values.size * x * 2; }",
     )?;
+    // A default import binds the default export, of a built-in module too, as a value.
+    std::fs::write(
+        directory.path().join("base.ts"),
+        "export const scale = 1000; export default { scale: 10 };",
+    )?;
     let entry = directory.path().join("main.ts");
     let entry = entry.to_string_lossy();
     let source = "import { value as left } from './left'; import * as right from './right.js'; \
-                  export function run(x: number) { return right.value(left(x)); } \
+                  import base from './base'; import path from 'node:path'; \
+                  export function run(x: number) { const posix = path; return right.value(left(x)) + base.scale + posix.join('a', '..', 'bc').length; } \
                   export { value as reexported } from './left.js';";
     let mut program =
         crate::core_program::Program::from_wasm(perry_wit::compile_core(source, &entry)?);
@@ -1069,8 +1118,85 @@ fn static_modules_resolve_aliases_namespaces_and_reexports() -> Result<()> {
                 .any(|bytes| bytes == marker.as_bytes())
         );
     }
-    assert_eq!(program.number("run", 5.0), 12.0);
+    assert_eq!(program.number("run", 5.0), 24.0);
     assert_eq!(program.number("reexported", 5.0), 6.0);
+    Ok(())
+}
+
+/// Each name the SDK declares for a built-in module binds to an export of the compiled module.
+#[test]
+fn built_in_modules_export_every_sdk_declaration() -> Result<()> {
+    use anyhow::Context;
+    let declarations = include_str!("../../../crates/perry-frontend/src/sdk/runtime.d.ts");
+    let mut checked = 0;
+    for block in declarations.split("declare module \"").skip(1) {
+        let Some((specifier, body)) = block.split_once("\" {") else {
+            continue;
+        };
+        if !matches!(
+            specifier,
+            "node:buffer" | "node:path" | "node:querystring" | "node:string_decoder"
+        ) {
+            continue;
+        }
+        let names: std::collections::BTreeSet<&str> = body
+            .lines()
+            .filter_map(|line| {
+                let declaration = line.trim().strip_prefix("export ")?;
+                let (kind, rest) = declaration.split_once(' ')?;
+                (kind != "default")
+                    .then(|| {
+                        rest.split(|c: char| !c.is_alphanumeric() && c != '_')
+                            .next()
+                    })
+                    .flatten()
+            })
+            .collect();
+        let names = names.into_iter().collect::<Vec<_>>().join(", ");
+        let source = format!(
+            "import type {{ {names} }} from '{specifier}'; export function run(x: number): number {{ return x; }}"
+        );
+        perry_wit::compile_core(&source, "main.ts")
+            .with_context(|| format!("{specifier} exports {names}"))?;
+        checked += 1;
+    }
+    assert_eq!(checked, 4);
+    Ok(())
+}
+
+/// As in Node, `import type` does not evaluate its module, an import with only inline `type`
+/// specifiers does, and a class of a module never evaluated is rejected as a type.
+#[test]
+fn static_modules_evaluate_only_for_value_imports() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    std::fs::write(
+        directory.path().join("log.ts"),
+        "export const log: string[] = [];",
+    )?;
+    std::fs::write(
+        directory.path().join("side.ts"),
+        "import { log } from './log'; log.push('side'); \
+         export interface Shape { y: number } export class Box { x = 1; }",
+    )?;
+    let entry = directory.path().join("main.ts");
+    let entry = entry.to_string_lossy();
+    let run = "import { log } from './log'; \
+               export function run(x: number): number { const shape: Shape = { y: x }; return log.length * 10 + shape.y; }";
+    for (imports, expected) in [
+        ("import type { Shape } from './side';", 5.0),
+        ("import { type Shape } from './side';", 15.0),
+    ] {
+        let source = format!("{imports} {run}");
+        let mut program =
+            crate::core_program::Program::from_wasm(perry_wit::compile_core(&source, &entry)?);
+        assert_eq!(program.number("run", 5.0), expected, "{imports}");
+    }
+    let class_type = "import type { Box } from './side'; \
+                      export function run(x: number): number { const box: Box | undefined = undefined; return x; }";
+    assert!(matches!(
+        perry_wit::compile_core(class_type, &entry),
+        Err(error) if error.to_string().contains("Class 'Box' is used as a type")
+    ));
     Ok(())
 }
 

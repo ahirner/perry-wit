@@ -1,4 +1,10 @@
-// String operations, UTF-16 code units, regex search and scalar iteration.
+// String operations, UTF-16 code units, regex search, scalar iteration and the Node modules
+// buffer, string_decoder, querystring and path.
+
+import { Buffer } from "node:buffer";
+import path from "node:path";
+import { escape, parse, stringify, unescape } from "node:querystring";
+import { StringDecoder } from "node:string_decoder";
 
 function present(value: string | undefined): number {
   return !value ? 0 : value.length;
@@ -140,3 +146,109 @@ console.log(clonedPattern.source, clonedPattern.flags, clonedPattern === globalP
     clonedPattern.test("Aa"), clonedPattern.lastIndex, globalPattern.lastIndex);
 console.log(clonedPattern.exec("Aa") === null, clonedPattern.lastIndex);
 console.log(RegExp(globalPattern) === globalPattern, new RegExp(globalPattern) === globalPattern);
+
+type Encoding = "utf8" | "hex" | "base64" | "base64url" | "latin1" | "ascii";
+const encodings: Encoding[] = ["utf8", "hex", "base64", "base64url", "latin1", "ascii"];
+for (const encoding of encodings) {
+  const bytes = Buffer.from("x🌍é=", encoding);
+  console.log("buffer", encoding, bytes.length, bytes.toString("hex"), bytes.toString(encoding),
+    Buffer.byteLength("x🌍é=", encoding));
+}
+console.log("buffer-decode", Buffer.from("0aFFg1", "hex").toString("base64"),
+  Buffer.from("aGV sbG8", "base64").toString(), Buffer.from([0xef, 0xbb, 0xbf, 0x41]).toString(),
+  Buffer.from("ŁŁ", "hex").toString("hex"), Buffer.from("QU\u013dJD", "base64").toString("hex"));
+console.log("buffer-fill", Buffer.alloc(5, 65).toString(), Buffer.alloc(5, "é", "latin1").toString("hex"),
+  Buffer.alloc(5, "6162", "hex").toString(), Buffer.alloc(3, new Uint8Array([1, 2])).toString("hex"),
+  new Buffer(2.5).length);
+const invalidSizes: any[] = JSON.parse('[-1, "3", 9007199254740992]');
+for (const size of [NaN, ...invalidSizes]) {
+  try {
+    Buffer.alloc(size);
+  } catch (error) {
+    console.log("buffer-size", (error as Error).name, (error as Error).message);
+  }
+}
+try {
+  Buffer.alloc(5, "zz", "hex");
+} catch (error) {
+  console.log("buffer-fill-reject", (error as Error).name, (error as Error).message);
+}
+const joined = Buffer.concat([Buffer.from("ab"), new Uint8Array([99]), Buffer.from([100, 356, -1])], 5);
+joined[0] = 65;
+console.log("buffer-concat", joined.toString("utf8", 0, 4), joined.toString("hex", -2, 99),
+  joined instanceof Uint8Array, Buffer.isBuffer(joined), Buffer.isBuffer(new Uint8Array(1)));
+// A byte view's element keys convert written values; other numeric keys name no property.
+const viewed = Buffer.from([42, 1, 2]);
+const holder: any = JSON.parse('{"text": "7", "flag": true}');
+holder.view = viewed;
+holder.view["0"] = holder.text;
+holder.view[1] = holder.flag;
+holder.view["-1"] = 5;
+holder.view["1.5"] = 5;
+holder.view["01"] = 5;
+holder.view.extra = "x";
+Object.defineProperty(viewed, "2", { value: 9 });
+for (const key of ["0", "-1", "3"]) {
+  try {
+    Object.defineProperty(viewed, key, { value: 3, writable: false });
+  } catch (error) {
+    console.log("buffer-define-reject", (error as Error).name, (error as Error).message);
+  }
+}
+console.log("buffer-properties", viewed.toString("hex"), holder.view["-1"], holder.view["1.5"],
+  Object.keys(viewed).join(","));
+// Inherited typed array methods called through any receiver keep its class and its bytes.
+const parent = Buffer.from([1, 2, 3]);
+const child = parent.subarray(1);
+child[0] = 9;
+holder.bytes = new Uint8Array(4);
+holder.bytes.set(child, 1);
+holder.bytes.set(JSON.parse("[7]"));
+console.log("buffer-inherited", Buffer.isBuffer(child), child.toString("hex"), parent.toString("hex"),
+  holder.bytes.subarray(-3).length, holder.bytes[0], holder.bytes[1], holder.bytes[2], holder.bytes[3]);
+console.log("buffer-encoding", Buffer.isEncoding("UTF-8"), Buffer.isEncoding(""), Buffer.alloc(2).toString("hex"));
+const unknownEncoding: string = "nope";
+try {
+  Buffer.from("x", unknownEncoding as Encoding);
+} catch (error) {
+  console.log("buffer-reject", error instanceof TypeError, (error as Error).message);
+}
+
+const utf8 = new StringDecoder("utf-8");
+const base64 = new StringDecoder("base64");
+let utf8Text = "";
+let base64Text = "";
+for (const piece of [[0xf0, 0x9f], [0x8c, 0x8d, 0xc3], [0xa9, 0x41]]) {
+  utf8Text += "|" + utf8.write(Buffer.from(piece));
+  base64Text += "|" + base64.write(Buffer.from(piece));
+}
+console.log("decoder", utf8.encoding, utf8Text + "|" + utf8.end(Buffer.from([0xe2])), base64.encoding,
+  base64Text + "|" + base64.end());
+// A held character is decoded whole once a later write completes or interrupts it.
+for (const pieces of [[[0xe0, 0x80], [0xaf]], [[0xff, 0xc3], [0xa9]], [[0xf0, 0x9f, 0x98], [0x41]]]) {
+  const decoder = new StringDecoder("utf8");
+  const parts = pieces.map((piece) => decoder.write(Buffer.from(piece)));
+  console.log("decoder-boundaries", JSON.stringify(parts), JSON.stringify(decoder.end()));
+}
+
+const query = parse("a=1&a=2+3&b=%zz&c=%E2%9C%93&&d&e=5", undefined, undefined, { maxKeys: 5 });
+console.log("querystring", JSON.stringify(query), JSON.stringify(parse("x:1;y:2", ";", ":")));
+console.log("querystring-stringify", stringify({ a: ["1", "x y"], b: true, c: "", d: null }),
+  stringify({ k: "v" }, ";", ":"));
+// Node calls a custom codec without a receiver.
+class Receiver {
+  encodeURIComponent(text: string): string {
+    return this === undefined ? "standalone" : "method";
+  }
+  decodeURIComponent(text: string): string {
+    return this === undefined ? "standalone" : "method";
+  }
+}
+console.log("querystring-codec", stringify({ a: "B" }, "&", "=", new Receiver()),
+  JSON.stringify(parse("a=b", "&", "=", new Receiver())));
+console.log("querystring-escape", escape("a b/✓"), unescape("a%20b%zz"), unescape("a+b%41", true));
+
+console.log("path", path.join("/a/b", "../c", "./d"), path.dirname("/a/b/c/"),
+  path.normalize("a//b/../c/"), path.basename("/x/y.ts", ".ts"), path.extname("a.b.c"),
+  JSON.stringify(path.parse("/home/u/f.txt")), path.format({ dir: "/d", name: "n", ext: ".e" }),
+  path.isAbsolute("./x"), path.sep);

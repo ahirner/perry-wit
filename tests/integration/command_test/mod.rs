@@ -188,6 +188,30 @@ console.log("unreachable");
     Ok(())
 }
 
+/// The runtime serializer cannot call a `toJSON` method, so JSON.stringify rejects a dynamic value
+/// whose class defines one, such as a Buffer, instead of writing its fields. A direct call
+/// matches Node.
+#[tokio::test(flavor = "current_thread")]
+async fn json_stringify_rejects_values_with_a_to_json_method() -> Result<()> {
+    let run = execute(
+        r#"
+import { Buffer } from "node:buffer";
+const bytes = Buffer.from([1, 2]);
+console.log(JSON.stringify(bytes.toJSON()), JSON.stringify(new Uint8Array([3])));
+try { console.log(JSON.stringify(bytes)); } catch (error) { console.log((error as Error).message); }
+try { console.log(JSON.stringify({ bytes })); } catch (error) { console.log((error as Error).message); }
+"#,
+    )
+    .await?;
+    assert!(run.ok, "{}", run.stderr);
+    let rejected = "JSON.stringify of a value with a toJSON method is not supported";
+    assert_eq!(
+        run.stdout,
+        format!("{{\"type\":\"Buffer\",\"data\":[1,2]}} {{\"0\":3}}\n{rejected}\n{rejected}\n")
+    );
+    Ok(())
+}
+
 /// With exported functions, the top-level statements initialize the module once: `run` and
 /// every export wait for that initialization, whichever entry point the host calls first.
 #[tokio::test(flavor = "current_thread")]

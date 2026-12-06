@@ -1,7 +1,7 @@
 //! Original source coordinates for merged AST and HIR declarations.
 use perry_hir::ir::Expr;
 use perry_parser::swc_ecma_ast as ast;
-use perry_wit_diagnostics::{Diagnostic, Result, SourceSpan, codes};
+use perry_wit_diagnostics::{Diagnostic, LineStarts, Result, SourceSpan, codes};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -80,6 +80,7 @@ struct FunctionInfo {
 struct SourceFile<'s> {
     path: PathBuf,
     source: &'s str,
+    lines: LineStarts,
     positions: std::ops::RangeInclusive<u32>,
 }
 
@@ -165,6 +166,7 @@ impl<'s> Locations<'s> {
         self.files.push(SourceFile {
             path,
             source,
+            lines: LineStarts::new(source),
             positions: offset + 1..=end,
         });
         Ok(offset)
@@ -427,7 +429,7 @@ impl<'s> Locations<'s> {
         let file = self.file_at(span.lo.0)?;
         let start = (span.lo.0 - file.positions.start()) as usize;
         let end = span.hi.0.checked_sub(*file.positions.start())? as usize;
-        (end <= file.source.len()).then(|| SourceSpan::new(&file.path, file.source, start, end))
+        (end <= file.source.len()).then(|| file.lines.span(&file.path, file.source, start, end))
     }
 
     pub(crate) fn is_javascript(&self, position: u32) -> bool {

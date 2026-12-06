@@ -134,6 +134,121 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok((init_inst, exports))
     }
 
+    /// Route each unannotated synchronous export whose result has dynamic parts through an
+    /// adapter that converts those parts to their WIT types after the call. The function's
+    /// instance keeps its guest result, so internal calls observe no conversion and each WIT
+    /// export of the function converts to its own result type.
+    pub(super) fn boundary_adapters<'r>(
+        &mut self,
+        exports: hir_compat::Witnesses<'r, ExportRoot>,
+    ) -> hir_compat::Witnesses<'r, ExportRoot> {
+        let mut adapted = Vec::new();
+        let exports: Vec<_> = exports
+            .into_iter()
+            .map(|witness| {
+                let (Some(&ExportRoot::Function(id)), Some(signature)) =
+                    (witness.target.as_ref(), witness.signature.as_ref())
+                else {
+                    return witness;
+                };
+                let instance = &self.instances[id];
+                let Some(declared) = signature.result.filter(|_| {
+                    !instance.has_explicit_return && !self.index.view(instance.template).is_async
+                }) else {
+                    return witness;
+                };
+                let inferred = self.facts[instance.return_loc];
+                let declared = self.types.export_type(self.ctx, declared);
+                let result = self.boundary_type(inferred, declared);
+                if result == inferred || self.types.is_open(inferred) {
+                    return witness;
+                }
+                let params: Vec<_> = signature
+                    .params
+                    .iter()
+                    .map(|&value| self.types.export_type(self.ctx, value))
+                    .collect();
+                let params = self.types.tuple(&params);
+                adapted.push(id);
+                witness.with_target(Some(ExportRoot::Adapter {
+                    target: Target::Function(id),
+                    params,
+                    result: AdapterResult::Declared(result),
+                }))
+            })
+            .collect();
+        for id in adapted {
+            self.instances[id].is_witness = exports
+                .iter()
+                .any(|witness| matches!(witness.target, Some(ExportRoot::Function(direct)) if direct == id));
+        }
+        exports
+    }
+
+    /// An export's inferred result with each dynamic part replaced by that part of its WIT
+    /// type. A dynamic `list<u8>` part is a `Uint8Array`, which the adapter converts as
+    /// `new Uint8Array(value)` does, from a byte view or an array of numbers alike.
+    fn boundary_type(&mut self, inferred: Ty, declared: Ty) -> Ty {
+        let dynamic = self.types.strip_nullish(inferred).0 == Ty::DYNAMIC;
+        let wit = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+            .structure(declared)
+            .unwrap_or(declared);
+        match (self.types.kind(inferred), self.types.kind(wit)) {
+            (TyKind::Array(item), TyKind::Named(name)) if name.get(self.ctx) == "Uint8Array" => {
+                let item = self.boundary_type(item, Ty::NUMBER);
+                self.types.array(item)
+            }
+            (_, TyKind::Array(item)) if dynamic => {
+                let item = self.boundary_type(Ty::DYNAMIC, item);
+                self.types.array(item)
+            }
+            (_, TyKind::Object { props, index: None }) if dynamic => {
+                let fields: Vec<_> = self
+                    .types
+                    .object_slice(props)
+                    .to_vec()
+                    .into_iter()
+                    .map(|field| ObjectProp {
+                        ty: self.boundary_type(Ty::DYNAMIC, field.ty),
+                        ..field
+                    })
+                    .collect();
+                self.types.object(&fields, None)
+            }
+            (_, TyKind::Union(members)) if dynamic => {
+                let members: Vec<_> = self
+                    .types
+                    .ty_slice(members)
+                    .to_vec()
+                    .into_iter()
+                    .map(|member| self.boundary_type(Ty::DYNAMIC, member))
+                    .collect();
+                self.types.union(&members)
+            }
+            _ if dynamic => declared,
+            (TyKind::Object { props, index: None }, TyKind::Object { props: wit, .. }) => {
+                let fields = self.types.object_slice(props).to_vec();
+                let wit = self.types.object_slice(wit).to_vec();
+                let merged: Vec<_> = fields
+                    .into_iter()
+                    .map(|field| match wit.iter().find(|w| w.name == field.name) {
+                        Some(w) => ObjectProp {
+                            ty: self.boundary_type(field.ty, w.ty),
+                            ..field
+                        },
+                        None => field,
+                    })
+                    .collect();
+                self.types.object(&merged, None)
+            }
+            (TyKind::Array(item), TyKind::Array(wit)) => {
+                let item = self.boundary_type(item, wit);
+                self.types.array(item)
+            }
+            _ => inferred,
+        }
+    }
+
     pub(super) fn declared_arguments(&mut self, template: TemplateId) -> Result<Vec<Ty>> {
         let bindings = self.default_type_param_bindings(template);
         self.index
@@ -518,14 +633,16 @@ impl<'h, 'a> Solver<'h, 'a> {
 
         let explicit_return = if invocation == Invocation::Boxed && !view.is_async {
             Some(Ty::DYNAMIC)
+        } else if view.explicit_return {
+            let ret = self
+                .index
+                .substitute(self.types, view.result, &type_bindings);
+            // A return annotation resolves like a parameter's, so a subclass of a built-in is
+            // dynamic here too.
+            let ret = self.instantiate_annotated_class(ret, 0, None)?;
+            (!self.types.is_open(ret)).then_some(ret)
         } else {
-            view.explicit_return
-                .then(|| {
-                    let ret = view.result;
-                    let ret = self.index.substitute(self.types, ret, &type_bindings);
-                    (!self.types.is_open(ret)).then_some(ret)
-                })
-                .flatten()
+            None
         };
         let return_loc = if view.is_async && explicit_return.is_none() {
             let inner_loc = self.facts.alloc(Ty::BOTTOM);

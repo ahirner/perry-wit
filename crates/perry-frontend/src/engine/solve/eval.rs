@@ -839,7 +839,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.types
             .alternatives(&ty)
             .iter()
-            .any(|&member| self.types.is_array_test(member) == Some(true))
+            .any(|&member| self.types.is_array_test(self.ctx, member) == Some(true))
     }
 }
 

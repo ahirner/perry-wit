@@ -89,6 +89,20 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
+    /// ToNumber of a boolean (1 or 0); other values pass through.
+    pub(super) fn boolean_number(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+        if Kind::of(ctx, value.get_type(ctx)) != Some(Kind::Boolean) {
+            return Ok(value);
+        }
+        self.choose(
+            ctx,
+            pliron::builtin::types::FP64Type::get(ctx).into(),
+            value,
+            |b, ctx| Ok(b.number(ctx, 1.0)),
+            |b, ctx| Ok(b.number(ctx, 0.0)),
+        )
+    }
+
     /// Extract the defined value of `T | undefined`, throwing `TypeError` on `undefined`.
     pub(super) fn defined(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         if !self.is_optional(ctx, value) {
@@ -327,6 +341,52 @@ impl<'s> FunctionBuilder<'s, '_> {
                 "value type {actual} differs from the expected type {expected}"
             )
         }
+    }
+
+    /// Convert an export's result to its WIT type as [`Self::fit`] does, also through the
+    /// elements of arrays and the fields of records, choosing by the representation of each
+    /// dynamic `Uint8Array` part: an array of numbers converts as `new Uint8Array(array)` does,
+    /// and a byte view passes through.
+    pub(super) fn boundary_fit(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        target: TypeHandle,
+    ) -> Result<Value> {
+        let ty = value.get_type(ctx);
+        let elements =
+            |ty| perry_mir::typed::<ArrayType>(ctx, ty).map(|array| array.deref(ctx).element());
+        if let (Some(from), Some(to)) = (elements(ty), elements(target))
+            && from != to
+        {
+            use crate::lower::control_flow::{ArrayOutput, Holes, Input};
+            let converted = self.collect_items(
+                ctx,
+                Input::Array(value, Holes::Dense),
+                |b, ctx, item, _, _| b.boundary_fit(ctx, item, to).map(ArrayOutput::Item),
+            )?;
+            return self.fit(ctx, converted, target);
+        }
+        if ty.deref(ctx).is::<JsonType>() && target.deref(ctx).is::<BytesType>() {
+            let array = self.intrinsic(ctx, Intrinsic::JsonIsArray, vec![value]);
+            return self.choose(
+                ctx,
+                target,
+                array,
+                |b, ctx| {
+                    let absent = b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+                    Ok(b.intrinsic(ctx, Intrinsic::JsonBytesNew, vec![value, absent, absent]))
+                },
+                |b, ctx| b.fit(ctx, value, target),
+            );
+        }
+        if ty != target
+            && let Some(record) = record_projection(ctx, ty, target)
+        {
+            let record = self.copy_record(ctx, value, record, Self::boundary_fit)?;
+            return self.fit(ctx, record, target);
+        }
+        self.fit(ctx, value, target)
     }
 
     pub(super) fn require_string(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {

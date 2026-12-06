@@ -359,3 +359,15 @@ function revisions(keys: string[], saved: Map<string, string>): { prior: string 
   return keys.map(key => ({ prior: saved.get(key) ?? null, next: key }));
 }
 console.log("nullable-history", JSON.stringify(revisions(["d", "e"], new Map([["d", "D"]]))));
+
+function describeFields(record: any): string {
+  let text = "";
+  for (const key of Object.keys(record)) text += key + "=" + String(record[key]) + ";";
+  return text;
+}
+console.log("mixed-record", describeFields({ name: "x", count: 2, flag: true, missing: null }));
+function pickField(flag: boolean): string {
+  const value = { text: "hi", count: 4 }[flag ? "text" : "count"];
+  return typeof value === "number" ? value.toFixed(1) : value.toUpperCase();
+}
+console.log("mixed-scalar-record", pickField(true), pickField(false));

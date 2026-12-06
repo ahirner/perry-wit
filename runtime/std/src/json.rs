@@ -276,7 +276,6 @@ pub(crate) extern "C" fn std_json_own_keys(value: *mut u8) -> *mut u8 {
 
 fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
     let enumerable = matches!(keys, Keys::Enumerable | Keys::EnumerableProperties);
-    let property_keys = matches!(keys, Keys::All | Keys::EnumerableProperties);
     if !checked(value) {
         return crate::runtime::ReferenceArray::with_capacity(0);
     }
@@ -287,24 +286,26 @@ fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
             return crate::runtime::ReferenceArray::with_capacity(0);
         }
         if let Some(len) = view::indexed_length(value) {
+            let bytes = view::bytes_length(value).is_some();
             let mut out = crate::runtime::ReferenceArray::with_capacity(len);
-            if keys == Keys::Symbols {
-                return out;
-            }
-            let mut push = |name| out.push(name);
-            let sparse = view::native_schema(value, &[descriptor::ARRAY]).is_some();
-            for i in 0..len {
-                let present = if kind == ARRAY {
-                    tag(object::element(value, i)) != ABSENT
-                } else {
-                    !sparse || view::array_present(pointer(value, 8), i)
-                };
-                if present {
-                    push(index_text(i));
+            if keys != Keys::Symbols {
+                let sparse = view::native_schema(value, &[descriptor::ARRAY]).is_some();
+                for i in 0..len {
+                    let present = if kind == ARRAY {
+                        tag(object::element(value, i)) != ABSENT
+                    } else {
+                        !sparse || view::array_present(pointer(value, 8), i)
+                    };
+                    if present {
+                        out.push(index_text(i));
+                    }
+                }
+                if !enumerable && !bytes {
+                    out.push(keys::LENGTH.node());
                 }
             }
-            if !enumerable && view::bytes_length(value).is_none() {
-                push(keys::LENGTH.node());
+            if bytes {
+                push_members(&mut out, view::storage(value, false), keys);
             }
             return out;
         }
@@ -319,19 +320,26 @@ fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
             word(graph, MEMBER_COUNT)
         };
         let mut out = crate::runtime::ReferenceArray::with_capacity(count);
-        for (member, entry) in members(graph) {
-            let key = object::key(graph, member);
-            let flags = entry.attributes;
-            let listed = !enumerable || flags & member::ENUMERABLE != 0;
-            if flags & member::SYMBOL_KEY != 0 {
-                if listed && (keys == Keys::Symbols || property_keys) {
-                    out.push(key);
-                }
-            } else if listed && keys != Keys::Symbols && tag(entry.data()) != ABSENT {
+        push_members(&mut out, graph, keys);
+        out
+    }
+}
+
+/// Append the keys `keys` selects from the members of `graph`, which may be null.
+fn push_members(out: &mut crate::runtime::ReferenceArray, graph: *mut u8, keys: Keys) {
+    let enumerable = matches!(keys, Keys::Enumerable | Keys::EnumerableProperties);
+    let property_keys = matches!(keys, Keys::All | Keys::EnumerableProperties);
+    for (member, entry) in members(graph) {
+        let key = unsafe { object::key(graph, member) };
+        let flags = entry.attributes;
+        let listed = !enumerable || flags & member::ENUMERABLE != 0;
+        if flags & member::SYMBOL_KEY != 0 {
+            if listed && (keys == Keys::Symbols || property_keys) {
                 out.push(key);
             }
+        } else if listed && keys != Keys::Symbols && tag(entry.data()) != ABSENT {
+            out.push(key);
         }
-        out
     }
 }
 
@@ -360,25 +368,52 @@ perry_rt_sys::wasm_imports!("__perry_helper";
     };
 );
 
+/// ECMAScript ToNumber of a JSON primitive other than a BigInt; `None` for a BigInt or an object.
+fn primitive_number(value: Json) -> Option<f64> {
+    if let Some(number) = json_number(value) {
+        return Some(number.as_f64());
+    }
+    Some(match tag(value) {
+        UNDEFINED | ABSENT => f64::NAN,
+        // A JSON string node is its string header.
+        STRING => unsafe { std_string_to_number(value) },
+        NULL => 0.0,
+        BOOLEAN => f64::from(unsafe { word(value, 8) }),
+        _ => return None,
+    })
+}
+
 /// ECMAScript numeric coercion of JSON primitives.
 /// # Safety
 /// `value` must be a JSON node or null.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_to_number(value: *mut u8) -> f64 {
-    if let Some(number) = json_number(value) {
-        return number.as_f64();
+    if let Some(number) = primitive_number(value) {
+        return number;
     }
-    match tag(value) {
-        UNDEFINED | ABSENT => f64::NAN,
-        STRING => unsafe { std_string_to_number(std_json_to_string(value)) },
-        BIGINT => unsafe { crate::integers::std_bigint_to_number(pointer(value, 8).cast()) },
-        NULL => 0.0,
-        BOOLEAN => f64::from(unsafe { word(value, 8) }),
-        _ => {
-            perry_rt_sys::raise_static!(TYPE_ERROR, "JSON value is not a number");
-            0.0
+    if tag(value) == BIGINT {
+        return unsafe { crate::integers::std_bigint_to_number(pointer(value, 8).cast()) };
+    }
+    perry_rt_sys::raise_static!(TYPE_ERROR, "JSON value is not a number");
+    0.0
+}
+
+/// ECMAScript ToNumber, which rejects a BigInt, as a typed array element or a typed array
+/// method argument does. `None` once the conversion has raised.
+pub(crate) fn to_number(value: Json) -> Option<f64> {
+    let number = primitive_number(value);
+    if number.is_none() {
+        if tag(value) == BIGINT {
+            perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot convert a BigInt value to a number");
+        } else {
+            // ToPrimitive would call the object's own valueOf or toString.
+            perry_rt_sys::raise_static!(
+                TYPE_ERROR,
+                "Converting an object to a number is not supported"
+            );
         }
     }
+    number
 }
 
 /// A checked JSON number at a typed boundary.

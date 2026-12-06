@@ -92,7 +92,15 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_expr(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
         let previous = s.current_span;
         s.current_span = self.hir.locations.expression_span(expr).or(previous);
-        let result = self.eval_value(s, expr);
+        let result = self.eval_value(s, expr).map(|ty| match ty {
+            Ty::DYNAMIC => match s.guards.primitive(expr) {
+                Some("string") => Ty::STRING,
+                Some("number") => Ty::NUMBER,
+                Some("boolean") => Ty::BOOLEAN,
+                _ => ty,
+            },
+            _ => ty,
+        });
         s.current_span = previous;
         self.invalidate_call(s, expr);
         result
@@ -508,7 +516,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 let depth = s.guards.depth();
                 if matches!(op, LogicalOp::And | LogicalOp::Or) {
-                    s.guards.condition(left, *op == LogicalOp::And);
+                    s.guards
+                        .operand_condition(left, *op == LogicalOp::And, right);
                 }
                 let r = self.eval_expr(s, right)?;
                 s.guards.truncate(depth);
@@ -536,13 +545,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 let guard = DefinedGuard::of(condition);
                 let branch = s.guards.branch();
-                s.guards.condition(condition, true);
+                s.guards.operand_condition(condition, true, then_expr);
                 let mut then_ty = self.eval_expr(s, then_expr)?;
                 if guard.as_ref().is_some_and(|g| g.proves(true, then_expr)) {
                     then_ty = self.types.exclude_absences(then_ty, Absence::Undefined);
                 }
                 let then_arm = s.guards.other_arm(branch);
-                s.guards.condition(condition, false);
+                s.guards.operand_condition(condition, false, else_expr);
                 let mut else_ty = self.eval_expr(s, else_expr)?;
                 if guard.as_ref().is_some_and(|g| g.proves(false, else_expr)) {
                     else_ty = self.types.exclude_absences(else_ty, Absence::Undefined);
@@ -853,11 +862,21 @@ impl<'h, 'a> Solver<'h, 'a> {
                         SiteResolution::FuncTypeOf(has_nullish.then_some(op_ty)),
                     );
                 }
-                Ok(self.types.typeof_result(self.ctx, op_ty))
+                let result = self.types.typeof_result(self.ctx, op_ty);
+                Ok(
+                    if s.absent_element
+                        .is_some_and(|read| std::ptr::eq(read, &**operand))
+                    {
+                        let undefined = self.types.literal(self.ctx, "undefined");
+                        self.types.join(result, undefined)
+                    } else {
+                        result
+                    },
+                )
             }
             Expr::ArrayIsArray(value) => {
                 let ty = self.eval_expr(s, value)?;
-                Ok(match self.types.is_array_test(ty) {
+                Ok(match self.types.is_array_test(self.ctx, ty) {
                     Some(known) => {
                         self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                         self.types.boolean_literal(known)
