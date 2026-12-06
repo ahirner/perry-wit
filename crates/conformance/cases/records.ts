@@ -371,3 +371,49 @@ function pickField(flag: boolean): string {
   return typeof value === "number" ? value.toFixed(1) : value.toUpperCase();
 }
 console.log("mixed-scalar-record", pickField(true), pickField(false));
+
+// Object.assign reads each source property with its getter and writes it through the target's
+// setter, as a spread reads but defines.
+{
+  const source: any = JSON.parse('{"a":1}');
+  let reads = 0;
+  Object.defineProperty(source, "b", { get() { reads++; return 2; }, enumerable: true });
+  const spread: any = { ...source };
+  const assigned = Object.assign(JSON.parse("{}"), source);
+  const target: any = JSON.parse("{}");
+  const written: number[] = [];
+  Object.defineProperty(target, "x", { set(value: number) { written.push(value); }, get() { return 0; } });
+  Object.assign(target, { x: 4 });
+  console.log("assign-accessors", JSON.stringify(spread), JSON.stringify(assigned), reads, written.join(","),
+    JSON.stringify(target), JSON.stringify(Object.entries(source)));
+}
+
+// A dynamic object key converts with its toString on reads, writes, `in`, Object.hasOwn and
+// delete.
+{
+  const key: any = JSON.parse("{}");
+  key.toString = () => "k";
+  const target: any = JSON.parse("{}");
+  target[key] = 5;
+  const found = [target[key], target.k, key in target, Object.hasOwn(target, key)];
+  delete target[key];
+  console.log("object-key", JSON.stringify(found), JSON.stringify(target));
+}
+
+// A computed key in an object literal, a class method or a class field converts with its
+// toString.
+const computedKey: any = JSON.parse("{}");
+computedKey.toString = () => "k";
+class ComputedMethod {
+  [computedKey]() {
+    return 2;
+  }
+}
+class ComputedField {
+  [computedKey] = 3;
+}
+{
+  const literal: any = { [computedKey]: 1 };
+  const method: any = new ComputedMethod();
+  console.log("computed-key", JSON.stringify(literal), method.k(), JSON.stringify(new ComputedField()));
+}

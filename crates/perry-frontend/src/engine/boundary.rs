@@ -42,6 +42,8 @@ pub(crate) enum Inputs {
     ReceiverPacked,
     ReceiverFirst,
     ReceiverOnly,
+    /// The receiver and `undefined`: a method that takes no argument calling one that does.
+    ReceiverUndefined,
     OwnProperty,
     Three,
 }
@@ -100,6 +102,7 @@ const BUILTINS: &[Builtin] = builtins! {
     "Array.prototype", Name("map"), 1, false, BoxedBuiltin::MapArray;
     "Array.prototype", Name("push"), 1, false, Op(JsonArrayPush, ReceiverPacked);
     "Array.prototype", Name("join"), 1, false, Op(JsonArrayJoin, ReceiverFirst);
+    "Array.prototype", Name("toString"), 0, false, Op(JsonArrayJoin, ReceiverUndefined);
     "String.prototype", Name("charCodeAt"), 1, false, Op(StringCharCodeAt, Inputs::StringIndex);
     "Generator.prototype", Symbol("iterator"), 0, false, BoxedBuiltin::IteratorSelf;
     "Generator.prototype", Name("next"), 1, false, BoxedBuiltin::Resume(0);

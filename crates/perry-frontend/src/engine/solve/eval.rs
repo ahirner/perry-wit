@@ -832,6 +832,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             dict_reads: self.dict_reads,
             self_nested_locs: facts.self_nested_locs,
             sparse_writes: self.sparse_writes,
+            runtime: self.runtime,
         }
     }
 

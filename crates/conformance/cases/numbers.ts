@@ -65,3 +65,50 @@ for (const digits of [0.9, NaN, 100, 101, -1]) {
 }
 
 console.log("number-boolean", Number(true), Number(false), Number(true) + Number(false) * 2);
+
+// ToPrimitive calls valueOf and toString, guest methods included, in the order of the hint: string
+// for String() and templates, number for arithmetic and ordering, default for `+`.
+{
+  const make = (text: string): any => JSON.parse(text);
+  const single = make("[5]");
+  const pair = make("[1,2]");
+  const empty = make("{}");
+  console.log("to-primitive-builtin", single + 1, pair + 1, empty + 1, single - 1, pair - 1, single * 2, empty * 2,
+    Number(single), Number(pair), Number(empty), +single, single < 6, pair < 6, empty > 0);
+  const error: any = new RangeError("bad");
+  const nested = make("[1,[2,3],null]");
+  console.log("to-primitive-string", error + "!", `${[single, pair]}`, String(nested), `${empty}`, String(error));
+  const valued = make("{}");
+  valued.valueOf = () => 42;
+  const named = make("{}");
+  named.toString = () => "7";
+  const both = make("{}");
+  both.valueOf = () => 1;
+  both.toString = () => "two";
+  console.log("to-primitive-guest", valued + 1, valued * 2, `${valued}`, valued + "", String(valued),
+    named + 1, named * 2, Number(named), +named, `${named}`, both + 1, `${both}`, both + "", both > 0);
+  const list = make("[1]");
+  list.push(both);
+  console.log("to-primitive-join", String(list), list + "", list.join("-"), JSON.stringify(list.map(String)),
+    JSON.stringify(list.map(Number)));
+  const literal: any = { toString() { return "custom"; } };
+  class Named { toString() { return "named"; } }
+  const instance: any = new Named();
+  console.log("to-primitive-literal", String(literal), `${literal}`, String(instance), `<${instance}>`);
+  const failing = make("{}");
+  failing.valueOf = () => { throw new RangeError("no value"); };
+  const neither = make("{}");
+  neither.valueOf = () => make("{}");
+  neither.toString = () => make("[]");
+  const bare: any = Object.create(null);
+  for (const convert of [() => failing + 1, () => neither * 2, () => String(neither), () => String(bare)]) {
+    try { console.log("to-primitive-error", convert()); } catch (error) {
+      console.log("to-primitive-error", (error as Error).name, (error as Error).message);
+    }
+  }
+  const getter = make("{}");
+  Object.defineProperty(getter, "valueOf", { get() { return () => 9; } });
+  const dates = make("[]");
+  dates.push(new Date(0));
+  console.log("to-primitive-getter", getter + 1, `${getter}`, Number(dates[0]), dates[0] * 1, dates[0] < 1);
+}

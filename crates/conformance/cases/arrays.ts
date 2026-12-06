@@ -254,3 +254,16 @@ const aliasedFill: number[] = [];
 const alsoMixed = aliasedFill;
 for (let i = 0; i < 4; i++) { alsoMixed.push(9); aliasedFill[i] = i; }
 console.log("indexed fill", filled.join(","), gaps.join(","), aliasedFill.join(","));
+
+// A dynamic array's elements and length take data definitions and length writes.
+{
+  const dynamic: any = JSON.parse("[1,2,3]");
+  Object.defineProperty(dynamic, "0", { value: 9 });
+  Object.defineProperty(dynamic, "5", { value: 6, enumerable: true, writable: true, configurable: true });
+  const grown = dynamic.length;
+  Object.defineProperty(dynamic, "length", { value: 4 });
+  const defined = JSON.stringify(dynamic);
+  dynamic.length = 2;
+  console.log("array-define", grown, defined, dynamic.length, JSON.stringify(dynamic));
+  try { dynamic.length = -1; } catch (error) { console.log("array-length", (error as Error).name); }
+}

@@ -677,6 +677,12 @@ world app {
         "Add the 'export' keyword to function 'run'",
     );
     check(
+        "// header\nconst unused = 1;",
+        codes::MISSING_EXPORT,
+        1,
+        "src/main.ts:1:1",
+    );
+    check(
         "// header\nexport async function run(id: number): Promise<bigint> { return 1n; }",
         codes::CONTRACT_MISMATCH,
         2,

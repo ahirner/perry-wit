@@ -126,6 +126,9 @@ fn absence_test<'a>(
     })
 }
 
+/// The `undefined` a destructuring default's test, [Expr::IsUndefinedOrBareNan], compares with.
+static UNDEFINED: Expr = Expr::Undefined;
+
 fn comparisons<'s>(
     condition: &'s Expr,
     truth: bool,
@@ -150,6 +153,7 @@ fn comparisons<'s>(
         Expr::Compare {
             op, left, right, ..
         } => visit(*op, left, right, truth),
+        Expr::IsUndefinedOrBareNan(value) => visit(CompareOp::Eq, value, &UNDEFINED, truth),
         _ => {}
     }
 }

@@ -569,6 +569,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_expr(s, operand)?;
                 Ok(Ty::VOID)
             }
+            Expr::IsUndefinedOrBareNan(value) => {
+                self.eval_expr(s, value)?;
+                Ok(Ty::BOOLEAN)
+            }
             Expr::Sequence(parts) => {
                 let mut last = Ty::VOID;
                 for part in parts {
@@ -641,22 +645,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Ok(Ty::OPEN)
             }
             Expr::StringCoerce(object) | Expr::TemplateStringCoerce(object) => {
-                let ty = self.eval_expr(s, object)?;
-                let receiver = self.types.strip_nullish(ty).0;
-                if let Some(class) = self.resolve_class_inst(s.inst, receiver, 0)?
-                    && let Some(template) = self.index.prototype_member(
-                        self.class_insts[class].class,
-                        "toString",
-                        MemberKind::Method,
-                    )
-                {
-                    let target = self.request_instance(
-                        InstanceReq::new(template, &[], Some(s.inst))
-                            .receiver(Some(Receiver::Class(class))),
-                    )?;
-                    self.record_site(s.inst, expr, SiteResolution::ReadMember(target));
-                }
-                Ok(Ty::STRING)
+                self.eval_string_coerce(s, expr, object)
             }
             Expr::PropertyUpdate {
                 object,

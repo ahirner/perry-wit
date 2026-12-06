@@ -182,6 +182,11 @@ impl<'a> Name<'a> {
     pub fn key(self) -> Key<'a> {
         self.key
     }
+
+    /// The key's node; null for a name made from a [Key] alone.
+    pub fn node(self) -> *mut u8 {
+        self.node
+    }
 }
 
 impl<'a> From<Key<'a>> for Name<'a> {
@@ -843,6 +848,19 @@ pub unsafe fn set_element(array: *mut u8, index: u32, value: *mut u8) {
             set_word(array, COUNT, needed);
         }
         set_word(pointer(array, SLOTS), 4 * index as usize, address(value));
+    }
+}
+
+/// Truncate the array to `length` elements, or grow it with holes.
+///
+/// # Safety
+/// `array` is a live `ARRAY` node.
+pub unsafe fn set_length(array: *mut u8, length: u32) {
+    unsafe {
+        match length.checked_sub(1) {
+            Some(last) if length > word(array, COUNT) => set_element(array, last, hole()),
+            _ => set_word(array, COUNT, length.min(word(array, COUNT))),
+        }
     }
 }
 

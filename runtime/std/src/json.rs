@@ -8,7 +8,6 @@ use perry_rt_sys::messages::{self, Message};
 use properties::{Entry, Key, data};
 mod order;
 pub(crate) mod reflection;
-mod replacer;
 mod view;
 mod writer;
 
@@ -362,7 +361,8 @@ perry_rt_sys::wasm_imports!("__perry_helper";
     };
 );
 
-/// ECMAScript ToNumber of a JSON primitive other than a BigInt; `None` for a BigInt or an object.
+/// ECMAScript ToNumber of a JSON primitive other than a BigInt, or of a Date; `None` for a BigInt
+/// or another object.
 fn primitive_number(value: Json) -> Option<f64> {
     if let Some(number) = json_number(value) {
         return Some(number.as_f64());
@@ -373,11 +373,12 @@ fn primitive_number(value: Json) -> Option<f64> {
         STRING => unsafe { std_string_to_number(value) },
         NULL => 0.0,
         BOOLEAN => f64::from(unsafe { word(value, 8) }),
+        VIEW => return view::date_time(value),
         _ => return None,
     })
 }
 
-/// ECMAScript numeric coercion of JSON primitives.
+/// ECMAScript ToNumber of a JSON value; an object converts through its built-in methods.
 /// # Safety
 /// `value` must be a JSON node or null.
 #[unsafe(no_mangle)]
@@ -387,6 +388,16 @@ pub(crate) unsafe extern "C" fn std_json_to_number(value: *mut u8) -> f64 {
     }
     if tag(value) == BIGINT {
         return unsafe { crate::integers::std_bigint_to_number(pointer(value, 8).cast()) };
+    }
+    if is_object(value) {
+        // ToPrimitive with the number hint: the built-in `valueOf` of an object other than a
+        // Date returns the object, so its `toString` converts it.
+        let text = reflection::builtin_string(value);
+        return if text.is_null() {
+            f64::NAN
+        } else {
+            unsafe { std_string_to_number(text) }
+        };
     }
     perry_rt_sys::raise_static!(TYPE_ERROR, "JSON value is not a number");
     0.0
@@ -400,8 +411,8 @@ pub(crate) fn to_number(value: Json) -> Option<f64> {
         if tag(value) == BIGINT {
             perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::BigIntToNumber));
         } else {
-            // ToPrimitive would call the object's valueOf or toString, which
-            // std_json_to_number rejects the same way.
+            // ToPrimitive of an object can call a guest valueOf or toString, which only
+            // generated code can call.
             perry_rt_sys::raise_static!(TYPE_ERROR, "JSON value is not a number");
         }
     }

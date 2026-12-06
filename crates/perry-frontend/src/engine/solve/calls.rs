@@ -557,6 +557,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             receiver,
         });
         self.boxed_templates[identity.template] = Some(index);
+        // A boxed guest function can reach dynamic values as a getter or a method.
+        if !matches!(view.kind, TemplateKind::Builtin(_)) {
+            self.request_runtime()?;
+        }
         Ok(index)
     }
 

@@ -164,8 +164,8 @@ macro_rules! intrinsic_catalog {
                 WeakGet = "std_weak_get" [WeakGet = "weak_get" (WeakCollection, Json) -> (Json), Effectful, None;];
                 WeakSet = "std_weak_set" [WeakSet = "weak_set" (WeakCollection, Json, Json) -> (WeakCollection), Throws, Conservative;];
                 WeakDelete = "std_weak_delete" [WeakDelete = "weak_delete" (WeakCollection, Json) -> (Bool), Effectful, None;];
-                JsonCreate = "std_json_create" [JsonCreate = "json_create" (Json, Json) -> (Json), Effectful, Conservative;];
-                JsonDefineProperties = "std_json_define_properties" [JsonDefineProperties = "json_define_properties" (Json, Json) -> (Json), Effectful, Conservative;];
+                JsonCreate = "std_json_create" [JsonCreate = "json_create" (Json, Json) -> (Json), Throws, Conservative;];
+                JsonDefineProperties = "std_json_define_properties" [JsonDefineProperties = "json_define_properties" (Json, Json) -> (Json), Throws, Conservative;];
                 JsonObjectToString = "std_json_object_to_string" [JsonObjectToString = "json_object_to_string" (Json) -> (String), Throws, None;];
                 JsonGetPrototype = "std_json_get_prototype" [JsonGetPrototype = "json_get_prototype" (Json) -> (Json), Throws, None;];
                 JsonSetPrototype = "std_json_set_prototype" [JsonSetPrototype = "json_set_prototype" (Json, Json) -> (Json), Throws, None;];
@@ -211,7 +211,6 @@ macro_rules! intrinsic_catalog {
                 FsWriteBytes = "fs_write_bytes" [FsWriteBytes = "fs_write_bytes" (String, Bytes) -> (PromiseVoid), Effectful, Conservative;];
                 FsWriteText = "fs_write_text" [FsWriteText = "fs_write_text" (String, String) -> (PromiseVoid), Effectful, Conservative;];
                 StdJsonStringify = "std_json_stringify" (I64, I32, I32) -> I32;
-                StdJsonStringifyMethods = "std_json_stringify_methods" (I64, I32, I32) -> I32;
                 JsonDescriptorGraph = "json_descriptor_decode_graph" (I32, I64, I32, I32, I32, I32) -> I32;
                 JsonDescriptorCursor = "json_descriptor_decode_cursor" (I32, I64, I32, I32, I32, I32) -> I32;
                 JsonDescriptorCopy = "json_descriptor_copy" (I32, I64, I32, I32, I32, I32) -> I32;
@@ -312,17 +311,12 @@ macro_rules! intrinsic_catalog {
                 StdSuppressedError = "std_suppressed_error" [SuppressedError = "suppressed_error" (Exception) -> (Json), Pure, Conservative;];
                 StdSuppressedPrior = "std_suppressed_prior" [SuppressedPrior = "suppressed_prior" (Exception) -> (Json), Pure, Conservative;];
                 StdExceptionName = "std_exception_name" [ExceptionName = "exception_name" (Exception) -> (String), Pure, Conservative;];
-                StdJsonAssign = "std_json_assign" [JsonAssign = "json_assign" (Json, Json) -> (), Effectful, Conservative;];
+                StdJsonAssign = "std_json_assign" [JsonAssign = "json_assign" (Json, Json) -> (), Throws, Conservative;];
                 StdJsonRecordSpread = "std_json_record_spread" (I32, I32, I32, I32, I32, I32);
                 StdJsonRecordField = "std_json_record_field" (I32, I32, I32, I32, I32);
                 StdDateIso = "std_date_iso" [DateIso = "date_iso" (Date) -> (String), Throws, Conservative;];
                 StdDateJson = "std_date_json" [DateJson = "date_json" (Date) -> (NullString), Effectful, Conservative;];
                 StdJsonBox = "std_json_box" (I64, I32, I32) -> I32;
-                StdJsonReplacerBegin = "std_json_replacer_begin" [JsonReplacerBegin = "json_replacer_begin" (Json, Json) -> (JsonTraversal), Effectful, Conservative;];
-                StdJsonReplacerKey = "std_json_replacer_key" [JsonReplacerKey = "json_replacer_key" (JsonTraversal) -> (String), Effectful, None;];
-                StdJsonReplacerValue = "std_json_replacer_value" [JsonReplacerValue = "json_replacer_value" (JsonTraversal) -> (Json), Effectful, Conservative;];
-                StdJsonReplacerNext = "std_json_replacer_next" [JsonReplacerNext = "json_replacer_next" (JsonTraversal, Json) -> (Bool), Throws, Conservative;];
-                StdJsonReplacerFinish = "std_json_replacer_finish" [JsonReplacerFinish = "json_replacer_finish" (JsonTraversal) -> (OptString), Effectful, Conservative;];
                 NumberSameValue = "std_number_same_value" [NumberSameValue = "number_same_value" (Number, Number, Bool) -> (Bool), Pure, None;];
                 JsonSameValue = "std_json_same_value" [JsonSameValue = "json_same_value" (Json, Json, Bool) -> (Bool), Pure, None;];
                 JsonAdd = "std_json_add" [JsonAdd = "json_add" (Json, Json) -> (Json), Throws, Conservative;];
@@ -364,7 +358,7 @@ macro_rules! intrinsic_catalog {
                 StdJsonSet = "std_json_set" [JsonSet = "json_set" (Json, Json, Json) -> (), Effectful, Conservative;];
                 StdJsonToNumber = "std_json_to_number" [JsonToNumber = "json_to_number" (Json) -> (Number), Throws, Conservative;];
                 StdJsonTruthy = "std_json_truthy" [JsonTruthy = "json_truthy" (Json) -> (Bool), Pure, None;];
-                StdJsonDisplay = "std_json_display" [JsonDisplay = "json_display" (Json) -> (String), Effectful, Conservative;];
+                StdJsonDisplay = "std_json_display" [JsonDisplay = "json_display" (Json) -> (String), Throws, Conservative;];
                 StdJsonTypeOf = "std_json_type_of" [JsonTypeOf = "json_type_of" (Json) -> (String), Pure, Atomic;];
                 StdMathRandom = "std_math_random" [MathRandom = "math_random" () -> (Number), Effectful, None;];
                 StdNumberToString = "std_number_to_string" (I32, I64) -> I32;

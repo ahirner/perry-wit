@@ -254,3 +254,50 @@ const pair = Bytes.pair(3, 4);
 pair[1] = 300;
 console.log("byte-subclass", pair instanceof Uint8Array, pair instanceof Bytes, pair.length, pair.total(),
   [...pair].join(","));
+
+// A property descriptor's fields are read with Get, so getters and inherited fields count, and
+// Object.defineProperties reads every descriptor before it defines any property.
+{
+  const log: string[] = [];
+  const descriptor: any = {
+    get enumerable() { log.push("enumerable"); return true; },
+    get value() { log.push("value"); return 7; },
+    get writable() { log.push("writable"); return false; },
+  };
+  const target: any = {};
+  Object.defineProperty(target, "x", descriptor);
+  const read = Object.getOwnPropertyDescriptor(target, "x");
+  Object.defineProperty(target, "y", Object.create({ value: 3 }));
+  console.log("descriptor-getters", log.join(","), target.x, read?.enumerable, read?.writable, read?.configurable,
+    target.y);
+  const fields: string[] = [];
+  const properties: any = {
+    get a() { fields.push("a"); return { value: 1, enumerable: true }; },
+    b: { get value() { fields.push("b.value"); return 2; } },
+  };
+  const defined: any = Object.defineProperties({}, properties);
+  const made: any = Object.create({ base: 1 }, { c: { get value() { return 3; }, enumerable: true } });
+  console.log("descriptor-properties", fields.join(","), defined.a, defined.b, Object.keys(defined).join(","),
+    made.c, made.base, JSON.stringify(made));
+  const partial: any = {};
+  try {
+    Object.defineProperties(partial, { first: { value: 1 }, second: { get: 5 } } as any);
+  } catch (error) {
+    console.log("descriptor-all-or-nothing", (error as Error).name, "first" in partial);
+  }
+  const writableGetter: any = { value: 7 };
+  Object.defineProperty(writableGetter, "writable", { get: () => true, enumerable: true });
+  const parsed: any = JSON.parse("{}");
+  Object.defineProperty(parsed, "0", writableGetter);
+  console.log("descriptor-inherited-getter", parsed[0], Object.getOwnPropertyDescriptor(parsed, "0")?.writable);
+  const show = (define: () => void) => {
+    try { define(); return "ok"; } catch (error) { return (error as Error).name + ": " + (error as Error).message; }
+  };
+  const primitive: any = 5;
+  console.log("descriptor-errors", show(() => Object.defineProperty({}, "a", primitive)));
+  console.log("descriptor-errors", show(() => Object.defineProperty(primitive, "a", { value: 1 })));
+  console.log("descriptor-errors", show(() => Object.defineProperty({}, "a", { get: primitive } as any)));
+  console.log("descriptor-errors", show(() => Object.defineProperty({}, "a", { get() { return 1; }, value: 2 } as any)));
+  console.log("descriptor-errors", show(() => Object.defineProperties(primitive, {})));
+  console.log("descriptor-errors", show(() => Object.defineProperties({}, { a: primitive })));
+}

@@ -17,6 +17,36 @@ impl<'h, 'a> Solver<'h, 'a> {
         result
     }
 
+    /// `String(object)` or a template part: a class instance's `toString` is resolved here,
+    /// and ToString of any other object reads its methods as a dynamic value's properties.
+    pub(super) fn eval_string_coerce(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        object: &'h Expr,
+    ) -> Result<Ty> {
+        let ty = self.eval_expr(s, object)?;
+        let receiver = self.types.strip_nullish(ty).0;
+        let Some(class) = self.resolve_class_inst(s.inst, receiver, 0)? else {
+            // ToString reads an object's `toString` and `valueOf` as a dynamic value's
+            // properties, so its function fields are boxed for generated code to call.
+            self.record_coercion(s.inst, object, ty, Ty::DYNAMIC);
+            return Ok(Ty::STRING);
+        };
+        if let Some(template) = self.index.prototype_member(
+            self.class_insts[class].class,
+            "toString",
+            MemberKind::Method,
+        ) {
+            let target = self.request_instance(
+                InstanceReq::new(template, &[], Some(s.inst))
+                    .receiver(Some(Receiver::Class(class))),
+            )?;
+            self.record_site(s.inst, expr, SiteResolution::ReadMember(target));
+        }
+        Ok(Ty::STRING)
+    }
+
     pub(super) fn assign_property(
         &mut self,
         s: &EvalState<'h>,

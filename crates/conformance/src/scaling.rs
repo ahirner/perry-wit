@@ -93,6 +93,29 @@ export function run(x: number): { value: number; trace: number[] } {
 }
 "#;
 
+const QUERYSTRING_UNESCAPE: &str = r#"
+import { unescape } from "node:querystring";
+export function run(x: number): { value: number; trace: number[] } {
+  return { value: unescape("é%41".repeat(x)).length, trace: [] };
+}
+"#;
+
+const QUERYSTRING_PARSE: &str = r#"
+import { parse } from "node:querystring";
+export function run(x: number): { value: number; trace: number[] } {
+  const values = parse("é=x&".repeat(x), undefined, undefined, { maxKeys: 0 })["é"];
+  return { value: Array.isArray(values) ? values.length : 0, trace: [] };
+}
+"#;
+
+const BUFFER_LATIN1: &str = r#"
+import { Buffer } from "node:buffer";
+export function run(x: number): { value: number; trace: number[] } {
+  const bytes = Buffer.from("é".repeat(x), "latin1");
+  return { value: bytes.length + bytes[bytes.length - 1], trace: [] };
+}
+"#;
+
 fn case(workload: &str, base: u32) -> Case {
     Case::Scaling {
         source: workload.into(),
@@ -112,6 +135,15 @@ pub(crate) fn contracts() -> Vec<Contract> {
         ),
         ("wasi.execution.scaling.string_append", STRING_APPEND),
         ("wasi.execution.scaling.collection_churn", COLLECTION_CHURN),
+        (
+            "wasi.execution.scaling.querystring_unescape",
+            QUERYSTRING_UNESCAPE,
+        ),
+        (
+            "wasi.execution.scaling.querystring_parse",
+            QUERYSTRING_PARSE,
+        ),
+        ("wasi.execution.scaling.buffer_latin1", BUFFER_LATIN1),
     ]
     .into_iter()
     .map(|(id, workload)| {

@@ -73,20 +73,51 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     /// ECMAScript coercion of `T | undefined` for arithmetic, ordering and concatenation:
     /// `undefined` becomes `NaN` or `"undefined"`. Other values pass through.
-    pub(super) fn arithmetic(&mut self, ctx: &mut Context, value: Value) -> Value {
+    pub(super) fn arithmetic(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         if let Some(json) = self.json_operand(ctx, value) {
-            return self.intrinsic(ctx, Intrinsic::JsonToNumber, vec![json]);
+            let primitive = self.primitive_operand(ctx, json, "number")?;
+            return Ok(self.intrinsic(ctx, Intrinsic::JsonToNumber, vec![primitive]));
         }
         let Some(inner) = optional_value(ctx, value.get_type(ctx)) else {
-            return value;
+            return Ok(value);
         };
-        if inner.deref(ctx).is::<pliron::builtin::types::FP64Type>() {
-            self.emit_value(ToNumberOp::new(ctx, value), ctx)
-        } else if inner.deref(ctx).is::<StringType>() {
-            self.emit_value(ToStringOp::new(ctx, value), ctx)
-        } else {
-            value
+        Ok(
+            if inner.deref(ctx).is::<pliron::builtin::types::FP64Type>() {
+                self.emit_value(ToNumberOp::new(ctx, value), ctx)
+            } else if inner.deref(ctx).is::<StringType>() {
+                self.emit_value(ToStringOp::new(ctx, value), ctx)
+            } else {
+                value
+            },
+        )
+    }
+
+    /// ToPrimitive of a dynamic `value` with `hint` ("default", "number" or "string"), by the
+    /// runtime module, which calls a guest `valueOf` or `toString`. In a program without function
+    /// values, the native operation that takes the value converts it.
+    pub(super) fn primitive_operand(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        hint: &str,
+    ) -> Result<Value> {
+        if !value.get_type(ctx).deref(ctx).is::<JsonType>() {
+            return Ok(value);
         }
+        let hint = self.string(ctx, hint);
+        let primitive = self.runtime_call(
+            ctx,
+            crate::engine::solve::Runtime::ToPrimitive,
+            &[value, hint],
+        )?;
+        Ok(primitive.unwrap_or(value))
+    }
+
+    /// ToPropertyKey of a dynamic `key`: ToPrimitive with the string hint, then a symbol or
+    /// the string of another primitive.
+    pub(super) fn property_key(&mut self, ctx: &mut Context, key: Value) -> Result<Value> {
+        let key = self.primitive_operand(ctx, key, "string")?;
+        Ok(self.intrinsic(ctx, Intrinsic::JsonPropertyKey, vec![key]))
     }
 
     /// ToNumber of a boolean (1 or 0); other values pass through.
@@ -345,8 +376,9 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     /// Convert an export's result to its WIT type as [`Self::fit`] does, also through the
     /// elements of arrays, the fields of records and the payloads of options, choosing by the
-    /// representation of each dynamic `Uint8Array` part: an array of numbers converts as
-    /// `new Uint8Array(array)` does, and a byte view passes through.
+    /// representation of each dynamic part: an array of numbers at a `Uint8Array` part converts
+    /// as `new Uint8Array(array)` does, a byte view passes through, and `null`, `undefined` or a
+    /// missing property at an option is the absent WIT value.
     pub(super) fn boundary_fit(
         &mut self,
         ctx: &mut Context,
@@ -381,23 +413,26 @@ impl<'s> FunctionBuilder<'s, '_> {
                     |b, ctx| b.fit(ctx, value, target),
                 );
             }
-            if let Some(payload) = optional_value(ctx, target)
-                && self.dynamic_byte_parts(ctx, payload)?.is_some()
-            {
+            if let Some((payload, states)) = perry_mir::optional_parts(ctx, target) {
                 let nullish = self.is_nullish(ctx, value)?;
                 return self.choose(
                     ctx,
                     target,
                     nullish,
-                    // Decoding maps `null` and `undefined` to the absent value.
-                    |b, ctx| b.fit(ctx, value, target),
+                    |b, ctx| {
+                        Ok(if states.admits_null() {
+                            b.emit_value(NullOp::new(ctx, target), ctx)
+                        } else {
+                            b.emit_value(UndefinedOp::with_type(ctx, target), ctx)
+                        })
+                    },
                     |b, ctx| {
                         let present = b.boundary_fit(ctx, value, payload)?;
                         b.fit(ctx, present, target)
                     },
                 );
             }
-            if let Some(parts) = self.dynamic_byte_parts(ctx, target)? {
+            if let Some(parts) = self.dynamic_parts(ctx, target)? {
                 let decoded = self.decode_json(ctx, value, parts)?;
                 return self.boundary_fit(ctx, decoded, target);
             }
@@ -411,25 +446,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.fit(ctx, value, target)
     }
 
-    /// `ty` with each `Uint8Array` part in arrays, object records and options replaced by a
-    /// dynamic value, or `None` when it has no such part. A dynamic export result decodes to
+    /// `ty` with each `Uint8Array` part and each option in arrays and object records replaced by
+    /// a dynamic value, or `None` when it has no such part. A dynamic export result decodes to
     /// this type, so that [`Self::boundary_fit`] then converts each part by its representation.
-    fn dynamic_byte_parts(
-        &mut self,
-        ctx: &mut Context,
-        ty: TypeHandle,
-    ) -> Result<Option<TypeHandle>> {
-        if ty.deref(ctx).is::<BytesType>() {
+    /// The decoder admits only the absence states of its target, while an option at the
+    /// boundary also takes a missing property.
+    fn dynamic_parts(&mut self, ctx: &mut Context, ty: TypeHandle) -> Result<Option<TypeHandle>> {
+        if ty.deref(ctx).is::<BytesType>() || optional_value(ctx, ty).is_some() {
             return Ok(Some(JsonType::get(ctx).into()));
-        }
-        if let Some(payload) = optional_value(ctx, ty) {
-            // A dynamic value carries its own absence.
-            let parts = self.dynamic_byte_parts(ctx, payload)?;
-            return Ok(parts.map(|_| JsonType::get(ctx).into()));
         }
         if let Some(array) = perry_mir::typed::<ArrayType>(ctx, ty) {
             let element = array.deref(ctx).element();
-            let parts = self.dynamic_byte_parts(ctx, element)?;
+            let parts = self.dynamic_parts(ctx, element)?;
             return Ok(parts.map(|element| ArrayType::get(ctx, element).into()));
         }
         let Some(record) = perry_mir::typed::<RecordType>(ctx, ty)
@@ -441,7 +469,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mut dynamic = false;
         let mut parts = Vec::with_capacity(fields.len());
         for (name, field) in fields {
-            let part = self.dynamic_byte_parts(ctx, field)?;
+            let part = self.dynamic_parts(ctx, field)?;
             dynamic |= part.is_some();
             parts.push((name, part.unwrap_or(field)));
         }
@@ -487,7 +515,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         message: &str,
     ) -> Result<Value> {
-        let value = self.arithmetic(ctx, value);
+        let value = self.arithmetic(ctx, value)?;
         ensure_diag!(
             kind(ctx, value)? == Kind::Number,
             codes::TYPE_MISMATCH,
@@ -586,6 +614,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 |b, ctx| Ok(b.string(ctx, "true")),
                 |b, ctx| Ok(b.string(ctx, "false")),
             )?,
+            _ if matches!(mode, DisplayMode::String) => {
+                let value = self.box_json(ctx, value);
+                let primitive = self.primitive_operand(ctx, value, "string")?;
+                self.intrinsic(ctx, Intrinsic::JsonDisplay, vec![primitive])
+            }
             _ => self.intrinsic(ctx, Intrinsic::JsonDisplay, vec![value]),
         })
     }

@@ -174,9 +174,6 @@ pub(crate) struct ModuleState<'e> {
     pub(crate) json_copy_plans: HashMap<(TypeHandle, TypeHandle), u32>,
     pub(crate) json_result: Option<u32>,
     pub(crate) retains_json: bool,
-    /// Whether any function creates a callable JSON node. Only then can a value have a
-    /// `toJSON` method, which JSON.stringify must check for.
-    pub(crate) callables: bool,
     /// Whether allocations use precise collectible storage.
     pub(crate) collectible: bool,
     pub(crate) program_facts: &'e perry_mir::ProgramFacts,
@@ -347,12 +344,6 @@ pub(crate) fn lower(
                     || Operation::get_op::<perry_mir::IntrinsicOp>(op, ctx).is_some_and(|op| {
                         matches!(op.intrinsic(ctx), perry_mir::Intrinsic::JsonSpread)
                     })
-            })
-        }),
-        callables: functions.iter().any(|function| {
-            perry_mir::block_operations(ctx, function).any(|(_, op)| {
-                Operation::get_op::<perry_mir::IntrinsicOp>(op, ctx)
-                    .is_some_and(|op| op.intrinsic(ctx) == perry_mir::Intrinsic::JsonClosure)
             })
         }),
         leased: HashSet::new(),

@@ -63,6 +63,12 @@ pub(crate) extern "C" fn std_exception_display(exception: *mut u8) -> *mut u8 {
             exception,
         ));
     }
+    error_text(exception)
+}
+
+/// Error.prototype.toString of an error: its name, then its message after `": "` unless the
+/// message is empty.
+pub(crate) fn error_text(exception: *mut u8) -> *mut u8 {
     let name = std_exception_name(exception);
     // SAFETY: the exception message and constructor name are live strings.
     unsafe {

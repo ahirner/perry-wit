@@ -389,7 +389,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         {
             let op = FieldGetOp::new(ctx, src_val, "length".to_string()).to_diag(ctx)?;
             let raw_len = self.field_read(ctx, op)?;
-            let raw_len = self.arithmetic(ctx, raw_len);
+            let raw_len = self.arithmetic(ctx, raw_len)?;
             let len_trunc = self.integer_or_infinity(ctx, raw_len)?;
             let zero = self.number(ctx, 0.0);
             Input::UndefinedCount(self.intrinsic(ctx, Intrinsic::MathMax, vec![len_trunc, zero]))

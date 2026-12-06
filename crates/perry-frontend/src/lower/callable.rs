@@ -433,6 +433,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                     }
                     Inputs::ReceiverPacked => vec![receiver, packed],
                     Inputs::ReceiverOnly => vec![receiver],
+                    Inputs::ReceiverUndefined => {
+                        vec![
+                            receiver,
+                            self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
+                        ]
+                    }
                     Inputs::OwnProperty => vec![receiver, first, self.boolean(ctx, false)],
                     Inputs::ReceiverFirst => {
                         vec![receiver, first]
@@ -463,7 +469,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     }
                     Inputs::First => vec![first],
                 };
-                self.intrinsic(ctx, op, inputs)
+                self.guest_intrinsic(ctx, op, inputs)?
             }
         })
     }

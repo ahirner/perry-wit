@@ -347,7 +347,12 @@ impl ModuleIndex<'_> {
                 let Some(call) = crate::source::SourceCall::of(expr) else {
                     continue;
                 };
-                for &(owner, kind, caller) in &origins[tid] {
+                // A closure the solver never reached, such as a callback of an unresolved
+                // call, is not emitted and makes no calls.
+                let solved = origins[tid]
+                    .iter()
+                    .filter(|(owner, ..)| plans.decisions.solved(*owner));
+                for &(owner, kind, caller) in solved {
                     if let Some(callee) = plans
                         .call_target(owner, call)?
                         .and_then(|id| functions.get(&id))

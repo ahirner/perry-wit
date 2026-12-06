@@ -297,7 +297,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let radix = self.number_or(ctx, radix, 10.0)?;
             return Ok(self.call_intrinsic(ctx, Intrinsic::BigIntToString, vec![number, radix]));
         }
-        let number = self.arithmetic(ctx, number);
+        let number = self.arithmetic(ctx, number)?;
         Ok(match radix {
             None | Some(Expr::Undefined) => {
                 self.call_intrinsic(ctx, Intrinsic::NumberToString, vec![number])

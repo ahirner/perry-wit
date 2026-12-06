@@ -185,7 +185,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// `Number(value)`.
     pub(super) fn number_coerce(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
         let value = self.expression(ctx, expr)?;
-        let value = self.arithmetic(ctx, value);
+        let value = self.arithmetic(ctx, value)?;
         let value = self.boolean_number(ctx, value)?;
         ensure_unsupported!(
             kind(ctx, value)? != Kind::ValueUnion,
@@ -231,7 +231,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         let expected = matches!(source, Expr::Array(_, _)).then_some(numbers);
         let value = self.expression_with(ctx, source, expected)?;
         let value = self.defined(ctx, value)?;
-        let value = self.arithmetic(ctx, value);
+        // A dynamic value is an object or a length only at run time.
+        let value = match kind(ctx, value)? {
+            Kind::Json => value,
+            _ => self.arithmetic(ctx, value)?,
+        };
         Ok(match kind(ctx, value)? {
             Kind::Number if matches!(creation, BytesCreation::Construct) => {
                 self.intrinsic(ctx, Intrinsic::BytesNew, vec![value])

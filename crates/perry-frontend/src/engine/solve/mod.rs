@@ -13,6 +13,7 @@ mod ir;
 mod members;
 mod methods;
 mod promises;
+mod runtime;
 mod writes;
 use super::BitSet;
 use super::boundary::{GenericOwner, LocalFlags, ModuleIndex, TemplateKind};
@@ -37,6 +38,7 @@ use perry_hir::{
 };
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
+pub(crate) use runtime::{Runtime, Runtimes};
 use std::collections::HashMap;
 pub(crate) use writes::WriteEffects;
 
@@ -252,6 +254,8 @@ struct Solver<'h, 'a> {
     result_contracts: std::collections::BTreeSet<ResultContract<'h>>,
     next_func_id: u32,
     sparse_writes: bool,
+    /// The runtime functions' instances, once the program boxes a function value.
+    runtime: Runtimes<InstanceId>,
 }
 
 pub(crate) fn attach_inst_chain(
@@ -350,6 +354,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             result_contracts: Default::default(),
             next_func_id: index.max_func_id.saturating_add(1),
             sparse_writes: false,
+            runtime: Runtimes::default(),
         }
     }
 

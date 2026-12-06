@@ -135,6 +135,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         obj_expr: &'s Expr,
     ) -> Result<Value> {
         let key = self.expression(ctx, prop_expr)?;
+        let key = self.primitive_operand(ctx, key, "string")?;
         let object = self.defined_operand(ctx, obj_expr)?;
         let inherited = self.boolean(ctx, true);
         Ok(self.intrinsic(
@@ -163,6 +164,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.kv_delete(ctx, obj, key, key_ty)?;
                 return Ok(self.boolean(ctx, true));
             }
+            let key = self.primitive_operand(ctx, key, "string")?;
             return Ok(self.intrinsic(ctx, Intrinsic::JsonDelete, vec![obj, key]));
         }
         if let Some(property) = property.name()

@@ -127,7 +127,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         if kind(ctx, object)? == Kind::Json {
             let key = self.string(ctx, property);
             let previous = self.dynamic_property(ctx, object, key, None)?;
-            let number = self.intrinsic(ctx, Intrinsic::JsonToNumber, vec![previous]);
+            let number = self.arithmetic(ctx, previous)?;
             let (old, next) = self.numeric_update(ctx, number, op)?;
             self.dynamic_property(ctx, object, key, Some(next))?;
             return Ok(if prefix { next } else { old });
@@ -205,6 +205,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         assigned: Option<Value>,
     ) -> Result<Value> {
         let object = self.box_json(ctx, object);
+        // ToPropertyKey: a dynamic object key converts with its `toString`.
+        let key = self.primitive_operand(ctx, key, "string")?;
         let key = self.box_json(ctx, key);
         let assigned = assigned.map(|v| self.box_json(ctx, v));
         let mut operands = vec![object, key];

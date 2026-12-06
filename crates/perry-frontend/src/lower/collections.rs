@@ -430,7 +430,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Expr::ObjectHasOwn(object, key) => {
                 let object = self.dynamic_operand(ctx, object)?;
-                let key = self.dynamic_operand(ctx, key)?;
+                let key = match key.as_ref() {
+                    Expr::Null | Expr::Undefined => self.dynamic_operand(ctx, key)?,
+                    _ => {
+                        let key = self.expression(ctx, key)?;
+                        let key = self.primitive_operand(ctx, key, "string")?;
+                        self.box_json(ctx, key)
+                    }
+                };
                 let inherited = self.boolean(ctx, false);
                 Ok(Some(self.intrinsic(
                     ctx,

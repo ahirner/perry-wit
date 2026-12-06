@@ -1,0 +1,109 @@
+// node:buffer: encodings, sizes, fill values, sources and the keys of a byte view.
+
+import { Buffer } from "node:buffer";
+
+type Encoding = "utf8" | "hex" | "base64" | "base64url" | "latin1" | "ascii";
+const encodings: Encoding[] = ["utf8", "hex", "base64", "base64url", "latin1", "ascii"];
+for (const encoding of encodings) {
+  const bytes = Buffer.from("x🌍é=", encoding);
+  console.log("buffer", encoding, bytes.length, bytes.toString("hex"), bytes.toString(encoding),
+    Buffer.byteLength("x🌍é=", encoding));
+}
+console.log("buffer-decode", Buffer.from("0aFFg1", "hex").toString("base64"),
+  Buffer.from("aGV sbG8", "base64").toString(), Buffer.from([0xef, 0xbb, 0xbf, 0x41]).toString(),
+  Buffer.from("ŁŁ", "hex").toString("hex"), Buffer.from("QU\u013dJD", "base64").toString("hex"));
+console.log("buffer-fill", Buffer.alloc(5, 65).toString(), Buffer.alloc(5, "é", "latin1").toString("hex"),
+  Buffer.alloc(5, "6162", "hex").toString(), Buffer.alloc(3, new Uint8Array([1, 2])).toString("hex"),
+  new Buffer(2.5).length);
+const invalidSizes: any[] = JSON.parse('[-1, "3", 9007199254740992]');
+for (const size of [NaN, ...invalidSizes]) {
+  try {
+    Buffer.alloc(size);
+  } catch (error) {
+    console.log("buffer-size", (error as Error).name, (error as Error).message);
+  }
+}
+try {
+  Buffer.alloc(5, "zz", "hex");
+} catch (error) {
+  console.log("buffer-fill-reject", (error as Error).name, (error as Error).message);
+}
+const joined = Buffer.concat([Buffer.from("ab"), new Uint8Array([99]), Buffer.from([100, 356, -1])], 5);
+joined[0] = 65;
+console.log("buffer-concat", joined.toString("utf8", 0, 4), joined.toString("hex", -2, 99),
+  joined instanceof Uint8Array, Buffer.isBuffer(joined), Buffer.isBuffer(new Uint8Array(1)));
+// Elements of a dynamic source convert as typed array elements do, which rejects a BigInt.
+const parsedSource: any = JSON.parse('[1, "2", true, null, 300]');
+const bigSource: any = [1n];
+try {
+  Buffer.from(bigSource);
+} catch (error) {
+  console.log("buffer-sources", Buffer.concat([], 4).length, Buffer.from(parsedSource).toString("hex"),
+    new Uint8Array(parsedSource).length, error instanceof TypeError, (error as Error).message);
+}
+// An array-like source with a numeric length converts, another length is empty, and a Buffer's
+// JSON form converts its data.
+const sources: any[] = JSON.parse('[{"length": 3, "0": 5, "1": "6"}, {"length": "2", "0": 1}, {"type": "Buffer", "data": [7]}]');
+console.log("buffer-array-like", sources.map((value) => Buffer.from(value).toString("hex")).join(","));
+// A byte view's element keys convert written values; other numeric keys name no property.
+const viewed = Buffer.from([42, 1, 2]);
+const holder: any = JSON.parse('{"text": "7", "flag": true}');
+holder.view = viewed;
+holder.view["0"] = holder.text;
+holder.view[1] = holder.flag;
+holder.view["-1"] = 5;
+holder.view["1.5"] = 5;
+holder.view["01"] = 5;
+holder.view.extra = "x";
+Object.defineProperty(viewed, "2", { value: 9 });
+for (const key of ["0", "-1", "3"]) {
+  try {
+    Object.defineProperty(viewed, key, { value: 3, writable: false });
+  } catch (error) {
+    console.log("buffer-define-reject", (error as Error).name, (error as Error).message);
+  }
+}
+console.log("buffer-properties", viewed.toString("hex"), holder.view["-1"], holder.view["1.5"],
+  Object.keys(viewed).join(","));
+// Numeric keys name only elements, so the prototype holds none of them, and an element is not
+// deletable.
+const viewPrototype: any = Object.getPrototypeOf(viewed);
+viewPrototype["-1"] = 42;
+viewPrototype["7"] = 43;
+try {
+  delete holder.view[0];
+} catch (error) {
+  console.log("buffer-delete-reject", error instanceof TypeError, viewed[0]);
+}
+console.log("buffer-numeric-keys", "-1" in holder.view, holder.view["-1"], "7" in holder.view, holder.view["7"],
+  delete holder.view["-1"], delete holder.view[7]);
+delete viewPrototype["-1"];
+delete viewPrototype["7"];
+// Inherited typed array methods called through any receiver keep its class and its bytes.
+const parent = Buffer.from([1, 2, 3]);
+const child = parent.subarray(1);
+child[0] = 9;
+holder.bytes = new Uint8Array(4);
+holder.bytes.set(child, 1);
+holder.bytes.set(JSON.parse("[7]"));
+// A primitive source reads through its wrapper object.
+holder.bytes.set("5", 3);
+holder.bytes.set(true);
+console.log("buffer-inherited", Buffer.isBuffer(child), child.toString("hex"), parent.toString("hex"),
+  holder.bytes.subarray(-3).length, holder.bytes[0], holder.bytes[1], holder.bytes[2], holder.bytes[3]);
+console.log("buffer-encoding", Buffer.isEncoding("UTF-8"), Buffer.isEncoding(""), Buffer.alloc(2).toString("hex"));
+const unknownEncoding: string = "nope";
+try {
+  Buffer.from("x", unknownEncoding as Encoding);
+} catch (error) {
+  console.log("buffer-reject", error instanceof TypeError, (error as Error).message);
+}
+
+// A Buffer converts with its own toString and serializes with its toJSON method.
+const shown: any = Buffer.from("hi");
+console.log("buffer-to-primitive", String(shown), `${shown}`, shown + "", JSON.stringify(shown),
+  JSON.stringify({ shown }), JSON.stringify([shown]));
+const unmarked: any = Buffer.from([3, 4]);
+unmarked.toJSON = undefined;
+unmarked.label = "b";
+console.log("buffer-to-json-hidden", JSON.stringify(unmarked));

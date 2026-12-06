@@ -68,6 +68,9 @@ pub(super) struct FunctionBuilder<'s, 'm> {
     pub(super) result: Option<BindingType>,
     pub(super) is_async: bool,
     pub(super) labels: usize,
+    /// Whether the function belongs to the runtime module, whose dynamic operations are the
+    /// native ones ([crate::engine::solve::Runtime]).
+    pub(super) runtime: bool,
 }
 
 impl<'s, 'm> FunctionBuilder<'s, 'm> {
@@ -91,6 +94,12 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             signatures,
             shapes,
         );
+        builder.runtime = match signature.body {
+            super::program::Body::Source(function) | super::program::Body::Inline(function) => {
+                crate::modules::in_runtime(&function.name)
+            }
+            _ => false,
+        };
         let globals: Vec<_> = builder
             .shapes
             .global_bindings()
@@ -219,6 +228,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             result,
             is_async,
             labels: 0,
+            runtime: false,
         }
     }
 }

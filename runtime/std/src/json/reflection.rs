@@ -153,13 +153,14 @@ pub(crate) extern "C" fn std_json_bytes_set(receiver: Json, args: &array::Header
         Some(source) if view::native_schema(source, &[descriptor::JSON_BYTES]).is_some() => unsafe {
             pointer(source, 8)
         },
+        // A primitive source reads through its wrapper object: a string by its characters,
+        // another primitive as empty.
         Some(source)
-            if is_object(source)
+            if tag(source) != NULL
                 && view::native_schema(source, &[descriptor::JSON_BUFFER]).is_none() =>
         {
             array_like_bytes(source)
         }
-        // A primitive source would be read through its wrapper object.
         _ => {
             perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
             return null_mut();
@@ -355,11 +356,45 @@ fn bigint(value: Json) -> Option<&'static crate::integers::Integer> {
     (tag(value) == BIGINT).then(|| unsafe { &*pointer(value, 8).cast() })
 }
 
-fn primitive(value: Json) -> Json {
-    if is_object(value) {
-        std_json_display(value)
+/// ToPrimitive of `value` through the built-in methods, with the string hint when `string`: a
+/// Date under the number hint is its time value, another object its [builtin_string].
+fn primitive(value: Json, string: bool) -> Json {
+    if !is_object(value) {
+        return value;
+    }
+    match view::date_time(value) {
+        Some(time) if !string => std_json_from_number(time),
+        _ => builtin_string(value),
+    }
+}
+
+/// ToString of an object through its built-in `toString`: an array or byte view joins its
+/// elements. Null after a raise.
+pub(super) fn builtin_string(value: Json) -> *mut u8 {
+    let mut text = crate::runtime::Buffer::new();
+    if view::element_text(&mut text, value, null_mut()) {
+        unsafe { text.into_string() }
     } else {
-        value
+        null_mut()
+    }
+}
+
+/// ToString of a symbol, which raises, or of an object other than an array or byte view
+/// through its built-in `toString`: an error is its name and message, and a plain object is
+/// `[object Object]`. A null-prototype object has no conversion method, and the other classes'
+/// methods are missing here, so both raise. Null after a raise.
+pub(super) fn object_string(value: Json) -> *mut u8 {
+    match tag(value) {
+        SYMBOL => {
+            perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot convert a Symbol value to a string");
+            null_mut()
+        }
+        EXCEPTION => crate::exception::error_text(unsafe { pointer(value, 8) }),
+        _ if properties::has_null_prototype(value) => {
+            perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot convert object to primitive value");
+            null_mut()
+        }
+        _ => properties::std_json_object_to_string(value),
     }
 }
 
@@ -367,7 +402,8 @@ macro_rules! arithmetic {
     ($name:ident, $float:expr, $integer:path, $concat:expr) => {
         #[unsafe(no_mangle)]
         pub(crate) extern "C" fn $name(left: Json, right: Json) -> *mut u8 {
-            let (left, right) = (primitive(left), primitive(right));
+            // `+` converts with the default hint, which for a Date is the string hint.
+            let (left, right) = (primitive(left, $concat), primitive(right, $concat));
             if $concat && [left, right].into_iter().any(|v| tag(v) == STRING) {
                 let parts =
                     [left, right].map(|v| unsafe { crate::runtime::bytes(std_json_display(v)) });
@@ -429,7 +465,7 @@ pub(crate) extern "C" fn std_json_to_bigint(value: Json) -> *const crate::intege
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_order(left: Json, right: Json) -> f64 {
-    let (left, right) = (primitive(left), primitive(right));
+    let (left, right) = (primitive(left, false), primitive(right, false));
     let number =
         |v| json_number(v).unwrap_or_else(|| Number::Float(unsafe { std_json_to_number(v) }));
     let compare = |integer: &crate::integers::Integer, other| {
@@ -518,15 +554,20 @@ pub(crate) extern "C" fn std_json_exception_is(value: Json, statuses: u32) -> u3
     }
 }
 
-/// ECMAScript ToString for supported dynamic primitives and cause references.
+/// ECMAScript ToString of a dynamic value; an object converts through its built-in methods.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_display(value: Json) -> *mut u8 {
+    primitive_text(value).unwrap_or_else(|| builtin_string(value))
+}
+
+/// ToString of a primitive other than a symbol; `None` for a symbol or an object.
+pub(super) fn primitive_text(value: Json) -> Option<*mut u8> {
     if let Some(number) = json_number(value) {
         let (tag, bits) = number.into_numeric();
-        return crate::number::std_number_to_string(tag, bits);
+        return Some(crate::number::std_number_to_string(tag, bits));
     }
     unsafe {
-        match tag(value) {
+        Some(match tag(value) {
             UNDEFINED | ABSENT => from_static(static_text!("undefined")),
             NULL => from_static(static_text!("null")),
             BOOLEAN => from_static(if word(value, 8) == 0 {
@@ -536,8 +577,8 @@ pub(crate) extern "C" fn std_json_display(value: Json) -> *mut u8 {
             }),
             STRING => std_json_to_string(value),
             BIGINT => crate::integers::std_bigint_display(&*pointer(value, 8).cast()),
-            _ => from_static(static_text!("[object Object]")),
-        }
+            _ => return None,
+        })
     }
 }
 

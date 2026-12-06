@@ -182,21 +182,25 @@ function stringEncoding(encoding: string | undefined): Encoding {
   return encoding === undefined || encoding === "" ? "utf8" : encodingOf(encoding);
 }
 
-/** The bytes of a `Buffer.from` source: a string, a byte array, or an array of numbers. */
+/**
+ * The bytes of a `Buffer.from` source: a string, an array-like object, or a Buffer's JSON form.
+ * An array-like object whose length is not a number is empty, as in Node.
+ */
 function source(value: any, encoding: string | undefined): Uint8Array {
   if (typeof value === "string") {
     return encode(value, stringEncoding(encoding));
   }
-  // Each element is converted with ToNumber, which copies a byte array's bytes unchanged.
-  if (typeof value === "object" && (value instanceof Uint8Array || Array.isArray(value))) {
-    const bytes = new Uint8Array(value.length);
-    for (let i = 0; i < value.length; i++) {
-      bytes[i] = Number(value[i]);
+  if (typeof value === "object" && value !== null) {
+    // A byte array's bytes copy unchanged, and other elements convert as typed array elements do.
+    if (value.length !== undefined) {
+      return new Uint8Array(typeof value.length === "number" ? value : 0);
     }
-    return bytes;
+    if (value.type === "Buffer" && Array.isArray(value.data)) {
+      return new Uint8Array(value.data);
+    }
   }
   throw new TypeError(
-    "The first argument must be a string, Buffer, Uint8Array or array of numbers; ArrayBuffer and array-like sources are not supported",
+    "The first argument must be a string, Buffer, Array or array-like object; ArrayBuffer sources are not supported",
   );
 }
 
@@ -413,6 +417,10 @@ export class Buffer extends Uint8Array {
   }
 
   static concat(list: Uint8Array[], totalLength?: any): Buffer {
+    // Node returns an empty list's buffer before it reads the length.
+    if (list.length === 0) {
+      return new Buffer(0);
+    }
     let length = 0;
     if (totalLength === undefined) {
       for (const item of list) {

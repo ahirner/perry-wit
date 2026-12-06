@@ -66,6 +66,9 @@ fn property_storage(value: Json, create: bool) -> Json {
 
 static REGISTRY: AtomicPtr<u8> = AtomicPtr::new(null_mut());
 
+/// The class name of `value`. Not inlined: each inlined copy of its name table lands in the
+/// data section, which every program copies whole.
+#[inline(never)]
 fn brand(value: Json) -> &'static [u8] {
     unsafe {
         match word(value, 0) {
@@ -100,6 +103,12 @@ pub(crate) extern "C" fn std_json_object_to_string(value: Json) -> *mut u8 {
     }
     perry_rt_sys::raise_static!(TYPE_ERROR, "toString is unavailable for this receiver");
     null_mut()
+}
+
+/// Whether `value`'s prototype is `null`, as `Object.create(null)` sets it.
+pub(super) fn has_null_prototype(value: Json) -> bool {
+    let storage = property_storage(value, false);
+    !storage.is_null() && tag(unsafe { pointer(storage, PROTOTYPE_OFFSET) }) == NULL
 }
 
 fn builtin_prototype(name: &[u8]) -> Json {
@@ -175,12 +184,6 @@ fn prototype_from_storage(value: Json, storage: Json) -> Json {
     NonNull::new(storage)
         .and_then(|object| NonNull::new(unsafe { pointer(object.as_ptr(), PROTOTYPE_OFFSET) }))
         .map_or_else(|| builtin_prototype(brand(value)), NonNull::as_ptr)
-}
-
-/// Whether the `toJSON` property `value` has, its own or the first inherited one, is a method
-/// or a getter, which JSON.stringify would call.
-pub(super) fn has_to_json_method(value: Json) -> bool {
-    lookup(value, Key::String(b"toJSON").into()).is_some_and(|entry| tag(entry.data()) == FUNCTION)
 }
 
 fn ancestors(value: Json) -> impl Iterator<Item = Json> {
@@ -267,8 +270,19 @@ pub(crate) extern "C" fn std_json_create(parent: Json, descriptors: Json) -> Jso
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_define_properties(object: Json, descriptors: Json) -> Json {
-    for key in own_keys(descriptors, Keys::EnumerableProperties).values() {
-        std_json_define_property(object, key, std_json_property_read(descriptors, key, false));
+    if !is_object(object) {
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::DefinePropertiesTarget));
+        return object;
+    }
+    let keys = own_keys(descriptors, Keys::EnumerableProperties);
+    let descriptor = |key| Descriptor::read(std_json_property_read(descriptors, key, false));
+    // ToPropertyDescriptor of every descriptor precedes the first definition.
+    if keys.values().all(|key| descriptor(key).is_some()) {
+        for key in keys.values() {
+            if !descriptor(key).is_some_and(|desc| define(object, key, &desc)) {
+                break;
+            }
+        }
     }
     object
 }
@@ -317,28 +331,33 @@ fn store(object: Json, prior: Option<Member>, key: Json, value: Json, setter: Js
     unsafe { object::put(object, prior, key, flags, slot) }
 }
 
-/// Store a reflective write to `owner`. A declared field of a typed record keeps its value in
-/// its native slot, where compiled reads find it, and its member stays `NATIVE_FIELD`.
+/// Store a reflective write to `owner`; false after a raise. A declared field of a typed record
+/// keeps its value in its native slot, where compiled reads find it, and its member stays
+/// `NATIVE_FIELD`.
 fn store_own(
     owner: Json,
     (object, key, prior): (Json, Json, Option<Member>),
     value: Json,
     setter: Json,
     flags: u32,
-) {
+) -> bool {
     let Some(index) = view::declared_field(owner, key) else {
-        return store(object, prior, key, value, setter, flags);
+        store(object, prior, key, value, setter, flags);
+        return true;
     };
     if flags & (ACCESSOR | READ_ONLY) != 0 {
         perry_rt_sys::raise_static!(
             TYPE_ERROR,
             "Cannot define a read-only or accessor declared field"
         );
+        false
     } else if flags & NATIVE_FIELD == 0 && !view::store_field(owner, index, value) {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid value for a declared field");
+        false
     } else {
         let (undefined, flags) = (new_node(UNDEFINED), flags | NATIVE_FIELD);
         store(object, prior, key, undefined, null_mut(), flags);
+        true
     }
 }
 
@@ -400,9 +419,8 @@ enum ElementKey {
 }
 
 /// The element `key` names on a byte view of `length` elements.
-fn element_key(key: Json, length: u32) -> ElementKey {
-    let key = unsafe { std_json_property_key(key) };
-    let Key::String(name) = unsafe { Name::of(key) }.key() else {
+fn element_key(key: Name, length: u32) -> ElementKey {
+    let Key::String(name) = key.key() else {
         return ElementKey::Property;
     };
     if let Some(index) = array_index(name) {
@@ -417,8 +435,9 @@ fn element_key(key: Json, length: u32) -> ElementKey {
         return ElementKey::Property;
     }
     let mut text = [0; 40];
-    // A JSON string node is its string header.
-    let written = crate::runtime::number_format(unsafe { std_string_to_number(key) }, &mut text);
+    // A JSON string node is its string header; a name made from bytes alone gets one.
+    let node = NonNull::new(key.node()).map_or_else(|| super::string_node(name), NonNull::as_ptr);
+    let written = crate::runtime::number_format(unsafe { std_string_to_number(node) }, &mut text);
     if name == b"-0" || text.get(..written) == Some(name) {
         ElementKey::Invalid
     } else {
@@ -426,72 +445,216 @@ fn element_key(key: Json, length: u32) -> ElementKey {
     }
 }
 
+/// The fields of a property descriptor, which ToPropertyDescriptor reads in this order.
+#[derive(Clone, Copy)]
+struct Descriptor {
+    enumerable: Option<Json>,
+    configurable: Option<Json>,
+    value: Option<Json>,
+    writable: Option<Json>,
+    get: Option<Json>,
+    set: Option<Json>,
+}
+
+impl Descriptor {
+    /// ToPropertyDescriptor of `desc`: its fields and Node's checks; `None` once a check has
+    /// raised. The runtime cannot call a getter, so a field that one holds raises a TypeError.
+    fn read(desc: Json) -> Option<Self> {
+        if !is_object(desc) {
+            raise_with_value(Message::DescriptorObject, desc);
+            return None;
+        }
+        let mut getter = false;
+        let mut field = |name| {
+            let entry = lookup(desc, Key::String(name).into());
+            getter |= entry.is_some_and(|entry| entry.attributes & ACCESSOR != 0);
+            entry.map(Entry::value)
+        };
+        let fields = Self {
+            enumerable: field(b"enumerable"),
+            configurable: field(b"configurable"),
+            value: field(b"value"),
+            writable: field(b"writable"),
+            get: field(b"get"),
+            set: field(b"set"),
+        };
+        if getter {
+            perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::DescriptorGetter));
+            return None;
+        }
+        for (field, message) in [
+            (fields.get, Message::GetterFunction),
+            (fields.set, Message::SetterFunction),
+        ] {
+            if let Some(function) = field
+                && !function.is_null()
+                && tag(function) != FUNCTION
+            {
+                raise_with_value(message, function);
+                return None;
+            }
+        }
+        if (fields.get.is_some() || fields.set.is_some())
+            && (fields.value.is_some() || fields.writable.is_some())
+        {
+            let name = crate::runtime::Buffer::join([b"#<".as_slice(), brand(desc), b">"], b"");
+            raise_with(Message::AccessorAndValue, name.as_slice());
+            return None;
+        }
+        Some(fields)
+    }
+}
+
+/// Raise a TypeError whose message is `message` followed by `detail`.
+fn raise_with(message: Message, detail: &[u8]) {
+    let prefix = messages::text(message).as_str().as_bytes();
+    let text = crate::runtime::Buffer::join([prefix, detail], b"");
+    // SAFETY: a fixed prefix and UTF-8 detail.
+    perry_rt_sys::raise_string(TYPE_ERROR, unsafe { text.into_string() });
+}
+
+/// Raise `message` followed by the string conversion of `value`.
+fn raise_with_value(message: Message, value: Json) {
+    let text = reflection::std_json_display(value);
+    raise_with(message, unsafe { crate::runtime::bytes(text) });
+}
+
+/// Whether a descriptor field is present and false.
+fn fixed(field: Option<Json>) -> bool {
+    field.is_some_and(|flag| std_json_truthy(flag) == 0)
+}
+
 /// [[DefineOwnProperty]] of a byte view element: only a writable, enumerable and configurable
-/// data property, whose value converts as an element write does.
-fn define_element(object: Json, key: Json, element: ElementKey, desc: Json) {
+/// data property, whose value converts as an element write does. False after a raise.
+fn define_element(object: Json, name: &[u8], element: ElementKey, desc: &Descriptor) -> bool {
     let ElementKey::Element(index) = element else {
         perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::InvalidTypedArrayIndex));
-        return;
+        return false;
     };
-    let field = |name| lookup(desc, Key::String(name).into()).map(Entry::value);
-    let fixed = |name| field(name).is_some_and(|flag| std_json_truthy(flag) == 0);
-    if field(b"get").is_some()
-        || field(b"set").is_some()
-        || fixed(b"configurable")
-        || fixed(b"enumerable")
-        || fixed(b"writable")
+    if desc.get.is_some()
+        || desc.set.is_some()
+        || fixed(desc.configurable)
+        || fixed(desc.enumerable)
+        || fixed(desc.writable)
     {
-        let name = unsafe { crate::runtime::bytes(std_json_property_key(key)) };
-        let prefix = messages::text(Message::RedefineProperty)
-            .as_str()
-            .as_bytes();
-        let message = crate::runtime::Buffer::join([prefix, name], b"");
-        // SAFETY: a fixed ASCII prefix and a property name.
-        perry_rt_sys::raise_string(TYPE_ERROR, unsafe { message.into_string() });
-    } else if let Some(value) = field(b"value")
-        && let Some(number) = to_number(value)
-    {
+        raise_with(Message::RedefineProperty, name);
+        return false;
+    }
+    if let Some(value) = desc.value {
+        let Some(number) = to_number(value) else {
+            return false;
+        };
         let bytes = unsafe { pointer(object, 8) };
         crate::bytes::std_bytes_set(bytes, f64::from(index), number);
     }
+    true
+}
+
+/// A property of an array that its elements hold.
+#[derive(Clone, Copy)]
+enum ArrayKey {
+    Element(u32),
+    Length,
+}
+
+fn array_key(name: &[u8]) -> Option<ArrayKey> {
+    if name == b"length" {
+        Some(ArrayKey::Length)
+    } else {
+        array_index(name).map(ArrayKey::Element)
+    }
+}
+
+/// Define an array element or the length. Both stay writable, enumerable (an element) and
+/// configurable data properties, so another descriptor raises; false after a raise.
+fn define_array(array: Json, name: &[u8], key: ArrayKey, desc: &Descriptor) -> bool {
+    let element = matches!(key, ArrayKey::Element(_));
+    if desc.get.is_some()
+        || desc.set.is_some()
+        || fixed(desc.writable)
+        || element && (fixed(desc.configurable) || fixed(desc.enumerable))
+    {
+        raise_with(Message::ArrayAttributes, name);
+        return false;
+    }
+    match (desc.value, key) {
+        (Some(value), _) => write_array(array, key, value),
+        // An element defined without a value holds undefined.
+        (None, ArrayKey::Element(index)) if index >= unsafe { object::length(array) } => {
+            write_array(array, key, null_mut())
+        }
+        (None, _) => true,
+    }
+}
+
+/// Write an array element or, as ArraySetLength does, the length; false after a raise.
+fn write_array(array: Json, key: ArrayKey, value: Json) -> bool {
+    if crate::weak::is_frozen(array) {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot write a frozen property");
+        return false;
+    }
+    match key {
+        ArrayKey::Element(index) => unsafe {
+            object::set_element(array, index, element_value(value))
+        },
+        ArrayKey::Length => {
+            let Some(number) = to_number(value) else {
+                return false;
+            };
+            let length = number as u32;
+            if f64::from(length) != number {
+                perry_rt_sys::raise_static!(crate::runtime::RANGE_ERROR, "Invalid array length");
+                return false;
+            }
+            unsafe { object::set_length(array, length) };
+        }
+    }
+    true
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_define_property(object: Json, key: Json, desc: Json) -> Json {
-    if let Some(length) = view::bytes_length(object)
-        && let element @ (ElementKey::Element(_) | ElementKey::Invalid) = element_key(key, length)
+    if !is_object(object) {
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::DefinePropertyTarget));
+    } else if let Some(desc) = Descriptor::read(desc) {
+        define(object, key, &desc);
+    }
+    object
+}
+
+/// DefinePropertyOrThrow of a checked descriptor; false after a raise.
+fn define(object: Json, key: Json, desc: &Descriptor) -> bool {
+    if tag(object) == ARRAY
+        && let name = key_from(key)
+        && let Key::String(text) = name.key()
+        && let Some(element) = array_key(text)
     {
-        if checked(desc) {
-            define_element(object, key, element, desc);
-        }
-        return object;
+        return define_array(object, text, element, desc);
+    }
+    if let Some(length) = view::bytes_length(object)
+        && let name = key_from(key)
+        && let Key::String(text) = name.key()
+        && let element @ (ElementKey::Element(_) | ElementKey::Invalid) = element_key(name, length)
+    {
+        return define_element(object, text, element, desc);
     }
     let Some(place @ (target, _, prior)) = destination(object, key) else {
-        return object;
+        return false;
     };
-    if !checked(desc) {
-        return object;
-    }
-    let field = |name| lookup(desc, Key::String(name).into()).map(Entry::value);
-    let get = field(b"get");
-    let set = field(b"set");
-    let value = field(b"value");
-    let writable = field(b"writable");
+    let Descriptor {
+        enumerable,
+        configurable,
+        value,
+        writable,
+        get,
+        set,
+    } = *desc;
     let defines_accessor = get.is_some() || set.is_some();
-    if defines_accessor && (value.is_some() || writable.is_some())
-        || [get, set]
-            .into_iter()
-            .flatten()
-            .any(|f| !f.is_null() && unsafe { word(f, 0) } != FUNCTION)
-    {
-        perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid property descriptor");
-        return object;
-    }
     let entry = prior.map(|member| Entry::member(target, member));
     let mut attributes = entry.map_or(READ_ONLY | PERMANENT, |entry| entry.attributes);
     for (field, flag, invert) in [
-        (field(b"enumerable"), ENUMERABLE, false),
-        (field(b"configurable"), PERMANENT, true),
+        (enumerable, ENUMERABLE, false),
+        (configurable, PERMANENT, true),
         (writable, READ_ONLY, true),
     ] {
         if let Some(field) = field {
@@ -521,8 +684,7 @@ pub(crate) extern "C" fn std_json_define_property(object: Json, key: Json, desc:
         attributes &= !ACCESSOR;
         (value.unwrap_or(prior_value), null_mut())
     };
-    store_own(object, place, data, setter, attributes);
-    object
+    store_own(object, place, data, setter, attributes)
 }
 
 /// The property `name` of `value` or of its nearest prototype that has one.
@@ -534,6 +696,12 @@ pub(super) fn lookup(mut value: Json, name: Name) -> Option<Entry> {
     while !matches!(tag(value), NULL | UNDEFINED | ABSENT) {
         if let Some(entry) = own_entry(value, name) {
             return Some(entry);
+        }
+        // A byte view's numeric keys name only its elements, so no prototype holds them.
+        if let Some(length) = view::bytes_length(value)
+            && !matches!(element_key(name, length), ElementKey::Property)
+        {
+            return None;
         }
         value = prototype(value);
     }
@@ -604,15 +772,11 @@ pub(crate) extern "C" fn std_json_property_write(
     }
     if tag(object) == ARRAY
         && let Key::String(name) = name.key()
-        && let Some(index) = array_index(name)
+        && let Some(element) = array_key(name)
     {
-        if crate::weak::is_frozen(object) {
-            perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot write a frozen property");
-        } else {
-            unsafe { object::set_element(object, index, element_value(value)) };
-        }
+        write_array(object, element, value);
     } else if let Some(length) = view::bytes_length(object)
-        && let element @ (ElementKey::Element(_) | ElementKey::Invalid) = element_key(key, length)
+        && let element @ (ElementKey::Element(_) | ElementKey::Invalid) = element_key(name, length)
     {
         // The value converts before the key is checked, so a BigInt throws at any key.
         if let Some(number) = to_number(value)
@@ -736,14 +900,25 @@ pub(crate) extern "C" fn std_json_enumerable_property(object: Json, key: Json) -
     own_entry(object, key_from(key)).is_some_and(|entry| entry.attributes & ENUMERABLE != 0)
 }
 
+/// The `delete` operator. Modules are strict code, where deleting a non-configurable property
+/// throws.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_delete(value: Json, key: Json) -> bool {
     if !checked(value) {
         return false;
     }
     let key = key_from(key);
+    let undeletable = || {
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::DeleteProperty));
+        false
+    };
     if crate::weak::is_frozen(value) {
-        return own_entry(value, key).is_none();
+        return own_entry(value, key).is_none() || undeletable();
+    }
+    if let Some(length) = view::bytes_length(value)
+        && let ElementKey::Element(_) = element_key(key, length)
+    {
+        return undeletable();
     }
     if let Some(len) = view::array_length(value)
         && let Key::String(name) = key.key()
@@ -769,7 +944,7 @@ pub(crate) extern "C" fn std_json_delete(value: Json, key: Json) -> bool {
     let object = storage(value);
     if let Some(member) = own(object, key) {
         if unsafe { object::attributes(object, member) } & PERMANENT != 0 {
-            return false;
+            return undeletable();
         }
         unsafe { object::remove(object, member) };
     }

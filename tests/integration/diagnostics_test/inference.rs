@@ -41,6 +41,9 @@ fn unannotated_parameters_need_evidence_from_statically_known_calls() -> anyhow:
     let excess = "function id(x) { return x; } export function run():number { let n=1; return id(1, ++n) + [n].map(v => id(v, v))[0]; }";
     let mut program = crate::core_program::Program::new(excess);
     assert_eq!(program.call("run", &[]).0[0].unwrap_f64(), 3.0);
+    let uncalled = "export function run(n:number):number { const f = (x) => x.y(); return n; }";
+    let mut program = crate::core_program::Program::new(uncalled);
+    assert_eq!(program.number("run", 3.0), 3.0);
     Ok(())
 }
 

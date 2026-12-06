@@ -92,7 +92,11 @@ mod tests {
             (InvalidTypedArrayIndex, "Invalid typed array index"),
             (RedefineProperty, "Cannot redefine property: "),
             (BigIntToNumber, "Cannot convert a BigInt value to a number"),
-            (ToJsonMethod, "toJSON methods are not supported"),
+            (DeleteProperty, "Cannot delete a non-configurable property"),
+            (
+                ArrayAttributes,
+                "An array element or length is a writable data property here: ",
+            ),
         ];
         for (message, expected) in rows {
             assert_eq!(text(message).as_str(), expected);

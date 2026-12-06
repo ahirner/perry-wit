@@ -16,17 +16,42 @@ pub enum Message {
     RedefineProperty,
     /// A BigInt converted as a typed array element or a typed array method argument.
     BigIntToNumber,
-    /// JSON.stringify reaching a value with a `toJSON` method, which it cannot call.
-    ToJsonMethod,
+    /// A `delete` of a non-configurable property, which throws in strict code.
+    DeleteProperty,
+    /// A property descriptor field held by a getter, which the runtime cannot call.
+    DescriptorGetter,
+    /// The prefix of a property descriptor that is not an object; the value follows.
+    DescriptorObject,
+    /// The prefix of a descriptor `get` that is neither a function nor undefined; it follows.
+    GetterFunction,
+    /// The prefix of a descriptor `set` that is neither a function nor undefined; it follows.
+    SetterFunction,
+    /// The prefix of a descriptor with both accessor and data fields; the object follows.
+    AccessorAndValue,
+    /// `Object.defineProperty` on a primitive.
+    DefinePropertyTarget,
+    /// `Object.defineProperties` on a primitive.
+    DefinePropertiesTarget,
+    /// The prefix of an array element or length definition as an accessor or with a fixed
+    /// attribute; the key follows.
+    ArrayAttributes,
 }
 
 /// The text of each [Message], in declaration order.
-const ROWS: [&str; 5] = [
+const ROWS: [&str; 13] = [
     "this is not a typed array.",
     "Invalid typed array index",
     "Cannot redefine property: ",
     "Cannot convert a BigInt value to a number",
-    "toJSON methods are not supported",
+    "Cannot delete a non-configurable property",
+    "Property descriptor getters are not supported",
+    "Property description must be an object: ",
+    "Getter must be a function: ",
+    "Setter must be a function: ",
+    "Invalid property descriptor. Cannot both specify accessors and a value or writable attribute, ",
+    "Object.defineProperty called on non-object",
+    "Object.defineProperties called on non-object",
+    "An array element or length is a writable data property here: ",
 ];
 
 /// The text of `message`.
@@ -46,7 +71,7 @@ pub fn text(message: Message) -> StaticText {
 #[repr(C)]
 struct Table {
     text: [u8; TEXT_BYTES],
-    ends: [u8; ROWS.len() + 1],
+    ends: [u16; ROWS.len() + 1],
 }
 
 const TEXT_BYTES: usize = {
@@ -54,7 +79,7 @@ const TEXT_BYTES: usize = {
     while let [row, tail @ ..] = rest {
         (bytes, rest) = (bytes + row.len(), tail);
     }
-    assert!(bytes <= u8::MAX as usize, "row ends must fit a byte");
+    assert!(bytes <= u16::MAX as usize, "row ends must fit 16 bits");
     bytes
 };
 
@@ -76,7 +101,7 @@ unsafe extern "C" fn perry_messages() -> *const Table {
             let (bytes, start) = (ROWS[row].as_bytes(), ends[row] as usize);
             let (_, free) = text.split_at_mut(start);
             free.split_at_mut(bytes.len()).0.copy_from_slice(bytes);
-            ends[row + 1] = (start + bytes.len()) as u8;
+            ends[row + 1] = (start + bytes.len()) as u16;
             row += 1;
         }
         Table { text, ends }

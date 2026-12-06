@@ -238,6 +238,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 };
                 if let (Some(arm), Member(key, _, _, kind)) = (member, op) {
                     let key = self.dynamic_operand(ctx, key)?;
+                    let key = self.property_key(ctx, key)?;
                     let env = self.shared_class_environment(ctx, source.declaration.id)?;
                     self.class_member(ctx, home, key, env, (kind, arm))?;
                     return Ok(None);

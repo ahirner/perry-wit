@@ -1,4 +1,4 @@
-//! Lazy JSON views over native slots: values are read when the replacer visits them.
+//! Lazy JSON views over native slots: values are read when a traversal visits them.
 use super::*;
 use crate::runtime::{Buffer, bytes};
 use core::ptr::null_mut;
@@ -156,6 +156,11 @@ pub(super) fn to_length(value: Json) -> u64 {
     })
 }
 
+/// The time value of a Date, which its built-in `valueOf` returns.
+pub(super) fn date_time(value: Json) -> Option<f64> {
+    native_schema(value, &[d::JSON_DATE]).map(|_| unsafe { pointer(value, 8).cast::<f64>().read() })
+}
+
 pub(super) fn native_schema(value: Json, kinds: &[u32]) -> Option<*mut u8> {
     unsafe {
         if tag(value) != VIEW {
@@ -212,20 +217,97 @@ pub(crate) extern "C" fn std_json_array_join(array: *mut u8, separator: *mut u8)
     if !checked(array) {
         return null_mut();
     }
-    let length = to_length(array);
     let separator = if separator.is_null() {
         b",".as_slice()
     } else {
-        unsafe { bytes(std_json_display(separator)) }
-    };
-    let parts = (0..length).map(|index| {
-        let item = std_json_index(array, index as f64);
-        match tag(item) {
-            NULL | UNDEFINED | ABSENT => &[][..],
-            _ => unsafe { bytes(std_json_display(item)) },
+        let text = std_json_display(separator);
+        if text.is_null() {
+            return text;
         }
-    });
-    unsafe { Buffer::join(parts, separator).into_string() }
+        unsafe { bytes(text) }
+    };
+    let mut text = Buffer::new();
+    for index in 0..to_length(array) {
+        if index > 0 {
+            text.extend_from_slice(separator);
+        }
+        if !element_text(&mut text, std_json_index(array, index as f64), array) {
+            return null_mut();
+        }
+    }
+    unsafe { text.into_string() }
+}
+
+/// Append ToString of `item`, an element of `outer` or `outer` itself, as Array.prototype.join
+/// does: null and undefined append nothing, and an object converts with its built-in
+/// `toString`. A nested array or byte view joins its elements with commas, on a stack as deep
+/// as JSON nesting, and an array being joined, a cycle, appends nothing. False after a raise.
+pub(super) fn element_text(text: &mut Buffer, item: Json, outer: Json) -> bool {
+    struct Open {
+        array: Json,
+        length: u32,
+        next: u32,
+    }
+    let mut open = arrayvec::ArrayVec::<Open, { perry_rt_sys::json::MAX_DEPTH as usize }>::new();
+    let mut item = item;
+    loop {
+        let joining = item == outer || open.iter().any(|entry| entry.array == item);
+        if !matches!(tag(item), NULL | UNDEFINED | ABSENT) && !joining {
+            if let Some(part) = reflection::primitive_text(item) {
+                text.extend_from_slice(unsafe { bytes(part) });
+            } else if let Some(length) = array_length(item).or_else(|| bytes_length(item)) {
+                let entry = Open {
+                    array: item,
+                    length,
+                    next: 0,
+                };
+                if open.try_push(entry).is_err() {
+                    perry_rt_sys::raise_static!(
+                        crate::runtime::RANGE_ERROR,
+                        "Maximum call stack size exceeded"
+                    );
+                    return false;
+                }
+            } else {
+                let part = reflection::object_string(item);
+                if part.is_null() {
+                    return false;
+                }
+                text.extend_from_slice(unsafe { bytes(part) });
+            }
+        }
+        loop {
+            let Some(entry) = open.last_mut() else {
+                return true;
+            };
+            if entry.next == entry.length {
+                open.pop();
+                continue;
+            }
+            if entry.next > 0 {
+                text.push(b',');
+            }
+            item = element(entry.array, entry.next);
+            entry.next += 1;
+            break;
+        }
+    }
+}
+
+/// Element `index` of an array, tuple or byte view. Their elements are data properties, so the
+/// read calls no getter, and a hole reads as undefined.
+fn element(value: Json, index: u32) -> Json {
+    if tag(value) == ARRAY {
+        return array_element(value, index);
+    }
+    unsafe {
+        let (origin, schema) = (pointer(value, 8), pointer(value, 12));
+        if word(schema, 0) == d::JSON_BYTES {
+            let bits = crate::bytes::std_bytes_get(origin, f64::from(index));
+            return std_json_from_number(f64::from_bits(bits));
+        }
+        indexed_slot(origin, schema, index).unwrap_or(null_mut())
+    }
 }
 
 pub(super) fn bytes_length(value: Json) -> Option<u32> {

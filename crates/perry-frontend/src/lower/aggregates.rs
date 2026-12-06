@@ -27,13 +27,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         use hir_compat::LiteralOp::*;
         let values = self.dynamic_arguments(ctx, args)?;
         match (op, values.as_slice()) {
-            (Key, [key]) => {
-                return Ok(Some(self.intrinsic(
-                    ctx,
-                    Intrinsic::JsonPropertyKey,
-                    vec![*key],
-                )));
-            }
+            (Key, [key]) => return self.property_key(ctx, *key).map(Some),
             (Data, [obj, key, value]) => self.define_member(ctx, *obj, *key, *value, None, true),
             (Accessor, [obj, key, get, set]) => {
                 self.define_member(ctx, *obj, *key, *get, Some(*set), true)

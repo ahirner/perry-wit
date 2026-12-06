@@ -752,10 +752,13 @@ package test:json;
 world boundary {
     record fields { names: list<string>, title: string, ok: bool, bytes: list<u8>, digits: list<u8> }
     record packet { bytes: list<u8>, parts: list<list<u8>> }
+    record named { name: option<string>, bytes: option<list<u8>> }
     export decode: func(text: string) -> result<string, string>;
     export fields: func(text: string) -> fields;
     export packet: func(text: string) -> packet;
     export maybe: func(text: string) -> option<list<u8>>;
+    export label: func(text: string) -> option<string>;
+    export named: func(text: string) -> named;
     export value: func(text: string) -> string;
     export kind: func(text: string) -> string;
     export view: func(count: u32) -> list<u8>;
@@ -779,6 +782,9 @@ export function view(count: number) { const bytes: any = new Uint8Array(count); 
 // A wholly dynamic result converts its `list<u8>` parts in records, lists and options.
 export function packet(text: string) { return JSON.parse(text); }
 export function maybe(text: string) { return JSON.parse(text); }
+// `null`, `undefined` and a missing property are the absent option value.
+export function label(text: string) { return JSON.parse(text).label; }
+export function named(text: string) { return JSON.parse(text); }
 interface Row { count: number; label: string; active: boolean; optional: number | null | undefined }
 interface Document { rows: Row[]; title: string }
 export function decode(text: string) {
@@ -831,6 +837,21 @@ export function decode(text: string) {
     )?;
     component.check("maybe", ("[6]",), &Some(vec![6u8]))?;
     component.check("maybe", ("null",), &None::<Vec<u8>>)?;
+    component.check("label", (r#"{"label":"é"}"#,), &Some("é".to_owned()))?;
+    for absent in ["{}", r#"{"label":null}"#] {
+        component.check("label", (absent,), &None::<String>)?;
+    }
+    for (text, name, bytes) in [
+        (
+            r#"{"name":"n","bytes":[1]}"#,
+            Some("n".to_owned()),
+            Some(vec![1u8]),
+        ),
+        ("{}", None, None),
+        (r#"{"name":null}"#, None, None),
+    ] {
+        component.check("named", (text,), &Named { name, bytes })?;
+    }
     // The conversion reaches array elements, and an adapted export alone still runs the
     // top-level statements before its first call.
     let mut adapted = Instance::compile(
@@ -1193,7 +1214,8 @@ fn static_modules_evaluate_only_for_value_imports() -> Result<()> {
     std::fs::write(
         directory.path().join("side.ts"),
         "import { log } from './log'; log.push('side'); \
-         export interface Shape { y: number } export class Box { x = 1; }",
+         export interface Shape { y: number } export class Box { x = 1; } \
+         type Unused = Box; export interface Held { box: Box }",
     )?;
     let entry = directory.path().join("main.ts");
     let entry = entry.to_string_lossy();
@@ -1208,12 +1230,18 @@ fn static_modules_evaluate_only_for_value_imports() -> Result<()> {
             crate::core_program::Program::from_wasm(perry_wit::compile_core(&source, &entry)?);
         assert_eq!(program.number("run", 5.0), expected, "{imports}");
     }
-    let class_type = "import type { Box } from './side'; \
-                      export function run(x: number): number { const box: Box | undefined = undefined; return x; }";
-    assert!(matches!(
-        perry_wit::compile_core(class_type, &entry),
-        Err(error) if error.to_string().contains("Class 'Box' is used as a type")
-    ));
+    // A class counts only in types that the program reaches, here directly and through `Held`;
+    // the unused alias `Unused` does not.
+    for imported in ["Box", "Held"] {
+        let class_type = format!(
+            "import type {{ {imported} }} from './side'; \
+             export function run(x: number): number {{ const value: {imported} | undefined = undefined; return x; }}"
+        );
+        assert!(matches!(
+            perry_wit::compile_core(&class_type, &entry),
+            Err(error) if error.to_string().contains("Class 'Box' is used as a type")
+        ));
+    }
     Ok(())
 }
 

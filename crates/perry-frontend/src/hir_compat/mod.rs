@@ -252,7 +252,8 @@ function builtin() { return new Set<string>(); }
         let modules = std::collections::BTreeMap::new();
         let loaded = modules::load(source, "shadow.ts", &modules, &HashMap::new()).unwrap();
         let (lowered, _) = lower(loaded, "shadow.ts", None).unwrap();
-        for function in &lowered.bodies.functions {
+        let functions = lowered.bodies.functions.iter();
+        for function in functions.filter(|function| !modules::in_runtime(&function.name)) {
             let Stmt::Return(Some(expr), _) = &function.body[0] else {
                 panic!("expected constructor return");
             };

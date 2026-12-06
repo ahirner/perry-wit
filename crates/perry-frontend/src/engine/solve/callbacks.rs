@@ -27,19 +27,19 @@ impl<'h, 'a> Solver<'h, 'a> {
         s: &mut EvalState<'h>,
         expr: &'h Expr,
     ) -> Result<Option<Ty>> {
-        if let Expr::JsonStringifyFull(value, callback, space) = expr
-            && matches!(callback.as_ref(), Expr::Closure { .. } | Expr::FuncRef(_))
-        {
-            let receiver = self.eval_expr(s, value)?;
-            self.eval_expr(s, space)?;
-            return self.eval_method_callback(
-                s,
-                expr,
-                callback,
-                &[Ty::STRING, Ty::DYNAMIC],
-                MethodResult::Signature(&[perry_mir::SignatureType::OptString]),
-                MethodResultArgs::receiver_only(receiver),
-            );
+        if let Expr::JsonStringify(value) | Expr::JsonStringifyFull(value, ..) = expr {
+            // The serializer reads the value as a dynamic one: a function in it can be a getter
+            // or a `toJSON` method, which the runtime module calls.
+            self.eval_coerced(s, value, Ty::DYNAMIC)?;
+            if let Expr::JsonStringifyFull(_, replacer, space) = expr {
+                self.eval_expr(s, space)?;
+                if !matches!(replacer.as_ref(), Expr::Null | Expr::Undefined) {
+                    // The runtime module applies the replacer, a dynamic value to it.
+                    self.eval_coerced(s, replacer, Ty::DYNAMIC)?;
+                    self.request_runtime()?;
+                }
+            }
+            return Ok(Some(builtins::leaf_expr_type(self.ctx, self.types, expr)));
         }
         if let Some((items, key_fn)) = hir_compat::map_group_by(expr)? {
             let src = self.eval_expr(s, items)?;

@@ -33,34 +33,6 @@ pub(crate) fn load<'s>(
 ) -> Result<Loaded<'s>> {
     let mut initial = parse(source, file)?;
     wit_imports(&mut initial, foreign, Path::new(file), sources);
-    let needs_graph = initial.body.iter().any(|item| match item {
-        ast::ModuleItem::ModuleDecl(ast::ModuleDecl::Import(import)) => {
-            in_graph(&import.src.value.to_string_lossy())
-        }
-        ast::ModuleItem::ModuleDecl(
-            ast::ModuleDecl::ExportNamed(_) | ast::ModuleDecl::ExportAll(_),
-        ) => true,
-        _ => false,
-    });
-    if !needs_graph {
-        let mut locations = crate::hir_compat::Locations::default();
-        locations.add(PathBuf::from(file), source)?;
-        crate::source::validate_ast(&initial, &locations)?;
-        let mut exports = Exports::new();
-        for item in &mut initial.body {
-            if let ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDecl(export)) = item {
-                for id in declared(&export.decl)? {
-                    insert_export(&mut exports, id.sym.to_string(), id.clone())?;
-                }
-                *item = ast::ModuleItem::Stmt(ast::Stmt::Decl(export.decl.take()));
-            }
-        }
-        return Ok(Loaded {
-            exports,
-            module: initial,
-            locations,
-        });
-    }
     GLOBALS.set(&Globals::new(), || {
         let mut graph = Graph {
             foreign,
@@ -74,8 +46,15 @@ pub(crate) fn load<'s>(
             entry_path: normalize(Path::new(file)),
             entry_source: source,
         };
+        // The entry module is the first source file, so a diagnostic without a span points at
+        // it; the runtime module loads after the program but runs first.
         let path = normalize(Path::new(file));
         let exports = graph.module(&path, initial)?;
+        let runtime = PathBuf::from(RUNTIME.0);
+        let module = parse(RUNTIME.1, RUNTIME.0)?;
+        let runtime_exports = graph.module(&runtime, module)?;
+        graph.loaded.insert(runtime.clone(), runtime_exports);
+        graph.evaluate(&runtime);
         graph.evaluate(&path);
         graph.reject_unevaluated_class_types()?;
         let mut module = ast::Module {
@@ -142,6 +121,22 @@ const BUILTINS: [(&str, &str); 4] = [
         include_str!("node/string_decoder.ts"),
     ),
 ];
+
+/// Operations that call guest functions, such as getters, `toJSON` and `valueOf` methods,
+/// implemented in TypeScript. Every program runs this module first; the compiler calls its
+/// functions where a dynamic value needs them ([crate::engine::solve::Runtime]).
+const RUNTIME: (&str, &str) = ("perry:runtime", include_str!("runtime.ts"));
+
+/// The name of the runtime module's function `name` in the flattened program.
+pub(crate) fn runtime_function(name: &str) -> String {
+    crate::source::module_binding_name(0, name)
+}
+
+/// Whether the flattened `name` names a function of the runtime module.
+pub(crate) fn in_runtime(name: &str) -> bool {
+    name.strip_prefix(crate::source::MODULE_PREFIX)
+        .is_some_and(|rest| rest.starts_with("0_"))
+}
 
 /// The `node:` specifier of a built-in module, imported with or without the scheme.
 fn builtin(name: &str) -> Option<&'static str> {
@@ -252,15 +247,23 @@ fn evaluates(declaration: &ast::ModuleDecl) -> bool {
 
 /// Interfaces and type aliases, which a module provides without being evaluated.
 fn type_declaration(item: &ast::ModuleItem) -> bool {
-    matches!(
-        item,
-        ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDecl(ast::ExportDecl {
-            decl: ast::Decl::TsInterface(_) | ast::Decl::TsTypeAlias(_),
-            ..
-        })) | ast::ModuleItem::Stmt(ast::Stmt::Decl(
-            ast::Decl::TsInterface(_) | ast::Decl::TsTypeAlias(_)
-        ))
-    )
+    declared_type(item).is_some()
+}
+
+/// The name an interface or type alias declares.
+fn declared_type(item: &ast::ModuleItem) -> Option<ast::Id> {
+    let (ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDecl(ast::ExportDecl {
+        decl, ..
+    }))
+    | ast::ModuleItem::Stmt(ast::Stmt::Decl(decl))) = item
+    else {
+        return None;
+    };
+    match decl {
+        ast::Decl::TsInterface(interface) => Some(interface.id.to_id()),
+        ast::Decl::TsTypeAlias(alias) => Some(alias.id.to_id()),
+        _ => None,
+    }
 }
 
 /// The runtime part of a loaded module: the modules its imports evaluate and its own statements.
@@ -277,6 +280,7 @@ struct Graph<'a, 'f> {
     pending: BTreeMap<PathBuf, Evaluation>,
     active: BTreeSet<PathBuf>,
     body: Vec<ast::ModuleItem>,
+    /// The index of the last loaded module other than the runtime module.
     next: usize,
     locations: crate::hir_compat::Locations<'a>,
     entry_path: PathBuf,
@@ -290,6 +294,7 @@ impl<'a> Graph<'a, '_> {
         }
         BUILTINS
             .iter()
+            .chain([&RUNTIME])
             .find(|(specifier, _)| path == Path::new(specifier))
             .map(|(_, text)| *text)
             .or_else(|| {
@@ -331,7 +336,8 @@ impl<'a> Graph<'a, '_> {
         self.body.extend(evaluation.items);
     }
     /// Reject a type naming a class of a module that no evaluating import reaches: Perry types
-    /// an instance by its class's runtime declaration.
+    /// an instance by its class's runtime declaration. Types count from the statements, through
+    /// the type declarations they name, since TypeScript erases an unused declaration.
     fn reject_unevaluated_class_types(&self) -> Result<()> {
         let classes: HashSet<ast::Id> = self
             .pending
@@ -344,28 +350,61 @@ impl<'a> Graph<'a, '_> {
                 _ => None,
             })
             .collect();
+        if classes.is_empty() {
+            return Ok(());
+        }
+        let mut declarations: HashMap<ast::Id, Vec<&ast::ModuleItem>> = HashMap::new();
+        for item in &self.body {
+            if let Some(name) = declared_type(item) {
+                declarations.entry(name).or_default().push(item);
+            }
+        }
         struct ClassTypes<'c> {
             classes: &'c HashSet<ast::Id>,
+            declarations: &'c HashMap<ast::Id, Vec<&'c ast::ModuleItem>>,
+            reached: HashSet<ast::Id>,
+            pending: Vec<&'c ast::ModuleItem>,
             first: Option<ast::Ident>,
+        }
+        impl ClassTypes<'_> {
+            fn name(&mut self, id: &ast::Ident) {
+                let key = id.to_id();
+                if self.classes.contains(&key) {
+                    self.first.get_or_insert_with(|| id.clone());
+                } else if let Some(items) = self.declarations.get(&key)
+                    && self.reached.insert(key)
+                {
+                    self.pending.extend(items);
+                }
+            }
         }
         impl Visit for ClassTypes<'_> {
             fn visit_ts_entity_name(&mut self, name: &ast::TsEntityName) {
                 match name {
-                    ast::TsEntityName::Ident(id) if self.classes.contains(&id.to_id()) => {
-                        self.first.get_or_insert_with(|| id.clone());
-                    }
+                    ast::TsEntityName::Ident(id) => self.name(id),
                     _ => name.visit_children_with(self),
                 }
+            }
+            fn visit_ts_expr_with_type_args(&mut self, node: &ast::TsExprWithTypeArgs) {
+                if let ast::Expr::Ident(id) = &*node.expr {
+                    self.name(id);
+                }
+                node.visit_children_with(self);
             }
         }
         let mut types = ClassTypes {
             classes: &classes,
+            declarations: &declarations,
+            reached: HashSet::new(),
+            pending: Vec::new(),
             first: None,
         };
-        if !classes.is_empty() {
-            self.body
-                .iter()
-                .for_each(|item| item.visit_with(&mut types));
+        self.body
+            .iter()
+            .filter(|item| declared_type(item).is_none())
+            .for_each(|item| item.visit_with(&mut types));
+        while let Some(item) = types.pending.pop() {
+            item.visit_with(&mut types);
         }
         match types.first {
             Some(class) => Err(self.locations.annotate(
@@ -397,8 +436,13 @@ impl<'a> Graph<'a, '_> {
         if path.to_string_lossy().ends_with(".d.ts") {
             module.body.retain(type_declaration);
         }
-        let index = self.next;
-        self.next += 1;
+        // The runtime module is module 0, so its functions have fixed names ([runtime_function]).
+        let index = if path == Path::new(RUNTIME.0) {
+            0
+        } else {
+            self.next += 1;
+            self.next
+        };
         module.visit_mut_with(&mut resolver(Mark::new(), Mark::new(), true));
         let mut dependencies = HashMap::new();
         let mut evaluated = Vec::new();
@@ -489,7 +533,12 @@ fn bind_module<'a>(
     let mut names = HashMap::new();
     let mut namespaces = HashMap::new();
     let mut exports = Exports::new();
+    // The entry module keeps its names, which no generated name can equal; the bindings of
+    // every other module take its module prefix.
     let module_binding = |id: &ast::Ident| {
+        if entry {
+            return id.clone();
+        }
         ast::Ident::new(
             crate::source::module_binding_name(index, &id.sym).into(),
             id.span,

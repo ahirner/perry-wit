@@ -145,6 +145,8 @@ impl<T: Copy> CallTargets<T> {
 #[derive(Default)]
 pub(crate) struct InstancePlans<'s> {
     pub(crate) dispatcher: Option<solve::FunctionTarget>,
+    /// The instances of the runtime module's functions that generated code calls.
+    pub(crate) runtime: solve::Runtimes<solve::FunctionTarget>,
     pub(crate) boxed: Vec<(types::BoxedId, solve::DispatchArm)>,
     pub(crate) dispatch_arms: types::Pool<types::DispatchArmSpan, solve::DispatchArm>,
     decisions: plans::Decisions<'s>,
@@ -279,6 +281,7 @@ pub(crate) fn lower_module<'r>(
             && instances.targets.helper(id).is_ok())
         .then_some(solve::FunctionTarget::Boxed(id))
     });
+    instances.runtime = solved.runtime.map(solve::FunctionTarget::Direct);
     instances.boxed = solved
         .boxed
         .iter_enumerated()

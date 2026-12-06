@@ -176,7 +176,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         self.effect(ctx, extra)?;
                     }
                 }
-                self.intrinsic(ctx, op, values)
+                self.guest_intrinsic(ctx, op, values)?
             }
             Expr::PrivateGuard {
                 kind: 0, object, ..
@@ -260,10 +260,20 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::ObjectAssign { target, sources } => {
                 let target = self.dynamic_operand(ctx, target)?;
                 let sources = self.dynamic_arguments(ctx, sources)?;
-                for source in sources {
-                    self.intrinsic_void(ctx, Intrinsic::JsonAssign, vec![target, source]);
+                let packed = self.packed_values(ctx, &sources);
+                match self.runtime_call(
+                    ctx,
+                    crate::engine::solve::Runtime::Assign,
+                    &[target, packed],
+                )? {
+                    Some(result) => result,
+                    None => {
+                        for source in sources {
+                            self.intrinsic_void(ctx, Intrinsic::JsonAssign, vec![target, source]);
+                        }
+                        target
+                    }
                 }
-                target
             }
             Expr::Number(value) => self.number(ctx, *value),
             Expr::Integer(value) => self.number(ctx, *value as f64),
@@ -342,6 +352,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::Compare {
                 op, left, right, ..
             } => self.comparison(ctx, op, left, right)?,
+            Expr::IsUndefinedOrBareNan(value) => {
+                let value = self.expression(ctx, value)?;
+                self.is_undefined(ctx, value)?
+            }
             Expr::Logical {
                 op, left, right, ..
             } => self.logical(ctx, op, left, right, expected)?,
