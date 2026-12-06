@@ -19,9 +19,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let element = match args {
                     [Expr::Array(items, _)] if items.is_empty() => Ty::VOID,
                     [_] if source == Ty::BOTTOM => return Ok(Ty::BOTTOM),
-                    [_] => {
-                        builtins::iterated_element(self.ctx, self.types, source).unwrap_or(Ty::OPEN)
-                    }
+                    [_] => self.iterated_element_of(s.inst, source).unwrap_or(Ty::OPEN),
                     _ => Ty::OPEN,
                 };
                 let value = self.awaited_type(s.inst, element);

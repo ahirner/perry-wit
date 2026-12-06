@@ -9,6 +9,8 @@ pub(super) enum Fact {
     Dynamic(TemplateId),
     /// The class constructor itself escaped as a dynamic value.
     EscapedConstructor(ClassId),
+    /// An iterator protocol entry (`Symbol.iterator` or prototype) may be mutated or deleted.
+    MutatesIterator,
 }
 
 impl Fact {
@@ -18,6 +20,7 @@ impl Fact {
             Self::Storage(id) => (1, id.index()),
             Self::Dynamic(id) => (2, id.index()),
             Self::EscapedConstructor(id) => (3, id.0 as usize),
+            Self::MutatesIterator => (4, 0),
         }
     }
 }
@@ -26,7 +29,7 @@ impl Fact {
 pub(super) struct Facts {
     values: IdxVec<LocId, Ty>,
     parents: IdxVec<LocId, LocId>,
-    pub(super) dirty: [BitSet; 4],
+    pub(super) dirty: [BitSet; 5],
     pub(super) escaping: BitSet,
     pub(super) boxed_locals: BitSet,
     pub(super) dynamic: BitSet,
@@ -218,7 +221,7 @@ impl Index<LocId> for Facts {
 #[derive(Default)]
 pub(super) struct Subscriptions {
     pub(super) inputs: IdxVec<InstanceId, Vec<Fact>>,
-    readers: [Vec<Vec<InstanceId>>; 4],
+    readers: [Vec<Vec<InstanceId>>; 5],
 }
 
 impl Subscriptions {
@@ -248,7 +251,7 @@ impl Subscriptions {
 
     pub(super) fn affected<'a>(
         &'a self,
-        dirty: &'a [BitSet; 4],
+        dirty: &'a [BitSet; 5],
     ) -> impl Iterator<Item = InstanceId> + 'a {
         dirty
             .iter()

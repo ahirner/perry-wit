@@ -291,15 +291,36 @@ pub(crate) fn analyze(
             self.in_runtime = prev;
         }
         fn visit_mut_expr(&mut self, expr: &mut ast::Expr) {
-            if !self.in_runtime
-                && let ast::Expr::Member(member) = expr
-                && let ast::MemberProp::Ident(id) = &member.prop
-                && matches!(
-                    id.sym.as_ref(),
-                    "iterator" | "setPrototypeOf" | "defineProperty" | "defineProperties"
-                )
-            {
-                self.analysis.mutates_iterator = true;
+            if !self.in_runtime {
+                let mutates = match expr {
+                    ast::Expr::Ident(id) => matches!(id.sym.as_ref(), "Symbol" | "Reflect"),
+                    ast::Expr::Unary(unary) => unary.op == ast::UnaryOp::Delete,
+                    ast::Expr::Member(member) => {
+                        let name = match &member.prop {
+                            ast::MemberProp::Ident(id) => Some(id.sym.as_ref()),
+                            ast::MemberProp::Computed(c) => match c.expr.as_ref() {
+                                ast::Expr::Lit(ast::Lit::Str(s)) => s.value.as_str(),
+                                _ => None,
+                            },
+                            ast::MemberProp::PrivateName(_) => None,
+                        };
+                        matches!(
+                            name,
+                            Some(
+                                "iterator"
+                                    | "setPrototypeOf"
+                                    | "defineProperty"
+                                    | "defineProperties"
+                                    | "getOwnPropertySymbols"
+                                    | "ownKeys"
+                            )
+                        )
+                    }
+                    _ => false,
+                };
+                if mutates {
+                    self.analysis.mutates_iterator = true;
+                }
             }
             expr.visit_mut_children_with(self);
             self.locations.bind_expression(expr);

@@ -48,7 +48,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         let convert = perry_mir::typed::<ArrayType>(ctx, val_ty).is_some_and(|a| {
             element.is_some_and(|ty| ty.deref(ctx).is::<JsonType>() && a.deref(ctx).element() != ty)
         });
-        if val_ty.deref(ctx).is::<JsonType>() || self.shapes.iterable_record(ctx, val_ty) || convert
+        if val_ty.deref(ctx).is::<JsonType>()
+            || self.shapes.iterable_record(ctx, val_ty)
+            || convert
+            || (self.shapes.specialization.mutates_iterator
+                && perry_mir::typed::<ArrayType>(ctx, val_ty).is_some())
         {
             let val = self.defined(ctx, val)?;
             let input = self.iterable_input(ctx, val)?;

@@ -41,39 +41,56 @@ pub(crate) extern "C" fn std_json_install_to_string_tag(symbol: Json) {
     TO_STRING_TAG.store(symbol, Relaxed);
 }
 
+#[cfg(feature = "own-array-elements")]
+#[inline(always)]
+fn prototype_tag_intact(_value: Json, _name: &[u8]) -> bool {
+    true
+}
+
+#[cfg(not(feature = "own-array-elements"))]
+fn prototype_tag_intact(value: Json, name: &[u8]) -> bool {
+    let storage = property_storage(value, false);
+    if storage.is_null() || unsafe { pointer(storage, PROTOTYPE_OFFSET) }.is_null() {
+        return true;
+    }
+    let expected = builtin_prototype(name);
+    !expected.is_null() && ancestors(value).skip(1).any(|proto| proto == expected)
+}
+
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_object_to_string(value: Json) -> *mut u8 {
-    let custom: Option<*mut u8> = if !value.is_null() && is_object(value) {
+    let (custom, shadowed): (Option<*mut u8>, bool) = if !value.is_null() && is_object(value) {
         #[cfg(not(feature = "own-array-elements"))]
         {
             let sym = TO_STRING_TAG.load(Relaxed);
             if !sym.is_null() {
                 let name = Name::from(Key::Symbol(unsafe { word(sym, 8) }));
-                let mut found = None;
+                let mut found = (None, false);
                 for holder in ancestors(value) {
                     let storage = property_storage(holder, false);
                     if let Some(member) = own(storage, name) {
                         let entry = Entry::member(storage, member);
-                        if entry.attributes & ACCESSOR == 0 {
+                        let val = if entry.attributes & ACCESSOR == 0 {
                             let tag_val = entry.value();
-                            if tag(tag_val) == STRING {
-                                found = Some(tag_val);
-                            }
-                        }
+                            (tag(tag_val) == STRING).then_some(tag_val)
+                        } else {
+                            None
+                        };
+                        found = (val, true);
                         break;
                     }
                 }
                 found
             } else {
-                None
+                (None, false)
             }
         }
         #[cfg(feature = "own-array-elements")]
         {
-            None
+            (None, false)
         }
     } else {
-        None
+        (None, false)
     };
     let tag_bytes = if let Some(tag_val) = custom {
         string_bytes(tag_val)
@@ -82,7 +99,31 @@ pub(crate) extern "C" fn std_json_object_to_string(value: Json) -> *mut u8 {
     } else if tag(value) == NULL {
         b"Null".as_slice()
     } else {
-        brand(value)
+        let name = brand(value);
+        // ES6+ views/collections derive their `Object.prototype.toString` tag from their
+        // prototype's `Symbol.toStringTag`, so removing/replacing their prototype or shadowing
+        // `Symbol.toStringTag` with a non-string yields "Object".
+        let proto_name = unsafe {
+            if word(value, 0) == VIEW {
+                match word(pointer(value, 12), 0) {
+                    descriptor::JSON_BYTES => Some(b"%TypedArray%".as_slice()),
+                    descriptor::JSON_BUFFER
+                    | descriptor::JSON_DATA_VIEW
+                    | descriptor::JSON_MAP
+                    | descriptor::JSON_SET => Some(name),
+                    _ => None,
+                }
+            } else {
+                None
+            }
+        };
+        if let Some(proto_name) = proto_name
+            && (shadowed || !prototype_tag_intact(value, proto_name))
+        {
+            b"Object".as_slice()
+        } else {
+            name
+        }
     };
     if custom.is_none() && tag_bytes == b"Object" {
         return from_static(static_text!("[object Object]"));

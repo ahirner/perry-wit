@@ -311,7 +311,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .symbol(self.decls, expr)
                     .and_then(|s| s.class_id())
                 {
-                    if self.is_constructor_escaped(cid, s.inst) {
+                    let tid = self.index.static_method(cid, method);
+                    if self.is_constructor_escaped(cid, s.inst)
+                        || tid.is_some_and(|tid| self.index.view(tid).uses_this)
+                    {
                         self.facts.escape_constructor(self.index, cid);
                         self.construct_class(cid, &[], Vec::new(), byte_offset, Some(s.inst))?;
                         self.read_builtins(s.inst, |key| key.named(method));
@@ -326,7 +329,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.record_site(s.inst, expr, SiteResolution::Call(target));
                         return Ok(Ty::DYNAMIC);
                     }
-                    if let Some(tid) = self.index.static_method(cid, method) {
+                    if let Some(tid) = tid {
                         return self.class_call(s.inst, call, tid, None, &arg_tys);
                     }
                 }
@@ -744,9 +747,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let ty = self.resolve_cell_read(s.inst, ty);
                 match self.types.kind(ty) {
                     TyKind::Tuple(span) => expanded.extend_from_slice(self.types.ty_slice(span)),
-                    _ => expanded.push(
-                        builtins::iterated_element(self.ctx, self.types, ty).unwrap_or(Ty::OPEN),
-                    ),
+                    _ => expanded.push(self.iterated_element_of(s.inst, ty).unwrap_or(Ty::OPEN)),
                 }
             } else {
                 expanded.push(ty);

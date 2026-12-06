@@ -943,12 +943,20 @@ impl<'s> FunctionBuilder<'s, '_> {
         let Expr::Array(items, _) = inputs else {
             let array = self.expression(ctx, inputs)?;
             let element = self.array_element(ctx, array)?;
-            if !self.shapes.specialization.sparse_arrays && element.deref(ctx).is::<PromiseType>() {
+            let mutates = self.shapes.specialization.mutates_iterator;
+            if !self.shapes.specialization.sparse_arrays
+                && !mutates
+                && element.deref(ctx).is::<PromiseType>()
+            {
                 return Ok(array);
             }
-            let input = Input::Array(array, Holes::Dense);
+            let (input, target) = if mutates {
+                (self.iterable_input(ctx, array)?, JsonType::get(ctx).into())
+            } else {
+                (Input::Array(array, Holes::Dense), element)
+            };
             return self.collect_items(ctx, input, |b, ctx, item, _, _| {
-                let item = b.fit(ctx, item, element)?;
+                let item = b.fit(ctx, item, target)?;
                 Ok(ArrayOutput::Item(b.as_promise_value(ctx, item)?))
             });
         };

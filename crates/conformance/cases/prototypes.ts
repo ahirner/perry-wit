@@ -547,6 +547,28 @@ class Scale {
     return() { elideCloses++; return {}; },
   });
   const [,] = elideIter;
+  class BaseThis {
+    static n = 7;
+    static get(): number { return this.n; }
+  }
+  class ChildThis extends BaseThis {
+    static n = 9;
+  }
+  const dvEnum = new DataView(new ArrayBuffer(4));
+  Object.defineProperty(dvEnum, "foo", { value: 7, enumerable: true });
+  const bytesNoProto: any = new Uint8Array([5, 6]);
+  const tagBefore = Object.prototype.toString.call(bytesNoProto);
+  Object.setPrototypeOf(bytesNoProto, null);
+  const tagAfter = Object.prototype.toString.call(bytesNoProto);
+  const iterNums = [1, 2];
+  const arrProto: any = Object.getPrototypeOf(iterNums);
+  const origArrIter = arrProto[Symbol.iterator];
+  arrProto[Symbol["iterator"]] = function* () { yield "nine"; };
+  let yieldedType = "";
+  for (const item of iterNums) { yieldedType = typeof item; break; }
+  const spreadRes = [...iterNums].join(",");
+  const fromRes = Array.from(iterNums).join(",");
+  arrProto[Symbol.iterator] = origArrIter;
   console.log("function-name",
     declared.name, declared.length, expr.name, anon.name,
     NamedClass.name, NamedClass.make.name, NamedClass.prototype.run.name,
@@ -560,5 +582,7 @@ class Scale {
     genClosed.join(","), firstOnly, bodyErrMsg + ":" + closeGetterCount, JSON.stringify(borrowedNext),
     Object.prototype.toString.call(tagged), byteIdx["0"], typeof byteIdx[symKey],
     readerInst[readKey](), readerInst[7](), directInherited, aliasInherited, afterCtorWrite,
-    staticFieldVal, delOk + ":" + afterDel, elideSteps + ":" + elideCloses);
+    staticFieldVal, delOk + ":" + afterDel, elideSteps + ":" + elideCloses,
+    ChildThis.get(), Object.keys(dvEnum).join(",") + ":" + JSON.stringify(dvEnum),
+    tagBefore + ":" + tagAfter, yieldedType + ":" + spreadRes + ":" + fromRes);
 }

@@ -66,7 +66,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         };
         let ty = self.eval_expr(s, value)?;
-        self.write_member(receiver, key_type, ty)?;
+        self.write_member(s.inst, receiver, key_type, ty)?;
         // A class value is its constructor object, which holds the static members.
         let constructor = self
             .types
@@ -288,8 +288,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let [key, value] = pair.as_slice()
                 {
                     parameters = [self.eval_expr(s, key)?, self.eval_expr(s, value)?];
-                } else if let Some(elem) = builtins::iterated_element(self.ctx, self.types, source)
-                {
+                } else if let Some(elem) = self.iterated_element_of(s.inst, source) {
                     match self.types.kind(elem) {
                         TyKind::Array(value) => parameters.fill(value),
                         TyKind::Tuple(span) if let [key, value] = self.types.ty_slice(span) => {
@@ -298,7 +297,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         _ => {}
                     }
                 }
-            } else if let Some(elem) = builtins::iterated_element(self.ctx, self.types, source) {
+            } else if let Some(elem) = self.iterated_element_of(s.inst, source) {
                 parameters[0] = elem;
             }
         }
@@ -693,16 +692,56 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// `receiver[key] = value`. A key that is not an index can name a conversion method.
     /// Writing a symbol key (such as `Symbol.iterator = null`) can also disable iteration even
     /// without a boxed guest function.
-    pub(super) fn write_member(&mut self, receiver: Ty, key: Ty, value: Ty) -> Result<()> {
+    pub(super) fn write_member(
+        &mut self,
+        reader: InstanceId,
+        receiver: Ty,
+        key: Ty,
+        value: Ty,
+    ) -> Result<()> {
         self.write_cell_indexed(receiver, key, value);
         if self.is_index(key) {
             return Ok(());
         }
-        if key == Ty::SYMBOL {
-            self.facts.mutates_iterator = true;
-            self.request_runtime()?;
+        if !self.reads_enumerable_keys(reader)
+            && self.types.alternatives(&key).iter().any(|&a| {
+                matches!(
+                    self.types.kind(a),
+                    TyKind::Symbol | TyKind::Dynamic | TyKind::Open
+                )
+            })
+        {
+            self.mark_mutates_iterator()?;
         }
         self.place(value)
+    }
+
+    pub(super) fn eval_object_values(
+        &mut self,
+        s: &mut EvalState<'h>,
+        object: &'h Expr,
+        entries: bool,
+    ) -> Result<Ty> {
+        let obj_ty = self.eval_expr(s, object)?;
+        if obj_ty == Ty::BOTTOM {
+            return Ok(Ty::BOTTOM);
+        }
+        let obj_ty = self.resolve_cell_read(s.inst, obj_ty);
+        let stripped = self.types.strip_nullish(obj_ty).0;
+        let pair = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+            .dictionary(stripped)
+            .or_else(|| {
+                (stripped == self.types.named(self.ctx, "DataView"))
+                    .then_some((Ty::STRING, Ty::DYNAMIC))
+            });
+        Ok(pair.map_or(Ty::OPEN, |(k, v)| {
+            let elem = if entries {
+                self.types.tuple(&[k, v])
+            } else {
+                v
+            };
+            self.types.array(elem)
+        }))
     }
 
     /// `Object.fromEntries(entries)`: a `Record<string, V>` for an array of `[key, V]` pairs.
@@ -755,7 +794,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some((object, key)) = hir_compat::member(target) {
             let obj_ty = self.eval_expr(s, object)?;
             if let hir_compat::MemberKey::Computed(index, _) = key {
-                self.eval_expr(s, index)?;
+                let idx_ty = self.eval_expr(s, index)?;
+                if !self.reads_enumerable_keys(s.inst)
+                    && (matches!(index, Expr::WellKnownSymbol(_))
+                        || self.types.alternatives(&idx_ty).iter().any(|&a| {
+                            matches!(
+                                self.types.kind(a),
+                                TyKind::Symbol | TyKind::Dynamic | TyKind::Open
+                            )
+                        }))
+                {
+                    self.mark_mutates_iterator()?;
+                }
             }
             if self.types.alternatives(&obj_ty).iter().any(|&a| {
                 matches!(

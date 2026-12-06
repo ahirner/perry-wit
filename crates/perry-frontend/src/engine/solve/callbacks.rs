@@ -52,7 +52,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if src == Ty::BOTTOM {
                 return Ok(Some(Ty::BOTTOM));
             }
-            let elem = builtins::iterated_element(self.ctx, self.types, src).unwrap_or(Ty::OPEN);
+            let elem = self.iterated_element_of(s.inst, src).unwrap_or(Ty::OPEN);
             if elem == Ty::BOTTOM {
                 return Ok(Some(Ty::BOTTOM));
             }
@@ -96,7 +96,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let elem = if is_array_like {
                 Ty::VOID
             } else {
-                builtins::iterated_element(self.ctx, self.types, src).unwrap_or(Ty::OPEN)
+                self.iterated_element_of(s.inst, src).unwrap_or(Ty::OPEN)
             };
             return self.eval_method_callback(
                 s,

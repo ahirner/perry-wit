@@ -234,6 +234,20 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 hir_compat::MemberKey::Computed(index, offset) => {
                     let receiver = self.eval_expr(s, object)?;
+                    if let Expr::LocalGet(id) = object
+                        && self.index.locals.row(*id).is_some_and(|r| {
+                            matches!(r.iteration, Some(hir_compat::Binding::Temporary))
+                        })
+                    {
+                        let resolved = self.resolve_cell_read(s.inst, receiver);
+                        if self.type_may_be_array(resolved) {
+                            self.subscriptions.read(s.inst, Fact::MutatesIterator);
+                            if self.facts.mutates_iterator {
+                                self.eval_expr(s, index)?;
+                                return Ok(Ty::DYNAMIC);
+                            }
+                        }
+                    }
                     self.eval_index(s, expr, receiver, index, offset)
                 }
             };
@@ -765,24 +779,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Ok(Ty::OPEN)
             }
             Expr::ObjectValues(object) | Expr::ObjectEntries(object) => {
-                let obj_ty = self.eval_expr(s, object)?;
-                if obj_ty == Ty::BOTTOM {
-                    return Ok(Ty::BOTTOM);
-                }
-                let obj_ty = self.resolve_cell_read(s.inst, obj_ty);
-                let stripped = self.types.strip_nullish(obj_ty).0;
-                Ok(
-                    crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-                        .dictionary(stripped)
-                        .map_or(Ty::OPEN, |(k, v)| {
-                            let elem = if matches!(expr, Expr::ObjectEntries(_)) {
-                                self.types.tuple(&[k, v])
-                            } else {
-                                v
-                            };
-                            self.types.array(elem)
-                        }),
-                )
+                self.eval_object_values(s, object, matches!(expr, Expr::ObjectEntries(_)))
             }
             Expr::ObjectFromEntries(entries) => self.eval_from_entries(s, entries),
             Expr::CryptoRandomFillSync {
@@ -862,6 +859,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::ObjectAssign { target, sources } => {
                 if !self.reads_enumerable_keys(s.inst) {
                     self.facts.mutates_dynamic = true;
+                    self.mark_mutates_iterator()?;
                 }
                 for expr in std::iter::once(target.as_ref()).chain(sources) {
                     self.eval_coerced(s, expr, Ty::DYNAMIC)?;

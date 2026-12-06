@@ -2,6 +2,28 @@
 use super::*;
 
 impl<'h, 'a> Solver<'h, 'a> {
+    /// Marks that an iterator protocol entry (`Symbol.iterator` or prototype) may be mutated or
+    /// deleted, waking all array-iteration consumers so they infer `Ty::DYNAMIC` elements.
+    pub(super) fn mark_mutates_iterator(&mut self) -> Result<()> {
+        if !self.facts.mutates_iterator {
+            self.facts.mutates_iterator = true;
+            self.facts.mark(Fact::MutatesIterator);
+        }
+        self.request_runtime()
+    }
+
+    /// The element type produced by iterating `ty` in `reader`. When an array iterator may have
+    /// been replaced or deleted, array sources yield `Ty::DYNAMIC`.
+    pub(super) fn iterated_element_of(&mut self, reader: InstanceId, ty: Ty) -> Option<Ty> {
+        if self.type_may_be_array(ty) {
+            self.subscriptions.read(reader, Fact::MutatesIterator);
+            if self.facts.mutates_iterator {
+                return Some(Ty::DYNAMIC);
+            }
+        }
+        builtins::iterated_element(self.ctx, self.types, ty)
+    }
+
     /// Records that a property read or write touches function `name` or `length` metadata.
     pub(super) fn note_function_meta_name(&mut self, property: &str) {
         if property == "name" {
@@ -228,8 +250,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if op == JsonSetPrototype {
             // Mutating an object's prototype can replace or remove `Symbol.iterator`.
-            self.facts.mutates_iterator = true;
-            self.request_runtime()?;
+            self.mark_mutates_iterator()?;
         }
         if matches!(op, JsonDefineProperty | JsonDefineProperties)
             && !self.reads_enumerable_keys(reader)
@@ -244,8 +265,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 None => true,
             };
             if symbol_key {
-                self.facts.mutates_iterator = true;
-                self.request_runtime()?;
+                self.mark_mutates_iterator()?;
             }
         }
         if matches!(

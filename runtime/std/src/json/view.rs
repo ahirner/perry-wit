@@ -557,8 +557,8 @@ pub(super) unsafe fn key_graph(value: Json) -> *mut u8 {
         let count = word(schema, 4);
         match word(schema, 0) {
             d::RECORD => order::order_graph(origin, field_table(schema, count), count),
-            // SAFETY: a byte view's origin is a live `Bytes`.
-            d::JSON_BYTES => (*origin.cast::<perry_rt_sys::Bytes>()).properties,
+            // SAFETY: a byte view or DataView origin is a live `Bytes`.
+            d::JSON_BYTES | d::JSON_DATA_VIEW => (*origin.cast::<perry_rt_sys::Bytes>()).properties,
             d::JSON_DICTIONARY => dictionary_graph(origin, node(count), false),
             d::JSON_VARIANT => {
                 let Some(case) = variant_case(origin, schema) else {

@@ -250,7 +250,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if spread {
             self.share_element_layouts(&[target, ty]);
             let source = self.resolve_cell_read(inst, ty);
-            if let Some(element) = builtins::iterated_element(self.ctx, self.types, source) {
+            if let Some(element) = self.iterated_element_of(inst, source) {
                 self.push_into_cells(target, &[element]);
             }
         } else {
@@ -458,7 +458,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let item = if ty == Ty::BOTTOM {
                         ty
                     } else {
-                        builtins::iterated_element(self.ctx, self.types, ty).unwrap_or(Ty::OPEN)
+                        self.iterated_element_of(s.inst, ty).unwrap_or(Ty::OPEN)
                     };
                     self.mark_written(s.inst, lidx);
                     self.write_local_value(s, lidx, item)?;
