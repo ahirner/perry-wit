@@ -972,27 +972,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     ));
                 }
                 if let Some((op, inputs)) = builtins::hir_intrinsic(expr, false) {
-                    self.observe_reflectively(s.inst, op)?;
-                    if op == perry_mir::Intrinsic::JsonDefineProperty {
-                        let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
-                        self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
-                    }
-                    use builtins::IntrinsicInput::*;
-                    for input in inputs {
-                        match input {
-                            Dynamic(Some(operand)) => {
-                                self.eval_coerced(s, operand, Ty::DYNAMIC)?;
-                            }
-                            Number(e)
-                            | Length(Some(e))
-                            | CoerceNumber(e)
-                            | Display(e)
-                            | Required(e, ..) => {
-                                self.eval_expr(s, e)?;
-                            }
-                            Literal(_) | Dynamic(None) | Length(None) => {}
-                        }
-                    }
+                    self.eval_intrinsic(s, expr, op, inputs)?;
                 } else {
                     self.eval_children(s, expr, None)?;
                 }

@@ -425,3 +425,8 @@ class Stamp {
   console.log("stringify-order", redacted, returned, JSON.stringify([shared, shared]), JSON.stringify(record),
     JSON.stringify(aliased.item), JSON.stringify({ toJSON: method }));
 }
+{
+  // A replacer list reads the properties it names through the prototype chain, getters too.
+  const listed: string[] = JSON.parse('["byteLength","length"]');
+  console.log("replacer-getters", JSON.stringify(new Uint8Array(2), listed));
+}

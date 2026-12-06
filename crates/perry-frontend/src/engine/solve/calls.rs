@@ -597,7 +597,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             ..
         }) = view.kind
         {
-            self.observe_reflectively(caller, *op)?;
+            self.observe_reflectively(caller, *op, None)?;
         }
         // A boxed guest function can reach dynamic values as a getter or a method, a built-in
         // one once the program stores dynamic values where conversions look (see [Self::place]).

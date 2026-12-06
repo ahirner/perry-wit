@@ -381,7 +381,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let receiver = self.types.strip_nullish(obj_ty).0;
         if receiver == Ty::DYNAMIC {
-            self.read_key(s.inst, idx_ty);
+            self.read_key(s.inst, index, idx_ty);
         }
         if self.boxed_members(receiver)
             || receiver == Ty::OPEN && self.dict_cell(obj_def)
@@ -525,17 +525,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let bytes_union = matches!(self.types.kind(stripped), TyKind::Union(span) if self.types.ty_slice(span).iter().any(|&member| matches!(self.types.kind(member), TyKind::Named(name) if name.get(self.ctx) == "Uint8Array")));
         if stripped == Ty::DYNAMIC {
-            self.read_builtins(inst, |view| view.name == property);
+            self.read_builtins(inst, |builtin| builtin.key.named(property));
         } else if bytes_union
             && self.index.builtins().any(|template| {
-                let view = self.index.view(template);
-                view.name == property
-                    && matches!(view.kind, TemplateKind::Builtin(b) if matches!(b.key, crate::engine::boundary::BuiltinKey::Getter(_)))
+                matches!(self.index.view(template).kind, TemplateKind::Builtin(b) if matches!(b.key, BuiltinKey::Getter(name) if name == property))
             })
         {
             // A byte view in a union reads its getters through the dispatcher.
             self.facts.homes.insert(Homes::of(&[Home::TypedArrayPrototype]));
-            self.read_builtins(inst, |view| view.name == property);
+            self.read_builtins(inst, |builtin| builtin.key.named(property));
             let dispatch = self.boxed_dispatcher(site.byte_offset().unwrap_or_default());
             self.record_site(inst, site, SiteResolution::DynamicMember(Some(dispatch)));
         }
@@ -575,30 +573,57 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     /// Records that `reader` reads, from a dynamic value, each built-in function that `read`
-    /// selects: the one a property name names, or any for a computed key.
-    pub(super) fn read_builtins(
-        &mut self,
-        reader: InstanceId,
-        read: impl Fn(&crate::engine::boundary::TemplateView<'_>) -> bool,
-    ) {
+    /// selects: the one a property name names, or those a computed key can name.
+    pub(super) fn read_builtins(&mut self, reader: InstanceId, read: impl Fn(&Builtin) -> bool) {
         for (template, first) in self.index.builtins().zip(&mut self.builtin_readers) {
-            if first.is_none() && read(self.index.view(template)) {
+            if let TemplateKind::Builtin(builtin) = self.index.view(template).kind
+                && first.is_none()
+                && read(builtin)
+            {
                 *first = Some(reader);
             }
         }
     }
 
-    /// Records that `reader` reads the built-in function a key of type `key` names: none for a
-    /// number, the one a string literal names, and any for another key.
-    fn read_key(&mut self, reader: InstanceId, key: Ty) {
-        match self.types.kind(key) {
-            _ if self.is_index(key) => {}
-            TyKind::Literal(name) => {
-                let name = name.get(self.ctx);
-                self.read_builtins(reader, |view| view.name == name.as_str());
-            }
-            _ => self.read_builtins(reader, |_| true),
+    /// Records that `reader` reads the built-in functions the computed key `index` of type `key`
+    /// can name: the row of a well-known symbol, none for an index, the names of a string literal
+    /// or a union of them, every symbol row for another symbol, and any for another key.
+    ///
+    /// Another key read in `runtime.ts` names none: the module reads such keys only from
+    /// enumerable own properties and replacer lists. A built-in is installed non-enumerable and
+    /// becomes enumerable only through a definition, which reads the key it names
+    /// ([Self::observe_reflectively]), and `JSON.stringify` reads the names of its replacer list
+    /// where it is called.
+    pub(super) fn read_key(&mut self, reader: InstanceId, index: &Expr, key: Ty) {
+        if let Expr::WellKnownSymbol(symbol) = index {
+            return self.read_builtins(reader, |builtin| builtin.key == BuiltinKey::Symbol(symbol));
         }
+        if self.is_index(key) {
+            return;
+        }
+        let names: Option<Vec<String>> = (self.types.alternatives(&key).iter())
+            .map(|&alternative| match self.types.kind(alternative) {
+                TyKind::Literal(name) => Some(name.get(self.ctx).to_string()),
+                _ => None,
+            })
+            .collect();
+        if let Some(names) = names {
+            self.read_builtins(reader, |builtin| {
+                names.iter().any(|name| builtin.key.named(name))
+            });
+        } else if key == Ty::SYMBOL {
+            self.read_builtins(reader, |builtin| {
+                matches!(builtin.key, BuiltinKey::Symbol(_))
+            });
+        } else if !self.reads_enumerable_keys(reader) {
+            self.read_builtins(reader, |_| true);
+        }
+    }
+
+    /// Whether `reader` is a `runtime.ts` function, which reads computed keys and key lists only
+    /// for enumerable own properties and replacer lists (see [Self::read_key]).
+    fn reads_enumerable_keys(&self, reader: InstanceId) -> bool {
+        crate::modules::in_runtime(&self.index.view(self.instances[reader].template).name)
     }
 
     fn is_index(&self, key: Ty) -> bool {
@@ -653,8 +678,8 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Ty> {
         let object = self.eval_expr(s, object)?;
         self.reach_homes(object);
-        let key = self.eval_expr(s, key)?;
-        self.read_key(s.inst, key);
+        let key_ty = self.eval_expr(s, key)?;
+        self.read_key(s.inst, key, key_ty);
         Ok(Ty::BOOLEAN)
     }
 
@@ -680,33 +705,105 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// functions: the iteration protocol calls a generator's methods without naming them.
     pub(super) fn read_home(&mut self, reader: InstanceId, home: Home) {
         self.facts.homes.insert(Homes::of(&[home]));
-        self.read_builtins(
-            reader,
-            |view| matches!(view.kind, TemplateKind::Builtin(b) if b.home == home),
-        );
+        self.read_builtins(reader, |builtin| builtin.home == home);
     }
 
-    /// A property descriptor carries the value of any property, and a key list or a key test of
-    /// any key shows which built-in functions are installed, so `op` reads every name. An
-    /// installed descriptor or prototype stores any value where conversions look.
+    /// The operands of the intrinsic `op` that `expr` lowers to, in order, and what it observes.
+    pub(super) fn eval_intrinsic(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        op: perry_mir::Intrinsic,
+        inputs: impl Iterator<Item = builtins::IntrinsicInput<'h>>,
+    ) -> Result<()> {
+        if op == perry_mir::Intrinsic::JsonDefineProperty {
+            let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
+            self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
+        }
+        use builtins::IntrinsicInput::*;
+        let mut operands = Vec::new();
+        for input in inputs {
+            match input {
+                Dynamic(Some(operand)) => {
+                    operands.push((operand, self.eval_coerced(s, operand, Ty::DYNAMIC)?));
+                }
+                Number(e) | Length(Some(e)) | CoerceNumber(e) | Display(e) | Required(e, ..) => {
+                    self.eval_expr(s, e)?;
+                }
+                Literal(_) | Dynamic(None) | Length(None) => {}
+            }
+        }
+        self.observe_reflectively(s.inst, op, Some(&operands))
+    }
+
+    /// The built-in functions `op` observes. `operands` are its evaluated operands, or `None`
+    /// when a boxed built-in function calls it with any. A descriptor of a key carries the value
+    /// of the property it names, a key test shows whether it is installed, and a definition of a
+    /// key keeps the attributes it omits, so each reads its key as a computed read does; a
+    /// definition of several reads the names its properties object holds. Own key lists show
+    /// the installed names, symbols, or both. An installed descriptor or prototype stores any
+    /// value where conversions look.
     pub(super) fn observe_reflectively(
         &mut self,
         reader: InstanceId,
         op: perry_mir::Intrinsic,
+        operands: Option<&[(&Expr, Ty)]>,
     ) -> Result<()> {
         use perry_mir::Intrinsic::{
             JsonCreate, JsonDefineProperties, JsonDefineProperty, JsonDescriptor, JsonDescriptors,
             JsonHasProperty, JsonNames, JsonOwnKeys, JsonSetPrototype, JsonSymbols,
         };
+        let second = operands.map(|operands| operands.get(1).copied());
+        let lists = !self.reads_enumerable_keys(reader);
         match op {
-            JsonDescriptor | JsonDescriptors | JsonOwnKeys | JsonNames | JsonSymbols
-            | JsonHasProperty => self.read_builtins(reader, |_| true),
-            JsonDefineProperty | JsonDefineProperties | JsonCreate | JsonSetPrototype => {
-                self.place(Ty::DYNAMIC)?;
+            JsonDescriptor | JsonHasProperty | JsonDefineProperty => match second.flatten() {
+                Some((index, key)) => self.read_key(reader, index, key),
+                None => self.read_builtins(reader, |_| true),
+            },
+            JsonDefineProperties | JsonCreate => match second {
+                Some(None) => {}
+                Some(Some((_, properties))) => self.read_fields(reader, properties),
+                None => self.read_builtins(reader, |_| true),
+            },
+            JsonNames if lists => {
+                self.read_builtins(reader, |builtin| {
+                    !matches!(builtin.key, BuiltinKey::Symbol(_))
+                });
             }
+            JsonSymbols if lists => {
+                self.read_builtins(reader, |builtin| {
+                    matches!(builtin.key, BuiltinKey::Symbol(_))
+                });
+            }
+            JsonOwnKeys | JsonDescriptors if lists => self.read_builtins(reader, |_| true),
             _ => {}
         }
+        if matches!(
+            op,
+            JsonDefineProperty | JsonDefineProperties | JsonCreate | JsonSetPrototype
+        ) {
+            self.place(Ty::DYNAMIC)?;
+        }
         Ok(())
+    }
+
+    /// Records that `reader` reads the built-in functions the field names of `object` name, or
+    /// any when its fields are not known.
+    fn read_fields(&mut self, reader: InstanceId, object: Ty) {
+        let stripped = self.types.strip_nullish(object).0;
+        match self.object_props_of(stripped) {
+            Some(props) => {
+                let names: Vec<String> = props
+                    .iter()
+                    .map(|prop| self.types.name_str(prop.name).to_string())
+                    .collect();
+                self.read_builtins(reader, |builtin| {
+                    names.iter().any(|name| builtin.key.named(name))
+                });
+            }
+            None if self.reads_enumerable_keys(reader) => {}
+            None => self.read_builtins(reader, |_| true),
+        }
     }
 
     /// `value instanceof C`: lowering tests a built-in class by its name and reads the binding

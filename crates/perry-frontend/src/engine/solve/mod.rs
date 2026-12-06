@@ -16,7 +16,9 @@ mod promises;
 mod runtime;
 mod writes;
 use super::BitSet;
-use super::boundary::{GenericOwner, Home, Homes, LocalFlags, ModuleIndex, TemplateKind};
+use super::boundary::{
+    Builtin, BuiltinKey, GenericOwner, Home, Homes, LocalFlags, ModuleIndex, TemplateKind,
+};
 use super::builtins::{self, MethodResultArgs};
 use super::types::{
     ActivationSpan, BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatchArmSpan,

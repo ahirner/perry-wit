@@ -367,3 +367,11 @@ console.log("byte-subclass", pair instanceof Uint8Array, pair instanceof Bytes, 
   console.log("builtin-presence", Reflect.apply(increment, null, list), increment.apply(null, list), name in number,
     Object.hasOwn(number, name), Reflect.ownKeys(number).includes(name), "toJSON" in new Date(0));
 }
+{
+  // A definition keeps the attributes it omits, so an enumerable built-in keeps its function,
+  // and Object.assign copies it.
+  const enumerableJoin: any = { join: { enumerable: true } };
+  Object.defineProperties(Array.prototype, enumerableJoin);
+  const copied: any = Object.assign({}, Array.prototype);
+  console.log("enumerable-builtin", typeof copied.join, Object.keys(copied).join(","));
+}

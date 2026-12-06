@@ -64,6 +64,11 @@ impl BuiltinKey {
             Self::Name(s) | Self::Getter(s) | Self::Symbol(s) => s,
         }
     }
+
+    /// Whether a string property key `name` selects this key.
+    pub(crate) fn named(self, name: &str) -> bool {
+        matches!(self, Self::Name(s) | Self::Getter(s) if s == name)
+    }
 }
 
 /// The object that holds a built-in function: the global object, a constructor or a prototype.

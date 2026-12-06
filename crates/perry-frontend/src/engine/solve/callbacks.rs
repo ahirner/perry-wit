@@ -34,8 +34,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Expr::JsonStringifyFull(_, replacer, space) = expr {
                 self.eval_expr(s, space)?;
                 if !matches!(replacer.as_ref(), Expr::Null | Expr::Undefined) {
-                    // The runtime module applies the replacer, a dynamic value to it.
-                    self.eval_coerced(s, replacer, Ty::DYNAMIC)?;
+                    // The runtime module applies the replacer, a dynamic value to it. A replacer
+                    // list names the properties the serializer reads, inherited getters too.
+                    let list = self.eval_coerced(s, replacer, Ty::DYNAMIC)?;
+                    if !self.types.has_func(list) {
+                        let names = builtins::iterated_element(self.ctx, self.types, list)
+                            .unwrap_or(Ty::DYNAMIC);
+                        self.read_key(s.inst, replacer, names);
+                    }
                     self.request_runtime()?;
                 }
             }
