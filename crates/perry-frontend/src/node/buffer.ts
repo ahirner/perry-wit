@@ -229,7 +229,7 @@ function arrayLike(value: any): Uint8Array {
   if (length <= 0) {
     return new Uint8Array(0);
   }
-  if (!(length < 4096) || value instanceof Uint8Array) {
+  if (!(length < Buffer.poolSize >>> 1) || value instanceof Uint8Array) {
     return new Uint8Array(value);
   }
   const bytes = new Uint8Array(Math.trunc(length));
@@ -410,6 +410,9 @@ function fillBytes(view: Uint8Array, value: any, encoding: any): void {
 }
 
 export class Buffer extends Uint8Array {
+  /** The size of Node's preallocated pool, which `Buffer.from` reads on each call. */
+  static poolSize = 65536;
+
   /** The deprecated constructor: `Buffer.alloc(size)` for a number, else `Buffer.from(value)`. */
   constructor(value: any, encoding?: string) {
     if (typeof value === "number") {

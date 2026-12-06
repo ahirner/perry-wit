@@ -353,6 +353,7 @@ macro_rules! intrinsic_catalog {
                 JsonGenerator = "std_json_generator" [JsonGenerator = "json_generator" (WeakCollection, Json) -> (Json), Effectful, Conservative;];
                 JsonArrayPush = "std_json_array_push" [JsonArrayPush = "json_array_push" (Json, JsonArray) -> (Number), Throws, Conservative;];
                 JsonArrayJoin = "std_json_array_join" [JsonArrayJoin = "json_array_join" (Json, Json) -> (String), Throws, Conservative;];
+                JsonArgumentList = "std_json_argument_list" [JsonArgumentList = "json_argument_list" (Json, Json) -> (JsonArray), Throws, Conservative;];
                 JsonIterationBound = "std_json_iteration_bound" [JsonIterationBound = "json_iteration_bound" (Json, Bool) -> (Number), Throws, Conservative;];
                 JsonIteratorNext = "std_json_iterator_next" [JsonIteratorNext = "json_iterator_next" (Json, Number, JsonArray, Number) -> (Number), Throws, Conservative;];
                 StdJsonObject = "std_json_object" [JsonObject = "json_object" () -> (Json), Effectful, Atomic;];

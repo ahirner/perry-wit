@@ -21,7 +21,8 @@ pub(crate) enum Runtime {
     Stringify,
     /// `bytes(source, offset, length)`, `new Uint8Array`.
     Bytes,
-    /// `argumentList(list)`, CreateListFromArrayLike.
+    /// `argumentList(target, list)`, the callable check and CreateListFromArrayLike of
+    /// `Function.prototype.apply`.
     ArgumentList,
 }
 
@@ -49,7 +50,7 @@ impl Runtime {
             Self::Assign => ("assign", 2),
             Self::Stringify => ("stringify", 2),
             Self::Bytes => ("bytes", 3),
-            Self::ArgumentList => ("argumentList", 1),
+            Self::ArgumentList => ("argumentList", 2),
         }
     }
 }

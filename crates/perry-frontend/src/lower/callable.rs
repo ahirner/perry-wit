@@ -285,17 +285,20 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.packed_values(ctx, &values)
         } else {
             let list = self.dynamic_operand(ctx, args)?;
-            self.argument_list(ctx, list)?
+            self.argument_list(ctx, callee, list)?
         };
         self.dispatch_packed(ctx, callee, Some(receiver), packed, false)
     }
 
-    /// CreateListFromArrayLike of a dynamic `list`, which the runtime module reads through
-    /// getters. A program without function values has nothing to call, and needs an array.
-    fn argument_list(&mut self, ctx: &mut Context, list: Value) -> Result<Value> {
-        let list = self
-            .runtime_call(ctx, Runtime::ArgumentList, &[list])?
-            .unwrap_or(list);
+    /// The arguments `Function.prototype.apply` passes to `callee` from a dynamic `list`: a
+    /// `callee` that is not callable throws before the list is read. The runtime module reads
+    /// the list through getters and conversion methods; a program without it has none, and
+    /// `std_json_argument_list` reads the list.
+    fn argument_list(&mut self, ctx: &mut Context, callee: Value, list: Value) -> Result<Value> {
+        let list = match self.runtime_call(ctx, Runtime::ArgumentList, &[callee, list])? {
+            Some(list) => list,
+            None => self.intrinsic(ctx, Intrinsic::JsonArgumentList, vec![callee, list]),
+        };
         let array = ArrayType::get(ctx, JsonType::get(ctx).into()).into();
         self.fit(ctx, list, array)
     }
@@ -444,7 +447,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         array,
                         absent,
                         |b, ctx| Ok(b.packed_values(ctx, &[])),
-                        |b, ctx| b.argument_list(ctx, list),
+                        |b, ctx| b.argument_list(ctx, receiver, list),
                     )?
                 };
                 self.dispatch_packed(ctx, receiver, Some(first), args, false)?

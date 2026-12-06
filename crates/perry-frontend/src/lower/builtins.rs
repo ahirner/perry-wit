@@ -204,11 +204,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             Kind::BigInt if conversion == Intrinsic::JsonNumberCall => {
                 self.intrinsic(ctx, Intrinsic::BigIntToNumber, vec![value])
             }
+            // ToNumber of a BigInt throws Node's TypeError, which the dynamic conversion raises.
             Kind::BigInt => {
-                bail_diag!(
-                    codes::TYPE_MISMATCH,
-                    "ToNumber of a BigInt throws a TypeError"
-                )
+                let json = self.box_json(ctx, value);
+                self.intrinsic(ctx, Intrinsic::JsonToNumber, vec![json])
             }
             Kind::String => self.intrinsic(ctx, Intrinsic::StringToNumber, vec![value]),
             Kind::Number => value,

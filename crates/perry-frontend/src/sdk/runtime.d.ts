@@ -129,6 +129,7 @@ declare module "node:buffer" {
     byteLength(text: string, encoding?: string): number;
     isEncoding(encoding: unknown): boolean;
     concat(list: readonly Uint8Array[], totalLength?: number): Buffer;
+    poolSize: number;
   };
   const buffer: { Buffer: typeof Buffer };
   export default buffer;

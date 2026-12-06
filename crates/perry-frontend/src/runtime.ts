@@ -168,10 +168,14 @@ export function bytes(source: unknown, offset: unknown, length: unknown): Uint8A
 }
 
 /**
- * CreateListFromArrayLike of `list`: the arguments that `Reflect.apply` and
- * `Function.prototype.apply` pass, read through the length and element getters.
+ * The arguments that `Reflect.apply` and `Function.prototype.apply` pass to `target`: a
+ * `target` that is not callable throws before `list` is read, as the dispatcher would throw;
+ * then CreateListFromArrayLike of `list`, read through the length and element getters.
  */
-export function argumentList(list: unknown): unknown[] {
+export function argumentList(target: unknown, list: unknown): unknown[] {
+  if (typeof target !== "function") {
+    throw new TypeError("callee is not a function");
+  }
   if (!isObject(list)) {
     throw new TypeError("CreateListFromArrayLike called on non-object");
   }

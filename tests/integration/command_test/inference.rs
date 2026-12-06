@@ -320,6 +320,30 @@ console.log(number("2"), "isFinite" in number, JSON.stringify(record), Reflect.a
 "#,
             "2 true 0 7 a,b\n",
         ),
+        (
+            "array_like_apply_and_tonumber_without_function_values",
+            r#"
+const fn: any = Number;
+const args: any = JSON.parse('{"0":"7","length":1}');
+const big: any = 1n;
+let caught = "";
+try { isFinite(big); } catch (e) { caught = (e as Error).name; }
+console.log(Reflect.apply(Number, null, { 0: "7", length: 1 }), fn.apply(null, args), caught);
+"#,
+            "7 7 TypeError\n",
+        ),
+        (
+            "apply_rejects_a_target_before_reading_the_list",
+            r#"
+const target: any = JSON.parse("42");
+let reads = 0;
+const list = { get length() { reads++; throw new RangeError("length"); } };
+let name = "";
+try { Reflect.apply(target, null, list); } catch (e) { name = (e as Error).name; }
+console.log(name, reads);
+"#,
+            "TypeError 0\n",
+        ),
         ("deep_call_chain_300", chain.as_str(), "301\n"),
         ("async_dispatch", &dispatch, "600\n"),
         ("fallthrough_switch", &switch, "600 2 0\n"),

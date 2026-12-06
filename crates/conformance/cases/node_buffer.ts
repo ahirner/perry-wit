@@ -136,6 +136,14 @@ console.log("buffer-to-json-hidden", JSON.stringify(unmarked));
   const wrapped: any = { valueOf() { return "hi"; } };
   const hinted: any = { [Symbol.toPrimitive](hint: string) { return hint; } };
   const serialized: any = { type: "Buffer", data: [1, 2] };
+  // Below half of `Buffer.poolSize` an array-like is read by index, from there through its
+  // iterator.
+  const pooled: any = { 0: 7, length: 4096, [Symbol.iterator]: once(9) };
+  const short: any = { 0: 7, length: 8, [Symbol.iterator]: once(9) };
+  const indexed = Buffer.from(pooled).length;
+  Buffer.poolSize = 16;
+  const iteratedShort = Buffer.from(short).length;
+  Buffer.poolSize = 65536;
   const big: any = JSON.parse("[1]");
   big[0] = 1n;
   let thrown = "";
@@ -152,5 +160,5 @@ console.log("buffer-to-json-hidden", JSON.stringify(unmarked));
   prototype[Symbol.iterator] = original;
   console.log("buffer-source-order", Buffer.from(both).toString("hex"), new Uint8Array(both)[0],
     Buffer.from(guarded).toString("hex"), Buffer.from(wrapped).toString(), Buffer.from(hinted).toString(),
-    Buffer.from(serialized).toString("hex"), thrown, Number(big[0]), iterated.length, iterated[0]);
+    Buffer.from(serialized).toString("hex"), thrown, Number(big[0]), iterated.length, iterated[0], indexed, iteratedShort);
 }
