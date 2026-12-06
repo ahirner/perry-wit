@@ -375,3 +375,21 @@ console.log("byte-subclass", pair instanceof Uint8Array, pair instanceof Bytes, 
   const copied: any = Object.assign({}, Array.prototype);
   console.log("enumerable-builtin", typeof copied.join, Object.keys(copied).join(","));
 }
+{
+  // String.prototype, Date.prototype and byte view methods read from dynamic values call the
+  // catalog's methods, converting the receiver and arguments as Node does.
+  const text: any = JSON.parse('" Abc "');
+  const holder: any = JSON.parse("{}");
+  holder.date = new Date(86400000 * 3 + 3600000);
+  holder.bytes = new Uint8Array([1, 2, 3]);
+  const date: any = holder.date;
+  const bytes: any = holder.bytes;
+  let caught = "";
+  try { String.prototype.trim.call(null); } catch (e) { caught = (e as Error).name + ":" + (e as Error).message; }
+  console.log("dynamic-methods", text.trim().endsWith("c"), text.padStart(7, "*"), text.padEnd(7), text.at(-2),
+    text.indexOf("b"), text.slice(1, 3), text.toUpperCase(), text.repeat(2).length, text.endsWith("c", null),
+    text.includes("b", undefined), text.charAt(), text.substring(4, 1), text.lastIndexOf(" "));
+  console.log("dynamic-methods", date.getUTCDay(), date.getUTCHours(), date.toISOString(), date.getTime(),
+    date.valueOf(), JSON.stringify(date), bytes.slice(1).join(), bytes.fill(9, 2) === bytes, bytes.join(),
+    bytes.length, caught, text.trimStart.length, text.padStart.length);
+}

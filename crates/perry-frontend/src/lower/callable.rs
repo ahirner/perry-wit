@@ -1,7 +1,9 @@
 //! MIR representations and operations for finite sets of function identities.
 use super::*;
 use crate::engine::ClosureValue;
-use crate::engine::boundary::{BoxedBuiltin, BuiltinKey, Inputs, TYPED_ARRAY_CHAIN, TemplateKind};
+use crate::engine::boundary::{
+    BoxedBuiltin, Builtin, BuiltinKey, Inputs, TYPED_ARRAY_CHAIN, TemplateKind,
+};
 use crate::engine::solve::{CallTarget, OperandUse, Runtime, SiteResolution, ValueCoercion};
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, Ty, func_tag};
 
@@ -303,7 +305,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.fit(ctx, list, array)
     }
 
-    fn packed_argument(&mut self, ctx: &mut Context, packed: Value, index: f64) -> Result<Value> {
+    pub(super) fn packed_argument(
+        &mut self,
+        ctx: &mut Context,
+        packed: Value,
+        index: f64,
+    ) -> Result<Value> {
         let index = self.number(ctx, index);
         let read = ArrayGetOp::new(ctx, packed, index).to_diag(ctx)?;
         let item = self.emit_value(read, ctx);
@@ -393,15 +400,19 @@ impl<'s> FunctionBuilder<'s, '_> {
     fn boxed_builtin(
         &mut self,
         ctx: &mut Context,
-        builtin: BoxedBuiltin,
+        row: &Builtin,
         receiver: Value,
         argc: Value,
         packed: Value,
     ) -> Result<Value> {
         let array = packed.get_type(ctx);
         let first = self.packed_argument(ctx, packed, 0.0)?;
+        let builtin = row.action;
         Ok(match builtin {
             BoxedBuiltin::IteratorSelf => receiver,
+            BoxedBuiltin::Method(method) => {
+                self.boxed_method(ctx, row, method, receiver, packed)?
+            }
             BoxedBuiltin::MapArray => {
                 let this = self.packed_argument(ctx, packed, 1.0)?;
                 self.transform_values(
@@ -458,21 +469,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             BoxedBuiltin::Intrinsic(op, recipe) => {
                 let inputs = match recipe {
-                    Inputs::BytesReceiver => {
-                        vec![self.fit(ctx, receiver, BytesType::get(ctx).into())?]
-                    }
                     Inputs::BytesFirst => {
                         let bytes = self.fit(ctx, receiver, BytesType::get(ctx).into())?;
                         vec![self.box_json(ctx, bytes), first]
-                    }
-                    Inputs::DateReceiver => {
-                        vec![self.intrinsic(ctx, Intrinsic::JsonDate, vec![receiver])]
-                    }
-                    Inputs::StringIndex => {
-                        vec![
-                            self.display(ctx, receiver)?,
-                            self.guest_intrinsic(ctx, Intrinsic::JsonToNumber, vec![first])?,
-                        ]
                     }
                     Inputs::ReceiverPacked => vec![receiver, packed],
                     Inputs::ReceiverOnly => vec![receiver],
@@ -531,7 +530,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             if let TemplateKind::Builtin(builtin) =
                 self.shapes.specialization.templates[arm.identity.template].kind
             {
-                let value = self.boxed_builtin(ctx, builtin.action, this, argc, packed)?;
+                let value = self.boxed_builtin(ctx, builtin, this, argc, packed)?;
                 let result = self.box_json(ctx, value);
                 self.emit(ReturnOp::new(ctx, vec![result]), ctx);
                 continue;

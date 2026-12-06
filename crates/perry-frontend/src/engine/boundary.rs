@@ -24,6 +24,8 @@ use perry_mir::Intrinsic;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BoxedBuiltin {
     Intrinsic(Intrinsic, Inputs),
+    /// A method of the catalog, lowered from the receiver and arguments as a static call is.
+    Method(crate::methods::Method),
     Call,
     Apply,
     Array,
@@ -37,11 +39,8 @@ pub(crate) enum Inputs {
     First,
     DefaultString,
     ErrorOptions,
-    BytesReceiver,
     /// A byte view receiver and the first argument.
     BytesFirst,
-    DateReceiver,
-    StringIndex,
     ReceiverPacked,
     ReceiverFirst,
     ReceiverOnly,
@@ -173,7 +172,8 @@ impl Builtin {
 }
 
 pub(crate) const TYPED_ARRAY_CHAIN: [&str; 2] = ["Uint8Array", "%TypedArray%"];
-use BoxedBuiltin::Intrinsic as Op;
+use crate::methods::Method as M;
+use BoxedBuiltin::{Intrinsic as Op, Method};
 use BuiltinKey::{Getter, Name, Symbol};
 use Home::*;
 use Inputs::*;
@@ -190,15 +190,36 @@ const BUILTINS: &[Builtin] = builtins! {
     Global, Name("Object"), 1, true, Op(JsonToObject, First);
     Global, Name(TYPED_ARRAY_CHAIN[0]), 3, true, Op(JsonBytesNew, Three);
     NumberConstructor, Name("isFinite"), 1, false, Op(JsonIsFinite, First);
-    TypedArrayPrototype, Getter("buffer"), 0, false, Op(BytesBuffer, BytesReceiver);
-    TypedArrayPrototype, Getter("byteOffset"), 0, false, Op(BytesOffset, BytesReceiver);
-    TypedArrayPrototype, Getter("byteLength"), 0, false, Op(BytesLength, BytesReceiver);
-    TypedArrayPrototype, Getter("length"), 0, false, Op(BytesLength, BytesReceiver);
+    TypedArrayPrototype, Getter("buffer"), 0, false, Method(M::BytesBuffer);
+    TypedArrayPrototype, Getter("byteOffset"), 0, false, Method(M::BytesOffset);
+    TypedArrayPrototype, Getter("byteLength"), 0, false, Method(M::BytesLength);
+    TypedArrayPrototype, Getter("length"), 0, false, Method(M::BytesLength);
+    TypedArrayPrototype, Name("slice"), 2, false, Method(M::BytesSlice);
+    TypedArrayPrototype, Name("fill"), 1, false, Method(M::BytesFill);
     TypedArrayPrototype, Name("subarray"), 2, false, Op(JsonBytesSubarray, ReceiverPacked);
     TypedArrayPrototype, Name("set"), 1, false, Op(JsonBytesSet, ReceiverPacked);
     TypedArrayPrototype, Name("join"), 1, false, Op(JsonArrayJoin, BytesFirst);
-    DatePrototype, Name("toJSON"), 1, false, Op(DateJson, DateReceiver);
-    DatePrototype, Name("valueOf"), 0, false, Op(DateTime, DateReceiver);
+    DatePrototype, Name("toJSON"), 1, false, Method(M::DateToJSON);
+    DatePrototype, Name("valueOf"), 0, false, Method(M::DateGetTime);
+    DatePrototype, Name("getTime"), 0, false, Method(M::DateGetTime);
+    DatePrototype, Name("toISOString"), 0, false, Method(M::DateToISOString);
+    DatePrototype, Name("getUTCFullYear"), 0, false, Method(M::DateGetFullYear);
+    DatePrototype, Name("getFullYear"), 0, false, Method(M::DateGetFullYear);
+    DatePrototype, Name("getUTCMonth"), 0, false, Method(M::DateGetMonth);
+    DatePrototype, Name("getMonth"), 0, false, Method(M::DateGetMonth);
+    DatePrototype, Name("getUTCDate"), 0, false, Method(M::DateGetDate);
+    DatePrototype, Name("getDate"), 0, false, Method(M::DateGetDate);
+    DatePrototype, Name("getUTCDay"), 0, false, Method(M::DateGetDay);
+    DatePrototype, Name("getDay"), 0, false, Method(M::DateGetDay);
+    DatePrototype, Name("getUTCHours"), 0, false, Method(M::DateGetHours);
+    DatePrototype, Name("getHours"), 0, false, Method(M::DateGetHours);
+    DatePrototype, Name("getUTCMinutes"), 0, false, Method(M::DateGetMinutes);
+    DatePrototype, Name("getMinutes"), 0, false, Method(M::DateGetMinutes);
+    DatePrototype, Name("getUTCSeconds"), 0, false, Method(M::DateGetSeconds);
+    DatePrototype, Name("getSeconds"), 0, false, Method(M::DateGetSeconds);
+    DatePrototype, Name("getUTCMilliseconds"), 0, false, Method(M::DateGetMilliseconds);
+    DatePrototype, Name("getMilliseconds"), 0, false, Method(M::DateGetMilliseconds);
+    DatePrototype, Name("getTimezoneOffset"), 0, false, Method(M::DateGetTimezoneOffset);
     Global, Name("Array"), 1, true, BoxedBuiltin::Array;
     ArrayConstructor, Name("isArray"), 1, false, Op(JsonIsArray, First);
     ObjectConstructor, Name("freeze"), 1, false, BoxedBuiltin::Freeze;
@@ -206,7 +227,27 @@ const BUILTINS: &[Builtin] = builtins! {
     ArrayPrototype, Name("push"), 1, false, Op(JsonArrayPush, ReceiverPacked);
     ArrayPrototype, Name("join"), 1, false, Op(JsonArrayJoin, ReceiverFirst);
     ArrayPrototype, Name("toString"), 0, false, Op(JsonArrayJoin, ReceiverUndefined), also TypedArrayPrototype;
-    StringPrototype, Name("charCodeAt"), 1, false, Op(StringCharCodeAt, Inputs::StringIndex);
+    StringPrototype, Name("charAt"), 1, false, Method(M::StringCharAt);
+    StringPrototype, Name("charCodeAt"), 1, false, Method(M::StringCharCodeAt);
+    StringPrototype, Name("codePointAt"), 1, false, Method(M::StringCodePointAt);
+    StringPrototype, Name("at"), 1, false, Method(M::StringAt);
+    StringPrototype, Name("padStart"), 1, false, Method(M::StringPadStart);
+    StringPrototype, Name("padEnd"), 1, false, Method(M::StringPadEnd);
+    StringPrototype, Name("slice"), 2, false, Method(M::StringSlice);
+    StringPrototype, Name("substring"), 2, false, Method(M::StringSubstring);
+    StringPrototype, Name("indexOf"), 1, false, Method(M::StringIndexOf);
+    StringPrototype, Name("lastIndexOf"), 1, false, Method(M::StringLastIndexOf);
+    StringPrototype, Name("includes"), 1, false, Method(M::StringIncludes);
+    StringPrototype, Name("startsWith"), 1, false, Method(M::StringStartsWith);
+    StringPrototype, Name("endsWith"), 1, false, Method(M::StringEndsWith);
+    StringPrototype, Name("trim"), 0, false, Method(M::StringTrim);
+    StringPrototype, Name("trimStart"), 0, false, Method(M::StringTrimStart);
+    StringPrototype, Name("trimEnd"), 0, false, Method(M::StringTrimEnd);
+    StringPrototype, Name("toLowerCase"), 0, false, Method(M::StringToLowerCase);
+    StringPrototype, Name("toLocaleLowerCase"), 0, false, Method(M::StringToLowerCase);
+    StringPrototype, Name("toUpperCase"), 0, false, Method(M::StringToUpperCase);
+    StringPrototype, Name("toLocaleUpperCase"), 0, false, Method(M::StringToUpperCase);
+    StringPrototype, Name("repeat"), 1, false, Method(M::StringRepeat);
     GeneratorPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::IteratorSelf;
     GeneratorPrototype, Name("next"), 1, false, BoxedBuiltin::Resume(0);
     GeneratorPrototype, Name("return"), 1, false, BoxedBuiltin::Resume(1);
