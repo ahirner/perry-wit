@@ -20,6 +20,29 @@ impl<'s> Arguments<'s> {
             _ => None,
         }
     }
+
+    /// The receiver and arguments that `f.call(receiver, ...args)`, or with `apply`
+    /// `f.apply(receiver, args)`, passes to `f`: `None` for a spread receiver, or an `apply`
+    /// list that is neither absent nor one expression.
+    pub(crate) fn forwarded(self, apply: bool) -> Option<(Option<&'s Expr>, Self)> {
+        let (receiver, rest) = match self {
+            Self::Plain([receiver, rest @ ..]) => (Some(receiver), Self::Plain(rest)),
+            Self::Spread([perry_hir::CallArg::Expr(receiver), rest @ ..]) => {
+                (Some(receiver), Self::Spread(rest))
+            }
+            Self::Plain([]) | Self::Spread([]) => (None, Self::Plain(&[])),
+            Self::Spread(_) | Self::OneSpread(_) => return None,
+        };
+        Some((
+            receiver,
+            match rest {
+                _ if !apply => rest,
+                Self::Plain([] | [Expr::Undefined | Expr::Null]) => Self::Plain(&[]),
+                Self::Plain([list]) => Self::OneSpread(list),
+                _ => return None,
+            },
+        ))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -130,6 +153,8 @@ pub(crate) struct ModuleDeclarations {
     pub(crate) locals: Vec<Option<LocalDeclaration>>,
     /// Indexed by `FuncId`. Anonymous closures have no display name.
     closure_names: Vec<Option<String>>,
+    /// Indexed by `ClassId`. Anonymous class expressions have an empty display name.
+    class_names: Vec<Option<String>>,
     pub(crate) has_top_level_await: bool,
 }
 
@@ -140,6 +165,10 @@ impl ModuleDeclarations {
 
     pub(crate) fn closure_name(&self, id: FuncId) -> Option<&str> {
         self.closure_names.get(id as usize)?.as_deref()
+    }
+
+    pub(crate) fn class_name(&self, id: u32) -> Option<&str> {
+        self.class_names.get(id as usize)?.as_deref()
     }
 }
 
@@ -202,6 +231,7 @@ impl<'s> SourceModule<'s> {
                 type_aliases: module.type_aliases,
                 locals,
                 closure_names: dense(module.closure_display_names),
+                class_names: dense(module.class_display_names),
                 has_top_level_await: module.has_top_level_await,
             },
             bodies: Bodies {
@@ -284,6 +314,7 @@ pub(crate) struct InstanceClass<'s> {
     pub(crate) reflective: bool,
     pub(crate) boxed: Option<crate::engine::types::BoxedId>,
     pub(crate) members: Vec<(&'s str, super::MemberKind, crate::engine::types::BoxedId)>,
+    pub(crate) statics: Vec<(&'s str, crate::engine::types::BoxedId)>,
     pub(crate) initializer: Option<FuncId>,
     pub(crate) parent: Option<crate::engine::types::ClassInstId>,
     pub(crate) constructor: Option<InstanceFunction<'s>>,
@@ -340,7 +371,7 @@ impl crate::engine::InstancePlans<'_> {
         call: SourceCall<'_>,
     ) -> Result<Option<FuncId>> {
         match (self.site(owner, call.site)?.resolution, call.callee) {
-            (Some(SiteResolution::Call(target)), _) => {
+            (Some(SiteResolution::Call(target) | SiteResolution::Forward { target, .. }), _) => {
                 target.callee().map(|f| self.targets.callee(f)).transpose()
             }
             (_, Callee::Value(expr)) => self.reference(owner, expr),

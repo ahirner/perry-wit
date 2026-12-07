@@ -122,6 +122,7 @@ impl FunctionLowering<'_, '_> {
             _ if inner.deref(ctx).is::<BigIntType>() => TAG_BIGINT,
             _ => bail_unsupported!("this value cannot be thrown yet"),
         };
+        self.state.bigint_values |= tag == TAG_BIGINT;
         let kind = self.i32_const(ctx, status_code(ErrorKind::Value));
         let mut tag = self.i32_const(ctx, tag as i32);
         if inner != ty {

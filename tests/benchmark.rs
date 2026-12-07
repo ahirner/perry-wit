@@ -567,6 +567,12 @@ fn examples() -> Result<Vec<Row>> {
     let mut rows = Vec::new();
     for (workload, source, wit, world) in [
         (
+            "example: merge_docs",
+            "examples/merge_docs/index.ts",
+            "examples/merge_docs",
+            "merge-docs",
+        ),
+        (
             "example: merge_task",
             "examples/merge_task/index.ts",
             "examples/merge_task",

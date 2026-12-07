@@ -18,8 +18,8 @@ mod calls;
 mod classes;
 mod dispose;
 pub(crate) use calls::{
-    Delegate, LiteralOp, MemberKey, RuntimeCall, call_arguments, class_receiver, global_receiver,
-    map_group_by, member, member_assignment, runtime_call,
+    Delegate, LiteralOp, MemberKey, RuntimeCall, call_arguments, class_receiver, global_name,
+    global_receiver, map_group_by, member, member_assignment, runtime_call,
 };
 pub(crate) use classes::{
     ClassOp, class_op, direct_constructor, private_field, super_arguments, super_method,
@@ -30,7 +30,7 @@ pub(crate) use calls::{
     is_array_insertion, is_bytes_from_base64, is_response_json, is_source_extern,
 };
 pub(crate) use locations::{Locations, non_null_assertion};
-pub(crate) use locations::{display_name, function_label, has_source_offset};
+pub(crate) use locations::{display_name, function_label, has_source_offset, strip_module_prefix};
 mod iteration;
 pub(crate) use iteration::selected_operand;
 mod methods;
@@ -252,7 +252,8 @@ function builtin() { return new Set<string>(); }
         let modules = std::collections::BTreeMap::new();
         let loaded = modules::load(source, "shadow.ts", &modules, &HashMap::new()).unwrap();
         let (lowered, _) = lower(loaded, "shadow.ts", None).unwrap();
-        for function in &lowered.bodies.functions {
+        let functions = lowered.bodies.functions.iter();
+        for function in functions.filter(|function| !modules::in_runtime(&function.name)) {
             let Stmt::Return(Some(expr), _) = &function.body[0] else {
                 panic!("expected constructor return");
             };

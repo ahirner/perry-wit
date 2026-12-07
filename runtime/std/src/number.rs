@@ -29,12 +29,12 @@ fn format_number(number: Number, radix: u32) -> *mut u8 {
     match number {
         Number::Signed(value) => format_integer_radix(value.unsigned_abs(), value < 0, radix),
         Number::Unsigned(value) => format_integer_radix(value, false, radix),
-        Number::Float(value) if radix == 10 || !value.is_finite() || value == 0.0 => {
+        // `std_number_to_string_radix` formats floats in other radixes, so display links none of it.
+        Number::Float(value) => {
             let mut buf = [0u8; 40];
             let len = crate::runtime::number_format(value, &mut buf);
             crate::runtime::from_bytes(&buf[..len])
         }
-        Number::Float(value) => format_float_radix(value.abs(), value < 0.0, radix),
     }
 }
 
@@ -156,7 +156,12 @@ fn format_float_radix(abs: f64, neg: bool, radix: u32) -> *mut u8 {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_number_to_string_radix(tag: i32, bits: u64, radix: f64) -> *mut u8 {
-    checked_radix(radix).map_or_else(core::ptr::null_mut, |r| format_number(number(tag, bits), r))
+    checked_radix(radix).map_or_else(core::ptr::null_mut, |r| match number(tag, bits) {
+        Number::Float(value) if r != 10 && value.is_finite() && value != 0.0 => {
+            format_float_radix(value.abs(), value < 0.0, r)
+        }
+        number => format_number(number, r),
+    })
 }
 
 pub(super) fn checked_radix(radix: f64) -> Option<u32> {

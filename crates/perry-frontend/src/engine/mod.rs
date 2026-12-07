@@ -46,7 +46,15 @@ pub(crate) enum InstanceResult {
 #[derive(Clone, Copy)]
 pub(crate) enum NativeParam {
     Value(types::Ty),
-    Argument { position: usize, ty: types::Ty },
+    Argument {
+        position: usize,
+        ty: types::Ty,
+    },
+    /// The arguments from `position` on, as an array of type `ty`.
+    Rest {
+        position: usize,
+        ty: types::Ty,
+    },
     Environment(types::FuncIdentity),
 }
 
@@ -58,7 +66,8 @@ pub(crate) struct TimerSchedule {
 
 pub(crate) enum NativeBody {
     Property(perry_mir::Intrinsic),
-    Resource(crate::hir_compat::Target<types::InstanceId>),
+    /// An export adapter: converts resource handles and the WIT result around a call.
+    Export(crate::hir_compat::Target<types::InstanceId>),
     Settle(perry_mir::SettleKind),
     Helper(solve::HelperSpec),
 }
@@ -144,6 +153,8 @@ impl<T: Copy> CallTargets<T> {
 #[derive(Default)]
 pub(crate) struct InstancePlans<'s> {
     pub(crate) dispatcher: Option<solve::FunctionTarget>,
+    /// The instances of the runtime module's functions that generated code calls.
+    pub(crate) runtime: solve::Runtimes<solve::FunctionTarget>,
     pub(crate) boxed: Vec<(types::BoxedId, solve::DispatchArm)>,
     pub(crate) dispatch_arms: types::Pool<types::DispatchArmSpan, solve::DispatchArm>,
     decisions: plans::Decisions<'s>,
@@ -165,6 +176,11 @@ pub(crate) struct Specialization<'s> {
     pub(crate) bodies: crate::source::InstanceBodies<'s>,
     pub(crate) sparse_arrays: bool,
     pub(crate) freezes_objects: bool,
+    pub(crate) reads_function_name: bool,
+    pub(crate) reads_function_length: bool,
+    pub(crate) mutates_iterator: bool,
+    pub(crate) uses_global_this: bool,
+    pub(crate) reads_to_string_tag: bool,
     pub(crate) locations: types::IdxVec<types::LocId, types::Ty>,
     pub(crate) dict_reads: BitSet,
     pub(crate) capture_free: BitSet,
@@ -200,6 +216,19 @@ impl<'s> Specialization<'s> {
             self.writes.locals(region, owner).for_each(&mut write);
         });
     }
+
+    /// Calls `write` with each local that the calls `owner` makes at `expr` may assign.
+    pub(crate) fn call_written(
+        &self,
+        owner: BodyOwner,
+        expr: &perry_hir::ir::Expr,
+        write: impl FnMut(perry_hir::types::LocalId),
+    ) {
+        if let Some(site) = self.instances.expressions().index(expr) {
+            self.writes.call_locals(owner, site).for_each(write);
+        }
+    }
+
     pub(crate) fn closure_value(
         &self,
         owner: BodyOwner,
@@ -265,6 +294,12 @@ pub(crate) fn lower_module<'r>(
             && instances.targets.helper(id).is_ok())
         .then_some(solve::FunctionTarget::Boxed(id))
     });
+    instances.runtime = solved.runtime.and_then(|id| {
+        solved
+            .live_instances
+            .contains(id.index())
+            .then_some(solve::FunctionTarget::Direct(id))
+    });
     instances.boxed = solved
         .boxed
         .iter_enumerated()
@@ -284,6 +319,11 @@ pub(crate) fn lower_module<'r>(
         writes: solved.writes,
         bodies,
         sparse_arrays: source.sparse_arrays || solved.sparse_writes,
+        reads_function_name: solved.reads_function_name,
+        reads_function_length: solved.reads_function_length,
+        mutates_iterator: solved.mutates_iterator,
+        uses_global_this: solved.uses_global_this,
+        reads_to_string_tag: solved.reads_to_string_tag,
         locations: solved.locations,
         dict_reads: solved.dict_reads,
         capture_free,

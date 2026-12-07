@@ -102,6 +102,25 @@ fn link_helpers(core_wasm: Vec<u8>) -> Result<Vec<u8>> {
     .0)
 }
 
+/// When no prototype can be observed or mutated, route to own-only entry points so per-function
+/// dead-code elimination drops `inherited_element`, `ancestors`, and `builtin_prototype` from the
+/// single `perry-std` artifact.
+fn own_entry_alias(name: &str, inherited_elements: bool) -> &str {
+    if inherited_elements {
+        return name;
+    }
+    match name {
+        "std_json_index" => "std_json_index_own",
+        "std_json_object_to_string" => "std_json_object_to_string_plain",
+        "std_json_array_join" => "std_json_array_join_own",
+        "std_json_display" => "std_json_display_plain",
+        "std_json_string" => "std_json_string_plain",
+        "std_json_to_number" => "std_json_to_number_plain",
+        "std_json_iterator_next" => "std_json_iterator_next_own",
+        other => other,
+    }
+}
+
 /// Link runtime and standard-library calls and rewrite canonical stream placeholders for `core_wasm`.
 pub(crate) fn link_helpers_with(
     core_wasm: Vec<u8>,
@@ -153,6 +172,20 @@ pub(crate) fn link_helpers_with(
     let weak = helper_imports
         .iter()
         .any(|(_, (_, name))| *name == "std_weak_new");
+
+    let inherited_elements = helper_imports.iter().any(|(_, (_, name))| {
+        matches!(
+            *name,
+            "std_json_install_prototypes"
+                | "std_json_install_to_string_tag"
+                | "std_json_get_prototype"
+                | "std_json_set_prototype"
+                | "std_json_create"
+        )
+    });
+    for (_, (_, name)) in &mut helper_imports {
+        *name = own_entry_alias(name, inherited_elements);
+    }
 
     struct PreparedLibrary<'a> {
         id: LibraryId,
@@ -217,7 +250,8 @@ pub(crate) fn link_helpers_with(
                 continue;
             }
             if let Some(helper) = runtime.helper(module, name) {
-                let callee = (LibraryId::for_entry(helper)?, helper);
+                let name = own_entry_alias(helper, inherited_elements);
+                let callee = (LibraryId::for_entry(name)?, name);
                 pending.insert(callee);
                 prep.helper_calls.push((orig, callee));
                 continue;

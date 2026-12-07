@@ -141,8 +141,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                         self.local_set(ctx, *id, value)?;
                     }
                 } else {
-                    self.binding(ctx, *id, init, storage)
-                        .map_err(|error| self.shapes.annotate_local(error, *id))?;
+                    self.binding(ctx, *id, init, storage).map_err(|error| {
+                        let error = self.shapes.annotate_local(error, *id);
+                        match init {
+                            Some(expr) => self.shapes.locations.annotate_expression(error, expr),
+                            None => error,
+                        }
+                    })?;
                 }
             }
             Stmt::Expr(expr) => {
@@ -250,21 +255,17 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.statements(ctx, then_branch)?;
                 let then_reachable = self.reachable(ctx, self.block);
                 self.jump(ctx, join);
-                let then_stores = self.variant_guards.other_arm(arms);
+                let then_arm = self.variant_guards.other_arm(arms);
+                self.variant_guards.condition(condition, false);
                 let mut else_reachable = true;
                 if let Some(else_branch) = else_branch {
                     self.switch_to(otherwise);
-                    self.variant_guards.condition(condition, false);
                     self.statements(ctx, else_branch)?;
                     else_reachable = self.reachable(ctx, self.block);
                     self.jump(ctx, join);
                 }
-                if let Some(truth) =
-                    self.variant_guards
-                        .join(arms, then_stores, then_reachable, else_reachable)
-                {
-                    self.variant_guards.condition(condition, truth);
-                }
+                self.variant_guards
+                    .join(arms, then_arm, then_reachable, else_reachable);
                 self.switch_to(join);
             }
             Stmt::While { condition, body } => self.loop_(

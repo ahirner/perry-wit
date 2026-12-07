@@ -408,6 +408,33 @@ impl FunctionLowering<'_, '_> {
             self.define(ctx, op, environment);
             return Ok(true);
         }
+        if let Some(meta_op) = Operation::get_op::<perry_mir::InstallCallableMetaOp>(op, ctx) {
+            let (table, name_key) = {
+                let meta = meta_op
+                    .meta(ctx)
+                    .ok_or_else(|| Diagnostic::internal("missing callable metadata table"))?;
+                let mut words = Vec::with_capacity(meta.lengths.len() * 2);
+                for (index, &length) in meta.lengths.iter().enumerate() {
+                    let name_addr = meta
+                        .names
+                        .get(index)
+                        .map_or(0, |name| self.state.data.string(name.as_str()));
+                    words.push(length);
+                    words.push(name_addr);
+                }
+                let table = self.state.data.words(words);
+                let name_key = if meta.names.is_empty() {
+                    0
+                } else {
+                    self.state.data.string("name")
+                };
+                (table, name_key)
+            };
+            let table = self.i32_const(ctx, table as i32);
+            let name_key = self.i32_const(ctx, name_key as i32);
+            self.runtime_void(ctx, Runtime::JsonInstallFunctionMeta, vec![table, name_key]);
+            return Ok(true);
+        }
         if Operation::get_op::<ConcatSegmentsOp>(op, ctx).is_some() {
             let element = Self::element_type(ctx, op.deref(ctx).get_result(0))?;
             let sources = self.operand(ctx, op, 0)?;

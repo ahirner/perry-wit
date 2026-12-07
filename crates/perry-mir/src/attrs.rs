@@ -58,6 +58,18 @@ impl Absence {
     pub fn join_optional(left: Option<Self>, right: Option<Self>) -> Option<Self> {
         left.into_iter().chain(right).reduce(Self::join)
     }
+
+    /// The states admitted here but not by `excluded`; `None` when none remain.
+    pub fn without(self, excluded: Self) -> Option<Self> {
+        let null = self.admits_null() && !excluded.admits_null();
+        let undefined = self.admits_undefined() && !excluded.admits_undefined();
+        match (null, undefined) {
+            (true, true) => Some(Self::Both),
+            (true, false) => Some(Self::Null),
+            (false, true) => Some(Self::Undefined),
+            (false, false) => None,
+        }
+    }
 }
 
 /// Arithmetic on IEEE-754 doubles with ECMAScript semantics (`%` is `fmod`).
@@ -270,4 +282,17 @@ pub(crate) struct FunctionMeta {
     pub(crate) asynchronous: bool,
     pub(crate) specialized_entry: bool,
     pub(crate) atomic_construction: bool,
+}
+
+/// Static `(length, name)` metadata table for live boxed callable arms, indexed by `function::INDEX`.
+/// When `names` is empty, only `length` is populated and no name strings are emitted.
+#[pliron_attr(
+    name = "perry.callable_meta",
+    format = "`[` vec($lengths, CharSpace(`,`)) `] [` vec($names, CharSpace(`,`)) `]`",
+    verifier = "succ"
+)]
+#[derive(PartialEq, Eq, Clone, Debug, Default, Hash)]
+pub struct CallableMeta {
+    pub lengths: Vec<u32>,
+    pub names: Vec<pliron::builtin::attributes::StringAttr>,
 }

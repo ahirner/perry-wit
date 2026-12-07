@@ -5,16 +5,17 @@ import { readdir, readFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 
 /**
- * Read the repository license and embedded Rust crate notices.
+ * Read the repository license and third-party notices for the embedded compiler.
  *
  * @param {string} repositoryDir
  * @param {string} heading
  */
 export async function compilerNotices(repositoryDir, heading) {
-  const [apache, perryMit, anyhowMit, wasip2Mit] = await Promise.all([
+  const [apache, perryMit, anyhowMit, nodeMit, wasip2Mit] = await Promise.all([
     readFile(join(repositoryDir, 'LICENSE'), 'utf8'),
     readFile(join(repositoryDir, 'licenses/Perry-MIT.txt'), 'utf8'),
     readFile(join(repositoryDir, 'licenses/anyhow-MIT.txt'), 'utf8'),
+    readFile(join(repositoryDir, 'licenses/Node-MIT.txt'), 'utf8'),
     readFile(join(repositoryDir, 'licenses/wasip2-MIT.txt'), 'utf8'),
   ]);
   return [
@@ -27,6 +28,9 @@ export async function compilerNotices(repositoryDir, heading) {
     '',
     'anyhow (version pinned in Cargo.lock)',
     anyhowMit.trimEnd(),
+    '',
+    'Node.js (lib/path.js and lib/querystring.js, adapted in the embedded node:path and node:querystring modules)',
+    nodeMit.trimEnd(),
     '',
     'wasip2 bindings and WIT (version pinned in runtime/Cargo.lock)',
     wasip2Mit.trimEnd(),

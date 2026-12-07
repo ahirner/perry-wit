@@ -4,6 +4,8 @@ use super::*;
 #[derive(Clone, Copy)]
 pub(super) enum DisplayMode {
     String,
+    /// The `String` function, which also converts a symbol.
+    StringCall,
     Console,
 }
 
@@ -73,20 +75,65 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     /// ECMAScript coercion of `T | undefined` for arithmetic, ordering and concatenation:
     /// `undefined` becomes `NaN` or `"undefined"`. Other values pass through.
-    pub(super) fn arithmetic(&mut self, ctx: &mut Context, value: Value) -> Value {
+    pub(super) fn arithmetic(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         if let Some(json) = self.json_operand(ctx, value) {
-            return self.intrinsic(ctx, Intrinsic::JsonToNumber, vec![json]);
+            let primitive = self.primitive_operand(ctx, json, "number")?;
+            return Ok(self.intrinsic(ctx, Intrinsic::JsonToNumber, vec![primitive]));
         }
         let Some(inner) = optional_value(ctx, value.get_type(ctx)) else {
-            return value;
+            return Ok(value);
         };
-        if inner.deref(ctx).is::<pliron::builtin::types::FP64Type>() {
-            self.emit_value(ToNumberOp::new(ctx, value), ctx)
-        } else if inner.deref(ctx).is::<StringType>() {
-            self.emit_value(ToStringOp::new(ctx, value), ctx)
-        } else {
-            value
+        Ok(
+            if inner.deref(ctx).is::<pliron::builtin::types::FP64Type>() {
+                self.emit_value(ToNumberOp::new(ctx, value), ctx)
+            } else if inner.deref(ctx).is::<StringType>() {
+                self.emit_value(ToStringOp::new(ctx, value), ctx)
+            } else {
+                value
+            },
+        )
+    }
+
+    /// ToPrimitive of a dynamic `value` with `hint` ("default", "number" or "string"), by the
+    /// runtime module, which calls a guest `valueOf` or `toString`. In a program without function
+    /// values, the native operation that takes the value converts it.
+    pub(super) fn primitive_operand(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        hint: &str,
+    ) -> Result<Value> {
+        if !value.get_type(ctx).deref(ctx).is::<JsonType>() {
+            return Ok(value);
         }
+        let hint = self.string(ctx, hint);
+        let primitive = self.runtime_call(
+            ctx,
+            crate::engine::solve::Runtime::ToPrimitive,
+            &[value, hint],
+        )?;
+        Ok(primitive.unwrap_or(value))
+    }
+
+    /// ToPropertyKey of a dynamic `key`: ToPrimitive with the string hint, then a symbol or
+    /// the string of another primitive.
+    pub(super) fn property_key(&mut self, ctx: &mut Context, key: Value) -> Result<Value> {
+        let key = self.primitive_operand(ctx, key, "string")?;
+        Ok(self.intrinsic(ctx, Intrinsic::JsonPropertyKey, vec![key]))
+    }
+
+    /// ToNumber of a boolean (1 or 0); other values pass through.
+    pub(super) fn boolean_number(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+        if Kind::of(ctx, value.get_type(ctx)) != Some(Kind::Boolean) {
+            return Ok(value);
+        }
+        self.choose(
+            ctx,
+            pliron::builtin::types::FP64Type::get(ctx).into(),
+            value,
+            |b, ctx| Ok(b.number(ctx, 1.0)),
+            |b, ctx| Ok(b.number(ctx, 0.0)),
+        )
     }
 
     /// Extract the defined value of `T | undefined`, throwing `TypeError` on `undefined`.
@@ -282,6 +329,49 @@ impl<'s> FunctionBuilder<'s, '_> {
             let casted = self.emit_value(NumericCastOp::new(ctx, defined, wanted), ctx);
             return self.fit(ctx, casted, target);
         }
+        let zero_sized_callable = thrown.deref(ctx).is::<FP64Type>()
+            .then(|| perry_mir::typed::<RecordType>(ctx, wanted))
+            .flatten()
+            .filter(|rec| {
+                let r = rec.deref(ctx);
+                r.kind() == RecordKind::Callable
+                    && matches!(r.fields().as_deref(), Ok([(_, field_ty)]) if field_ty.deref(ctx).is::<IntegerType>())
+            });
+        if let Some(rec) = zero_sized_callable {
+            let materialize = |b: &mut Self, ctx: &mut Context| {
+                let flag = b.boolean(ctx, true);
+                let alloc = b.emit_value(AllocOp::new(ctx, rec, vec![flag]), ctx);
+                b.fit(ctx, alloc, target)
+            };
+            if let Some(states) = absence(ctx, target)
+                && self.is_optional(ctx, value)
+            {
+                return self.match_optional(
+                    ctx,
+                    value,
+                    target,
+                    |b, ctx| {
+                        if states.admits_undefined() {
+                            Ok(b.emit_value(UndefinedOp::with_type(ctx, target), ctx))
+                        } else {
+                            let _ = b.defined(ctx, value)?;
+                            materialize(b, ctx)
+                        }
+                    },
+                    |b, ctx| {
+                        if states.admits_null() {
+                            Ok(b.emit_value(NullOp::new(ctx, target), ctx))
+                        } else {
+                            let _ = b.defined(ctx, value)?;
+                            materialize(b, ctx)
+                        }
+                    },
+                    |b, ctx, _| materialize(b, ctx),
+                );
+            }
+            let _ = self.defined(ctx, value)?;
+            return materialize(self, ctx);
+        }
         if ty == target {
             Ok(value)
         } else if wanted.deref(ctx).is::<JsonType>() && !thrown.deref(ctx).is::<JsonType>() {
@@ -329,6 +419,117 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
+    /// Convert an export's result to its WIT type as [`Self::fit`] does, also through the
+    /// elements of arrays, the fields of records and the payloads of options, choosing by the
+    /// representation of each dynamic part: an array of numbers at a `Uint8Array` part converts
+    /// as `new Uint8Array(array)` does, a byte view passes through, and `null`, `undefined` or a
+    /// missing property at an option is the absent WIT value.
+    pub(super) fn boundary_fit(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        target: TypeHandle,
+    ) -> Result<Value> {
+        let ty = value.get_type(ctx);
+        let elements =
+            |ty| perry_mir::typed::<ArrayType>(ctx, ty).map(|array| array.deref(ctx).element());
+        if let (Some(from), Some(to)) = (elements(ty), elements(target))
+            && from != to
+        {
+            use crate::lower::control_flow::{ArrayOutput, Holes, Input};
+            let converted = self.collect_items(
+                ctx,
+                Input::Array(value, Holes::Dense),
+                |b, ctx, item, _, _| b.boundary_fit(ctx, item, to).map(ArrayOutput::Item),
+            )?;
+            return self.fit(ctx, converted, target);
+        }
+        if ty.deref(ctx).is::<JsonType>() && ty != target {
+            if target.deref(ctx).is::<BytesType>() {
+                let array = self.intrinsic(ctx, Intrinsic::JsonIsArray, vec![value]);
+                return self.choose(
+                    ctx,
+                    target,
+                    array,
+                    |b, ctx| {
+                        let absent = b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+                        let bytes = vec![value, absent, absent];
+                        b.guest_intrinsic(ctx, Intrinsic::JsonBytesNew, bytes)
+                    },
+                    |b, ctx| b.fit(ctx, value, target),
+                );
+            }
+            if let Some((payload, states)) = perry_mir::optional_parts(ctx, target) {
+                let nullish = self.is_nullish(ctx, value)?;
+                return self.choose(
+                    ctx,
+                    target,
+                    nullish,
+                    |b, ctx| {
+                        Ok(if states.admits_null() {
+                            b.emit_value(NullOp::new(ctx, target), ctx)
+                        } else {
+                            b.emit_value(UndefinedOp::with_type(ctx, target), ctx)
+                        })
+                    },
+                    |b, ctx| {
+                        let present = b.boundary_fit(ctx, value, payload)?;
+                        b.fit(ctx, present, target)
+                    },
+                );
+            }
+            if let Some(parts) = self.dynamic_parts(ctx, target)? {
+                let decoded = self.decode_json(ctx, value, parts)?;
+                return self.boundary_fit(ctx, decoded, target);
+            }
+        }
+        if ty != target
+            && let Some(record) = record_projection(ctx, ty, target)
+        {
+            let record = self.copy_record(ctx, value, record, Self::boundary_fit)?;
+            return self.fit(ctx, record, target);
+        }
+        self.fit(ctx, value, target)
+    }
+
+    /// `ty` with each `Uint8Array` part and each option in arrays, objects and tuples replaced by
+    /// a dynamic value, or `None` when it has no such part. A dynamic export result decodes to
+    /// this type, so that [`Self::boundary_fit`] then converts each part by its representation.
+    /// The decoder admits only the absence states of its target, while an option at the
+    /// boundary also takes a missing property.
+    fn dynamic_parts(&mut self, ctx: &mut Context, ty: TypeHandle) -> Result<Option<TypeHandle>> {
+        if ty.deref(ctx).is::<BytesType>() || optional_value(ctx, ty).is_some() {
+            return Ok(Some(JsonType::get(ctx).into()));
+        }
+        if let Some(array) = perry_mir::typed::<ArrayType>(ctx, ty) {
+            let element = array.deref(ctx).element();
+            let parts = self.dynamic_parts(ctx, element)?;
+            return Ok(parts.map(|element| ArrayType::get(ctx, element).into()));
+        }
+        let Some(record) = perry_mir::typed::<RecordType>(ctx, ty).filter(|record| {
+            matches!(
+                record.deref(ctx).kind(),
+                RecordKind::Object | RecordKind::Tuple
+            )
+        }) else {
+            return Ok(None);
+        };
+        let kind = record.deref(ctx).kind();
+        let fields = record.deref(ctx).fields().to_diag(ctx)?.to_vec();
+        let mut dynamic = false;
+        let mut parts = Vec::with_capacity(fields.len());
+        for (name, field) in fields {
+            let part = self.dynamic_parts(ctx, field)?;
+            dynamic |= part.is_some();
+            parts.push((name, part.unwrap_or(field)));
+        }
+        if !dynamic {
+            return Ok(None);
+        }
+        let record = self.shapes.records.structural(ctx, kind, parts);
+        Ok(Some(record.to_diag(ctx)?.into()))
+    }
+
     pub(super) fn require_string(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         let string = StringType::get(ctx).into();
         if value.get_type(ctx) == string {
@@ -365,7 +566,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         message: &str,
     ) -> Result<Value> {
-        let value = self.arithmetic(ctx, value);
+        let value = self.arithmetic(ctx, value)?;
         ensure_diag!(
             kind(ctx, value)? == Kind::Number,
             codes::TYPE_MISMATCH,
@@ -446,15 +647,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(match kind(ctx, value)? {
             Kind::BigInt => {
                 let value = self.bigint_view(ctx, value);
-                let radix = self.number(ctx, 10.0);
-                self.intrinsic(ctx, Intrinsic::BigIntToString, vec![value, radix])
+                self.intrinsic(ctx, Intrinsic::BigIntDisplay, vec![value])
             }
             Kind::String => value,
             Kind::Exception => self.intrinsic(ctx, Intrinsic::ExceptionDisplay, vec![value]),
             Kind::Number => self.intrinsic(
                 ctx,
                 match mode {
-                    DisplayMode::String => Intrinsic::NumberToString,
+                    DisplayMode::String | DisplayMode::StringCall => Intrinsic::NumberToString,
                     DisplayMode::Console => Intrinsic::NumberInspect,
                 },
                 vec![value],
@@ -465,6 +665,16 @@ impl<'s> FunctionBuilder<'s, '_> {
                 |b, ctx| Ok(b.string(ctx, "true")),
                 |b, ctx| Ok(b.string(ctx, "false")),
             )?,
+            _ if matches!(mode, DisplayMode::String) => {
+                let value = self.box_json(ctx, value);
+                let primitive = self.primitive_operand(ctx, value, "string")?;
+                self.intrinsic(ctx, Intrinsic::JsonDisplay, vec![primitive])
+            }
+            _ if matches!(mode, DisplayMode::StringCall) => {
+                let value = self.box_json(ctx, value);
+                let primitive = self.primitive_operand(ctx, value, "string")?;
+                self.intrinsic(ctx, Intrinsic::JsonString, vec![value, primitive])
+            }
             _ => self.intrinsic(ctx, Intrinsic::JsonDisplay, vec![value]),
         })
     }
@@ -493,6 +703,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             Kind::Json => {
                 return Ok(self.intrinsic(ctx, Intrinsic::JsonTypeOf, vec![value]));
             }
+            Kind::Record
+                if perry_mir::typed::<RecordType>(ctx, value.get_type(ctx))
+                    .is_some_and(|r| r.deref(ctx).kind() == RecordKind::Callable) =>
+            {
+                "function"
+            }
             _ => "object",
         };
         Ok(self.string(ctx, name))
@@ -511,10 +727,12 @@ fn record_projection(
     if src.kind() == RecordKind::Callable && dst.kind() == RecordKind::Callable {
         return Some(dst_rec);
     }
-    if src.is_tuple() || dst.is_tuple() {
-        return None;
-    }
     let fields = src.fields().ok()?;
+    if src.is_tuple() || dst.is_tuple() {
+        // Positional records convert element by element.
+        let same = src.kind() == dst.kind() && fields.len() == dst.fields().ok()?.len();
+        return same.then_some(dst_rec);
+    }
     dst.fields()
         .ok()?
         .iter()

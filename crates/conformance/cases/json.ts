@@ -344,3 +344,89 @@ async function unpack<T>(text: string): Promise<T[]> {
 }
 console.log(JSON.stringify(await unpack<string>('{"values":[]}')));
 console.log(JSON.stringify(await unpack<string>('{"values":["second","first"]}')));
+
+// JSON.stringify calls getters and toJSON methods, also inherited ones, in Node's order.
+{
+  const getters: any = { a: 1, get b() { return this.a + 1; }, c: 3 };
+  const heir: any = Object.create(getters);
+  heir.own = true;
+  console.log("stringify-getters", JSON.stringify(getters), JSON.stringify(heir),
+    JSON.stringify({ nested: getters, list: [getters] }));
+  const thrower: any = { get x() { throw new RangeError("boom"); } };
+  try { JSON.stringify(thrower); } catch (error) { console.log("stringify-getter-throws", (error as Error).name); }
+  const keys: string[] = [];
+  const keyed: any = { toJSON(key: string) { keys.push(JSON.stringify(key)); return { k: key }; } };
+  console.log("to-json-key", JSON.stringify(keyed), JSON.stringify({ a: keyed, list: [keyed] }), keys.join(","));
+  const viaGetter = () => "via getter";
+  const getterMethod: any = { get toJSON() { return viaGetter; } };
+  const notCallable: any = { toJSON: 5, x: 1 };
+  const up: any = { toJSON() { return "up"; } };
+  const inherited: any = Object.create(up);
+  inherited.x = 1;
+  const shadowed: any = Object.create(up);
+  shadowed.toJSON = null;
+  shadowed.x = 1;
+  console.log("to-json-lookup", JSON.stringify([getterMethod]), JSON.stringify(notCallable),
+    JSON.stringify(inherited), JSON.stringify(shadowed), JSON.stringify({ when: new Date(0) }));
+  const callback: any = function () { return 1; };
+  callback.toJSON = () => "called";
+  const container: any = JSON.parse("{}");
+  container.callback = callback;
+  console.log("to-json-function", JSON.stringify(container), JSON.stringify([() => 1]));
+  const seen: string[] = [];
+  const replaced: any = { a: { toJSON() { return { inner: 1 }; } }, get b() { return 2; } };
+  const text = JSON.stringify(replaced, (key: string, value: any) => {
+    seen.push(key + ":" + JSON.stringify(value));
+    return value;
+  });
+  console.log("to-json-replacer", text, seen.join(" "), JSON.stringify(replaced, ["a", "b"]));
+}
+
+class Stamp {
+  at: number;
+  constructor(at: number) { this.at = at; }
+  toJSON() { return "t" + this.at; }
+}
+// A replacer sees the holder object as `this`; a typed record of plain data and a class instance
+// with a `toJSON` method serialize as in Node once the program has function values.
+{
+  const holders: string[] = [];
+  const rooted = JSON.stringify({ a: 1 }, function (this: any, key: string, value: any) {
+    if (key === "") holders.push(Object.keys(this).length + ":" + typeof this.hasOwnProperty);
+    return value;
+  });
+  const plain = { name: "n", list: [1, 2], flags: [true], when: new Date(0), none: undefined as number | undefined };
+  console.log("stringify-holder", rooted, holders.join(), JSON.stringify(plain), JSON.stringify({ stamp: new Stamp(1), plain }), [plain.list, [3]].join(";"));
+}
+
+// A replacer sees what toJSON returned, a cycle throws before user code runs again, and a toJSON
+// method set through a dynamic alias of a typed record is called without reading its `call`.
+{
+  const redacted = JSON.stringify({ d: new Date(0) }, (key: string, value: any) =>
+    typeof value === "string" ? "redacted" : value);
+  const returned = JSON.stringify(1, (key: string, value: any) => key === "" ? new Date(0) : value);
+  const cyclic: any = JSON.parse("{}");
+  cyclic.self = cyclic;
+  let visits = 0;
+  try {
+    JSON.stringify(cyclic, (key: string, value: any) => { if (key === "self") visits++; return value; });
+  } catch (error) {
+    console.log("stringify-cycle", (error as Error).name, visits);
+  }
+  const selfGetter: any = { get me() { return this; } };
+  try { JSON.stringify(selfGetter); } catch (error) { console.log("stringify-cycle-getter", (error as Error).name); }
+  const shared = { a: 1 };
+  const record = { x: 1 };
+  const aliased: any = JSON.parse("{}");
+  aliased.item = record;
+  Object.defineProperty(aliased.item, "toJSON", { value() { return "up"; } });
+  const method: any = function () { return "method"; };
+  method.call = () => "wrong";
+  console.log("stringify-order", redacted, returned, JSON.stringify([shared, shared]), JSON.stringify(record),
+    JSON.stringify(aliased.item), JSON.stringify({ toJSON: method }));
+}
+{
+  // A replacer list reads the properties it names through the prototype chain, getters too.
+  const listed: string[] = JSON.parse('["byteLength","length"]');
+  console.log("replacer-getters", JSON.stringify(new Uint8Array(2), listed));
+}

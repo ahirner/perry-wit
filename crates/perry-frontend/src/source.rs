@@ -112,6 +112,7 @@ pub(crate) struct Analysis {
     pub(crate) classes: HashSet<ast::Id>,
     arrays: HashSet<ast::Id>,
     pub(crate) sparse_arrays: bool,
+    pub(crate) mutates_iterator: bool,
 
     pub(crate) names: FreshNames,
 }
@@ -146,6 +147,7 @@ pub(crate) fn analyze(
         locations: &'a mut Locations<'s>,
         top_level: swc_common::SyntaxContext,
         analysis: Analysis,
+        in_runtime: bool,
     }
 
     impl AstScanner<'_, '_> {
@@ -280,7 +282,46 @@ pub(crate) fn analyze(
                 decl.visit_mut_children_with(self);
             }
         }
+        fn visit_mut_fn_decl(&mut self, decl: &mut ast::FnDecl) {
+            let prev = self.in_runtime;
+            if crate::modules::in_runtime(decl.ident.sym.as_ref()) {
+                self.in_runtime = true;
+            }
+            decl.visit_mut_children_with(self);
+            self.in_runtime = prev;
+        }
         fn visit_mut_expr(&mut self, expr: &mut ast::Expr) {
+            if !self.in_runtime {
+                let mutates = match expr {
+                    ast::Expr::Ident(id) => matches!(id.sym.as_ref(), "Symbol" | "Reflect"),
+                    ast::Expr::Unary(unary) => unary.op == ast::UnaryOp::Delete,
+                    ast::Expr::Member(member) => {
+                        let name = match &member.prop {
+                            ast::MemberProp::Ident(id) => Some(id.sym.as_ref()),
+                            ast::MemberProp::Computed(c) => match c.expr.as_ref() {
+                                ast::Expr::Lit(ast::Lit::Str(s)) => s.value.as_str(),
+                                _ => None,
+                            },
+                            ast::MemberProp::PrivateName(_) => None,
+                        };
+                        matches!(
+                            name,
+                            Some(
+                                "iterator"
+                                    | "setPrototypeOf"
+                                    | "defineProperty"
+                                    | "defineProperties"
+                                    | "getOwnPropertySymbols"
+                                    | "ownKeys"
+                            )
+                        )
+                    }
+                    _ => false,
+                };
+                if mutates {
+                    self.analysis.mutates_iterator = true;
+                }
+            }
             expr.visit_mut_children_with(self);
             self.locations.bind_expression(expr);
         }
@@ -290,6 +331,7 @@ pub(crate) fn analyze(
         locations,
         top_level,
         analysis: Analysis::default(),
+        in_runtime: false,
     };
     module.visit_mut_with(&mut scanner);
     scanner.analysis

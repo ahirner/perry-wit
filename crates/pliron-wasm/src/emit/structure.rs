@@ -21,33 +21,29 @@ impl FunctionEmitter<'_> {
             .collect();
         // The merge child emitted last (highest reverse postorder) is the outermost block.
         merges.sort_by_key(|child| std::cmp::Reverse(self.rpo(*child)));
-        if self.loop_headers.contains(&block) {
+        let is_loop = self.loop_headers.contains(&block);
+        if is_loop {
             self.code.push(Instruction::Loop(BlockType::Empty));
             self.frames.push(Frame::LoopHeadedBy(block));
-            self.node_within(block, &merges)?;
-            self.frames.pop();
-            self.code.push(Instruction::End);
-            Ok(())
-        } else {
-            self.node_within(block, &merges)
         }
-    }
-
-    /// Emit `block` inside one `block` per merge child, ordered outermost first so each merge
-    /// child follows the `end` of its enclosing `block`.
-    fn node_within(
-        &mut self,
-        block: Ptr<BasicBlock>,
-        merges: &[Ptr<BasicBlock>],
-    ) -> EmitResult<()> {
-        if let Some((&follower, inner)) = merges.split_first() {
+        for &follower in &merges {
             self.code.push(Instruction::Block(BlockType::Empty));
             self.frames.push(Frame::BlockFollowedBy(follower));
-            self.node_within(block, inner)?;
+        }
+        self.emit_block(block)?;
+        for follower in merges.into_iter().rev() {
             self.frames.pop();
             self.code.push(Instruction::End);
-            return self.do_tree(follower);
+            self.do_tree(follower)?;
         }
+        if is_loop {
+            self.frames.pop();
+            self.code.push(Instruction::End);
+        }
+        Ok(())
+    }
+
+    fn emit_block(&mut self, block: Ptr<BasicBlock>) -> EmitResult<()> {
         let ctx = self.ctx;
         let ops: Vec<_> = block.deref(ctx).iter(ctx).collect();
         let Some((&terminator, body)) = ops.split_last() else {

@@ -55,6 +55,7 @@ libraries! {
     Web => "web.wasm",
     Base64 => "base64.wasm",
     ErrorNames => "error-names.wasm",
+    Messages => "messages.wasm",
     Fetch => "fetch.wasm",
     Text => "text.wasm",
     Normalization => "normalization.wasm",

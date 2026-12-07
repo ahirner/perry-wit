@@ -69,3 +69,10 @@ web.streams.byob_reader
 web.fetch.bounded_byob_body
 ecma.aggregate.specialization
 ecma.collection.iterators
+node.buffer.conversions
+node.string_decoder.boundaries
+node.querystring.codecs
+node.path.posix
+wasi.execution.scaling.querystring_unescape
+wasi.execution.scaling.querystring_parse
+wasi.execution.scaling.buffer_latin1

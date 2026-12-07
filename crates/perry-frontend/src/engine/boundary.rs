@@ -24,12 +24,19 @@ use perry_mir::Intrinsic;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BoxedBuiltin {
     Intrinsic(Intrinsic, Inputs),
+    /// A method of the catalog, lowered from the receiver and arguments as a static call is.
+    Method(crate::methods::Method),
     Call,
     Apply,
     Array,
     MapArray,
     Resume(u8),
     IteratorSelf,
+    ArrayIterator(u32),
+    BytesIterator(u32),
+    StringIterator,
+    CollectionIterator,
+    IterNext(u32),
     Freeze,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,74 +44,296 @@ pub(crate) enum Inputs {
     First,
     DefaultString,
     ErrorOptions,
-    BytesReceiver,
-    StringIndex,
+    /// A byte view receiver and the first argument.
+    BytesFirst,
     ReceiverPacked,
     ReceiverFirst,
+    ReceiverOnly,
+    /// The receiver and `undefined`: a method that takes no argument calling one that does.
+    ReceiverUndefined,
+    OwnProperty,
     Three,
 }
 
+/// The key of a function that a dynamic read can name: a built-in row's, or a static method's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BuiltinKey {
-    Name(&'static str),
-    Getter(&'static str),
-    Symbol(&'static str),
+pub(crate) enum BuiltinKey<'k> {
+    Name(&'k str),
+    Getter(&'k str),
+    Symbol(&'k str),
+    SymbolGetter(&'k str),
 }
 
-impl BuiltinKey {
-    pub(crate) fn name(self) -> &'static str {
+impl<'k> BuiltinKey<'k> {
+    pub(crate) fn name(self) -> &'k str {
         match self {
-            Self::Name(s) | Self::Getter(s) | Self::Symbol(s) => s,
+            Self::Name(s) | Self::Getter(s) | Self::Symbol(s) | Self::SymbolGetter(s) => s,
         }
+    }
+
+    /// Whether a string property key `name` selects this key.
+    pub(crate) fn named(self, name: &str) -> bool {
+        matches!(self, Self::Name(s) | Self::Getter(s) if s == name)
+    }
+
+    pub(crate) fn is_symbol(self) -> bool {
+        matches!(self, Self::Symbol(_) | Self::SymbolGetter(_))
+    }
+
+    pub(crate) fn is_getter(self) -> bool {
+        matches!(self, Self::Getter(_) | Self::SymbolGetter(_))
+    }
+
+    pub(crate) fn symbol_named(self, name: &str) -> bool {
+        matches!(self, Self::Symbol(s) | Self::SymbolGetter(s) if s == name)
+    }
+
+    /// The ECMAScript `Function.prototype.name` of this built-in key.
+    pub(crate) fn js_name(self) -> std::borrow::Cow<'k, str> {
+        match self {
+            Self::Name(s) => s.into(),
+            Self::Getter(s) => format!("get {s}").into(),
+            Self::Symbol(s) => format!("[Symbol.{s}]").into(),
+            Self::SymbolGetter(s) => format!("get [Symbol.{s}]").into(),
+        }
+    }
+}
+
+/// The object that holds a built-in function: the global object, a constructor or a prototype.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Home {
+    Global,
+    NumberConstructor,
+    ArrayConstructor,
+    ObjectConstructor,
+    ObjectPrototype,
+    ArrayPrototype,
+    StringPrototype,
+    FunctionPrototype,
+    GeneratorPrototype,
+    IteratorPrototype,
+    ArrayIteratorPrototype,
+    StringIteratorPrototype,
+    CollectionIteratorPrototype,
+    MapPrototype,
+    SetPrototype,
+    DatePrototype,
+    TypedArrayPrototype,
+    ArrayBufferPrototype,
+}
+
+impl Home {
+    /// The home's path from the global object, where the runtime installs its functions.
+    pub(crate) fn path(self) -> &'static str {
+        match self {
+            Self::Global => "",
+            Self::NumberConstructor => "Number",
+            Self::ArrayConstructor => "Array",
+            Self::ObjectConstructor => "Object",
+            Self::ObjectPrototype => "Object.prototype",
+            Self::ArrayPrototype => "Array.prototype",
+            Self::StringPrototype => "String.prototype",
+            Self::FunctionPrototype => "Function.prototype",
+            Self::GeneratorPrototype => "Generator.prototype",
+            Self::IteratorPrototype => "%Iterator%.prototype",
+            Self::ArrayIteratorPrototype => "%ArrayIterator%.prototype",
+            Self::StringIteratorPrototype => "%StringIterator%.prototype",
+            Self::CollectionIteratorPrototype => "%CollectionIterator%.prototype",
+            Self::MapPrototype => "Map.prototype",
+            Self::SetPrototype => "Set.prototype",
+            Self::DatePrototype => "Date.prototype",
+            Self::TypedArrayPrototype => "%TypedArray%.prototype",
+            Self::ArrayBufferPrototype => "ArrayBuffer.prototype",
+        }
+    }
+}
+
+/// A set of [Home]s.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Homes(u32);
+
+impl Homes {
+    pub(crate) const ALL: Self = Self(u32::MAX);
+
+    pub(crate) fn of(homes: &[Home]) -> Self {
+        Self(homes.iter().fold(0, |bits, &home| bits | 1 << home as u32))
+    }
+
+    pub(crate) fn insert(&mut self, other: Self) {
+        self.0 |= other.0;
+    }
+
+    pub(crate) fn intersects(self, other: Self) -> bool {
+        self.0 & other.0 != 0
+    }
+
+    /// The homes that an instance of the built-in class `name` reaches.
+    pub(crate) fn instance(name: &str) -> Self {
+        Self::of(match name {
+            "Date" => &[Home::DatePrototype],
+            "Map" => &[Home::MapPrototype],
+            "Set" => &[Home::SetPrototype],
+            // A byte view's `buffer` is an `ArrayBuffer`.
+            "Uint8Array" | "%TypedArray%" => {
+                &[Home::TypedArrayPrototype, Home::ArrayBufferPrototype]
+            }
+            "ArrayBuffer" => &[Home::ArrayBufferPrototype],
+            _ => &[],
+        })
+    }
+
+    /// The homes that the global binding `name` reaches: its instances', and as a function
+    /// `Function.prototype` and a constructor's own functions. The global object reaches every
+    /// home.
+    pub(crate) fn binding(name: &str) -> Self {
+        let own: &[Home] = match name {
+            "globalThis" => return Self::ALL,
+            "Number" => &[Home::NumberConstructor],
+            "Object" => &[Home::ObjectConstructor],
+            "Array" => &[Home::ArrayConstructor],
+            _ => &[],
+        };
+        let mut homes = Self::instance(name);
+        homes.insert(Self::of(own));
+        homes.insert(Self::of(&[Home::FunctionPrototype]));
+        homes
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Builtin {
-    pub(crate) home: &'static str,
-    pub(crate) key: BuiltinKey,
+    pub(crate) home: Home,
+    /// Other prototypes that hold the same function object.
+    pub(crate) also: &'static [Home],
+    pub(crate) key: BuiltinKey<'static>,
+    /// Additional property keys (e.g. `Symbol.iterator` aliasing `values`) bound to the same function object.
+    pub(crate) alias: &'static [BuiltinKey<'static>],
     pub(crate) length: usize,
     pub(crate) constructible: bool,
     pub(crate) action: BoxedBuiltin,
 }
 
+impl Builtin {
+    /// The objects that hold this function.
+    pub(crate) fn homes(&self) -> Homes {
+        let mut homes = Homes::of(self.also);
+        homes.insert(Homes::of(&[self.home]));
+        homes
+    }
+
+    /// Whether `read` matches this built-in's primary key or alias.
+    pub(crate) fn matches(&self, read: &impl Fn(BuiltinKey) -> bool) -> bool {
+        read(self.key) || self.alias.iter().copied().any(read)
+    }
+}
+
 pub(crate) const TYPED_ARRAY_CHAIN: [&str; 2] = ["Uint8Array", "%TypedArray%"];
-const TYPED_ARRAY: &str = "%TypedArray%.prototype";
-use BoxedBuiltin::Intrinsic as Op;
-use BuiltinKey::{Getter, Name, Symbol};
+use crate::methods::Method as M;
+use BoxedBuiltin::{Intrinsic as Op, Method};
+use BuiltinKey::{Getter, Name, Symbol, SymbolGetter};
+use Home::*;
 use Inputs::*;
 use Intrinsic::*;
 macro_rules! builtins {
-    ($( $home:expr, $key:expr, $length:literal, $constructible:literal, $action:expr; )*) => {
-        &[$(Builtin {home: $home, key: $key, length: $length, constructible: $constructible, action: $action}),*]
+    ($( $home:expr, $key:expr, $length:literal, $constructible:literal, $action:expr $(, also $also:expr)? $(, alias $alias:expr)?; )*) => {
+        &[$(Builtin {home: $home, also: &[$($also)?], key: $key, alias: &[$($alias)?], length: $length, constructible: $constructible, action: $action}),*]
     };
 }
 const BUILTINS: &[Builtin] = builtins! {
-    "", Name("Number"), 1, false, Op(JsonToNumber, DefaultString);
-    "", Name("String"), 1, false, Op(JsonDisplay, DefaultString);
-    "", Name("Error"), 1, true, Op(JsonNewError, ErrorOptions);
-    "", Name("Object"), 1, true, Op(JsonToObject, First);
-    "", Name(TYPED_ARRAY_CHAIN[0]), 3, true, Op(JsonBytesNew, Three);
-    "Number", Name("isFinite"), 1, false, Op(JsonIsFinite, First);
-    TYPED_ARRAY, Getter("buffer"), 0, false, Op(BytesBuffer, BytesReceiver);
-    TYPED_ARRAY, Getter("byteOffset"), 0, false, Op(BytesOffset, BytesReceiver);
-    TYPED_ARRAY, Getter("byteLength"), 0, false, Op(BytesLength, BytesReceiver);
-    TYPED_ARRAY, Getter("length"), 0, false, Op(BytesLength, BytesReceiver);
-    "", Name("Array"), 1, true, BoxedBuiltin::Array;
-    "Array", Name("isArray"), 1, false, Op(JsonIsArray, First);
-    "Object", Name("freeze"), 1, false, BoxedBuiltin::Freeze;
-    "Array.prototype", Name("map"), 1, false, BoxedBuiltin::MapArray;
-    "Array.prototype", Name("push"), 1, false, Op(JsonArrayPush, ReceiverPacked);
-    "Array.prototype", Name("join"), 1, false, Op(JsonArrayJoin, ReceiverFirst);
-    "String.prototype", Name("charCodeAt"), 1, false, Op(StringCharCodeAt, Inputs::StringIndex);
-    "Generator.prototype", Symbol("iterator"), 0, false, BoxedBuiltin::IteratorSelf;
-    "Generator.prototype", Name("next"), 1, false, BoxedBuiltin::Resume(0);
-    "Generator.prototype", Name("return"), 1, false, BoxedBuiltin::Resume(1);
-    "Generator.prototype", Name("throw"), 1, false, BoxedBuiltin::Resume(2);
-    "Function.prototype", Name("call"), 1, false, BoxedBuiltin::Call;
-    "Function.prototype", Name("apply"), 2, false, BoxedBuiltin::Apply;
-    "Object.prototype", Name("propertyIsEnumerable"), 1, false, Op(JsonEnumerableProperty, ReceiverFirst);
+    Global, Name("Number"), 1, false, Op(JsonNumberCall, DefaultString);
+    Global, Name("String"), 1, false, Op(JsonString, DefaultString);
+    Global, Name("Error"), 1, true, Op(JsonNewError, ErrorOptions);
+    Global, Name("Object"), 1, true, Op(JsonToObject, First);
+    Global, Name(TYPED_ARRAY_CHAIN[0]), 3, true, Op(JsonBytesNew, Three);
+    NumberConstructor, Name("isFinite"), 1, false, Op(JsonIsFinite, First);
+    TypedArrayPrototype, Getter("buffer"), 0, false, Method(M::BytesBuffer);
+    TypedArrayPrototype, Getter("byteOffset"), 0, false, Method(M::BytesOffset);
+    TypedArrayPrototype, Getter("byteLength"), 0, false, Method(M::BytesLength);
+    TypedArrayPrototype, Getter("length"), 0, false, Method(M::BytesLength);
+    TypedArrayPrototype, Name("slice"), 2, false, Method(M::BytesSlice);
+    TypedArrayPrototype, Name("fill"), 1, false, Method(M::BytesFill);
+    TypedArrayPrototype, Name("subarray"), 2, false, Op(JsonBytesSubarray, ReceiverPacked);
+    TypedArrayPrototype, Name("set"), 1, false, Op(JsonBytesSet, ReceiverPacked);
+    TypedArrayPrototype, Name("join"), 1, false, Op(JsonArrayJoin, BytesFirst);
+    TypedArrayPrototype, Name("values"), 0, false, BoxedBuiltin::BytesIterator(0), alias Symbol("iterator");
+    TypedArrayPrototype, Name("keys"), 0, false, BoxedBuiltin::BytesIterator(1);
+    TypedArrayPrototype, Name("entries"), 0, false, BoxedBuiltin::BytesIterator(2);
+    TypedArrayPrototype, SymbolGetter("toStringTag"), 0, false, Op(JsonBytesToStringTag, ReceiverOnly);
+    ArrayBufferPrototype, Getter("byteLength"), 0, false, Method(M::BufferLength);
+    DatePrototype, Name("toJSON"), 1, false, Method(M::DateToJSON);
+    DatePrototype, Name("valueOf"), 0, false, Method(M::DateGetTime);
+    DatePrototype, Name("getTime"), 0, false, Method(M::DateGetTime);
+    DatePrototype, Name("toISOString"), 0, false, Method(M::DateToISOString);
+    DatePrototype, Name("getUTCFullYear"), 0, false, Method(M::DateGetFullYear);
+    DatePrototype, Name("getFullYear"), 0, false, Method(M::DateGetFullYear);
+    DatePrototype, Name("getUTCMonth"), 0, false, Method(M::DateGetMonth);
+    DatePrototype, Name("getMonth"), 0, false, Method(M::DateGetMonth);
+    DatePrototype, Name("getUTCDate"), 0, false, Method(M::DateGetDate);
+    DatePrototype, Name("getDate"), 0, false, Method(M::DateGetDate);
+    DatePrototype, Name("getUTCDay"), 0, false, Method(M::DateGetDay);
+    DatePrototype, Name("getDay"), 0, false, Method(M::DateGetDay);
+    DatePrototype, Name("getUTCHours"), 0, false, Method(M::DateGetHours);
+    DatePrototype, Name("getHours"), 0, false, Method(M::DateGetHours);
+    DatePrototype, Name("getUTCMinutes"), 0, false, Method(M::DateGetMinutes);
+    DatePrototype, Name("getMinutes"), 0, false, Method(M::DateGetMinutes);
+    DatePrototype, Name("getUTCSeconds"), 0, false, Method(M::DateGetSeconds);
+    DatePrototype, Name("getSeconds"), 0, false, Method(M::DateGetSeconds);
+    DatePrototype, Name("getUTCMilliseconds"), 0, false, Method(M::DateGetMilliseconds);
+    DatePrototype, Name("getMilliseconds"), 0, false, Method(M::DateGetMilliseconds);
+    DatePrototype, Name("getTimezoneOffset"), 0, false, Method(M::DateGetTimezoneOffset);
+    Global, Name("Array"), 1, true, BoxedBuiltin::Array;
+    ArrayConstructor, Name("isArray"), 1, false, Op(JsonIsArray, First);
+    ObjectConstructor, Name("freeze"), 1, false, BoxedBuiltin::Freeze;
+    ArrayPrototype, Name("map"), 1, false, BoxedBuiltin::MapArray;
+    ArrayPrototype, Name("push"), 1, false, Op(JsonArrayPush, ReceiverPacked);
+    ArrayPrototype, Name("join"), 1, false, Op(JsonArrayJoin, ReceiverFirst);
+    ArrayPrototype, Name("toString"), 0, false, Op(JsonArrayJoin, ReceiverUndefined), also TypedArrayPrototype;
+    ArrayPrototype, Name("values"), 0, false, BoxedBuiltin::ArrayIterator(0), alias Symbol("iterator");
+    ArrayPrototype, Name("keys"), 0, false, BoxedBuiltin::ArrayIterator(1);
+    ArrayPrototype, Name("entries"), 0, false, BoxedBuiltin::ArrayIterator(2);
+    StringPrototype, Name("charAt"), 1, false, Method(M::StringCharAt);
+    StringPrototype, Name("charCodeAt"), 1, false, Method(M::StringCharCodeAt);
+    StringPrototype, Name("codePointAt"), 1, false, Method(M::StringCodePointAt);
+    StringPrototype, Name("at"), 1, false, Method(M::StringAt);
+    StringPrototype, Name("padStart"), 1, false, Method(M::StringPadStart);
+    StringPrototype, Name("padEnd"), 1, false, Method(M::StringPadEnd);
+    StringPrototype, Name("slice"), 2, false, Method(M::StringSlice);
+    StringPrototype, Name("substring"), 2, false, Method(M::StringSubstring);
+    StringPrototype, Name("indexOf"), 1, false, Method(M::StringIndexOf);
+    StringPrototype, Name("lastIndexOf"), 1, false, Method(M::StringLastIndexOf);
+    StringPrototype, Name("includes"), 1, false, Method(M::StringIncludes);
+    StringPrototype, Name("startsWith"), 1, false, Method(M::StringStartsWith);
+    StringPrototype, Name("endsWith"), 1, false, Method(M::StringEndsWith);
+    StringPrototype, Name("trim"), 0, false, Method(M::StringTrim);
+    StringPrototype, Name("trimStart"), 0, false, Method(M::StringTrimStart);
+    StringPrototype, Name("trimEnd"), 0, false, Method(M::StringTrimEnd);
+    StringPrototype, Name("toLowerCase"), 0, false, Method(M::StringToLowerCase);
+    StringPrototype, Name("toLocaleLowerCase"), 0, false, Method(M::StringToLowerCase);
+    StringPrototype, Name("toUpperCase"), 0, false, Method(M::StringToUpperCase);
+    StringPrototype, Name("toLocaleUpperCase"), 0, false, Method(M::StringToUpperCase);
+    StringPrototype, Name("repeat"), 1, false, Method(M::StringRepeat);
+    StringPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::StringIterator;
+    MapPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::CollectionIterator;
+    SetPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::CollectionIterator;
+    IteratorPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::IteratorSelf;
+    ArrayIteratorPrototype, Name("next"), 0, false, BoxedBuiltin::IterNext(0);
+    StringIteratorPrototype, Name("next"), 0, false, BoxedBuiltin::IterNext(1);
+    CollectionIteratorPrototype, Name("next"), 0, false, BoxedBuiltin::IterNext(2);
+    GeneratorPrototype, Name("next"), 1, false, BoxedBuiltin::Resume(0);
+    GeneratorPrototype, Name("return"), 1, false, BoxedBuiltin::Resume(1);
+    GeneratorPrototype, Name("throw"), 1, false, BoxedBuiltin::Resume(2);
+    FunctionPrototype, Name("call"), 1, false, BoxedBuiltin::Call;
+    FunctionPrototype, Name("apply"), 2, false, BoxedBuiltin::Apply;
+    ObjectPrototype, Name("toString"), 0, false, Op(JsonObjectToString, ReceiverOnly);
+    ObjectPrototype, Name("hasOwnProperty"), 1, false, Op(JsonHasProperty, OwnProperty);
+    ObjectPrototype, Name("propertyIsEnumerable"), 1, false, Op(JsonEnumerableProperty, ReceiverFirst);
 };
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct PromiseSite {
+    pub(crate) index: ExprIdx,
+    pub(crate) offset: u32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TemplateKind {
@@ -116,8 +345,8 @@ pub(crate) enum TemplateKind {
     ClassMember(ClassId, MemberKind),
     ClassStaticMethod(ClassId),
     Closure(ExprIdx),
-    PromiseResolve(ExprIdx),
-    PromiseReject(ExprIdx),
+    PromiseResolve(PromiseSite),
+    PromiseReject(PromiseSite),
 }
 
 impl TemplateKind {
@@ -132,6 +361,8 @@ pub(crate) struct TemplateView<'h> {
     /// Whether the body reads class environment slots or calls a `super` method.
     uses_class_environment: bool,
     pub(crate) name: std::borrow::Cow<'h, str>,
+    /// The ECMAScript `Function.prototype.name` for boxed function objects.
+    pub(crate) js_name: std::borrow::Cow<'h, str>,
     pub(crate) func_id: FuncId,
     pub(crate) params: &'h [Param],
     pub(crate) result: Ty,
@@ -200,6 +431,10 @@ impl<'h> TemplateView<'h> {
             freezes_objects: matches!(kind, TemplateKind::Builtin(b) if b.action == BoxedBuiltin::Freeze),
             uses_class_environment: false,
             name: name.into(),
+            js_name: match kind {
+                TemplateKind::Builtin(b) => b.key.js_name(),
+                _ => "".into(),
+            },
             func_id: 0,
             params: &[],
             result: Ty::VOID,
@@ -226,6 +461,7 @@ impl<'h> TemplateView<'h> {
     ) -> Self {
         let body = crate::source::authored_body(&f.params, &f.body);
         Self {
+            js_name: "".into(),
             func_id: f.id,
             params: &f.params,
             result,
@@ -252,6 +488,10 @@ pub(crate) struct ClassInfo<'h> {
     pub(super) hierarchy: bool,
     pub(super) fields: Vec<(&'h perry_hir::ir::ClassField, Ty)>,
     pub(super) members: Vec<(&'h str, MemberKind, TemplateId)>,
+    /// Static methods and the locations of static fields. Once the class is a value, its
+    /// constructor object holds both.
+    pub(super) statics: Vec<(&'h str, TemplateId)>,
+    pub(super) static_fields: Vec<LocId>,
 }
 
 impl<'h> ClassInfo<'h> {
@@ -364,7 +604,7 @@ impl<'h> ModuleIndex<'h> {
             return None;
         }
         self.builtins().find(|&id| {
-            matches!(self.views[id].kind, TemplateKind::Builtin(b) if b.home.is_empty())
+            matches!(self.views[id].kind, TemplateKind::Builtin(b) if b.home == Home::Global)
                 && self.views[id].name == property.as_str()
         })
     }
@@ -428,13 +668,12 @@ impl<'h> ModuleIndex<'h> {
             })
     }
     pub(super) fn static_method(&self, class: ClassId, name: &str) -> Option<TemplateId> {
-        let method = self
-            .class(class)
-            .declaration
-            .static_methods
-            .iter()
-            .find(|m| m.name == name)?;
-        self.template_of_func(method.id)
+        self.ancestry(class).find_map(|id| {
+            self.class(id)
+                .statics
+                .iter()
+                .find_map(|&(key, template)| (key == name).then_some(template))
+        })
     }
     pub(crate) fn local_idx(&self, id: LocalId) -> Option<LocalIdx> {
         self.locals.index(id)
@@ -548,7 +787,7 @@ struct ScanCtx<'h, 'a> {
     ctx: &'a Context,
     declarations: &'h crate::source::ModuleDeclarations,
     types: &'a mut TypeTable,
-    promise_sites: Vec<(TemplateId, ExprIdx)>,
+    promise_sites: Vec<(TemplateId, PromiseSite)>,
     bindings: Vec<(TemplateId, SourceLocal<'h>)>,
     defined_locals: BitSet,
     pending_captures: Vec<(LocalId, bool, bool)>,

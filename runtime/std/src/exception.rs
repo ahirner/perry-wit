@@ -15,7 +15,14 @@ pub(crate) extern "C" fn std_suppressed_new(
     message: *mut u8,
 ) -> *mut u8 {
     use perry_rt_sys::layout::exception::{Exception, SUPPRESSED_ERROR};
-    let object = perry_rt_sys::object!(Suppressed; base.cause, base.owner, error, suppressed);
+    let object = perry_rt_sys::object!(
+        Suppressed;
+        base.cause,
+        base.owner,
+        base.properties,
+        error,
+        suppressed
+    );
     // SAFETY: the allocation and reference map match Suppressed.
     unsafe {
         object.write(Suppressed {
@@ -25,6 +32,7 @@ pub(crate) extern "C" fn std_suppressed_new(
                 value: message as usize as u64,
                 cause: core::ptr::null_mut(),
                 owner: message,
+                properties: core::ptr::null_mut(),
             },
             error,
             suppressed,
@@ -63,6 +71,12 @@ pub(crate) extern "C" fn std_exception_display(exception: *mut u8) -> *mut u8 {
             exception,
         ));
     }
+    error_text(exception)
+}
+
+/// Error.prototype.toString of an error: its name, then its message after `": "` unless the
+/// message is empty.
+pub(crate) fn error_text(exception: *mut u8) -> *mut u8 {
     let name = std_exception_name(exception);
     // SAFETY: the exception message and constructor name are live strings.
     unsafe {

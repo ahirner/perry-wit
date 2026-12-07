@@ -100,9 +100,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         let expected = expected
             .and_then(|ty| perry_mir::typed::<RecordType>(ctx, ty))
             .filter(|record| record.deref(ctx).kind() == kind);
+        // A function the literal's own shape erases is stored where the expected shape holds
+        // the field, as one of the identities the field joins.
+        let holds = |ctx: &Context, record: Option<TypedHandle<RecordType>>, name: &str| {
+            record.is_some_and(|record| record.deref(ctx).field(name).is_some())
+        };
         let mut retained = Vec::with_capacity(fields.len());
         for &(name, value) in fields {
-            if !self.erased_operand(value)? {
+            if !self.erased_operand(value)? || holds(ctx, expected, name) {
                 retained.push(name);
             }
         }
@@ -132,7 +137,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         });
         let mut values = Vec::with_capacity(retained.len());
         for &(name, expr) in fields {
-            if self.erased_operand(expr)? {
+            if self.erased_operand(expr)? && !holds(ctx, expected, name) {
                 self.discard_function_operand(ctx, expr)?;
                 continue;
             }
@@ -260,7 +265,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             values.push(value);
         }
         let value = self.emit_value(AllocOp::ordered(ctx, record, values, Vec::new()), ctx);
-        if !callable {
+        // An object's dynamic properties carry over; a decoded tuple's extra word is its source.
+        if record.deref(ctx).kind() == RecordKind::Object {
             self.intrinsic_void(ctx, Intrinsic::JsonSpread, vec![value, source]);
         }
         Ok(value)

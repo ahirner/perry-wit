@@ -11,6 +11,7 @@ pub(super) enum Parameter<'s> {
     Receiver,
     Environment(crate::engine::types::FuncIdentity),
     Native,
+    NativeRest,
 }
 
 pub(super) struct ParamSig<'s> {
@@ -25,6 +26,7 @@ pub(super) struct ParamSig<'s> {
 impl<'s> ParamSig<'s> {
     pub(super) fn is_rest(&self) -> bool {
         matches!(self.origin, Parameter::Source(_, p) | Parameter::Capture(p, _) if p.is_rest)
+            || matches!(self.origin, Parameter::NativeRest)
     }
 
     pub(super) fn class_capture(&self) -> bool {
@@ -32,6 +34,10 @@ impl<'s> ParamSig<'s> {
             self.origin,
             Parameter::ClassEnvironment(_) | Parameter::Capture(..)
         )
+    }
+
+    pub(super) fn binds_before_defaults(&self) -> bool {
+        !matches!(self.origin, Parameter::Source(..))
     }
 
     pub(super) fn default(&self) -> Option<(FuncId, &'s Expr)> {
@@ -49,7 +55,8 @@ impl<'s> ParamSig<'s> {
     ) -> Result<Self> {
         let (binding, is_never) = shapes.native_param(ty)?;
         let position = match ty {
-            crate::engine::NativeParam::Argument { position, .. } => position,
+            crate::engine::NativeParam::Argument { position, .. }
+            | crate::engine::NativeParam::Rest { position, .. } => position,
             _ => position,
         };
         Ok(Self {
@@ -96,6 +103,14 @@ pub(super) struct CallParameters<'a, 's> {
 }
 
 impl<'s> Signature<'s> {
+    pub(super) fn binding_order(&self) -> impl Iterator<Item = (usize, &ParamSig<'s>)> {
+        let params = self.params.iter().enumerate();
+        params
+            .clone()
+            .filter(|(_, p)| p.binds_before_defaults())
+            .chain(params.filter(|(_, p)| !p.binds_before_defaults()))
+    }
+
     fn native(shapes: &Shapes<'_>, function: &'s crate::engine::NativeFunction) -> Result<Self> {
         Ok(Self {
             name: identifier(&function.name)?,
@@ -107,7 +122,13 @@ impl<'s> Signature<'s> {
                 .params
                 .iter()
                 .enumerate()
-                .map(|(index, &p)| ParamSig::native(shapes, p, Parameter::Native, index))
+                .map(|(index, &p)| {
+                    let origin = match p {
+                        crate::engine::NativeParam::Rest { .. } => Parameter::NativeRest,
+                        _ => Parameter::Native,
+                    };
+                    ParamSig::native(shapes, p, origin, index)
+                })
                 .collect::<Result<_>>()?,
             result: shapes.solved_result(function.result, function.is_async)?,
         })
@@ -387,20 +408,26 @@ pub(crate) fn build_module<'r>(
     };
     // Module initialization of named built-in imports (`Writable` from `node:stream`) has
     // nothing to run (calls lower it to nothing); without other statements there is no main
-    // function.
-    let has_init = specialization.builtin_arms().next().is_some()
+    // function. Built-in function objects are installed for code that runs: top-level
+    // statements or exported functions.
+    let statements = bodies.init.iter().any(|statement| {
+        !matches!(statement, Stmt::Expr(Expr::Call { callee, .. })
+            if hir_compat::is_import_initializer(callee))
+    });
+    let entries = statements || exports.iter().any(|witness| witness.target.is_some());
+    let has_init = (entries
+        && (specialization.builtin_arms().next().is_some()
+            || specialization.uses_global_this
+            || specialization.reads_to_string_tag))
         || !specialization.resources.is_empty()
         || !bodies.static_fields.is_empty()
-        || bodies.init.iter().any(|statement| {
-            !matches!(statement, Stmt::Expr(Expr::Call { callee, .. })
-                if hir_compat::is_import_initializer(callee))
-        });
+        || statements;
     if has_init {
         // Without exported functions, the top-level statements (with top-level `await`) form
         // the body of a command's `wasi:cli/run`. With exported functions they initialize the
         // module once before the first entry point, and `run` only awaits that initialization.
         let persistent = !specialization.resources.is_empty()
-            || bodies.functions.values().any(|f| f.is_exported);
+            || exports.iter().any(|witness| witness.target.is_some());
         let async_init = declarations.has_top_level_await;
         let settled = BindingType::plain(void_type(ctx));
         let mut entries = vec![Signature {
@@ -453,7 +480,7 @@ pub(crate) fn build_module<'r>(
                 );
                 f.is_exported
             }
-            Body::Native(body) => matches!(body, crate::engine::NativeBody::Resource(_)),
+            Body::Native(body) => matches!(body, crate::engine::NativeBody::Export(_)),
             Body::Inline(_) | Body::Initializer(_) | Body::Command => continue,
         };
         let func =

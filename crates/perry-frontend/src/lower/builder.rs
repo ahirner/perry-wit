@@ -68,6 +68,9 @@ pub(super) struct FunctionBuilder<'s, 'm> {
     pub(super) result: Option<BindingType>,
     pub(super) is_async: bool,
     pub(super) labels: usize,
+    /// Whether the function belongs to the runtime module, whose dynamic operations are the
+    /// native ones ([crate::engine::solve::Runtime]).
+    pub(super) runtime: bool,
 }
 
 impl<'s, 'm> FunctionBuilder<'s, 'm> {
@@ -91,6 +94,12 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             signatures,
             shapes,
         );
+        builder.runtime = match signature.body {
+            super::program::Body::Source(function) | super::program::Body::Inline(function) => {
+                crate::modules::in_runtime(&function.name)
+            }
+            _ => false,
+        };
         let globals: Vec<_> = builder
             .shapes
             .global_bindings()
@@ -111,10 +120,8 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                 let inputs = builder.entry.deref(ctx).arguments().collect::<Vec<_>>();
                 builder.frame.owner = BodyOwner::Function(function.id);
                 let arguments = signature.params.iter().zip(&inputs);
-                let early = |p: &program::ParamSig| {
-                    p.class_capture() || matches!(p.origin, program::Parameter::Receiver)
-                };
-                for (param, &value) in arguments.clone().filter(|(p, _)| early(p)) {
+                for (param, &value) in arguments.clone().filter(|(p, _)| p.binds_before_defaults())
+                {
                     builder.bind_argument(ctx, param, value)?;
                 }
                 let instance = builder.construct(
@@ -126,7 +133,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                     if !class.runtime_parent() || class.declaration.constructor.is_none() {
                         builder.initialize_class_fields(ctx, instance, class)?;
                     }
-                    for (param, &value) in arguments.filter(|(p, _)| !early(p)) {
+                    for (param, &value) in arguments.filter(|(p, _)| !p.binds_before_defaults()) {
                         builder.bind_argument(ctx, param, value)?;
                     }
                     builder.inline_body(
@@ -149,13 +156,16 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                 let args = builder.entry.deref(ctx).arguments().collect::<Vec<_>>();
                 match body {
                     NativeBody::Property(access) => builder.property_body(ctx, *access, &args)?,
-                    NativeBody::Resource(target) => builder.resource_adapter(ctx, *target, args)?,
+                    NativeBody::Export(target) => builder.export_adapter(ctx, *target, args)?,
                     NativeBody::Helper(HelperSpec::BoxedDispatcher(_)) => {
                         builder.boxed_dispatch(ctx, &args)?
                     }
-                    NativeBody::Helper(HelperSpec::Dispatcher { recv_ty, arms, .. }) => {
-                        builder.dispatch_body(ctx, recv_ty.is_some(), *arms, &args)?
-                    }
+                    NativeBody::Helper(HelperSpec::Dispatcher {
+                        recv_ty,
+                        arms,
+                        spread,
+                        ..
+                    }) => builder.dispatch_body(ctx, recv_ty.is_some(), *arms, *spread, &args)?,
                     NativeBody::Helper(HelperSpec::PromiseReaction(reaction)) => {
                         builder.reaction_body(ctx, *reaction, &args)?
                     }
@@ -168,7 +178,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                 return Ok(func);
             }
         };
-        for (index, param) in signature.params.iter().enumerate() {
+        for (index, param) in signature.binding_order() {
             let value = builder.entry.deref(ctx).get_argument(index);
             builder.bind_argument(ctx, param, value)?;
         }
@@ -178,6 +188,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             builder.emit_value(await_, ctx);
         }
         if matches!(signature.body, Body::Initializer(_)) {
+            builder.initialize_function_meta(ctx);
             builder.initialize_builtins(ctx)?;
             builder.initialize_resources(ctx)?;
             for &(id, ty) in &builder.shapes.specialization.bodies.static_fields {
@@ -221,6 +232,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             result,
             is_async,
             labels: 0,
+            runtime: false,
         }
     }
 }

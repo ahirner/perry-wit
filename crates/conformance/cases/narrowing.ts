@@ -296,3 +296,96 @@ const countArguments: any = selectMode(0);
 const addArguments: any = selectMode(1);
 console.log(countArguments(), countArguments(undefined), countArguments(0, 0, 0));
 console.log(addArguments(40, 2), addArguments(2)(40));
+
+const dynamicRecord = JSON.parse('{"text":"value","count":2,"flag":true,"list":[1]}');
+for (const key of ["text", "count", "flag", "list"]) {
+  const value = dynamicRecord[key];
+  if (typeof value === "string") console.log("dynamic-typeof", key, value.endsWith("e"), value.length);
+  else if (typeof value === "number") console.log("dynamic-typeof", key, value.toFixed(1));
+  else if (typeof value === "boolean") console.log("dynamic-typeof", key, value ? "yes" : "no");
+  else console.log("dynamic-typeof", key, typeof value);
+}
+function changingGetter(): any {
+  let reads = 0;
+  return {
+    get x() {
+      reads++;
+      return reads === 1 ? "text" : 42;
+    },
+  };
+}
+// Each read of a dynamic property may run a getter, so a typeof guard does not narrow it.
+const changing = changingGetter();
+console.log("dynamic-getter", typeof changing.x === "string" && changing.x === "text", typeof changing.x);
+const aliasedRecord = dynamicRecord;
+function overwriteText(): boolean {
+  aliasedRecord.text = 7;
+  return true;
+}
+console.log("dynamic-member-write", typeof dynamicRecord.text === "string" && overwriteText() && typeof dynamicRecord.text);
+function dynamicAliasWrite(text: string): string {
+  const a = JSON.parse(text);
+  const b = a;
+  if (typeof a.x === "string") {
+    b.x = 42;
+    return typeof a.x;
+  }
+  return "none";
+}
+console.log("dynamic-alias", dynamicAliasWrite('{"x":"s"}'));
+const noBytes: Uint8Array[] = [];
+const noNumbers: number[] = [];
+function caughtArray(): boolean {
+  try {
+    throw [1, 2];
+  } catch (error) {
+    return Array.isArray(error);
+  }
+}
+console.log("caught-array", caughtArray());
+console.log("absent-element", typeof noBytes[2] === "object", typeof noNumbers[1] === "number", typeof "ab"[5] === "string");
+function byteTag(value: Uint8Array | string): string {
+  if (typeof value === "object") return "bytes " + value.length;
+  return "text " + value.toUpperCase();
+}
+console.log("builtin-typeof", typeof new Uint8Array(2), typeof new Date(0), byteTag(new Uint8Array(3)), byteTag("ab"));
+
+// `instanceof` of a primitive, of a class without instances and of an empty rest element.
+class Constructed {
+  value = 1;
+  read(): number {
+    return this.value;
+  }
+}
+class NeverConstructed {
+  other = 2;
+}
+function classify<T>(x: T): number {
+  if (x instanceof Constructed) {
+    return x.read();
+  } else if (x instanceof NeverConstructed) {
+    return x.other;
+  }
+  return 0;
+}
+function classifyAll(n: number, ...xs: Constructed[]): number {
+  if (xs.length === 0) {
+    return n;
+  }
+  let sum = n;
+  for (let i = 0; i < xs.length; i++) {
+    sum += classify(xs[i]);
+  }
+  return sum;
+}
+console.log("instanceof", classifyAll(1), classifyAll(2, new Constructed()), classify("text"),
+  classify(undefined), classify(5));
+interface CaptureOptions {
+  capture?: boolean;
+}
+// After a negative typeof guard, an optional chain reads the remaining case of the union.
+function captures(options?: boolean | CaptureOptions | null): boolean {
+  return typeof options === "boolean" ? options : options?.capture === true;
+}
+console.log("typeof-optional-chain", captures(true), captures({ capture: true }), captures(null),
+  captures(), captures({}));

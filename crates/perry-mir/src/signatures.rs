@@ -101,7 +101,6 @@ type_kinds! {
     Url = crate::types::UrlType::get(ctx).into();
     SearchParams = crate::types::SearchParamsType::get(ctx).into();
     Json = JsonType::get(ctx).into();
-    JsonTraversal = crate::types::JsonTraversalType::get(ctx).into();
     Date = DateType::get(ctx).into();
     Encoder = crate::types::EncoderType::get(ctx).into();
     Decoder = crate::types::DecoderType::get(ctx).into();

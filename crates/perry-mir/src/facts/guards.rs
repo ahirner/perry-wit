@@ -16,6 +16,7 @@ use pliron::{
     linked_list::ContainsLinkedList,
     op::{Op, op_cast},
     operation::Operation,
+    region::Region,
     r#type::Typed,
     value::Value,
 };
@@ -115,8 +116,10 @@ pub(crate) struct GuardedFacts<'a> {
     facts: &'a ProgramFacts,
     cache: HashMap<(Ptr<BasicBlock>, Value), Range>,
     orders: HashMap<Value, Vec<Order>>,
-    /// Branch successors with a single predecessor, and the condition truth holding there.
-    branches: Vec<(Ptr<BasicBlock>, Value, bool)>,
+    /// The function body, whose dominator tree orders the branch edges.
+    region: Ptr<Region>,
+    /// The condition and the truth holding in each branch successor with a single predecessor.
+    branches: HashMap<Ptr<BasicBlock>, (Value, bool)>,
     states: HashMap<(Ptr<BasicBlock>, Value, u8), Presence>,
     restrictions: HashMap<(Value, bool, Value, u8), Presence>,
 }
@@ -124,8 +127,9 @@ pub(crate) struct GuardedFacts<'a> {
 impl<'a> GuardedFacts<'a> {
     pub(crate) fn new(ctx: &'a Context, facts: &'a ProgramFacts, function: &FuncOp) -> Self {
         let mut by_operand: HashMap<_, Vec<_>> = HashMap::new();
-        let mut branches = Vec::new();
-        for block in function.get_region(ctx).deref(ctx).iter(ctx) {
+        let mut branches = HashMap::new();
+        let region = function.get_region(ctx);
+        for block in region.deref(ctx).iter(ctx) {
             let Some(branch) = block
                 .deref(ctx)
                 .get_terminator(ctx)
@@ -137,7 +141,7 @@ impl<'a> GuardedFacts<'a> {
                 if target.num_preds(ctx) == 1 {
                     let (condition, truth) =
                         predicate(ctx, facts, branch.get_operand_condition(ctx), index == 0);
-                    branches.push((target, condition, truth));
+                    branches.insert(target, (condition, truth));
                 }
             }
             for order in orders(ctx, &branch).into_iter().flatten() {
@@ -151,6 +155,7 @@ impl<'a> GuardedFacts<'a> {
             facts,
             orders: by_operand,
             cache: HashMap::new(),
+            region,
             branches,
             states: HashMap::new(),
             restrictions: HashMap::new(),
@@ -169,6 +174,14 @@ impl<'a> GuardedFacts<'a> {
             .flatten()
             .copied()
             .filter(move |order| dominates(self.ctx, dominance, order.target, block))
+    }
+
+    /// The conditions and their truth on the branch edges into `block` and its dominators.
+    fn dominating(&self, dominance: &mut DomInfo, block: Ptr<BasicBlock>) -> Vec<(Value, bool)> {
+        let tree = dominance.get_dom_tree(self.ctx, self.region);
+        std::iter::successors(Some(block), |block| tree.idom(block))
+            .filter_map(|block| self.branches.get(&block).copied())
+            .collect()
     }
 
     /// Possible states of the operand at a particular use.
@@ -211,12 +224,9 @@ impl<'a> GuardedFacts<'a> {
             }
             states = states.intersect(joined);
         }
-        for index in 0..self.branches.len() {
-            let (target, condition, truth) = self.branches[index];
-            if dominates(ctx, dominance, target, block) {
-                let allowed = self.restriction(dominance, condition, truth, value, next);
-                states = states.intersect(allowed);
-            }
+        for (condition, truth) in self.dominating(dominance, block) {
+            let allowed = self.restriction(dominance, condition, truth, value, next);
+            states = states.intersect(allowed);
         }
         self.states.insert((block, value, depth), states);
         states
@@ -338,9 +348,9 @@ impl<'a> GuardedFacts<'a> {
             // A boolean block argument (`&&`, `||`): join what each feasible incoming edge allows.
             let edge = |this: &mut Self, dom: &mut DomInfo, operand, predecessor, next| {
                 let (tested, required) = predicate(ctx, this.facts, operand, truth);
-                if this.branches.iter().any(|&(target, guard, holds)| {
-                    guard == tested && holds != required && dominates(ctx, dom, target, predecessor)
-                }) {
+                if (this.dominating(dom, predecessor).into_iter())
+                    .any(|(guard, holds)| guard == tested && holds != required)
+                {
                     return Presence::default();
                 }
                 this.restriction(dom, operand, truth, value, next)

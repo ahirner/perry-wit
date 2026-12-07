@@ -21,7 +21,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                                 self.intrinsic(ctx, Intrinsic::DateTime, vec![value])
                             }
                             _ => {
-                                let value = self.arithmetic(ctx, value);
+                                let value = self.arithmetic(ctx, value)?;
                                 ensure_diag!(
                                     kind(ctx, value)? == Kind::Number,
                                     codes::TYPE_MISMATCH,

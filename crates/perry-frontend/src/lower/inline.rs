@@ -33,7 +33,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             InlineResult::Void => self.new_block(ctx, "inline_done"),
         };
         self.frame.return_to = Some(done);
-        self.invalidate_inline_writes(body, []);
         self.statements(ctx, body)?;
         if self.reachable(ctx, self.block) {
             let value = self.inline_result(ctx, done, None)?;

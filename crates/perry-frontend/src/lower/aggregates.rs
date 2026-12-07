@@ -27,22 +27,39 @@ impl<'s> FunctionBuilder<'s, '_> {
         use hir_compat::LiteralOp::*;
         let values = self.dynamic_arguments(ctx, args)?;
         match (op, values.as_slice()) {
-            (Key, [key]) => {
-                return Ok(Some(self.intrinsic(
-                    ctx,
-                    Intrinsic::JsonPropertyKey,
-                    vec![*key],
-                )));
-            }
+            (Key, [key]) => return self.property_key(ctx, *key).map(Some),
             (Data, [obj, key, value]) => self.define_member(ctx, *obj, *key, *value, None, true),
             (Accessor, [obj, key, get, set]) => {
-                self.define_member(ctx, *obj, *key, *get, Some(*set), true)
+                if self.shapes.specialization.reads_function_name {
+                    let get_prefix = self.i32(ctx, 1);
+                    let set_prefix = self.i32(ctx, 2);
+                    self.intrinsic_void(
+                        ctx,
+                        Intrinsic::JsonSetFunctionName,
+                        vec![*get, *key, get_prefix],
+                    );
+                    self.intrinsic_void(
+                        ctx,
+                        Intrinsic::JsonSetFunctionName,
+                        vec![*set, *key, set_prefix],
+                    );
+                }
+                self.define_member(ctx, *obj, *key, *get, Some(*set), true);
             }
             (Spread, [obj, source]) => self.copy_properties(ctx, *obj, *source, &[])?,
             (Prototype, [obj, proto]) => {
                 self.intrinsic(ctx, Intrinsic::JsonSetPrototype, vec![*obj, *proto]);
             }
-            (InferName, [_, _]) => {}
+            (InferName, [key, value]) => {
+                if self.shapes.specialization.reads_function_name {
+                    let zero = self.i32(ctx, 0);
+                    self.intrinsic_void(
+                        ctx,
+                        Intrinsic::JsonSetFunctionName,
+                        vec![*value, *key, zero],
+                    );
+                }
+            }
             _ => bail_internal!("invalid object literal operation"),
         }
         Ok(None)
@@ -157,6 +174,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .map(Some);
         }
         let record = self.defined_operand(ctx, object)?;
+        if kind(ctx, record)? == Kind::Json {
+            let key = self.string(ctx, field);
+            let value = self.dynamic_operand(ctx, value)?;
+            return self
+                .dynamic_property(ctx, record, key, Some(value))
+                .map(Some);
+        }
         if kind(ctx, record)? == Kind::Regex && field == "lastIndex" {
             let value = self.expression(ctx, value)?;
             self.intrinsic_void(ctx, Intrinsic::RegexSetLastIndex, vec![record, value]);

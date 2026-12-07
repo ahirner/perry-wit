@@ -166,6 +166,7 @@ impl FunctionLowering<'_, '_> {
             let kind = JsonSchema::scalar_descriptor(ctx, ty).ok_or_else(|| {
                 unsupported!("unsupported native cause field type {}", ty.disp(ctx))
             })?;
+            self.state.bigint_values |= kind == descriptor::JSON_BIGINT;
             let width = ty
                 .deref(ctx)
                 .downcast_ref::<IntegerType>()

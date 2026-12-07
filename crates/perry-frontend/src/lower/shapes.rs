@@ -393,7 +393,7 @@ impl<'h, T> Shapes<'h, T> {
 impl Shapes<'_> {
     pub(super) fn define_environments(&mut self, ctx: &Context) -> Result<()> {
         let plans = &self.specialization.instances;
-        for layout in plans.environments.values() {
+        for (identity, layout) in &plans.environments {
             let record = layout.record;
             let fields = plans.environment_fields[layout.fields]
                 .iter()
@@ -405,7 +405,22 @@ impl Shapes<'_> {
                     };
                     Ok((
                         name,
-                        self.storage_binding(ctx, field.storage())?
+                        self.storage_binding(ctx, field.storage())
+                            .map_err(|error| {
+                                use crate::engine::boundary::TemplateKind;
+                                match (field, self.specialization.templates[identity.template].kind)
+                                {
+                                    (crate::engine::EnvironmentField::Capture { local, .. }, _) => {
+                                        self.annotate_local(error, *local)
+                                    }
+                                    (
+                                        _,
+                                        TemplateKind::PromiseResolve(site)
+                                        | TemplateKind::PromiseReject(site),
+                                    ) => self.locations.annotate_call(error, site.offset),
+                                    _ => error,
+                                }
+                            })?
                             .expected_type(ctx),
                     ))
                 })
@@ -477,6 +492,15 @@ impl<'h> Shapes<'h, Preparing<'_>> {
             if !matches!(class, crate::shapes::ClassShape::Instance(c) if c.direct_constructor) {
                 for field in &mut fields {
                     field.optional = true;
+                }
+            }
+            // A field whose type only values determine, and that no value reached, holds nothing:
+            // values written to it would have given it their type.
+            for field in &mut fields {
+                if self.types.source.is_open(field.ty)
+                    || matches!(self.types.source.kind(field.ty), TyKind::Signature { .. })
+                {
+                    field.ty = Ty::VOID;
                 }
             }
             ShapeKey::Application(key)

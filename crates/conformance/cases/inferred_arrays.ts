@@ -76,3 +76,23 @@ console.log(JSON.stringify(copied));
 const graph: unknown = JSON.parse('[1,"雪",{"value":3,"extra":true}]');
 const decoded: (number | string | Row)[] = graph as (number | string | Row)[];
 console.log(JSON.stringify(decoded));
+
+// Without function values, a dynamic array converts through the built-in toString: a nested
+// array joins with commas, a cycle joins to the empty string, an error is its name and message,
+// and a symbol raises.
+{
+  const nested: any = JSON.parse("[1,[2,[3,null]],[]]");
+  nested.push(nested);
+  const errors: any = [new RangeError("r"), new Error("")];
+  let deep: any = JSON.parse("[7]");
+  for (let i = 0; i < 100; i++) deep = [deep];
+  const symbols: any = [Symbol("s")];
+  let symbolText = "";
+  try {
+    symbolText = String(symbols);
+  } catch (e: any) {
+    symbolText = e.name;
+  }
+  console.log("builtin-join", String(nested), nested.join("-"), `${errors}`, String(deep), symbolText,
+    Number(JSON.parse("[[5]]")));
+}

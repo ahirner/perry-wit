@@ -1,7 +1,22 @@
 //! Explicit, checked JSON schema conversion into ordinary native aggregates.
 use super::*;
+use crate::engine::solve::Runtime;
 use perry_hir::ir::ObjectPart;
 use perry_mir::JsonSchema;
+
+/// Whether every value of `ty` is a number, a string, a boolean or absent. Such a value has no
+/// getter, `toJSON` or conversion method. An object of a record, array or date type can gain
+/// them through a dynamic alias, which shares its storage.
+fn primitive_type(ctx: &Context, ty: TypeHandle) -> bool {
+    perry_mir::nested_types(ctx, [ty]).all(|ty| {
+        let definition = ty.deref(ctx);
+        definition
+            .downcast_ref::<pliron::builtin::types::IntegerType>()
+            .is_some_and(|integer| integer.width() < 64)
+            || definition.is::<perry_mir::OptionalType>()
+            || matches!(Kind::of(ctx, ty), Some(Kind::Number | Kind::String))
+    })
+}
 
 /// Accepted deviation: JSON revivers and indentation are diagnosed at compile time.
 pub(super) const JSON_CALLBACKS: &str = "JSON revivers and indentation are not supported (accepted profile): parse into a typed shape and transform it in code";
@@ -10,7 +25,83 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// `JSON.stringify(value)`.
     pub(super) fn stringify(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
         let value = self.stringify_operand(ctx, expr)?;
-        Ok(self.emit_value(JsonStringifyOp::new(ctx, value), ctx))
+        self.json_text(ctx, value)
+    }
+
+    /// The JSON text of `value`. Once the program has function values, an object can have
+    /// getters and `toJSON` methods, so the runtime module serializes it.
+    pub(super) fn json_text(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+        let text = if primitive_type(ctx, value.get_type(ctx)) {
+            None
+        } else {
+            let undefined = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+            self.runtime_call(ctx, Runtime::Stringify, &[value, undefined])?
+        };
+        let Some(text) = text else {
+            return Ok(self.emit_value(JsonStringifyOp::new(ctx, value), ctx));
+        };
+        let ty = perry_mir::SignatureType::OptString.canonical(ctx);
+        self.fit(ctx, text, ty)
+    }
+
+    /// The result of runtime `function` with `arguments` as dynamic values: `None` in the
+    /// runtime module itself, whose operations are the native ones, and in a program without
+    /// function values, where no dynamic value reaches guest code.
+    pub(super) fn runtime_call(
+        &mut self,
+        ctx: &mut Context,
+        function: Runtime,
+        arguments: &[Value],
+    ) -> Result<Option<Value>> {
+        let runtime = &self.shapes.specialization.instances.runtime;
+        let Some(target) = runtime.get(function).filter(|_| !self.runtime) else {
+            return Ok(None);
+        };
+        let signature = self.signatures.solved.callee(target)?;
+        let arguments = arguments
+            .iter()
+            .map(|&argument| self.box_json(ctx, argument))
+            .collect();
+        let result = self.emit_signature_call(ctx, signature, arguments, None)?;
+        result
+            .map(Some)
+            .ok_or_else(|| internal!("runtime function {function:?} returns no value"))
+    }
+
+    /// Intrinsic `op` of `values`, or the runtime function that runs it where it can call
+    /// guest code.
+    pub(super) fn guest_intrinsic(
+        &mut self,
+        ctx: &mut Context,
+        op: Intrinsic,
+        values: Vec<Value>,
+    ) -> Result<Value> {
+        let function = match (op, values.as_slice()) {
+            // `String` and `Number` as function values.
+            (Intrinsic::JsonString, &[value]) => {
+                return self.display_as(ctx, value, super::coerce::DisplayMode::StringCall);
+            }
+            (Intrinsic::JsonToNumber | Intrinsic::JsonNumberCall, &[value]) => {
+                let primitive = self.primitive_operand(ctx, value, "number")?;
+                return Ok(self.intrinsic(ctx, op, vec![primitive]));
+            }
+            (Intrinsic::JsonDefineProperty, _) => Runtime::DefineProperty,
+            (Intrinsic::JsonDefineProperties, _) => Runtime::DefineProperties,
+            (Intrinsic::JsonCreate, _) => Runtime::Create,
+            (Intrinsic::JsonArrayJoin, _) => Runtime::Join,
+            (Intrinsic::JsonBytesNew, _) => Runtime::Bytes,
+            _ => return Ok(self.intrinsic(ctx, op, values)),
+        };
+        if values
+            .iter()
+            .all(|value| primitive_type(ctx, value.get_type(ctx)))
+        {
+            return Ok(self.intrinsic(ctx, op, values));
+        }
+        match self.runtime_call(ctx, function, &values)? {
+            Some(value) => Ok(value),
+            None => Ok(self.intrinsic(ctx, op, values)),
+        }
     }
 
     pub(super) fn stringify_operand(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
@@ -27,6 +118,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(value)
     }
 
+    /// `JSON.stringify(value, replacer)`, which the runtime module serializes.
     pub(super) fn stringify_replaced(
         &mut self,
         ctx: &mut Context,
@@ -36,47 +128,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         if matches!(replacer, Expr::Null | Expr::Undefined) {
             return self.stringify(ctx, expr);
         }
-        let value = self.expression(ctx, expr)?;
-        let callback = self.optional_callback(ctx, replacer)?;
-        let keys = if callback.is_some() {
-            self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])
-        } else {
-            let expected = matches!(replacer, Expr::Array(items, _) if items.is_empty())
-                .then(|| ArrayType::get(ctx, StringType::get(ctx).into()).into());
-            self.expression_with(ctx, replacer, expected)?
-        };
-        let traversal = self.intrinsic(ctx, Intrinsic::JsonReplacerBegin, vec![value, keys]);
-        let body = self.new_block(ctx, "json_replacer");
-        let done = self.new_block(ctx, "json_written");
-        self.jump(ctx, body);
-        self.switch_to(body);
-        let value = self.intrinsic(ctx, Intrinsic::JsonReplacerValue, vec![traversal]);
-        let replacement = if let Some(callback) = callback {
-            let key = self.intrinsic(ctx, Intrinsic::JsonReplacerKey, vec![traversal]);
-            let json = JsonType::get(ctx).into();
-            let json =
-                perry_mir::OptionalType::get_with(ctx, json, perry_mir::Absence::Both).into();
-            let value = self.invoke_callback(
-                ctx,
-                callback,
-                &[key, value],
-                Some(crate::lower::inline::InlineResult::Declared(json)),
-            )?;
-            match value {
-                Some(value) => value,
-                None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
-            }
-        } else {
-            value
-        };
-        let more = self.intrinsic(
-            ctx,
-            Intrinsic::JsonReplacerNext,
-            vec![traversal, replacement],
-        );
-        self.branch(ctx, more, body, done);
-        self.switch_to(done);
-        Ok(self.intrinsic(ctx, Intrinsic::JsonReplacerFinish, vec![traversal]))
+        let value = self.stringify_operand(ctx, expr)?;
+        let replacer = self.dynamic_operand(ctx, replacer)?;
+        let text = self
+            .runtime_call(ctx, Runtime::Stringify, &[value, replacer])?
+            .ok_or_else(|| internal!("a JSON.stringify replacer needs the runtime module"))?;
+        let ty = perry_mir::SignatureType::OptString.canonical(ctx);
+        self.fit(ctx, text, ty)
     }
 
     pub(super) fn decode_json(
@@ -151,9 +209,19 @@ impl<'s> FunctionBuilder<'s, '_> {
             match part {
                 ObjectPart::Computed { key, value } => {
                     let key = self.dynamic_operand(ctx, key)?;
-                    let key = self.intrinsic(ctx, Intrinsic::JsonPropertyKey, vec![key]);
-                    let value = self.dynamic_operand(ctx, value)?;
-                    self.define_member(ctx, object, key, value, None, true);
+                    let key = self.property_key(ctx, key)?;
+                    let val = self.dynamic_operand(ctx, value)?;
+                    if self.shapes.specialization.reads_function_name
+                        && matches!(value, Expr::Closure { .. })
+                    {
+                        let zero = self.i32(ctx, 0);
+                        self.intrinsic_void(
+                            ctx,
+                            Intrinsic::JsonSetFunctionName,
+                            vec![val, key, zero],
+                        );
+                    }
+                    self.define_member(ctx, object, key, val, None, true);
                 }
                 ObjectPart::Define(name, expr) => {
                     let key = self.string(ctx, name);

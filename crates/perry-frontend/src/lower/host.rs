@@ -17,7 +17,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let delay = match args.first() {
             Some(delay) => {
                 let value = self.expression(ctx, delay)?;
-                let value = self.arithmetic(ctx, value);
+                let value = self.arithmetic(ctx, value)?;
                 ensure_diag!(
                     kind(ctx, value)? == Kind::Number,
                     codes::TYPE_MISMATCH,

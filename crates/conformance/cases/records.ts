@@ -1,4 +1,4 @@
-// Records, narrowing, generics, spread/destructuring, parameters and classes.
+// Records, narrowing, generics, spread/destructuring, parameters, function values and classes.
 
 interface Row {
   name: string;
@@ -359,3 +359,101 @@ function revisions(keys: string[], saved: Map<string, string>): { prior: string 
   return keys.map(key => ({ prior: saved.get(key) ?? null, next: key }));
 }
 console.log("nullable-history", JSON.stringify(revisions(["d", "e"], new Map([["d", "D"]]))));
+
+function describeFields(record: any): string {
+  let text = "";
+  for (const key of Object.keys(record)) text += key + "=" + String(record[key]) + ";";
+  return text;
+}
+console.log("mixed-record", describeFields({ name: "x", count: 2, flag: true, missing: null }));
+function pickField(flag: boolean): string {
+  const value = { text: "hi", count: 4 }[flag ? "text" : "count"];
+  return typeof value === "number" ? value.toFixed(1) : value.toUpperCase();
+}
+console.log("mixed-scalar-record", pickField(true), pickField(false));
+
+// Object.assign reads each source property with its getter and writes it through the target's
+// setter, as a spread reads but defines.
+{
+  const source: any = JSON.parse('{"a":1}');
+  let reads = 0;
+  Object.defineProperty(source, "b", { get() { reads++; return 2; }, enumerable: true });
+  const spread: any = { ...source };
+  const assigned = Object.assign(JSON.parse("{}"), source);
+  const target: any = JSON.parse("{}");
+  const written: number[] = [];
+  Object.defineProperty(target, "x", { set(value: number) { written.push(value); }, get() { return 0; } });
+  Object.assign(target, { x: 4 });
+  console.log("assign-accessors", JSON.stringify(spread), JSON.stringify(assigned), reads, written.join(","),
+    JSON.stringify(target), JSON.stringify(Object.entries(source)));
+}
+
+// A dynamic object key converts with its toString on reads, writes, `in`, Object.hasOwn and
+// delete.
+{
+  const key: any = JSON.parse("{}");
+  key.toString = () => "k";
+  const target: any = JSON.parse("{}");
+  target[key] = 5;
+  const found = [target[key], target.k, key in target, Object.hasOwn(target, key)];
+  delete target[key];
+  console.log("object-key", JSON.stringify(found), JSON.stringify(target));
+}
+
+// A computed key in an object literal, a class method or a class field converts with its
+// toString.
+const computedKey: any = JSON.parse("{}");
+computedKey.toString = () => "k";
+class ComputedMethod {
+  [computedKey]() {
+    return 2;
+  }
+}
+class ComputedField {
+  [computedKey] = 3;
+}
+{
+  const literal: any = { [computedKey]: 1 };
+  const method: any = new ComputedMethod();
+  console.log("computed-key", JSON.stringify(literal), method.k(), JSON.stringify(new ComputedField()));
+}
+
+// Function values: `call` and `apply` with a receiver, array spreads into rest parameters, and
+// identity: each evaluation of a closure is a new function.
+type Forwarded = (...args: unknown[]) => unknown;
+class CallbackHolder {
+  callback!: Forwarded;
+}
+const forwardedLog: string[] = [];
+let forwardedBase = 10;
+function hold<F extends Forwarded>(callback: F): CallbackHolder {
+  const holder = new CallbackHolder();
+  holder.callback = callback;
+  return holder;
+}
+const holders = [
+  hold((...args: unknown[]) => { forwardedLog.push(`rest ${JSON.stringify(args)}`); }),
+  hold((a, b) => { forwardedLog.push(`fixed ${a} ${b}`); }),
+  hold((a, ...more: unknown[]) => { forwardedLog.push(`mixed ${a} ${JSON.stringify(more)} ${forwardedBase}`); }),
+  hold(function (this: unknown, ...args: unknown[]) { forwardedLog.push(`this ${JSON.stringify(this)} ${args.length}`); }),
+];
+forwardedBase = 11;
+const forwardedReceiver = { r: 1 };
+for (const holder of holders) {
+  holder.callback.apply(forwardedReceiver, [1, 2, 3]);
+  holder.callback.call(forwardedReceiver, 7, ...[8, 9]);
+}
+console.log(forwardedLog.join("\n"));
+const sharedFunction = () => 1;
+function sameFunction<F>(a: F, b: F): boolean {
+  return a === b;
+}
+function localFunction(): boolean {
+  const f = () => 2;
+  return sameFunction(f, f);
+}
+function freshFunction() {
+  return () => 3;
+}
+console.log("identity", sameFunction(sharedFunction, sharedFunction), localFunction(),
+  sameFunction(freshFunction(), freshFunction()));

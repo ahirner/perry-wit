@@ -85,12 +85,13 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<T> {
         let callee = Frame::new(BodyOwner::Function(owner), this_slot);
         let caller = std::mem::replace(&mut self.frame, callee);
-        // The callee sees captured locals and caller guards. Writes can invalidate inherited guards.
+        // The callee sees captured locals but not the caller's guards, as the solver evaluates it
+        // as its own instance. The call then ends the caller's guards on locals it may assign.
         let bindings = self.locals.scope();
-        let guards = self.variant_guards.depth();
+        let guards = std::mem::take(&mut self.variant_guards);
         let result = lower(self, ctx);
         self.locals.restore(bindings);
-        self.variant_guards.truncate(guards);
+        self.variant_guards = guards;
         self.frame = caller;
         result
     }
@@ -122,6 +123,10 @@ pub(super) enum Control<'s> {
         body: &'s [Stmt],
         handler: Option<Handler>,
     },
+    IteratorClose {
+        state: Value,
+        handler: Option<Handler>,
+    },
     Loop {
         label: Option<&'s str>,
         continue_to: Ptr<BasicBlock>,
@@ -146,7 +151,7 @@ pub(super) enum Jump {
 impl Control<'_> {
     fn target(&self, jump: Jump, label: Option<&str>) -> Option<Ptr<BasicBlock>> {
         let (own_label, break_to, continue_to) = match self {
-            Self::Finally { .. } => return None,
+            Self::Finally { .. } | Self::IteratorClose { .. } => return None,
             Self::Loop {
                 label,
                 break_to,

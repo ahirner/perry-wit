@@ -634,6 +634,18 @@ export function run(x: number): {value: number, trace: number[]} {
         ("ecma.date.clock", include_str!("../cases/date.ts")),
         ("web.crypto.random", include_str!("../cases/random.ts")),
         ("node.process.environment", include_str!("../cases/env.ts")),
+        (
+            "node.buffer.conversions",
+            include_str!("../cases/node_buffer.ts"),
+        ),
+        (
+            "node.string_decoder.boundaries",
+            include_str!("../cases/node_string_decoder.ts"),
+        ),
+        (
+            "node.querystring.codecs",
+            include_str!("../cases/node_querystring.ts"),
+        ),
     ] {
         let case = Case::command(source);
         contracts.push(Contract::equivalence(
@@ -642,6 +654,14 @@ export function run(x: number): {value: number, trace: number[]} {
             Just(case).boxed(),
         ));
     }
+    contracts.push(Contract::equivalence(
+        "node.path.posix",
+        [(
+            "standard-source",
+            Case::command(include_str!("../cases/node_path.ts")),
+        )],
+        strategies::path_programs(),
+    ));
     contracts.push(Contract::checked(
         "node.timers.promises.lifecycle",
         [

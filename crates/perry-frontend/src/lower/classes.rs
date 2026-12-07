@@ -24,8 +24,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         let proto = self.json_get(ctx, class, "prototype");
         let base = self.json_get(ctx, parent, "prototype");
         self.intrinsic(ctx, Intrinsic::JsonSetPrototype, vec![proto, base]);
-        let env = self.function_environment(ctx, class);
-        self.json_put(ctx, env, "parent", parent);
         self.intrinsic(ctx, Intrinsic::JsonSetPrototype, vec![class, parent]);
     }
 
@@ -42,6 +40,53 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .transpose()?;
             b.new_class(ctx, class, env, parent)
         })
+    }
+
+    /// The reflective class whose static member `expr` accesses, if the class escapes as a value.
+    pub(super) fn reflective_class(
+        &self,
+        expr: &Expr,
+    ) -> Option<&'s crate::source::InstanceClass<'s>> {
+        let id = self.shapes.symbol(expr)?.class_id()?;
+        self.shapes
+            .specialization
+            .bodies
+            .classes
+            .iter()
+            .find(|class| class.reflective && class.declaration.id == id.0)
+    }
+
+    /// The class whose declared static field `expr` accesses, if the class is a value: its
+    /// constructor object then holds the field. The class environment keeps what the compiler
+    /// stores for itself, such as computed field keys.
+    pub(super) fn value_class(&self, expr: &Expr) -> Option<&'s crate::source::InstanceClass<'s>> {
+        self.shapes
+            .specialization
+            .instances
+            .expressions()
+            .static_field(expr)?;
+        self.reflective_class(expr)
+    }
+
+    pub(super) fn invoke_static_callee(
+        &mut self,
+        ctx: &mut Context,
+        target: crate::engine::solve::CallTarget,
+        call: crate::source::SourceCall<'s>,
+        args: crate::lower::calls::CallArguments<'s, '_>,
+    ) -> Result<Option<Value>> {
+        if matches!(
+            target.callee(),
+            Some(crate::engine::solve::FunctionTarget::Boxed(_))
+        ) && let Some(class) = self.reflective_class(call.site)
+            && let crate::source::Callee::Static { method, .. } = call.callee
+        {
+            let constructor = self.class_object(ctx, class)?;
+            let key = self.string(ctx, method);
+            let callable = self.dynamic_property(ctx, constructor, key, None)?;
+            return target.invoke(self, ctx, Some(callable), Some(constructor), args);
+        }
+        target.invoke(self, ctx, None, None, args)
     }
 
     pub(super) fn class_new(
@@ -150,12 +195,24 @@ impl<'s> FunctionBuilder<'s, '_> {
         let object = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
         for &(name, kind, arm) in &class.members {
             let key = self.string(ctx, name);
-            self.class_member(ctx, object, key, env, (kind, arm))?;
+            self.class_member(ctx, object, key, env, (kind, arm), false)?;
         }
         let arm = class
             .boxed
             .ok_or_else(|| internal!("missing class constructor arm"))?;
         let constructor = self.new_function(ctx, arm, env, 2, Some(object))?;
+        for &(name, arm) in &class.statics {
+            let key = self.string(ctx, name);
+            self.class_member(
+                ctx,
+                constructor,
+                key,
+                env,
+                (crate::source::MemberKind::Method, arm),
+                false,
+            )?;
+        }
+        self.json_put(ctx, env, "class", constructor);
         if let Some(parent) = parent {
             self.inherit_class(ctx, constructor, parent);
         }
@@ -169,9 +226,19 @@ impl<'s> FunctionBuilder<'s, '_> {
         key: Value,
         env: Value,
         (kind, arm): (crate::source::MemberKind, crate::engine::types::BoxedId),
+        computed: bool,
     ) -> Result<()> {
         let func = self.new_function(ctx, arm, env, 0, None)?;
         use crate::source::MemberKind::*;
+        if computed && self.shapes.specialization.reads_function_name {
+            let prefix = match kind {
+                Method => 0,
+                Getter => 1,
+                Setter => 2,
+            };
+            let prefix = self.i32(ctx, prefix);
+            self.intrinsic_void(ctx, Intrinsic::JsonSetFunctionName, vec![func, key, prefix]);
+        }
         let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
         let (value, setter) = match kind {
             Method => (func, None),

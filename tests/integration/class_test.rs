@@ -19,9 +19,17 @@ class Leaf extends Middle {
     read() { return super.read() + this.extra + this.leaf; }
 }
 class Last extends Leaf { last = mark("f", 4); }
+class Root {
+    marker = 1;
+    check() { return super.toString() === "[object Object]" && super.hasOwnProperty("marker"); }
+}
+class RootChild extends Root {}
 function readBase(value: Base) { return value.read(); }
 export function run(): number {
     const item = new Last(37);
+    const child = new RootChild();
+    const dynamic: any = JSON.parse('{"marker": 1}');
+    if (!child.check() || !dynamic.hasOwnProperty("marker") || dynamic.toString() !== "[object Object]") return -2;
     return steps === "xabcdef" && item instanceof Base && item instanceof Leaf ? readBase(item) : -1;
 }
 "#,

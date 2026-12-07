@@ -146,8 +146,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                                 crate::lower::operators::Equality::SameValueZero,
                             )?
                         } else {
-                            let item = b.fit(ctx, item, needle.get_type(ctx))?;
-                            b.compare(ctx, CompareKind::Eq, item, needle)
+                            b.comparison_values(ctx, &CompareOp::Eq, item, needle)?
                         }
                     }
                     Predicate::Callback(callback) => {

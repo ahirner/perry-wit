@@ -43,7 +43,24 @@ macro_rules! lower_calls {
                 )*)* }
             }
         }
+
+        impl crate::methods::Method {
+            /// The intrinsic call of a row whose recipe is one intrinsic over its arguments. A
+            /// boxed call of the method lowers to it too.
+            fn intrinsic_call(self) -> Option<IntrinsicCall> {
+                match self { $($(
+                    Self::$variant => lower_calls!(@boxed $action $recipe),
+                )*)* }
+            }
+        }
     };
+    (@boxed intrinsic ($intrinsic:ident)) => {
+        Some(IntrinsicCall { intrinsic: Intrinsic::$intrinsic, arguments: &[], result: Return::Value })
+    };
+    (@boxed intrinsic ($intrinsic:ident, $args:expr, [$($argument:expr),*], $result:ident)) => {
+        Some(IntrinsicCall { intrinsic: Intrinsic::$intrinsic, arguments: &[$($argument),*], result: Return::$result })
+    };
+    (@boxed $action:ident $recipe:tt) => { None };
     (@invoke ($b:ident, $ctx:ident, $receiver:ident, $offset:ident) value ($method:ident($($arg:expr),*))) => {
         $b.$method($ctx, $receiver $(, $arg)*).map(Some)
     };
@@ -83,6 +100,41 @@ macro_rules! lower_calls {
 crate::method_catalog!(lower_calls);
 
 impl<'s> FunctionBuilder<'s, '_> {
+    /// A boxed call of the catalog method `method`, which `builtin` installs, on the JSON
+    /// receiver `this` with the JSON arguments `packed`: the receiver converts as the methods of
+    /// its prototype convert theirs, then the call lowers as a static call of the method does.
+    pub(super) fn boxed_method(
+        &mut self,
+        ctx: &mut Context,
+        builtin: &crate::engine::boundary::Builtin,
+        method: crate::methods::Method,
+        this: Value,
+        packed: Value,
+    ) -> Result<Value> {
+        use crate::engine::boundary::Home;
+        let call = method
+            .intrinsic_call()
+            .ok_or_else(|| internal!("boxed method {method:?} has no intrinsic recipe"))?;
+        let receiver = match builtin.home {
+            Home::StringPrototype => {
+                let nullish = self.is_nullish(ctx, this)?;
+                let coercible = self.enter_case(ctx, nullish);
+                let name = builtin.key.name();
+                let message = format!("String.prototype.{name} called on null or undefined");
+                self.raise_error(ctx, ErrorKind::TypeError, &message);
+                self.switch_to(coercible);
+                self.display(ctx, this)?
+            }
+            Home::TypedArrayPrototype => self.fit(ctx, this, BytesType::get(ctx).into())?,
+            Home::ArrayBufferPrototype => {
+                self.fit(ctx, this, perry_mir::ByteBufferType::get(ctx).into())?
+            }
+            Home::DatePrototype => self.intrinsic(ctx, Intrinsic::JsonDate, vec![this]),
+            home => bail_internal!("{home:?} holds no catalog methods"),
+        };
+        call.lower_packed(self, ctx, receiver, this, packed)
+    }
+
     fn map_types(&self, ctx: &Context, map: Value) -> Result<(TypeHandle, TypeHandle)> {
         self.shapes
             .key_value_types(ctx, map.get_type(ctx))
@@ -291,10 +343,13 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         if kind(ctx, number)? == Kind::BigInt {
             let number = self.bigint_view(ctx, number);
+            if matches!(radix, None | Some(Expr::Undefined)) {
+                return Ok(self.call_intrinsic(ctx, Intrinsic::BigIntDisplay, vec![number]));
+            }
             let radix = self.number_or(ctx, radix, 10.0)?;
             return Ok(self.call_intrinsic(ctx, Intrinsic::BigIntToString, vec![number, radix]));
         }
-        let number = self.arithmetic(ctx, number);
+        let number = self.arithmetic(ctx, number)?;
         Ok(match radix {
             None | Some(Expr::Undefined) => {
                 self.call_intrinsic(ctx, Intrinsic::NumberToString, vec![number])
