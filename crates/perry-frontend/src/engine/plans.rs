@@ -165,6 +165,7 @@ impl Solved {
 struct Body {
     sites: PlanSpan,
     locals: LocalPlanSpan,
+    runtime_demand: u16,
 }
 
 #[derive(Default)]
@@ -186,12 +187,20 @@ impl Decisions<'_> {
         owner: BodyOwner,
         sites: impl IntoIterator<Item = (ExprIdx, SiteEntry)>,
         locals: impl IntoIterator<Item = (LocalIdx, super::Storage)>,
+        runtime_demand: u16,
     ) {
         let body = Body {
             sites: self.sites.extend(sites),
             locals: self.locals.extend(locals),
+            runtime_demand,
         };
         self.bodies.insert(owner, body);
+    }
+
+    pub(super) fn runtime_demand(&self, owner: BodyOwner) -> u16 {
+        self.bodies
+            .get(&owner)
+            .map_or(0, |body| body.runtime_demand)
     }
 
     /// Whether the solver reached the body of `owner`; code generation emits only those.

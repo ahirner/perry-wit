@@ -755,6 +755,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             ));
         }
         self.inst_sites.push(sites);
+        self.runtime_demand.push(0);
         self.subscriptions.inputs.push(Vec::new());
         self.enqueue(inst_id);
         Ok(inst_id)

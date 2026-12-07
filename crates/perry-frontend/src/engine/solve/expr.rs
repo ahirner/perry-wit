@@ -130,8 +130,23 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if let Some(record) = self.index.locals.expression(expr) {
             return match record {
-                hir_compat::RecordExpr::Value(inner)
-                | hir_compat::RecordExpr::Payload(_, inner) => self.eval_expr(s, inner),
+                hir_compat::RecordExpr::Value(inner) => self.eval_expr(s, inner),
+                hir_compat::RecordExpr::Payload(_, inner) => {
+                    let ty = self.eval_expr(s, inner)?;
+                    let resolved = self.resolve_cell_read(s.inst, ty);
+                    let needs_iter = if resolved == Ty::DYNAMIC || resolved == Ty::OPEN {
+                        true
+                    } else if self.type_may_be_array(resolved) {
+                        self.subscriptions.read(s.inst, Fact::MutatesIterator);
+                        self.facts.mutates_iterator
+                    } else {
+                        self.type_is_typed_iterable(resolved)
+                    };
+                    if needs_iter {
+                        self.demand_iter_runtime(s.inst)?;
+                    }
+                    Ok(ty)
+                }
                 hir_compat::RecordExpr::RequireObject(inner) => {
                     let ty = self.eval_expr(s, inner)?;
                     Ok(self.types.strip_nullish(ty).0)
@@ -141,7 +156,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Ok(Ty::NUMBER)
                 }
                 hir_compat::RecordExpr::Close { source, done, .. } => {
-                    self.eval_expr(s, source)?;
+                    let src_ty = self.eval_expr(s, source)?;
+                    let resolved = self.resolve_cell_read(s.inst, src_ty);
+                    if resolved == Ty::DYNAMIC || resolved == Ty::OPEN {
+                        self.demand_iter_runtime(s.inst)?;
+                    } else if self.type_may_be_array(resolved) {
+                        self.subscriptions.read(s.inst, Fact::MutatesIterator);
+                        if self.facts.mutates_iterator {
+                            self.demand_iter_runtime(s.inst)?;
+                        }
+                    }
                     self.eval_expr(s, done)?;
                     Ok(Ty::VOID)
                 }
@@ -240,10 +264,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                         })
                     {
                         let resolved = self.resolve_cell_read(s.inst, receiver);
+                        if resolved == Ty::DYNAMIC || resolved == Ty::OPEN {
+                            self.demand_iter_runtime(s.inst)?;
+                        }
                         if self.type_may_be_array(resolved) {
                             self.subscriptions.read(s.inst, Fact::MutatesIterator);
                             if self.facts.mutates_iterator {
                                 self.make_dynamic(resolved);
+                                self.demand_iter_runtime(s.inst)?;
                                 self.eval_expr(s, index)?;
                                 return Ok(Ty::DYNAMIC);
                             }
@@ -359,7 +387,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                         Ty::VOID
                     }
                     Member(key, function, _, _) => {
-                        self.eval_coerced(s, key, Ty::DYNAMIC)?;
+                        let key_ty = self.eval_coerced(s, key, Ty::DYNAMIC)?;
+                        if self.may_invoke_to_primitive(key_ty) {
+                            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                        }
                         let target = self.index.template_of_func(function).ok_or_else(|| {
                             perry_wit_diagnostics::internal!("missing computed class member")
                         })?;
@@ -486,10 +517,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                 op, left, right, ..
             } => {
                 let (l, r) = (self.eval_expr(s, left)?, self.eval_expr(s, right)?);
+                if self.may_invoke_to_primitive(l) || self.may_invoke_to_primitive(r) {
+                    self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                }
                 Ok(builtins::binary_result(self.types, *op, l, r))
             }
             Expr::Unary { op, operand } => {
                 let ty = self.eval_expr(s, operand)?;
+                if *op != perry_hir::ir::UnaryOp::Not && self.may_invoke_to_primitive(ty) {
+                    self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                }
                 if *op == perry_hir::ir::UnaryOp::Not
                     && let Some(truth) = self.types.truth(self.ctx, ty, false)
                 {
@@ -755,6 +792,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(self.types.named(self.ctx, "Uint8Array"));
                 }
                 if hir_compat::is_response_json(expr) {
+                    if let Some(&init_ty) = arg_tys.get(1) {
+                        self.demand_response_init_hooks(s.inst, init_ty)?;
+                    }
                     return Ok(self.types.named(self.ctx, "Response"));
                 }
                 if hir_compat::is_writable_to_web(expr) {
@@ -817,12 +857,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_coerced(s, proto, Ty::DYNAMIC)
             }
             Expr::ObjectAssign { target, sources } => {
-                if !self.reads_enumerable_keys(s.inst) {
-                    self.facts.mutates_dynamic = true;
-                    self.mark_mutates_iterator()?;
-                }
-                for expr in std::iter::once(target.as_ref()).chain(sources) {
+                let target_ty = self.eval_coerced(s, target, Ty::DYNAMIC)?;
+                for expr in sources {
                     self.eval_coerced(s, expr, Ty::DYNAMIC)?;
+                }
+                if !self.reads_enumerable_keys(s.inst) {
+                    self.mark_mutates_dynamic();
+                    if self.target_may_affect_iterators(target_ty) {
+                        self.mark_mutates_iterator()?;
+                    }
+                    self.demand_guest_runtime(s.inst, Runtime::Assign)?;
                 }
                 Ok(Ty::DYNAMIC)
             }
@@ -860,6 +904,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             | Expr::ObjectHasOwn(object, key) => self.eval_presence(s, object, key),
             Expr::Update { id, .. } => {
+                let prev = self.eval_local_get(s, *id)?;
+                if self.may_invoke_to_primitive(prev) {
+                    self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                }
                 s.guards.assign(*id);
                 if let Some(lidx) = self.index.local_idx(*id) {
                     self.mark_written(s.inst, lidx);
@@ -876,23 +924,76 @@ impl<'h, 'a> Solver<'h, 'a> {
                             (self.eval_local_get(s, id)?, None)
                         }
                     };
+                    let method = call.method();
+                    if method == crate::methods::Method::ArrayJoin {
+                        self.demand_guest_runtime(s.inst, Runtime::Join)?;
+                    }
                     if let Some((first, second)) = call.callback_operands()
                         && let Some(result) =
-                            self.eval_callback_method(s, expr, ty, call.method(), first, second)?
+                            self.eval_callback_method(s, expr, ty, method, first, second)?
                     {
                         return Ok(result);
                     }
-                    self.eval_children(s, expr, evaluated)?;
+                    let child_obj = self.eval_children(s, expr, evaluated)?;
+                    if Self::method_coerces_arguments(method) {
+                        let resolved = self.resolve_cell_read(s.inst, ty);
+                        if child_obj
+                            || ty == Ty::DYNAMIC
+                            || (matches!(
+                                method,
+                                crate::methods::Method::ArraySort
+                                    | crate::methods::Method::ArrayToSorted
+                            ) && self
+                                .iterated_element_of(s.inst, resolved)
+                                .is_some_and(|e| self.may_invoke_to_primitive(e)))
+                        {
+                            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                        }
+                    }
                     return Ok(self.method_result(
                         s.inst,
-                        call.method().result_rule(),
+                        method.result_rule(),
                         MethodResultArgs::receiver_only(ty),
                     ));
+                }
+                if let Expr::Uint8ArrayNew(Some(source)) = expr {
+                    let src_ty = self.eval_expr(s, source)?;
+                    if src_ty == Ty::DYNAMIC
+                        || (self.type_may_be_array(src_ty) && self.facts.mutates_iterator)
+                    {
+                        self.demand_guest_runtime(s.inst, Runtime::Bytes)?;
+                    }
+                    if self.type_may_be_array(src_ty) {
+                        self.subscriptions.read(s.inst, Fact::MutatesIterator);
+                    }
+                    return Ok(builtins::leaf_expr_type(self.ctx, self.types, expr));
+                }
+                if let Expr::NumberCoerce(operand) = expr {
+                    let ty = self.eval_expr(s, operand)?;
+                    if self.may_invoke_to_primitive(ty) {
+                        self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                    }
+                    return Ok(Ty::NUMBER);
                 }
                 if let Some((op, inputs)) = builtins::hir_intrinsic(expr, false) {
                     self.eval_intrinsic(s, expr, op, inputs)?;
                 } else {
-                    self.eval_children(s, expr, None)?;
+                    let child_obj = self.eval_children(s, expr, None)?;
+                    if child_obj
+                        && matches!(
+                            expr,
+                            Expr::MathMin(_)
+                                | Expr::MathMax(_)
+                                | Expr::MathMinSpread(_)
+                                | Expr::MathMaxSpread(_)
+                                | Expr::ParseInt { .. }
+                                | Expr::DateNew(_)
+                                | Expr::DateUtc(_)
+                                | Expr::Uint8ArraySet { .. }
+                        )
+                    {
+                        self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                    }
                 }
                 Ok(builtins::leaf_expr_type(self.ctx, self.types, expr))
             }

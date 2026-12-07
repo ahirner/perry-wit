@@ -155,6 +155,8 @@ pub(crate) struct InstancePlans<'s> {
     pub(crate) dispatcher: Option<solve::FunctionTarget>,
     /// The instances of the runtime module's functions that generated code calls.
     pub(crate) runtime: solve::Runtimes<solve::FunctionTarget>,
+    /// Per-instance runtime helper demand bitmask, indexed by `InstanceId`.
+    pub(crate) instance_runtime_demand: types::IdxVec<types::InstanceId, u16>,
     pub(crate) boxed: Vec<(types::BoxedId, solve::DispatchArm)>,
     pub(crate) dispatch_arms: types::Pool<types::DispatchArmSpan, solve::DispatchArm>,
     decisions: plans::Decisions<'s>,
@@ -178,6 +180,7 @@ pub(crate) struct Specialization<'s> {
     pub(crate) freezes_objects: bool,
     pub(crate) reads_function_name: bool,
     pub(crate) reads_function_length: bool,
+    pub(crate) mutates_builtin_proto: bool,
     pub(crate) mutates_iterator: bool,
     pub(crate) uses_global_this: bool,
     pub(crate) reads_to_string_tag: bool,
@@ -271,11 +274,13 @@ pub(crate) fn lower_module<'r>(
         &mut types,
     );
     let resources = std::mem::take(&mut source.resources);
+    let location_types = std::mem::take(&mut index.location_types);
     let (solved, exports) = solve::solve(
         ctx,
         &source,
         (exports, resources),
         &index,
+        location_types,
         &decls,
         &mut types,
     )?;
@@ -300,6 +305,7 @@ pub(crate) fn lower_module<'r>(
             .contains(id.index())
             .then_some(solve::FunctionTarget::Direct(id))
     });
+    instances.instance_runtime_demand = solved.runtime_demand;
     instances.boxed = solved
         .boxed
         .iter_enumerated()
@@ -321,6 +327,7 @@ pub(crate) fn lower_module<'r>(
         sparse_arrays: source.sparse_arrays || solved.sparse_writes,
         reads_function_name: solved.reads_function_name,
         reads_function_length: solved.reads_function_length,
+        mutates_builtin_proto: solved.mutates_builtin_proto,
         mutates_iterator: solved.mutates_iterator,
         uses_global_this: solved.uses_global_this,
         reads_to_string_tag: solved.reads_to_string_tag,
@@ -370,6 +377,10 @@ impl<'s> InstancePlans<'s> {
             Some(solve::SiteResolution::Selected(arm)) => Some(arm),
             _ => None,
         }
+    }
+
+    pub(crate) fn demands_runtime(&self, owner: BodyOwner, function: solve::Runtime) -> bool {
+        self.decisions.runtime_demand(owner) & function.bit() != 0
     }
 
     pub(crate) fn site(

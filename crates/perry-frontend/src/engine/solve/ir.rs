@@ -428,8 +428,10 @@ pub(crate) struct Solved {
     pub(crate) sparse_writes: bool,
     pub(crate) reads_function_name: bool,
     pub(crate) reads_function_length: bool,
+    pub(crate) mutates_builtin_proto: bool,
     pub(crate) mutates_iterator: bool,
     pub(crate) uses_global_this: bool,
     pub(crate) reads_to_string_tag: bool,
+    pub(crate) runtime_demand: IdxVec<InstanceId, u16>,
     pub(crate) runtime: super::Runtimes<InstanceId>,
 }

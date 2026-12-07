@@ -127,6 +127,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         right: &'h Expr,
     ) -> Result<Ty> {
         let (l, r) = (self.eval_expr(s, left)?, self.eval_expr(s, right)?);
+        if (self.may_invoke_to_primitive(l) || self.may_invoke_to_primitive(r))
+            && !matches!(op, CompareOp::Eq | CompareOp::Ne)
+        {
+            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+        }
         self.clear_site(s.inst, expr);
         let l = self.literal_type(left).unwrap_or(l);
         let r = self.literal_type(right).unwrap_or(r);

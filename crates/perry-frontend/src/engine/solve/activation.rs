@@ -36,7 +36,50 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.facts.mutates_iterator = true;
             self.facts.mark(Fact::MutatesIterator);
         }
-        self.request_runtime()
+        Ok(())
+    }
+
+    /// Whether `ty` is an explicit array, `Map`, or `Set` (not an arbitrary dynamic object).
+    pub(super) fn type_is_typed_iterable(&self, ty: Ty) -> bool {
+        self.types
+            .alternatives(&ty)
+            .iter()
+            .any(|&a| match self.types.kind(a) {
+                TyKind::Array(_)
+                | TyKind::Tuple(_)
+                | TyKind::Cell {
+                    kind: CellKind::Array | CellKind::LocalArray,
+                    ..
+                } => true,
+                TyKind::Named(name) | TyKind::Generic { base: name, .. } => {
+                    matches!(name.get(self.ctx).as_str(), "Map" | "Set")
+                }
+                _ => false,
+            })
+    }
+
+    /// Whether mutating a symbol property on `target` can affect an array, `Map`, `Set`, or
+    /// shared prototype chain. Plain closed object literals and non-iterable class instances
+    /// cannot mutate `Array.prototype[Symbol.iterator]`.
+    pub(super) fn target_may_affect_iterators(&self, target: Ty) -> bool {
+        self.types.alternatives(&target).iter().any(|&a| {
+            !matches!(
+                self.types.kind(a),
+                TyKind::Object { .. }
+                    | TyKind::ClassInst(_)
+                    | TyKind::Number
+                    | TyKind::NumberLiteral(_)
+                    | TyKind::Int32
+                    | TyKind::Integer(_)
+                    | TyKind::String
+                    | TyKind::Literal(_)
+                    | TyKind::Boolean
+                    | TyKind::BooleanLiteral(_)
+                    | TyKind::BigInt
+                    | TyKind::Null
+                    | TyKind::Void
+            )
+        })
     }
 
     /// The element type produced by iterating `ty` in `reader`. When an iterator protocol entry
@@ -48,10 +91,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             let inner = self.types.strip_nullish(e).0;
             self.types.is_promise_ty(inner)
         });
+        if ty == Ty::DYNAMIC || ty == Ty::OPEN {
+            let _ = self.demand_iter_runtime(reader);
+        }
         if self.type_may_be_iterable_override(ty) && !is_promise {
             self.subscriptions.read(reader, Fact::MutatesIterator);
             if self.facts.mutates_iterator {
                 self.make_dynamic(ty);
+                let _ = self.demand_iter_runtime(reader);
                 return Some(Ty::DYNAMIC);
             }
         }
@@ -117,27 +164,26 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let TemplateKind::Builtin(builtin) = self.index.view(template).kind
                 && (builtin.matches(&read)
                     || (reads_to_string && builtin.key.symbol_named("toStringTag")))
+                && first.is_none_or(|(_, prior_exact)| exact && !prior_exact)
             {
-                match first {
-                    None => *first = Some((reader, exact)),
-                    Some((_, prior_exact)) if exact && !*prior_exact => {
-                        *first = Some((reader, true))
-                    }
-                    _ => {}
-                }
+                *first = Some((reader, exact));
             }
         }
+        self.record_class_reads(reader, |name| read(BuiltinKey::Name(name)));
+    }
+
+    fn record_class_reads(&mut self, reader: InstanceId, matches: impl Fn(&str) -> bool) {
         for class in self.index.classes.values() {
             for &(name, template) in &class.statics {
                 let first = &mut self.static_readers[template];
-                if first.is_none() && read(BuiltinKey::Name(name)) {
+                if first.is_none() && matches(name) {
                     *first = Some(reader);
                 }
             }
             for &(name, kind, template) in &class.members {
                 if kind == MemberKind::Method {
                     let first = &mut self.static_readers[template];
-                    if first.is_none() && read(BuiltinKey::Name(name)) {
+                    if first.is_none() && matches(name) {
                         *first = Some(reader);
                     }
                 }
@@ -147,23 +193,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// Records that `reader` reads numeric-named class methods/statics (such as `"7"` or `"NaN"`).
     pub(super) fn record_numeric_class_reads(&mut self, reader: InstanceId) {
-        let is_numeric_name = |name: &str| name.parse::<f64>().is_ok();
-        for class in self.index.classes.values() {
-            for &(name, template) in &class.statics {
-                let first = &mut self.static_readers[template];
-                if first.is_none() && is_numeric_name(name) {
-                    *first = Some(reader);
-                }
-            }
-            for &(name, kind, template) in &class.members {
-                if kind == MemberKind::Method {
-                    let first = &mut self.static_readers[template];
-                    if first.is_none() && is_numeric_name(name) {
-                        *first = Some(reader);
-                    }
-                }
-            }
-        }
+        self.record_class_reads(reader, |name| name.parse::<f64>().is_ok());
     }
 
     /// Records that `reader` reads the built-in functions the computed key `index` of type `key`
@@ -183,17 +213,20 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_numeric_class_reads(reader);
             return;
         }
-        let names: Option<Vec<String>> = (self.types.alternatives(&key).iter())
+        let names: Option<Vec<_>> = (self.types.alternatives(&key).iter())
             .map(|&alternative| match self.types.kind(alternative) {
-                TyKind::Literal(name) => Some(name.get(self.ctx).to_string()),
+                TyKind::Literal(name) => Some(name),
                 _ => None,
             })
             .collect();
         if let Some(names) = names {
-            for name in &names {
-                self.note_function_meta_name(name);
+            let ctx = self.ctx;
+            for &name in &names {
+                self.note_function_meta_name(name.get(ctx).as_str());
             }
-            self.read_builtins(reader, |key| names.iter().any(|name| key.named(name)));
+            self.read_builtins(reader, |key| {
+                names.iter().any(|&name| key.named(name.get(ctx).as_str()))
+            });
         } else if key == Ty::SYMBOL {
             self.read_builtins(reader, |key| key.is_symbol());
         } else if !self.reads_enumerable_keys(reader) {
@@ -227,14 +260,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         for (template, first) in self.index.builtins().zip(&mut self.builtin_readers) {
             if let TemplateKind::Builtin(builtin) = self.index.view(template).kind
                 && builtin.home == home
+                && first.is_none_or(|(_, prior_exact)| exact && !prior_exact)
             {
-                match first {
-                    None => *first = Some((reader, exact)),
-                    Some((_, prior_exact)) if exact && !*prior_exact => {
-                        *first = Some((reader, true))
-                    }
-                    _ => {}
-                }
+                *first = Some((reader, exact));
             }
         }
     }
@@ -287,23 +315,40 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             _ => {}
         }
+        if op == perry_mir::Intrinsic::JsonGetPrototype && !self.reads_enumerable_keys(reader) {
+            self.mark_exposes_builtin_proto();
+        }
         if op == JsonSetPrototype {
-            // Mutating an object's prototype can replace or remove `Symbol.iterator`.
-            self.mark_mutates_iterator()?;
+            self.subscriptions.read(reader, Fact::ExposesBuiltinProto);
+            self.subscriptions.read(reader, Fact::IterableEscaped);
+            // Mutating a prototype affects typed iterables only if a built-in prototype was
+            // exposed, an iterable escaped to dynamic, or the target itself is a typed iterable.
+            let affects = operands.is_none_or(|ops| {
+                self.facts.exposes_builtin_proto
+                    || self.facts.iterable_escaped
+                    || ops
+                        .first()
+                        .is_none_or(|&(_, t)| self.type_is_typed_iterable(t))
+            });
+            if affects {
+                self.mark_mutates_iterator()?;
+            }
         }
         if matches!(op, JsonDefineProperty | JsonDefineProperties)
             && !self.reads_enumerable_keys(reader)
         {
             let symbol_key = match second.flatten() {
-                Some((index, key)) => {
-                    matches!(index, Expr::WellKnownSymbol(_))
-                        || key == Ty::SYMBOL
-                        || key == Ty::DYNAMIC
-                        || key == Ty::OPEN
-                }
+                Some((index, key)) => match index {
+                    Expr::WellKnownSymbol(name) => *name == "iterator",
+                    _ => key == Ty::SYMBOL || key == Ty::DYNAMIC || key == Ty::OPEN,
+                },
                 None => true,
             };
-            if symbol_key {
+            let target_ok = operands.is_none_or(|ops| {
+                ops.first()
+                    .is_none_or(|&(_, t)| self.target_may_affect_iterators(t))
+            });
+            if symbol_key && target_ok {
                 self.mark_mutates_iterator()?;
             }
             let target_may_be_func = operands.is_none_or(|ops| {
@@ -323,9 +368,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             JsonDefineProperty | JsonDefineProperties | JsonCreate | JsonSetPrototype
         ) {
             if op != JsonCreate && !self.reads_enumerable_keys(reader) {
-                self.facts.mutates_dynamic = true;
+                self.mark_mutates_dynamic();
             }
             self.place(Ty::DYNAMIC)?;
+        }
+        if let Some(rt) = Runtime::for_intrinsic(op) {
+            self.demand_guest_runtime(reader, rt)?;
+        }
+        if op == perry_mir::Intrinsic::JsonDisplay {
+            self.demand_guest_runtime(reader, Runtime::ToPrimitive)?;
         }
         Ok(())
     }
@@ -425,28 +476,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             for (reader, exact, home) in extra {
                 self.record_home_read(reader, exact, home);
             }
-            let has_boxed_call = self
-                .helpers
-                .iter()
-                .any(|h| matches!(h.spec, HelperSpec::BoxedDispatcher(_)));
-            for (template, reader, exact) in rows {
-                let arm = self.boxed_arm(template.uncaptured(), reader)?;
-                let target = self.boxed[arm].target;
-                if (exact || has_boxed_call)
-                    && let TemplateKind::Builtin(builtin) = self.index.view(template).kind
-                {
-                    use crate::engine::boundary::BoxedBuiltin::*;
-                    match builtin.action {
-                        Apply => {
-                            self.request_runtime_fn(Runtime::ArgumentList, Some(target))?;
-                        }
-                        IterNext(0) => {
-                            self.request_runtime_fn(Runtime::ArrayIterLength, Some(target))?;
-                            self.request_runtime_fn(Runtime::ArrayIterValue, Some(target))?;
-                        }
-                        _ => {}
-                    }
-                }
+            for (template, reader, _) in rows {
+                self.boxed_arm(template.uncaptured(), reader)?;
             }
             if self.facts.homes == before {
                 break;

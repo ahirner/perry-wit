@@ -714,11 +714,17 @@ impl<'s> FunctionBuilder<'s, '_> {
             if let TemplateKind::Builtin(builtin) =
                 self.shapes.specialization.templates[arm.identity.template].kind
             {
-                let value = self.boxed_builtin(ctx, builtin, this, argc, packed)?;
+                let arm_demand =
+                    self.shapes.specialization.instances.instance_runtime_demand[arm.target];
+                self.runtime_demand_override = Some(arm_demand);
+                let value = self.boxed_builtin(ctx, builtin, this, argc, packed);
+                self.runtime_demand_override = None;
+                let value = value?;
                 let result = self.box_json(ctx, value);
                 self.emit(ReturnOp::new(ctx, vec![result]), ctx);
                 continue;
             }
+            self.runtime_demand_override = Some(u16::MAX);
             let mut values = Vec::new();
             if !arm.identity.capture_owner.is_none() {
                 let ty = self.shapes.environment(arm.identity)?.record.into();
@@ -816,6 +822,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.emit(ReturnOp::new(ctx, vec![result]), ctx);
             }
         }
+        self.runtime_demand_override = None;
         let default = self.new_block(ctx, "invalid_callee");
         self.switch_to(entry);
         self.emit(perry_mir::BrTableOp::new(ctx, index, targets, default), ctx);

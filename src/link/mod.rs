@@ -18,6 +18,7 @@ use wasm_encoder::{
     CodeSection, ConstExpr, ExportKind, ExportSection, FunctionSection, GlobalSection,
     ImportSection, Module,
 };
+#[cfg(test)]
 use wasmparser::Validator;
 
 pub(crate) mod canonical;
@@ -739,6 +740,7 @@ pub(crate) fn link_helpers_with(
     module.section(&section);
 
     let result = module.finish();
+    #[cfg(test)]
     Validator::new()
         .validate_all(&result)
         .map_err(|err| internal!("Validating linked Wasm output: {err:?}"))?;

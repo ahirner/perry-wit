@@ -187,10 +187,11 @@ pub(crate) fn solve<'h, 'r: 'h>(
         hir_compat::ResourceClasses<ClassId>,
     ),
     index: &ModuleIndex<'h>,
+    location_types: IdxVec<LocId, Ty>,
     decls: &Declarations,
     types: &mut TypeTable,
 ) -> Result<(Solved, hir_compat::Witnesses<'r, ExportRoot>)> {
-    let mut solver = Solver::new(ctx, hir, index, decls, types);
+    let mut solver = Solver::new(ctx, hir, index, location_types, decls, types);
     let (init_inst, exports) = solver.seed_roots(witnesses, resources)?;
     solver.run_worklist()?;
     let live = solver.live_instances(|_| {});
@@ -264,10 +265,8 @@ struct Solver<'h, 'a> {
     sparse_writes: bool,
     /// The runtime functions' instances, once requested.
     runtime: Runtimes<InstanceId>,
-    /// Whether every `runtime.ts` function has been requested as a global root.
-    runtime_all: bool,
-    /// `(caller, runtime_instance)` edges for per-site `runtime.ts` dependencies.
-    runtime_deps: Vec<(InstanceId, InstanceId)>,
+    /// Per-instance bitmask of demanded `Runtime` functions (bit `1 << func as u8`).
+    runtime_demand: IdxVec<InstanceId, u16>,
     /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
     places_dynamic: bool,
 }
@@ -318,11 +317,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         ctx: &'a Context,
         hir: &'h SourceModule<'h>,
         index: &'a ModuleIndex<'h>,
-
+        mut values: IdxVec<LocId, Ty>,
         decls: &'a Declarations<'a>,
         types: &'a mut TypeTable,
     ) -> Self {
-        let mut values = index.location_types.clone();
         if values.is_empty() {
             values.push(Ty::VOID);
         }
@@ -381,8 +379,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             next_func_id: index.max_func_id.saturating_add(1),
             sparse_writes: false,
             runtime: Runtimes::default(),
-            runtime_all: false,
-            runtime_deps: Vec::new(),
+            runtime_demand: IdxVec::default(),
             places_dynamic: false,
         }
     }
@@ -575,8 +572,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                 builtin_by_reader[reader].push(self.boxed[arm].target);
             }
         }
-        for &(caller, target) in &self.runtime_deps {
-            builtin_by_reader[caller].push(target);
+        for (caller, &mask) in self.runtime_demand.iter_enumerated() {
+            if mask == 0 {
+                continue;
+            }
+            for func in Runtime::ALL {
+                if mask & func.bit() != 0
+                    && let Some(target) = self.runtime.get(func)
+                {
+                    builtin_by_reader[caller].push(target);
+                }
+            }
         }
         let mut head = 0usize;
         while let Some(&caller) = queue.get(head) {
