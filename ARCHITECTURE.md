@@ -1,6 +1,6 @@
 # Perry-WIT Architecture
 
-Perry-WIT compiles static TypeScript into WASI 0.3 components through Perry HIR, typed SSA MIR built on [pliron](https://github.com/pliron-org/pliron), and core WebAssembly.
+Perry-WIT compiles static TypeScript into WASI 0.2 and 0.3 components through Perry HIR, typed SSA MIR built on [pliron](https://github.com/pliron-org/pliron), and core WebAssembly.
 
 ## Pipeline
 
@@ -22,7 +22,7 @@ TypeScript ─► Source ─► Infer ─► Elaborate ─► Contract ─► Op
 | 5. Optimization | SSA MIR | Runs preparation and specialization, fixed-point simplification and SROA, bounds elision, and ownership and lifetime lowering. |
 | 6. Code generation | Core Wasm (`pliron-wasm`) | Validates structural export compatibility, splits `async` functions into stackless state machines, inserts GC safe points and Canonical ABI adapters, structures control flow [[1]](#ref-1), schedules operand-stack trees, and allocates locals. |
 | 7. Linking | Linked core Wasm | Traces reachability from emitted helper imports and conditional `cabi_realloc` needs, relocates `#![no_std]` runtime and standard-library functions into direct local calls, and validates the stackless Wasm profile. |
-| 8. Component encoding | WASI 0.3 component | Embeds WIT metadata, encodes Canonical ABI [[2]](#ref-2) wiring via `wit-component` (with a temporary unit-future anchor for promise signals), validates the stackless component profile, and strips custom sections by default. |
+| 8. Component encoding | WASI 0.2 or 0.3 component | Embeds WIT metadata, encodes Canonical ABI [[2]](#ref-2) wiring via `wit-component` (with a temporary unit-future anchor for promise signals), validates the stackless component profile, and strips custom sections by default. |
 
 Top-level statements collect into one function: an async `wasi:cli/run` body in a command-only module, or a one-time module initializer when exports or resources are present. Without top-level `await`, the initializer runs synchronously on first entry to any export or command. With top-level `await`, commands and async exports await it once and synchronous exports are rejected. Module-level bindings persist across calls in static linear memory.
 
@@ -46,6 +46,27 @@ The compiler workspace separates these responsibilities:
 | `perry-conformance` | Runs differential capability and contract suites comparing Wasmtime execution against Node.js. |
 
 `perry-frontend` owns Stages 1–3 and returns an eager SSA MIR module with bound export targets. Stages 4–8 handle contract checks, MIR optimization, WebAssembly lowering, Canonical ABI marshalling, linking, and component encoding.
+
+## Component target
+
+`perry-contract::target` selects P2 or P3 from the selected world's WASI versions
+and async types. Unselected worlds do not affect the choice. Contract binding
+allows an async TypeScript implementation of a synchronous P2 export. P3 keeps
+its existing native async export contract.
+
+Both targets share MIR coroutine splitting and Promise scheduling. For P2,
+codegen wraps the internal ramp/callback pair in a synchronous canonical export.
+It drives completion events until the result is ready, and retains the task and
+return storage until `cabi_post_<export>`. The post-return function drops backend
+resources before freeing the task. P3 retains native `task.return` and callbacks.
+
+The linker binds internal async runtime calls to `runtime/p2` for P2 output.
+It registers clock subscriptions and polls guest waitables with `wasi:io/poll`.
+`p2-io` adapts stdout and stderr to the shared output queue. `p2-http` adapts
+native input streams and trailer completion to the shared body reader.
+The linker includes reachable helpers and resolves synchronous services against
+the selected world's interface versions. Native integration tests exercise P2
+exports with Component Model async disabled.
 
 ## Type inference
 
@@ -75,7 +96,7 @@ Throwing functions return a WebAssembly multi-value exception status. `try`/`cat
 
 In `pliron-wasm`, irreducible CFGs receive guard dispatch before Ramsey's dominator-tree structuring [[1]](#ref-1). Constants rematerialize at use sites, single-use expressions in the same basic block stay on the WebAssembly operand stack when effect and trap ordering permits, and remaining values share WebAssembly locals across non-overlapping live ranges via interference-graph coloring with branch-argument coalescing.
 
-Canonical ABI boundary lowering emits core export wrappers directly in code generation: `<export>` (plus `cabi_post_<export>` for task-scoped synchronous exports) and, for each async export, the callback ABI entry points `[async-lift]<export>` and `[callback][async-lift]<export>` backed by an internal completion function. The linker re-exports `cabi_realloc` from the runtime whenever the world's boundary requires host-initiated guest allocation.
+Canonical ABI boundary lowering emits core export wrappers directly in code generation: `<export>` (plus `cabi_post_<export>` for task-scoped synchronous exports) and, for each P3 async export, the callback ABI entry points `[async-lift]<export>` and `[callback][async-lift]<export>` backed by an internal completion function. The linker re-exports `cabi_realloc` from the runtime whenever the world's boundary requires host-initiated guest allocation.
 
 ## Memory
 
