@@ -865,7 +865,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 if !self.reads_enumerable_keys(s.inst) {
                     self.mark_mutates_dynamic();
-                    if source_may_write_iterator && self.target_may_affect_iterators(target_ty) {
+                    if source_may_write_iterator
+                        && self.target_may_affect_iterators(s.inst, target_ty)
+                    {
                         self.mark_mutates_iterator()?;
                     }
                     self.demand_guest_runtime(s.inst, Runtime::Assign)?;

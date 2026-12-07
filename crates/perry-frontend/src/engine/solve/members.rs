@@ -762,7 +762,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(());
         }
         if !self.reads_enumerable_keys(reader)
-            && self.target_may_affect_iterators(receiver)
+            && self.target_may_affect_iterators(reader, receiver)
             && self.types.alternatives(&key).iter().any(|&a| {
                 matches!(
                     self.types.kind(a),
@@ -870,7 +870,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }),
                 };
                 if !self.reads_enumerable_keys(s.inst)
-                    && self.target_may_affect_iterators(obj_ty)
+                    && self.target_may_affect_iterators(s.inst, obj_ty)
                     && sym_iter
                 {
                     self.mark_mutates_iterator()?;

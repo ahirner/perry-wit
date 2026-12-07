@@ -895,12 +895,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .deref(ctx)
                 .is::<PromiseType>()
             {
-                let promised = self.as_promise_value(ctx, value)?;
-                ensure_unsupported!(
-                    promised.get_type(ctx) == promise,
-                    "Promise combinators take an array of promises of one type"
-                );
-                promised
+                self.coerce_promise(ctx, value, settled)?
             } else {
                 let value = self.fit(ctx, value, settled)?;
                 self.emit_value(PromiseResolvedOp::new(ctx, value), ctx)

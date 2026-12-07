@@ -84,9 +84,13 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// Whether mutating a symbol property on `target` can affect an array, `Map`, `Set`, or
     /// shared prototype chain. Plain closed object literals and non-iterable class instances
-    /// cannot mutate `Array.prototype[Symbol.iterator]`.
-    pub(super) fn target_may_affect_iterators(&self, target: Ty) -> bool {
-        self.types.alternatives(&target).iter().any(|&a| {
+    /// cannot mutate `Array.prototype[Symbol.iterator]`, and an isolated dynamic target can only
+    /// reach a built-in prototype or typed iterable if one has been exposed or escaped.
+    pub(super) fn target_may_affect_iterators(&mut self, reader: InstanceId, target: Ty) -> bool {
+        if self.type_is_typed_iterable(target) {
+            return true;
+        }
+        let may_be_dynamic_or_proto = self.types.alternatives(&target).iter().any(|&a| {
             !matches!(
                 self.types.kind(a),
                 TyKind::Object { .. }
@@ -103,7 +107,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                     | TyKind::Null
                     | TyKind::Void
             )
-        })
+        });
+        if !may_be_dynamic_or_proto {
+            return false;
+        }
+        self.subscriptions.read(reader, Fact::ExposesBuiltinProto);
+        self.subscriptions.read(reader, Fact::IterableEscaped);
+        self.facts.exposes_builtin_proto || self.facts.iterable_escaped
     }
 
     /// The element type produced by iterating `ty` in `reader`. When an iterator protocol entry
@@ -368,10 +378,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 },
                 None => true,
             };
-            let target_ok = operands.is_none_or(|ops| {
-                ops.first()
-                    .is_none_or(|&(_, t)| self.target_may_affect_iterators(t))
-            });
+            let target_ok = match operands.and_then(|ops| ops.first()) {
+                Some(&(_, t)) => self.target_may_affect_iterators(reader, t),
+                None => true,
+            };
             if symbol_key && target_ok {
                 self.mark_mutates_iterator()?;
             }

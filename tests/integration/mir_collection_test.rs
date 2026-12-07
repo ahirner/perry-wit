@@ -1091,7 +1091,8 @@ export function run() {
             r#"
 export function other(): number {
     const d = JSON.parse("{}");
-    Object.assign(d, { x: 1 });
+    const src = { x: 1 };
+    Object.assign(d, src);
     return d.x;
 }
 export function run() {
@@ -1126,6 +1127,16 @@ export async function run(): Promise<number> {
 export async function run(): Promise<number> {
     Object.assign({}, {});
     return String(await Promise.race([1, "a"])) === "1" ? 1 : 0;
+}
+"#,
+        ),
+        (
+            "typed-promise-mixed-dynamic.ts",
+            r#"
+export async function run(): Promise<number> {
+    const all = (await Promise.all([Promise.resolve(1), JSON.parse("2")])).join(",");
+    const race = String(await Promise.race([Promise.resolve(1), JSON.parse("2")]));
+    return all === "1,2" && race === "1" ? 1 : 0;
 }
 "#,
         ),
