@@ -1,6 +1,6 @@
 //! Instance facts attached to their original expression sites.
 use super::*;
-use crate::engine::solve::SiteResolution;
+use crate::engine::solve::{AwaitThenablePlan, SiteResolution};
 use crate::engine::types::{CaptureConversionSpan, FuncIdentity, Pool};
 use crate::engine::{ClosureValue, EnvironmentField, solve::ValueCoercion};
 
@@ -67,15 +67,21 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                             self.environment(handle)?;
                         }
                     }
-                    Some(SiteResolution::AwaitThenable { executor, .. }) => {
-                        if let Some(executor) = executor {
+                    Some(SiteResolution::AwaitThenable { plan, .. }) => match plan {
+                        Some(AwaitThenablePlan::Static(executor)) => {
                             for handle in executor.handles.into_iter().flatten() {
                                 self.environment(handle)?;
                             }
-                        } else {
+                        }
+                        Some(AwaitThenablePlan::Dynamic { handles, .. }) => {
+                            for handle in handles {
+                                self.environment(handle)?;
+                            }
+                        }
+                        None => {
                             site.resolution = None;
                         }
-                    }
+                    },
                     _ => {}
                 }
                 if site.erased || site.conversion.is_some() || site.resolution.is_some() {

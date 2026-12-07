@@ -84,6 +84,19 @@ unsafe fn pending(promise: *mut Promise, references: u32) -> *mut u8 {
     promise.cast()
 }
 
+/// A pending promise whose internal completion signal is already queued for the next turn.
+#[unsafe(no_mangle)]
+pub extern "C" fn perry_promise_yield() -> *mut u8 {
+    let promise = perry_promise_new_typed(0);
+    // SAFETY: `promise` is a fresh pending promise with a dormant signal.
+    unsafe {
+        let p = promise as *mut Promise;
+        (*p).signal.arm();
+        (*p).signal.fire();
+    }
+    promise
+}
+
 /// Whether a fulfilled `promise` holds a traced reference value.
 pub(crate) unsafe fn has_reference_value(promise: *mut u8) -> bool {
     // SAFETY: caller supplies a live promise.
@@ -543,6 +556,9 @@ pub(crate) extern "C" fn perry_promise_next(completion: *mut u8) -> *mut u8 {
         match signal.kind {
             SignalKind::Promise => {
                 let promise = signal.owner.cast::<Promise>();
+                if (*promise).state == PENDING {
+                    (*promise).state = FULFILLED;
+                }
                 let observer = (*promise).waiters;
                 if !observer.is_null() {
                     let frame = (*observer).frame;

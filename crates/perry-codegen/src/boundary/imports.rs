@@ -284,48 +284,113 @@ impl FunctionLowering<'_, '_> {
         area: Value,
         offset: u32,
     ) -> Result<()> {
+        self.discard_canonical_value(ctx, abi, Canonical::Memory(area, offset))
+    }
+
+    pub(super) fn discard_canonical_value(
+        &mut self,
+        ctx: &mut Context,
+        abi: &AbiType,
+        mut source: Canonical<&mut &[Value]>,
+    ) -> Result<()> {
+        let collectible = self.state.collectible;
+        if !abi.needs_discard(collectible) {
+            if let Canonical::Flat(values) = source {
+                let n = abi.direct()?.len();
+                values
+                    .split_off(..n)
+                    .ok_or_else(|| internal!("too few flat values"))?;
+            }
+            return Ok(());
+        }
         match &abi.kind {
             AbiKind::String | AbiKind::List(_) => {
-                let data = self.load(ctx, MemKind::I32, area, offset);
-                if let AbiKind::List(element) = &abi.kind {
-                    let len = self.load(ctx, MemKind::I32, area, offset + 4);
-                    self.list_elements(ctx, element, data, len, |b, ctx, _, element_area| {
-                        b.discard_canonical(ctx, element, element_area, 0)
-                    })?;
+                let data = source.read(self, ctx, MemKind::I32, 0)?;
+                match (&abi.kind, &mut source) {
+                    (AbiKind::List(element), _) if element.needs_discard(collectible) => {
+                        let len = source.read(self, ctx, MemKind::I32, 4)?;
+                        self.list_elements(ctx, element, data, len, |b, ctx, _, element_area| {
+                            b.discard_canonical(ctx, element, element_area, 0)
+                        })?;
+                    }
+                    (_, Canonical::Flat(_)) => {
+                        let _ = source.read(self, ctx, MemKind::I32, 4)?;
+                    }
+                    _ => {}
                 }
-                self.runtime_void(ctx, Runtime::CabiRelease, vec![data]);
+                if collectible {
+                    self.runtime_void(ctx, Runtime::CabiRelease, vec![data]);
+                }
             }
             AbiKind::Record(record) => {
                 for (_, field) in &record.fields {
-                    let at = field.offset;
-                    self.discard_canonical(ctx, &field.ty, area, offset + at)?;
+                    self.discard_canonical_value(ctx, &field.ty, source.at(field.offset))?;
                 }
             }
             AbiKind::Sum(sum) => {
-                let tag = self.load(ctx, sum.discriminant()?, area, offset);
-                self.sum_switch(
-                    ctx,
-                    tag,
-                    sum.cases().enumerate(),
-                    vec![],
-                    |b, ctx, _, (_, payload)| {
-                        if let Some(payload) = payload {
-                            b.discard_canonical(ctx, &payload.ty, area, offset + payload.offset)?;
+                let tag = source.read(self, ctx, sum.discriminant()?, 0)?;
+                let flat = match &mut source {
+                    Canonical::Flat(values) => {
+                        let layout = abi.payload_slots()?;
+                        let values = values
+                            .split_off(..layout.len())
+                            .ok_or_else(|| internal!("too few joined flat values"))?;
+                        Some(values)
+                    }
+                    Canonical::Memory(..) => None,
+                };
+                let mut slots = Vec::new();
+                let done = self.new_block(ctx, vec![]);
+                for (case, (_, payload)) in sum.cases().enumerate() {
+                    let Some(payload) = payload else {
+                        continue;
+                    };
+                    if !payload.ty.needs_discard(collectible) {
+                        continue;
+                    }
+                    let expected = self.i32_const(ctx, case as i32);
+                    let matches = self.num(ctx, NumOpcode::I32Eq, vec![tag, expected]);
+                    let next = self.enter_if(ctx, matches);
+                    match flat {
+                        Some(values) => {
+                            let layout = payload.ty.direct()?;
+                            slots.clear();
+                            slots.extend_from_slice(
+                                values
+                                    .get(..layout.len())
+                                    .ok_or_else(|| internal!("too few joined flat values"))?,
+                            );
+                            self.coerce_slots(ctx, &mut slots, layout)?;
+                            self.discard_canonical_value(
+                                ctx,
+                                &payload.ty,
+                                Canonical::Flat(&mut slots.as_slice()),
+                            )?;
                         }
-                        Ok(vec![])
-                    },
-                )?;
+                        None => {
+                            self.discard_canonical_value(
+                                ctx,
+                                &payload.ty,
+                                source.at(payload.offset),
+                            )?;
+                        }
+                    }
+                    self.br(ctx, done, vec![]);
+                    self.block = next;
+                }
+                self.br(ctx, done, vec![]);
+                self.block = done;
             }
             AbiKind::Resource { key, owned: true } => {
-                let handle = self.load(ctx, MemKind::I32, area, offset);
+                let handle = source.read(self, ctx, MemKind::I32, 0)?;
                 self.discard_resource(ctx, *key, handle);
             }
             AbiKind::ByteStream => {
-                let handle = self.load(ctx, MemKind::I32, area, offset);
+                let handle = source.read(self, ctx, MemKind::I32, 0)?;
                 self.runtime_void(ctx, Runtime::WebReadableDrop, vec![handle]);
             }
             AbiKind::Future { anchor, .. } => {
-                let handle = self.load(ctx, MemKind::I32, area, offset);
+                let handle = source.read(self, ctx, MemKind::I32, 0)?;
                 let drop = EffectHost::Foreign(anchor.drop_readable_builtin());
                 self.preserving_task(ctx, |b, ctx| b.host_void(ctx, drop, vec![handle]));
             }

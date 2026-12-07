@@ -89,6 +89,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             None
         };
+        let tick = self.intrinsic(ctx, Intrinsic::PromiseYield, vec![]);
+        let _ = self.emit_value(AwaitOp::new(ctx, tick).to_diag(ctx)?, ctx);
         let promise = self.execute_promise(
             ctx,
             value_loc,
@@ -99,6 +101,85 @@ impl<'s> FunctionBuilder<'s, '_> {
         )?;
         let op = AwaitOp::new(ctx, promise).to_diag(ctx)?;
         Ok(self.emit_value(op, ctx))
+    }
+
+    pub(super) fn await_dynamic_thenable(
+        &mut self,
+        ctx: &mut Context,
+        resolve: crate::engine::types::BoxedId,
+        reject: crate::engine::types::BoxedId,
+        handles: [crate::engine::types::FuncIdentity; 2],
+        operand: &'s Expr,
+    ) -> Result<Value> {
+        ensure_unsupported!(self.is_async, "await is only valid in async functions");
+        let initial = self.expression(ctx, operand)?;
+        let initial = self.box_json(ctx, initial);
+        let json: TypeHandle = JsonType::get(ctx).into();
+        let slot = self.entry_slot(ctx, json);
+        self.store(ctx, slot, initial);
+
+        let check = self.new_block(ctx, "thenable_check");
+        let check_obj = self.new_block(ctx, "thenable_is_obj");
+        let check_null = self.new_block(ctx, "thenable_not_null");
+        let read_then = self.new_block(ctx, "thenable_read");
+        let invoke = self.new_block(ctx, "thenable_invoke");
+        let done = self.new_block(ctx, "thenable_done");
+
+        self.jump(ctx, check);
+        self.switch_to(check);
+        let cur = self.load(ctx, slot)?;
+        let ty_str = self.intrinsic(ctx, Intrinsic::JsonTypeOf, vec![cur]);
+        let fn_lit = self.string(ctx, "function");
+        let is_fn = self.compare(ctx, CompareKind::Eq, ty_str, fn_lit);
+        self.branch(ctx, is_fn, read_then, check_obj);
+
+        self.switch_to(check_obj);
+        let obj_lit = self.string(ctx, "object");
+        let is_obj = self.compare(ctx, CompareKind::Eq, ty_str, obj_lit);
+        self.branch(ctx, is_obj, check_null, done);
+
+        self.switch_to(check_null);
+        let is_null = self.intrinsic(ctx, Intrinsic::JsonIsNull, vec![cur]);
+        self.branch(ctx, is_null, done, read_then);
+
+        self.switch_to(read_then);
+        let then_key = self.string(ctx, "then");
+        let then_fn = self.dynamic_property(ctx, cur, then_key, None)?;
+        let then_ty = self.intrinsic(ctx, Intrinsic::JsonTypeOf, vec![then_fn]);
+        let then_is_fn = self.compare(ctx, CompareKind::Eq, then_ty, fn_lit);
+        self.branch(ctx, then_is_fn, invoke, done);
+
+        self.switch_to(invoke);
+        let tick = self.intrinsic(ctx, Intrinsic::PromiseYield, vec![]);
+        let _ = self.emit_value(AwaitOp::new(ctx, tick).to_diag(ctx)?, ctx);
+        let promise = self.emit_value(PromisePendingOp::new(ctx, json), ctx);
+        let mut args = Vec::with_capacity(2);
+        for (arm, handle) in [(resolve, handles[0]), (reject, handles[1])] {
+            let record = self.shapes.environment(handle)?.record;
+            let env = self.emit_value(AllocOp::new(ctx, record, vec![promise]), ctx);
+            args.push(self.new_function(ctx, arm, env, 0, None)?);
+        }
+        let packed = self.packed_values(ctx, &args);
+        let handler = self.catch_handler(ctx);
+        self.with_handler(ctx, Some(handler), None, |b, ctx| {
+            let _ = b.dispatch_packed(ctx, then_fn, Some(cur), packed, false)?;
+            Ok(())
+        })?;
+        let settled = self.new_block(ctx, "thenable_settled");
+        self.jump(ctx, settled);
+        let reason = self.catch_exception(ctx, handler);
+        self.emit(
+            PromiseSettleOp::new(ctx, perry_mir::SettleKind::Reject, promise, reason),
+            ctx,
+        );
+        self.jump(ctx, settled);
+        self.switch_to(settled);
+        let next = self.emit_value(AwaitOp::new(ctx, promise).to_diag(ctx)?, ctx);
+        self.store(ctx, slot, next);
+        self.jump(ctx, check);
+
+        self.switch_to(done);
+        self.load(ctx, slot)
     }
 
     fn execute_promise(

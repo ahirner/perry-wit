@@ -146,6 +146,7 @@ macro_rules! intrinsic_catalog {
                 CombinatorStep = "perry_combinator_step" (I32);
                 SubtaskRegister = "perry_subtask_register" (I32, I32, I64);
                 PromiseNew = "perry_promise_new" () -> I32;
+                PromiseYield = "perry_promise_yield" [PromiseYield = "promise_yield" () -> (PromiseVoid), Effectful, Conservative;];
                 PromiseResolve = "perry_promise_resolve" (I32, I64);
                 PromiseReject = "perry_promise_reject" (I32, I32);
                 PromiseWait = "perry_promise_wait" (I32, I32, I32);
@@ -550,7 +551,7 @@ macro_rules! intrinsic_catalog {
                 WebJsonSettle = "web_json_settle" ();
                 WebReadDone = "web_read_done" [ReadDone = "read_done" (ReadResult) -> (Bool), Pure, None;];
                 WebReadValue = "web_read_value" [ReadValue = "read_value" (ReadResult) -> (OptBytes), Pure, None;];
-                WebReadableBytes = "web_readable_bytes" [ReadableBytes = "readable_bytes" (Readable) -> (PromiseBytes), Effectful, Conservative;];
+                WebReadableBytes = "web_readable_bytes" [ReadableBytes = "readable_bytes" (Readable) -> (PromiseBytes), Throws, Conservative;];
                 WebReadableCancel = "web_readable_cancel" [ReadableCancel = "readable_cancel" (Readable) -> (PromiseVoid), Effectful, Conservative;];
                 WebReadableDrop = "web_readable_drop" (I32);
                 WebReadableFromBytes = "web_readable_from_bytes" [ReadableFromBytes = "readable_from_bytes" (OptBytes) -> (NullReadable), Effectful, Conservative;];

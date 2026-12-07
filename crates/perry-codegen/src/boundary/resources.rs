@@ -15,6 +15,24 @@ impl AbiType {
             _ => false,
         }
     }
+
+    pub(super) fn needs_discard(&self, collectible: bool) -> bool {
+        match &self.kind {
+            AbiKind::String => collectible,
+            AbiKind::List(element) => collectible || element.needs_discard(collectible),
+            AbiKind::Resource { owned: true, .. }
+            | AbiKind::ByteStream
+            | AbiKind::Future { .. } => true,
+            AbiKind::Record(record) => record
+                .fields
+                .iter()
+                .any(|(_, field)| field.ty.needs_discard(collectible)),
+            AbiKind::Sum(sum) => sum
+                .cases()
+                .any(|(_, field)| field.is_some_and(|f| f.ty.needs_discard(collectible))),
+            _ => false,
+        }
+    }
 }
 
 pub(crate) fn emit_drain(ctx: &mut Context, state: &mut ModuleState) {

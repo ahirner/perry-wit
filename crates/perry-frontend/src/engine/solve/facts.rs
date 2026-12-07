@@ -27,10 +27,12 @@ pub(super) enum Fact {
     SparseWrites,
     /// A boxed callable dispatcher (`BoxedDispatcher`) has been requested.
     HasBoxedCall,
+    /// A `"then"` property or prototype may have been added dynamically to a guest object.
+    MutatesThen,
 }
 
 /// The number of [Fact] kinds.
-const KINDS: usize = 9;
+const KINDS: usize = 10;
 
 impl Fact {
     fn key(self) -> (usize, usize) {
@@ -44,6 +46,7 @@ impl Fact {
             Self::DynamicSource(source) => (6, source as usize),
             Self::SparseWrites => (7, 0),
             Self::HasBoxedCall => (8, 0),
+            Self::MutatesThen => (9, 0),
         }
     }
 }
@@ -91,6 +94,8 @@ pub(super) struct Facts {
     pub(super) dynamic_sources: BitSet,
     /// Whether a boxed callable dispatcher has been requested.
     pub(super) has_boxed_call: bool,
+    /// Whether a `"then"` property or prototype may have been written dynamically.
+    pub(super) mutates_then: bool,
 }
 
 pub(super) struct ResolvedFacts {

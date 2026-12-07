@@ -28,6 +28,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 key
             }
         };
+        if !self.reads_enumerable_keys(s.inst) { self.note_then_write_key(key_type); }
         let ty = self.eval_expr(s, value)?;
         self.write_member(s.inst, receiver, key_type, ty)?;
         // A class value is its constructor object, which holds the static members and inherits

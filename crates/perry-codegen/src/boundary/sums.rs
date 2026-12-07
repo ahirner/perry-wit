@@ -87,7 +87,7 @@ impl AbiType {
             })
         })
     }
-    fn payload_slots(&self) -> Result<&[WasmType]> {
+    pub(super) fn payload_slots(&self) -> Result<&[WasmType]> {
         self.direct()?
             .get(1..)
             .ok_or_else(|| internal!("sum layout has no discriminant"))
@@ -361,7 +361,7 @@ impl<'e> FunctionLowering<'_, 'e> {
         }
     }
 
-    fn coerce_slots(
+    pub(super) fn coerce_slots(
         &mut self,
         ctx: &mut Context,
         values: &mut [Value],
@@ -462,6 +462,28 @@ impl<'e> FunctionLowering<'_, 'e> {
                                 .contains(&(mir, (*field).to_owned()))
                         });
                     let value = if dead_result_payload {
+                        if abi.ty.needs_discard(b.state.collectible) {
+                            match flat {
+                                Some(values) => {
+                                    let layout = abi.ty.direct()?;
+                                    slots.clear();
+                                    slots.extend_from_slice(
+                                        values.get(..layout.len()).ok_or_else(|| {
+                                            internal!("too few joined flat values")
+                                        })?,
+                                    );
+                                    b.coerce_slots(ctx, &mut slots, layout)?;
+                                    b.discard_canonical_value(
+                                        ctx,
+                                        &abi.ty,
+                                        Canonical::Flat(&mut slots.as_slice()),
+                                    )?;
+                                }
+                                None => {
+                                    b.discard_canonical_value(ctx, &abi.ty, source.at(abi.offset))?
+                                }
+                            }
+                        }
                         b.zero(ctx, wasm_type(ctx, lift_mir)?)
                     } else {
                         match flat {

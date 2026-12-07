@@ -800,8 +800,16 @@ pub(crate) extern "C" fn web_readable_drop(handle: u32) {
 /// Drain a `ReadableStream<Uint8Array>` to completion as a `Promise<Uint8Array>`.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn web_readable_bytes(stream: *mut u8) -> *mut u8 {
+    let source = readable(stream);
+    if source.locked != 0 || source.disturbed != 0 {
+        perry_rt_sys::raise_static!(
+            TYPE_ERROR,
+            "Invalid state: ReadableStream is locked or disturbed"
+        );
+        return core::ptr::null_mut();
+    }
     let promise = promise_new();
-    drain(readable(stream), Form::Bytes, promise);
+    drain(source, Form::Bytes, promise);
     promise
 }
 

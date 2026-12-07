@@ -854,8 +854,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 // The target is dynamic where the sources' keys are written.
                 self.note_element_write(Ty::DYNAMIC);
                 let mut arguments = Vec::with_capacity(sources.len() + 1);
-                for expr in std::iter::once(target.as_ref()).chain(sources) {
-                    arguments.push((expr, self.eval_coerced(s, expr, Ty::DYNAMIC)?));
+                arguments.push((target.as_ref(), self.eval_coerced(s, target, Ty::DYNAMIC)?));
+                for expr in sources {
+                    let ty = self.eval_coerced(s, expr, Ty::DYNAMIC)?;
+                    if !self.reads_enumerable_keys(s.inst) && self.source_may_write_then(expr, ty) { self.mark_mutates_then(); }
+                    arguments.push((expr, ty));
                 }
                 self.reflective_call(s.inst, Runtime::Assign, Some(&arguments))?;
                 Ok(Ty::DYNAMIC)

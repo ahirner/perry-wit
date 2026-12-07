@@ -32,6 +32,59 @@ impl<'h, 'a> Solver<'h, 'a> {
         hits || !all_literals
     }
 
+    pub(super) fn mark_mutates_then(&mut self) {
+        if !self.facts.mutates_then {
+            self.facts.mutates_then = true;
+            self.facts.mark(Fact::MutatesThen);
+        }
+    }
+
+    pub(super) fn note_then_write_key(&mut self, key: Ty) {
+        if self.is_index(key) || key == Ty::SYMBOL {
+            return;
+        }
+        let mut hits = false;
+        let mut all_literals = true;
+        for &alternative in self.types.alternatives(&key) {
+            if let TyKind::Literal(name) = self.types.kind(alternative) {
+                if name.get(self.ctx).as_str() == "then" {
+                    hits = true;
+                }
+            } else {
+                all_literals = false;
+            }
+        }
+        if hits || !all_literals {
+            self.mark_mutates_then();
+        }
+    }
+
+    /// Whether `source` passed to `Object.assign(target, source)` can carry an own `"then"`
+    /// property.
+    pub(super) fn source_may_write_then(&self, expr: &'h Expr, source: Ty) -> bool {
+        if let Some(mut pairs) =
+            hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
+        {
+            return pairs.any(|(name, _)| name == "then");
+        }
+        self.types.alternatives(&source).iter().any(|&a| {
+            !matches!(
+                self.types.kind(a),
+                TyKind::Number
+                    | TyKind::NumberLiteral(_)
+                    | TyKind::Int32
+                    | TyKind::Integer(_)
+                    | TyKind::String
+                    | TyKind::Literal(_)
+                    | TyKind::Boolean
+                    | TyKind::BooleanLiteral(_)
+                    | TyKind::BigInt
+                    | TyKind::Null
+                    | TyKind::Void
+            )
+        })
+    }
+
     /// The element type produced by iterating `ty` in `reader`. Iterating a dynamic value
     /// follows the iterator protocol of `runtime.ts` once guest hooks are reachable.
     pub(super) fn iterated_element_of(&mut self, reader: InstanceId, ty: Ty) -> Result<Option<Ty>> {
@@ -455,6 +508,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.facts.reads_prototype = true;
         }
         if op == JsonSetPrototype {
+            if !self.reads_enumerable_keys(reader) { self.mark_mutates_then(); }
             // A user object's new prototype can replace or remove `Symbol.iterator`, which only
             // the iterator protocol of `runtime.ts` follows.
             self.facts
@@ -466,6 +520,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         ) && !self.reads_enumerable_keys(reader)
         {
             let (index, key) = second.flatten().unzip();
+            self.note_then_write_key(key.unwrap_or(Ty::DYNAMIC));
             self.note_symbol_key(reader, index, key.unwrap_or(Ty::DYNAMIC));
             if target.is_none_or(|t| t == Ty::DYNAMIC || self.types.has_func(t)) {
                 // The target is an argument of a reflective operation, so it reaches dynamic code.

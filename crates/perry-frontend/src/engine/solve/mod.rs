@@ -550,10 +550,20 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ..
             }
             | SiteResolution::AwaitThenable {
-                executor: Some(executor),
+                plan: Some(AwaitThenablePlan::Static(executor)),
                 ..
             } => {
                 callback(executor.call);
+            }
+            SiteResolution::AwaitThenable {
+                plan:
+                    Some(AwaitThenablePlan::Dynamic {
+                        resolve, reject, ..
+                    }),
+                ..
+            } => {
+                instance(self.boxed[resolve].target);
+                instance(self.boxed[reject].target);
             }
             SiteResolution::PromiseReaction { helper: id, .. } => {
                 if let HelperSpec::PromiseReaction(reaction) = self.helpers[id].spec {

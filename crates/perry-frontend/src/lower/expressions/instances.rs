@@ -499,11 +499,20 @@ impl<'s> FunctionBuilder<'s, '_> {
             (
                 AwaitThenable {
                     value_loc,
-                    executor: Some(executor),
+                    plan: Some(plan),
                     ..
                 },
                 Expr::Await(operand, byte_offset),
-            ) => self.await_thenable(ctx, value_loc, executor, operand, *byte_offset)?,
+            ) => match plan {
+                crate::engine::solve::AwaitThenablePlan::Static(executor) => {
+                    self.await_thenable(ctx, value_loc, executor, operand, *byte_offset)?
+                }
+                crate::engine::solve::AwaitThenablePlan::Dynamic {
+                    resolve,
+                    reject,
+                    handles,
+                } => self.await_dynamic_thenable(ctx, resolve, reject, handles, operand)?,
+            },
             (ReadFile { text }, Expr::Call { args, .. }) => self.read_file(ctx, args, text)?,
             (CollectionNew(ty), _) => {
                 // A `Map` or `Set` constructed without type arguments or entries takes the layout

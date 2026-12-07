@@ -6,6 +6,12 @@ enum ThenMember {
     Field(Ty),
 }
 
+enum ThenLookup {
+    None,
+    Static(ThenMember),
+    Dynamic,
+}
+
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_static_call(
         &mut self,
@@ -229,105 +235,217 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn clear_await_thenable(&mut self, inst: InstanceId, expr: &'h Expr) {
         if let Some(site) = self.index.expressions.index(expr)
             && let Some(entry) = self.inst_sites[inst].get_mut(site)
-            && let Some(SiteResolution::AwaitThenable { executor, .. }) = &mut entry.resolution
+            && let Some(SiteResolution::AwaitThenable { plan, .. }) = &mut entry.resolution
         {
-            *executor = None;
+            *plan = None;
         }
     }
 
-    fn lookup_then_member(
-        &mut self,
-        s: &EvalState<'h>,
-        ty: Ty,
-        byte_offset: u32,
-    ) -> Result<Option<ThenMember>> {
+    fn is_primitive_ty(&self, ty: Ty) -> bool {
+        self.types.alternatives(&ty).iter().all(|&a| {
+            matches!(
+                self.types.kind(a),
+                TyKind::Number
+                    | TyKind::NumberLiteral(_)
+                    | TyKind::Int32
+                    | TyKind::Integer(_)
+                    | TyKind::String
+                    | TyKind::Literal(_)
+                    | TyKind::Boolean
+                    | TyKind::BooleanLiteral(_)
+                    | TyKind::BigInt
+                    | TyKind::Symbol
+                    | TyKind::Null
+                    | TyKind::Void
+                    | TyKind::Never
+                    | TyKind::Bottom
+            )
+        })
+    }
+
+    fn lookup_then(&mut self, s: &EvalState<'h>, ty: Ty, byte_offset: u32) -> Result<ThenLookup> {
+        if ty == Ty::BOTTOM || self.is_primitive_ty(ty) {
+            return Ok(ThenLookup::None);
+        }
+        if ty == Ty::DYNAMIC || self.types.is_open(ty) {
+            return Ok(ThenLookup::Dynamic);
+        }
         if let Some(class) = self.resolve_class_inst(s.inst, ty, byte_offset)? {
             let cid = self.class_insts[class].class;
-            if let Some(method_tid) = self.index.prototype_member(cid, "then", MemberKind::Method) {
-                return Ok(Some(ThenMember::Method(class, method_tid)));
-            }
             if self
                 .index
                 .prototype_member(cid, "then", MemberKind::Getter)
                 .is_some()
             {
-                return Err(self.annotate_expr_error(
-                    s,
-                    Diagnostic::unsupported(
-                        "awaiting a thenable with a getter then property is not supported yet",
-                    ),
-                    byte_offset,
-                ));
+                return Ok(ThenLookup::Dynamic);
+            }
+            if let Some(method_tid) = self.index.prototype_member(cid, "then", MemberKind::Method) {
+                return Ok(if self.facts.mutates_then {
+                    ThenLookup::Dynamic
+                } else {
+                    ThenLookup::Static(ThenMember::Method(class, method_tid))
+                });
             }
             if let Some(loc) = self.class_field_loc(class, "then") {
                 let field_ty = self.read_loc(loc, s.inst);
-                return self.check_then_field(s, field_ty, false, byte_offset);
+                return Ok(self.classify_then_field(field_ty, false));
             }
-            return Ok(None);
+            return Ok(if self.facts.mutates_then {
+                ThenLookup::Dynamic
+            } else {
+                ThenLookup::None
+            });
         }
         if let Some(props) = self.object_props_of(ty) {
             if let Some(prop) = props
                 .into_iter()
                 .find(|prop| self.types.name_str(prop.name) == "then")
             {
-                return self.check_then_field(s, prop.ty, prop.optional, byte_offset);
+                return Ok(self.classify_then_field(prop.ty, prop.optional));
             }
-            return Ok(None);
+            return Ok(if self.facts.mutates_then {
+                ThenLookup::Dynamic
+            } else {
+                ThenLookup::None
+            });
         }
-        if let TyKind::Cell {
-            kind: CellKind::Dict,
-            loc,
-        } = self.types.kind(ty)
-        {
-            let value_ty = self.read_loc(loc, s.inst);
-            if value_ty == Ty::DYNAMIC
-                || self.types.is_open(value_ty)
-                || self.types.has_func(value_ty)
-            {
-                return Err(self.annotate_expr_error(
-                    s,
-                    Diagnostic::unsupported(
-                        "awaiting a dictionary that may have a then method is not supported yet",
-                    ),
-                    byte_offset,
-                ));
+        match self.types.kind(ty) {
+            TyKind::Cell {
+                kind: CellKind::Dict,
+                loc,
+            } => {
+                let value_ty = self.read_loc(loc, s.inst);
+                Ok(
+                    if self.facts.mutates_then
+                        || value_ty == Ty::DYNAMIC
+                        || self.types.is_open(value_ty)
+                        || self.types.has_func(value_ty)
+                    {
+                        ThenLookup::Dynamic
+                    } else {
+                        ThenLookup::None
+                    },
+                )
             }
+            TyKind::Func(_)
+            | TyKind::Array(_)
+            | TyKind::Tuple(_)
+            | TyKind::ClassConstructor(_)
+            | TyKind::Cell {
+                kind: CellKind::Array | CellKind::LocalArray,
+                ..
+            } => Ok(if self.facts.mutates_then {
+                ThenLookup::Dynamic
+            } else {
+                ThenLookup::None
+            }),
+            _ => Ok(ThenLookup::None),
         }
-        Ok(None)
     }
 
-    fn check_then_field(
-        &self,
-        s: &EvalState<'h>,
-        field_ty: Ty,
-        optional: bool,
-        byte_offset: u32,
-    ) -> Result<Option<ThenMember>> {
+    fn classify_then_field(&self, field_ty: Ty, optional: bool) -> ThenLookup {
         if field_ty == Ty::BOTTOM {
-            return Ok(None);
+            return if self.facts.mutates_then {
+                ThenLookup::Dynamic
+            } else {
+                ThenLookup::None
+            };
         }
         if !self.types.has_func(field_ty) {
-            if field_ty == Ty::DYNAMIC || self.types.is_open(field_ty) {
-                return Err(self.annotate_expr_error(
-                    s,
-                    Diagnostic::unsupported(
-                        "awaiting a thenable with a dynamic then property is not supported yet",
-                    ),
-                    byte_offset,
-                ));
+            return if field_ty == Ty::DYNAMIC
+                || self.types.is_open(field_ty)
+                || self.facts.mutates_then
+            {
+                ThenLookup::Dynamic
+            } else {
+                ThenLookup::None
+            };
+        }
+        if optional || self.facts.mutates_then || !self.types.is_function_set(field_ty) {
+            ThenLookup::Dynamic
+        } else {
+            ThenLookup::Static(ThenMember::Field(field_ty))
+        }
+    }
+
+    fn may_be_thenable_value(
+        &mut self,
+        s: &EvalState<'h>,
+        ty: Ty,
+        byte_offset: u32,
+    ) -> Result<bool> {
+        let alts = self.types.alternatives(&ty).to_vec();
+        for alt in alts {
+            if self.types.is_promise_ty(alt) {
+                return Ok(true);
             }
-            return Ok(None);
+            if !matches!(self.lookup_then(s, alt, byte_offset)?, ThenLookup::None) {
+                return Ok(true);
+            }
         }
-        if optional || !self.types.is_function_set(field_ty) {
-            return Err(self.annotate_expr_error(
-                s,
-                Diagnostic::unsupported(
-                    "awaiting a thenable whose then property is optional or non-callable is not supported yet",
-                ),
-                byte_offset,
-            ));
-        }
-        Ok(Some(ThenMember::Field(field_ty)))
+        Ok(false)
+    }
+
+    fn eval_dynamic_await_thenable(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        operand: &'h Expr,
+        raw: Ty,
+        ty: Ty,
+        byte_offset: u32,
+    ) -> Result<Ty> {
+        let owner = CaptureOwner::Instance(s.inst);
+        let site = self
+            .index
+            .expressions
+            .index(expr)
+            .ok_or_else(|| Diagnostic::internal("missing await site"))?;
+        let Some(SiteResolution::AwaitThenable {
+            value_loc,
+            resolve_tid,
+            reject_tid,
+            ..
+        }) = self.inst_sites[s.inst]
+            .get(site)
+            .and_then(|entry| entry.resolution.as_ref())
+        else {
+            return Err(Diagnostic::internal("missing await thenable resolution"));
+        };
+        let (value_loc, resolve_tid, reject_tid) = (*value_loc, *resolve_tid, *reject_tid);
+        self.make_dynamic(ty);
+        self.record_coercion(s.inst, operand, raw, Ty::DYNAMIC);
+        self.read_builtins(s.inst, |key| key.named("then"));
+        self.write_loc(value_loc, Ty::DYNAMIC);
+        let resolve_ident = FuncIdentity {
+            template: resolve_tid,
+            capture_owner: owner,
+        };
+        let reject_ident = FuncIdentity {
+            template: reject_tid,
+            capture_owner: owner,
+        };
+        let resolve_ty = self.types.func(resolve_ident);
+        let reject_ty = self.types.func(reject_ident);
+        self.mark_escaping_env(resolve_ty);
+        self.mark_escaping_env(reject_ty);
+        let resolve = self.boxed_arm(resolve_ident, s.inst)?;
+        let reject = self.boxed_arm(reject_ident, s.inst)?;
+        let _ = self.boxed_dispatcher(byte_offset);
+        let entry = self.inst_sites[s.inst]
+            .get_mut(site)
+            .ok_or_else(|| Diagnostic::internal("missing await site"))?;
+        entry.resolution = Some(SiteResolution::AwaitThenable {
+            value_loc,
+            resolve_tid,
+            reject_tid,
+            plan: Some(AwaitThenablePlan::Dynamic {
+                resolve,
+                reject,
+                handles: [resolve_ident, reject_ident],
+            }),
+        });
+        Ok(Ty::DYNAMIC)
     }
 
     pub(super) fn eval_await(
@@ -354,46 +472,60 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.clear_await_thenable(s.inst, expr);
             return Ok(self.awaited_type(s.inst, ty));
         }
+        self.subscriptions.read(s.inst, Fact::MutatesThen);
+        if self.is_primitive_ty(stripped) {
+            self.clear_await_thenable(s.inst, expr);
+            return Ok(self.awaited_type(s.inst, ty));
+        }
         if matches!(self.types.kind(stripped), TyKind::Union(_)) {
             let alts = self.types.alternatives(&stripped).to_vec();
+            let has_promise = alts.iter().any(|&alt| self.types.is_promise_ty(alt));
+            let mut may_be_thenable = false;
             for alt in alts {
-                if matches!(
-                    self.types.kind(alt),
-                    TyKind::Promise(_)
-                        | TyKind::Cell {
-                            kind: CellKind::Promise,
-                            ..
-                        }
-                ) {
+                if self.types.is_promise_ty(alt) || self.is_primitive_ty(alt) {
                     continue;
                 }
-                if alt == Ty::DYNAMIC
-                    || self.types.is_open(alt)
-                    || self.lookup_then_member(s, alt, byte_offset)?.is_some()
-                {
-                    return Err(self.annotate_expr_error(
-                        s,
-                        Diagnostic::unsupported(
-                            "awaiting a union that may be a thenable is not supported yet",
-                        ),
-                        byte_offset,
-                    ));
+                if !matches!(self.lookup_then(s, alt, byte_offset)?, ThenLookup::None) {
+                    may_be_thenable = true;
                 }
             }
-            self.clear_await_thenable(s.inst, expr);
-            return Ok(self.awaited_type(s.inst, ty));
+            if !may_be_thenable {
+                self.clear_await_thenable(s.inst, expr);
+                return Ok(self.awaited_type(s.inst, ty));
+            }
+            if has_promise {
+                return Err(self.annotate_expr_error(
+                    s,
+                    Diagnostic::unsupported(
+                        "awaiting a union that may be a thenable is not supported yet",
+                    ),
+                    byte_offset,
+                ));
+            }
+            return self.eval_dynamic_await_thenable(s, expr, operand, raw, ty, byte_offset);
         }
-        let Some(then_member) = self.lookup_then_member(s, stripped, byte_offset)? else {
-            self.clear_await_thenable(s.inst, expr);
-            return Ok(self.awaited_type(s.inst, ty));
+        let then_member = match self.lookup_then(s, stripped, byte_offset)? {
+            ThenLookup::None => {
+                self.clear_await_thenable(s.inst, expr);
+                return Ok(self.awaited_type(s.inst, ty));
+            }
+            ThenLookup::Dynamic => {
+                return self.eval_dynamic_await_thenable(s, expr, operand, raw, ty, byte_offset);
+            }
+            ThenLookup::Static(member) => {
+                if abs.is_some() {
+                    return self.eval_dynamic_await_thenable(
+                        s,
+                        expr,
+                        operand,
+                        raw,
+                        ty,
+                        byte_offset,
+                    );
+                }
+                member
+            }
         };
-        if abs.is_some() {
-            return Err(self.annotate_expr_error(
-                s,
-                Diagnostic::unsupported("awaiting a nullable thenable is not supported yet"),
-                byte_offset,
-            ));
-        }
         let owner = CaptureOwner::Instance(s.inst);
         let site = self
             .index
@@ -412,6 +544,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Err(Diagnostic::internal("missing await thenable resolution"));
         };
         let (value_loc, resolve_tid, reject_tid) = (*value_loc, *resolve_tid, *reject_tid);
+        let settled = self.read_loc(value_loc, s.inst);
+        if settled != Ty::BOTTOM && self.may_be_thenable_value(s, settled, byte_offset)? {
+            return self.eval_dynamic_await_thenable(s, expr, operand, raw, ty, byte_offset);
+        }
         let resolve_ty = self.types.func(FuncIdentity {
             template: resolve_tid,
             capture_owner: owner,
@@ -441,6 +577,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 )?
                 .map(|(call, _)| call),
         };
+        let settled = self.read_loc(value_loc, s.inst);
+        if settled != Ty::BOTTOM && self.may_be_thenable_value(s, settled, byte_offset)? {
+            return self.eval_dynamic_await_thenable(s, expr, operand, raw, ty, byte_offset);
+        }
         if let Some(call) = call {
             let handles = self.executor_handles(call, owner, resolve_tid, reject_tid);
             let entry = self.inst_sites[s.inst]
@@ -450,7 +590,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 value_loc,
                 resolve_tid,
                 reject_tid,
-                executor: Some(PromiseExecutor { call, handles }),
+                plan: Some(AwaitThenablePlan::Static(PromiseExecutor { call, handles })),
             });
         }
         let promise_cell = self.types.cell(value_loc, CellKind::Promise);

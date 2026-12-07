@@ -2,7 +2,7 @@
 use super::super::BitSet;
 use super::super::plans::ExprIdx;
 use super::super::types::{
-    ActivationSpan, CaptureOwner, ClassId, ClassInstId, DispatchArmSpan, FieldLocSpan,
+    ActivationSpan, BoxedId, CaptureOwner, ClassId, ClassInstId, DispatchArmSpan, FieldLocSpan,
     FuncIdentity, HelperId, Idx, IdxVec, InstanceId, LocId, Pool, TemplateId, Ty, TyKind,
     TypeTable,
 };
@@ -296,6 +296,16 @@ pub(crate) struct PromiseExecutor {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(crate) enum AwaitThenablePlan {
+    Static(PromiseExecutor),
+    Dynamic {
+        resolve: BoxedId,
+        reject: BoxedId,
+        handles: [FuncIdentity; 2],
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum SiteResolution {
     Unsupported(&'static str),
     Selected(usize),
@@ -371,7 +381,7 @@ pub(crate) enum SiteResolution {
         value_loc: LocId,
         resolve_tid: TemplateId,
         reject_tid: TemplateId,
-        executor: Option<PromiseExecutor>,
+        plan: Option<AwaitThenablePlan>,
     },
     PromiseReaction {
         result: LocId,

@@ -659,7 +659,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let function = self.index.view(template);
         let receiver = function.uses_this && !function.captures_this;
-        let args = vec![Ty::DYNAMIC; function.params.len()];
+        let arity = if matches!(function.kind, TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_)) { 1 } else { function.params.len() };
+        let args = vec![Ty::DYNAMIC; arity];
         let target = self.request_instance(InstanceReq {
             invocation,
             ..InstanceReq::new(template, &args, Some(caller))

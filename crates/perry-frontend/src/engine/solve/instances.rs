@@ -838,7 +838,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     value_loc,
                     resolve_tid,
                     reject_tid,
-                    executor: None,
+                    plan: None,
                 },
             };
             sites.0.push((

@@ -886,7 +886,9 @@ world extra {
   import host;
   export forward-bare: async func(input: future<u32>) -> future<u32>;
   export read-async-future: async func() -> result<u32, string>;
-  export await-thenable: async func() -> result<u32, string>;
+  export await-thenable: async func() -> result<string, string>;
+  export response-stream-errors: async func() -> result<string, string>;
+  export discard-payload: func(x: result<string, string>) -> bool;
   export empty-detached: async func() -> result<option<stream<u8>>, string>;
 }
 "#;
@@ -899,10 +901,54 @@ export async function readAsyncFuture(): Promise<number> {
   const n = await value();
   return n + 1;
 }
-export async function awaitThenable(): Promise<number> {
-  let observed = 0;
-  const v = await { then(resolve: (x: number) => void) { observed = 37; resolve(5); } };
-  return observed + v;
+let thenableLog = "";
+async function consumeThenable() {
+  await { then(resolve: (x: number) => void) { thenableLog += "t"; resolve(1); } };
+}
+export async function awaitThenable(): Promise<string> {
+  thenableLog = "";
+  const p = consumeThenable();
+  thenableLog += "c";
+  await p;
+  const nested = await {
+    then(resolve: (x: { then(f: (n: number) => void): void }) => void) {
+      resolve({ then(f: (n: number) => void) { f(3); } });
+    }
+  };
+  let calls = 0;
+  const x = { v: 2 };
+  Object.defineProperty(x, "then", {
+    value(resolve: (n: number) => void) { calls++; resolve(9); }
+  });
+  const dyn = await x;
+  return thenableLog + ":" + String(nested) + ":" + String(calls) + ":" + String(dyn);
+}
+export async function responseStreamErrors(): Promise<string> {
+  const s1 = new Response(new Uint8Array([7])).body;
+  if (s1 === null) return "null1";
+  const r1 = s1.getReader();
+  let lockedErr = "ok";
+  try {
+    const _p = new Response(s1).bytes();
+  } catch (e) {
+    lockedErr = "sync:" + e.name;
+  }
+  r1.releaseLock();
+  const s2 = new Response("X").body;
+  if (s2 === null) return "null2";
+  const r2 = s2.getReader();
+  await r2.read();
+  r2.releaseLock();
+  let disturbedErr = "ok";
+  try {
+    const _p = new Response(s2).bytes();
+  } catch (e) {
+    disturbedErr = "sync:" + e.name;
+  }
+  return lockedErr + ":" + disturbedErr;
+}
+export function discardPayload(x: { ok: true; value: string } | { ok: false; error: string }): boolean {
+  return x.ok;
 }
 export async function emptyDetached(): Promise<ReadableStream<Uint8Array> | null> {
   const _pending = sleep();
@@ -972,12 +1018,41 @@ export async function emptyDetached(): Promise<ReadableStream<Uint8Array> | null
     let (val,) = read_async_future.call_async(&mut extra_store, ()).await?;
     assert_eq!(val, Ok(42));
 
-    let await_thenable = extra_inst.get_typed_func::<(), (std::result::Result<u32, String>,)>(
+    let await_thenable = extra_inst.get_typed_func::<(), (std::result::Result<String, String>,)>(
         &mut extra_store,
         "await-thenable",
     )?;
     let (val,) = await_thenable.call_async(&mut extra_store, ()).await?;
-    assert_eq!(val, Ok(42));
+    assert_eq!(val.as_deref(), Ok("ct:3:1:9"));
+
+    let response_stream_errors = extra_inst
+        .get_typed_func::<(), (std::result::Result<String, String>,)>(
+            &mut extra_store,
+            "response-stream-errors",
+        )?;
+    let (val,) = response_stream_errors
+        .call_async(&mut extra_store, ())
+        .await?;
+    assert_eq!(val.as_deref(), Ok("sync:TypeError:sync:TypeError"));
+
+    let discard_payload = extra_inst
+        .get_typed_func::<(std::result::Result<String, String>,), (bool,)>(
+            &mut extra_store,
+            "discard-payload",
+        )?;
+    for _ in 0..128 {
+        assert!(
+            discard_payload
+                .call_async(&mut extra_store, (Ok("a".repeat(65536)),))
+                .await?
+                .0
+        );
+    }
+    let peak = extra_store.data().memory.peak;
+    assert!(
+        peak < 1_048_576,
+        "discarded result payload leaked canonical memory (peak {peak})"
+    );
 
     let empty_detached = extra_inst
         .get_typed_func::<(), (std::result::Result<Option<StreamReader<u8>>, String>,)>(
