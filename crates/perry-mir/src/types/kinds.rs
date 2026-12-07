@@ -150,8 +150,6 @@ value_types! {
         Regex "RegExp" => RegexType("perry.regex", ["RegExp"]) => JSON_REGEX;
     }
     internal {
-        /// Suspended JSON serialization between replacer calls.
-        JsonTraversalType => "perry.json_traversal";
         /// A numeric value retaining an exact signed/unsigned 64-bit integer or IEEE double.
         /// Converting a narrower integer into this type explicitly widens its domain.
         NumericType => "perry.numeric";

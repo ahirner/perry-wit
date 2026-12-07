@@ -182,19 +182,38 @@ impl<'s> FunctionBuilder<'s, '_> {
         })
     }
 
-    /// `Number(value)`.
-    pub(super) fn number_coerce(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
+    /// `Number(value)` with `conversion` `JsonNumberCall`, or ToNumber, which `isNaN` and
+    /// `isFinite` take, with `JsonToNumber`: ToNumber throws for a BigInt that `Number` converts.
+    pub(super) fn number_coerce(
+        &mut self,
+        ctx: &mut Context,
+        expr: &'s Expr,
+        conversion: Intrinsic,
+    ) -> Result<Value> {
         let value = self.expression(ctx, expr)?;
-        let value = self.arithmetic(ctx, value);
+        let value = match self.json_operand(ctx, value) {
+            Some(json) => self.guest_intrinsic(ctx, conversion, vec![json])?,
+            None => self.arithmetic(ctx, value)?,
+        };
+        let value = self.boolean_number(ctx, value)?;
         ensure_unsupported!(
             kind(ctx, value)? != Kind::ValueUnion,
             "narrow the value union before numeric conversion"
         );
         Ok(match kind(ctx, value)? {
-            Kind::BigInt => self.intrinsic(ctx, Intrinsic::BigIntToNumber, vec![value]),
+            Kind::BigInt if conversion == Intrinsic::JsonNumberCall => {
+                self.intrinsic(ctx, Intrinsic::BigIntToNumber, vec![value])
+            }
+            // ToNumber of a BigInt throws Node's TypeError, which the dynamic conversion raises.
+            Kind::BigInt => {
+                let json = self.box_json(ctx, value);
+                self.intrinsic(ctx, Intrinsic::JsonToNumber, vec![json])
+            }
             Kind::String => self.intrinsic(ctx, Intrinsic::StringToNumber, vec![value]),
             Kind::Number => value,
-            _ => bail_unsupported!("Number conversion requires a number, bigint or string"),
+            _ => {
+                bail_unsupported!("Number conversion requires a number, bigint, string or boolean")
+            }
         })
     }
 
@@ -228,14 +247,26 @@ impl<'s> FunctionBuilder<'s, '_> {
         let expected = matches!(source, Expr::Array(_, _)).then_some(numbers);
         let value = self.expression_with(ctx, source, expected)?;
         let value = self.defined(ctx, value)?;
-        let value = self.arithmetic(ctx, value);
+        // A dynamic value is an object or a length only at run time.
+        let value = match kind(ctx, value)? {
+            Kind::Json => value,
+            _ => self.arithmetic(ctx, value)?,
+        };
         Ok(match kind(ctx, value)? {
             Kind::Number if matches!(creation, BytesCreation::Construct) => {
                 self.intrinsic(ctx, Intrinsic::BytesNew, vec![value])
             }
             Kind::Json if matches!(creation, BytesCreation::Construct) => {
                 let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
-                self.intrinsic(ctx, Intrinsic::JsonBytesNew, vec![value, absent, absent])
+                self.guest_intrinsic(ctx, Intrinsic::JsonBytesNew, vec![value, absent, absent])?
+            }
+            Kind::Array
+                if self.shapes.specialization.mutates_iterator
+                    && matches!(creation, BytesCreation::Construct) =>
+            {
+                let boxed = self.box_json(ctx, value);
+                let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+                self.guest_intrinsic(ctx, Intrinsic::JsonBytesNew, vec![boxed, absent, absent])?
             }
             Kind::Array => {
                 ensure_diag!(

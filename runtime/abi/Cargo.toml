@@ -11,6 +11,10 @@ workspace = true
 
 [features]
 error-names = []
+messages = []
 
 [package.metadata.perry]
-artifacts = [{ name = "error-names", profile = "compact", features = ["error-names"] }]
+artifacts = [
+  { name = "error-names", profile = "compact", features = ["error-names"] },
+  { name = "messages", profile = "compact", features = ["messages"] },
+]

@@ -192,7 +192,10 @@ pub(crate) unsafe extern "C" fn std_json_record_field(
         }
         let graph = perry_rt_sys::json::object::copy(graph);
         if present == 0 {
-            super::properties::std_json_delete(graph, key);
+            if let Some(member) = super::properties::own(graph, super::Key::String(name).into()) {
+                // The copied graph is a live `OBJECT` node and holds `member`.
+                perry_rt_sys::json::object::remove(graph, member);
+            }
         } else {
             native_member(graph, key);
         }

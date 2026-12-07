@@ -1,5 +1,6 @@
 //! Worklist monomorphization and storage-join solver over dense indices.
 use crate::source::{Arguments, MemberKind, SourceCall, SourceModule};
+mod activation;
 mod array_layouts;
 mod arrays;
 mod callbacks;
@@ -13,9 +14,12 @@ mod ir;
 mod members;
 mod methods;
 mod promises;
+mod runtime;
 mod writes;
 use super::BitSet;
-use super::boundary::{GenericOwner, LocalFlags, ModuleIndex, TemplateKind};
+use super::boundary::{
+    BuiltinKey, GenericOwner, Home, Homes, LocalFlags, ModuleIndex, TemplateKind,
+};
 use super::builtins::{self, MethodResultArgs};
 use super::types::{
     ActivationSpan, BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatchArmSpan,
@@ -37,6 +41,7 @@ use perry_hir::{
 };
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
+pub(crate) use runtime::{Runtime, Runtimes};
 use std::collections::HashMap;
 pub(crate) use writes::WriteEffects;
 
@@ -153,6 +158,9 @@ struct EvalState<'h> {
     guards: Guards<'h>,
     local_changed: bool,
     current_span: Option<swc_common::Span>,
+    /// The latest element read whose type omits the `undefined` that a read past the end
+    /// yields, so an enclosing `typeof` keeps that tag possible.
+    absent_element: Option<&'h Expr>,
 }
 
 impl EvalState<'_> {
@@ -165,6 +173,7 @@ impl EvalState<'_> {
             guards: Guards::default(),
             local_changed: false,
             current_span: None,
+            absent_element: None,
         }
     }
 }
@@ -206,6 +215,7 @@ pub(crate) fn solve<'h, 'r: 'h>(
     }
     solver.verify_fixed_point()?;
     solver.verify_contracts()?;
+    let exports = solver.boundary_adapters(exports);
     Ok((solver.finish(init_inst), exports))
 }
 
@@ -241,12 +251,24 @@ struct Solver<'h, 'a> {
     collapsed_closures: BitSet,
 
     dict_reads: BitSet,
+    /// For each built-in function, and for each static method template, the first instance that
+    /// reads its name from a dynamic value.
+    builtin_readers: Vec<Option<(InstanceId, bool)>>,
+    static_readers: IdxVec<TemplateId, Option<InstanceId>>,
     class_insts: IdxVec<ClassInstId, ClassInst>,
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
     type_bindings: IdxVec<InstanceId, Box<[TypeScope]>>,
     result_contracts: std::collections::BTreeSet<ResultContract<'h>>,
     next_func_id: u32,
     sparse_writes: bool,
+    /// The runtime functions' instances, once requested.
+    runtime: Runtimes<InstanceId>,
+    /// Whether every `runtime.ts` function has been requested as a global root.
+    runtime_all: bool,
+    /// `(caller, runtime_instance)` edges for per-site `runtime.ts` dependencies.
+    runtime_deps: Vec<(InstanceId, InstanceId)>,
+    /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
+    places_dynamic: bool,
 }
 
 pub(crate) fn attach_inst_chain(
@@ -308,6 +330,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(template) = class.identity_template() {
                 facts.dynamic.insert(template.index());
             }
+            // The class reaches the homes of the class it extends, which an expression can choose
+            // at run time.
+            let declaration = class.declaration;
+            facts
+                .homes
+                .insert(match declaration.extends_name.as_deref() {
+                    Some(name) => Homes::binding(name),
+                    None if declaration.extends_expr.is_some() => Homes::ALL,
+                    None => Homes::default(),
+                });
         }
         Self {
             resources: Default::default(),
@@ -339,12 +371,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             collapsed_closures: BitSet::default(),
 
             dict_reads: BitSet::default(),
+            builtin_readers: vec![None; index.builtins().count()],
+            static_readers: index.views.filled(None),
             class_insts: IdxVec::default(),
             class_index: HashMap::with_capacity(16),
             type_bindings: IdxVec::default(),
             result_contracts: Default::default(),
             next_func_id: index.max_func_id.saturating_add(1),
             sparse_writes: false,
+            runtime: Runtimes::default(),
+            runtime_all: false,
+            runtime_deps: Vec::new(),
+            places_dynamic: false,
         }
     }
 
@@ -392,12 +430,14 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn write_loc(&mut self, loc: LocId, value: Ty) {
         self.facts.write(self.types, loc, value);
-        self.absorb_functions(loc, value);
+        self.absorb(loc, value);
     }
 
-    /// A function written into a dynamic location becomes a dynamic object.
-    pub(super) fn absorb_functions(&mut self, loc: LocId, value: Ty) {
-        if self.facts[loc] == Ty::DYNAMIC && self.types.has_func(value) {
+    /// A value written into a dynamic location, or into a cell or class field that a dynamic value
+    /// reaches, becomes dynamic.
+    pub(super) fn absorb(&mut self, loc: LocId, value: Ty) {
+        let (root, stored) = self.facts.resolve(loc);
+        if stored == Ty::DYNAMIC || self.facts.escaped.contains(root.index()) {
             self.make_dynamic(value);
         }
     }
@@ -448,8 +488,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         match resolution {
             SiteResolution::Call(target) => callback(target),
-            SiteResolution::Boxed { arm, .. } | SiteResolution::ClassValue(_, Some(arm)) => {
-                instance(self.boxed[arm].target)
+            SiteResolution::Boxed { arm, .. } => instance(self.boxed[arm].target),
+            SiteResolution::ClassValue(class, member) => {
+                if let Some(arm) = self.class_insts[class].boxed {
+                    instance(self.boxed[arm].target);
+                }
+                if let Some(arm) = member {
+                    instance(self.boxed[arm].target);
+                }
             }
             SiteResolution::DynamicMember(Some(target)) => function(target),
             SiteResolution::ReadMember(target)
@@ -518,9 +564,25 @@ impl<'h, 'a> Solver<'h, 'a> {
                 queue.push(id);
             }
         }
+        let mut builtin_by_reader = self.instances.filled(Vec::new());
+        for (template, reader) in self.index.builtins().zip(&self.builtin_readers) {
+            if let Some((reader, true)) = *reader
+                && let Some(arm) = self.boxed_templates[template]
+            {
+                builtin_by_reader[reader].push(self.boxed[arm].target);
+            }
+        }
+        for &(caller, target) in &self.runtime_deps {
+            builtin_by_reader[caller].push(target);
+        }
         let mut head = 0usize;
         while let Some(&caller) = queue.get(head) {
             head += 1;
+            for &target in &builtin_by_reader[caller] {
+                if live.insert(target.index()) {
+                    queue.push(target);
+                }
+            }
             for (_, entry) in &self.inst_sites[caller].0 {
                 self.for_each_site_target(
                     entry,
@@ -574,6 +636,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.evaluate_instance(inst_id)?;
                 }
             }
+            self.activate_builtins()?;
             for reader in self.subscriptions.affected(&self.facts.dirty) {
                 if !self.inst_superseded.contains(reader.index())
                     && self.queued.insert(reader.index())

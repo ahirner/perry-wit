@@ -4,10 +4,10 @@
 //! elements, in property order (see `perry_rt_sys::json::object`).
 mod properties;
 use perry_rt_sys::json::{keys, member, object};
+use perry_rt_sys::messages::{self, Message};
 use properties::{Entry, Key, data};
 mod order;
 pub(crate) mod reflection;
-mod replacer;
 mod view;
 mod writer;
 
@@ -40,7 +40,10 @@ pub(crate) fn identity(value: Json) -> Json {
 }
 
 pub(crate) fn is_object(value: *mut u8) -> bool {
-    matches!(tag(value), OBJECT | ARRAY | FUNCTION | VIEW | EXCEPTION)
+    matches!(
+        tag(value),
+        OBJECT | ARRAY | FUNCTION | VIEW | EXCEPTION | ITERATOR
+    )
 }
 
 /// Graph nodes carry the same three numeric representations as generated code.
@@ -214,8 +217,8 @@ fn member_value(value: *mut u8) -> *mut u8 {
 }
 
 /// `value[index]` of an array, or `undefined`.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_index(value: *mut u8, index: f64) -> *mut u8 {
+#[inline(always)]
+pub(super) fn json_index(value: *mut u8, index: f64, inherited: bool) -> *mut u8 {
     if !checked(value) {
         return core::ptr::null_mut();
     }
@@ -223,20 +226,51 @@ pub(crate) extern "C" fn std_json_index(value: *mut u8, index: f64) -> *mut u8 {
         if word(value, 0) != ARRAY {
             let mut text = [0; 40];
             let len = crate::runtime::number_format(index, &mut text);
-            return properties::read(value, Key::String(&text[..len]).into(), false);
+            let name = Key::String(&text[..len]).into();
+            return if inherited {
+                properties::read(value, name, false)
+            } else {
+                properties::read_own(value, name)
+            };
         }
-        if !(index >= 0.0
-            && libm::trunc(index) == index
-            && index < f64::from(word(value, MEMBER_COUNT)))
-        {
+        if !(index >= 0.0 && libm::trunc(index) == index && index < f64::from(u32::MAX)) {
             return core::ptr::null_mut();
         }
     }
-    array_element(value, index as u32)
+    if inherited {
+        array_element(value, index as u32)
+    } else {
+        own_array_element(value, index as u32).unwrap_or(core::ptr::null_mut())
+    }
 }
 
+/// `value[index]` of an array, or `undefined` (walks prototype chain on holes).
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_index(value: *mut u8, index: f64) -> *mut u8 {
+    json_index(value, index, true)
+}
+
+/// `value[index]` of an array, or `undefined` (own elements only; links no prototype code).
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_index_own(value: *mut u8, index: f64) -> *mut u8 {
+    json_index(value, index, false)
+}
+
+/// Own element `index` of a graph array, or `None` at a hole or past its length.
+fn own_array_element(value: *mut u8, index: u32) -> Option<*mut u8> {
+    if index < unsafe { word(value, MEMBER_COUNT) } {
+        let element = unsafe { object::element(value, index) };
+        if tag(data(element)) != ABSENT {
+            return Some(member_value(element));
+        }
+    }
+    None
+}
+
+/// Element `index` of an array as [[Get]] reads it without calling a getter: its own value, or
+/// at a hole or past its length what its prototype chain holds there.
 fn array_element(value: *mut u8, index: u32) -> *mut u8 {
-    member_value(unsafe { object::element(value, index) })
+    own_array_element(value, index).unwrap_or_else(|| properties::inherited_element(value, index))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -286,30 +320,13 @@ fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
             perry_rt_sys::raise_static!(TYPE_ERROR, "Reflect.ownKeys requires an object");
             return crate::runtime::ReferenceArray::with_capacity(0);
         }
-        if let Some(len) = view::indexed_length(value) {
-            let mut out = crate::runtime::ReferenceArray::with_capacity(len);
-            if keys == Keys::Symbols {
-                return out;
-            }
-            let mut push = |name| out.push(name);
-            let sparse = view::native_schema(value, &[descriptor::ARRAY]).is_some();
-            for i in 0..len {
-                let present = if kind == ARRAY {
-                    tag(object::element(value, i)) != ABSENT
-                } else {
-                    !sparse || view::array_present(pointer(value, 8), i)
-                };
-                if present {
-                    push(index_text(i));
-                }
-            }
-            if !enumerable && view::bytes_length(value).is_none() {
-                push(keys::LENGTH.node());
-            }
-            return out;
-        }
+        let indexed = view::indexed_length(value);
         let graph = if kind == VIEW {
             view::key_graph(value)
+        } else if kind == ARRAY {
+            properties::existing_storage(value)
+        } else if kind == STRING {
+            core::ptr::null_mut()
         } else {
             properties::storage(value)
         };
@@ -318,7 +335,25 @@ fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
         } else {
             word(graph, MEMBER_COUNT)
         };
-        let mut out = crate::runtime::ReferenceArray::with_capacity(count);
+        let mut out = crate::runtime::ReferenceArray::with_capacity(indexed.unwrap_or(count));
+        if let Some(len) = indexed
+            && keys != Keys::Symbols
+        {
+            let sparse = view::native_schema(value, &[descriptor::ARRAY]).is_some();
+            for i in 0..len {
+                let present = if kind == ARRAY {
+                    tag(object::element(value, i)) != ABSENT
+                } else {
+                    !sparse || view::array_present(pointer(value, 8), i)
+                };
+                if present {
+                    out.push(index_text(i));
+                }
+            }
+            if !enumerable && view::bytes_length(value).is_none() {
+                out.push(keys::LENGTH.node());
+            }
+        }
         for (member, entry) in members(graph) {
             let key = object::key(graph, member);
             let flags = entry.attributes;
@@ -360,25 +395,85 @@ perry_rt_sys::wasm_imports!("__perry_helper";
     };
 );
 
-/// ECMAScript numeric coercion of JSON primitives.
+/// ECMAScript ToNumber of a JSON primitive other than a BigInt, or of a Date; `None` for a BigInt
+/// or another object.
+fn primitive_number(value: Json) -> Option<f64> {
+    if let Some(number) = json_number(value) {
+        return Some(number.as_f64());
+    }
+    Some(match tag(value) {
+        UNDEFINED | ABSENT => f64::NAN,
+        // A JSON string node is its string header.
+        STRING => unsafe { std_string_to_number(value) },
+        NULL => 0.0,
+        BOOLEAN => f64::from(unsafe { word(value, 8) }),
+        VIEW => return view::date_time(value),
+        _ => return None,
+    })
+}
+
+/// ECMAScript ToNumber of a JSON value, which rejects a BigInt; an object converts through its
+/// built-in methods.
+/// # Safety
+/// `value` must be a JSON node or null.
+#[inline(always)]
+pub(super) fn json_to_number(value: *mut u8, inherited: bool) -> f64 {
+    if let Some(number) = primitive_number(value) {
+        return number;
+    }
+    if tag(value) == BIGINT {
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::BigIntToNumber));
+        return 0.0;
+    }
+    if is_object(value) {
+        // ToPrimitive with the number hint: the built-in `valueOf` of an object other than a
+        // Date returns the object, so its `toString` converts it.
+        let text = reflection::builtin_string_with(value, inherited);
+        return if text.is_null() {
+            f64::NAN
+        } else {
+            unsafe { std_string_to_number(text) }
+        };
+    }
+    perry_rt_sys::raise_static!(TYPE_ERROR, "JSON value is not a number");
+    0.0
+}
+
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn std_json_to_number(value: *mut u8) -> f64 {
+    json_to_number(value, true)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn std_json_to_number_plain(value: *mut u8) -> f64 {
+    json_to_number(value, false)
+}
+
+/// `Number(value)` of a JSON value: ToNumber, except that a BigInt converts to a number.
 /// # Safety
 /// `value` must be a JSON node or null.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn std_json_to_number(value: *mut u8) -> f64 {
-    if let Some(number) = json_number(value) {
-        return number.as_f64();
+pub(crate) unsafe extern "C" fn std_json_number_call(value: *mut u8) -> f64 {
+    if tag(value) == BIGINT {
+        return unsafe { crate::integers::std_bigint_to_number(pointer(value, 8).cast()) };
     }
-    match tag(value) {
-        UNDEFINED | ABSENT => f64::NAN,
-        STRING => unsafe { std_string_to_number(std_json_to_string(value)) },
-        BIGINT => unsafe { crate::integers::std_bigint_to_number(pointer(value, 8).cast()) },
-        NULL => 0.0,
-        BOOLEAN => f64::from(unsafe { word(value, 8) }),
-        _ => {
+    unsafe { std_json_to_number(value) }
+}
+
+/// ECMAScript ToNumber, which rejects a BigInt, as a typed array element or a typed array
+/// method argument does. `None` once the conversion has raised.
+pub(crate) fn to_number(value: Json) -> Option<f64> {
+    let number = primitive_number(value);
+    if number.is_none() {
+        if tag(value) == BIGINT {
+            perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::BigIntToNumber));
+        } else {
+            // ToPrimitive of an object can call a guest valueOf or toString, which only
+            // generated code can call.
             perry_rt_sys::raise_static!(TYPE_ERROR, "JSON value is not a number");
-            0.0
         }
     }
+    number
 }
 
 /// A checked JSON number at a typed boundary.
@@ -439,7 +534,7 @@ pub(crate) extern "C" fn std_json_truthy(value: *mut u8) -> u32 {
             BIGINT => {
                 u32::from(!(&*pointer(value, 8).cast::<crate::integers::Integer>()).is_zero())
             }
-            ARRAY | OBJECT | EXCEPTION | VIEW | FUNCTION | SYMBOL => 1,
+            ARRAY | OBJECT | EXCEPTION | VIEW | FUNCTION | SYMBOL | ITERATOR => 1,
             _ => unreachable!("JSON tag"),
         }
     }
@@ -509,11 +604,11 @@ pub(crate) extern "C" fn std_json_assign(object: *mut u8, source: *mut u8) {
         return;
     }
     for key in own_keys(source, Keys::EnumerableProperties).values() {
-        // Every key is an own key, so the read skips the prototype walk.
-        let value = properties::own_entry(source, properties::key_from(key))
+        // Every key is an own STRING or SYMBOL key, so skip both ToPropertyKey and prototypes.
+        let value = properties::own_entry(source, unsafe { properties::Name::of(key) })
             .filter(|entry| entry.attributes & member::ACCESSOR == 0)
             .map_or(core::ptr::null_mut(), Entry::value);
-        properties::std_json_define(
+        properties::define_key(
             object,
             key,
             value,

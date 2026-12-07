@@ -621,3 +621,55 @@ fn wit_integer_results_preserve_intermediate_comparisons() -> Result<()> {
     assert_eq!(result.i32(), Some(0));
     Ok(())
 }
+
+/// A JSON value is a BigInt only when the program boxes or throws one; otherwise dynamic order
+/// and arithmetic link their variants without BigInt support.
+#[test]
+fn dynamic_operators_link_bigint_support_when_a_json_value_can_be_one() -> Result<()> {
+    for (setup, condition, bigint) in [
+        (
+            "let c: any = 0; try { throw 7n; } catch (e) { c = e; }",
+            "c < 8 && c > 6",
+            true,
+        ),
+        (
+            "const box: any = { big: 5n };",
+            "box.big > 4 && 6 > box.big",
+            true,
+        ),
+        (
+            "const values: any[] = [1n, 2];",
+            "values[0] < values[1]",
+            true,
+        ),
+        (
+            "const xs: (number | bigint)[] = [x, 2n]; const d: any = JSON.parse('3');",
+            "xs[1] < d",
+            true,
+        ),
+        (
+            "const d: any = JSON.parse('\"10\"');",
+            "d > 9 && d * 2 > 19 && d - x < 9",
+            false,
+        ),
+    ] {
+        let source =
+            format!("export function run(x: number) {{ {setup} return ({condition}) ? x : -x; }}");
+        let core = perry_wit::compile_core(&source, "bigint-values.ts")?;
+        let names = crate::world::function_names(&core)?;
+        assert_eq!(names.contains(&"std_json_order"), bigint, "{setup}");
+        assert_eq!(
+            names.contains(&"std_json_order_numeric"),
+            !bigint,
+            "{setup}"
+        );
+        let mut program = Program::from_wasm(core);
+        let (results, _) = program.call("run", &[Val::F64(f64::to_bits(2.0))]);
+        assert_eq!(results.first().and_then(Val::f64), Some(2.0), "{setup}");
+        assert!(
+            results.get(1).is_none_or(|status| status.i32() == Some(0)),
+            "{setup}"
+        );
+    }
+    Ok(())
+}

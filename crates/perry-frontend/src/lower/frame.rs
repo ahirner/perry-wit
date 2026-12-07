@@ -123,6 +123,10 @@ pub(super) enum Control<'s> {
         body: &'s [Stmt],
         handler: Option<Handler>,
     },
+    IteratorClose {
+        state: Value,
+        handler: Option<Handler>,
+    },
     Loop {
         label: Option<&'s str>,
         continue_to: Ptr<BasicBlock>,
@@ -147,7 +151,7 @@ pub(super) enum Jump {
 impl Control<'_> {
     fn target(&self, jump: Jump, label: Option<&str>) -> Option<Ptr<BasicBlock>> {
         let (own_label, break_to, continue_to) = match self {
-            Self::Finally { .. } => return None,
+            Self::Finally { .. } | Self::IteratorClose { .. } => return None,
             Self::Loop {
                 label,
                 break_to,

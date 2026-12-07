@@ -160,7 +160,10 @@ fn is_text_decoder(ctx: &Context, op: Ptr<Operation>) -> bool {
 /// Whether `op` decodes a parsed JSON value or performs numeric coercion.
 fn is_value_decoder(ctx: &Context, op: Ptr<Operation>) -> bool {
     Operation::is_op::<crate::JsonDecodeOp>(op, ctx) && !is_text_decoder(ctx, op)
-        || intrinsic_of(ctx, op) == Some(Intrinsic::JsonToNumber)
+        || matches!(
+            intrinsic_of(ctx, op),
+            Some(Intrinsic::JsonToNumber | Intrinsic::JsonNumberCall)
+        )
 }
 
 fn can_rewrite_parse_stringify(

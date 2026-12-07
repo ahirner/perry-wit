@@ -1,5 +1,6 @@
 //! Call, method and constructor resolution.
 use super::*;
+use crate::engine::boundary::{BoxedBuiltin, Builtin};
 use crate::engine::types::WitView;
 
 #[derive(Clone, Copy)]
@@ -46,6 +47,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let ty = self.eval_expr(s, expr)?;
             self.invalidate_conservative_cell(ty);
             let ty = self.escaping_type(s.inst, ty);
+            self.place(ty)?;
             self.site_mut(s.inst, expr)?.erased = self
                 .types
                 .is_zero_sized_func(ty, &self.index.capture_free_templates);
@@ -238,8 +240,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.boxed[arm].receiver = true;
             }
             let class = self.index.class(cid);
-            for &(_, _, template) in &class.members {
-                self.boxed_arm(template.uncaptured(), reader)?;
+            for &(name, kind, template) in &class.members {
+                if kind != MemberKind::Method || matches!(name, "toJSON" | "toString" | "valueOf") {
+                    self.boxed_arm(template.uncaptured(), reader)?;
+                }
+            }
+            // The constructor object holds the static fields, which any dynamic write can set.
+            for &loc in &class.static_fields {
+                self.write_loc(loc, Ty::DYNAMIC);
             }
             if let Some(parent) = class.parent {
                 if self.index.ancestry(parent).any(|base| base == cid) {
@@ -302,9 +310,28 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .expressions
                     .symbol(self.decls, expr)
                     .and_then(|s| s.class_id())
-                    && let Some(tid) = self.index.static_method(cid, method)
                 {
-                    return self.class_call(s.inst, call, tid, None, &arg_tys);
+                    let tid = self.index.static_method(cid, method);
+                    if self.is_constructor_escaped(cid, s.inst)
+                        || tid.is_some_and(|tid| self.index.view(tid).uses_this)
+                    {
+                        self.facts.escape_constructor(self.index, cid);
+                        self.construct_class(cid, &[], Vec::new(), byte_offset, Some(s.inst))?;
+                        self.read_builtins(s.inst, |key| key.named(method));
+                        if let Some(args) = call.args.plain() {
+                            self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
+                        } else {
+                            for &ty in &arg_tys {
+                                self.make_dynamic(ty);
+                            }
+                        }
+                        let target = self.boxed_dispatcher(byte_offset).call(true);
+                        self.record_site(s.inst, expr, SiteResolution::Call(target));
+                        return Ok(Ty::DYNAMIC);
+                    }
+                    if let Some(tid) = tid {
+                        return self.class_call(s.inst, call, tid, None, &arg_tys);
+                    }
                 }
                 return Ok(Ty::OPEN);
             }
@@ -383,6 +410,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(op) = hir_compat::LiteralOp::of(name) {
                 use hir_compat::LiteralOp::*;
                 self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
+                if matches!(op, Data | Accessor | Prototype) {
+                    for &ty in arg_tys.iter().skip(1) {
+                        self.place(ty)?;
+                    }
+                }
                 if matches!(op, Data | Accessor | Spread | Prototype)
                     && let Some(Expr::LocalGet(id)) = args.first()
                     && let Some(local) = self.index.local_idx(*id)
@@ -517,6 +549,32 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.eval_callable(s, call, callee_ty, receiver, &arg_tys)
     }
 
+    /// `Reflect.apply(func, thisArgument, args)`, a call through the boxed dispatcher. Lowering
+    /// packs the elements of an array literal `args` without building the literal.
+    pub(super) fn eval_reflect_apply(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        [func, this, args]: [&'h Expr; 3],
+    ) -> Result<Ty> {
+        let mut operands = vec![func, this];
+        match args {
+            Expr::Array(items, _) => operands.extend(items),
+            list => {
+                operands.push(list);
+                self.request_runtime_fn(Runtime::ArgumentList, Some(s.inst))?;
+            }
+        }
+        for operand in operands {
+            if self.eval_coerced(s, operand, Ty::DYNAMIC)? == Ty::BOTTOM {
+                return Ok(Ty::BOTTOM);
+            }
+        }
+        let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
+        self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
+        Ok(Ty::DYNAMIC)
+    }
+
     pub(super) fn boxed_dispatcher(&mut self, offset: u32) -> FunctionTarget {
         let args = self.types.array(Ty::DYNAMIC);
         FunctionTarget::Boxed(self.intern_helper(HelperSpec::BoxedDispatcher(args), offset))
@@ -525,6 +583,19 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn is_dynamic(&mut self, template: TemplateId, reader: InstanceId) -> bool {
         self.subscriptions.read(reader, Fact::Dynamic(template));
         self.facts.dynamic.contains(template.index())
+    }
+
+    pub(super) fn is_constructor_escaped(&mut self, class: ClassId, reader: InstanceId) -> bool {
+        let mut escaped = false;
+        for ancestor in self.index.ancestry(class) {
+            self.subscriptions
+                .read(reader, Fact::EscapedConstructor(ancestor));
+            escaped |= self
+                .facts
+                .escaped_constructors
+                .contains(ancestor.0 as usize);
+        }
+        escaped
     }
 
     /// The boxed dispatcher arm calling `identity` with dynamic arguments. Each identity has
@@ -557,6 +628,23 @@ impl<'h, 'a> Solver<'h, 'a> {
             receiver,
         });
         self.boxed_templates[identity.template] = Some(index);
+        // A function object reaches `Function.prototype`.
+        self.facts
+            .homes
+            .insert(Homes::of(&[Home::FunctionPrototype]));
+        // A built-in function that tests or lists keys can be called with any key.
+        if let TemplateKind::Builtin(Builtin {
+            action: BoxedBuiltin::Intrinsic(op, _),
+            ..
+        }) = view.kind
+        {
+            self.observe_reflectively(caller, *op, None)?;
+        }
+        // A boxed guest function can reach dynamic values as a getter or a method, a built-in
+        // one once the program stores dynamic values where conversions look (see [Self::place]).
+        if !matches!(view.kind, TemplateKind::Builtin(_)) || self.places_dynamic {
+            self.request_runtime()?;
+        }
         Ok(index)
     }
 
@@ -659,9 +747,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let ty = self.resolve_cell_read(s.inst, ty);
                 match self.types.kind(ty) {
                     TyKind::Tuple(span) => expanded.extend_from_slice(self.types.ty_slice(span)),
-                    _ => expanded.push(
-                        builtins::iterated_element(self.ctx, self.types, ty).unwrap_or(Ty::OPEN),
-                    ),
+                    _ => expanded.push(self.iterated_element_of(s.inst, ty).unwrap_or(Ty::OPEN)),
                 }
             } else {
                 expanded.push(ty);

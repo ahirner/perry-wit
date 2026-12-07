@@ -24,7 +24,11 @@ pub(crate) enum RecordExpr<'a> {
     RequireObject(&'a Expr),
     Length(&'a Expr),
     RestAppend(&'a Expr, &'a Expr),
-    Close,
+    Close {
+        source: &'a Expr,
+        done: &'a Expr,
+        abrupt: bool,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -230,7 +234,11 @@ impl<'h> Locals<'h> {
             ("arrayRecordPayload", [_, Expr::LocalSet(id, value), _]) => {
                 RecordExpr::Payload(*id, value)
             }
-            ("arrayRecordClose", _) => RecordExpr::Close,
+            ("arrayRecordClose", [source, _, done, _, Expr::Bool(abrupt)]) => RecordExpr::Close {
+                source,
+                done,
+                abrupt: *abrupt,
+            },
             _ => return None,
         })
     }

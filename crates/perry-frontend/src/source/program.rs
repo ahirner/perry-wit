@@ -130,6 +130,8 @@ pub(crate) struct ModuleDeclarations {
     pub(crate) locals: Vec<Option<LocalDeclaration>>,
     /// Indexed by `FuncId`. Anonymous closures have no display name.
     closure_names: Vec<Option<String>>,
+    /// Indexed by `ClassId`. Anonymous class expressions have an empty display name.
+    class_names: Vec<Option<String>>,
     pub(crate) has_top_level_await: bool,
 }
 
@@ -140,6 +142,10 @@ impl ModuleDeclarations {
 
     pub(crate) fn closure_name(&self, id: FuncId) -> Option<&str> {
         self.closure_names.get(id as usize)?.as_deref()
+    }
+
+    pub(crate) fn class_name(&self, id: u32) -> Option<&str> {
+        self.class_names.get(id as usize)?.as_deref()
     }
 }
 
@@ -202,6 +208,7 @@ impl<'s> SourceModule<'s> {
                 type_aliases: module.type_aliases,
                 locals,
                 closure_names: dense(module.closure_display_names),
+                class_names: dense(module.class_display_names),
                 has_top_level_await: module.has_top_level_await,
             },
             bodies: Bodies {
@@ -284,6 +291,7 @@ pub(crate) struct InstanceClass<'s> {
     pub(crate) reflective: bool,
     pub(crate) boxed: Option<crate::engine::types::BoxedId>,
     pub(crate) members: Vec<(&'s str, super::MemberKind, crate::engine::types::BoxedId)>,
+    pub(crate) statics: Vec<(&'s str, crate::engine::types::BoxedId)>,
     pub(crate) initializer: Option<FuncId>,
     pub(crate) parent: Option<crate::engine::types::ClassInstId>,
     pub(crate) constructor: Option<InstanceFunction<'s>>,

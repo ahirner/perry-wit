@@ -23,6 +23,7 @@ pub(crate) struct DynamicInput {
     pub(super) source: Value,
     pub(super) output: Value,
     pub(super) bound: Value,
+    pub(super) runtime: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -40,14 +41,43 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         input: DynamicInput,
         position: Value,
-    ) -> Value {
+    ) -> Result<Value> {
+        if input.runtime {
+            let next = self
+                .runtime_call(
+                    ctx,
+                    crate::engine::solve::Runtime::StepIterator,
+                    &[input.source, position],
+                )?
+                .ok_or_else(|| internal!("missing runtime stepIterator"))?;
+            return self.fit(ctx, next, position.get_type(ctx));
+        }
         let DynamicInput {
             source,
             output,
             bound,
+            ..
         } = input;
         let operands = vec![source, position, output, bound];
-        self.intrinsic(ctx, Intrinsic::JsonIteratorNext, operands)
+        Ok(self.intrinsic(ctx, Intrinsic::JsonIteratorNext, operands))
+    }
+
+    pub(super) fn dynamic_value(
+        &mut self,
+        ctx: &mut Context,
+        input: DynamicInput,
+    ) -> Result<Value> {
+        if input.runtime {
+            self.runtime_call(
+                ctx,
+                crate::engine::solve::Runtime::IteratorValue,
+                &[input.source],
+            )?
+            .ok_or_else(|| internal!("missing runtime iteratorValue"))
+        } else {
+            let zero = self.number(ctx, 0.0);
+            self.element_at(ctx, input.output, zero)
+        }
     }
 
     pub(super) fn enter_case(&mut self, ctx: &mut Context, test: Value) -> Ptr<BasicBlock> {
@@ -164,15 +194,26 @@ impl<'s> FunctionBuilder<'s, '_> {
             .skip(depth)
             .rev()
             .find_map(|(i, control)| match *control {
-                Control::Finally { body, handler } => Some((i, body, handler)),
+                Control::Finally { body, handler } => Some((i, Ok(body), handler)),
+                Control::IteratorClose { state, handler } => Some((i, Err(state), handler)),
                 _ => None,
             });
-        let Some((index, body, handler)) = cleanup else {
+        let Some((index, action, handler)) = cleanup else {
             return Ok(());
         };
         let inner = self.frame.controls.split_off(index);
         let result = self.with_handler(ctx, handler, None, |b, ctx| {
-            b.statements(ctx, body)?;
+            match action {
+                Ok(body) => b.statements(ctx, body)?,
+                Err(state) => {
+                    let abrupt = b.boolean(ctx, false);
+                    b.runtime_call(
+                        ctx,
+                        crate::engine::solve::Runtime::CloseIterator,
+                        &[state, abrupt],
+                    )?;
+                }
+            }
             if !b.terminated(ctx) {
                 b.run_finallies(ctx, depth)?;
             }
@@ -335,25 +376,64 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         value: Value,
         array_like: bool,
-    ) -> DynamicInput {
+    ) -> Result<DynamicInput> {
         let allow = self.boolean(ctx, array_like);
+        if let Some(state) = self.runtime_call(
+            ctx,
+            crate::engine::solve::Runtime::OpenIterator,
+            &[value, allow],
+        )? {
+            return Ok(DynamicInput {
+                source: state,
+                output: state,
+                bound: state,
+                runtime: true,
+            });
+        }
         let bound = self.intrinsic(ctx, Intrinsic::JsonIterationBound, vec![value, allow]);
         let empty = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
         let output = self.emit_value(ArrayNewOp::new(ctx, empty.get_type(ctx), vec![empty]), ctx);
-        DynamicInput {
+        Ok(DynamicInput {
             source: value,
             output,
             bound,
-        }
+            runtime: false,
+        })
     }
 
     pub(super) fn iterable_input(&mut self, ctx: &mut Context, value: Value) -> Result<Input> {
+        let mutates = self.shapes.specialization.mutates_iterator;
         Ok(match kind(ctx, value)? {
+            Kind::Array
+                if mutates
+                    && !perry_mir::typed::<ArrayType>(ctx, value.get_type(ctx)).is_some_and(
+                        |a| {
+                            present_type(ctx, a.deref(ctx).element())
+                                .deref(ctx)
+                                .is::<PromiseType>()
+                        },
+                    ) =>
+            {
+                let boxed = self.box_json(ctx, value);
+                Input::Dynamic(self.dynamic_input(ctx, boxed, false)?)
+            }
             Kind::Array => Input::LiveArray(value),
-            Kind::Json => Input::Dynamic(self.dynamic_input(ctx, value, false)),
+            Kind::Json => Input::Dynamic(self.dynamic_input(ctx, value, false)?),
             Kind::String => Input::String(value),
             Kind::Record if self.shapes.iterable_record(ctx, value.get_type(ctx)) => {
-                Input::Collection(value)
+                let is_map_or_set = perry_mir::typed::<RecordType>(ctx, value.get_type(ctx))
+                    .is_some_and(|r| {
+                        matches!(
+                            r.deref(ctx).kind(),
+                            perry_mir::RecordKind::Map | perry_mir::RecordKind::Set
+                        )
+                    });
+                if mutates && is_map_or_set {
+                    let boxed = self.box_json(ctx, value);
+                    Input::Dynamic(self.dynamic_input(ctx, boxed, false)?)
+                } else {
+                    Input::Collection(value)
+                }
             }
             _ => bail_unsupported!(
                 "synchronous for...of requires a dense typed array or string; this receiver has no supported iterator"
@@ -395,7 +475,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let limit = match bound {
                     LoopBound::Fixed(limit) => limit,
                     LoopBound::Dynamic(input) => {
-                        current = self.dynamic_step(ctx, input, current);
+                        current = self.dynamic_step(ctx, input, current)?;
                         self.store(ctx, index, current);
                         self.number(ctx, f64::INFINITY)
                     }

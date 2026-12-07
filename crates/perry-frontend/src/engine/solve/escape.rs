@@ -111,10 +111,98 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// Functions reachable through a dynamic value must be boxed at their definitions.
+    /// The prototype homes that a value of `kind` directly reaches.
+    pub(super) fn direct_homes(&self, kind: TyKind) -> Homes {
+        match kind {
+            TyKind::Named(name) | TyKind::Generic { base: name, .. } => {
+                Homes::instance(name.get(self.ctx))
+            }
+            TyKind::Array(_) | TyKind::Tuple(_) => Homes::of(&[Home::ArrayPrototype]),
+            TyKind::String | TyKind::Literal(_) => Homes::of(&[Home::StringPrototype]),
+            _ => Homes::default(),
+        }
+    }
+
+    /// Values reachable through a dynamic value become dynamic: functions are boxed at their
+    /// definitions, cells and class fields make later writes dynamic (see [Self::absorb]), and
+    /// built-in values reach the homes of their methods.
     pub(super) fn make_dynamic(&mut self, ty: Ty) {
-        self.facts
-            .make_dynamic(self.types, self.index, &self.class_insts, ty);
+        let mut pending = vec![ty];
+        while let Some(ty) = pending.pop() {
+            for &alternative in self.types.alternatives(&ty) {
+                let kind = self.types.kind(alternative);
+                self.facts.homes.insert(self.direct_homes(kind));
+                let template = match kind {
+                    // A dynamic read reaches every field, index value, element, tuple item and
+                    // type argument.
+                    TyKind::Object { .. }
+                    | TyKind::Array(_)
+                    | TyKind::Tuple(_)
+                    | TyKind::Promise(_)
+                    | TyKind::Generic { .. } => {
+                        pending.extend(self.types.children(kind));
+                        continue;
+                    }
+                    TyKind::Cell { loc, .. } => {
+                        let (root, stored) = self.facts.resolve(loc);
+                        if self.facts.escaped.insert(root.index()) {
+                            pending.push(stored);
+                        }
+                        continue;
+                    }
+                    TyKind::Func(identity) => {
+                        self.facts.escape(self.index, identity);
+                        Some(identity.template)
+                    }
+                    TyKind::ClassInst(id) => {
+                        let instance = &self.class_insts[id];
+                        let class = instance.class;
+                        for &field in &self.field_locs[instance.field_locs] {
+                            let (root, stored) = self.facts.resolve(field);
+                            if self.facts.escaped.insert(root.index()) {
+                                pending.push(stored);
+                            }
+                        }
+                        if let Some(parent) = instance.parent {
+                            pending.push(self.class_insts[parent].ty);
+                        }
+                        if self.facts.reads_constructor && self.facts.mutates_dynamic {
+                            self.facts.escape_constructor(self.index, class);
+                        }
+                        self.index.class(class).identity_template()
+                    }
+                    TyKind::ClassConstructor(id) => {
+                        self.facts.escape_constructor(self.index, id);
+                        continue;
+                    }
+                    _ => continue,
+                };
+                if let Some(template) = template
+                    && self.facts.dynamic.insert(template.index())
+                {
+                    self.facts.mark(Fact::Dynamic(template));
+                }
+            }
+        }
+    }
+
+    /// Records the objects whose built-in functions a value of type `ty` reaches through its
+    /// prototype chain, leaving an object static: a key test reads none of its properties.
+    /// Lowering boxes a function value, which needs its dispatcher arm.
+    pub(super) fn reach_homes(&mut self, ty: Ty) {
+        for alternative in self.types.alternatives(&ty).to_vec() {
+            let kind = self.types.kind(alternative);
+            self.facts.homes.insert(self.direct_homes(kind));
+            match kind {
+                TyKind::Func(_) | TyKind::ClassConstructor(_) => self.make_dynamic(alternative),
+                TyKind::ClassInst(id) => {
+                    if let Some(parent) = self.class_insts[id].parent {
+                        self.reach_homes(self.class_insts[parent].ty);
+                    }
+                }
+                _ => {}
+            }
+        }
     }
 
     pub(super) fn record_operand_use(&mut self, inst_id: InstanceId, expr: &Expr, c: OperandUse) {
@@ -291,37 +379,6 @@ impl Facts {
                 {
                     self.boxed_locals.insert(local.index());
                 }
-            }
-        }
-    }
-
-    fn make_dynamic(
-        &mut self,
-        types: &TypeTable,
-        index: &ModuleIndex<'_>,
-        classes: &IdxVec<ClassInstId, ClassInst>,
-        ty: Ty,
-    ) {
-        for &alternative in types.alternatives(&ty) {
-            let template = match types.kind(alternative) {
-                TyKind::Object { props, index: None } => {
-                    for field in types.object_slice(props) {
-                        self.make_dynamic(types, index, classes, field.ty);
-                    }
-                    continue;
-                }
-                TyKind::Func(identity) => {
-                    self.escape(index, identity);
-                    Some(identity.template)
-                }
-                TyKind::ClassInst(id) => index.class(classes[id].class).identity_template(),
-                TyKind::ClassConstructor(id) => index.class(id).identity_template(),
-                _ => continue,
-            };
-            if let Some(template) = template
-                && self.dynamic.insert(template.index())
-            {
-                self.mark(Fact::Dynamic(template));
             }
         }
     }

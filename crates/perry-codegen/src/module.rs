@@ -166,6 +166,9 @@ pub(crate) struct ModuleState<'e> {
     /// Serving `wasi:http/handler`: events advance the exchange, and the export keeps
     /// running after `task.return` until the response body is written.
     pub(crate) uses_http_server: bool,
+    /// Whether a JSON value can be a BigInt: some function boxes or throws one. Without one,
+    /// the JSON operators import their variants without BigInt support.
+    pub(crate) bigint_values: bool,
     /// Operations whose previous results are dead whenever they run again (`lease`).
     pub(crate) leased: HashSet<Ptr<Operation>>,
     pub(crate) layout_descriptors: HashMap<TypeHandle, u32>,
@@ -325,6 +328,7 @@ pub(crate) fn lower(
         uses_fetch: false,
         uses_json_bodies: false,
         uses_http_server: false,
+        bigint_values: false,
         layout_descriptors: HashMap::new(),
         json_copy_plans: HashMap::new(),
         json_result: None,
@@ -438,7 +442,8 @@ pub(crate) fn lower(
     for runtime in std::mem::take(&mut state.runtime) {
         let (params, results) = runtime.signature(ctx);
         let ty = FunctionType::get(ctx, params, results);
-        let import = ImportFuncOp::new(ctx, runtime.symbol(), ty, HELPER_MODULE, runtime.name());
+        let name = runtime.export(state.bigint_values);
+        let import = ImportFuncOp::new(ctx, runtime.symbol(), ty, HELPER_MODULE, name);
         state.wasm.append_operation(ctx, import.get_operation(), 0);
     }
     for host in std::mem::take(&mut state.host) {

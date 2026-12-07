@@ -352,7 +352,7 @@ export function depth(n:number) {
  let value:Link={};
  for(let i=0;i<n;i++)value={next:value};
  try {JSON.stringify(value);return 0;}catch(e){
-  return e instanceof TypeError && JSON.stringify({ok:true})==='{"ok":true}'?1:-1;
+  return e instanceof RangeError && JSON.stringify({ok:true})==='{"ok":true}'?1:-1;
  }
 }
 "#,

@@ -344,7 +344,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         let args = CallArguments::Expressions(call.args);
         let crate::source::Callee::Value(callee) = call.callee else {
-            return target.invoke(self, ctx, None, None, args);
+            return self.invoke_static_callee(ctx, target, call, args);
         };
         let throwing = target == CallTarget::ThrowTypeError;
         let mut receiver = None;
@@ -940,21 +940,44 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     fn combinator_inputs(&mut self, ctx: &mut Context, inputs: &'s Expr) -> Result<Value> {
         use crate::lower::control_flow::{ArrayOutput, Holes, Input};
+        let mutates = self.shapes.specialization.mutates_iterator;
         let Expr::Array(items, _) = inputs else {
             let array = self.expression(ctx, inputs)?;
-            let element = self.array_element(ctx, array)?;
-            if !self.shapes.specialization.sparse_arrays && element.deref(ctx).is::<PromiseType>() {
+            let element = perry_mir::typed::<ArrayType>(ctx, array.get_type(ctx))
+                .map(|a| a.deref(ctx).element());
+            let is_promise =
+                element.is_some_and(|e| present_type(ctx, e).deref(ctx).is::<PromiseType>());
+            if !self.shapes.specialization.sparse_arrays
+                && (!mutates || is_promise)
+                && element.is_some_and(|e| e.deref(ctx).is::<PromiseType>())
+            {
                 return Ok(array);
             }
-            let input = Input::Array(array, Holes::Dense);
+            let (input, target) = if let Some(elem) = element
+                && (!mutates || is_promise)
+            {
+                (Input::Array(array, Holes::Dense), Some(elem))
+            } else {
+                let input = self.iterable_input(ctx, array)?;
+                let target = if mutates {
+                    Some(JsonType::get(ctx).into())
+                } else {
+                    None
+                };
+                (input, target)
+            };
             return self.collect_items(ctx, input, |b, ctx, item, _, _| {
-                let item = b.fit(ctx, item, element)?;
+                let item = match target {
+                    Some(ty) => b.fit(ctx, item, ty)?,
+                    None => item,
+                };
                 Ok(ArrayOutput::Item(b.as_promise_value(ctx, item)?))
             });
         };
         let mut inputs = Vec::with_capacity(items.len());
         let mut promised = None;
         let mut first = None;
+        let mut has_reject = false;
         for item in items {
             if matches!(
                 self.site(item)?.resolution,
@@ -963,6 +986,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 ))
             ) && let Some(([reason], _)) = hir_compat::call_arguments(item)
             {
+                has_reject = true;
                 inputs.push(CombinatorInput::Reject(self.expression(ctx, reason)?));
             } else {
                 let value = self.expression(ctx, item)?;
@@ -973,6 +997,22 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 inputs.push(CombinatorInput::Lowered(value));
             }
+        }
+        if mutates && promised.is_none() && !has_reject {
+            let json: TypeHandle = JsonType::get(ctx).into();
+            let boxed = inputs
+                .into_iter()
+                .map(|input| match input {
+                    CombinatorInput::Lowered(v) => self.box_json(ctx, v),
+                    CombinatorInput::Reject(_) => unreachable!(),
+                })
+                .collect();
+            let array = self.emit_value(ArrayNewOp::new(ctx, json, boxed), ctx);
+            let input = self.iterable_input(ctx, array)?;
+            return self.collect_items(ctx, input, |b, ctx, item, _, _| {
+                let item = b.fit(ctx, item, json)?;
+                Ok(ArrayOutput::Item(b.as_promise_value(ctx, item)?))
+            });
         }
         let settled = promised.or(first).unwrap_or_else(|| void_type(ctx));
         let promise: TypeHandle = PromiseType::get(ctx, settled).into();

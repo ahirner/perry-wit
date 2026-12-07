@@ -5,6 +5,40 @@ use crate::{
 };
 use proptest::prelude::*;
 
+/// Command programs that print what `node:path` derives from lists of up to four segments drawn
+/// from separators, dot segments and names with and without extensions.
+pub(crate) fn path_programs() -> BoxedStrategy<crate::registry::Case> {
+    const SEGMENTS: [&str; 14] = [
+        "", ".", "..", "...", "a", "bc", ".d", "e.", "f.g", "/", "//", "h/", "/i", "j.k.l",
+    ];
+    let list = prop::collection::vec(prop::sample::select(&SEGMENTS[..]), 0..5);
+    prop::collection::vec(list, 1..9)
+        .prop_map(|lists| {
+            // The segments hold no quotes or backslashes, so each is its own JSON string.
+            let inputs = lists
+                .iter()
+                .map(|list| {
+                    let items: Vec<String> = list.iter().map(|s| format!("\"{s}\"")).collect();
+                    format!("[{}]", items.join(","))
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            crate::registry::Case::command(PATH_PROGRAM.replace("@INPUTS@", &inputs))
+        })
+        .boxed()
+}
+
+const PATH_PROGRAM: &str = r#"import path from "node:path";
+const inputs: string[][] = JSON.parse('[@INPUTS@]');
+for (const parts of inputs) {
+  const whole = parts.join("/");
+  const parsed = path.parse(whole);
+  console.log(JSON.stringify([path.join(...parts), path.normalize(whole), path.dirname(whole),
+    path.basename(whole), path.basename(whole, ".g"), path.extname(whole), path.isAbsolute(whole),
+    parsed, path.format(parsed), path.toNamespacedPath(whole)]));
+}
+"#;
+
 pub(crate) fn fact_limits() -> impl Strategy<Value = FactLimits> {
     prop_oneof![
         Just(FactLimits::Default),

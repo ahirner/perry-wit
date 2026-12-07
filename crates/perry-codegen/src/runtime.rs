@@ -98,6 +98,21 @@ impl Runtime {
             .expect("runtime names are identifiers")
     }
 
+    /// The standard-library function the import binds. A JSON operator binds its variant without
+    /// BigInt support when no JSON value can be a BigInt.
+    pub(crate) fn export(self, bigint_values: bool) -> &'static str {
+        match self {
+            Self::JsonOrder if !bigint_values => "std_json_order_numeric",
+            Self::JsonAdd if !bigint_values => "std_json_add_numeric",
+            Self::JsonSub if !bigint_values => "std_json_sub_numeric",
+            Self::JsonMul if !bigint_values => "std_json_mul_numeric",
+            Self::JsonDiv if !bigint_values => "std_json_div_numeric",
+            Self::JsonRem if !bigint_values => "std_json_rem_numeric",
+            Self::JsonPow if !bigint_values => "std_json_pow_numeric",
+            _ => self.name(),
+        }
+    }
+
     /// MIR parameter and result types of the import.
     pub(crate) fn signature(self, ctx: &mut Context) -> (Vec<TypeHandle>, Vec<TypeHandle>) {
         let params = self.params().iter().map(|w| w.mir(ctx)).collect();

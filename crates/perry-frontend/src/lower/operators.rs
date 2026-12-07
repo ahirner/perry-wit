@@ -77,6 +77,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             && let Some(intrinsic) = json
         {
             if kinds.contains(&Some(Kind::Json)) {
+                let hint = if *op == BinaryOp::Add {
+                    "default"
+                } else {
+                    "number"
+                };
+                let lhs = self.primitive_operand(ctx, lhs, hint)?;
+                let rhs = self.primitive_operand(ctx, rhs, hint)?;
                 return Ok(self.intrinsic(ctx, intrinsic, vec![lhs, rhs]));
             }
             let result = if *op == BinaryOp::Add {
@@ -128,23 +135,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             let rhs = self.display(ctx, rhs)?;
             return Ok(self.emit_value(ConcatOp::new(ctx, lhs, rhs), ctx));
         }
-        let boolean_number = |b: &mut Self, ctx: &mut Context, value: Value| -> Result<Value> {
-            if Kind::of(ctx, value.get_type(ctx)) == Some(Kind::Boolean) {
-                b.choose(
-                    ctx,
-                    FP64Type::get(ctx).into(),
-                    value,
-                    |b, ctx| Ok(b.number(ctx, 1.0)),
-                    |b, ctx| Ok(b.number(ctx, 0.0)),
-                )
-            } else {
-                Ok(value)
-            }
-        };
-        let lhs = boolean_number(self, ctx, lhs)?;
-        let rhs = boolean_number(self, ctx, rhs)?;
-        let lhs = self.arithmetic(ctx, lhs);
-        let rhs = self.arithmetic(ctx, rhs);
+        let lhs = self.boolean_number(ctx, lhs)?;
+        let rhs = self.boolean_number(ctx, rhs)?;
+        let lhs = self.arithmetic(ctx, lhs)?;
+        let rhs = self.arithmetic(ctx, rhs)?;
         let kinds = (kind(ctx, lhs)?, kind(ctx, rhs)?);
         if matches!(
             kinds,
@@ -254,6 +248,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let equal = self.intrinsic(ctx, Intrinsic::JsonStrictEqual, vec![lhs, rhs]);
                 return Ok(self.equality_result(ctx, kind, equal));
             }
+            let lhs = self.primitive_operand(ctx, lhs, "number")?;
+            let rhs = self.primitive_operand(ctx, rhs, "number")?;
             let order = self.intrinsic(ctx, Intrinsic::JsonOrder, vec![lhs, rhs]);
             let zero = self.number(ctx, 0.0);
             return Ok(self.compare(ctx, kind, order, zero));
@@ -272,8 +268,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return Ok(self.compare(ctx, kind, lhs, rhs));
             }
         }
-        let lhs = self.arithmetic(ctx, lhs);
-        let rhs = self.arithmetic(ctx, rhs);
+        let lhs = self.arithmetic(ctx, lhs)?;
+        let rhs = self.arithmetic(ctx, rhs)?;
         let left_kind = self::kind(ctx, lhs)?;
         ensure_unsupported!(
             matches!(left_kind, Kind::Number | Kind::String | Kind::BigInt)
@@ -319,6 +315,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let absent = self.absence_match(ctx, value, (!loose).then_some(null))?;
         Ok(Some(self.equality_result(ctx, equality, absent)))
+    }
+
+    /// Whether `value` is `undefined`: the test of a destructuring default, which a `NaN` does
+    /// not pass.
+    pub(super) fn is_undefined(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+        self.absence_match(ctx, value, Some(false))
     }
 
     /// Whether `value` is `null` or `undefined`.
@@ -452,7 +454,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(self.not(ctx, value));
         }
         let value = self.expression(ctx, operand)?;
-        let value = self.arithmetic(ctx, value);
+        let value = self.arithmetic(ctx, value)?;
         Ok(match (op, kind(ctx, value)?) {
             (UnaryOp::Neg, Kind::BigInt) => {
                 self.intrinsic(ctx, Intrinsic::BigIntNegate, vec![value])

@@ -126,6 +126,9 @@ fn absence_test<'a>(
     })
 }
 
+/// The `undefined` a destructuring default's test, [Expr::IsUndefinedOrBareNan], compares with.
+static UNDEFINED: Expr = Expr::Undefined;
+
 fn comparisons<'s>(
     condition: &'s Expr,
     truth: bool,
@@ -150,6 +153,7 @@ fn comparisons<'s>(
         Expr::Compare {
             op, left, right, ..
         } => visit(*op, left, right, truth),
+        Expr::IsUndefinedOrBareNan(value) => visit(CompareOp::Eq, value, &UNDEFINED, truth),
         _ => {}
     }
 }
@@ -223,6 +227,18 @@ impl<'s> Guards<'s> {
             .map(|g| g.fact)
     }
 
+    /// The primitive `typeof` tag a guard asserts for the local `expr` reads, which narrows a
+    /// dynamic value read there to that primitive. Assignments end the guards on a local. A
+    /// property read stays dynamic, since a getter may return another value on each read.
+    pub(crate) fn primitive(&self, expr: &'s Expr) -> Option<&'s str> {
+        let Expr::LocalGet(local) = expr else {
+            return None;
+        };
+        self.tags(&Path::local(*local), Discriminant::TypeOf)
+            .find(|&(tag, equal)| equal && matches!(tag, "string" | "number" | "boolean"))
+            .map(|(tag, _)| tag)
+    }
+
     pub(crate) fn tags<'a>(
         &'a self,
         path: &'a Path<'s>,
@@ -234,8 +250,9 @@ impl<'s> Guards<'s> {
         })
     }
 
-    pub(crate) fn excluded(&self, id: LocalId) -> Option<Absence> {
-        self.facts(&Path::local(id))
+    /// The absence states the guards exclude for the value `path` reads.
+    pub(crate) fn excluded(&self, path: &Path<'s>) -> Option<Absence> {
+        self.facts(path)
             .filter_map(|fact| match fact {
                 Fact::Excludes(state) => Some(state),
                 _ => None,

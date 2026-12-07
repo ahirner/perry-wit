@@ -92,7 +92,9 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_expr(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
         let previous = s.current_span;
         s.current_span = self.hir.locations.expression_span(expr).or(previous);
-        let result = self.eval_value(s, expr);
+        let result = self
+            .eval_value(s, expr)
+            .map(|ty| ty.guarded(s.guards.primitive(expr)));
         s.current_span = previous;
         self.invalidate_call(s, expr);
         result
@@ -110,16 +112,17 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn eval_value(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
-        let builtin = self.index.builtin(expr);
-        if hir_compat::global_receiver(expr) || builtin.is_some() {
-            for template in self.index.builtins() {
-                self.boxed_arm(template.uncaptured(), s.inst)?;
-            }
-            if builtin.is_none() {
-                return Ok(Ty::DYNAMIC);
-            }
+        if let Some(name) = hir_compat::global_name(expr) {
+            // A global binding reaches its homes; the global object as a receiver reaches none.
+            self.facts.homes.insert(Homes::binding(name));
         }
-        if let Some(template) = builtin {
+        if hir_compat::global_receiver(expr) {
+            if hir_compat::global_name(expr) == Some("globalThis") {
+                self.facts.uses_global_this = true;
+            }
+            return Ok(Ty::DYNAMIC);
+        }
+        if let Some(template) = self.index.builtin(expr) {
             let identity = template.uncaptured();
             let ty = self.types.func(identity);
             self.make_dynamic(ty);
@@ -137,7 +140,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.eval_expr(s, src)?;
                     Ok(Ty::NUMBER)
                 }
-                hir_compat::RecordExpr::Close => Ok(Ty::VOID),
+                hir_compat::RecordExpr::Close { source, done, .. } => {
+                    self.eval_expr(s, source)?;
+                    self.eval_expr(s, done)?;
+                    Ok(Ty::VOID)
+                }
                 hir_compat::RecordExpr::RestAppend(array, item) => {
                     let array = self.eval_expr(s, array)?;
                     let ty = self.eval_expr(s, item)?;
@@ -209,6 +216,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(call) = SourceCall::of(expr) {
             return self.eval_call(s, call);
         }
+        if let Expr::PropertyGet {
+            object,
+            property,
+            byte_offset,
+            ..
+        } = expr
+            && matches!(object.as_ref(), Expr::GlobalGet(0))
+        {
+            return Err(self.unsupported_global_value(s, property, *byte_offset));
+        }
         if let Some((object, key)) = hir_compat::member(expr) {
             self.clear_site(s.inst, expr);
             return match key {
@@ -217,37 +234,27 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 hir_compat::MemberKey::Computed(index, offset) => {
                     let receiver = self.eval_expr(s, object)?;
+                    if let Expr::LocalGet(id) = object
+                        && self.index.locals.row(*id).is_some_and(|r| {
+                            matches!(r.iteration, Some(hir_compat::Binding::Temporary))
+                        })
+                    {
+                        let resolved = self.resolve_cell_read(s.inst, receiver);
+                        if self.type_may_be_array(resolved) {
+                            self.subscriptions.read(s.inst, Fact::MutatesIterator);
+                            if self.facts.mutates_iterator {
+                                self.make_dynamic(resolved);
+                                self.eval_expr(s, index)?;
+                                return Ok(Ty::DYNAMIC);
+                            }
+                        }
+                    }
                     self.eval_index(s, expr, receiver, index, offset)
                 }
             };
         }
         if let Some((object, key, value)) = hir_compat::member_assignment(expr) {
-            self.clear_site(s.inst, expr);
-            let receiver = self.eval_expr(s, object)?;
-            let receiver = self.types.strip_nullish(receiver).0;
-            let key_type = match key {
-                hir_compat::MemberKey::Named(..) => Ty::STRING,
-                hir_compat::MemberKey::Computed(index, _) => {
-                    self.sparse_writes |= self.type_may_be_array(receiver);
-                    self.eval_expr(s, index)?
-                }
-            };
-            let ty = self.eval_expr(s, value)?;
-            self.write_cell_indexed(receiver, key_type, ty);
-            if receiver == Ty::DYNAMIC
-                || self.dict_cell(receiver) && self.resolve_cell_read(s.inst, receiver) == Ty::OPEN
-                || self.empty_record(receiver)
-                || key.name().is_none() && matches!(self.types.kind(receiver), TyKind::ClassInst(_))
-            {
-                self.record_site(s.inst, expr, SiteResolution::DynamicMember(None));
-                self.record_coercion(s.inst, value, ty, Ty::DYNAMIC);
-                return Ok(ty);
-            }
-            if let Some(name) = key.name() {
-                self.assign_property(s, expr, receiver, name, value, ty)?;
-            }
-            self.coerce_array_write(s.inst, receiver, std::slice::from_ref(value), &[ty]);
-            return Ok(ty);
+            return self.eval_member_assignment(s, expr, object, key, value);
         }
         match expr {
             Expr::LocalGet(id) => self.eval_local_get(s, *id),
@@ -371,8 +378,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Home(false) => Ty::DYNAMIC,
                     Reference | Home(true) => constructor,
                 };
-                if !matches!(op, Reference) {
-                    self.make_dynamic(constructor);
+                match op {
+                    Reference => {}
+                    Parent(_) | Home(false) => {
+                        if let Some(template) = self.index.class(id).identity_template()
+                            && self.facts.dynamic.insert(template.index())
+                        {
+                            self.facts.mark(Fact::Dynamic(template));
+                        }
+                    }
+                    _ => self.make_dynamic(constructor),
                 }
                 let ctor = self.index.class(id).ctor;
                 let args =
@@ -380,13 +395,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let class = self.construct_class(id, &args, Vec::new(), 0, Some(s.inst))?;
                 self.class_arm(class)?;
                 self.record_site(s.inst, expr, SiteResolution::ClassValue(class, member));
-                Ok(
-                    if result == constructor && self.class_insts[class].prototype.is_some() {
-                        Ty::DYNAMIC
-                    } else {
-                        result
-                    },
-                )
+                Ok(result)
             }
             Expr::RegisterClassCaptures { captures, .. }
             | Expr::RefreshClassExprCaptures { captures, .. } => {
@@ -407,6 +416,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_coerced(s, input, Ty::DYNAMIC)?;
                 Ok(Ty::DYNAMIC)
             }
+            Expr::InstanceOf {
+                expr: value,
+                ty_expr,
+                ..
+            } => self.eval_instance_of(s, value, ty_expr.as_deref()),
             Expr::LinkGeneratorPrototype { obj, .. } => {
                 if let Expr::Closure { captures, .. } = obj.as_ref() {
                     for &id in captures {
@@ -421,14 +435,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                     }
                 }
-                for template in self.index.builtins().filter(|&t| {
-                    matches!(
-                        self.index.view(t).kind,
-                        TemplateKind::Builtin(b) if b.home == "Generator.prototype"
-                    )
-                }) {
-                    self.boxed_arm(template.uncaptured(), s.inst)?;
-                }
+                self.read_home(s.inst, Home::GeneratorPrototype);
                 self.eval_coerced(s, obj, Ty::DYNAMIC)?;
                 Ok(Ty::DYNAMIC)
             }
@@ -561,6 +568,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_expr(s, operand)?;
                 Ok(Ty::VOID)
             }
+            Expr::IsUndefinedOrBareNan(value) => {
+                self.eval_expr(s, value)?;
+                Ok(Ty::BOOLEAN)
+            }
             Expr::Sequence(parts) => {
                 let mut last = Ty::VOID;
                 for part in parts {
@@ -633,42 +644,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Ok(Ty::OPEN)
             }
             Expr::StringCoerce(object) | Expr::TemplateStringCoerce(object) => {
-                let ty = self.eval_expr(s, object)?;
-                let receiver = self.types.strip_nullish(ty).0;
-                if let Some(class) = self.resolve_class_inst(s.inst, receiver, 0)?
-                    && let Some(template) = self.index.prototype_member(
-                        self.class_insts[class].class,
-                        "toString",
-                        MemberKind::Method,
-                    )
-                {
-                    let target = self.request_instance(
-                        InstanceReq::new(template, &[], Some(s.inst))
-                            .receiver(Some(Receiver::Class(class))),
-                    )?;
-                    self.record_site(s.inst, expr, SiteResolution::ReadMember(target));
-                }
-                Ok(Ty::STRING)
+                self.eval_string_coerce(s, expr, object)
             }
             Expr::PropertyUpdate {
                 object,
                 property,
                 byte_offset,
                 ..
-            } => {
-                let ty = self.eval_expr(s, object)?;
-                let receiver = self.types.strip_nullish(ty).0;
-                if let Some(class) = self.resolve_class_inst(s.inst, receiver, *byte_offset)?
-                    && self.class_field_loc(class, property).is_none()
-                {
-                    let get = self.request_accessor(s.inst, class, property, None)?;
-                    let set = self.request_accessor(s.inst, class, property, Some(Ty::NUMBER))?;
-                    if get.is_some() || set.is_some() {
-                        self.record_site(s.inst, expr, SiteResolution::UpdateMember { get, set });
-                    }
-                }
-                Ok(Ty::NUMBER)
-            }
+            } => self.eval_property_update(s, expr, object, property, *byte_offset),
             Expr::JsonParseTyped { text, .. } => {
                 self.eval_expr(s, text)?;
                 let ty = self.index.expressions.annotation(expr)?;
@@ -709,6 +692,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
                 Ok(Ty::DYNAMIC)
             }
+            Expr::ReflectApply {
+                func,
+                this_arg,
+                args,
+            } => self.eval_reflect_apply(s, expr, [func, this_arg, args]),
             Expr::NewDynamic {
                 callee,
                 args,
@@ -753,6 +741,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 args,
                 ..
             } => {
+                if let Some((op, inputs)) = builtins::hir_intrinsic(expr, false) {
+                    self.eval_intrinsic(s, expr, op, inputs)?;
+                    return Ok(builtins::leaf_expr_type(self.ctx, self.types, expr));
+                }
                 let arg_tys = self.eval_args(s, args)?;
                 if hir_compat::is_bytes_from_base64(expr) {
                     let (index, _) = crate::methods::Base64::Decode.options();
@@ -788,43 +780,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Ok(Ty::OPEN)
             }
             Expr::ObjectValues(object) | Expr::ObjectEntries(object) => {
-                let obj_ty = self.eval_expr(s, object)?;
-                if obj_ty == Ty::BOTTOM {
-                    return Ok(Ty::BOTTOM);
-                }
-                let obj_ty = self.resolve_cell_read(s.inst, obj_ty);
-                let stripped = self.types.strip_nullish(obj_ty).0;
-                Ok(
-                    crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-                        .dictionary(stripped)
-                        .map_or(Ty::OPEN, |(k, v)| {
-                            let elem = if matches!(expr, Expr::ObjectEntries(_)) {
-                                self.types.tuple(&[k, v])
-                            } else {
-                                v
-                            };
-                            self.types.array(elem)
-                        }),
-                )
+                self.eval_object_values(s, object, matches!(expr, Expr::ObjectEntries(_)))
             }
-            Expr::ObjectFromEntries(entries) => {
-                let ent_ty = self.eval_expr(s, entries)?;
-                if ent_ty == Ty::BOTTOM {
-                    return Ok(Ty::BOTTOM);
-                }
-                let stripped = self.types.strip_nullish(ent_ty).0;
-                if let TyKind::Array(inner) = self.types.kind(stripped)
-                    && let TyKind::Tuple(span) = self.types.kind(inner)
-                    && let [_, val] = self.types.ty_slice(span)
-                {
-                    let val = *val;
-                    return Ok(self.types.generic(
-                        shapes::TypeName::new(self.ctx, "Record".into()),
-                        &[Ty::STRING, val],
-                    ));
-                }
-                Ok(Ty::OPEN)
-            }
+            Expr::ObjectFromEntries(entries) => self.eval_from_entries(s, entries),
             Expr::CryptoRandomFillSync {
                 buffer,
                 offset,
@@ -844,7 +802,22 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ))
             }
             Expr::TypeOf(operand) => {
-                let op_ty = self.eval_expr(s, operand)?;
+                let op_ty = if let Expr::PropertyGet {
+                    object,
+                    property,
+                    byte_offset,
+                    ..
+                } = operand.as_ref()
+                    && matches!(object.as_ref(), Expr::GlobalGet(0))
+                    && self.index.builtin(operand).is_none()
+                    && !hir_compat::global_receiver(operand)
+                {
+                    self.facts.uses_global_this = true;
+                    self.clear_site(s.inst, operand);
+                    self.eval_property_get(s, operand, object, property, *byte_offset)?
+                } else {
+                    self.eval_expr(s, operand)?
+                };
                 if op_ty != Ty::BOTTOM && self.types.has_func(op_ty) {
                     let has_nullish = self.types.strip_nullish(op_ty).1.is_some();
                     self.record_site(
@@ -853,11 +826,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                         SiteResolution::FuncTypeOf(has_nullish.then_some(op_ty)),
                     );
                 }
-                Ok(self.types.typeof_result(self.ctx, op_ty))
+                let result = self.types.typeof_result(self.ctx, op_ty);
+                if s.absent_element
+                    .is_some_and(|read| std::ptr::eq(read, &**operand))
+                {
+                    let undefined = self.types.literal(self.ctx, "undefined");
+                    return Ok(self.types.join(result, undefined));
+                }
+                Ok(result)
             }
             Expr::ArrayIsArray(value) => {
                 let ty = self.eval_expr(s, value)?;
-                Ok(match self.types.is_array_test(ty) {
+                Ok(match self.types.is_array_test(self.ctx, ty) {
                     Some(known) => {
                         self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                         self.types.boolean_literal(known)
@@ -878,6 +858,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_coerced(s, proto, Ty::DYNAMIC)
             }
             Expr::ObjectAssign { target, sources } => {
+                if !self.reads_enumerable_keys(s.inst) {
+                    self.facts.mutates_dynamic = true;
+                    self.mark_mutates_iterator()?;
+                }
                 for expr in std::iter::once(target.as_ref()).chain(sources) {
                     self.eval_coerced(s, expr, Ty::DYNAMIC)?;
                 }
@@ -953,18 +937,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 Ok(Ty::NUMBER)
             }
-            Expr::Delete(target) => {
-                if let Some((object, key)) = hir_compat::member(target) {
-                    let obj_ty = self.eval_expr(s, object)?;
-                    if let hir_compat::MemberKey::Computed(index, _) = key {
-                        self.eval_expr(s, index)?;
-                    }
-                    self.sparse_writes |= self.type_may_be_array(obj_ty);
-                } else {
-                    self.eval_children(s, expr, None)?;
-                }
-                Ok(Ty::BOOLEAN)
+            Expr::Delete(target) => self.eval_delete(s, expr, target),
+            Expr::In {
+                property: key,
+                object,
             }
+            | Expr::ObjectHasOwn(object, key) => self.eval_presence(s, object, key),
             Expr::Update { id, .. } => {
                 s.guards.assign(*id);
                 if let Some(lidx) = self.index.local_idx(*id) {
@@ -996,26 +974,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     ));
                 }
                 if let Some((op, inputs)) = builtins::hir_intrinsic(expr, false) {
-                    if op == perry_mir::Intrinsic::JsonDefineProperty {
-                        let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
-                        self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
-                    }
-                    use builtins::IntrinsicInput::*;
-                    for input in inputs {
-                        match input {
-                            Dynamic(Some(operand)) => {
-                                self.eval_coerced(s, operand, Ty::DYNAMIC)?;
-                            }
-                            Number(e)
-                            | Length(Some(e))
-                            | CoerceNumber(e)
-                            | Display(e)
-                            | Required(e, ..) => {
-                                self.eval_expr(s, e)?;
-                            }
-                            Literal(_) | Dynamic(None) | Length(None) => {}
-                        }
-                    }
+                    self.eval_intrinsic(s, expr, op, inputs)?;
                 } else {
                     self.eval_children(s, expr, None)?;
                 }

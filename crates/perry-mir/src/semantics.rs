@@ -5,8 +5,8 @@ use crate::{
     collections::{
         ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayIsDenseOp, ArrayLenOp, ArrayNewOp,
         ArrayPresentOp, ArrayPushOp, ArraySetOp, ArrayStoreOp, ArrayTruncateOp,
-        CallableEnvironmentOp, ConcatOp, ConcatReuseOp, ConcatSegmentsOp, JsonBoxOp, NativeJsonOp,
-        StringConstOp, StringLenOp,
+        CallableEnvironmentOp, ConcatOp, ConcatReuseOp, ConcatSegmentsOp, InstallCallableMetaOp,
+        JsonBoxOp, NativeJsonOp, StringConstOp, StringLenOp,
     },
     control::ReturnOp,
     effects::{Allocation, Mutation},
@@ -226,6 +226,9 @@ primitive_semantics! { _ctx, _this;
     (if bigint_result(_ctx, _this) { Allocation::Atomic } else { Allocation::None },
     if bigint_result(_ctx, _this) { Some(ErrorKind::RangeError) } else { None }, false) {
         BinaryOp => OperationKind::Unknown;
+    }
+    (Allocation::None, None, true) {
+        InstallCallableMetaOp => OperationKind::Unknown;
     }
     (Allocation::Conservative, None, false) {
         ErrorNewOp, ExceptionMessageOp => OperationKind::Unknown;

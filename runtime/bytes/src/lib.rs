@@ -79,7 +79,7 @@ pub(crate) unsafe extern "C" fn std_bytes_offset(view: *mut u8) -> f64 {
         if view.detached() {
             0.0
         } else {
-            f64::from(view.offset)
+            f64::from(view.offset())
         }
     }
 }
@@ -158,7 +158,7 @@ fn offset_out_of_bounds() {
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_data_view_offset(view: *mut u8) -> f64 {
     if attached(view) {
-        f64::from(unsafe { (*view.cast::<Bytes>()).offset })
+        f64::from(unsafe { (*view.cast::<Bytes>()).offset() })
     } else {
         0.0
     }
@@ -345,11 +345,7 @@ fn range(bytes: *mut u8, start: f64, end: f64) -> (usize, usize) {
 /// # Safety
 /// `bytes` is a live mutable byte view.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn std_bytes_subarray(
-    bytes: *mut u8,
-    start: f64,
-    end: f64,
-) -> *mut u8 {
+pub unsafe extern "C" fn std_bytes_subarray(bytes: *mut u8, start: f64, end: f64) -> *mut u8 {
     if !attached(bytes) {
         return core::ptr::null_mut();
     }
@@ -373,7 +369,7 @@ pub(crate) unsafe extern "C" fn std_bytes_slice(bytes: *mut u8, start: f64, end:
 /// Implement `target.set(source, offset)`, throwing `RangeError` when `source` exceeds the
 /// target bounds. Overlapping views copy as if through an intermediate buffer per specification.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_bytes_set_from(target: *mut u8, source: *mut u8, offset: f64) {
+pub extern "C" fn std_bytes_set_from(target: *mut u8, source: *mut u8, offset: f64) {
     if !attached(target) || !attached(source) {
         return;
     }

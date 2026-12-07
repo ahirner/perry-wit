@@ -27,7 +27,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             Intrinsic::JsonArrayJoin
         };
-        Ok(self.intrinsic(ctx, join, vec![array, separator]))
+        self.guest_intrinsic(ctx, join, vec![array, separator])
     }
 
     fn normalize_slice_bound(

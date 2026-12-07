@@ -120,6 +120,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         (get, set): (Option<InstanceId>, Option<InstanceId>),
     ) -> Result<Value> {
         if let Expr::ClassRef(class_name) = object {
+            if let Some(reflective) = self.reflective_class(object) {
+                let constructor = self.class_object(ctx, reflective)?;
+                let key = self.string(ctx, property);
+                let previous = self.dynamic_property(ctx, constructor, key, None)?;
+                let number = self.arithmetic(ctx, previous)?;
+                let (old, next) = self.numeric_update(ctx, number, op)?;
+                let boxed = self.box_json(ctx, next);
+                self.dynamic_property(ctx, constructor, key, Some(boxed))?;
+                return Ok(if prefix { next } else { old });
+            }
             let id = self.shapes.static_field(object, class_name, property)?;
             return self.update(ctx, id, op, prefix);
         }
@@ -127,9 +137,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         if kind(ctx, object)? == Kind::Json {
             let key = self.string(ctx, property);
             let previous = self.dynamic_property(ctx, object, key, None)?;
-            let number = self.intrinsic(ctx, Intrinsic::JsonToNumber, vec![previous]);
+            let number = self.arithmetic(ctx, previous)?;
             let (old, next) = self.numeric_update(ctx, number, op)?;
-            self.dynamic_property(ctx, object, key, Some(next))?;
+            let boxed = self.box_json(ctx, next);
+            self.dynamic_property(ctx, object, key, Some(boxed))?;
             return Ok(if prefix { next } else { old });
         }
         let (read, write) = match (get, set) {
@@ -205,6 +216,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         assigned: Option<Value>,
     ) -> Result<Value> {
         let object = self.box_json(ctx, object);
+        // ToPropertyKey: a dynamic object key converts with its `toString`.
+        let key = self.primitive_operand(ctx, key, "string")?;
         let key = self.box_json(ctx, key);
         let assigned = assigned.map(|v| self.box_json(ctx, v));
         let mut operands = vec![object, key];

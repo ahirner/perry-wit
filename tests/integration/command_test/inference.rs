@@ -297,6 +297,53 @@ console.log(new Mode("b").mode, late.n);
 "#,
             "b 3\n",
         ),
+        (
+            "unknown_parameters_share_one_dynamic_instance",
+            r#"
+function show(x: unknown): string { return typeof x + ":" + JSON.stringify(x); }
+function count(items: unknown[]): number { items.push(1); return items.length; }
+const empty = [];
+console.log(show({ a: 1 }), show([1, 2]), show("s"), show(3), show({ f: () => 1 }));
+console.log(count([]), count(empty), count(empty), empty.length);
+"#,
+            "object:{\"a\":1} object:[1,2] string:\"s\" number:3 object:{}\n1 1 2 2\n",
+        ),
+        (
+            "builtin_function_values_without_closures",
+            r#"
+const number: any = Number;
+const record: any = JSON.parse('{"x":1}');
+record.toJSON = Number;
+const letters: any = JSON.parse('{"0":"a","1":"b","2":"c","length":"2.5"}');
+letters.toString = Array.prototype.join;
+console.log(number("2"), "isFinite" in number, JSON.stringify(record), Reflect.apply(Number, null, { 0: "7", length: 1 }), `${letters}`);
+"#,
+            "2 true 0 7 a,b\n",
+        ),
+        (
+            "array_like_apply_and_tonumber_without_function_values",
+            r#"
+const fn: any = Number;
+const args: any = JSON.parse('{"0":"7","length":1}');
+const big: any = 1n;
+let caught = "";
+try { isFinite(big); } catch (e) { caught = (e as Error).name; }
+console.log(Reflect.apply(Number, null, { 0: "7", length: 1 }), fn.apply(null, args), caught);
+"#,
+            "7 7 TypeError\n",
+        ),
+        (
+            "apply_rejects_a_target_before_reading_the_list",
+            r#"
+const target: any = JSON.parse("42");
+let reads = 0;
+const list = { get length() { reads++; throw new RangeError("length"); } };
+let name = "";
+try { Reflect.apply(target, null, list); } catch (e) { name = (e as Error).name; }
+console.log(name, reads);
+"#,
+            "TypeError 0\n",
+        ),
         ("deep_call_chain_300", chain.as_str(), "301\n"),
         ("async_dispatch", &dispatch, "600\n"),
         ("fallthrough_switch", &switch, "600 2 0\n"),

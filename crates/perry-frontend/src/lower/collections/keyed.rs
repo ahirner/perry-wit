@@ -371,11 +371,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let items = self.defined_operand(ctx, items_expr)?;
         let callback = self.prepare_callback(ctx, callback)?;
         let ordinal = self.callback_ordinal(ctx);
-        let input = if items.get_type(ctx).deref(ctx).is::<StringType>() {
-            Input::String(items)
-        } else {
-            Input::Collection(items)
-        };
+        let input = self.iterable_input(ctx, items)?;
 
         let layout = expected
             .and_then(|ty| self.shapes.boxed_collection(ctx, ty, CollectionKind::Map))

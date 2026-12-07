@@ -38,6 +38,21 @@ impl View {
         }
         // The cursor always names a boundary in this immutable UTF-8 payload.
         let header = unsafe { &mut *self.string.cast::<perry_rt_sys::layout::string::Header>() };
+        // A position nearer behind the cursor than the start is found by stepping back over
+        // the scalars' leading bytes, so a scan that reads ahead and then slices from an earlier
+        // position stays linear.
+        if let Some(mut steps) = (header.cursor_scalar.checked_sub(position))
+            .filter(|&steps| steps != 0 && steps < position)
+            && let Some(before) = self.text.as_bytes().get(..header.cursor_byte as usize)
+            && let Some(offset) = before.iter().rposition(|&byte| {
+                steps -= u32::from(byte & 0xc0 != 0x80);
+                steps == 0
+            })
+        {
+            header.cursor_scalar = position;
+            header.cursor_byte = offset as u32;
+            return offset;
+        }
         let (base, byte) = if position >= header.cursor_scalar {
             (header.cursor_scalar, header.cursor_byte)
         } else {

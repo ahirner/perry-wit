@@ -399,20 +399,26 @@ pub(crate) fn build_module<'r>(
     };
     // Module initialization of named built-in imports (`Writable` from `node:stream`) has
     // nothing to run (calls lower it to nothing); without other statements there is no main
-    // function.
-    let has_init = specialization.builtin_arms().next().is_some()
+    // function. Built-in function objects are installed for code that runs: top-level
+    // statements or exported functions.
+    let statements = bodies.init.iter().any(|statement| {
+        !matches!(statement, Stmt::Expr(Expr::Call { callee, .. })
+            if hir_compat::is_import_initializer(callee))
+    });
+    let entries = statements || exports.iter().any(|witness| witness.target.is_some());
+    let has_init = (entries
+        && (specialization.builtin_arms().next().is_some()
+            || specialization.uses_global_this
+            || specialization.reads_to_string_tag))
         || !specialization.resources.is_empty()
         || !bodies.static_fields.is_empty()
-        || bodies.init.iter().any(|statement| {
-            !matches!(statement, Stmt::Expr(Expr::Call { callee, .. })
-                if hir_compat::is_import_initializer(callee))
-        });
+        || statements;
     if has_init {
         // Without exported functions, the top-level statements (with top-level `await`) form
         // the body of a command's `wasi:cli/run`. With exported functions they initialize the
         // module once before the first entry point, and `run` only awaits that initialization.
         let persistent = !specialization.resources.is_empty()
-            || bodies.functions.values().any(|f| f.is_exported);
+            || exports.iter().any(|witness| witness.target.is_some());
         let async_init = declarations.has_top_level_await;
         let settled = BindingType::plain(void_type(ctx));
         let mut entries = vec![Signature {
@@ -465,7 +471,7 @@ pub(crate) fn build_module<'r>(
                 );
                 f.is_exported
             }
-            Body::Native(body) => matches!(body, crate::engine::NativeBody::Resource(_)),
+            Body::Native(body) => matches!(body, crate::engine::NativeBody::Export(_)),
             Body::Inline(_) | Body::Initializer(_) | Body::Command => continue,
         };
         let func =

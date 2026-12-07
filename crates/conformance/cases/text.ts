@@ -69,6 +69,9 @@ const scalarText = "é漢abc  ";
 for (const x of [0, 1, -0.5, 2.5, -2.5, 7, NaN]) {
   console.log("positions", x, scalarText.charAt(x), scalarText.indexOf("a", x), scalarText.slice(-4, x), scalarText.substring(x, 1), scalarText.toUpperCase().codePointAt(0), scalarText.trim().length, scalarText.lastIndexOf("b"), scalarText.includes("漢"));
 }
+// Reading ahead and then slicing from an earlier position steps back over multibyte scalars.
+const stepped = "aé漢bé漢cé漢dé漢";
+console.log("steps-back", [10, 9, 6, 7, 4, 8, 2, 12].map((i) => stepped.charAt(i) + stepped.slice(i - 3, i)).join(","));
 
 function codeUnit(text: string, position: number | undefined): number {
   // @ts-expect-error JavaScript accepts undefined and defaults its position to zero.

@@ -99,6 +99,13 @@ fn small_components_preserve_size_and_initial_memory() -> Result<()> {
             "export function check(s: string) { return s.trim(); }",
             6_144,
         ),
+        // Importing only types of a built-in module does not evaluate it.
+        (
+            "trim-typed",
+            "import type { Buffer } from 'node:buffer'; import { type StringDecoder } from 'node:string_decoder'; \
+             export function check(s: string) { return s.trim(); }",
+            6_144,
+        ),
     ] {
         let bytes = perry_wit::compile_core(source, name)?.len();
         assert!(

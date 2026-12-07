@@ -87,13 +87,23 @@ impl<'s> FunctionBuilder<'s, '_> {
             Input::Collection(value) => LiveCursor::open(self, ctx, value, index)?,
             _ => None,
         };
-        self.repeat(
+        let close = match input {
+            Input::Dynamic(dynamic) if dynamic.runtime => Some((
+                dynamic.source,
+                self.new_block(ctx, "iter_close"),
+                self.catch_handler(ctx),
+            )),
+            _ => None,
+        };
+        let mut loop_done = None;
+        let output = self.repeat(
             ctx,
             "iterate",
             LoopCondition::Indices(index, bound),
             LoopUpdate::default(),
             cursor.map(|cursor| (index, cursor)),
             |b, ctx, next, done| {
+                loop_done = Some(done);
                 let mut current = b.load(ctx, index)?;
                 let item = match input {
                     Input::Array(value, holes) | Input::Slice(value, _, holes) => {
@@ -141,10 +151,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Input::Bytes(value) => {
                         b.intrinsic(ctx, Intrinsic::BytesGet, vec![value, current])
                     }
-                    Input::Dynamic(DynamicInput { output, .. }) => {
-                        let zero = b.number(ctx, 0.0);
-                        b.element_at(ctx, output, zero)?
-                    }
+                    Input::Dynamic(input) => b.dynamic_value(ctx, input)?,
                     Input::LiveArray(value) => b.array_value(ctx, value, current)?,
                     Input::String(value) => {
                         b.intrinsic(ctx, Intrinsic::StringIndex, vec![value, current])
@@ -158,9 +165,43 @@ impl<'s> FunctionBuilder<'s, '_> {
                         b.emit_value(UndefinedOp::with_type(ctx, ty), ctx)
                     }
                 };
-                body(b, ctx, Yield::Item(item), current, next, done)
+                if let Some((state, break_close, rethrow)) = close {
+                    let outer = b.handler.replace(rethrow);
+                    let depth = b.frame.controls.len();
+                    b.frame.controls.push(Control::IteratorClose {
+                        state,
+                        handler: outer,
+                    });
+                    let result = body(b, ctx, Yield::Item(item), current, next, break_close);
+                    b.frame.controls.truncate(depth);
+                    b.handler = outer;
+                    result
+                } else {
+                    body(b, ctx, Yield::Item(item), current, next, done)
+                }
             },
-        )
+        )?;
+        if let (Some((state, break_close, rethrow)), Some(done)) = (close, loop_done) {
+            self.switch_to(break_close);
+            let normal = self.boolean(ctx, false);
+            self.runtime_call(
+                ctx,
+                crate::engine::solve::Runtime::CloseIterator,
+                &[state, normal],
+            )?;
+            self.jump(ctx, done);
+            let exception = self.catch_exception(ctx, rethrow);
+            let abrupt = self.boolean(ctx, true);
+            self.runtime_call(
+                ctx,
+                crate::engine::solve::Runtime::CloseIterator,
+                &[state, abrupt],
+            )?;
+            let again = self.emit_value(RaiseOp::new(ctx, exception), ctx);
+            self.propagate(ctx, again);
+            self.switch_to(done);
+        }
+        Ok(output)
     }
 
     /// Return the first matching result and stop traversal, or return `miss` on exhaustion.

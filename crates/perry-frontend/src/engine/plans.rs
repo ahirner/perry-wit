@@ -194,6 +194,11 @@ impl Decisions<'_> {
         self.bodies.insert(owner, body);
     }
 
+    /// Whether the solver reached the body of `owner`; code generation emits only those.
+    pub(super) fn solved(&self, owner: BodyOwner) -> bool {
+        self.bodies.contains_key(&owner)
+    }
+
     pub(super) fn site(&self, owner: BodyOwner, expr: &Expr) -> Option<SiteEntry> {
         Some(self.site_at(owner, self.expressions.index(expr)?))
     }

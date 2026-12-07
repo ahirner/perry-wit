@@ -37,12 +37,36 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             self.instance_value(ctx, expr, expected, site.resolution, required)
         };
+        let result = match result {
+            Ok(Some(value)) => self.guarded_primitive(ctx, expr, value).map(Some),
+            other => other,
+        };
         if self.variant_guards.depth() != 0 {
             let guards = &mut self.variant_guards;
             let specialization = &self.shapes.specialization;
             specialization.call_written(self.frame.owner, expr, |local| guards.assign(local));
         }
         result.map_err(|e| self.shapes.locations.annotate_expression(e, expr))
+    }
+
+    /// A dynamic value read where a `typeof` guard proves it primitive converts to that type,
+    /// as the solver types the read.
+    fn guarded_primitive(
+        &mut self,
+        ctx: &mut Context,
+        expr: &'s Expr,
+        value: Value,
+    ) -> Result<Value> {
+        if !value.get_type(ctx).deref(ctx).is::<JsonType>() {
+            return Ok(value);
+        }
+        let target: TypeHandle = match self.variant_guards.primitive(expr) {
+            Some("string") => perry_mir::StringType::get(ctx).into(),
+            Some("number") => FP64Type::get(ctx).into(),
+            Some("boolean") => IntegerType::get(ctx, 1, Signedness::Signless).into(),
+            _ => return Ok(value),
+        };
+        self.fit(ctx, value, target)
     }
     pub(in crate::lower) fn instance_value(
         &mut self,
@@ -83,10 +107,23 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.named_global_slot(ctx, "globalThis".into(), JsonType::get(ctx).into())?;
             return self.load(ctx, global).map(Some);
         }
+        if let Expr::IndexGet { object, .. } = expr
+            && let Some(pattern) = self.frame.pattern(object)
+        {
+            if !required {
+                return Ok(None);
+            }
+            return self.dynamic_value(ctx, pattern.input).map(Some);
+        }
         if let Some((object, key)) = hir_compat::member(expr) {
             if let (Expr::ClassRef(class), Some(property)) = (object, key.name())
                 && plans.expressions().static_field(object).is_some()
             {
+                if let Some(reflective) = self.reflective_class(object) {
+                    let constructor = self.class_object(ctx, reflective)?;
+                    let key = self.string(ctx, property);
+                    return self.dynamic_property(ctx, constructor, key, None).map(Some);
+                }
                 return self
                     .load_local(ctx, self.shapes.static_field(object, class, property)?)
                     .map(Some);
@@ -214,8 +251,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 };
                 if let (Some(arm), Member(key, _, _, kind)) = (member, op) {
                     let key = self.dynamic_operand(ctx, key)?;
+                    let key = self.property_key(ctx, key)?;
                     let env = self.shared_class_environment(ctx, source.declaration.id)?;
-                    self.class_member(ctx, home, key, env, (kind, arm))?;
+                    self.class_member(ctx, home, key, env, (kind, arm), true)?;
                     return Ok(None);
                 }
                 home

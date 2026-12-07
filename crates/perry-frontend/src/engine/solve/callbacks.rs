@@ -27,26 +27,32 @@ impl<'h, 'a> Solver<'h, 'a> {
         s: &mut EvalState<'h>,
         expr: &'h Expr,
     ) -> Result<Option<Ty>> {
-        if let Expr::JsonStringifyFull(value, callback, space) = expr
-            && matches!(callback.as_ref(), Expr::Closure { .. } | Expr::FuncRef(_))
-        {
-            let receiver = self.eval_expr(s, value)?;
-            self.eval_expr(s, space)?;
-            return self.eval_method_callback(
-                s,
-                expr,
-                callback,
-                &[Ty::STRING, Ty::DYNAMIC],
-                MethodResult::Signature(&[perry_mir::SignatureType::OptString]),
-                MethodResultArgs::receiver_only(receiver),
-            );
+        if let Expr::JsonStringify(value) | Expr::JsonStringifyFull(value, ..) = expr {
+            // The serializer reads the value as a dynamic one: a function in it can be a getter
+            // or a `toJSON` method, which the runtime module calls.
+            self.eval_coerced(s, value, Ty::DYNAMIC)?;
+            if let Expr::JsonStringifyFull(_, replacer, space) = expr {
+                self.eval_expr(s, space)?;
+                if !matches!(replacer.as_ref(), Expr::Null | Expr::Undefined) {
+                    // The runtime module applies the replacer, a dynamic value to it. A replacer
+                    // list names the properties the serializer reads, inherited getters too.
+                    let list = self.eval_coerced(s, replacer, Ty::DYNAMIC)?;
+                    if !self.types.has_func(list) {
+                        let names = builtins::iterated_element(self.ctx, self.types, list)
+                            .unwrap_or(Ty::DYNAMIC);
+                        self.read_key(s.inst, replacer, names);
+                    }
+                    self.request_runtime()?;
+                }
+            }
+            return Ok(Some(builtins::leaf_expr_type(self.ctx, self.types, expr)));
         }
         if let Some((items, key_fn)) = hir_compat::map_group_by(expr)? {
             let src = self.eval_expr(s, items)?;
             if src == Ty::BOTTOM {
                 return Ok(Some(Ty::BOTTOM));
             }
-            let elem = builtins::iterated_element(self.ctx, self.types, src).unwrap_or(Ty::OPEN);
+            let elem = self.iterated_element_of(s.inst, src).unwrap_or(Ty::OPEN);
             if elem == Ty::BOTTOM {
                 return Ok(Some(Ty::BOTTOM));
             }
@@ -90,7 +96,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let elem = if is_array_like {
                 Ty::VOID
             } else {
-                builtins::iterated_element(self.ctx, self.types, src).unwrap_or(Ty::OPEN)
+                self.iterated_element_of(s.inst, src).unwrap_or(Ty::OPEN)
             };
             return self.eval_method_callback(
                 s,

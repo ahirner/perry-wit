@@ -68,6 +68,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 })?;
                 let ty = self.eval_expr(&mut s, init)?;
                 let ty = self.escaping_type(inst_id, ty);
+                self.place(ty)?;
                 let dest = self.write_class_field(inst_id, id, loc, init, ty);
                 self.record_coercion(inst_id, init, ty, dest);
             }
@@ -166,7 +167,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.write_loc(loc, value);
         } else {
             s.local_changed |= self.facts.join(self.types, loc, value);
-            self.absorb_functions(loc, value);
+            self.absorb(loc, value);
         }
         Ok(())
     }
@@ -249,7 +250,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if spread {
             self.share_element_layouts(&[target, ty]);
             let source = self.resolve_cell_read(inst, ty);
-            if let Some(element) = builtins::iterated_element(self.ctx, self.types, source) {
+            if let Some(element) = self.iterated_element_of(inst, source) {
                 self.push_into_cells(target, &[element]);
             }
         } else {
@@ -457,7 +458,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let item = if ty == Ty::BOTTOM {
                         ty
                     } else {
-                        builtins::iterated_element(self.ctx, self.types, ty).unwrap_or(Ty::OPEN)
+                        self.iterated_element_of(s.inst, ty).unwrap_or(Ty::OPEN)
                     };
                     self.mark_written(s.inst, lidx);
                     self.write_local_value(s, lidx, item)?;
@@ -577,7 +578,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             Stmt::Throw(e) => {
-                self.eval_expr(s, e)?;
+                // A caught value is dynamic.
+                let thrown = self.eval_expr(s, e)?;
+                self.make_dynamic(thrown);
                 return Ok(0);
             }
             Stmt::Break => return Ok(BREAK),
@@ -832,6 +835,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             dict_reads: self.dict_reads,
             self_nested_locs: facts.self_nested_locs,
             sparse_writes: self.sparse_writes,
+            reads_function_name: facts.reads_function_name,
+            reads_function_length: facts.reads_function_length,
+            mutates_iterator: facts.mutates_iterator,
+            uses_global_this: facts.uses_global_this,
+            reads_to_string_tag: facts.reads_to_string_tag,
+            runtime: self.runtime,
         }
     }
 
@@ -839,7 +848,38 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.types
             .alternatives(&ty)
             .iter()
-            .any(|&member| self.types.is_array_test(member) == Some(true))
+            .any(|&member| self.types.is_array_test(self.ctx, member) == Some(true))
+    }
+
+    pub(super) fn type_may_be_iterable_override(&self, ty: Ty) -> bool {
+        self.types.alternatives(&ty).iter().any(|&member| {
+            self.types.is_array_test(self.ctx, member) == Some(true)
+                || matches!(
+                    self.types.kind(member),
+                    TyKind::Generic { base, .. }
+                        if matches!(base.get(self.ctx).as_str(), "Map" | "Set")
+                )
+        })
+    }
+
+    pub(super) fn unsupported_global_value(
+        &self,
+        s: &EvalState<'h>,
+        property: &str,
+        byte_offset: u32,
+    ) -> Diagnostic {
+        let (name, span) = match self.hir.locations.member_text(byte_offset) {
+            Some(text) => (text, self.hir.locations.member_span(byte_offset)),
+            None => (
+                property,
+                self.hir
+                    .locations
+                    .offset_span(byte_offset, property.len() as u32),
+            ),
+        };
+        let error = Diagnostic::unsupported(format!("global '{name}' is unsupported as a value"))
+            .with_fallback_span(span);
+        self.annotate_expr_error(s, error, byte_offset)
     }
 }
 

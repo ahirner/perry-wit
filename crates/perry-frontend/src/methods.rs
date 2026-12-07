@@ -139,7 +139,7 @@ macro_rules! registry {
             )*
         } )*
     ) => {
-        #[derive(Clone, Copy, Debug)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub(crate) enum Method { $($($variant,)*)* }
 
         impl Method {

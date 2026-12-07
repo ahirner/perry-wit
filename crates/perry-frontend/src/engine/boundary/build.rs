@@ -53,12 +53,30 @@ impl<'h> ModuleIndex<'h> {
         idx.scan_stmts(&mut scan, &bodies.init, init_tid);
 
         for f in &bodies.functions {
-            idx.register_member(
+            let tid = idx.register_member(
                 &mut scan,
                 TemplateKind::Function,
                 f,
                 locations.has_explicit_return(&f.name),
             );
+            let stripped = hir_compat::strip_module_prefix(&f.name);
+            let js_name = if !locations.has_authored_function(&f.name)
+                && let Some(rest) = stripped.strip_prefix("__obj_method_")
+                && let Some((key, suffix)) = rest.rsplit_once('_')
+                && suffix.parse::<u32>().ok() == Some(f.id)
+            {
+                if key
+                    .strip_prefix("computed_")
+                    .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    ""
+                } else {
+                    key
+                }
+            } else {
+                stripped
+            };
+            idx.views[tid].js_name = js_name.into();
         }
 
         for class in &bodies.classes {
@@ -90,26 +108,36 @@ impl<'h> ModuleIndex<'h> {
                         .map(|f| (f, scan.types.intern_hir(ctx, &f.ty, true)))
                         .collect(),
                     members: Vec::new(),
+                    statics: Vec::new(),
+                    static_fields: Vec::new(),
                 },
             );
             idx.register_type_params(scan.ctx, GenericOwner::Class(cid), &class.type_params);
+            let class_js_name: &'h str = match scan.declarations.class_name(cid.0) {
+                Some(name) => hir_compat::display_name(name),
+                None if class.name.starts_with("__anon_class_") => "",
+                None => hir_compat::display_name(&class.name),
+            };
             let mut initializers = class
                 .fields
                 .iter()
                 .filter_map(|field| field.init.as_ref())
                 .peekable();
             if class.constructor.is_none() || initializers.peek().is_some() {
-                let owner = idx.add_template(TemplateView::synthetic(
-                    TemplateKind::FieldInitializers(cid),
-                    &class.name,
-                ));
+                let owner = idx.add_template(TemplateView {
+                    js_name: class_js_name.into(),
+                    ..TemplateView::synthetic(TemplateKind::FieldInitializers(cid), &class.name)
+                });
                 idx.classes[&cid].field_init = Some(owner);
                 for init in initializers {
                     idx.scan_expr(&mut scan, init, owner);
                 }
             }
             idx.classes[&cid].ctor = class.constructor.as_ref().map(|c| {
-                idx.register_member(&mut scan, TemplateKind::ClassConstructor(cid), c, false)
+                let tid =
+                    idx.register_member(&mut scan, TemplateKind::ClassConstructor(cid), c, false);
+                idx.views[tid].js_name = class_js_name.into();
+                tid
             });
             let mut register = |kind, function, prefix: &str, key: &'h str| {
                 let name = format!("{}::{prefix}{key}", class.name);
@@ -120,8 +148,19 @@ impl<'h> ModuleIndex<'h> {
                     locations.has_explicit_return(&name),
                 );
                 idx.views[tid].name = name.into();
-                if let TemplateKind::ClassMember(_, member) = kind {
-                    idx.classes[&cid].members.push((key, member, tid));
+                idx.views[tid].js_name = match kind {
+                    TemplateKind::ClassMember(_, MemberKind::Getter) => format!("get {key}").into(),
+                    TemplateKind::ClassMember(_, MemberKind::Setter) => format!("set {key}").into(),
+                    _ => key.into(),
+                };
+                match kind {
+                    TemplateKind::ClassMember(_, member) => {
+                        idx.classes[&cid].members.push((key, member, tid));
+                    }
+                    TemplateKind::ClassStaticMethod(_) => {
+                        idx.classes[&cid].statics.push((key, tid))
+                    }
+                    _ => {}
                 }
             };
             use MemberKind::{Getter, Method, Setter};
@@ -193,7 +232,8 @@ impl<'h> ModuleIndex<'h> {
             }
         }
         let mut static_fields = HashMap::new();
-        for class in idx.classes.values() {
+        let mut class_fields = Vec::new();
+        for (&cid, class) in &idx.classes {
             for field in &class.declaration.static_fields {
                 let declared = scan.types.intern_hir(scan.ctx, &field.ty, true);
                 let loc = idx.location_types.push(if declared == Ty::OPEN {
@@ -213,10 +253,14 @@ impl<'h> ModuleIndex<'h> {
                     storage: LocalStorage::Module(loc),
                     flags: LocalFlags::STATIC_FIELD,
                 });
+                class_fields.push((cid, loc));
                 static_fields
                     .entry((class.declaration.name.as_str(), field.name.as_str()))
                     .or_insert(local);
             }
+        }
+        for (cid, loc) in class_fields {
+            idx.classes[&cid].static_fields.push(loc);
         }
         for (site, class, field) in scan.static_uses {
             if let Some(&local) = static_fields.get(&(class, field)) {
@@ -347,7 +391,12 @@ impl ModuleIndex<'_> {
                 let Some(call) = crate::source::SourceCall::of(expr) else {
                     continue;
                 };
-                for &(owner, kind, caller) in &origins[tid] {
+                // A closure the solver never reached, such as a callback of an unresolved
+                // call, is not emitted and makes no calls.
+                let solved = origins[tid]
+                    .iter()
+                    .filter(|(owner, ..)| plans.decisions.solved(*owner));
+                for &(owner, kind, caller) in solved {
                     if let Some(callee) = plans
                         .call_target(owner, call)?
                         .and_then(|id| functions.get(&id))

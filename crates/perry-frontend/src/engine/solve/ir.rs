@@ -411,4 +411,10 @@ pub(crate) struct Solved {
     pub(crate) dict_reads: BitSet,
     pub(crate) self_nested_locs: BitSet,
     pub(crate) sparse_writes: bool,
+    pub(crate) reads_function_name: bool,
+    pub(crate) reads_function_length: bool,
+    pub(crate) mutates_iterator: bool,
+    pub(crate) uses_global_this: bool,
+    pub(crate) reads_to_string_tag: bool,
+    pub(crate) runtime: super::Runtimes<InstanceId>,
 }

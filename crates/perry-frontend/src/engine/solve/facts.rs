@@ -7,6 +7,10 @@ pub(super) enum Fact {
     Storage(LocId),
     /// The template's function values are dynamic objects from their creation.
     Dynamic(TemplateId),
+    /// The class constructor itself escaped as a dynamic value.
+    EscapedConstructor(ClassId),
+    /// An iterator protocol entry (`Symbol.iterator` or prototype) may be mutated or deleted.
+    MutatesIterator,
 }
 
 impl Fact {
@@ -15,6 +19,8 @@ impl Fact {
             Self::Escape(id) => (0, id.index()),
             Self::Storage(id) => (1, id.index()),
             Self::Dynamic(id) => (2, id.index()),
+            Self::EscapedConstructor(id) => (3, id.0 as usize),
+            Self::MutatesIterator => (4, 0),
         }
     }
 }
@@ -23,12 +29,32 @@ impl Fact {
 pub(super) struct Facts {
     values: IdxVec<LocId, Ty>,
     parents: IdxVec<LocId, LocId>,
-    pub(super) dirty: [BitSet; 3],
+    pub(super) dirty: [BitSet; 5],
     pub(super) escaping: BitSet,
     pub(super) boxed_locals: BitSet,
     pub(super) dynamic: BitSet,
+    pub(super) escaped_constructors: BitSet,
     declared: BitSet,
     pub(super) self_nested: BitSet,
+    /// Roots of the cells and class fields that a dynamic value reaches: a value written into
+    /// one later becomes dynamic too.
+    pub(super) escaped: BitSet,
+    /// The objects holding built-in functions that dynamic values reach.
+    pub(super) homes: Homes,
+    /// Whether any reachable read can observe `Function.prototype.name`.
+    pub(super) reads_function_name: bool,
+    /// Whether any reachable read can observe `Function.prototype.length`.
+    pub(super) reads_function_length: bool,
+    /// Whether any reachable dynamic read can observe `.constructor` on an instance.
+    pub(super) reads_constructor: bool,
+    /// Whether any reachable expression mutates or deletes a property on a dynamic object.
+    pub(super) mutates_dynamic: bool,
+    /// Whether any reachable expression can mutate an iterator protocol entry (`Symbol.iterator` or prototype).
+    pub(super) mutates_iterator: bool,
+    /// Whether any reachable expression observes `globalThis`.
+    pub(super) uses_global_this: bool,
+    /// Whether any reachable expression observes `Symbol.toStringTag`.
+    pub(super) reads_to_string_tag: bool,
 }
 
 pub(super) struct ResolvedFacts {
@@ -36,6 +62,11 @@ pub(super) struct ResolvedFacts {
     pub(super) self_nested_locs: BitSet,
     pub(super) escaping_env_templates: BitSet,
     pub(super) boxed_locals: BitSet,
+    pub(super) reads_function_name: bool,
+    pub(super) reads_function_length: bool,
+    pub(super) mutates_iterator: bool,
+    pub(super) uses_global_this: bool,
+    pub(super) reads_to_string_tag: bool,
 }
 
 impl Facts {
@@ -47,6 +78,13 @@ impl Facts {
         Self {
             values,
             parents,
+            // Every object reaches `Object.prototype`, and the runtime makes arrays and strings
+            // from dynamic values, as `JSON.parse` and string concatenation do.
+            homes: Homes::of(&[
+                Home::ObjectPrototype,
+                Home::ArrayPrototype,
+                Home::StringPrototype,
+            ]),
             ..Self::default()
         }
     }
@@ -54,6 +92,21 @@ impl Facts {
     pub(super) fn mark(&mut self, fact: Fact) {
         let (kind, id) = fact.key();
         self.dirty[kind].insert(id);
+    }
+
+    /// Marks `id` and every superclass in its heritage chain as an escaped constructor whose
+    /// statics and prototype methods may be observed or mutated dynamically.
+    pub(super) fn escape_constructor(&mut self, index: &ModuleIndex<'_>, id: ClassId) {
+        for ancestor in index.ancestry(id) {
+            if self.escaped_constructors.insert(ancestor.0 as usize) {
+                self.mark(Fact::EscapedConstructor(ancestor));
+            }
+            if let Some(template) = index.class(ancestor).identity_template()
+                && self.dynamic.insert(template.index())
+            {
+                self.mark(Fact::Dynamic(template));
+            }
+        }
     }
     pub(super) fn len(&self) -> usize {
         self.values.len()
@@ -152,6 +205,11 @@ impl Facts {
             self_nested_locs: self.self_nested,
             escaping_env_templates: self.escaping,
             boxed_locals: self.boxed_locals,
+            reads_function_name: self.reads_function_name,
+            reads_function_length: self.reads_function_length,
+            mutates_iterator: self.mutates_iterator,
+            uses_global_this: self.uses_global_this,
+            reads_to_string_tag: self.reads_to_string_tag,
         }
     }
 }
@@ -167,7 +225,7 @@ impl Index<LocId> for Facts {
 #[derive(Default)]
 pub(super) struct Subscriptions {
     pub(super) inputs: IdxVec<InstanceId, Vec<Fact>>,
-    readers: [Vec<Vec<InstanceId>>; 3],
+    readers: [Vec<Vec<InstanceId>>; 5],
 }
 
 impl Subscriptions {
@@ -197,7 +255,7 @@ impl Subscriptions {
 
     pub(super) fn affected<'a>(
         &'a self,
-        dirty: &'a [BitSet; 3],
+        dirty: &'a [BitSet; 5],
     ) -> impl Iterator<Item = InstanceId> + 'a {
         dirty
             .iter()

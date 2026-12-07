@@ -54,18 +54,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             && let Some(pattern) = self.frame.pattern(source)
         {
             let position = self.load(ctx, pattern.position)?;
-            let current = self.dynamic_step(ctx, pattern.input, position);
+            let current = self.dynamic_step(ctx, pattern.input, position)?;
             let one = self.number(ctx, 1.0);
             let next = self.binary(ctx, BinaryKind::Add, current, one);
             self.store(ctx, pattern.position, next);
             let end = self.number(ctx, f64::INFINITY);
             return Ok(Some(self.compare(ctx, CompareKind::Lt, current, end)));
-        }
-        if let Expr::IndexGet { object, .. } = expr
-            && let Some(pattern) = self.frame.pattern(object)
-        {
-            let zero = self.number(ctx, 0.0);
-            return self.array_value(ctx, pattern.input.output, zero).map(Some);
         }
         if let Some(record) = locals.expression(expr) {
             return match record {
@@ -76,11 +70,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                     if matches!(
                         Kind::of(ctx, present_type(ctx, ty)),
                         Some(Kind::Json | Kind::String)
-                    ) || self.shapes.iterable_record(ctx, ty)
+                    ) || (self.shapes.specialization.mutates_iterator
+                        && Kind::of(ctx, present_type(ctx, ty)) == Some(Kind::Array))
+                        || self.shapes.iterable_record(ctx, ty)
                     {
                         let json = JsonType::get(ctx).into();
                         let source = self.fit(ctx, value, json)?;
-                        let input = self.dynamic_input(ctx, source, false);
+                        let input = self.dynamic_input(ctx, source, false)?;
                         let zero = self.number(ctx, 0.0);
                         let position = self.entry_slot(ctx, zero.get_type(ctx));
                         self.store(ctx, position, zero);
@@ -107,7 +103,31 @@ impl<'s> FunctionBuilder<'s, '_> {
                         Ok(self.array_length(ctx, source))
                     }
                 }
-                hir_compat::RecordExpr::Close => self.absent_literal(ctx, false, expected),
+                hir_compat::RecordExpr::Close {
+                    source,
+                    done,
+                    abrupt,
+                } => {
+                    if let Some(pattern) = self.frame.pattern(source)
+                        && pattern.input.runtime
+                    {
+                        let done = self.expression(ctx, done)?;
+                        let done = self.truthy(ctx, done)?;
+                        let close = self.new_block(ctx, "pattern_close");
+                        let after = self.new_block(ctx, "pattern_close_done");
+                        self.emit(CondBrOp::new(ctx, done, after, vec![], close, vec![]), ctx);
+                        self.switch_to(close);
+                        let flag = self.boolean(ctx, abrupt);
+                        self.runtime_call(
+                            ctx,
+                            crate::engine::solve::Runtime::CloseIterator,
+                            &[pattern.input.source, flag],
+                        )?;
+                        self.jump(ctx, after);
+                        self.switch_to(after);
+                    }
+                    self.absent_literal(ctx, false, expected)
+                }
                 hir_compat::RecordExpr::RestAppend(array, item) => {
                     let array = self.expression(ctx, array)?;
                     self.push_values(ctx, array, std::slice::from_ref(item))?;
@@ -132,9 +152,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 crate::lower::methods::CallReceiver::Expression(expr) => {
                     self.expression(ctx, expr)?
                 }
-                crate::lower::methods::CallReceiver::Local(id) => self
-                    .load_local(ctx, id)
-                    .map_err(|error| self.shapes.annotate_local(error, id))?,
+                crate::lower::methods::CallReceiver::Local(id) => {
+                    let value = self
+                        .load_local(ctx, id)
+                        .map_err(|error| self.shapes.annotate_local(error, id))?;
+                    self.narrow_value(ctx, || Some(crate::narrowing::Path::local(id)), value)?
+                }
             };
             let receiver = self.defined(ctx, receiver)?;
             return match call.lower(self, ctx, receiver, None)? {
@@ -159,7 +182,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                         Dynamic(None) => Ok(self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
                         Length(expr) => self.number_or(ctx, expr, 0.0),
                         Number(expr) => self.number_operand(ctx, expr),
-                        CoerceNumber(expr) => self.number_coerce(ctx, expr),
+                        CoerceNumber(expr) => {
+                            self.number_coerce(ctx, expr, Intrinsic::JsonToNumber)
+                        }
                         Required(expr, kind, label) => self.typed_operand(ctx, expr, kind, label),
                         Display(expr) => {
                             let value = self.expression(ctx, expr)?;
@@ -173,7 +198,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         self.effect(ctx, extra)?;
                     }
                 }
-                self.intrinsic(ctx, op, values)
+                self.guest_intrinsic(ctx, op, values)?
             }
             Expr::PrivateGuard {
                 kind: 0, object, ..
@@ -231,8 +256,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             } => self.object_rest(ctx, object, exclude_keys, expected)?,
             Expr::BigInt(text) => self.bigint_literal(ctx, text)?,
             Expr::BigIntCoerce(expr) => self.bigint_coerce(ctx, expr)?,
-            Expr::NumberCoerce(expr) => self.number_coerce(ctx, expr)?,
-            Expr::StringCoerce(expr) | Expr::TemplateStringCoerce(expr) => {
+            Expr::NumberCoerce(expr) => self.number_coerce(ctx, expr, Intrinsic::JsonNumberCall)?,
+            Expr::StringCoerce(expr) => {
+                let value = self.expression(ctx, expr)?;
+                self.display_as(ctx, value, coerce::DisplayMode::StringCall)?
+            }
+            Expr::TemplateStringCoerce(expr) => {
                 let value = self.expression(ctx, expr)?;
                 self.display(ctx, value)?
             }
@@ -241,6 +270,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.intern_symbol(ctx, name, true)?
             }
             Expr::WellKnownSymbol(name) => self.well_known_symbol(ctx, name)?,
+            Expr::ReflectApply {
+                func,
+                this_arg,
+                args,
+            } => self.reflect_apply(ctx, func, this_arg, args)?,
             Expr::GetIterator(input) => {
                 let object = self.dynamic_operand(ctx, input)?;
                 let key = self.well_known_symbol(ctx, "iterator")?;
@@ -257,10 +291,20 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::ObjectAssign { target, sources } => {
                 let target = self.dynamic_operand(ctx, target)?;
                 let sources = self.dynamic_arguments(ctx, sources)?;
-                for source in sources {
-                    self.intrinsic_void(ctx, Intrinsic::JsonAssign, vec![target, source]);
+                let packed = self.packed_values(ctx, &sources);
+                match self.runtime_call(
+                    ctx,
+                    crate::engine::solve::Runtime::Assign,
+                    &[target, packed],
+                )? {
+                    Some(result) => result,
+                    None => {
+                        for source in sources {
+                            self.intrinsic_void(ctx, Intrinsic::JsonAssign, vec![target, source]);
+                        }
+                        target
+                    }
                 }
-                target
             }
             Expr::Number(value) => self.number(ctx, *value),
             Expr::Integer(value) => self.number(ctx, *value as f64),
@@ -339,6 +383,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::Compare {
                 op, left, right, ..
             } => self.comparison(ctx, op, left, right)?,
+            Expr::IsUndefinedOrBareNan(value) => {
+                let value = self.expression(ctx, value)?;
+                self.is_undefined(ctx, value)?
+            }
             Expr::Logical {
                 op, left, right, ..
             } => self.logical(ctx, op, left, right, expected)?,
@@ -564,6 +612,18 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::This => self.class_this(ctx)?,
             Expr::ThisProvenClass(class_name) => {
                 self.boolean(ctx, self.is_proven_this_class(ctx, class_name))
+            }
+            Expr::StaticFieldGet { field_name, .. } | Expr::StaticFieldSet { field_name, .. }
+                if let Some(class) = self.value_class(expr) =>
+            {
+                let constructor = self.class_object(ctx, class)?;
+                let key = self.string(ctx, field_name);
+                let assigned = match expr {
+                    Expr::StaticFieldSet { value, .. } => Some(self.dynamic_operand(ctx, value)?),
+                    _ => None,
+                };
+                let read = self.dynamic_property(ctx, constructor, key, assigned)?;
+                assigned.unwrap_or(read)
             }
             Expr::StaticFieldGet { field_name, .. } | Expr::StaticFieldSet { field_name, .. }
                 if self

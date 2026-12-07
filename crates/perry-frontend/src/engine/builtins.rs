@@ -473,7 +473,6 @@ pub(crate) fn hir_intrinsic<'h>(
         Expr::UrlGetSearchParams(v) => UrlSearchParams(Required(v, Kind::Url, "a URL"));
         Expr::TextDecoderFatal(v) => DecoderFatal(decoder(v));
         Expr::TextDecoderIgnoreBom(v) => DecoderIgnoreBom(decoder(v));
-        Expr::Uint8ArrayGet { array, index } => BytesGet(Required(array, Kind::Bytes, "a Uint8Array"), Number(index));
         Expr::CryptoRandomUUID => RandomUuid();
         Expr::TextEncoderNew => EncoderNew();
     };

@@ -406,6 +406,34 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
         "Environment variable reads via process.env",
     ),
     equiv(
+        "node.buffer.conversions",
+        "Buffer encodings, sizes, fill values and sources, and the element keys, prototype and inherited methods of a byte view",
+        "https://nodejs.org/api/buffer.html",
+        CLI_DOMAIN,
+        &["standard-source"],
+    ),
+    equiv(
+        "node.string_decoder.boundaries",
+        "StringDecoder holds an incomplete UTF-8 character or base64 group until a later write",
+        "https://nodejs.org/api/string_decoder.html",
+        CLI_DOMAIN,
+        &["standard-source"],
+    ),
+    equiv(
+        "node.querystring.codecs",
+        "querystring parse, stringify, escape and unescape with separators, maxKeys, custom codecs and Node's order of option reads",
+        "https://nodejs.org/api/querystring.html",
+        CLI_DOMAIN,
+        &["standard-source"],
+    ),
+    equiv(
+        "node.path.posix",
+        "POSIX path joining, normalization, parsing and formatting",
+        "https://nodejs.org/api/path.html",
+        "Standard CLI source plus generated lists of up to four segments from separators, dot segments and names with extensions; exact output bytes and successful exit",
+        &["standard-source"],
+    ),
+    equiv(
         "node.timers.promises.lifecycle",
         "Start, host release, completion, cancellation, observation and reuse",
         NODE_TIMERS,
@@ -593,6 +621,7 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
             "returned-alias",
             "mixed-function-write",
             "reassigned-alias",
+            "no-writes-serialized",
             "string-key-write",
             "conflicting-conditional-field",
             "conflicting-nested-array",
@@ -667,6 +696,18 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
     scaling(
         "wasi.execution.scaling.collection_churn",
         "Abandoned Set/Map iterators and insert-delete churn cost O(n) guest fuel",
+    ),
+    scaling(
+        "wasi.execution.scaling.querystring_unescape",
+        "querystring.unescape of n non-ASCII escapes costs O(n) guest fuel",
+    ),
+    scaling(
+        "wasi.execution.scaling.querystring_parse",
+        "querystring.parse of n non-ASCII pairs costs O(n) guest fuel",
+    ),
+    scaling(
+        "wasi.execution.scaling.buffer_latin1",
+        "Buffer.from of n non-ASCII characters as latin1 costs O(n) guest fuel",
     ),
     equiv(
         "ecma.aggregate.specialization",

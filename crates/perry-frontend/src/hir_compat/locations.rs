@@ -1,7 +1,7 @@
 //! Original source coordinates for merged AST and HIR declarations.
 use perry_hir::ir::Expr;
 use perry_parser::swc_ecma_ast as ast;
-use perry_wit_diagnostics::{Diagnostic, Result, SourceSpan, codes};
+use perry_wit_diagnostics::{Diagnostic, LineStarts, Result, SourceSpan, codes};
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
@@ -24,18 +24,22 @@ pub(crate) fn function_label(name: &str) -> &str {
     }
 }
 
-/// Strip internal module-mangling prefixes (`__perry_module_<N>_`) and object-literal method
-/// wrappers (`__obj_method_<name>_<N>`) for user-facing diagnostic names.
-pub(crate) fn display_name(name: &str) -> &str {
-    let name = name
-        .strip_prefix(crate::source::MODULE_PREFIX)
+/// Strip only the internal module-mangling prefix (`__perry_module_<N>_`).
+pub(crate) fn strip_module_prefix(name: &str) -> &str {
+    name.strip_prefix(crate::source::MODULE_PREFIX)
         .and_then(|rest| {
             let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
             (digits > 0)
                 .then(|| rest.get(digits..)?.strip_prefix('_'))
                 .flatten()
         })
-        .unwrap_or(name);
+        .unwrap_or(name)
+}
+
+/// Strip internal module-mangling prefixes (`__perry_module_<N>_`) and object-literal method
+/// wrappers (`__obj_method_<name>_<N>`) for user-facing diagnostic names.
+pub(crate) fn display_name(name: &str) -> &str {
+    let name = strip_module_prefix(name);
     name.strip_prefix("__obj_method_")
         .and_then(|rest| {
             let (base, suffix) = rest.rsplit_once('_')?;
@@ -80,6 +84,7 @@ struct FunctionInfo {
 struct SourceFile<'s> {
     path: PathBuf,
     source: &'s str,
+    lines: LineStarts,
     positions: std::ops::RangeInclusive<u32>,
 }
 
@@ -165,6 +170,7 @@ impl<'s> Locations<'s> {
         self.files.push(SourceFile {
             path,
             source,
+            lines: LineStarts::new(source),
             positions: offset + 1..=end,
         });
         Ok(offset)
@@ -344,6 +350,12 @@ impl<'s> Locations<'s> {
             .is_some_and(|info| info.explicit_return)
     }
 
+    pub(crate) fn has_authored_function(&self, name: &str) -> bool {
+        self.functions
+            .get(self.template_name(name))
+            .is_some_and(|info| info.label.is_none())
+    }
+
     pub(crate) fn declaration_span(&self, name: &str) -> Option<SourceSpan> {
         self.functions
             .get(self.template_name(name))
@@ -427,7 +439,7 @@ impl<'s> Locations<'s> {
         let file = self.file_at(span.lo.0)?;
         let start = (span.lo.0 - file.positions.start()) as usize;
         let end = span.hi.0.checked_sub(*file.positions.start())? as usize;
-        (end <= file.source.len()).then(|| SourceSpan::new(&file.path, file.source, start, end))
+        (end <= file.source.len()).then(|| file.lines.span(&file.path, file.source, start, end))
     }
 
     pub(crate) fn is_javascript(&self, position: u32) -> bool {

@@ -68,8 +68,7 @@ impl<'h> Solver<'h, '_> {
                         has_bottom = true;
                         Ty::BOTTOM
                     } else {
-                        let element = builtins::iterated_element(self.ctx, self.types, src)
-                            .unwrap_or(Ty::OPEN);
+                        let element = self.iterated_element_of(s.inst, src).unwrap_or(Ty::OPEN);
                         if self.types.has_func(element) {
                             functions.push((e, input, true));
                         }
@@ -112,16 +111,14 @@ impl<'h> Solver<'h, '_> {
         if matches!(source, Expr::Object(p) if p.iter().any(|(k, _)| k == "length")) {
             return Ok(self.types.array(Ty::OPEN));
         }
-        Ok(
-            match builtins::iterated_element(self.ctx, self.types, src) {
-                Some(element) if self.types.has_func(element) => {
-                    let array = self.callable_array(s.inst, expr, element)?;
-                    self.share_element_layouts(&[array, input]);
-                    array
-                }
-                Some(element) => self.types.array(element),
-                None => Ty::OPEN,
-            },
-        )
+        Ok(match self.iterated_element_of(s.inst, src) {
+            Some(element) if self.types.has_func(element) => {
+                let array = self.callable_array(s.inst, expr, element)?;
+                self.share_element_layouts(&[array, input]);
+                array
+            }
+            Some(element) => self.types.array(element),
+            None => Ty::OPEN,
+        })
     }
 }

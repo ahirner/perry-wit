@@ -71,7 +71,9 @@ pub(super) fn omitted(entry: Json) -> bool {
     matches!(tag(data(entry)), ABSENT | UNDEFINED | FUNCTION | SYMBOL)
 }
 
-/// Traverse containers on a bounded stack shared by native and graph values.
+/// Traverse containers on a bounded stack shared by native and graph values. False for a
+/// container inside itself, a cycle; true once written or after a raise, such as for a
+/// structure deeper than the stack.
 fn value_text(text: &mut Buffer, value: Json) -> bool {
     #[derive(Clone, Copy)]
     struct Open {
@@ -94,11 +96,17 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
                         current = view::std_json_snapshot(view::to_json(current));
                         continue;
                     }
-                    EXCEPTION => {
+                    EXCEPTION | ITERATOR => {
                         current = properties::storage(current);
                         continue;
                     }
-                    ARRAY | OBJECT if stack.is_full() => return false,
+                    ARRAY | OBJECT if stack.iter().any(|open| open.node == current) => {
+                        return false;
+                    }
+                    ARRAY | OBJECT if stack.is_full() => {
+                        view::stack_exceeded();
+                        return true;
+                    }
                     kind @ (ARRAY | OBJECT) => {
                         text.push(if kind == ARRAY { b'[' } else { b'{' });
                         stack.push(Open {
@@ -157,10 +165,10 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_stringify(bits: u64, tag: i32, schema: *mut u8) -> *mut u8 {
-    std_json_serialize(reflection::box_slot(bits, tag, schema))
+    serialize(reflection::box_slot(bits, tag, schema))
 }
 
-pub(crate) fn std_json_serialize(value: Json) -> *mut u8 {
+fn serialize(value: Json) -> *mut u8 {
     if omitted(value) {
         return core::ptr::null_mut();
     }
