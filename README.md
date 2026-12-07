@@ -92,3 +92,6 @@ Register every new capability contract, input domain and boundary diagnostic in 
 
 Releases: (1) Push a `release/X.Y.Z` branch from the latest `main`. (2) Merge the generated PR.
 (3) Check out the merged bump. (4) Run `git tag vX.Y.Z`, then `git push origin tag vX.Y.Z` to publish.
+The tag workflow uploads the release assets to GitHub and publishes the same SDK tarball to npm.
+Stable releases use npm's default `latest` tag and prereleases use `next`.
+The npm trusted publisher is `ahirner/perry-wit`, workflow `ci.yml`, environment `npm`, with direct publishing enabled.
