@@ -270,9 +270,21 @@ pub(super) fn stream_anchor(
     world_id: WorldId,
 ) -> Option<crate::link::StreamAnchor> {
     let world = &resolve.worlds[world_id];
-    stream_functions(resolve, world.exports.iter(), true)
-        .chain(stream_functions(resolve, world.imports.iter(), false))
-        .next()
+    let mut fallback = None;
+    for anchor in stream_functions(resolve, world.exports.iter(), true).chain(stream_functions(
+        resolve,
+        world.imports.iter(),
+        false,
+    )) {
+        if !matches!(
+            anchor.module.as_str(),
+            "wasi:cli/stdout@0.3.0" | "wasi:cli/stderr@0.3.0" | "wasi:cli/stdin@0.3.0"
+        ) {
+            return Some(anchor);
+        }
+        fallback.get_or_insert(anchor);
+    }
+    fallback
 }
 
 /// Functions of `items` with a `stream<u8>`, as stream anchors.

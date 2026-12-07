@@ -57,6 +57,16 @@ pub(crate) fn emit_drain(ctx: &mut Context, state: &mut ModuleState) {
 }
 
 impl FunctionLowering<'_, '_> {
+    /// Expire incoming call borrows at `task.return` without asserting that post-return async
+    /// import transfer scopes have finished.
+    pub(super) fn expire_call_borrows(&mut self, ctx: &mut Context) {
+        if self.state.resources.is_empty() {
+            return;
+        }
+        self.runtime_void(ctx, Runtime::ResourceTaskExpireBorrows, vec![]);
+        self.drain_resources(ctx);
+    }
+
     pub(super) fn return_resources(&mut self, ctx: &mut Context) {
         if self.state.resources.is_empty() {
             return;
@@ -108,43 +118,71 @@ impl FunctionLowering<'_, '_> {
         }
     }
 
-    /// Open a non-nesting resource scope for one canonical call when `needed`, recording the
-    /// root mark `roots` for rollback if lowering fails.
+    /// Open a non-nesting canonical lowering transaction recording rollback state for resources,
+    /// GC root marks, and newly lowered outbound streams/futures.
+    pub(super) fn begin_boundary(
+        &mut self,
+        ctx: &mut Context,
+        resources: bool,
+        stream_rollback: bool,
+        future_rollback: bool,
+        roots: Option<Value>,
+    ) -> Result<()> {
+        ensure_internal!(
+            self.boundary_tx.scope.is_none()
+                && self.boundary_tx.stream_mark.is_none()
+                && self.boundary_tx.future_mark.is_none(),
+            "boundary transactions are not nested; the previous one must end first"
+        );
+        self.boundary_tx = crate::function::BoundaryRollback {
+            scope: resources.then(|| self.runtime(ctx, Runtime::ResourceScopeNew, vec![])),
+            roots,
+            stream_mark: stream_rollback
+                .then(|| self.runtime(ctx, Runtime::WebStreamLowerMark, vec![])),
+            future_mark: future_rollback
+                .then(|| self.runtime(ctx, Runtime::FutureWriteMark, vec![])),
+        };
+        Ok(())
+    }
     pub(super) fn begin_resources(
         &mut self,
         ctx: &mut Context,
         needed: bool,
         roots: Option<Value>,
     ) -> Result<()> {
-        ensure_internal!(
-            self.resource_scope.is_none(),
-            "resource scopes are not nested; the previous one must end first"
-        );
-        if needed {
-            let scope = self.runtime(ctx, Runtime::ResourceScopeNew, vec![]);
-            self.resource_scope = Some((scope, roots));
-        }
-        Ok(())
+        self.begin_boundary(ctx, needed, false, false, roots)
     }
     pub(super) fn commit_resources(&mut self, ctx: &mut Context) {
-        if let Some((scope, _)) = self.resource_scope {
+        if let Some(scope) = self.boundary_tx.scope {
             self.runtime_void(ctx, Runtime::ResourceScopeCommit, vec![scope]);
         }
+        if let Some(mark) = self.boundary_tx.stream_mark.take() {
+            self.runtime_void(ctx, Runtime::WebStreamLowerCommit, vec![mark]);
+        }
+        self.boundary_tx.future_mark = None;
     }
     pub(super) fn finish_resources(&mut self, ctx: &mut Context) {
-        if let Some((scope, _)) = self.resource_scope.take() {
+        if let Some(scope) = self.boundary_tx.scope.take() {
             self.runtime_void(ctx, Runtime::ResourceScopeFinish, vec![scope]);
             self.drain_resources(ctx);
         }
+        self.boundary_tx = crate::function::BoundaryRollback::default();
     }
-    fn resource_status(&mut self, ctx: &mut Context) {
+    pub(super) fn resource_status(&mut self, ctx: &mut Context) {
         let status = self.runtime(ctx, Runtime::Status, vec![]);
         let normal = self.enter_if(ctx, status);
-        if let Some((scope, roots)) = self.resource_scope {
+        if let Some(scope) = self.boundary_tx.scope {
             self.runtime_void(ctx, Runtime::ResourceScopeFinish, vec![scope]);
-            if let Some(roots) = roots {
-                self.reset_roots(ctx, roots);
-            }
+        }
+        if let Some(mark) = self.boundary_tx.stream_mark {
+            self.runtime_void(ctx, Runtime::WebStreamLowerRollback, vec![mark]);
+        }
+        if let Some(mark) = self.boundary_tx.future_mark {
+            let call = CallOp::new(ctx, WRITE_ROLLBACK, vec![mark], vec![]).get_operation();
+            self.insert(ctx, call);
+        }
+        if let Some(roots) = self.boundary_tx.roots {
+            self.reset_roots(ctx, roots);
         }
         self.drain_resources(ctx);
         if self.throws {
@@ -198,7 +236,7 @@ impl FunctionLowering<'_, '_> {
         value: Value,
     ) -> Result<Value> {
         self.check_resource_type(ctx, ty, key)?;
-        let (scope, _) = self.resource_scope.ok_or_else(|| {
+        let scope = self.boundary_tx.scope.ok_or_else(|| {
             Diagnostic::internal("resource lowered outside a canonical resource scope")
         })?;
         let own = self.i32_const(ctx, i32::from(owned));

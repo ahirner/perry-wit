@@ -248,10 +248,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.hir.declarations.using_sites.contains(&byte_offset)
             && matches!(name, "__perry_using_check__" | "__perry_dispose__")
         {
-            let resource = match self.types.kind(stripped) {
-                TyKind::Named(id) => self.decls.resource(self.ctx, id),
-                _ => None,
-            };
+            let resource = self.resource_owner(stripped);
             let class = self.resolve_class_inst(s.inst, stripped, byte_offset)?;
             let disposer = class.and_then(|id| self.disposal_template(id));
             if name == "__perry_using_check__" {
@@ -295,8 +292,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
 
         if let Some(args) = call.args.plain()
-            && let TyKind::Named(id) = self.types.kind(stripped)
-            && let Some(owner) = self.decls.resource(self.ctx, id)
+            && let Some(owner) = self.resource_owner(stripped)
         {
             self.eval_args(s, args)?;
             if let Some(member) = self

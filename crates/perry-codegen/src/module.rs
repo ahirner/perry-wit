@@ -159,13 +159,18 @@ pub(crate) struct ModuleState<'e> {
     pub(crate) uses_fs: bool,
     /// Whether the module reads `stream<u8>` handles that receive callback events and close with the task.
     pub(crate) uses_streams: bool,
+    /// Whether the module lowers `ReadableStream<Uint8Array>` into outbound `stream<u8>` handles.
+    pub(crate) uses_outbound_streams: bool,
+    /// Whether the module lifts `future<T>` handles into guest `Promise<T>` values.
+    pub(crate) uses_future_readers: bool,
+    /// Whether the module lowers guest `Promise<T>` values into outbound `future<T>` handles.
+    pub(crate) uses_future_writers: bool,
+    pub(crate) future_readers: Vec<boundary::FutureSpec>,
+    pub(crate) future_writers: Vec<boundary::FutureSpec>,
     /// Whether the module calls `fetch`, routing callback events and closing handles with the task.
     pub(crate) uses_fetch: bool,
     /// `json()` of a body: events also settle the bodies read to their end.
     pub(crate) uses_json_bodies: bool,
-    /// Serving `wasi:http/handler`: events advance the exchange, and the export keeps
-    /// running after `task.return` until the response body is written.
-    pub(crate) uses_http_server: bool,
     /// Whether a JSON value can be a BigInt: some function boxes or throws one. Without one,
     /// the JSON operators import their variants without BigInt support.
     pub(crate) bigint_values: bool,
@@ -327,9 +332,13 @@ pub(crate) fn lower(
         reports_rejection: false,
         uses_fs: false,
         uses_streams: false,
+        uses_outbound_streams: false,
+        uses_future_readers: false,
+        uses_future_writers: false,
+        future_readers: Vec::new(),
+        future_writers: Vec::new(),
         uses_fetch: false,
         uses_json_bodies: false,
-        uses_http_server: false,
         bigint_values: false,
         error_views: perry_mir::error_views(ctx, root),
         layout_descriptors: HashMap::new(),
@@ -420,11 +429,12 @@ pub(crate) fn lower(
             },
         );
     }
-    if !state.async_functions.is_empty() {
-        async_split::resume(ctx, &mut state);
-    }
     if let Exports::Canonical { exports, .. } = exports {
         bind_exports(ctx, &mut state, &lowered_functions, exports)?;
+    }
+    boundary::emit_futures(ctx, &mut state)?;
+    if !state.async_functions.is_empty() {
+        async_split::resume(ctx, &mut state);
     }
     if matches!(exports, Exports::RawChecked) {
         memory::export_checks(ctx, &mut state);
@@ -496,11 +506,83 @@ fn bind_exports(
         state.uses_io = true;
     }
     if exports.iter().any(|e| {
-        e.params
-            .iter()
-            .any(|p| matches!(p.ty.kind, boundary::AbiKind::ByteStream))
+        e.params.iter().any(|p| p.ty.has_stream())
+            || e.result
+                .as_deref()
+                .is_some_and(boundary::AbiType::has_stream)
+    }) || state.future_readers.iter().any(|s| {
+        s.payload
+            .as_deref()
+            .is_some_and(boundary::AbiType::has_stream)
+    }) || state.future_writers.iter().any(|s| {
+        s.payload
+            .as_deref()
+            .is_some_and(boundary::AbiType::has_stream)
     }) {
         state.uses_streams = true;
+    }
+    if exports.iter().any(|e| {
+        e.result
+            .as_deref()
+            .is_some_and(boundary::AbiType::has_stream)
+    }) || state.future_writers.iter().any(|s| {
+        s.payload
+            .as_deref()
+            .is_some_and(boundary::AbiType::has_stream)
+    }) {
+        state.uses_outbound_streams = true;
+    }
+    if exports
+        .iter()
+        .any(|e| e.params.iter().any(|p| p.ty.has_future()))
+        || state.future_readers.iter().any(|s| {
+            s.payload
+                .as_deref()
+                .is_some_and(boundary::AbiType::has_future)
+        })
+    {
+        state.uses_future_readers = true;
+    }
+    if exports.iter().any(|e| {
+        e.result
+            .as_deref()
+            .is_some_and(boundary::AbiType::has_future)
+    }) || state.future_writers.iter().any(|s| {
+        s.payload
+            .as_deref()
+            .is_some_and(boundary::AbiType::has_future)
+    }) {
+        state.uses_future_writers = true;
+    }
+    let sync_future_or_stream = exports
+        .iter()
+        .find(|e| {
+            !e.is_async()
+                && (e.params.iter().any(|p| p.ty.has_future())
+                    || e.result
+                        .as_deref()
+                        .is_some_and(|ty| ty.has_future() || ty.has_stream()))
+        })
+        .or_else(|| {
+            (exports.iter().all(|e| !e.is_async())
+                && (state.uses_future_readers
+                    || state.uses_future_writers
+                    || state.uses_outbound_streams))
+                .then(|| exports.first())
+                .flatten()
+        });
+    if let Some(export) = sync_future_or_stream {
+        return Err(diag!(
+            codes::ASYNC_MISMATCH,
+            "WIT futures and outbound streams require async exports: WASI P3 transfers outlive synchronous post-return, but {} is a synchronous export",
+            export.core_name
+        )
+        .with_optional_span(
+            lowered_functions
+                .get(&export.function)
+                .and_then(|function| perry_mir::source_span(ctx, &function.mir)),
+        )
+        .with_help("Declare the WIT export async."));
     }
     let initialization = state
         .program_facts

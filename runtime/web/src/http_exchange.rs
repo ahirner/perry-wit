@@ -29,20 +29,16 @@ macro_rules! endpoints {
     ($($name:ident: $signature:ident($($arg:ident: $ty:ty),*) $(-> $result:ty)?
         = $prefix:literal $direction:ident $method:literal;)*) => {
         pub(crate) trait Endpoint {
-            const OUTGOING_REQUEST: bool;
             $(const $name: $signature;)*
         }
-        endpoints!(@policy Request, true, "request", "response";
-            $($name: $signature($($arg: $ty),*) $(-> $result)? = $prefix $direction $method;)*);
-        endpoints!(@policy Response, false, "response", "request";
+        endpoints!(@policy Request, "request", "response";
             $($name: $signature($($arg: $ty),*) $(-> $result)? = $prefix $direction $method;)*);
     };
-    (@policy $policy:ident, $request:literal, $outgoing:literal, $incoming:literal;
+    (@policy $policy:ident, $outgoing:literal, $incoming:literal;
         $($name:ident: $signature:ident($($arg:ident: $ty:ty),*) $(-> $result:ty)?
             = $prefix:literal $direction:ident $method:literal;)*) => {
         pub(crate) struct $policy;
         impl Endpoint for $policy {
-            const OUTGOING_REQUEST: bool = $request;
             $(const $name: $signature = {
                 perry_rt_sys::wasm_imports! { "wasi:http/types@0.3.0";
                     #[link_name = concat!($prefix, endpoints!(@direction $direction, $outgoing, $incoming), $method)]
@@ -297,15 +293,9 @@ impl<E: Endpoint> Exchange<E> {
     }
 
     pub(crate) fn close(&mut self) {
-        if E::OUTGOING_REQUEST {
-            self.cancel_writes();
-            self.end.cancel(E::END_CANCEL, E::END_DROP);
-            self.outcome.cancel(E::OUTCOME_CANCEL, E::OUTCOME_DROP);
-        } else {
-            self.outcome.cancel(E::OUTCOME_CANCEL, E::OUTCOME_DROP);
-            self.end.cancel(E::END_CANCEL, E::END_DROP);
-            self.cancel_writes();
-        }
+        self.cancel_writes();
+        self.end.cancel(E::END_CANCEL, E::END_DROP);
+        self.outcome.cancel(E::OUTCOME_CANCEL, E::OUTCOME_DROP);
         self.transmit.cancel(E::TRANSMIT_CANCEL, E::TRANSMIT_DROP);
     }
 }

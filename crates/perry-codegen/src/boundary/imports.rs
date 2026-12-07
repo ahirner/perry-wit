@@ -43,9 +43,18 @@ impl FunctionLowering<'_, '_> {
         } else {
             self.publish_roots(ctx, &references)?
         };
-        self.begin_resources(
+        let has_resources = import.params.iter().any(|field| field.ty.has_resources());
+        let has_streams = import.params.iter().any(|field| field.ty.has_stream());
+        let has_futures = import.params.iter().any(|field| field.ty.has_future());
+        let can_fail = has_resources || has_streams;
+        if has_futures && can_fail {
+            self.state.uses_future_writers = true;
+        }
+        self.begin_boundary(
             ctx,
-            import.params.iter().any(|field| field.ty.has_resources()),
+            has_resources,
+            has_streams,
+            has_futures && can_fail,
             Some(mark),
         )?;
         self.canonical_borrows = true;
@@ -100,8 +109,8 @@ impl FunctionLowering<'_, '_> {
             self.store(ctx, MemKind::I32, transfer, transfer::OWNERS, owners);
             self.store(ctx, MemKind::I32, transfer, transfer::KIND, kind);
             let scope = self
-                .resource_scope
-                .map(|(scope, _)| scope)
+                .boundary_tx
+                .scope
                 .unwrap_or_else(|| self.i32_const(ctx, 0));
             self.store(ctx, MemKind::I32, transfer, transfer::SCOPE, scope);
             self.publish_root(ctx, transfer);
@@ -126,7 +135,7 @@ impl FunctionLowering<'_, '_> {
                 b.host(ctx, ValueHost::Foreign(foreign, WasmType::I32), args)
             });
             self.canonical_borrows = false;
-            self.resource_scope = None;
+            self.boundary_tx = crate::function::BoundaryRollback::default();
             let ty = perry_mir::TransferType::get(ctx).into();
             let promise = self.new_promise(ctx, ty)?;
             let mask = self.i32_const(ctx, 15);
@@ -253,7 +262,7 @@ impl FunctionLowering<'_, '_> {
         Ok(())
     }
 
-    fn discard_canonical(
+    pub(super) fn discard_canonical(
         &mut self,
         ctx: &mut Context,
         abi: &AbiType,
@@ -291,7 +300,13 @@ impl FunctionLowering<'_, '_> {
                 self.discard_resource(ctx, *key, handle);
             }
             AbiKind::ByteStream => {
-                bail_unsupported!("resource-bearing async imports need an ownership binding")
+                let handle = self.load(ctx, MemKind::I32, area, offset);
+                self.runtime_void(ctx, Runtime::WebReadableDrop, vec![handle]);
+            }
+            AbiKind::Future { anchor, .. } => {
+                let handle = self.load(ctx, MemKind::I32, area, offset);
+                let drop = EffectHost::Foreign(anchor.drop_readable_builtin());
+                self.preserving_task(ctx, |b, ctx| b.host_void(ctx, drop, vec![handle]));
             }
             _ => {}
         }

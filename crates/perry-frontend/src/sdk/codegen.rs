@@ -26,6 +26,7 @@ fn type_to_ts(names: &TsNames<'_>, input: Input) -> String {
             Contract::Resource { id, .. } => names.name(id).unwrap_or_else(|| "unknown".into()),
             Contract::Bytes => "Uint8Array".into(),
             Contract::ByteStream => "ReadableStream<Uint8Array>".into(),
+            Contract::Future(ty) => format!("Promise<{}>", ty.unwrap_or_else(|| "void".into())),
             Contract::List(ty) => format!("Array<{ty}>"),
             Contract::Option(ty) => format!("{ty} | null"),
             Contract::Result { ok, err } => {
@@ -109,12 +110,21 @@ fn export_result_types(names: &TsNames<'_>, function: &Function) -> Vec<String> 
     types
 }
 
-fn export_return_ts(names: &TsNames<'_>, func: &Function) -> String {
-    let ret_ty = export_result_types(names, func).join(" | ");
-    if func.kind.is_async() {
-        format!("Promise<{ret_ty}>")
+fn wrap_async_return(result: &str) -> String {
+    if result.starts_with("Promise<") && result.ends_with('>') {
+        result.to_owned()
     } else {
-        ret_ty
+        format!("Promise<{result}>")
+    }
+}
+
+fn export_return_ts(names: &TsNames<'_>, func: &Function) -> String {
+    let types = export_result_types(names, func);
+    if func.kind.is_async() {
+        let wrapped: Vec<String> = types.iter().map(|t| wrap_async_return(t)).collect();
+        wrapped.join(" | ")
+    } else {
+        types.join(" | ")
     }
 }
 
@@ -130,9 +140,14 @@ fn implementation_signature(
             emit_params(&mut signature, names, function);
             signature.push_str(") => ");
             if allow_promise {
-                let _ = write!(signature, "({result}) | Promise<{result}>");
+                let promised = wrap_async_return(&result);
+                if promised == result {
+                    signature.push_str(&result);
+                } else {
+                    let _ = write!(signature, "({result}) | {promised}");
+                }
             } else if function.kind.is_async() {
-                let _ = write!(signature, "Promise<{result}>");
+                signature.push_str(&wrap_async_return(&result));
             } else {
                 signature.push_str(&result);
             }
@@ -153,13 +168,13 @@ fn wit_result_to_ts(names: &TsNames<'_>, func: &Function) -> String {
         Some(ty) => type_to_ts(names, Input::Reference(*ty)),
     };
     if func.kind.is_async() {
-        format!("Promise<{result}>")
+        wrap_async_return(&result)
     } else {
         result
     }
 }
 
-const SUPPORT_TYPES: &str = "/** Outbound byte lists accept UTF-8 text; inbound values remain Uint8Array. */\ndeclare const __witResourceBrand: unique symbol;\nexport interface WitResource { readonly [__witResourceBrand]: true; }\nexport type WitInput<T> = T extends WitResource ? T : T extends Uint8Array ? string | Uint8Array : T extends object ? { [K in keyof T]: WitInput<T[K]> } : T;\nexport type u8 = number;\nexport type s8 = number;\nexport type u16 = number;\nexport type s16 = number;\nexport type u32 = number;\nexport type s32 = number;\nexport type u64 = bigint;\nexport type s64 = bigint;\n\n";
+const SUPPORT_TYPES: &str = "/** Outbound byte lists accept UTF-8 text; inbound values remain Uint8Array. */\ndeclare const __witResourceBrand: unique symbol;\nexport interface WitResource { readonly [__witResourceBrand]: true; }\nexport type WitInput<T> = T extends WitResource ? T : T extends Uint8Array ? string | Uint8Array : T extends ReadableStream<Uint8Array> ? T : T extends Promise<infer U> ? Promise<WitInput<U>> : T extends object ? { [K in keyof T]: WitInput<T[K]> } : T;\nexport type u8 = number;\nexport type s8 = number;\nexport type u16 = number;\nexport type s16 = number;\nexport type u32 = number;\nexport type s32 = number;\nexport type u64 = bigint;\nexport type s64 = bigint;\n\n";
 
 fn world_type_declarations(names: &TsNames<'_>) -> String {
     let mut out = String::new();
@@ -372,7 +387,9 @@ fn emit_type_def(names: &TsNames<'_>, type_id: wit_parser::TypeId, out: &mut Str
         | TypeDefKind::Option(_)
         | TypeDefKind::Tuple(_)
         | TypeDefKind::Flags(_)
-        | TypeDefKind::Result(_) => {
+        | TypeDefKind::Result(_)
+        | TypeDefKind::Future(_)
+        | TypeDefKind::Stream(_) => {
             let value = type_to_ts(names, Input::Definition(type_id));
             if matches!(td.kind, TypeDefKind::Record(_) | TypeDefKind::Flags(_)) {
                 let _ = write!(out, "export interface {type_name} {value}\n\n");

@@ -2,7 +2,6 @@
 
 mod abi;
 mod bind;
-mod http;
 mod imports;
 mod resources;
 
@@ -112,6 +111,55 @@ fn compile_world(
     compile_sources(source, file_name, &modules, resolve, world, options)
 }
 
+const HTTP_HANDLER_WORLD: &str = "package perry:compiler-http;
+world handler {
+  include wasi:cli/imports@0.3.0;
+  import wasi:http/types@0.3.0;
+  export wasi:http/handler@0.3.0;
+}";
+
+const HTTP_HANDLER_ADAPTER: &str = include_str!("http_handler.ts");
+
+fn is_http_handler_world(resolve: &wit_parser::Resolve, world: wit_parser::WorldId) -> bool {
+    let world = &resolve.worlds[world];
+    world.name == "handler"
+        && world.package.is_some_and(|package| {
+            let name = &resolve.packages[package].name;
+            name.namespace == "perry" && name.name == "http-handler"
+        })
+}
+
+fn normalize_virtual_path(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    normalized.push(component);
+                }
+            }
+            other => normalized.push(other),
+        }
+    }
+    normalized
+}
+
+fn escape_js_string(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
 pub(crate) fn compile_sources(
     source: &str,
     identity: &str,
@@ -122,12 +170,77 @@ pub(crate) fn compile_sources(
 ) -> Result<Compiled> {
     audit::audit_no_llvm(include_str!("../../Cargo.lock"))
         .map_err(|err| err.with_internal_context("LLVM audit verification failed"))?;
-    if http::is_handler_world(resolve, world) {
-        return http::compile(source, identity, modules, resolve, world, options);
+    if is_http_handler_world(resolve, world) {
+        let (native_resolve, package) =
+            component::wit::resolve_embedded_source("perry-http-handler.wit", HTTP_HANDLER_WORLD)?;
+        let native_world = native_resolve
+            .select_world(&[package], Some("handler"))
+            .map_err(|err| {
+                crate::Diagnostic::internal_from("selecting embedded handler world", err.as_ref())
+            })?;
+        let user_path = normalize_virtual_path(Path::new(identity));
+        let user_identity = user_path.to_string_lossy().into_owned();
+        let file_name = user_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("handler.ts");
+        let parent = user_path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty());
+        let mut merged = BTreeMap::new();
+        for (key, value) in modules {
+            let normalized = normalize_virtual_path(Path::new(key))
+                .to_string_lossy()
+                .into_owned();
+            merged.insert(normalized, value.clone());
+        }
+        merged.insert(user_identity.clone(), source.to_owned());
+        let mut adapter_index = 0usize;
+        let adapter_path = loop {
+            let candidate = if adapter_index == 0 {
+                "__perry_http_handler.ts".to_owned()
+            } else {
+                format!("__perry_http_handler_{adapter_index}.ts")
+            };
+            let full = parent
+                .map(|dir| dir.join(&candidate))
+                .unwrap_or_else(|| PathBuf::from(&candidate));
+            let key = full.to_string_lossy();
+            if key != user_identity && !merged.contains_key(key.as_ref()) {
+                break full;
+            }
+            adapter_index += 1;
+        };
+        let specifier = escape_js_string(&format!("./{file_name}"));
+        let adapter = HTTP_HANDLER_ADAPTER.replace("__PERRY_HTTP_ENTRY__", &specifier);
+        return compile_resolved(
+            &adapter,
+            &adapter_path.to_string_lossy(),
+            &merged,
+            &native_resolve,
+            native_world,
+            Some((resolve, world)),
+            options,
+        );
     }
+    compile_resolved(source, identity, modules, resolve, world, None, options)
+}
+
+fn compile_resolved(
+    source: &str,
+    identity: &str,
+    modules: &BTreeMap<String, String>,
+    resolve: &wit_parser::Resolve,
+    world: wit_parser::WorldId,
+    extra_types: Option<(&wit_parser::Resolve, wit_parser::WorldId)>,
+    options: WorldOptions,
+) -> Result<Compiled> {
     let ctx = &mut Context::new();
-    let mut layouts = abi::Layouts::new(resolve)?;
+    let mut layouts = abi::Layouts::for_world(resolve, world)?;
     let (mut foreign, mut bindings) = imports::bindings(&mut layouts, world);
+    if let Some((types_resolve, types_world)) = extra_types {
+        foreign.merge_types_from(types_resolve, types_world);
+    }
     let resources = resources::definitions(resolve, world, &mut foreign, &mut bindings)?;
     let perry_frontend::LoweredProgram {
         module: mir,

@@ -21,6 +21,17 @@ impl CallOrigin<'_> {
 }
 
 impl<'h, 'a> Solver<'h, 'a> {
+    pub(super) fn resource_owner(&self, ty: Ty) -> Option<u32> {
+        match self.types.kind(ty) {
+            TyKind::Named(id) => self.decls.resource(self.ctx, id),
+            TyKind::WitCarrier(handle) => {
+                perry_mir::typed::<perry_mir::ResourceType>(self.ctx, handle)
+                    .map(|r| r.deref(self.ctx).key())
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn eval_args(&mut self, s: &mut EvalState<'h>, args: &'h [Expr]) -> Result<Vec<Ty>> {
         args.iter().map(|a| self.eval_expr(s, a)).collect()
     }
@@ -453,7 +464,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.types.promise(value)
                     });
                 }
-                Some(Imported::Path(op, _) | Imported::Service(op)) => {
+                Some(Imported::Path(op, _)) => {
                     return Ok(builtins::signature_result(
                         self.ctx,
                         self.types,
@@ -487,9 +498,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             Some((object, key @ hir_compat::MemberKey::Computed(index, offset))) => {
                 let receiver = self.eval_object(s, object, key)?;
+                let (stripped, _) = self.types.strip_nullish(receiver);
                 if let Some(args) = call.args.plain()
-                    && let TyKind::Named(name) = self.types.kind(receiver)
-                    && let Some(owner) = self.decls.resource(self.ctx, name)
+                    && let Some(owner) = self.resource_owner(stripped)
                     && let Some(member) = self
                         .index
                         .expressions
@@ -500,9 +511,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.record_site(s.inst, expr, SiteResolution::ResourceCall(member));
                     return Ok(Ty::VOID);
                 }
-                if let TyKind::Named(id) = self.types.kind(receiver)
-                    && self.decls.resource(self.ctx, id).is_some()
-                {
+                if self.resource_owner(stripped).is_some() {
                     return Err(self.annotate_expr_error(s, Diagnostic::unsupported("computed method or element calls on WIT resources require a declared member"), offset));
                 }
                 if matches!(index, Expr::WellKnownSymbol("iterator"))

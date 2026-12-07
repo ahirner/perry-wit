@@ -9,7 +9,9 @@
 use crate::{host, region::current};
 use core::ptr;
 
-pub(crate) use crate::layout::promise::{COMBINATOR_KIND, FULFILLED, REJECTED, STATUS, VALUE};
+pub(crate) use crate::layout::promise::{
+    COMBINATOR_KIND, FULFILLED, FUTURE_WRITER_KIND, REJECTED, STATUS, VALUE,
+};
 
 pub(crate) const PENDING: u32 = 0;
 
@@ -88,6 +90,11 @@ pub(crate) unsafe fn has_reference_value(promise: *mut u8) -> bool {
     unsafe { (*(promise as *const Promise)).references }
 }
 
+/// Whether `promise` currently has any registered observers waiting on it.
+pub(crate) unsafe fn has_waiters(promise: *mut u8) -> bool {
+    !promise.is_null() && unsafe { !(*(promise as *const Promise)).waiters.is_null() }
+}
+
 /// `promise` made pending again if it settled and nothing waits on it, otherwise a new
 /// promise. A leased operation (`perry_codegen::lease`) passes its previous promise, which no
 /// code can observe any more.
@@ -139,9 +146,13 @@ fn settle(promise: *mut u8, state: u32, status: i32, value: u64) {
         while !observer.is_null() {
             let next = (*observer).promise_next;
             let frame = (*observer).frame;
-            if *frame.cast::<u32>() == COMBINATOR_KIND {
+            let kind = *frame.cast::<u32>();
+            if kind == COMBINATOR_KIND {
                 unlink(observer);
                 accept_completion(&mut *frame.cast::<Combinator>(), promise);
+            } else if kind == FUTURE_WRITER_KIND {
+                unlink(observer);
+                crate::future::wake_writer(frame);
             }
             observer = next;
         }
@@ -445,7 +456,20 @@ unsafe fn unlink(observer: *mut Observer) {
             promise_next,
             tail = (*promise).waiters_tail
         );
-        current().observers.remove(observer);
+        if *(*observer).frame.cast::<u32>() != FUTURE_WRITER_KIND {
+            current().observers.remove(observer);
+        }
+    }
+}
+
+/// Detach an external (non-task-list) observer such as a [FutureWrite] from its promise.
+pub(crate) unsafe fn unlink_external(storage: *mut u8) {
+    let observer = storage.cast::<Observer>();
+    unsafe {
+        if !(*observer).promise.is_null() {
+            unlink(observer);
+            (*observer).promise = ptr::null_mut();
+        }
     }
 }
 
@@ -476,10 +500,15 @@ pub(crate) extern "C" fn perry_promise_wait(promise: *mut u8, frame: *mut u8, st
             (*(*promise).waiters_tail).promise_next = observer;
         }
         (*promise).waiters_tail = observer;
-        current().observers.insert(observer);
-        // Combinators count settlements synchronously; generated frames share the signal,
-        // which the first waiter arms.
-        if *frame.cast::<u32>() != COMBINATOR_KIND
+        let kind = *frame.cast::<u32>();
+        if kind != FUTURE_WRITER_KIND {
+            current().observers.insert(observer);
+        }
+        // Combinators and future writers handle settlement synchronously without sharing
+        // the promise's task-local signal; generated frames share the signal, which the
+        // first waiter arms.
+        if kind != COMBINATOR_KIND
+            && kind != FUTURE_WRITER_KIND
             && (*promise).signal.state == SignalState::Dormant
         {
             (*promise).signal.arm();
@@ -548,7 +577,8 @@ pub(crate) fn prepare_cancellation() {
             let mut changed = false;
             current().observers.visit(|observer| {
                 let frame = (*observer).frame;
-                if *frame.cast::<u32>() != COMBINATOR_KIND {
+                let kind = *frame.cast::<u32>();
+                if kind != COMBINATOR_KIND && kind != FUTURE_WRITER_KIND {
                     // The generated frame's result promise is the third Wasm32 word.
                     #[cfg(target_arch = "wasm32")]
                     let result = *frame

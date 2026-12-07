@@ -181,6 +181,7 @@ pub mod promise {
     pub const FULFILLED: u32 = 1;
     pub const REJECTED: u32 = 2;
     pub const COMBINATOR_KIND: u32 = u32::MAX;
+    pub const FUTURE_WRITER_KIND: u32 = u32::MAX - 1;
 }
 
 pub mod exception {
@@ -317,6 +318,27 @@ pub mod foreign {
     pub const RETURNED: u32 = 12;
     pub const SCOPE: u32 = 16;
     pub const SIZE: u32 = 20;
+}
+
+pub mod future_read {
+    pub const HANDLE: u32 = 0;
+    pub const KIND: u32 = 4;
+    pub const PROMISE: u32 = 8;
+    pub const AREA: u32 = 12;
+}
+
+pub mod future_write {
+    pub const KIND_TAG: u32 = 0;
+    pub const WRITER_ID: u32 = 4;
+    pub const STATE: u32 = 8;
+    pub const WRITABLE: u32 = 12;
+    pub const READABLE: u32 = 16;
+    pub const PROMISE: u32 = 20;
+    pub const AREA: u32 = 24;
+    pub const OWNERS: u32 = 28;
+    pub const WAITING_PROMISE: u32 = 0;
+    pub const WRITING: u32 = 1;
+    pub const DROPPED: u32 = 2;
 }
 
 pub mod roots {

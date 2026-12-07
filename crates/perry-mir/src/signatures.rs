@@ -1,9 +1,8 @@
 //! Canonical result types and their accepted IR types, shared by signatures and projections.
 use crate::types::{
-    AbortType, ArrayType, BytesType, DateType, ExceptionType, HeadersType, IncomingType,
-    InstantType, JsonType, OptionalType, PlainDateTimeType, PlainDateType, PromiseType,
-    ReadResultType, ReadableType, ReaderType, RequestType, ResponseType, StatsType, StringType,
-    WritableType, WriterType,
+    AbortType, ArrayType, BytesType, DateType, ExceptionType, HeadersType, InstantType, JsonType,
+    OptionalType, PlainDateTimeType, PlainDateType, PromiseType, ReadResultType, ReadableType,
+    ReaderType, RequestType, ResponseType, StatsType, StringType, WritableType, WriterType,
 };
 use pliron::{
     builtin::types::{FP64Type, IntegerType, Signedness},
@@ -128,7 +127,6 @@ type_kinds! {
         accepts ty == Ty::Reader.get(ctx) || ty == Ty::ByobReader.get(ctx);
     ReadResult = ReadResultType::get(ctx).into();
     PromiseReadResult = PromiseType::get(ctx, Ty::ReadResult.get(ctx)).into();
-    Incoming = IncomingType::get(ctx).into();
     Abort = AbortType::get(ctx).into();
     Instant = InstantType::get(ctx).into();
     PlainDate = PlainDateType::get(ctx).into();

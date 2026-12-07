@@ -17,8 +17,7 @@ use perry_abi::layout::{array as layout, string as strings};
 use perry_contract::types::{Integer, Scalar};
 use perry_mir::{ArrayType, RecordType};
 use perry_wit_diagnostics::{
-    Result, bail_diag, bail_internal, bail_unsupported, codes, diag, ensure_diag, ensure_internal,
-    internal,
+    Result, bail_diag, bail_internal, codes, diag, ensure_diag, ensure_internal, internal,
 };
 use pliron::{
     builtin::{
@@ -42,6 +41,7 @@ use wit_parser::abi::{WasmSignature, WasmType};
 mod canonical;
 mod exports;
 mod flags;
+mod futures;
 mod imports;
 mod integers;
 mod parameters;
@@ -52,6 +52,11 @@ mod sums;
 use canonical::Canonical;
 pub(super) use exports::export;
 pub use flags::AbiFlags;
+pub use futures::FutureAnchor;
+pub(crate) use futures::FutureSpec;
+pub(super) use futures::{
+    READ_CLOSE, READ_EVENT, WRITE_CLOSE, WRITE_EVENT, WRITE_ROLLBACK, emit_futures,
+};
 pub(super) use resources::emit_drain;
 pub(super) use scopes::Scope;
 use sums::BoundaryValue;
@@ -82,6 +87,11 @@ pub enum AbiKind {
     Sum(SumLayout),
     /// `stream<u8>`: the readable end's handle, a `ReadableStream<Uint8Array>` in TypeScript.
     ByteStream,
+    /// `future<T>`: the readable end's handle, a `Promise<T>` in TypeScript.
+    Future {
+        payload: Option<Arc<AbiType>>,
+        anchor: FutureAnchor,
+    },
     Resource {
         key: u32,
         owned: bool,
@@ -202,8 +212,6 @@ pub enum ExportKind {
 pub enum AsyncCompletion {
     Function,
     Command,
-    /// A rejected task supplies its diagnostic text to this nested WIT case.
-    RejectionText(&'static [&'static str]),
 }
 
 /// One component export bound to a TypeScript function.
@@ -236,13 +244,7 @@ impl Export {
 
     pub(crate) fn exception_result(&self) -> Option<&AbiType> {
         let result = self.result.as_deref()?;
-        match self.kind {
-            ExportKind::Async {
-                completion: AsyncCompletion::RejectionText(_),
-                ..
-            } => Some(result),
-            _ => result.accepts_exception().then_some(result),
-        }
+        result.accepts_exception().then_some(result)
     }
 
     pub fn is_command(&self) -> bool {
@@ -349,13 +351,47 @@ fn scalar_memory(scalar: Scalar) -> MemKind {
     }
 }
 
+impl AbiType {
+    pub(crate) fn has_stream(&self) -> bool {
+        match &self.kind {
+            AbiKind::ByteStream => true,
+            AbiKind::List(value) => value.has_stream(),
+            AbiKind::Record(record) => record.fields.iter().any(|(_, ty)| ty.ty.has_stream()),
+            AbiKind::Sum(sum) => sum
+                .cases()
+                .any(|(_, ty)| ty.is_some_and(|field| field.ty.has_stream())),
+            AbiKind::Future { payload, .. } => payload.as_deref().is_some_and(Self::has_stream),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn has_future(&self) -> bool {
+        match &self.kind {
+            AbiKind::Future { .. } => true,
+            AbiKind::List(value) => value.has_future(),
+            AbiKind::Record(record) => record.fields.iter().any(|(_, ty)| ty.ty.has_future()),
+            AbiKind::Sum(sum) => sum
+                .cases()
+                .any(|(_, ty)| ty.is_some_and(|field| field.ty.has_future())),
+            _ => false,
+        }
+    }
+}
+
 impl FunctionLowering<'_, '_> {
-    pub(super) fn close_web_handles(&mut self, ctx: &mut Context, include_serve: bool) {
+    pub(super) fn close_web_handles(&mut self, ctx: &mut Context, cancel_outbound: bool) {
+        if self.state.uses_future_readers {
+            let call = CallOp::new(ctx, READ_CLOSE, vec![], vec![]).get_operation();
+            self.insert(ctx, call);
+        }
+        if cancel_outbound && self.state.uses_future_writers {
+            let call = CallOp::new(ctx, WRITE_CLOSE, vec![], vec![]).get_operation();
+            self.insert(ctx, call);
+        }
+        if cancel_outbound && self.state.uses_outbound_streams {
+            self.runtime_void(ctx, Runtime::WebStreamWriteClose, vec![]);
+        }
         for (used, function) in [
-            (
-                include_serve && self.state.uses_http_server,
-                Runtime::WebServeClose,
-            ),
             (self.state.uses_fetch, Runtime::WebFetchClose),
             (self.state.uses_streams, Runtime::WebStreamsClose),
         ] {
@@ -467,6 +503,10 @@ impl FunctionLowering<'_, '_> {
             AbiKind::ByteStream => {
                 let handle = source.read(self, ctx, MemKind::I32, 0)?;
                 self.lift_stream(ctx, mir_ty, handle)
+            }
+            AbiKind::Future { payload, anchor } => {
+                let handle = source.read(self, ctx, MemKind::I32, 0)?;
+                self.lift_future(ctx, payload, anchor, mir_ty, handle)
             }
             AbiKind::Record(record) => {
                 let layout = self.state.record_layouts.boundary_record(ctx, mir_ty)?;
@@ -702,7 +742,21 @@ impl FunctionLowering<'_, '_> {
         };
         match &ty.kind {
             AbiKind::ByteStream => {
-                bail_unsupported!("returning a stream<u8> is not supported yet")
+                ensure_diag!(
+                    mir_ty.deref(ctx).is::<perry_mir::ReadableType>(),
+                    codes::CONTRACT_MISMATCH,
+                    "WIT stream<u8> needs a TypeScript ReadableStream<Uint8Array>"
+                );
+                self.state.uses_streams = true;
+                self.state.uses_outbound_streams = true;
+                let value = value.scalar()?;
+                let handle = self.runtime(ctx, Runtime::WebReadableLower, vec![value]);
+                self.resource_status(ctx);
+                target.write(self, ctx, MemKind::I32, 0, handle);
+            }
+            AbiKind::Future { payload, anchor } => {
+                let handle = self.lower_future(ctx, payload, anchor, mir_ty, value.scalar()?)?;
+                target.write(self, ctx, MemKind::I32, 0, handle);
             }
             AbiKind::String | AbiKind::List(_) => {
                 let value = value.scalar()?;

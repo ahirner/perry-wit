@@ -137,9 +137,6 @@ value_types! {
         /// An `AbortController` and its `AbortSignal` (one object): aborting rejects the timers that
         /// watch it.
         Abort "AbortController" => AbortType("perry.abort", ["AbortController","AbortSignal"]);
-        /// An HTTP request a handler serves (`wasi:http/handler`): its parts, its body and the
-        /// response being built.
-        Incoming "IncomingRequest" => IncomingType("perry.incoming", ["__PerryIncoming"]);
         /// A caught exception (`catch (e)`): an `Error` object or a boxed thrown value.
         Exception "Error" => ExceptionType("perry.exception", ["Error","TypeError","RangeError","ReferenceError","SyntaxError"]) => EXCEPTION;
         /// A `TextEncoder`: stateless, so every instance is the same static UTF-8 encoder.

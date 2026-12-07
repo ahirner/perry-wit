@@ -13,6 +13,7 @@ pub(crate) const DROPPED: u32 = 1;
 /// Callback events.
 pub(crate) const EVENT_STREAM_WRITE: u32 = 3;
 pub(crate) const EVENT_FUTURE_READ: u32 = 4;
+pub(crate) const EVENT_FUTURE_WRITE: u32 = 5;
 /// Subtask state after its function returned.
 pub(crate) const SUBTASK_RETURNED: u32 = 2;
 

@@ -673,20 +673,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Some(Imported::Writable) => {
                     bail_unsupported!("Writable is a class; only Writable.toWeb is supported")
                 }
-                Some(Imported::Service(intrinsic)) => {
-                    let mut operands = Vec::with_capacity(args.len());
-                    for arg in args {
-                        let value = self.expression(ctx, arg)?;
-                        operands.push(self.defined(ctx, value)?);
-                    }
-                    return Ok(Some(match self.call_intrinsic(ctx, intrinsic, operands) {
-                        Some(value) => value,
-                        None => {
-                            let number = FP64Type::get(ctx).into();
-                            self.emit_value(UndefinedOp::new(ctx, number), ctx)
-                        }
-                    }));
-                }
                 Some(Imported::WriteFile) => return self.write_file(ctx, args).map(Some),
                 Some(Imported::Path(op, label)) => {
                     let path = self.fs_path(ctx, args)?;
@@ -822,6 +808,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
         use crate::source::StaticMethod::*;
+        let expected_settled = expected.and_then(|ty| {
+            perry_mir::typed::<PromiseType>(ctx, present_type(ctx, ty))
+                .map(|p| p.deref(ctx).value())
+        });
         match method {
             PerformanceNow => {
                 for arg in args {
@@ -830,7 +820,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Ok(self.intrinsic(ctx, Intrinsic::PerformanceNow, vec![]))
             }
             Resolve if args.is_empty() => {
-                let undef = self.emit_value(UndefinedOp::new(ctx, FP64Type::get(ctx).into()), ctx);
+                let target = expected_settled.unwrap_or_else(|| FP64Type::get(ctx).into());
+                let undef = self.absent_literal(ctx, false, Some(target))?;
                 Ok(self.emit_value(PromiseResolvedOp::new(ctx, undef), ctx))
             }
             Resolve | Reject => {
@@ -842,21 +833,22 @@ impl<'s> FunctionBuilder<'s, '_> {
                     };
                     bail_unsupported!("Promise.{name} is not supported yet")
                 };
-                let value = self.expression(ctx, value)?;
-                // A value resolved where a `Promise<U>` is wanted settles as a `U`.
-                let settled = expected
-                    .and_then(|ty| perry_mir::typed::<PromiseType>(ctx, present_type(ctx, ty)))
-                    .map(|promise| promise.deref(ctx).value())
-                    .filter(|_| {
-                        !(present_type(ctx, value.get_type(ctx)).deref(ctx)).is::<PromiseType>()
-                    });
-                if let (Resolve, Some(settled)) = (method, settled) {
-                    let value = self.fit(ctx, value, settled)?;
-                    Ok(self.emit_value(PromiseResolvedOp::new(ctx, value), ctx))
-                } else if matches!(method, Resolve) {
+                if matches!(method, Resolve) {
+                    let value = self.expression_with(ctx, value, expected_settled)?;
+                    let value = match expected_settled {
+                        Some(target)
+                            if !present_type(ctx, value.get_type(ctx))
+                                .deref(ctx)
+                                .is::<PromiseType>() =>
+                        {
+                            self.fit(ctx, value, target)?
+                        }
+                        _ => value,
+                    };
                     self.as_promise_value(ctx, value)
                 } else {
-                    let settled = void_type(ctx);
+                    let value = self.expression(ctx, value)?;
+                    let settled = expected_settled.unwrap_or_else(|| void_type(ctx));
                     Ok(self.emit_value(PromiseRejectedOp::new(ctx, value, settled), ctx))
                 }
             }

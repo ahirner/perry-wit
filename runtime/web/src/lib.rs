@@ -104,7 +104,6 @@ mod fetch;
 mod headers;
 mod http_exchange;
 mod readable;
-mod serve;
 mod writable;
 
 /// # Safety

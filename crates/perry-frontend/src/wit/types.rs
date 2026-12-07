@@ -84,6 +84,7 @@ pub(crate) fn supported(resolve: &Resolve, input: Input) -> bool {
         &|(), contract| match contract {
             Contract::Unsupported(_) | Contract::ErrorContext => false,
             Contract::Alias(ok) | Contract::List(ok) | Contract::Option(ok) => ok,
+            Contract::Future(ok) => ok.unwrap_or(true),
             Contract::Result { ok, err } => ok.unwrap_or(true) && err.unwrap_or(true),
             Contract::Record(fields) => fields.into_iter().all(|(_, ok)| ok),
             Contract::Tuple(items) => items.into_iter().all(|ok| ok),

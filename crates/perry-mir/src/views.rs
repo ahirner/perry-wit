@@ -76,12 +76,10 @@ impl Relation {
         if let (Some(a), Some(b)) = (a.downcast_ref::<ArrayType>(), b.downcast_ref::<ArrayType>()) {
             return self.accepts(ctx, a.element(), b.element(), seen);
         }
-        if self == Self::Widen
-            && let (Some(a), Some(b)) = (
-                a.downcast_ref::<crate::PromiseType>(),
-                b.downcast_ref::<crate::PromiseType>(),
-            )
-        {
+        if let (Some(a), Some(b)) = (
+            a.downcast_ref::<crate::PromiseType>(),
+            b.downcast_ref::<crate::PromiseType>(),
+        ) {
             return self.accepts(ctx, a.value(), b.value(), seen);
         }
         if let (Some(a), Some(b)) = (

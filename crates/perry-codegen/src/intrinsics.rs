@@ -414,11 +414,6 @@ impl FunctionLowering<'_, '_> {
                         self.state.uses_fetch = true;
                         self.state.uses_streams = true;
                     }
-                    Intrinsic::ServeRequest => {
-                        self.needs_import("wasi:http/types@0.3.0", "an HTTP handler")?;
-                        self.state.uses_http_server = true;
-                        self.state.uses_streams = true;
-                    }
                     Intrinsic::ResponseJson | Intrinsic::RequestJson => {
                         self.state.uses_json_bodies = true;
                     }

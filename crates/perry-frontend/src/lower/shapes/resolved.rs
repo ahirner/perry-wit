@@ -102,7 +102,11 @@ impl Shapes<'_, Preparing<'_>> {
         };
         let promise = |this: &mut Self, inner, visiting: &mut Vec<LocId>| -> Result<TypeHandle> {
             let inner = if inner == Ty::BOTTOM { Ty::VOID } else { inner };
-            Ok(PromiseType::get(ctx, this.project_view(ctx, inner, visiting, false)?).into())
+            Ok(PromiseType::get(
+                ctx,
+                this.project_view(ctx, inner, visiting, this.types.wit_input)?,
+            )
+            .into())
         };
         let dict = |this: &mut Self, inner, visiting: &mut Vec<LocId>| -> Result<TypeHandle> {
             let value = this.project_type(ctx, inner, visiting)?.carrier;

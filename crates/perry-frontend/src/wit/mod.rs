@@ -223,6 +223,18 @@ impl<'r> WorldTypes<'r> {
         &self.foreign
     }
 
+    /// Expose additional named WIT types from another world (used by `perry:http-handler`
+    /// adapters so user modules keep their SDK record types alongside `wasi:http/types`).
+    pub fn merge_types_from(&mut self, resolve: &'r Resolve, world: WorldId) {
+        for (name, entry) in types::foreign(resolve, Some(world)) {
+            if !name.contains('#') {
+                self.foreign.insert(name, entry);
+            } else {
+                self.foreign.entry(name).or_insert(entry);
+            }
+        }
+    }
+
     pub(crate) fn function(&self, name: &str) -> Option<MemberId> {
         let (index, _, signature) = self.imports.get_full(name)?;
         signature.abi_params.as_ref().map(|_| MemberId(index))

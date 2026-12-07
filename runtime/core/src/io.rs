@@ -581,23 +581,6 @@ pub(crate) unsafe extern "C" fn perry_report_rejection(promise: *mut u8) {
     current().outcome = Some(0);
 }
 
-/// The reason `promise` was rejected with, as text (`TypeError: message`): what an export
-/// reports as its WIT error.
-///
-/// # Safety
-/// `promise` must be a rejected promise of the current task.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn perry_rejection_text(promise: *mut u8) -> *mut u8 {
-    let mut text = Bytes::new();
-    // SAFETY: guaranteed by the caller.
-    unsafe {
-        crate::promise::perry_promise_rethrow(promise);
-        let (_, status, exception) = rejection_fields(promise);
-        describe(&mut text, status, exception);
-        crate::string::perry_string_adopt(text.ptr, text.len as u32)
-    }
-}
-
 unsafe fn rejection_fields(promise: *mut u8) -> (u32, u32, *mut u8) {
     unsafe {
         (

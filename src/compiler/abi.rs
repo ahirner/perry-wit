@@ -1,5 +1,5 @@
 //! Canonical wasm32 layouts at the WIT binding boundary.
-use perry_codegen::boundary::{AbiField, AbiKind, AbiType, SumLayout};
+use perry_codegen::boundary::{AbiField, AbiKind, AbiType, FutureAnchor, SumLayout};
 use perry_contract::{
     names::{canonical_type, to_camel_case},
     types::{Contract, project},
@@ -7,7 +7,8 @@ use perry_contract::{
 use perry_wit_diagnostics::{Diagnostic, Result, diag};
 use std::{collections::HashMap, sync::Arc};
 use wit_parser::{
-    Function, Int, LiftLowerAbi, ManglingAndAbi, Resolve, SizeAlign, Type,
+    Function, Int, LiftLowerAbi, ManglingAndAbi, Resolve, SizeAlign, Type, TypeDefKind, TypeId,
+    WorldId,
     abi::{FlatTypes, WasmSignature, WasmType},
 };
 
@@ -15,6 +16,7 @@ pub(super) struct Layouts<'r> {
     pub(super) resolve: &'r Resolve,
     sizes: SizeAlign,
     types: HashMap<Type, Arc<AbiType>>,
+    futures: HashMap<TypeId, FutureAnchor>,
 }
 
 impl<'r> Layouts<'r> {
@@ -27,7 +29,40 @@ impl<'r> Layouts<'r> {
             resolve,
             sizes,
             types: HashMap::new(),
+            futures: HashMap::new(),
         })
+    }
+
+    pub(super) fn for_world(resolve: &'r Resolve, world_id: WorldId) -> Result<Self> {
+        let mut layouts = Self::new(resolve)?;
+        let world = &resolve.worlds[world_id];
+        for (export, items) in [(true, &world.exports), (false, &world.imports)] {
+            let prefix = if export { "[export]" } else { "" };
+            for entry in perry_contract::world_functions(resolve, items.iter()) {
+                let module = match entry.interface {
+                    Some(_) => format!("{prefix}{}", resolve.name_world_key(entry.key)),
+                    None => format!("{prefix}$root"),
+                };
+                for (index, ty_id) in entry
+                    .function
+                    .find_futures_and_streams(resolve)
+                    .into_iter()
+                    .enumerate()
+                {
+                    if matches!(resolve.types[ty_id].kind, TypeDefKind::Future(_)) {
+                        layouts
+                            .futures
+                            .entry(ty_id)
+                            .or_insert_with(|| FutureAnchor {
+                                module: module.clone(),
+                                function: entry.function.name.clone(),
+                                index: index as u32,
+                            });
+                    }
+                }
+            }
+        }
+        Ok(layouts)
     }
     fn fields<'a>(&mut self, types: impl Iterator<Item = &'a Type>) -> Result<Vec<AbiField>> {
         self.sizes
@@ -99,6 +134,16 @@ impl<'r> Layouts<'r> {
                 }
             }
             Contract::ByteStream => AbiKind::ByteStream,
+            Contract::Future(payload) => {
+                let Type::Id(id) = ty else {
+                    return Err(Diagnostic::internal("WIT future must be a TypeId"));
+                };
+                let anchor = self.futures.get(&id).cloned().ok_or_else(|| {
+                    Diagnostic::internal("WIT future has no canonical anchor in the selected world")
+                })?;
+                let payload = payload.map(|ty| self.value(ty)).transpose()?;
+                AbiKind::Future { payload, anchor }
+            }
             Contract::Bytes => AbiKind::List(self.value(Type::U8)?),
             Contract::List(item) => AbiKind::List(self.value(item)?),
             Contract::Tuple(types) => {

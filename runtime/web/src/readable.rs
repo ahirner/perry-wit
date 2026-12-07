@@ -21,6 +21,14 @@ mod canon {
         pub(super) fn cancel_read(stream: u32) -> u32;
         #[link_name = "[stream-drop-readable]u8"]
         pub(super) fn drop_readable(_stream: u32) => {};
+        #[link_name = "[stream-new]u8"]
+        pub(super) fn new() -> u64;
+        #[link_name = "[async-lower][stream-write]u8"]
+        pub(super) fn write(stream: u32, buffer: *const u8, len: u32) -> u32;
+        #[link_name = "[stream-cancel-write]u8"]
+        pub(super) fn cancel_write(stream: u32) -> u32;
+        #[link_name = "[stream-drop-writable]u8"]
+        pub(super) fn drop_writable(_stream: u32) => {};
     }
 }
 
@@ -97,6 +105,25 @@ struct Drain {
     next: *mut Drain,
 }
 
+/// An outbound `stream<u8>` writer pumping a snapshot buffer or incoming `Readable` into a
+/// canonical writable stream end.
+#[repr(C)]
+struct StreamWriter {
+    pin: u32,
+    writable: u32,
+    /// Non-null when piping from an incoming `Readable` stream.
+    source: *mut Readable,
+    /// Base pointer of the current write buffer (traced by GC).
+    buffer: *mut u8,
+    cap: u32,
+    offset: u32,
+    len: u32,
+    reading: u32,
+    writing: u32,
+    task: *mut u8,
+    next: *mut StreamWriter,
+}
+
 struct Lists {
     readables: *mut Readable,
     waiting: *mut Reader,
@@ -108,6 +135,50 @@ perry_rt_sys::single_thread_global!(lists: Lists = Lists {
     waiting: core::ptr::null_mut(),
     parsing: core::ptr::null_mut(),
 });
+
+const LOWER_DIRECT: u32 = 0;
+const LOWER_EMPTY: u32 = 1;
+const LOWER_WRITER: u32 = 2;
+
+#[repr(C)]
+struct LoweredNode {
+    pin: u32,
+    kind: u32,
+    handle: u32,
+    stream: *mut Readable,
+    writer: *mut StreamWriter,
+    next: *mut LoweredNode,
+}
+
+struct OutboundStreams {
+    writers: *mut StreamWriter,
+    rollback: *mut LoweredNode,
+    tx_depth: u32,
+}
+perry_rt_sys::single_thread_global!(outbound: OutboundStreams = OutboundStreams {
+    writers: core::ptr::null_mut(),
+    rollback: core::ptr::null_mut(),
+    tx_depth: 0,
+});
+
+fn push_rollback(kind: u32, handle: u32, stream: *mut Readable, writer: *mut StreamWriter) {
+    if outbound().tx_depth == 0 {
+        return;
+    }
+    let node = perry_rt_sys::object!(LoweredNode; stream, writer);
+    // SAFETY: freshly allocated node pinned until commit or rollback.
+    unsafe {
+        node.write(LoweredNode {
+            pin: perry_rt_sys::pin(node.cast()),
+            kind,
+            handle,
+            stream,
+            writer,
+            next: outbound().rollback,
+        });
+    }
+    outbound().rollback = node;
+}
 
 fn new_readable(handle: u32, memory: *mut u8, memory_len: u32, completion: u32) -> *mut Readable {
     let stream = perry_rt_sys::object!(Readable; memory, parked);
@@ -704,6 +775,384 @@ pub(crate) extern "C" fn web_streams_pending() -> u32 {
         }
     }
     pending
+}
+
+/// Drop a raw readable `stream<u8>` handle without constructing a `ReadableStream`.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn web_readable_drop(handle: u32) {
+    if handle != 0 {
+        // SAFETY: caller transfers an owned readable stream end.
+        unsafe { canon::drop_readable(handle) };
+    }
+}
+
+/// Lower a `ReadableStream<Uint8Array>` into a canonical `stream<u8>` readable handle.
+///
+/// Direct incoming `stream<u8>` streams with no pending completion or buffered snapshot transfer
+/// their handle without copying; snapshots and piped streams pump into a fresh stream pair.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn web_readable_lower(stream: *mut u8) -> u32 {
+    let source = readable(stream);
+    if source.locked != 0 || source.disturbed != 0 {
+        perry_rt_sys::raise_static!(
+            TYPE_ERROR,
+            "Invalid state: ReadableStream is locked or disturbed"
+        );
+        return 0;
+    }
+    source.locked = 1;
+    source.disturbed = 1;
+    if source.handle != 0 && source.memory.is_null() && source.completion == COMPLETION_NONE {
+        let handle = source.handle;
+        source.handle = 0;
+        source.state = ENDED;
+        perry_rt_sys::unpin(core::mem::take(&mut source.pin));
+        // SAFETY: `source` is linked in `lists().readables`.
+        unsafe { crate::unlink_node!(&mut lists().readables, source as *mut Readable) };
+        push_rollback(
+            LOWER_DIRECT,
+            handle,
+            source as *mut Readable,
+            core::ptr::null_mut(),
+        );
+        return handle;
+    }
+    // SAFETY: canonical `stream.new` built-in.
+    let ends = unsafe { canon::new() };
+    let readable_end = ends as u32;
+    let writable_end = (ends >> 32) as u32;
+    if source.handle == 0 {
+        let data = core::mem::replace(&mut source.memory, core::ptr::null_mut());
+        let len = core::mem::replace(&mut source.memory_len, 0);
+        source.state = ENDED;
+        if !data.is_null() && len > 0 {
+            let writer = new_stream_writer(writable_end, core::ptr::null_mut(), data, len);
+            push_rollback(LOWER_WRITER, readable_end, core::ptr::null_mut(), writer);
+            // SAFETY: freshly created writer.
+            pump_writer(unsafe { &mut *writer });
+        } else {
+            // SAFETY: freshly created writable end.
+            unsafe { canon::drop_writable(writable_end) };
+            push_rollback(
+                LOWER_EMPTY,
+                readable_end,
+                source as *mut Readable,
+                core::ptr::null_mut(),
+            );
+        }
+        return readable_end;
+    }
+    let data = core::mem::replace(&mut source.memory, core::ptr::null_mut());
+    let len = core::mem::replace(&mut source.memory_len, 0);
+    let writer = new_stream_writer(writable_end, source, data, len);
+    push_rollback(LOWER_WRITER, readable_end, core::ptr::null_mut(), writer);
+    // SAFETY: freshly created writer.
+    pump_writer(unsafe { &mut *writer });
+    readable_end
+}
+
+/// Begin tracking lowered `stream<u8>` handles for rollback if a later boundary argument throws.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn web_stream_lower_mark() -> *mut u8 {
+    let state = outbound();
+    state.tx_depth += 1;
+    state.rollback.cast()
+}
+
+/// Commit a boundary lowering transaction started by [web_stream_lower_mark].
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn web_stream_lower_commit(mark: *mut u8) {
+    let state = outbound();
+    state.tx_depth = state.tx_depth.saturating_sub(1);
+    let stop = mark.cast::<LoweredNode>();
+    while !state.rollback.is_null() && state.rollback != stop {
+        let node = state.rollback;
+        // SAFETY: node was allocated by `push_rollback`.
+        unsafe {
+            state.rollback = (*node).next;
+            perry_rt_sys::unpin(core::mem::take(&mut (*node).pin));
+        }
+    }
+}
+
+/// Roll back all `stream<u8>` handles lowered since `mark` when a later boundary argument fails.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn web_stream_lower_rollback(mark: *mut u8) {
+    let state = outbound();
+    state.tx_depth = state.tx_depth.saturating_sub(1);
+    let stop = mark.cast::<LoweredNode>();
+    while !state.rollback.is_null() && state.rollback != stop {
+        let node = state.rollback;
+        // SAFETY: node was allocated by `push_rollback`.
+        let (kind, handle, stream, writer, pin) = unsafe {
+            state.rollback = (*node).next;
+            (
+                (*node).kind,
+                (*node).handle,
+                (*node).stream,
+                (*node).writer,
+                core::mem::take(&mut (*node).pin),
+            )
+        };
+        match kind {
+            LOWER_DIRECT => {
+                // SAFETY: `stream` is still alive in the caller's root set.
+                unsafe {
+                    (*stream).handle = handle;
+                    (*stream).state = OPEN;
+                    (*stream).locked = 0;
+                    (*stream).disturbed = 0;
+                    (*stream).pin = perry_rt_sys::pin(stream.cast());
+                    (*stream).next = lists().readables;
+                    lists().readables = stream;
+                }
+            }
+            LOWER_EMPTY => {
+                // SAFETY: `handle` was never transferred to the host.
+                unsafe {
+                    canon::drop_readable(handle);
+                    (*stream).state = OPEN;
+                    (*stream).locked = 0;
+                    (*stream).disturbed = 0;
+                }
+            }
+            LOWER_WRITER => {
+                // SAFETY: `handle` was never transferred to the host.
+                unsafe { canon::drop_readable(handle) };
+                let mut cur = outbound().writers;
+                let mut active = false;
+                // SAFETY: listed writers are live and pinned.
+                unsafe {
+                    while !cur.is_null() {
+                        if cur == writer {
+                            active = true;
+                            break;
+                        }
+                        cur = (*cur).next;
+                    }
+                    if active {
+                        cancel_and_finish_writer(&mut *writer);
+                    }
+                }
+            }
+            _ => {}
+        }
+        perry_rt_sys::unpin(pin);
+    }
+}
+
+fn new_stream_writer(
+    writable: u32,
+    source: *mut Readable,
+    buffer: *mut u8,
+    len: u32,
+) -> *mut StreamWriter {
+    let writer = perry_rt_sys::object!(StreamWriter; source, buffer);
+    // SAFETY: freshly allocated block.
+    unsafe {
+        writer.write(StreamWriter {
+            pin: perry_rt_sys::pin(writer.cast()),
+            writable,
+            source,
+            buffer,
+            cap: len,
+            offset: 0,
+            len,
+            reading: 0,
+            writing: 0,
+            task: perry_rt_sys::task(),
+            next: outbound().writers,
+        });
+    }
+    outbound().writers = writer;
+    perry_rt_sys::join(writable);
+    writer
+}
+
+fn finish_writer(writer: &mut StreamWriter) {
+    if writer.writable != 0 {
+        perry_rt_sys::unjoin(writer.writable);
+        // SAFETY: writable end owned by this writer.
+        unsafe { canon::drop_writable(writer.writable) };
+        writer.writable = 0;
+    }
+    if !writer.source.is_null() {
+        // SAFETY: writer owns its source stream.
+        end(unsafe { &mut *writer.source });
+        writer.source = core::ptr::null_mut();
+    }
+    writer.buffer = core::ptr::null_mut();
+    writer.reading = 0;
+    writer.writing = 0;
+    // SAFETY: writer is linked in `outbound().writers`.
+    unsafe { crate::unlink_node!(&mut outbound().writers, writer as *mut StreamWriter) };
+    perry_rt_sys::unpin(core::mem::take(&mut writer.pin));
+}
+
+unsafe fn cancel_and_finish_writer(writer: &mut StreamWriter) {
+    if writer.writing != 0 {
+        perry_rt_sys::unjoin(writer.writable);
+        let handle = writer.writable;
+        perry_rt_sys::acknowledged(|| unsafe { canon::cancel_write(handle) });
+        writer.writing = 0;
+    }
+    if writer.reading != 0 && !writer.source.is_null() {
+        let handle = unsafe { (*writer.source).handle };
+        perry_rt_sys::unjoin(handle);
+        perry_rt_sys::acknowledged(|| unsafe { canon::cancel_read(handle) });
+        writer.reading = 0;
+    }
+    finish_writer(writer);
+}
+
+fn pump_writer(writer: &mut StreamWriter) {
+    loop {
+        if writer.offset < writer.len {
+            // SAFETY: `offset < len` within `writer.buffer`.
+            let ptr = unsafe { writer.buffer.add(writer.offset as usize) };
+            let remaining = writer.len - writer.offset;
+            // SAFETY: writer stays pinned while the host reads from `buffer`.
+            let code = unsafe { canon::write(writer.writable, ptr, remaining) };
+            if code == perry_rt_sys::BLOCKED {
+                writer.writing = 1;
+                return;
+            }
+            let count = code >> 4;
+            writer.offset += count;
+            if code & 0xF != COPY_COMPLETED {
+                finish_writer(writer);
+                return;
+            }
+            continue;
+        }
+        if writer.source.is_null() {
+            finish_writer(writer);
+            return;
+        }
+        // SAFETY: writer owns its source stream.
+        let source = unsafe { &mut *writer.source };
+        if source.state != OPEN {
+            finish_writer(writer);
+            return;
+        }
+        if writer.cap < READ_SIZE {
+            writer.buffer = alloc(READ_SIZE);
+            writer.cap = READ_SIZE;
+        }
+        writer.offset = 0;
+        writer.len = 0;
+        // SAFETY: writer stays pinned while the host fills `buffer`.
+        let code = unsafe { canon::read(source.handle, writer.buffer, READ_SIZE) };
+        if code == perry_rt_sys::BLOCKED {
+            writer.reading = 1;
+            perry_rt_sys::join(source.handle);
+            return;
+        }
+        let count = code >> 4;
+        if code & 0xF != COPY_COMPLETED {
+            end(source);
+        }
+        writer.len = count;
+        if count == 0 && source.state != OPEN {
+            finish_writer(writer);
+            return;
+        }
+    }
+}
+
+/// Handle `EVENT_STREAM_WRITE` (and piped `EVENT_STREAM_READ`) for outbound `stream<u8>` writers.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn web_stream_write_event(event: u32, handle: u32, code: u32) -> u32 {
+    if handle == 0 {
+        return 0;
+    }
+    let task = perry_rt_sys::task();
+    let mut w = outbound().writers;
+    // SAFETY: listed writers are live and pinned.
+    unsafe {
+        while !w.is_null() {
+            let writer = &mut *w;
+            if writer.task == task
+                && event == perry_rt_sys::EVENT_STREAM_WRITE
+                && writer.writable == handle
+            {
+                if writer.writing != 0 {
+                    writer.writing = 0;
+                    writer.offset += code >> 4;
+                    if code & 0xF != COPY_COMPLETED {
+                        finish_writer(writer);
+                    } else {
+                        pump_writer(writer);
+                    }
+                    return 1;
+                }
+                // Downstream reader closed while waiting on an upstream piped read.
+                if writer.reading != 0 && !writer.source.is_null() {
+                    let source_handle = (*writer.source).handle;
+                    perry_rt_sys::unjoin(source_handle);
+                    perry_rt_sys::acknowledged(|| canon::cancel_read(source_handle));
+                    writer.reading = 0;
+                }
+                finish_writer(writer);
+                return 1;
+            }
+            if writer.task == task
+                && event == perry_rt_sys::EVENT_STREAM_READ
+                && writer.reading != 0
+                && !writer.source.is_null()
+                && (*writer.source).handle == handle
+            {
+                writer.reading = 0;
+                perry_rt_sys::unjoin(handle);
+                let count = code >> 4;
+                if code & 0xF != COPY_COMPLETED {
+                    end(&mut *writer.source);
+                }
+                writer.offset = 0;
+                writer.len = count;
+                pump_writer(writer);
+                return 1;
+            }
+            w = writer.next;
+        }
+    }
+    0
+}
+
+/// Whether the current task still has active outbound `stream<u8>` writers.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn web_streams_writing() -> u32 {
+    let task = perry_rt_sys::task();
+    let mut w = outbound().writers;
+    // SAFETY: listed writers are live.
+    unsafe {
+        while !w.is_null() {
+            if (*w).task == task {
+                return 1;
+            }
+            w = (*w).next;
+        }
+    }
+    0
+}
+
+/// Cancel and drop all active outbound `stream<u8>` writers of the current task.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn web_stream_write_close() {
+    let task = perry_rt_sys::task();
+    let mut w = outbound().writers;
+    // SAFETY: listed writers are live and pinned.
+    unsafe {
+        while !w.is_null() {
+            let writer = &mut *w;
+            if writer.task == task {
+                cancel_and_finish_writer(writer);
+                w = outbound().writers;
+            } else {
+                w = writer.next;
+            }
+        }
+    }
 }
 
 /// At the end of the current task: cancel its outstanding copies and drop the streams it

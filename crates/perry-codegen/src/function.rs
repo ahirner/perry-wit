@@ -25,6 +25,16 @@ use pliron::{
 };
 use std::collections::HashMap;
 
+/// Rollback state for one canonical boundary lowering transaction (resources, root mark,
+/// and newly lowered outbound stream/future handles).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BoundaryRollback {
+    pub(crate) scope: Option<Value>,
+    pub(crate) roots: Option<Value>,
+    pub(crate) stream_mark: Option<Value>,
+    pub(crate) future_mark: Option<Value>,
+}
+
 /// Builds the Wasm body of one function (or of generated glue) into the module state.
 /// Lowering methods are organized across the topical modules, and instruction builders live in `builder`.
 pub(crate) struct FunctionLowering<'s, 'e> {
@@ -64,8 +74,8 @@ pub(crate) struct FunctionLowering<'s, 'e> {
     pub(crate) frame_slots: HashMap<Ptr<Operation>, u32>,
     /// While lowering canonical arguments: allocations are roots until the call returns.
     pub(crate) canonical_borrows: bool,
-    /// The canonical resource scope and the root mark to restore when it fails.
-    pub(crate) resource_scope: Option<(Value, Option<Value>)>,
+    /// Rollback state for the active canonical lowering transaction.
+    pub(crate) boundary_tx: BoundaryRollback,
 }
 
 impl<'s, 'e> FunctionLowering<'s, 'e> {
@@ -93,7 +103,7 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
             local_frame: None,
             frame_slots: HashMap::new(),
             canonical_borrows: false,
-            resource_scope: None,
+            boundary_tx: BoundaryRollback::default(),
         }
     }
 

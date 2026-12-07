@@ -112,11 +112,7 @@ impl Registry {
         });
     }
 
-    unsafe fn leave(&mut self, task: *mut Task) {
-        assert!(
-            self.scopes.iter().all(|scope| scope.task != task),
-            "resource transfer lacks acknowledgement"
-        );
+    unsafe fn expire_borrows(&mut self, task: *mut Task) {
         for &owner in &self.descriptors {
             let owner = unsafe { &mut *owner };
             if let State::Borrowed {
@@ -135,6 +131,14 @@ impl Registry {
                 }
             }
         }
+    }
+
+    unsafe fn leave(&mut self, task: *mut Task) {
+        assert!(
+            self.scopes.iter().all(|scope| scope.task != task),
+            "resource transfer lacks acknowledgement"
+        );
+        unsafe { self.expire_borrows(task) };
     }
 
     fn scope(&mut self, task: *mut Task) -> *mut Scope {
@@ -339,6 +343,11 @@ pub(crate) extern "C" fn perry_resource_drop_next() -> u64 {
 }
 
 /// End inbound borrows while host destructors may still be called, before canonical return.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn perry_resource_task_expire_borrows() {
+    unsafe { registry().expire_borrows(crate::region::perry_task_current()) };
+}
+
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn perry_resource_task_return() {
     unsafe { registry().leave(crate::region::perry_task_current()) };

@@ -17,6 +17,7 @@ pub mod array;
 mod buffers;
 mod collectible;
 pub mod exception;
+pub mod future;
 pub mod host;
 mod instance;
 mod numeric;
