@@ -19,11 +19,13 @@ pub(super) enum LoopCondition<'s> {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct DynamicInput {
-    pub(super) source: Value,
-    pub(super) output: Value,
-    pub(super) bound: Value,
-    pub(super) runtime: bool,
+pub(crate) enum DynamicInput {
+    Runtime(Value),
+    Native {
+        source: Value,
+        output: Value,
+        bound: Value,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -42,24 +44,26 @@ impl<'s> FunctionBuilder<'s, '_> {
         input: DynamicInput,
         position: Value,
     ) -> Result<Value> {
-        if input.runtime {
-            let next = self
-                .runtime_call(
-                    ctx,
-                    crate::engine::solve::Runtime::StepIterator,
-                    &[input.source, position],
-                )?
-                .ok_or_else(|| internal!("missing runtime stepIterator"))?;
-            return self.fit(ctx, next, position.get_type(ctx));
+        match input {
+            DynamicInput::Runtime(state) => {
+                let next = self
+                    .runtime_call(
+                        ctx,
+                        crate::engine::solve::Runtime::StepIterator,
+                        &[state, position],
+                    )?
+                    .ok_or_else(|| internal!("missing runtime stepIterator"))?;
+                self.fit(ctx, next, position.get_type(ctx))
+            }
+            DynamicInput::Native {
+                source,
+                output,
+                bound,
+            } => {
+                let operands = vec![source, position, output, bound];
+                Ok(self.intrinsic(ctx, Intrinsic::JsonIteratorNext, operands))
+            }
         }
-        let DynamicInput {
-            source,
-            output,
-            bound,
-            ..
-        } = input;
-        let operands = vec![source, position, output, bound];
-        Ok(self.intrinsic(ctx, Intrinsic::JsonIteratorNext, operands))
     }
 
     pub(super) fn dynamic_value(
@@ -67,16 +71,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         input: DynamicInput,
     ) -> Result<Value> {
-        if input.runtime {
-            self.runtime_call(
-                ctx,
-                crate::engine::solve::Runtime::IteratorValue,
-                &[input.source],
-            )?
-            .ok_or_else(|| internal!("missing runtime iteratorValue"))
-        } else {
-            let zero = self.number(ctx, 0.0);
-            self.element_at(ctx, input.output, zero)
+        match input {
+            DynamicInput::Runtime(state) => self
+                .runtime_call(ctx, crate::engine::solve::Runtime::IteratorValue, &[state])?
+                .ok_or_else(|| internal!("missing runtime iteratorValue")),
+            DynamicInput::Native { output, .. } => {
+                let zero = self.number(ctx, 0.0);
+                self.element_at(ctx, output, zero)
+            }
         }
     }
 
@@ -383,21 +385,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             crate::engine::solve::Runtime::OpenIterator,
             &[value, allow],
         )? {
-            return Ok(DynamicInput {
-                source: state,
-                output: state,
-                bound: state,
-                runtime: true,
-            });
+            return Ok(DynamicInput::Runtime(state));
         }
         let bound = self.intrinsic(ctx, Intrinsic::JsonIterationBound, vec![value, allow]);
         let empty = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
         let output = self.emit_value(ArrayNewOp::new(ctx, empty.get_type(ctx), vec![empty]), ctx);
-        Ok(DynamicInput {
+        Ok(DynamicInput::Native {
             source: value,
             output,
             bound,
-            runtime: false,
         })
     }
 

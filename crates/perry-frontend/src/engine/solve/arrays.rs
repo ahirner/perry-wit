@@ -108,7 +108,22 @@ impl<'h> Solver<'h, '_> {
         if src == Ty::BOTTOM {
             return Ok(Ty::BOTTOM);
         }
-        if matches!(source, Expr::Object(p) if p.iter().any(|(k, _)| k == "length")) {
+        let src_def = self.types.strip_nullish(src).0;
+        let is_array_like = self.object_props_of(src_def).is_some_and(|props| {
+            props
+                .iter()
+                .any(|p| self.types.name_str(p.name) == "length")
+        }) || matches!(source, Expr::Object(p) if p.iter().any(|(k, _)| k == "length"));
+        if is_array_like {
+            let needs_hook = self.object_props_of(src_def).is_none_or(|props| {
+                props
+                    .iter()
+                    .find(|p| self.types.name_str(p.name) == "length")
+                    .is_none_or(|p| self.may_invoke_to_primitive(p.ty))
+            });
+            if needs_hook {
+                self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+            }
             return Ok(self.types.array(Ty::OPEN));
         }
         Ok(match self.iterated_element_of(s.inst, src) {

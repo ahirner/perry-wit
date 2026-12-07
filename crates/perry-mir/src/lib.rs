@@ -102,11 +102,12 @@ pub use aggregates::{
     block_operations, function_values, functions, operations, reachable_functions,
 };
 pub use attrs::{
-    Absence, BinaryKind, CallableMeta, CompareKind, ErrorKind, ErrorStatuses, FieldOrder,
-    NumericConstant, Tier,
+    Absence, BinaryKind, CallableMeta, CompareKind, ErrorKind, ErrorStatuses, ExecOrigin, ExecTier,
+    FieldOrder, NumericConstant, Tier,
 };
 pub use calls::{
-    AsyncCallOp, AwaitOp, CallOp, TimerOp, is_async, is_exported, set_async, set_exported,
+    AsyncCallOp, AwaitOp, CallOp, TimerOp, exec_origin, exec_tier, is_async, is_exported,
+    set_async, set_exec_origin, set_exec_tier, set_exported,
 };
 pub use collections::{
     ArrayAtOp, ArrayExtendOp, ArrayGetOp, ArrayHoleOp, ArrayIsDenseOp, ArrayLenOp, ArrayNewOp,

@@ -192,7 +192,8 @@ pub(crate) extern "C" fn web_headers_get(h: *mut u8, key: *mut u8) -> *mut u8 {
     if !found {
         return core::ptr::null_mut();
     }
-    from_bytes(joined.as_slice())
+    // SAFETY: every non-ASCII byte was encoded as valid 2-byte UTF-8 above.
+    unsafe { joined.into_string() }
 }
 
 /// `headers.has(name)`.

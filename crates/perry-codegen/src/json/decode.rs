@@ -126,7 +126,7 @@ impl FunctionLowering<'_, '_> {
             .ok_or_else(|| internal!("missing JSON copy layout"))?;
         let target = self.layout_descriptor(ctx, pair.1)?;
         let source = self.layout_descriptor(ctx, pair.0)?;
-        let plan = self.state.data.append(4, &vec![0; 8 + 8 * slots.len()]);
+        let plan = self.state.data.reserve_zeroed(4, 8 + 8 * slots.len());
         self.state.json_copy_plans.insert(pair, plan);
         let mut words = vec![target, source];
         for slot in slots {

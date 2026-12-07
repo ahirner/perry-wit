@@ -51,11 +51,10 @@ pub(crate) fn load<'s>(
         // it; the runtime module loads after the program but runs first.
         let path = normalize(Path::new(file));
         let exports = graph.module(&path, initial)?;
-        let runtime = PathBuf::from(RUNTIME.0);
+        let runtime = Path::new(RUNTIME.0);
         let module = parse(RUNTIME.1, RUNTIME.0)?;
-        let runtime_exports = graph.module(&runtime, module)?;
-        graph.loaded.insert(runtime.clone(), runtime_exports);
-        graph.evaluate(&runtime);
+        let _ = graph.module(runtime, module)?;
+        graph.evaluate(runtime);
         graph.evaluate(&path);
         graph.reject_unevaluated_class_types()?;
         let mut module = ast::Module {

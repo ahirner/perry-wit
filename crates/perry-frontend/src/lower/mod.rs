@@ -18,7 +18,7 @@ mod foreign;
 mod frame;
 mod host;
 mod inline;
-mod json;
+pub(crate) mod json;
 mod methods;
 mod operators;
 pub(super) mod program;

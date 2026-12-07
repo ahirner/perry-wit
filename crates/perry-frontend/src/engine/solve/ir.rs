@@ -428,6 +428,7 @@ pub(crate) struct Solved {
     pub(crate) sparse_writes: bool,
     pub(crate) reads_function_name: bool,
     pub(crate) reads_function_length: bool,
+    pub(crate) mutates_dynamic: bool,
     pub(crate) mutates_iterator: bool,
     pub(crate) uses_global_this: bool,
     pub(crate) reads_to_string_tag: bool,

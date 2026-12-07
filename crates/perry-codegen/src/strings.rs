@@ -101,6 +101,9 @@ impl FunctionLowering<'_, '_> {
         operands: &[Value],
         kind: CompareKind,
     ) -> Option<Value> {
+        if self.generic_recipe {
+            return None;
+        }
         for constant in [1, 0] {
             let Some(definition) = op.deref(ctx).get_operand(constant).defining_op() else {
                 continue;

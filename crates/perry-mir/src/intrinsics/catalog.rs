@@ -257,6 +257,8 @@ macro_rules! intrinsic_catalog {
                 RootsCapture = "perry_roots_capture" (I32) -> I32;
                 RootsFrame = "perry_roots_frame" (I32) -> I32;
                 RootsState = "perry_roots_state" () -> I32;
+                VmFrame = "perry_vm_frame" (I32) -> I32;
+                VmReset = "perry_vm_reset" (I32);
                 Status = "perry_status" () -> I32;
                 StringScalarConcat = "perry_string_scalar_concat" [StringScalarConcat = "string_scalar_concat" (String, Scalar) -> (String), Pure, Atomic;];
                 StringScalarAppend = "perry_string_scalar_append" [StringScalarAppend = "string_scalar_append" (String, Scalar) -> (String), Effectful, Atomic;];

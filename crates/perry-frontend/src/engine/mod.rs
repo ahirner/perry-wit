@@ -178,6 +178,7 @@ pub(crate) struct Specialization<'s> {
     pub(crate) freezes_objects: bool,
     pub(crate) reads_function_name: bool,
     pub(crate) reads_function_length: bool,
+    pub(crate) mutates_dynamic: bool,
     pub(crate) mutates_iterator: bool,
     pub(crate) uses_global_this: bool,
     pub(crate) reads_to_string_tag: bool,
@@ -271,11 +272,13 @@ pub(crate) fn lower_module<'r>(
         &mut types,
     );
     let resources = std::mem::take(&mut source.resources);
+    let location_types = std::mem::take(&mut index.location_types);
     let (solved, exports) = solve::solve(
         ctx,
         &source,
         (exports, resources),
         &index,
+        location_types,
         &decls,
         &mut types,
     )?;
@@ -321,6 +324,7 @@ pub(crate) fn lower_module<'r>(
         sparse_arrays: source.sparse_arrays || solved.sparse_writes,
         reads_function_name: solved.reads_function_name,
         reads_function_length: solved.reads_function_length,
+        mutates_dynamic: solved.mutates_dynamic,
         mutates_iterator: solved.mutates_iterator,
         uses_global_this: solved.uses_global_this,
         reads_to_string_tag: solved.reads_to_string_tag,

@@ -82,7 +82,7 @@ pub(crate) fn export(
     let indirect = export.signature.retptr;
     let params = core_types(ctx, &export.signature.params);
     let results: Vec<_> = core_types(ctx, &export.signature.results);
-    let post_ty = FunctionType::get(ctx, results.clone(), vec![]);
+    let post_results = (scope != Scope::Direct).then(|| results.clone());
     let fn_ty = FunctionType::get(ctx, params, results);
     let glue = FuncOp::new(ctx, identifier(&export.core_name), fn_ty);
     set_export(ctx, &glue, &export.core_name);
@@ -183,12 +183,13 @@ pub(crate) fn export(
     let state = b.state;
     crate::module::append_export(ctx, state, &glue, lowered, &export.core_name);
 
-    if scope == Scope::Direct {
+    let Some(post_results) = post_results else {
         return Ok(());
-    }
+    };
 
     // `cabi_post_<export>` receives the core results and ends the task.
     let post_name = format!("cabi_post_{}", export.core_name);
+    let post_ty = FunctionType::get(ctx, post_results, vec![]);
     let post = FuncOp::new(ctx, identifier(&post_name), post_ty);
     set_export(ctx, &post, &post_name);
     let mut b = FunctionLowering::glue(state, ctx, &post);

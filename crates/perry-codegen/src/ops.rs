@@ -276,7 +276,11 @@ impl FunctionLowering<'_, '_> {
             if source.deref(ctx).is::<FP64Type>()
                 && let Some((8 | 16 | 32, signed)) = crate::numeric::integer(ctx, target)
             {
-                let bounds = self.state.program_facts.integral_interval(ctx, operand);
+                let bounds = if self.generic_recipe {
+                    None
+                } else {
+                    self.state.program_facts.integral_interval(ctx, operand)
+                };
                 let value = self.narrow_number(ctx, value.scalar()?, target, signed, bounds);
                 self.define(ctx, op, value);
                 return Ok(());

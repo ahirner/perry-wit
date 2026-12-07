@@ -43,6 +43,7 @@ mod analysis;
 mod async_split;
 pub mod boundary;
 mod builder;
+mod bytecode;
 mod dates;
 mod exceptions;
 mod function;

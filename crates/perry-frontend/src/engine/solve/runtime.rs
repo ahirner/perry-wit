@@ -41,7 +41,7 @@ pub(crate) enum Runtime {
 }
 
 impl Runtime {
-    const ALL: [Self; 16] = [
+    pub(super) const ALL: [Self; 16] = [
         Self::ToPrimitive,
         Self::Join,
         Self::DefineProperty,
@@ -59,6 +59,24 @@ impl Runtime {
         Self::ArrayIterValue,
         Self::ToStringTag,
     ];
+
+    pub(super) const fn bit(self) -> u16 {
+        1u16 << (self as u8)
+    }
+
+    pub(super) const fn for_intrinsic(op: perry_mir::Intrinsic) -> Option<Self> {
+        use perry_mir::Intrinsic::*;
+        match op {
+            JsonDefineProperty => Some(Self::DefineProperty),
+            JsonDefineProperties => Some(Self::DefineProperties),
+            JsonCreate => Some(Self::Create),
+            JsonArrayJoin => Some(Self::Join),
+            JsonBytesNew => Some(Self::Bytes),
+            JsonString | JsonToNumber | JsonNumberCall => Some(Self::ToPrimitive),
+            JsonObjectToString => Some(Self::ToStringTag),
+            _ => None,
+        }
+    }
 
     /// The function's name in `runtime.ts` and its parameter count.
     fn signature(self) -> (&'static str, usize) {
@@ -104,20 +122,18 @@ impl<T: Copy> Runtimes<T> {
 }
 
 impl Solver<'_, '_> {
-    /// Instantiate one `runtime.ts` function with dynamic arguments, parented to `caller`
-    /// (`None` makes it an unconditional root).
-    pub(super) fn request_runtime_fn(
-        &mut self,
-        function: Runtime,
-        caller: Option<InstanceId>,
-    ) -> Result<InstanceId> {
-        if let Some(instance) = self.runtime.get(function) {
-            if let Some(caller) = caller {
-                self.runtime_deps.push((caller, instance));
-            } else {
-                self.instances[instance].caller = None;
-            }
-            return Ok(instance);
+    /// Instantiate one `runtime.ts` function with dynamic arguments, parented to `caller`.
+    pub(super) fn demand_runtime(&mut self, caller: InstanceId, function: Runtime) -> Result<()> {
+        if self.reads_enumerable_keys(caller) {
+            return Ok(());
+        }
+        let bit = function.bit();
+        if self.runtime_demand[caller] & bit != 0 {
+            return Ok(());
+        }
+        self.runtime_demand[caller] |= bit;
+        if self.runtime.get(function).is_some() {
+            return Ok(());
         }
         let (name, arity) = function.signature();
         let binding = crate::modules::runtime_function(name);
@@ -129,46 +145,170 @@ impl Solver<'_, '_> {
             .map(|(id, _)| id)
             .ok_or_else(|| Diagnostic::internal(format!("runtime.ts has no {name}")))?;
         let args = vec![Ty::DYNAMIC; arity];
-        let instance = self.request_instance(InstanceReq::new(template, &args, caller))?;
+        let instance = self.request_instance(InstanceReq::new(template, &args, Some(caller)))?;
         let slot = (self.runtime.0)
             .get_mut(function as usize)
             .ok_or_else(|| Diagnostic::internal("runtime function out of range"))?;
         *slot = Some(instance);
-        if let Some(caller) = caller {
-            self.runtime_deps.push((caller, instance));
-        }
-        Ok(instance)
+        Ok(())
     }
 
-    /// Instantiate the runtime functions with dynamic arguments once the program boxes its
-    /// first guest function, or a built-in one once it stores dynamic values where conversions
-    /// look ([Self::place]): from then on a conversion can reach a function value. An instance
-    /// has no caller, so it stays live; code generation drops the ones no code calls.
-    pub(super) fn request_runtime(&mut self) -> Result<()> {
-        if self.runtime_all {
+    /// Demand `function` for `caller` once guest hooks are reachable.
+    pub(super) fn demand_guest_runtime(
+        &mut self,
+        caller: InstanceId,
+        function: Runtime,
+    ) -> Result<()> {
+        if self.reads_enumerable_keys(caller) {
             return Ok(());
         }
-        self.runtime_all = true;
-        for function in Runtime::ALL {
-            self.request_runtime_fn(function, None)?;
+        self.subscriptions.read(caller, Fact::GuestHooks);
+        if self.facts.guest_hooks {
+            self.demand_runtime(caller, function)?;
+        }
+        Ok(())
+    }
+
+    /// Demand the dynamic iterator helpers for `caller` once guest hooks or iterator mutation exist.
+    pub(super) fn demand_iter_runtime(&mut self, caller: InstanceId) -> Result<()> {
+        if self.reads_enumerable_keys(caller) {
+            return Ok(());
+        }
+        self.subscriptions.read(caller, Fact::GuestHooks);
+        self.subscriptions.read(caller, Fact::MutatesIterator);
+        if self.facts.guest_hooks || self.facts.mutates_iterator {
+            for func in [
+                Runtime::OpenIterator,
+                Runtime::StepIterator,
+                Runtime::IteratorValue,
+                Runtime::CloseIterator,
+            ] {
+                self.demand_runtime(caller, func)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Mark that dynamic values can reach guest code (a boxed guest function, or a boxed built-in
+    /// once dynamic values are placed in properties/descriptors/prototypes).
+    pub(super) fn mark_guest_hooks(&mut self) {
+        if !self.facts.guest_hooks {
+            self.facts.guest_hooks = true;
+            self.facts.mark(Fact::GuestHooks);
+        }
+    }
+
+    /// Mark that a dynamic object's properties or prototypes may have been mutated.
+    pub(super) fn mark_mutates_dynamic(&mut self) {
+        if !self.facts.mutates_dynamic {
+            self.facts.mutates_dynamic = true;
+            self.facts.mark(Fact::MutatesDynamic);
+        }
+    }
+
+    /// Mark that a built-in prototype (`Object.getPrototypeOf`, `.prototype`) has been observed.
+    pub(super) fn mark_exposes_builtin_proto(&mut self) {
+        if !self.facts.exposes_builtin_proto {
+            self.facts.exposes_builtin_proto = true;
+            self.facts.mark(Fact::ExposesBuiltinProto);
+        }
+    }
+
+    /// Mark that an array element may have been deleted or written sparsely.
+    pub(super) fn mark_sparse_writes(&mut self) {
+        if !self.sparse_writes {
+            self.sparse_writes = true;
+            self.facts.mark(Fact::SparseWrites);
+        }
+    }
+
+    /// Whether a value of type `ty` may be an object or dynamic value whose primitive conversion
+    /// can invoke a guest `valueOf`, `toString`, or `Symbol.toPrimitive` hook.
+    pub(super) fn may_invoke_to_primitive(&self, ty: Ty) -> bool {
+        self.types.alternatives(&ty).iter().any(|&a| {
+            !matches!(
+                self.types.kind(a),
+                TyKind::Number
+                    | TyKind::NumberLiteral(_)
+                    | TyKind::Int32
+                    | TyKind::Integer(_)
+                    | TyKind::String
+                    | TyKind::Literal(_)
+                    | TyKind::Boolean
+                    | TyKind::BooleanLiteral(_)
+                    | TyKind::BigInt
+                    | TyKind::Symbol
+                    | TyKind::Null
+                    | TyKind::Void
+                    | TyKind::Never
+                    | TyKind::Bottom
+            )
+        })
+    }
+
+    /// Whether built-in `method` can coerce its arguments through `number_operand`, `number_or`,
+    /// `display`, or `property_key`.
+    pub(super) fn method_coerces_arguments(method: crate::methods::Method) -> bool {
+        use crate::methods::Method::*;
+        !matches!(
+            method,
+            WeakHas
+                | WeakDelete
+                | WeakGet
+                | WeakSet
+                | WeakAdd
+                | ArrayPush
+                | ArrayConcat
+                | MapGet
+                | MapSet
+                | MapHas
+                | MapDelete
+                | SetAdd
+                | SetHas
+                | SetDelete
+                | SetDifference
+                | SetIntersection
+                | SetUnion
+                | SetSymmetricDifference
+                | SetIsSubsetOf
+                | SetIsSupersetOf
+                | SetIsDisjointFrom
+        ) && (method.callback().is_none() || matches!(method, ArraySort | ArrayToSorted))
+    }
+
+    /// Demand `ToPrimitive` when a `Response` / `Response.json` init options bag has a dynamic
+    /// or object `status` field.
+    pub(super) fn demand_response_init_hooks(
+        &mut self,
+        caller: InstanceId,
+        init_ty: Ty,
+    ) -> Result<()> {
+        let stripped = self.types.strip_nullish(init_ty).0;
+        if stripped == Ty::BOTTOM || stripped == Ty::VOID || stripped == Ty::NULL {
+            return Ok(());
+        }
+        let needs_hook = self.object_props_of(stripped).is_none_or(|props| {
+            props
+                .iter()
+                .find(|p| self.types.name_str(p.name) == "status")
+                .is_some_and(|p| self.may_invoke_to_primitive(p.ty))
+        });
+        if needs_hook {
+            self.demand_guest_runtime(caller, Runtime::ToPrimitive)?;
         }
         Ok(())
     }
 
     /// Records that the program stores a value of type `value` in a property, a descriptor or a
-    /// prototype, where a getter, a `toJSON` or a conversion method is looked up. A dynamic value
-    /// can be a boxed built-in function, so from then on boxed built-ins need the runtime too.
-    /// Without such a store a built-in function stays on its home, whose conversions are native;
-    /// a copy (`{ ...value }`, `Object.assign`) moves only stored values or the fields of a
-    /// descriptor, which a conversion looks up only once installed.
+    /// prototype, where a getter, a `toJSON` or a conversion method is looked up.
     pub(super) fn place(&mut self, value: Ty) -> Result<()> {
         if self.places_dynamic || !self.types.alternatives(&value).contains(&Ty::DYNAMIC) {
             return Ok(());
         }
         self.places_dynamic = true;
-        if self.boxed.is_empty() {
-            return Ok(());
+        if !self.boxed.is_empty() {
+            self.mark_guest_hooks();
         }
-        self.request_runtime()
+        Ok(())
     }
 }

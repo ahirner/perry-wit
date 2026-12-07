@@ -434,6 +434,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(Some(self.equality_result(ctx, equality, absent)))
     }
 
+    /// Whether `value` is `null`.
+    pub(super) fn is_null(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+        self.absence_match(ctx, value, Some(true))
+    }
+
     /// Whether `value` is `undefined`: the test of a destructuring default, which a `NaN` does
     /// not pass.
     pub(super) fn is_undefined(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {

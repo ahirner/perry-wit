@@ -502,6 +502,21 @@ pub(crate) fn build_module<'r>(
         if signature.is_async {
             set_async(ctx, &func);
         }
+        let origin = match signature.body {
+            Body::Source(f) if crate::modules::in_runtime(&f.name) => {
+                perry_mir::ExecOrigin::Runtime
+            }
+            Body::Native(crate::engine::NativeBody::Helper(
+                crate::engine::solve::HelperSpec::BoxedDispatcher(_),
+            )) => perry_mir::ExecOrigin::BoxedDispatcher,
+            Body::Native(crate::engine::NativeBody::Property(_)) => {
+                perry_mir::ExecOrigin::DynamicHelper
+            }
+            _ => perry_mir::ExecOrigin::User,
+        };
+        if origin != perry_mir::ExecOrigin::User {
+            perry_mir::set_exec_origin(ctx, &func, origin);
+        }
         module.append_operation(ctx, func.get_operation(), 0);
     }
     let exports = exports

@@ -406,7 +406,11 @@ impl FunctionLowering<'_, '_> {
         let ty = op.deref(ctx).get_result(0).get_type(ctx);
         if !ty.deref(ctx).is::<NumericType>() {
             let operands = self.operands(ctx, op)?;
-            let divisor = crate::repr::nonzero_i32_constant(ctx, op.deref(ctx).get_operand(1));
+            let divisor = if self.generic_recipe {
+                None
+            } else {
+                crate::repr::nonzero_i32_constant(ctx, op.deref(ctx).get_operand(1))
+            };
             return self
                 .scalar_binary(ctx, kind, ty, operands, divisor)
                 .map(Carriers::Scalar);

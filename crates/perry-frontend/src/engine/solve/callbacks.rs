@@ -32,6 +32,32 @@ impl TemplateView<'_> {
 }
 
 impl<'h, 'a> Solver<'h, 'a> {
+    fn is_plain_stringify_ty(&self, ty: Ty) -> bool {
+        match self.types.kind(ty) {
+            TyKind::Object { props, index: None } => self
+                .types
+                .object_slice(props)
+                .iter()
+                .all(|p| self.is_plain_stringify_ty(p.ty)),
+            TyKind::Number
+            | TyKind::NumberLiteral(_)
+            | TyKind::Int32
+            | TyKind::Integer(_)
+            | TyKind::String
+            | TyKind::Literal(_)
+            | TyKind::Boolean
+            | TyKind::BooleanLiteral(_)
+            | TyKind::Null
+            | TyKind::Void => true,
+            TyKind::Union(span) => self
+                .types
+                .ty_slice(span)
+                .iter()
+                .all(|&m| self.is_plain_stringify_ty(m)),
+            _ => false,
+        }
+    }
+
     pub(super) fn try_eval_callback_intrinsic(
         &mut self,
         s: &mut EvalState<'h>,
@@ -40,7 +66,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Expr::JsonStringify(value) | Expr::JsonStringifyFull(value, ..) = expr {
             // The serializer reads the value as a dynamic one: a function in it can be a getter
             // or a `toJSON` method, which the runtime module calls.
-            self.eval_coerced(s, value, Ty::DYNAMIC)?;
+            let val_ty = self.eval_coerced(s, value, Ty::DYNAMIC)?;
             if let Expr::JsonStringifyFull(_, replacer, space) = expr {
                 self.eval_expr(s, space)?;
                 if !matches!(replacer.as_ref(), Expr::Null | Expr::Undefined) {
@@ -52,7 +78,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                             .unwrap_or(Ty::DYNAMIC);
                         self.read_key(s.inst, replacer, names);
                     }
-                    self.request_runtime()?;
+                    self.demand_runtime(s.inst, Runtime::Stringify)?;
+                } else {
+                    self.demand_guest_runtime(s.inst, Runtime::Stringify)?;
+                }
+            } else {
+                self.subscriptions.read(s.inst, Fact::MutatesDynamic);
+                let fresh_plain = !self.facts.mutates_dynamic
+                    && crate::lower::json::is_fresh_plain_literal(value)
+                    && self.is_plain_stringify_ty(val_ty);
+                if !fresh_plain {
+                    self.demand_guest_runtime(s.inst, Runtime::Stringify)?;
                 }
             }
             return Ok(Some(builtins::leaf_expr_type(self.ctx, self.types, expr)));
@@ -104,6 +140,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             };
             let elem = if is_array_like {
+                let needs_hook = self.object_props_of(src).is_none_or(|props| {
+                    props
+                        .iter()
+                        .find(|p| self.types.name_str(p.name) == "length")
+                        .is_none_or(|p| self.may_invoke_to_primitive(p.ty))
+                });
+                if needs_hook {
+                    self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                }
                 Ty::VOID
             } else {
                 self.iterated_element_of(s.inst, src).unwrap_or(Ty::OPEN)
@@ -115,6 +160,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 &Pair(Ty::NUMBER, elem).indexed_args(),
                 MethodResult::Mapped,
                 MethodResultArgs::receiver_only(src),
+                false,
             );
         }
 
@@ -211,9 +257,19 @@ impl<'h, 'a> Solver<'h, 'a> {
                 &Pair(Ty::NUMBER, elem).callback_args(input_array)
             }
         };
-        self.eval_method_callback(s, expr, callback, inputs, method.result_rule(), result_args)
+        let result = self.eval_method_callback(
+            s,
+            expr,
+            callback,
+            inputs,
+            method.result_rule(),
+            result_args,
+            matches!(cb_kind, Cb::Comparator | Cb::Replacement),
+        )?;
+        Ok(result)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn eval_method_callback(
         &mut self,
         s: &mut EvalState<'h>,
@@ -222,22 +278,25 @@ impl<'h, 'a> Solver<'h, 'a> {
         inputs: &[Ty],
         rule: MethodResult,
         call: MethodResultArgs<'_>,
+        coerces_result: bool,
     ) -> Result<Option<Ty>> {
         if inputs.contains(&Ty::BOTTOM) {
             return Ok(Some(Ty::BOTTOM));
         }
-        Ok(self
-            .contextual_callback(s, expr, callback, inputs)?
-            .map(|result| {
-                self.method_result(
-                    s.inst,
-                    rule,
-                    MethodResultArgs {
-                        callback_result: Some(result),
-                        ..call
-                    },
-                )
-            }))
+        let Some(result) = self.contextual_callback(s, expr, callback, inputs)? else {
+            return Ok(None);
+        };
+        if coerces_result && self.may_invoke_to_primitive(result) {
+            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+        }
+        Ok(Some(self.method_result(
+            s.inst,
+            rule,
+            MethodResultArgs {
+                callback_result: Some(result),
+                ..call
+            },
+        )))
     }
 
     pub(super) fn select_call_arm(

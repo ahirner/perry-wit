@@ -148,15 +148,30 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let template = match kind {
                     // A dynamic read reaches every field, index value, element, tuple item and
                     // type argument.
-                    TyKind::Object { .. }
-                    | TyKind::Array(_)
-                    | TyKind::Tuple(_)
-                    | TyKind::Promise(_)
-                    | TyKind::Generic { .. } => {
+                    TyKind::Array(_) | TyKind::Tuple(_) => {
+                        self.facts.mark_iterable_escaped();
                         pending.extend(self.types.children(kind));
                         continue;
                     }
-                    TyKind::Cell { loc, .. } => {
+                    TyKind::Generic { base, .. }
+                        if matches!(base.get(self.ctx).as_str(), "Map" | "Set") =>
+                    {
+                        self.facts.mark_iterable_escaped();
+                        pending.extend(self.types.children(kind));
+                        continue;
+                    }
+                    TyKind::Named(name) if matches!(name.get(self.ctx).as_str(), "Map" | "Set") => {
+                        self.facts.mark_iterable_escaped();
+                        continue;
+                    }
+                    TyKind::Object { .. } | TyKind::Promise(_) | TyKind::Generic { .. } => {
+                        pending.extend(self.types.children(kind));
+                        continue;
+                    }
+                    TyKind::Cell { loc, kind: ck } => {
+                        if matches!(ck, CellKind::Array | CellKind::LocalArray) {
+                            self.facts.mark_iterable_escaped();
+                        }
                         let (root, stored) = self.facts.resolve(loc);
                         if self.facts.escaped.insert(root.index()) {
                             pending.push(stored);

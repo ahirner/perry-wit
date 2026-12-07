@@ -274,7 +274,28 @@ impl MaterializableAttr for NumericConstant {
     }
 }
 
-/// Per-function metadata flags for exports, async splitting, entry specialization, and atomic construction.
+/// Frontend origin of a MIR function, preserved across specialization and outlining.
+#[pliron_attr(name = "perry.exec_origin", format, verifier = "succ")]
+#[derive(PartialEq, Eq, Clone, Copy, Debug, Default, Hash)]
+pub enum ExecOrigin {
+    #[default]
+    User,
+    Runtime,
+    BoxedDispatcher,
+    DynamicHelper,
+}
+
+/// Execution tier selected for a synchronous MIR function.
+#[pliron_attr(name = "perry.exec_tier", format, verifier = "succ")]
+#[derive(PartialEq, Eq, Clone, Copy, Debug, Default, Hash)]
+pub enum ExecTier {
+    #[default]
+    Aot,
+    Bytecode,
+}
+
+/// Per-function metadata flags for exports, async splitting, entry specialization,
+/// atomic construction, frontend origin, and execution tier.
 #[pliron_attr(name = "perry.function_meta", format, verifier = "succ")]
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Default, Hash)]
 pub(crate) struct FunctionMeta {
@@ -282,6 +303,8 @@ pub(crate) struct FunctionMeta {
     pub(crate) asynchronous: bool,
     pub(crate) specialized_entry: bool,
     pub(crate) atomic_construction: bool,
+    pub(crate) origin: ExecOrigin,
+    pub(crate) exec_tier: ExecTier,
 }
 
 /// Static `(length, name)` metadata table for live boxed callable arms, indexed by `function::INDEX`.

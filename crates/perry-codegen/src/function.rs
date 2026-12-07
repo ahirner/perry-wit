@@ -66,6 +66,9 @@ pub(crate) struct FunctionLowering<'s, 'e> {
     pub(crate) canonical_borrows: bool,
     /// The canonical resource scope and the root mark to restore when it fails.
     pub(crate) resource_scope: Option<(Value, Option<Value>)>,
+    /// True while emitting a shared bytecode VM recipe: suppresses operand-local constant
+    /// specializations (`defining_op` / `integral_interval`) so one handler serves every site.
+    pub(crate) generic_recipe: bool,
 }
 
 impl<'s, 'e> FunctionLowering<'s, 'e> {
@@ -94,6 +97,7 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
             frame_slots: HashMap::new(),
             canonical_borrows: false,
             resource_scope: None,
+            generic_recipe: false,
         }
     }
 

@@ -4,12 +4,40 @@ use crate::engine::solve::Runtime;
 use perry_hir::ir::ObjectPart;
 use perry_mir::JsonSchema;
 
+/// Whether `expr` is a freshly allocated plain object literal with no spreads, computed keys,
+/// getters, or `toJSON` property (recursively). When `Object.prototype` is unmutated, serializing
+/// such a literal cannot invoke guest getters or `toJSON` methods.
+pub(crate) fn is_fresh_plain_literal(expr: &Expr) -> bool {
+    match expr {
+        Expr::Object(fields) => fields.iter().all(|(name, value)| {
+            name != "toJSON" && !matches!(value, Expr::FuncRef(_) | Expr::Closure { .. })
+        }),
+        _ => false,
+    }
+}
+
 /// Whether every value of `ty` is a number, a string, a boolean or absent. Such a value has no
 /// getter, `toJSON` or conversion method. An object of a record, array or date type can gain
 /// them through a dynamic alias, which shares its storage.
 fn primitive_type(ctx: &Context, ty: TypeHandle) -> bool {
     perry_mir::nested_types(ctx, [ty]).all(|ty| {
         let definition = ty.deref(ctx);
+        definition
+            .downcast_ref::<pliron::builtin::types::IntegerType>()
+            .is_some_and(|integer| integer.width() < 64)
+            || definition.is::<perry_mir::OptionalType>()
+            || matches!(Kind::of(ctx, ty), Some(Kind::Number | Kind::String))
+    })
+}
+
+/// Whether every leaf of `ty` is a primitive or closed plain object record of primitives (no
+/// `Json`, class, Date, or callable that could have getters or `toJSON`).
+fn plain_record_type(ctx: &Context, ty: TypeHandle) -> bool {
+    perry_mir::nested_types(ctx, [ty]).all(|ty| {
+        let definition = ty.deref(ctx);
+        if let Some(rec) = definition.downcast_ref::<perry_mir::RecordType>() {
+            return rec.kind() == perry_mir::RecordKind::Object;
+        }
         definition
             .downcast_ref::<pliron::builtin::types::IntegerType>()
             .is_some_and(|integer| integer.width() < 64)
@@ -25,6 +53,12 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// `JSON.stringify(value)`.
     pub(super) fn stringify(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
         let value = self.stringify_operand(ctx, expr)?;
+        if !self.shapes.specialization.mutates_dynamic
+            && is_fresh_plain_literal(expr)
+            && plain_record_type(ctx, value.get_type(ctx))
+        {
+            return Ok(self.emit_value(JsonStringifyOp::new(ctx, value), ctx));
+        }
         self.json_text(ctx, value)
     }
 
@@ -47,6 +81,17 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// The result of runtime `function` with `arguments` as dynamic values: `None` in the
     /// runtime module itself, whose operations are the native ones, and in a program without
     /// function values, where no dynamic value reaches guest code.
+    pub(super) fn has_runtime(&self, function: Runtime) -> bool {
+        !self.runtime
+            && self
+                .shapes
+                .specialization
+                .instances
+                .runtime
+                .get(function)
+                .is_some()
+    }
+
     pub(super) fn runtime_call(
         &mut self,
         ctx: &mut Context,

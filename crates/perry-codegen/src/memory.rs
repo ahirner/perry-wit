@@ -151,13 +151,40 @@ pub(super) fn explain_tiers(
 const INLINE_ROOT_FRAME: u32 = 16;
 
 /// How an op can collect, decided before lowering it.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Collection {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Collection {
     None,
     /// A call into a function that checks at its own safe points.
     Callee,
     /// The op allocates or calls a function that does not check: check first.
     Check,
+}
+
+/// Shared safe-point classification for both AOT lowering and bytecode planning.
+pub(crate) fn op_collection(
+    ctx: &Context,
+    collectible: bool,
+    atomic_construction: bool,
+    program_facts: &perry_mir::ProgramFacts,
+    op: Ptr<Operation>,
+) -> Collection {
+    if !collectible || atomic_construction {
+        return Collection::None;
+    }
+    if perry_mir::allocates(ctx, op) || Operation::get_op::<AsyncCallOp>(op, ctx).is_some() {
+        return Collection::Check;
+    }
+    let Some(call) = Operation::get_op::<CallOp>(op, ctx) else {
+        return Collection::None;
+    };
+    match program_facts.effects(&call.callee(ctx)) {
+        None => Collection::Check,
+        Some(effect) if !(effect.effects.may_collect || effect.effects.allocates) => {
+            Collection::None
+        }
+        Some(effect) if effect.effects.atomic_construction => Collection::Check,
+        Some(_) => Collection::Callee,
+    }
 }
 
 impl FunctionLowering<'_, '_> {
@@ -507,23 +534,13 @@ impl FunctionLowering<'_, '_> {
 
     /// Whether and how `op` can collect. References live before it are rooted either way.
     fn collection(&self, ctx: &Context, op: Ptr<Operation>) -> Collection {
-        if !self.state.collectible || self.atomic_construction {
-            return Collection::None;
-        }
-        if perry_mir::allocates(ctx, op) || Operation::get_op::<AsyncCallOp>(op, ctx).is_some() {
-            return Collection::Check;
-        }
-        let Some(call) = Operation::get_op::<CallOp>(op, ctx) else {
-            return Collection::None;
-        };
-        match self.state.program_facts.effects(&call.callee(ctx)) {
-            None => Collection::Check,
-            Some(effect) if !(effect.effects.may_collect || effect.effects.allocates) => {
-                Collection::None
-            }
-            Some(effect) if effect.effects.atomic_construction => Collection::Check,
-            Some(_) => Collection::Callee,
-        }
+        op_collection(
+            ctx,
+            self.state.collectible,
+            self.atomic_construction,
+            self.state.program_facts,
+            op,
+        )
     }
 
     /// Before `op`: clear dead frame slots and, unless the callee checks itself, collect when due.

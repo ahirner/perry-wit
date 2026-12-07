@@ -43,7 +43,11 @@ impl FunctionLowering<'_, '_> {
             let source = operand.get_type(ctx);
             let value = self.operand(ctx, op, index)?;
             let bits = if source.deref(ctx).is::<FP64Type>() {
-                let bounds = self.state.program_facts.integral_interval(ctx, operand);
+                let bounds = if self.generic_recipe {
+                    None
+                } else {
+                    self.state.program_facts.integral_interval(ctx, operand)
+                };
                 self.int32_bits(ctx, value, signedness == Signedness::Signed, bounds)
             } else {
                 self.numeric_cast(ctx, value, source, integer_ty)?

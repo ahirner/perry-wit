@@ -710,6 +710,10 @@ fn new_part(
     let types = parameters.iter().map(|value| value.get_type(ctx)).collect();
     let ty = FunctionType::get(ctx, types, target.results.clone());
     let part = FuncOp::new(ctx, target.callee.clone(), ty);
+    let origin = crate::calls::exec_origin(ctx, function);
+    if origin != crate::attrs::ExecOrigin::User {
+        crate::calls::set_exec_origin(ctx, &part, origin);
+    }
     part.get_operation()
         .insert_after(ctx, function.get_operation());
     let entry = part.get_entry_block(ctx);

@@ -124,6 +124,13 @@ impl Data {
         DATA_BASE + self.bytes.len() as u32
     }
 
+    /// Reserve `len` zeroed bytes at the next multiple of `alignment` and return their address.
+    pub(crate) fn reserve_zeroed(&mut self, alignment: usize, len: usize) -> u32 {
+        let address = self.align(alignment);
+        self.bytes.resize(self.bytes.len() + len, 0);
+        address
+    }
+
     /// Append `bytes` at the next multiple of `alignment` and return their address.
     pub(crate) fn append(&mut self, alignment: usize, bytes: &[u8]) -> u32 {
         let address = self.align(alignment);
@@ -379,10 +386,16 @@ pub(crate) fn lower(
     for function in &functions {
         state.leased.extend(lease::leased(ctx, function, &live));
     }
+    let bytecode = crate::bytecode::plan(ctx, &mut state, &functions)?;
     if let Some(report) = allocation_report {
         memory::explain_tiers(ctx, mir, &functions, &state, report)?;
     }
-    let mut lowered_functions = HashMap::with_capacity(functions.len());
+    let canonical = matches!(exports, Exports::Canonical { .. });
+    let mut lowered_functions = if canonical {
+        HashMap::with_capacity(functions.len())
+    } else {
+        HashMap::new()
+    };
     for function in functions {
         let symbol = function.get_symbol_name(ctx);
         let wrap_err = |ctx: &Context, err: Diagnostic, phase: &str| {
@@ -391,6 +404,26 @@ pub(crate) fn lower(
                 .with_internal_context(format!("lowering {phase} {symbol} to wasm"));
             perry_mir::attach_caller_notes(ctx, &function, err)
         };
+        if let Some(bc) = &bytecode
+            && bc.is_bytecode(&symbol)
+        {
+            if bc.needs_aot_stub(&symbol) {
+                let stub = bc
+                    .emit_stub(ctx, &mut state, &symbol)
+                    .map_err(|err| wrap_err(ctx, err, "bytecode stub"))?;
+                state.wasm.append_operation(ctx, stub.get_operation(), 0);
+                if canonical {
+                    lowered_functions.insert(
+                        symbol.into(),
+                        LoweredFunction {
+                            mir: function,
+                            wasm: stub,
+                        },
+                    );
+                }
+            }
+            continue;
+        }
         let wasm = if let Some(kind) = state.async_functions.iter().position(|f| *f == symbol) {
             let ramp = async_split::lower(ctx, &mut state, &function, kind as i32)
                 .map_err(|err| wrap_err(ctx, err, "async function"))?;
@@ -409,13 +442,18 @@ pub(crate) fn lower(
             }
             lowered
         };
-        lowered_functions.insert(
-            symbol.into(),
-            LoweredFunction {
-                mir: function,
-                wasm,
-            },
-        );
+        if canonical {
+            lowered_functions.insert(
+                symbol.into(),
+                LoweredFunction {
+                    mir: function,
+                    wasm,
+                },
+            );
+        }
+    }
+    if let Some(bc) = &bytecode {
+        bc.emit_vm(ctx, &mut state)?;
     }
     if !state.async_functions.is_empty() {
         async_split::resume(ctx, &mut state);

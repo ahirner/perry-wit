@@ -91,7 +91,7 @@ impl FunctionLowering<'_, '_> {
         } else {
             8
         };
-        let address = self.state.data.append(4, &vec![0; bytes]);
+        let address = self.state.data.reserve_zeroed(4, bytes);
         self.state.layout_descriptors.insert(ty, address);
         let words = if let Some(layout) = layout {
             let kind = match layout.record.deref(ctx).kind() {

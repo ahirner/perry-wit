@@ -29,6 +29,7 @@ pub mod region;
 mod resources;
 pub mod roots;
 pub mod string;
+mod vm_stack;
 pub use perry_abi::{layout, utf8};
 
 #[cfg(target_arch = "wasm32")]

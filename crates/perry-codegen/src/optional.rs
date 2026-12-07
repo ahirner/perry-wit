@@ -131,7 +131,7 @@ impl FunctionLowering<'_, '_> {
         if let Some(unwrap) = Operation::get_op::<UnwrapOp>(op, ctx) {
             let mir = op.deref(ctx).get_operand(0);
             let value = self.mapped_value(ctx, mir)?;
-            if !unwrap.proven_present(ctx) {
+            if self.generic_recipe || !unwrap.proven_present(ctx) {
                 let absent = self.is_absent(ctx, value, mir.get_type(ctx))?;
                 self.throw_if(ctx, absent, ErrorKind::TypeError);
             }

@@ -192,6 +192,26 @@ pub fn is_async(ctx: &Context, function: &FuncOp) -> bool {
     function_meta(ctx, function).asynchronous
 }
 
+/// Record the frontend origin of `function`.
+pub fn set_exec_origin(ctx: &mut Context, function: &FuncOp, origin: crate::attrs::ExecOrigin) {
+    update_meta(ctx, function, |m| m.origin = origin);
+}
+
+/// Frontend origin of `function` (defaults to [crate::attrs::ExecOrigin::User]).
+pub fn exec_origin(ctx: &Context, function: &FuncOp) -> crate::attrs::ExecOrigin {
+    function_meta(ctx, function).origin
+}
+
+/// Select the execution tier of `function`.
+pub fn set_exec_tier(ctx: &mut Context, function: &FuncOp, tier: crate::attrs::ExecTier) {
+    update_meta(ctx, function, |m| m.exec_tier = tier);
+}
+
+/// Selected execution tier of `function` (defaults to [crate::attrs::ExecTier::Aot]).
+pub fn exec_tier(ctx: &Context, function: &FuncOp) -> crate::attrs::ExecTier {
+    function_meta(ctx, function).exec_tier
+}
+
 op_schema! {
     /// `setTimeout(delay, value, { signal })` from `node:timers/promises`: a promise that settles
     /// with `value` once `delay` milliseconds (at least 1, as in Node) have passed on the host's

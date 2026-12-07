@@ -28,6 +28,7 @@ pub(crate) mod native {
         region::{NativeStorage, Runtime},
         resources::Registry,
         roots::Roots,
+        vm_stack::VmStack,
     };
     use alloc::boxed::Box;
     use core::cell::{RefCell, UnsafeCell};
@@ -36,6 +37,7 @@ pub(crate) mod native {
     pub(crate) struct State {
         pub(crate) runtime: UnsafeCell<Runtime>,
         pub(crate) roots: UnsafeCell<Option<Box<Roots>>>,
+        pub(crate) vm_stack: UnsafeCell<Option<Box<VmStack>>>,
         pub(crate) registry: UnsafeCell<Registry>,
         pub(crate) process: UnsafeCell<Process>,
         pub(crate) storage: RefCell<NativeStorage>,
@@ -58,6 +60,7 @@ pub(crate) mod native {
                 state: Rc::new(State {
                     runtime: UnsafeCell::new(Runtime::new()),
                     roots: UnsafeCell::new(None),
+                    vm_stack: UnsafeCell::new(None),
                     registry: UnsafeCell::new(Registry::new()),
                     process: UnsafeCell::new(Process::new()),
                     storage: RefCell::new(NativeStorage::default()),

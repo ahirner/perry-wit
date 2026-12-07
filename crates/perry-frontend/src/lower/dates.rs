@@ -13,21 +13,48 @@ impl<'s> FunctionBuilder<'s, '_> {
                     [] => self.intrinsic(ctx, Intrinsic::DateNow, vec![]),
                     [value] => {
                         let value = self.expression(ctx, value)?;
-                        match kind(ctx, value).ok() {
-                            Some(Kind::String) => {
-                                self.intrinsic(ctx, Intrinsic::DateParse, vec![value])
-                            }
-                            Some(Kind::Date) => {
-                                self.intrinsic(ctx, Intrinsic::DateTime, vec![value])
-                            }
-                            _ => {
-                                let value = self.arithmetic(ctx, value)?;
-                                ensure_diag!(
-                                    kind(ctx, value)? == Kind::Number,
-                                    codes::TYPE_MISMATCH,
-                                    "Date requires a number, ISO string or Date"
-                                );
-                                value
+                        if let Some(inner) = optional_value(ctx, value.get_type(ctx))
+                            && inner.deref(ctx).is::<StringType>()
+                        {
+                            let f64_ty: TypeHandle =
+                                pliron::builtin::types::FP64Type::get(ctx).into();
+                            let is_null = self.is_null(ctx, value)?;
+                            self.choose(
+                                ctx,
+                                f64_ty,
+                                is_null,
+                                |b, ctx| Ok(b.number(ctx, 0.0)),
+                                |b, ctx| {
+                                    let is_undef = b.is_undefined(ctx, value)?;
+                                    b.choose(
+                                        ctx,
+                                        f64_ty,
+                                        is_undef,
+                                        |b, ctx| Ok(b.number(ctx, f64::NAN)),
+                                        |b, ctx| {
+                                            let text = b.defined(ctx, value)?;
+                                            Ok(b.intrinsic(ctx, Intrinsic::DateParse, vec![text]))
+                                        },
+                                    )
+                                },
+                            )?
+                        } else {
+                            match kind(ctx, value).ok() {
+                                Some(Kind::String) => {
+                                    self.intrinsic(ctx, Intrinsic::DateParse, vec![value])
+                                }
+                                Some(Kind::Date) => {
+                                    self.intrinsic(ctx, Intrinsic::DateTime, vec![value])
+                                }
+                                _ => {
+                                    let value = self.arithmetic(ctx, value)?;
+                                    ensure_diag!(
+                                        kind(ctx, value)? == Kind::Number,
+                                        codes::TYPE_MISMATCH,
+                                        "Date requires a number, ISO string or Date"
+                                    );
+                                    value
+                                }
                             }
                         }
                     }
