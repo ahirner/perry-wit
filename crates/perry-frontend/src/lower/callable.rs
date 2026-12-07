@@ -829,6 +829,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         receiver: bool,
         arms: crate::engine::types::DispatchArmSpan,
+        spread: Option<usize>,
         args: &[Value],
     ) -> Result<()> {
         let plans = &self.shapes.specialization.instances;
@@ -843,6 +844,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             (Some(receiver), args)
         } else {
             (None, args)
+        };
+        let (args, items) = match spread {
+            Some(at) => {
+                let (&items, args) = args
+                    .split_last()
+                    .ok_or_else(|| internal!("missing dispatcher spread"))?;
+                (args, Some((at, items)))
+            }
+            None => (args, None),
         };
         for null in [true, false] {
             if let Some(test) = self.sentinel_test(ctx, callee, null) {
@@ -868,12 +878,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             } else {
                 None
             };
-            let inputs = env
-                .into_iter()
-                .chain(receiver.filter(|_| arm.receiver))
-                .chain(args.iter().copied());
-            let value =
-                self.call_values(ctx, self.signatures.solved.instance(arm.target)?, inputs)?;
+            let prefix = env.into_iter().chain(receiver.filter(|_| arm.receiver));
+            // The spread starts at its source position after the arm's implicit parameters.
+            let items = items.map(|(at, items)| (prefix.clone().count() + at, items));
+            let inputs = prefix.chain(args.iter().copied());
+            let signature = self.signatures.solved.instance(arm.target)?;
+            let values = self.bind_arguments(ctx, signature, 0, inputs, [], items)?;
+            let value = self.emit_signature_call(ctx, signature, values, None)?;
             self.return_callback(ctx, value, false)?;
             if let Some(next) = next {
                 self.switch_to(next);
@@ -942,7 +953,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
-    fn sentinel_test(&mut self, ctx: &mut Context, value: Value, null: bool) -> Option<Value> {
+    pub(super) fn sentinel_test(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        null: bool,
+    ) -> Option<Value> {
         let state = absence(ctx, value.get_type(ctx))?;
         if null {
             state

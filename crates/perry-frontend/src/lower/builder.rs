@@ -160,9 +160,12 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                     NativeBody::Helper(HelperSpec::BoxedDispatcher(_)) => {
                         builder.boxed_dispatch(ctx, &args)?
                     }
-                    NativeBody::Helper(HelperSpec::Dispatcher { recv_ty, arms, .. }) => {
-                        builder.dispatch_body(ctx, recv_ty.is_some(), *arms, &args)?
-                    }
+                    NativeBody::Helper(HelperSpec::Dispatcher {
+                        recv_ty,
+                        arms,
+                        spread,
+                        ..
+                    }) => builder.dispatch_body(ctx, recv_ty.is_some(), *arms, *spread, &args)?,
                     NativeBody::Helper(HelperSpec::PromiseReaction(reaction)) => {
                         builder.reaction_body(ctx, *reaction, &args)?
                     }

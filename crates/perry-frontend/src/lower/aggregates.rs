@@ -174,6 +174,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .map(Some);
         }
         let record = self.defined_operand(ctx, object)?;
+        if kind(ctx, record)? == Kind::Json {
+            let key = self.string(ctx, field);
+            let value = self.dynamic_operand(ctx, value)?;
+            return self
+                .dynamic_property(ctx, record, key, Some(value))
+                .map(Some);
+        }
         if kind(ctx, record)? == Kind::Regex && field == "lastIndex" {
             let value = self.expression(ctx, value)?;
             self.intrinsic_void(ctx, Intrinsic::RegexSetLastIndex, vec![record, value]);

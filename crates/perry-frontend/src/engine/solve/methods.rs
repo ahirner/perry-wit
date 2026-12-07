@@ -115,6 +115,79 @@ impl<'h, 'a> Solver<'h, 'a> {
         kind
     }
 
+    /// `f.call(receiver, ...args)` and `f.apply(receiver, args)` call the known functions `f`
+    /// with `receiver`, as a call of `f` would.
+    fn eval_forwarded_call(
+        &mut self,
+        s: &mut EvalState<'h>,
+        call: SourceCall<'h>,
+        function: &'h Expr,
+        callee: Ty,
+        apply: bool,
+    ) -> Result<Ty> {
+        let method = if apply { "apply" } else { "call" };
+        let Some((receiver, args)) = call.args.forwarded(apply) else {
+            return Err(self.annotate_expr_error(
+                s,
+                Diagnostic::unsupported(format!(
+                    "Function.prototype.{method} on a known function takes a receiver that is not spread, and for apply one argument list"
+                )),
+                call.offset,
+            ));
+        };
+        let receiver = match receiver {
+            Some(expr) => self.eval_expr(s, expr)?,
+            None => Ty::VOID,
+        };
+        let mut non_sequence_apply = false;
+        let mut inputs = (Vec::new(), None);
+        for (expr, spread) in args {
+            let ty = self.push_input(s, &mut inputs, expr, spread)?;
+            if spread
+                && (matches!(expr, Expr::IndexGet { .. })
+                    || self.types.strip_nullish(ty).1.is_some()
+                    || (self.types.is_array_test(self.ctx, ty) != Some(true)
+                        && !matches!(self.types.kind(ty), TyKind::Tuple(_))))
+            {
+                non_sequence_apply = true;
+            }
+        }
+        if non_sequence_apply {
+            return self.eval_dynamic_function_method(s, call, function, callee, method);
+        }
+        let (inputs, spread) = inputs;
+        let forwarded = SourceCall {
+            callee: crate::source::Callee::Value(function),
+            args,
+            ..call
+        };
+        let origin = calls::CallOrigin::Source(forwarded, spread);
+        let (result, target) =
+            self.resolve_invocation(s, callee, Some(receiver), &inputs, origin)?;
+        // Without a function or an argument value the call never runs, as a call of `undefined`.
+        let unreached = callee == Ty::BOTTOM || inputs.contains(&Ty::BOTTOM);
+        if let Some(target) = target.or(unreached.then_some(CallTarget::ThrowTypeError)) {
+            self.record_site(s.inst, call.site, SiteResolution::Forward { target, apply });
+        }
+        Ok(result)
+    }
+
+    fn eval_dynamic_function_method(
+        &mut self,
+        s: &mut EvalState<'h>,
+        call: SourceCall<'h>,
+        object: &'h Expr,
+        obj_ty: Ty,
+        name: &str,
+    ) -> Result<Ty> {
+        self.clear_site(s.inst, call.site);
+        self.make_dynamic(obj_ty);
+        self.record_coercion(s.inst, object, obj_ty, Ty::DYNAMIC);
+        self.read_builtins(s.inst, |key| key.named(name));
+        let (arg_tys, spread) = self.call_inputs(s, call.args)?;
+        self.eval_callable(s, call, Ty::DYNAMIC, Some(Ty::DYNAMIC), &arg_tys, spread)
+    }
+
     pub(super) fn eval_method_call(
         &mut self,
         s: &mut EvalState<'h>,
@@ -172,6 +245,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             obj_ty
         };
         if obj_ty == Ty::BOTTOM {
+            if matches!(name, "call" | "apply") {
+                return self.eval_forwarded_call(s, call, object, obj_ty, name == "apply");
+            }
             self.call_argument_types(s, call.args)?;
             return Ok(Ty::BOTTOM);
         }
@@ -223,7 +299,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
 
         if matches!(obj_ty, Ty::NULL | Ty::VOID | Ty::NEVER) {
-            return self.eval_callable(s, call, Ty::NEVER, Some(obj_ty), &[]);
+            return self.eval_callable(s, call, Ty::NEVER, Some(obj_ty), &[], None);
         }
 
         if let Some(args) = call.args.plain()
@@ -249,6 +325,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             ));
         }
         self.check_timer_member(stripped, byte_offset)?;
+
+        // An absent function throws a TypeError at the call, as reading `call` from it does.
+        if matches!(name, "call" | "apply") && self.types.is_function_set(obj_ty) {
+            self.subscriptions.read(s.inst, Fact::MutatesCallOrApply);
+            if self.facts.mutates_call_or_apply {
+                return self.eval_dynamic_function_method(s, call, object, obj_ty, name);
+            }
+            return self.eval_forwarded_call(s, call, object, obj_ty, name == "apply");
+        }
 
         if let Some(args) = call.args.plain()
             && matches!(name, "then" | "catch" | "finally")
@@ -282,7 +367,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(result);
         }
-        let arg_tys = self.call_argument_types(s, call.args)?;
+        let (arg_tys, spread) = self.call_inputs(s, call.args)?;
         if let Some(args) = call.args.plain() {
             if name == "concat"
                 && self.type_may_be_array(stripped)
@@ -335,7 +420,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             && ((ty == Ty::DYNAMIC && !matches!(builtin, Some(Builtin::Method(_))))
                 || self.types.has_func(ty))
         {
-            return self.eval_callable(s, call, ty, Some(stripped), &arg_tys);
+            return self.eval_callable(s, call, ty, Some(stripped), &arg_tys, spread);
         }
 
         if (builtin.is_none()
@@ -344,7 +429,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 || self.types.closed_record(stripped).is_some()
                 || matches!(self.types.kind(stripped), TyKind::Union(_)))
         {
-            return self.eval_callable(s, call, Ty::DYNAMIC, Some(stripped), &arg_tys);
+            return self.eval_callable(s, call, Ty::DYNAMIC, Some(stripped), &arg_tys, None);
         }
 
         let Some(args) = call.args.plain() else {

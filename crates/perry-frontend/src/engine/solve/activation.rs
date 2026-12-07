@@ -2,6 +2,33 @@
 use super::*;
 
 impl<'h, 'a> Solver<'h, 'a> {
+    pub(super) fn mark_mutates_call_or_apply(&mut self) {
+        if !self.facts.mutates_call_or_apply {
+            self.facts.mutates_call_or_apply = true;
+            self.facts.mark(Fact::MutatesCallOrApply);
+        }
+    }
+
+    pub(super) fn note_call_or_apply_write_key(&mut self, key: Ty) {
+        if self.is_index(key) || key == Ty::SYMBOL {
+            return;
+        }
+        let mut hits = false;
+        let mut all_literals = true;
+        for &alternative in self.types.alternatives(&key) {
+            if let TyKind::Literal(name) = self.types.kind(alternative) {
+                if matches!(name.get(self.ctx).as_str(), "call" | "apply") {
+                    hits = true;
+                }
+            } else {
+                all_literals = false;
+            }
+        }
+        if hits || !all_literals {
+            self.mark_mutates_call_or_apply();
+        }
+    }
+
     /// Marks that an iterator protocol entry (`Symbol.iterator` or prototype) may be mutated or
     /// deleted, waking all array-iteration consumers so they infer `Ty::DYNAMIC` elements.
     pub(super) fn mark_mutates_iterator(&mut self) -> Result<()> {
@@ -278,6 +305,17 @@ impl<'h, 'a> Solver<'h, 'a> {
             };
             if symbol_key {
                 self.mark_mutates_iterator()?;
+            }
+            let target_may_be_func = operands.is_none_or(|ops| {
+                ops.first()
+                    .is_none_or(|&(_, t)| t == Ty::DYNAMIC || self.types.has_func(t))
+            });
+            if target_may_be_func {
+                if let Some((_, key)) = second.flatten() {
+                    self.note_call_or_apply_write_key(key);
+                } else {
+                    self.mark_mutates_call_or_apply();
+                }
             }
         }
         if matches!(

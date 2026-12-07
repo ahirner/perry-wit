@@ -207,6 +207,9 @@ pub(crate) enum HelperSpec {
         arms: DispatchArmSpan,
         arg_tys: Ty,
         recv_ty: Option<Ty>,
+        /// After an array spread at this input, the last argument is an array of the spread
+        /// elements and the arguments after it, which each arm binds as a source call does.
+        spread: Option<usize>,
     },
     PromiseReaction(PromiseReaction),
     TimerRunner {
@@ -273,7 +276,19 @@ pub(crate) struct PromiseExecutor {
 pub(crate) enum SiteResolution {
     Selected(usize),
     Call(CallTarget),
+    /// `f.call(receiver, ...)` or `f.apply(receiver, list)` calling the known functions `f`.
+    Forward {
+        target: CallTarget,
+        apply: bool,
+    },
     FuncTypeOf(Option<Ty>),
+    /// Strict equality between function sets: both operands as callables of the joined set
+    /// `ty`, equal when they hold the same function with the same environment. `shared` is the
+    /// set of functions both operands can hold.
+    FunctionEquality {
+        ty: Ty,
+        shared: Ty,
+    },
     ResourceCall(crate::wit::MemberId),
     Static(crate::methods::StaticMethod),
     Builtin(crate::methods::Method),

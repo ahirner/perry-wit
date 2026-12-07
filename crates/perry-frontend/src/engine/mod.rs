@@ -46,7 +46,15 @@ pub(crate) enum InstanceResult {
 #[derive(Clone, Copy)]
 pub(crate) enum NativeParam {
     Value(types::Ty),
-    Argument { position: usize, ty: types::Ty },
+    Argument {
+        position: usize,
+        ty: types::Ty,
+    },
+    /// The arguments from `position` on, as an array of type `ty`.
+    Rest {
+        position: usize,
+        ty: types::Ty,
+    },
     Environment(types::FuncIdentity),
 }
 

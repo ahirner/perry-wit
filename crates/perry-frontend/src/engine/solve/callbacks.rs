@@ -19,6 +19,16 @@ impl TemplateView<'_> {
             inputs.get(..self.params.len()).unwrap_or(inputs)
         }
     }
+
+    /// The source parameters before a rest parameter, without the hidden argument count.
+    pub(super) fn fixed_params(&self) -> usize {
+        let declared = self.params.len() - usize::from(self.argc.is_some());
+        self.params
+            .iter()
+            .take(declared)
+            .position(|param| param.is_rest)
+            .unwrap_or(declared)
+    }
 }
 
 impl<'h, 'a> Solver<'h, 'a> {
@@ -239,12 +249,26 @@ impl<'h, 'a> Solver<'h, 'a> {
         invocation: CallOrigin<'h>,
     ) -> Result<(DispatchArm, Ty, usize)> {
         let byte_offset = invocation.offset();
-        let (source, type_args) = match invocation {
-            CallOrigin::Source(call) => (Some(call), call.type_args),
-            CallOrigin::Callback(_, type_args) => (None, type_args),
+        let (source, type_args, spread) = match invocation {
+            CallOrigin::Source(call, spread) => (Some(call), call.type_args, spread),
+            CallOrigin::Callback(_, type_args) => (None, type_args, None),
         };
         let args = source.and_then(|call| call.args.plain());
         let view = self.index.view(identity.template);
+        // A fixed parameter after an array spread takes one of its elements or `undefined`,
+        // and a rest parameter all of them.
+        let expanded;
+        let arg_tys = match spread {
+            Some(at) if at < view.fixed_params() => {
+                let mut inputs = self.spread_inputs(arg_tys, at, view.fixed_params());
+                if view.params.iter().any(|param| param.is_rest) {
+                    inputs.extend(arg_tys.iter().skip(at).copied());
+                }
+                expanded = inputs;
+                &expanded
+            }
+            _ => arg_tys,
+        };
         let is_promise_handle =
             self.apply_promise_handle_call(s, identity, arg_tys, args, byte_offset)?;
         if recv_ty.is_none()
@@ -307,8 +331,34 @@ impl<'h, 'a> Solver<'h, 'a> {
         inputs: &[Ty],
         site: DispatchSite<'h>,
     ) -> Result<(HelperId, bool, Ty)> {
+        // The dispatcher passes positional arguments: after an array spread, each position up
+        // to the widest arm takes one of its elements or `undefined`. When an arm takes rest
+        // parameters or reads `arguments`, the dispatcher instead passes the spread as one array
+        // and each arm binds it as the source call would.
+        let expanded;
+        let mut spread = None;
+        let inputs = match site {
+            DispatchSite::Call(_, CallOrigin::Source(_, Some(at))) => {
+                let views = identities.iter().map(|id| self.index.view(id.template));
+                if views
+                    .clone()
+                    .any(|view| view.argc.is_some() || view.params.iter().any(|p| p.is_rest))
+                {
+                    spread = Some(at);
+                    inputs
+                } else {
+                    let widest = views.map(TemplateView::fixed_params).max().unwrap_or(0);
+                    expanded = self.spread_inputs(inputs, at, widest);
+                    expanded.as_slice()
+                }
+            }
+            _ => inputs,
+        };
         let (receiver, origin, mut width) = match site {
-            DispatchSite::Call(receiver, CallOrigin::Source(call)) => (
+            DispatchSite::Call(receiver, origin @ CallOrigin::Source(..)) if spread.is_some() => {
+                (receiver, origin, inputs.len())
+            }
+            DispatchSite::Call(receiver, CallOrigin::Source(call, _)) => (
                 receiver,
                 CallOrigin::Callback(call.offset, call.type_args),
                 inputs.len(),
@@ -330,7 +380,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             arms.push(arm);
         }
         let arms = self.intern_dispatch_arms(&arms);
-        let arg_tys = self.types.tuple(&inputs[..width]);
+        let arg_tys = match spread {
+            Some(at) => {
+                let (known, variadic) = inputs.split_at(at.min(inputs.len()));
+                let element = variadic
+                    .iter()
+                    .fold(Ty::BOTTOM, |joined, &ty| self.types.join(joined, ty));
+                let mut arguments = known.to_vec();
+                arguments.push(self.types.array(element));
+                self.types.tuple(&arguments)
+            }
+            None => self.types.tuple(&inputs[..width]),
+        };
         let helper = self.intern_helper(
             HelperSpec::Dispatcher {
                 result,
@@ -338,6 +399,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 arms,
                 arg_tys,
                 recv_ty: receiver.filter(|_| needs_recv),
+                spread,
             },
             origin.offset(),
         );

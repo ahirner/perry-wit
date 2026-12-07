@@ -197,6 +197,43 @@ declare module "node:string_decoder" {
 }
 declare module "string_decoder" { export * from "node:string_decoder"; export { default } from "node:string_decoder"; }
 
+// Event names are strings, and `once` takes neither an `EventTarget` nor a signal.
+declare module "node:events" {
+  type Listener = (...args: any[]) => unknown;
+  type Emitter = EventEmitter | EventTarget;
+  export class EventEmitter {
+    constructor(options?: { captureRejections?: false } | null);
+    static EventEmitter: typeof EventEmitter;
+    static defaultMaxListeners: number;
+    static getEventListeners(emitter: Emitter, type: string): Listener[];
+    static getMaxListeners(emitter: Emitter): number;
+    static setMaxListeners(n?: number, ...eventTargets: Emitter[]): void;
+    static listenerCount(emitter: Emitter, type: string): number;
+    static once(emitter: EventEmitter, name: string): Promise<unknown[]>;
+    setMaxListeners(n: number): this;
+    getMaxListeners(): number;
+    emit(type: string, ...args: unknown[]): boolean;
+    addListener(type: string, listener: Listener): this;
+    on(type: string, listener: Listener): this;
+    prependListener(type: string, listener: Listener): this;
+    once(type: string, listener: Listener): this;
+    prependOnceListener(type: string, listener: Listener): this;
+    removeListener(type: string, listener: Listener): this;
+    off(type: string, listener: Listener): this;
+    removeAllListeners(type?: string): this;
+    listeners(type: string): Listener[];
+    listenerCount(type: string, listener?: Listener): number;
+    eventNames(): string[];
+  }
+  export const getEventListeners: typeof EventEmitter.getEventListeners;
+  export const getMaxListeners: typeof EventEmitter.getMaxListeners;
+  export const setMaxListeners: typeof EventEmitter.setMaxListeners;
+  export const listenerCount: typeof EventEmitter.listenerCount;
+  export const once: typeof EventEmitter.once;
+  export default EventEmitter;
+}
+declare module "events" { export * from "node:events"; export { default } from "node:events"; }
+
 declare module "perry:types" {
   export type u8 = number;
   export type s8 = number;

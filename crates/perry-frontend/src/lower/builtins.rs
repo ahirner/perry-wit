@@ -142,6 +142,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                 });
             return Ok(self.boolean(ctx, matches));
         }
+        // A declared class that the program never constructs has no instances.
+        if let Some(crate::shapes::generics::Declaration::Class(_)) = self
+            .shapes
+            .decls
+            .declaration(crate::shapes::TypeName::new(ctx, ty.to_owned()))
+        {
+            return Ok(self.boolean(ctx, false));
+        }
         let Some(statuses) = perry_mir::ErrorStatuses::of(ty) else {
             if matches!(
                 ty,
@@ -162,6 +170,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             bail_unsupported!("instanceof {ty} is not supported yet");
         };
+        // A primitive, `null` or `undefined` is an instance of no error class.
+        if self.is_optional(ctx, value)
+            && matches!(
+                Kind::of(ctx, present_type(ctx, value.get_type(ctx))),
+                Some(Kind::Number | Kind::String | Kind::Boolean | Kind::BigInt)
+            )
+        {
+            return Ok(self.boolean(ctx, false));
+        }
         Ok(match kind(ctx, value)? {
             Kind::Json => {
                 let bits = self.i32(ctx, statuses.0.into());

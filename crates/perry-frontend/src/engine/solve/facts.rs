@@ -11,7 +11,15 @@ pub(super) enum Fact {
     EscapedConstructor(ClassId),
     /// An iterator protocol entry (`Symbol.iterator` or prototype) may be mutated or deleted.
     MutatesIterator,
+    /// The closure template's values are compared with each other, so each evaluation allocates
+    /// an environment that identifies it, even without captures.
+    Identity(TemplateId),
+    /// A `.call` or `.apply` property may have been written on a function or `Function.prototype`.
+    MutatesCallOrApply,
 }
+
+/// The number of [Fact] kinds.
+const KINDS: usize = 7;
 
 impl Fact {
     fn key(self) -> (usize, usize) {
@@ -21,6 +29,8 @@ impl Fact {
             Self::Dynamic(id) => (2, id.index()),
             Self::EscapedConstructor(id) => (3, id.0 as usize),
             Self::MutatesIterator => (4, 0),
+            Self::Identity(id) => (5, id.index()),
+            Self::MutatesCallOrApply => (6, 0),
         }
     }
 }
@@ -29,11 +39,12 @@ impl Fact {
 pub(super) struct Facts {
     values: IdxVec<LocId, Ty>,
     parents: IdxVec<LocId, LocId>,
-    pub(super) dirty: [BitSet; 5],
+    pub(super) dirty: [BitSet; KINDS],
     pub(super) escaping: BitSet,
     pub(super) boxed_locals: BitSet,
     pub(super) dynamic: BitSet,
     pub(super) escaped_constructors: BitSet,
+    pub(super) identified: BitSet,
     declared: BitSet,
     pub(super) self_nested: BitSet,
     /// Roots of the cells and class fields that a dynamic value reaches: a value written into
@@ -55,6 +66,8 @@ pub(super) struct Facts {
     pub(super) uses_global_this: bool,
     /// Whether any reachable expression observes `Symbol.toStringTag`.
     pub(super) reads_to_string_tag: bool,
+    /// Whether any reachable expression may mutate a `.call` or `.apply` property on a function.
+    pub(super) mutates_call_or_apply: bool,
 }
 
 pub(super) struct ResolvedFacts {
@@ -225,7 +238,7 @@ impl Index<LocId> for Facts {
 #[derive(Default)]
 pub(super) struct Subscriptions {
     pub(super) inputs: IdxVec<InstanceId, Vec<Fact>>,
-    readers: [Vec<Vec<InstanceId>>; 5],
+    readers: [Vec<Vec<InstanceId>>; KINDS],
 }
 
 impl Subscriptions {
@@ -255,7 +268,7 @@ impl Subscriptions {
 
     pub(super) fn affected<'a>(
         &'a self,
-        dirty: &'a [BitSet; 5],
+        dirty: &'a [BitSet; KINDS],
     ) -> impl Iterator<Item = InstanceId> + 'a {
         dirty
             .iter()

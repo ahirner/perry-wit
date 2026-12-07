@@ -329,6 +329,49 @@ impl<'s> FunctionBuilder<'s, '_> {
             let casted = self.emit_value(NumericCastOp::new(ctx, defined, wanted), ctx);
             return self.fit(ctx, casted, target);
         }
+        let zero_sized_callable = thrown.deref(ctx).is::<FP64Type>()
+            .then(|| perry_mir::typed::<RecordType>(ctx, wanted))
+            .flatten()
+            .filter(|rec| {
+                let r = rec.deref(ctx);
+                r.kind() == RecordKind::Callable
+                    && matches!(r.fields().as_deref(), Ok([(_, field_ty)]) if field_ty.deref(ctx).is::<IntegerType>())
+            });
+        if let Some(rec) = zero_sized_callable {
+            let materialize = |b: &mut Self, ctx: &mut Context| {
+                let flag = b.boolean(ctx, true);
+                let alloc = b.emit_value(AllocOp::new(ctx, rec, vec![flag]), ctx);
+                b.fit(ctx, alloc, target)
+            };
+            if let Some(states) = absence(ctx, target)
+                && self.is_optional(ctx, value)
+            {
+                return self.match_optional(
+                    ctx,
+                    value,
+                    target,
+                    |b, ctx| {
+                        if states.admits_undefined() {
+                            Ok(b.emit_value(UndefinedOp::with_type(ctx, target), ctx))
+                        } else {
+                            let _ = b.defined(ctx, value)?;
+                            materialize(b, ctx)
+                        }
+                    },
+                    |b, ctx| {
+                        if states.admits_null() {
+                            Ok(b.emit_value(NullOp::new(ctx, target), ctx))
+                        } else {
+                            let _ = b.defined(ctx, value)?;
+                            materialize(b, ctx)
+                        }
+                    },
+                    |b, ctx, _| materialize(b, ctx),
+                );
+            }
+            let _ = self.defined(ctx, value)?;
+            return materialize(self, ctx);
+        }
         if ty == target {
             Ok(value)
         } else if wanted.deref(ctx).is::<JsonType>() && !thrown.deref(ctx).is::<JsonType>() {
@@ -659,6 +702,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             Kind::Boolean => "boolean",
             Kind::Json => {
                 return Ok(self.intrinsic(ctx, Intrinsic::JsonTypeOf, vec![value]));
+            }
+            Kind::Record
+                if perry_mir::typed::<RecordType>(ctx, value.get_type(ctx))
+                    .is_some_and(|r| r.deref(ctx).kind() == RecordKind::Callable) =>
+            {
+                "function"
             }
             _ => "object",
         };
