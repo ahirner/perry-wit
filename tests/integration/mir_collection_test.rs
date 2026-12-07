@@ -1076,10 +1076,66 @@ export function run() {
 }
 "#,
         ),
+        (
+            "nested-tojson-stringify.ts",
+            r#"
+export function run() {
+    const child = { x: 1 };
+    Object.defineProperty(child, "toJSON", { value() { return 5; } });
+    return JSON.stringify({ child }) === '{"child":5}' ? 1 : 0;
+}
+"#,
+        ),
+        (
+            "unrelated-assign-map-loop.ts",
+            r#"
+export function other(): number {
+    const d = JSON.parse("{}");
+    Object.assign(d, { x: 1 });
+    return d.x;
+}
+export function run() {
+    const maps = [new Map([[1, 7]])];
+    for (const m of maps) return m.get(1) === 7 ? 1 : 0;
+    return 0;
+}
+"#,
+        ),
     ];
     for (name, case_source) in isolated_cases {
         let mut case_prog = Program::checked(case_source, name);
-        assert_eq!(case_prog.outcome("run", &[]), (1.0, 0), "case {name}");
+        let (values, _) = case_prog.call("run", &[]);
+        assert_eq!(values[0].unwrap_f64(), 1.0, "case {name}");
+        if values.len() == 2 {
+            assert_eq!(values[1].unwrap_i32(), 0, "case {name}");
+        }
+    }
+    for (name, async_source) in [
+        (
+            "mixed-promise-all.ts",
+            r#"
+export async function run(): Promise<number> {
+    const meta = Object.assign({}, { label: "a" });
+    return (await Promise.all([1, meta.label])).join(",") === "1,a" ? 1 : 0;
+}
+"#,
+        ),
+        (
+            "mixed-promise-race.ts",
+            r#"
+export async function run(): Promise<number> {
+    Object.assign({}, {});
+    return String(await Promise.race([1, "a"])) === "1" ? 1 : 0;
+}
+"#,
+        ),
+    ] {
+        let mut case_prog = Program::checked(async_source, name);
+        let (values, _) = case_prog.call("run", &[]);
+        assert_eq!(values[0].unwrap_f64(), 1.0, "case {name}");
+        if values.len() == 2 {
+            assert_eq!(values[1].unwrap_i32(), 0, "case {name}");
+        }
     }
 
     // An unrelated export using Object.defineProperty + dynamic JSON.stringify must not spill

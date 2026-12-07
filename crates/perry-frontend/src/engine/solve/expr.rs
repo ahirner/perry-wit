@@ -858,12 +858,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             Expr::ObjectAssign { target, sources } => {
                 let target_ty = self.eval_coerced(s, target, Ty::DYNAMIC)?;
+                let mut source_may_write_iterator = false;
                 for expr in sources {
-                    self.eval_coerced(s, expr, Ty::DYNAMIC)?;
+                    let source_ty = self.eval_coerced(s, expr, Ty::DYNAMIC)?;
+                    source_may_write_iterator |= self.source_may_write_iterator(expr, source_ty);
                 }
                 if !self.reads_enumerable_keys(s.inst) {
                     self.mark_mutates_dynamic();
-                    if self.target_may_affect_iterators(target_ty) {
+                    if source_may_write_iterator && self.target_may_affect_iterators(target_ty) {
                         self.mark_mutates_iterator()?;
                     }
                     self.demand_guest_runtime(s.inst, Runtime::Assign)?;

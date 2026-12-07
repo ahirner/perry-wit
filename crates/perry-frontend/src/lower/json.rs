@@ -4,20 +4,6 @@ use crate::engine::solve::Runtime;
 use perry_hir::ir::ObjectPart;
 use perry_mir::JsonSchema;
 
-/// Whether `expr` is a freshly allocated plain object literal with no spreads, computed keys,
-/// getters, or `toJSON` property (recursively). When `Object.prototype` is unmutated, serializing
-/// such a literal cannot invoke guest getters or `toJSON` methods.
-pub(crate) fn is_fresh_plain_literal(
-    expr: &Expr,
-    literal: Option<&[perry_hir::ir::ClassField]>,
-) -> bool {
-    crate::hir_compat::object_literal_pairs(expr, literal).is_some_and(|mut fields| {
-        fields.all(|(name, value)| {
-            name != "toJSON" && !matches!(value, Expr::FuncRef(_) | Expr::Closure { .. })
-        })
-    })
-}
-
 /// Whether every value of `ty` is a number, a string, a boolean or absent. Such a value has no
 /// getter, `toJSON` or conversion method. An object of a record, array or date type can gain
 /// them through a dynamic alias, which shares its storage.
@@ -32,19 +18,40 @@ fn primitive_type(ctx: &Context, ty: TypeHandle) -> bool {
     })
 }
 
-/// Whether every leaf of `ty` is a primitive or closed plain object record of primitives (no
-/// `Json`, class, Date, or callable that could have getters or `toJSON`).
-fn plain_record_type(ctx: &Context, ty: TypeHandle) -> bool {
-    perry_mir::nested_types(ctx, [ty]).all(|ty| {
-        let definition = ty.deref(ctx);
-        if let Some(rec) = definition.downcast_ref::<perry_mir::RecordType>() {
-            return rec.kind() == perry_mir::RecordKind::Object;
-        }
-        definition
-            .downcast_ref::<pliron::builtin::types::IntegerType>()
-            .is_some_and(|integer| integer.width() < 64)
-            || definition.is::<perry_mir::OptionalType>()
-            || matches!(Kind::of(ctx, ty), Some(Kind::Number | Kind::String))
+/// Whether `expr` (lowered with MIR type `ty`) is a primitive value or a freshly allocated plain
+/// object literal whose every field recursively satisfies the same property (no spreads, computed
+/// keys, getters, `toJSON`, or pre-existing objects that could carry own `toJSON` or getters).
+fn is_fresh_plain_stringify<'a>(
+    ctx: &Context,
+    literal_of: &impl Fn(&'a Expr) -> Option<&'a [perry_hir::ir::ClassField]>,
+    expr: &'a Expr,
+    ty: TypeHandle,
+) -> bool {
+    if primitive_type(ctx, ty) {
+        return true;
+    }
+    let definition = ty.deref(ctx);
+    let Some(record) = definition.downcast_ref::<perry_mir::RecordType>() else {
+        return false;
+    };
+    if record.kind() != perry_mir::RecordKind::Object {
+        return false;
+    }
+    let Ok(record_fields) = record.fields() else {
+        return false;
+    };
+    let Some(mut fields) = crate::hir_compat::object_literal_pairs(expr, literal_of(expr)) else {
+        return false;
+    };
+    fields.all(|(name, value)| {
+        name != "toJSON"
+            && !matches!(value, Expr::FuncRef(_) | Expr::Closure { .. })
+            && record_fields
+                .iter()
+                .find(|(field_name, _)| field_name == name)
+                .is_some_and(|(_, field_ty)| {
+                    is_fresh_plain_stringify(ctx, literal_of, value, *field_ty)
+                })
     })
 }
 
@@ -55,15 +62,9 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// `JSON.stringify(value)`.
     pub(super) fn stringify(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
         let value = self.stringify_operand(ctx, expr)?;
-        let literal = self
-            .shapes
-            .specialization
-            .instances
-            .expressions()
-            .literal(expr);
+        let expressions = self.shapes.specialization.instances.expressions();
         if !self.shapes.specialization.mutates_builtin_proto
-            && is_fresh_plain_literal(expr, literal)
-            && plain_record_type(ctx, value.get_type(ctx))
+            && is_fresh_plain_stringify(ctx, &|e| expressions.literal(e), expr, value.get_type(ctx))
         {
             return Ok(self.emit_value(JsonStringifyOp::new(ctx, value), ctx));
         }

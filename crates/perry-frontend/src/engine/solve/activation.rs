@@ -58,6 +58,30 @@ impl<'h, 'a> Solver<'h, 'a> {
             })
     }
 
+    /// Whether `source` passed to `Object.assign(target, source)` can carry an own enumerable
+    /// `Symbol.iterator` property. Fresh plain string-keyed object literals and primitives cannot.
+    pub(super) fn source_may_write_iterator(&self, expr: &'h Expr, source: Ty) -> bool {
+        if hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr)).is_some() {
+            return false;
+        }
+        self.types.alternatives(&source).iter().any(|&a| {
+            !matches!(
+                self.types.kind(a),
+                TyKind::Number
+                    | TyKind::NumberLiteral(_)
+                    | TyKind::Int32
+                    | TyKind::Integer(_)
+                    | TyKind::String
+                    | TyKind::Literal(_)
+                    | TyKind::Boolean
+                    | TyKind::BooleanLiteral(_)
+                    | TyKind::BigInt
+                    | TyKind::Null
+                    | TyKind::Void
+            )
+        })
+    }
+
     /// Whether mutating a symbol property on `target` can affect an array, `Map`, `Set`, or
     /// shared prototype chain. Plain closed object literals and non-iterable class instances
     /// cannot mutate `Array.prototype[Symbol.iterator]`.

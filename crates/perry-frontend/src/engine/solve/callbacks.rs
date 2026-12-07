@@ -32,13 +32,8 @@ impl TemplateView<'_> {
 }
 
 impl<'h, 'a> Solver<'h, 'a> {
-    fn is_plain_stringify_ty(&self, ty: Ty) -> bool {
+    fn is_primitive_stringify_ty(&self, ty: Ty) -> bool {
         match self.types.kind(ty) {
-            TyKind::Object { props, index: None } => self
-                .types
-                .object_slice(props)
-                .iter()
-                .all(|p| self.is_plain_stringify_ty(p.ty)),
             TyKind::Number
             | TyKind::NumberLiteral(_)
             | TyKind::Int32
@@ -53,9 +48,32 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .types
                 .ty_slice(span)
                 .iter()
-                .all(|&m| self.is_plain_stringify_ty(m)),
+                .all(|&m| self.is_primitive_stringify_ty(m)),
             _ => false,
         }
+    }
+
+    fn is_fresh_plain_stringify(&self, expr: &Expr, ty: Ty) -> bool {
+        if self.is_primitive_stringify_ty(ty) {
+            return true;
+        }
+        let TyKind::Object { props, index: None } = self.types.kind(ty) else {
+            return false;
+        };
+        let Some(mut fields) =
+            hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
+        else {
+            return false;
+        };
+        let props = self.types.object_slice(props);
+        fields.all(|(name, value)| {
+            name != "toJSON"
+                && !matches!(value, Expr::FuncRef(_) | Expr::Closure { .. })
+                && props
+                    .iter()
+                    .find(|p| self.types.name_str(p.name) == name)
+                    .is_some_and(|p| self.is_fresh_plain_stringify(value, p.ty))
+        })
     }
 
     pub(super) fn try_eval_callback_intrinsic(
@@ -87,12 +105,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.subscriptions.read(s.inst, Fact::MutatesDynamic);
                 let mutates_builtin_proto =
                     self.facts.exposes_builtin_proto && self.facts.mutates_dynamic;
-                let fresh_plain = !mutates_builtin_proto
-                    && crate::lower::json::is_fresh_plain_literal(
-                        value,
-                        self.index.expressions.literal(value),
-                    )
-                    && self.is_plain_stringify_ty(val_ty);
+                let fresh_plain =
+                    !mutates_builtin_proto && self.is_fresh_plain_stringify(value, val_ty);
                 if !fresh_plain {
                     self.demand_guest_runtime(s.inst, Runtime::Stringify)?;
                 }
