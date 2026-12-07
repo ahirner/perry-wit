@@ -46,13 +46,24 @@ impl FunctionLowering<'_, '_> {
         let has_resources = import.params.iter().any(|field| field.ty.has_resources());
         let has_streams = import.params.iter().any(|field| field.ty.has_stream());
         let has_futures = import.params.iter().any(|field| field.ty.has_future());
+        let single_borrow = !import.asynchronous
+            && !has_streams
+            && !has_futures
+            && matches!(
+                import.params.first(),
+                Some(first) if matches!(first.ty.kind, AbiKind::Resource { owned: false, .. })
+            )
+            && import.params[1..]
+                .iter()
+                .all(|field| !field.ty.has_resources());
+        let needs_scope = has_resources && !single_borrow;
         let can_fail = has_resources || has_streams;
         if has_futures && can_fail {
             self.state.uses_future_writers = true;
         }
         self.begin_boundary(
             ctx,
-            has_resources,
+            needs_scope,
             has_streams,
             has_futures && can_fail,
             Some(mark),
@@ -180,6 +191,10 @@ impl FunctionLowering<'_, '_> {
                 self.define(ctx, op, value);
             }
         }
+        if single_borrow {
+            let owner = values[0].scalar()?;
+            self.runtime_void(ctx, Runtime::ResourceBorrowLeave, vec![owner]);
+        }
         self.finish_resources(ctx);
         self.reset_roots(ctx, mark);
         Ok(())
@@ -288,12 +303,18 @@ impl FunctionLowering<'_, '_> {
             }
             AbiKind::Sum(sum) => {
                 let tag = self.load(ctx, sum.discriminant()?, area, offset);
-                self.sum_switch(ctx, tag, sum.cases(), vec![], |b, ctx, _, (_, payload)| {
-                    if let Some(payload) = payload {
-                        b.discard_canonical(ctx, &payload.ty, area, offset + payload.offset)?;
-                    }
-                    Ok(vec![])
-                })?;
+                self.sum_switch(
+                    ctx,
+                    tag,
+                    sum.cases().enumerate(),
+                    vec![],
+                    |b, ctx, _, (_, payload)| {
+                        if let Some(payload) = payload {
+                            b.discard_canonical(ctx, &payload.ty, area, offset + payload.offset)?;
+                        }
+                        Ok(vec![])
+                    },
+                )?;
             }
             AbiKind::Resource { key, owned: true } => {
                 let handle = self.load(ctx, MemKind::I32, area, offset);

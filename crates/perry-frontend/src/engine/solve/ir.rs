@@ -367,6 +367,12 @@ pub(crate) enum SiteResolution {
         reject_tid: TemplateId,
         executor: Option<PromiseExecutor>,
     },
+    AwaitThenable {
+        value_loc: LocId,
+        resolve_tid: TemplateId,
+        reject_tid: TemplateId,
+        executor: Option<PromiseExecutor>,
+    },
     PromiseReaction {
         result: LocId,
         helper: HelperId,
@@ -403,7 +409,10 @@ impl SiteEntry {
     ) -> Result<LocId> {
         let entry = owner.instance().and_then(|inst| sites[inst].get(site));
         match entry.and_then(|e| e.resolution.as_ref()) {
-            Some(SiteResolution::PromiseNew { value_loc, .. }) => Ok(*value_loc),
+            Some(
+                SiteResolution::PromiseNew { value_loc, .. }
+                | SiteResolution::AwaitThenable { value_loc, .. },
+            ) => Ok(*value_loc),
             _ => Err(Diagnostic::internal(
                 "missing promise constructor for settlement handle",
             )),

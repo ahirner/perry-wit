@@ -140,6 +140,22 @@ impl<'s> FunctionBuilder<'s, '_> {
             )));
         }
         if let Some((object, key)) = hir_compat::member(expr) {
+            if key.name() == Some("body")
+                && !matches!(site, Some(DynamicMember(_)))
+                && let Expr::New {
+                    class_name, args, ..
+                } = object
+                && class_name == "Response"
+                && args.len() <= 1
+                && self.site(object)?.resolution.is_none()
+            {
+                let (bytes, _) = self.body_init(ctx, args.first())?;
+                return Ok(Some(self.intrinsic(
+                    ctx,
+                    Intrinsic::ReadableFromBytes,
+                    vec![bytes],
+                )));
+            }
             if let (Expr::ClassRef(class), Some(property)) = (object, key.name())
                 && plans.expressions().static_field(object).is_some()
             {
@@ -480,6 +496,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                 },
                 Expr::New { args, .. },
             ) => self.new_promise(ctx, value_loc, executor, args)?,
+            (
+                AwaitThenable {
+                    value_loc,
+                    executor: Some(executor),
+                    ..
+                },
+                Expr::Await(operand, byte_offset),
+            ) => self.await_thenable(ctx, value_loc, executor, operand, *byte_offset)?,
             (ReadFile { text }, Expr::Call { args, .. }) => self.read_file(ctx, args, text)?,
             (CollectionNew(ty), _) => {
                 // A `Map` or `Set` constructed without type arguments or entries takes the layout

@@ -536,8 +536,19 @@ impl FunctionLowering<'_, '_> {
         self.clear_dead_frame_slots(ctx, self.state.live.before(op));
         self.zero_stale_roots(ctx);
         if collection == Collection::Check {
-            self.runtime_void(ctx, Runtime::GcCheck, vec![]);
-            self.drain_resources(ctx);
+            if self.state.resources.is_empty() {
+                self.runtime_void(ctx, Runtime::GcCheck, vec![]);
+            } else {
+                self.state.uses_gc_poll = true;
+                let call = pliron_wasm::ops::CallOp::new(
+                    ctx,
+                    pliron::ident!("perry_gc_poll"),
+                    vec![],
+                    vec![],
+                )
+                .get_operation();
+                self.insert(ctx, call);
+            }
         }
     }
 

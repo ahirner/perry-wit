@@ -90,28 +90,35 @@ fn outbound_ts(names: &TsNames<'_>, ty: &Type) -> String {
     }
 }
 
+fn is_future(resolve: &Resolve, ty: Option<Type>) -> bool {
+    ty.and_then(|ty| perry_contract::type_kind(resolve, ty))
+        .is_some_and(|kind| matches!(kind, TypeDefKind::Future(_)))
+}
+
 /// Result exports accept either explicit tagged results or completion payloads.
-fn export_result_types(names: &TsNames<'_>, function: &Function) -> Vec<String> {
-    let mut types = vec![
+fn export_result_types(names: &TsNames<'_>, function: &Function) -> Vec<(String, bool)> {
+    let mut types = vec![(
         function
             .result
             .map_or_else(|| "void".into(), |ty| outbound_ts(names, &ty)),
-    ];
+        is_future(names.resolve, function.result),
+    )];
     if let Some(result) = function
         .result
         .and_then(|ty| perry_contract::result_type(names.resolve, ty))
     {
-        types.push(
+        types.push((
             result
                 .ok
                 .map_or_else(|| "void".into(), |ty| outbound_ts(names, &ty)),
-        );
+            is_future(names.resolve, result.ok),
+        ));
     }
     types
 }
 
-fn wrap_async_return(result: &str) -> String {
-    if result.starts_with("Promise<") && result.ends_with('>') {
+fn wrap_async_return(result: &str, already_future: bool) -> String {
+    if already_future {
         result.to_owned()
     } else {
         format!("Promise<{result}>")
@@ -121,10 +128,14 @@ fn wrap_async_return(result: &str) -> String {
 fn export_return_ts(names: &TsNames<'_>, func: &Function) -> String {
     let types = export_result_types(names, func);
     if func.kind.is_async() {
-        let wrapped: Vec<String> = types.iter().map(|t| wrap_async_return(t)).collect();
+        let wrapped: Vec<String> = types
+            .iter()
+            .map(|(t, already_future)| wrap_async_return(t, *already_future))
+            .collect();
         wrapped.join(" | ")
     } else {
-        types.join(" | ")
+        let plain: Vec<&str> = types.iter().map(|(t, _)| t.as_str()).collect();
+        plain.join(" | ")
     }
 }
 
@@ -135,19 +146,19 @@ fn implementation_signature(
 ) -> String {
     let mut signatures: Vec<String> = export_result_types(names, function)
         .into_iter()
-        .map(|result| {
+        .map(|(result, already_future)| {
             let mut signature = String::from("(");
             emit_params(&mut signature, names, function);
             signature.push_str(") => ");
             if allow_promise {
-                let promised = wrap_async_return(&result);
-                if promised == result {
+                if already_future {
                     signature.push_str(&result);
                 } else {
+                    let promised = wrap_async_return(&result, false);
                     let _ = write!(signature, "({result}) | {promised}");
                 }
             } else if function.kind.is_async() {
-                signature.push_str(&wrap_async_return(&result));
+                signature.push_str(&wrap_async_return(&result, already_future));
             } else {
                 signature.push_str(&result);
             }
@@ -168,7 +179,7 @@ fn wit_result_to_ts(names: &TsNames<'_>, func: &Function) -> String {
         Some(ty) => type_to_ts(names, Input::Reference(*ty)),
     };
     if func.kind.is_async() {
-        wrap_async_return(&result)
+        wrap_async_return(&result, is_future(names.resolve, func.result))
     } else {
         result
     }

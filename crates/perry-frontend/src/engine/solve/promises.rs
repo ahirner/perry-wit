@@ -1,6 +1,11 @@
 //! Resolve guest promise handlers and timer callbacks.
 use super::*;
 
+enum ThenMember {
+    Method(ClassInstId, TemplateId),
+    Field(Ty),
+}
+
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_static_call(
         &mut self,
@@ -172,19 +177,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some((executor, _)) =
             self.resolve_callback_call(s, exec_ty, None, &[resolve_ty, reject_ty], byte_offset)?
         {
-            let (pass_resolve, pass_reject) = match executor.callee() {
-                Some(FunctionTarget::Direct(target) | FunctionTarget::Closure(target)) => {
-                    let view = self.index.view(self.instances[target].template);
-                    let arity = if view.params.iter().any(|p| p.is_rest) {
-                        2
-                    } else {
-                        view.params.len()
-                    };
-                    (arity >= 1, arity >= 2)
-                }
-                Some(FunctionTarget::Dispatcher(_) | FunctionTarget::Boxed(_)) => (true, true),
-                None => (false, false),
-            };
+            let handles = self.executor_handles(executor, owner, resolve_tid, reject_tid);
             let entry = self.inst_sites[s.inst]
                 .get_mut(site)
                 .ok_or_else(|| Diagnostic::internal("missing promise constructor site"))?;
@@ -194,20 +187,274 @@ impl<'h, 'a> Solver<'h, 'a> {
                 reject_tid,
                 executor: Some(PromiseExecutor {
                     call: executor,
-                    handles: [
-                        pass_resolve.then_some(resolve_tid),
-                        pass_reject.then_some(reject_tid),
-                    ]
-                    .map(|tid| {
-                        tid.map(|template| FuncIdentity {
-                            template,
-                            capture_owner: owner,
-                        })
-                    }),
+                    handles,
                 }),
             });
         }
         Ok(promise_cell)
+    }
+
+    fn executor_handles(
+        &self,
+        executor: CallTarget,
+        owner: CaptureOwner,
+        resolve_tid: TemplateId,
+        reject_tid: TemplateId,
+    ) -> [Option<FuncIdentity>; 2] {
+        let (pass_resolve, pass_reject) = match executor.callee() {
+            Some(FunctionTarget::Direct(target) | FunctionTarget::Closure(target)) => {
+                let view = self.index.view(self.instances[target].template);
+                let arity = if view.params.iter().any(|p| p.is_rest) {
+                    2
+                } else {
+                    view.params.len()
+                };
+                (arity >= 1, arity >= 2)
+            }
+            Some(FunctionTarget::Dispatcher(_) | FunctionTarget::Boxed(_)) => (true, true),
+            None => (false, false),
+        };
+        [
+            pass_resolve.then_some(resolve_tid),
+            pass_reject.then_some(reject_tid),
+        ]
+        .map(|tid| {
+            tid.map(|template| FuncIdentity {
+                template,
+                capture_owner: owner,
+            })
+        })
+    }
+
+    fn clear_await_thenable(&mut self, inst: InstanceId, expr: &'h Expr) {
+        if let Some(site) = self.index.expressions.index(expr)
+            && let Some(entry) = self.inst_sites[inst].get_mut(site)
+            && let Some(SiteResolution::AwaitThenable { executor, .. }) = &mut entry.resolution
+        {
+            *executor = None;
+        }
+    }
+
+    fn lookup_then_member(
+        &mut self,
+        s: &EvalState<'h>,
+        ty: Ty,
+        byte_offset: u32,
+    ) -> Result<Option<ThenMember>> {
+        if let Some(class) = self.resolve_class_inst(s.inst, ty, byte_offset)? {
+            let cid = self.class_insts[class].class;
+            if let Some(method_tid) = self.index.prototype_member(cid, "then", MemberKind::Method) {
+                return Ok(Some(ThenMember::Method(class, method_tid)));
+            }
+            if self
+                .index
+                .prototype_member(cid, "then", MemberKind::Getter)
+                .is_some()
+            {
+                return Err(self.annotate_expr_error(
+                    s,
+                    Diagnostic::unsupported(
+                        "awaiting a thenable with a getter then property is not supported yet",
+                    ),
+                    byte_offset,
+                ));
+            }
+            if let Some(loc) = self.class_field_loc(class, "then") {
+                let field_ty = self.read_loc(loc, s.inst);
+                return self.check_then_field(s, field_ty, false, byte_offset);
+            }
+            return Ok(None);
+        }
+        if let Some(props) = self.object_props_of(ty) {
+            if let Some(prop) = props
+                .into_iter()
+                .find(|prop| self.types.name_str(prop.name) == "then")
+            {
+                return self.check_then_field(s, prop.ty, prop.optional, byte_offset);
+            }
+            return Ok(None);
+        }
+        if let TyKind::Cell {
+            kind: CellKind::Dict,
+            loc,
+        } = self.types.kind(ty)
+        {
+            let value_ty = self.read_loc(loc, s.inst);
+            if value_ty == Ty::DYNAMIC
+                || self.types.is_open(value_ty)
+                || self.types.has_func(value_ty)
+            {
+                return Err(self.annotate_expr_error(
+                    s,
+                    Diagnostic::unsupported(
+                        "awaiting a dictionary that may have a then method is not supported yet",
+                    ),
+                    byte_offset,
+                ));
+            }
+        }
+        Ok(None)
+    }
+
+    fn check_then_field(
+        &self,
+        s: &EvalState<'h>,
+        field_ty: Ty,
+        optional: bool,
+        byte_offset: u32,
+    ) -> Result<Option<ThenMember>> {
+        if field_ty == Ty::BOTTOM {
+            return Ok(None);
+        }
+        if !self.types.has_func(field_ty) {
+            if field_ty == Ty::DYNAMIC || self.types.is_open(field_ty) {
+                return Err(self.annotate_expr_error(
+                    s,
+                    Diagnostic::unsupported(
+                        "awaiting a thenable with a dynamic then property is not supported yet",
+                    ),
+                    byte_offset,
+                ));
+            }
+            return Ok(None);
+        }
+        if optional || !self.types.is_function_set(field_ty) {
+            return Err(self.annotate_expr_error(
+                s,
+                Diagnostic::unsupported(
+                    "awaiting a thenable whose then property is optional or non-callable is not supported yet",
+                ),
+                byte_offset,
+            ));
+        }
+        Ok(Some(ThenMember::Field(field_ty)))
+    }
+
+    pub(super) fn eval_await(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        operand: &'h Expr,
+        byte_offset: u32,
+    ) -> Result<Ty> {
+        let raw = self.eval_expr(s, operand)?;
+        let ty = self.resolve_cell_read(s.inst, raw);
+        if ty == Ty::BOTTOM {
+            return Ok(Ty::BOTTOM);
+        }
+        let (stripped, abs) = self.types.strip_nullish(ty);
+        if matches!(
+            self.types.kind(stripped),
+            TyKind::Promise(_)
+                | TyKind::Cell {
+                    kind: CellKind::Promise,
+                    ..
+                }
+        ) {
+            self.clear_await_thenable(s.inst, expr);
+            return Ok(self.awaited_type(s.inst, ty));
+        }
+        if matches!(self.types.kind(stripped), TyKind::Union(_)) {
+            let alts = self.types.alternatives(&stripped).to_vec();
+            for alt in alts {
+                if matches!(
+                    self.types.kind(alt),
+                    TyKind::Promise(_)
+                        | TyKind::Cell {
+                            kind: CellKind::Promise,
+                            ..
+                        }
+                ) {
+                    continue;
+                }
+                if alt == Ty::DYNAMIC
+                    || self.types.is_open(alt)
+                    || self.lookup_then_member(s, alt, byte_offset)?.is_some()
+                {
+                    return Err(self.annotate_expr_error(
+                        s,
+                        Diagnostic::unsupported(
+                            "awaiting a union that may be a thenable is not supported yet",
+                        ),
+                        byte_offset,
+                    ));
+                }
+            }
+            self.clear_await_thenable(s.inst, expr);
+            return Ok(self.awaited_type(s.inst, ty));
+        }
+        let Some(then_member) = self.lookup_then_member(s, stripped, byte_offset)? else {
+            self.clear_await_thenable(s.inst, expr);
+            return Ok(self.awaited_type(s.inst, ty));
+        };
+        if abs.is_some() {
+            return Err(self.annotate_expr_error(
+                s,
+                Diagnostic::unsupported("awaiting a nullable thenable is not supported yet"),
+                byte_offset,
+            ));
+        }
+        let owner = CaptureOwner::Instance(s.inst);
+        let site = self
+            .index
+            .expressions
+            .index(expr)
+            .ok_or_else(|| Diagnostic::internal("missing await site"))?;
+        let Some(SiteResolution::AwaitThenable {
+            value_loc,
+            resolve_tid,
+            reject_tid,
+            ..
+        }) = self.inst_sites[s.inst]
+            .get(site)
+            .and_then(|entry| entry.resolution.as_ref())
+        else {
+            return Err(Diagnostic::internal("missing await thenable resolution"));
+        };
+        let (value_loc, resolve_tid, reject_tid) = (*value_loc, *resolve_tid, *reject_tid);
+        let resolve_ty = self.types.func(FuncIdentity {
+            template: resolve_tid,
+            capture_owner: owner,
+        });
+        let reject_ty = self.types.func(FuncIdentity {
+            template: reject_tid,
+            capture_owner: owner,
+        });
+        self.mark_escaping_env(resolve_ty);
+        self.mark_escaping_env(reject_ty);
+        let call = match then_member {
+            ThenMember::Method(class, method_tid) => {
+                let target = self.request_instance(
+                    InstanceReq::new(method_tid, &[resolve_ty, reject_ty], Some(s.inst))
+                        .receiver(Some(Receiver::Class(class)))
+                        .at(byte_offset),
+                )?;
+                Some(CallTarget::Method(FunctionTarget::Direct(target)))
+            }
+            ThenMember::Field(then_ty) => self
+                .resolve_callback_call(
+                    s,
+                    then_ty,
+                    Some(stripped),
+                    &[resolve_ty, reject_ty],
+                    byte_offset,
+                )?
+                .map(|(call, _)| call),
+        };
+        if let Some(call) = call {
+            let handles = self.executor_handles(call, owner, resolve_tid, reject_tid);
+            let entry = self.inst_sites[s.inst]
+                .get_mut(site)
+                .ok_or_else(|| Diagnostic::internal("missing await site"))?;
+            entry.resolution = Some(SiteResolution::AwaitThenable {
+                value_loc,
+                resolve_tid,
+                reject_tid,
+                executor: Some(PromiseExecutor { call, handles }),
+            });
+        }
+        let promise_cell = self.types.cell(value_loc, CellKind::Promise);
+        Ok(self.awaited_type(s.inst, promise_cell))
     }
 
     pub(super) fn eval_promise_reaction(

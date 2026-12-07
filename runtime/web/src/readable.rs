@@ -147,6 +147,8 @@ struct LoweredNode {
     handle: u32,
     stream: *mut Readable,
     writer: *mut StreamWriter,
+    memory: *mut u8,
+    memory_len: u32,
     next: *mut LoweredNode,
 }
 
@@ -161,11 +163,18 @@ perry_rt_sys::single_thread_global!(outbound: OutboundStreams = OutboundStreams 
     tx_depth: 0,
 });
 
-fn push_rollback(kind: u32, handle: u32, stream: *mut Readable, writer: *mut StreamWriter) {
+fn push_rollback(
+    kind: u32,
+    handle: u32,
+    stream: *mut Readable,
+    writer: *mut StreamWriter,
+    memory: *mut u8,
+    memory_len: u32,
+) {
     if outbound().tx_depth == 0 {
         return;
     }
-    let node = perry_rt_sys::object!(LoweredNode; stream, writer);
+    let node = perry_rt_sys::object!(LoweredNode; stream, writer, memory);
     // SAFETY: freshly allocated node pinned until commit or rollback.
     unsafe {
         node.write(LoweredNode {
@@ -174,6 +183,8 @@ fn push_rollback(kind: u32, handle: u32, stream: *mut Readable, writer: *mut Str
             handle,
             stream,
             writer,
+            memory,
+            memory_len,
             next: outbound().rollback,
         });
     }
@@ -786,6 +797,32 @@ pub(crate) extern "C" fn web_readable_drop(handle: u32) {
     }
 }
 
+/// Drain a `ReadableStream<Uint8Array>` to completion as a `Promise<Uint8Array>`.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn web_readable_bytes(stream: *mut u8) -> *mut u8 {
+    let promise = promise_new();
+    drain(readable(stream), Form::Bytes, promise);
+    promise
+}
+
+/// Construct a snapshot `ReadableStream<Uint8Array>` directly from a `Uint8Array` (or null).
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn web_readable_from_bytes(view: *mut u8) -> *mut u8 {
+    if view.is_null() {
+        return core::ptr::null_mut();
+    }
+    // SAFETY: compiled code passes a `Uint8Array`.
+    let source = unsafe { view_bytes(view) };
+    let mut copy = Buffer::new();
+    copy.extend_from_slice(source);
+    let data = if source.is_empty() {
+        alloc(0)
+    } else {
+        copy.as_slice().as_ptr() as *mut u8
+    };
+    snapshot_stream(data, source.len() as u32) as *mut u8
+}
+
 /// Lower a `ReadableStream<Uint8Array>` into a canonical `stream<u8>` readable handle.
 ///
 /// Direct incoming `stream<u8>` streams with no pending completion or buffered snapshot transfer
@@ -814,6 +851,8 @@ pub(crate) extern "C" fn web_readable_lower(stream: *mut u8) -> u32 {
             handle,
             source as *mut Readable,
             core::ptr::null_mut(),
+            core::ptr::null_mut(),
+            0,
         );
         return handle;
     }
@@ -827,7 +866,14 @@ pub(crate) extern "C" fn web_readable_lower(stream: *mut u8) -> u32 {
         source.state = ENDED;
         if !data.is_null() && len > 0 {
             let writer = new_stream_writer(writable_end, core::ptr::null_mut(), data, len);
-            push_rollback(LOWER_WRITER, readable_end, core::ptr::null_mut(), writer);
+            push_rollback(
+                LOWER_WRITER,
+                readable_end,
+                source as *mut Readable,
+                writer,
+                data,
+                len,
+            );
             // SAFETY: freshly created writer.
             pump_writer(unsafe { &mut *writer });
         } else {
@@ -838,6 +884,8 @@ pub(crate) extern "C" fn web_readable_lower(stream: *mut u8) -> u32 {
                 readable_end,
                 source as *mut Readable,
                 core::ptr::null_mut(),
+                core::ptr::null_mut(),
+                0,
             );
         }
         return readable_end;
@@ -845,7 +893,14 @@ pub(crate) extern "C" fn web_readable_lower(stream: *mut u8) -> u32 {
     let data = core::mem::replace(&mut source.memory, core::ptr::null_mut());
     let len = core::mem::replace(&mut source.memory_len, 0);
     let writer = new_stream_writer(writable_end, source, data, len);
-    push_rollback(LOWER_WRITER, readable_end, core::ptr::null_mut(), writer);
+    push_rollback(
+        LOWER_WRITER,
+        readable_end,
+        source as *mut Readable,
+        writer,
+        data,
+        len,
+    );
     // SAFETY: freshly created writer.
     pump_writer(unsafe { &mut *writer });
     readable_end
@@ -884,13 +939,15 @@ pub(crate) extern "C" fn web_stream_lower_rollback(mark: *mut u8) {
     while !state.rollback.is_null() && state.rollback != stop {
         let node = state.rollback;
         // SAFETY: node was allocated by `push_rollback`.
-        let (kind, handle, stream, writer, pin) = unsafe {
+        let (kind, handle, stream, writer, memory, memory_len, pin) = unsafe {
             state.rollback = (*node).next;
             (
                 (*node).kind,
                 (*node).handle,
                 (*node).stream,
                 (*node).writer,
+                (*node).memory,
+                (*node).memory_len,
                 core::mem::take(&mut (*node).pin),
             )
         };
@@ -921,7 +978,7 @@ pub(crate) extern "C" fn web_stream_lower_rollback(mark: *mut u8) {
                 unsafe { canon::drop_readable(handle) };
                 let mut cur = outbound().writers;
                 let mut active = false;
-                // SAFETY: listed writers are live and pinned.
+                // SAFETY: listed writers are live and pinned; `stream` is pinned by this node.
                 unsafe {
                     while !cur.is_null() {
                         if cur == writer {
@@ -930,8 +987,24 @@ pub(crate) extern "C" fn web_stream_lower_rollback(mark: *mut u8) {
                         }
                         cur = (*cur).next;
                     }
+                    let mut restored_memory = memory;
+                    let mut restored_len = memory_len;
                     if active {
-                        cancel_and_finish_writer(&mut *writer);
+                        if restored_memory.is_null()
+                            && !(*writer).buffer.is_null()
+                            && (*writer).len > (*writer).offset
+                        {
+                            restored_memory = (*writer).buffer;
+                            restored_len = (*writer).len;
+                        }
+                        cancel_and_finish_writer_for_rollback(&mut *writer);
+                    }
+                    if !stream.is_null() {
+                        (*stream).memory = restored_memory;
+                        (*stream).memory_len = restored_len;
+                        (*stream).state = OPEN;
+                        (*stream).locked = 0;
+                        (*stream).disturbed = 0;
                     }
                 }
             }
@@ -989,7 +1062,7 @@ fn finish_writer(writer: &mut StreamWriter) {
     perry_rt_sys::unpin(core::mem::take(&mut writer.pin));
 }
 
-unsafe fn cancel_and_finish_writer(writer: &mut StreamWriter) {
+unsafe fn cancel_and_finish_writer_impl(writer: &mut StreamWriter, end_source: bool) {
     if writer.writing != 0 {
         perry_rt_sys::unjoin(writer.writable);
         let handle = writer.writable;
@@ -1002,7 +1075,18 @@ unsafe fn cancel_and_finish_writer(writer: &mut StreamWriter) {
         perry_rt_sys::acknowledged(|| unsafe { canon::cancel_read(handle) });
         writer.reading = 0;
     }
+    if !end_source {
+        writer.source = core::ptr::null_mut();
+    }
     finish_writer(writer);
+}
+
+unsafe fn cancel_and_finish_writer(writer: &mut StreamWriter) {
+    unsafe { cancel_and_finish_writer_impl(writer, true) };
+}
+
+unsafe fn cancel_and_finish_writer_for_rollback(writer: &mut StreamWriter) {
+    unsafe { cancel_and_finish_writer_impl(writer, false) };
 }
 
 fn pump_writer(writer: &mut StreamWriter) {

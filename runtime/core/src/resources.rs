@@ -281,6 +281,34 @@ pub(crate) unsafe extern "C" fn perry_resource_handle(owner: *mut Resource) -> u
     owner.handle
 }
 
+/// Borrow a single resource for a synchronous import without allocating a `Scope`.
+///
+/// # Safety
+/// Owner is a live descriptor.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn perry_resource_borrow_enter(owner: *mut Resource) -> u32 {
+    let owner = unsafe { &mut *owner };
+    if !readable(owner, crate::region::perry_task_current()) {
+        invalid();
+        return 0;
+    }
+    owner.borrows = owner
+        .borrows
+        .checked_add(1)
+        .expect("too many resource borrows");
+    owner.handle
+}
+
+/// End a single-resource borrow started by [perry_resource_borrow_enter].
+///
+/// # Safety
+/// Owner is a live descriptor with an active borrow from [perry_resource_borrow_enter].
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn perry_resource_borrow_leave(owner: *mut Resource) {
+    let owner = unsafe { &mut *owner };
+    owner.borrows = owner.borrows.saturating_sub(1);
+}
+
 /// # Safety
 /// Owner is a live descriptor.
 #[unsafe(no_mangle)]

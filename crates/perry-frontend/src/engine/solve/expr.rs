@@ -635,11 +635,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 self.eval_expr(s, body)
             }
-            Expr::Await(promise, _) => {
-                let ty = self.eval_expr(s, promise)?;
-                let ty = self.resolve_cell_read(s.inst, ty);
-                Ok(self.awaited_type(s.inst, ty))
-            }
+            Expr::Await(promise, byte_offset) => self.eval_await(s, expr, promise, *byte_offset),
             Expr::QueueMicrotask(_) | Expr::ProcessNextTick { .. } => {
                 let api = if matches!(expr, Expr::QueueMicrotask(_)) {
                     "queueMicrotask"

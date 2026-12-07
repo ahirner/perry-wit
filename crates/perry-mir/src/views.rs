@@ -92,10 +92,23 @@ impl Relation {
             let (Ok(a), Ok(b)) = (a.fields(), b.fields()) else {
                 return false;
             };
-            return a.len() == b.len()
-                && a.iter()
+            if a.len() == b.len() {
+                return a
+                    .iter()
                     .zip(b)
                     .all(|((a, at), (b, bt))| a == b && self.accepts(ctx, *at, *bt, seen));
+            }
+            if self == Self::Import && is_tagged_result_record(ctx, b) {
+                return a.iter().all(|(an, at)| {
+                    b.iter()
+                        .find(|(bn, _)| bn == an)
+                        .is_some_and(|(_, bt)| self.accepts(ctx, *at, *bt, seen))
+                }) && b.iter().all(|(bn, bt)| {
+                    a.iter().any(|(an, _)| an == bn)
+                        || crate::absence(ctx, *bt).is_some_and(|abs| abs.admits_undefined())
+                });
+            }
+            return false;
         }
         if let (Some(a), Some(b)) = (
             a.downcast_ref::<VariantType>(),
@@ -122,6 +135,25 @@ impl Relation {
         }
         false
     }
+}
+
+fn is_tagged_result_record(ctx: &Context, fields: &[(String, TypeHandle)]) -> bool {
+    let mut has_ok = false;
+    for (name, ty) in fields {
+        if name == crate::RESULT_TAG {
+            let is_bool = ty
+                .deref(ctx)
+                .downcast_ref::<pliron::builtin::types::IntegerType>()
+                .is_some_and(|int| int.width() == 1);
+            if !is_bool {
+                return false;
+            }
+            has_ok = true;
+        } else if !crate::RESULT_PAYLOADS.contains(&name.as_str()) {
+            return false;
+        }
+    }
+    has_ok
 }
 
 op_schema! {

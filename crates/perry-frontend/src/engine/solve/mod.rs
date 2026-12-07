@@ -548,6 +548,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             SiteResolution::PromiseNew {
                 executor: Some(executor),
                 ..
+            }
+            | SiteResolution::AwaitThenable {
+                executor: Some(executor),
+                ..
             } => {
                 callback(executor.call);
             }

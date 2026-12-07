@@ -230,6 +230,15 @@ fn async_export(
         wit_name.clone(),
         result.unwrap_or(&[WasmType::I32]).to_vec(),
     );
+    let bare_future_direct = !command
+        && !completion
+        && export
+            .result
+            .as_deref()
+            .is_some_and(|ty| matches!(ty.kind, AbiKind::Future { .. }))
+        && !mir_results
+            .first()
+            .is_some_and(|ty| perry_mir::typed::<perry_mir::PromiseType>(ctx, *ty).is_some());
     let i32 = i32_type(ctx);
 
     // finish_<export>() -> code
@@ -315,16 +324,8 @@ fn async_export(
         // Settled: a rejection without a WIT error type traps (a command reports it and
         // fails); otherwise return the value once the output reached the host.
         b.block = done;
-        let outcome = if command {
-            if !has_outbound {
-                b.runtime(ctx, Runtime::TaskCancel, vec![]);
-                b.cleanup_foreign(ctx)?;
-                if b.state.uses_fs {
-                    b.runtime(ctx, Runtime::FsClose, vec![]);
-                }
-            }
-            Some(b.runtime(ctx, Runtime::CommandOutcome, vec![promise]))
-        } else {
+        let rejected_block = (!command).then(|| b.new_block(ctx, vec![i32]));
+        let outcome = if let Some(on_reject) = rejected_block {
             let mut settled = ready;
             let run_detached_check = !has_outbound || !export_returns_outbound;
             if run_detached_check {
@@ -342,22 +343,7 @@ fn async_export(
                     b.br(ctx, check_detached, vec![]);
                 }
                 b.block = check_detached;
-                // Propagate combinator cancellation ownership before checking helper-owned work.
-                let mut detached = b.runtime(ctx, Runtime::TaskCancel, vec![]);
-                b.cleanup_foreign(ctx)?;
-                if b.state.uses_fs {
-                    let filesystem = b.runtime(ctx, Runtime::FsClose, vec![]);
-                    detached = b.num(ctx, NumOpcode::I32Add, vec![detached, filesystem]);
-                }
-                for (used, check) in [
-                    (b.state.uses_fetch, Runtime::WebFetchPending),
-                    (b.state.uses_streams, Runtime::WebStreamsPending),
-                ] {
-                    if used {
-                        let count = b.runtime(ctx, check, vec![]);
-                        detached = b.num(ctx, NumOpcode::I32Add, vec![detached, count]);
-                    }
-                }
+                let detached = b.cancel_and_count_detached(ctx)?;
                 let clean = b.new_block(ctx, vec![]);
                 let failed = b.new_block(ctx, vec![]);
                 b.cond_br(ctx, detached, (failed, vec![]), (clean, vec![]));
@@ -372,17 +358,7 @@ fn async_export(
                     (rejected_completion, vec![]),
                 );
                 b.block = rejected_completion;
-                let message = b.state.data.string(
-                    "Unresolved detached work at task boundary; pending operations cancelled",
-                );
-                let message = b.i64_const(ctx, message as u64);
-                let kind = b.i32_const(ctx, 3);
-                let tag = b.i32_const(ctx, 3);
-                let exception = b.runtime(ctx, Runtime::ExceptionNew, vec![kind, tag, message]);
-                let status = b.runtime(ctx, Runtime::ExceptionRaise, vec![exception]);
-                let failure = b.runtime(ctx, Runtime::PromiseNew, vec![]);
-                b.runtime_void(ctx, Runtime::PromiseReject, vec![failure, status]);
-                b.runtime_void(ctx, Runtime::TaskSetResult, vec![failure]);
+                let failure = b.make_detached_rejection(ctx);
                 b.br(ctx, completion, vec![failure, rejected]);
                 b.block = clean;
                 b.br(ctx, completion, vec![promise, settled]);
@@ -392,10 +368,140 @@ fn async_export(
             }
             let rejected_state = b.i32_const(ctx, perry_abi::layout::promise::REJECTED as i32);
             let rejected = b.num(ctx, NumOpcode::I32Eq, vec![settled, rejected_state]);
-            let fulfilled = b.enter_if(ctx, rejected);
+            let fulfilled = b.new_block(ctx, vec![]);
+            b.cond_br(
+                ctx,
+                rejected,
+                (on_reject, vec![promise]),
+                (fulfilled, vec![]),
+            );
+            b.block = fulfilled;
+            None
+        } else {
+            if !has_outbound {
+                b.runtime(ctx, Runtime::TaskCancel, vec![]);
+                b.cleanup_foreign(ctx)?;
+                if b.state.uses_fs {
+                    b.runtime(ctx, Runtime::FsClose, vec![]);
+                }
+            }
+            Some(b.runtime(ctx, Runtime::CommandOutcome, vec![promise]))
+        };
+        if bare_future_direct {
+            // Non-rejected bare future exports publish their handle in `[async-lift]` and
+            // enter `draining` directly; `fulfilled` in `pending_return` is unreachable.
+            b.trap(ctx);
+        } else {
+            if has_outbound {
+                b.expire_call_borrows(ctx);
+            } else {
+                if uses_io {
+                    b.flush_io(ctx, wait);
+                }
+                b.return_resources(ctx);
+            }
+            let result_has_resources = export.result.as_deref().is_some_and(AbiType::has_resources);
+            let result_has_streams = export.result.as_deref().is_some_and(AbiType::has_stream);
+            let result_has_futures = export.result.as_deref().is_some_and(AbiType::has_future);
+            let check_detached_after_lower = !command && has_outbound && export_returns_outbound;
+            b.begin_boundary(
+                ctx,
+                result_has_resources,
+                result_has_streams,
+                result_has_futures
+                    && (check_detached_after_lower || result_has_resources || result_has_streams),
+                None,
+            )?;
+            let mut flat = Vec::new();
+            if let Some(outcome) = outcome {
+                flat.push(outcome);
+            } else if let Some(ty) = &export.result {
+                let bare_future = if completion {
+                    ty.result_payloads()
+                        .and_then(|[ok, _]| ok)
+                        .is_some_and(|ok| matches!(ok.kind, AbiKind::Future { .. }))
+                } else {
+                    matches!(ty.kind, AbiKind::Future { .. })
+                };
+                let mir_ty = mir_results.first().copied();
+                if bare_future
+                    && !mir_ty.is_some_and(|ty| {
+                        perry_mir::typed::<perry_mir::PromiseType>(ctx, ty).is_some()
+                    })
+                {
+                    let inner_mir = mir_ty.unwrap_or_else(|| {
+                        perry_mir::OptionalType::get(ctx, FP64Type::get(ctx).into()).into()
+                    });
+                    let promise_mir: TypeHandle =
+                        perry_mir::PromiseType::get(ctx, inner_mir).into();
+                    let source = if completion {
+                        BoundaryValue::Case(&["ok"], Some((promise_mir, Carriers::Scalar(promise))))
+                    } else {
+                        BoundaryValue::Native(promise_mir, Carriers::Scalar(promise))
+                    };
+                    flat = b.lower_return(ctx, ty, source, indirect).map_err(|error| {
+                        error.with_fallback_span(
+                            export
+                                .annotation(export.params.len())
+                                .or_else(|| perry_mir::source_span(ctx, function)),
+                        )
+                    })?;
+                } else if let Some(mir_ty) = mir_ty {
+                    let value =
+                        b.load_slot_value(ctx, promise, perry_abi::layout::promise::VALUE, mir_ty)?;
+                    let source = if completion {
+                        BoundaryValue::Case(&["ok"], Some((mir_ty, value)))
+                    } else {
+                        BoundaryValue::Native(mir_ty, value)
+                    };
+                    flat = b.lower_return(ctx, ty, source, indirect).map_err(|error| {
+                        error.with_fallback_span(
+                            export
+                                .annotation(export.params.len())
+                                .or_else(|| perry_mir::source_span(ctx, function)),
+                        )
+                    })?;
+                }
+            }
+            if let Some(on_reject) = rejected_block.filter(|_| check_detached_after_lower) {
+                let busy = b.outbound_busy(ctx);
+                let commit = b.new_block(ctx, vec![]);
+                let check_detached = b.new_block(ctx, vec![]);
+                b.cond_br(ctx, busy, (commit, vec![]), (check_detached, vec![]));
+                b.block = check_detached;
+                let detached = b.cancel_and_count_detached(ctx)?;
+                let detached_fail = b.new_block(ctx, vec![]);
+                b.cond_br(ctx, detached, (detached_fail, vec![]), (commit, vec![]));
+                b.block = detached_fail;
+                b.rollback_boundary(ctx);
+                let failure = b.make_detached_rejection(ctx);
+                b.br(ctx, on_reject, vec![failure]);
+                b.block = commit;
+            }
+            if let Some(draining) = draining {
+                b.commit_resources(ctx);
+                b.finish_resources(ctx);
+                b.host_void(ctx, task_return.clone(), flat);
+                let one = b.i32_const(ctx, 1);
+                b.runtime_void(ctx, Runtime::TaskMarkReturned, vec![one]);
+                b.br(ctx, draining, vec![]);
+            } else {
+                b.close_web_handles(ctx, false);
+                b.commit_resources(ctx);
+                b.finish_resources(ctx);
+                b.host_void(ctx, task_return.clone(), flat);
+                b.runtime_void(ctx, Runtime::TaskCloseSet, vec![]);
+                b.task_free(ctx);
+                let exit = b.i32_const(ctx, EXIT);
+                b.ret(ctx, vec![exit]);
+            }
+        }
+        if let Some(on_reject) = rejected_block {
+            b.block = on_reject;
+            let rej_promise = on_reject.deref(ctx).get_argument(0);
             if let Some(ty) = export.exception_result() {
                 if let Some(draining) = draining {
-                    let status = b.runtime(ctx, Runtime::PromiseRethrow, vec![promise]);
+                    let status = b.runtime(ctx, Runtime::PromiseRethrow, vec![rej_promise]);
                     let values = b.lower_exception(ctx, ty, status, indirect)?;
                     b.expire_call_borrows(ctx);
                     b.host_void(ctx, task_return.clone(), values);
@@ -407,7 +513,7 @@ fn async_export(
                     if uses_io {
                         b.flush_io(ctx, wait);
                     }
-                    let status = b.runtime(ctx, Runtime::PromiseRethrow, vec![promise]);
+                    let status = b.runtime(ctx, Runtime::PromiseRethrow, vec![rej_promise]);
                     let values = b.lower_exception(ctx, ty, status, indirect)?;
                     b.close_web_handles(ctx, true);
                     b.host_void(ctx, task_return.clone(), values);
@@ -426,7 +532,7 @@ fn async_export(
                 }
                 b.return_resources(ctx);
                 if uses_io || b.state.reports_rejection {
-                    b.runtime_void(ctx, Runtime::ReportRejection, vec![promise]);
+                    b.runtime_void(ctx, Runtime::ReportRejection, vec![rej_promise]);
                     b.flush_io(ctx, wait);
                 }
                 b.close_web_handles(ctx, true);
@@ -435,83 +541,8 @@ fn async_export(
                 b.task_free(ctx);
                 b.trap(ctx);
             }
-            b.block = fulfilled;
-            None
-        };
-        if has_outbound {
-            b.expire_call_borrows(ctx);
-        } else {
-            if uses_io {
-                b.flush_io(ctx, wait);
-            }
-            b.return_resources(ctx);
         }
-        let result_has_resources = export.result.as_deref().is_some_and(AbiType::has_resources);
-        let result_has_streams = export.result.as_deref().is_some_and(AbiType::has_stream);
-        let result_has_futures = export.result.as_deref().is_some_and(AbiType::has_future);
-        b.begin_boundary(
-            ctx,
-            result_has_resources,
-            result_has_streams,
-            result_has_futures && (result_has_resources || result_has_streams),
-            None,
-        )?;
-        let mut flat = Vec::new();
-        if let Some(outcome) = outcome {
-            flat.push(outcome);
-        } else if let Some(ty) = &export.result {
-            let bare_future = if completion {
-                ty.result_payloads()
-                    .and_then(|[ok, _]| ok)
-                    .is_some_and(|ok| matches!(ok.kind, AbiKind::Future { .. }))
-            } else {
-                matches!(ty.kind, AbiKind::Future { .. })
-            };
-            let mir_ty = mir_results.first().copied();
-            if bare_future
-                && !mir_ty
-                    .is_some_and(|ty| perry_mir::typed::<perry_mir::PromiseType>(ctx, ty).is_some())
-            {
-                let inner_mir = mir_ty.unwrap_or_else(|| {
-                    perry_mir::OptionalType::get(ctx, FP64Type::get(ctx).into()).into()
-                });
-                let promise_mir: TypeHandle = perry_mir::PromiseType::get(ctx, inner_mir).into();
-                let source = if completion {
-                    BoundaryValue::Case(&["ok"], Some((promise_mir, Carriers::Scalar(promise))))
-                } else {
-                    BoundaryValue::Native(promise_mir, Carriers::Scalar(promise))
-                };
-                flat = b.lower_return(ctx, ty, source, indirect).map_err(|error| {
-                    error.with_fallback_span(
-                        export
-                            .annotation(export.params.len())
-                            .or_else(|| perry_mir::source_span(ctx, function)),
-                    )
-                })?;
-            } else if let Some(mir_ty) = mir_ty {
-                let value =
-                    b.load_slot_value(ctx, promise, perry_abi::layout::promise::VALUE, mir_ty)?;
-                let source = if completion {
-                    BoundaryValue::Case(&["ok"], Some((mir_ty, value)))
-                } else {
-                    BoundaryValue::Native(mir_ty, value)
-                };
-                flat = b.lower_return(ctx, ty, source, indirect).map_err(|error| {
-                    error.with_fallback_span(
-                        export
-                            .annotation(export.params.len())
-                            .or_else(|| perry_mir::source_span(ctx, function)),
-                    )
-                })?;
-            }
-        }
-        if let (Some(draining), Some(exit_block)) = (draining, exit_after_return) {
-            b.commit_resources(ctx);
-            b.finish_resources(ctx);
-            b.host_void(ctx, task_return, flat);
-            let one = b.i32_const(ctx, 1);
-            b.runtime_void(ctx, Runtime::TaskMarkReturned, vec![one]);
-            b.br(ctx, draining, vec![]);
+        if let Some(exit_block) = exit_after_return {
             b.block = exit_block;
             let zero = b.i32_const(ctx, 0);
             b.runtime_void(ctx, Runtime::TaskMarkReturned, vec![zero]);
@@ -528,16 +559,9 @@ fn async_export(
                 b.runtime_void(ctx, Runtime::GcBoundary, vec![]);
                 b.drain_resources(ctx);
             }
-        } else {
-            b.close_web_handles(ctx, false);
-            b.commit_resources(ctx);
-            b.finish_resources(ctx);
-            b.host_void(ctx, task_return, flat);
-            b.runtime_void(ctx, Runtime::TaskCloseSet, vec![]);
-            b.task_free(ctx);
+            let exit = b.i32_const(ctx, EXIT);
+            b.ret(ctx, vec![exit]);
         }
-        let exit = b.i32_const(ctx, EXIT);
-        b.ret(ctx, vec![exit]);
         b.state
             .wasm
             .append_operation(ctx, finish.get_operation(), 0);
@@ -577,6 +601,44 @@ fn async_export(
             promise = b.join_value(ctx, joined, promise);
         }
         b.runtime_void(ctx, Runtime::TaskSetResult, vec![promise]);
+        if bare_future_direct && let Some(ty) = &export.result {
+            let settled = b.load(
+                ctx,
+                MemKind::I32,
+                promise,
+                perry_abi::layout::promise::STATE,
+            );
+            let rejected_state = b.i32_const(ctx, perry_abi::layout::promise::REJECTED as i32);
+            let is_rejected = b.num(ctx, NumOpcode::I32Eq, vec![settled, rejected_state]);
+            let publish = b.new_block(ctx, vec![]);
+            let call_finish = b.new_block(ctx, vec![]);
+            b.cond_br(ctx, is_rejected, (call_finish, vec![]), (publish, vec![]));
+            b.block = publish;
+            b.expire_call_borrows(ctx);
+            let inner_mir = mir_results.first().copied().unwrap_or_else(|| {
+                perry_mir::OptionalType::get(ctx, FP64Type::get(ctx).into()).into()
+            });
+            let promise_mir: TypeHandle = perry_mir::PromiseType::get(ctx, inner_mir).into();
+            let flat = b
+                .lower_return(
+                    ctx,
+                    ty,
+                    BoundaryValue::Native(promise_mir, Carriers::Scalar(promise)),
+                    indirect,
+                )
+                .map_err(|error| {
+                    error.with_fallback_span(
+                        export
+                            .annotation(export.params.len())
+                            .or_else(|| perry_mir::source_span(ctx, function)),
+                    )
+                })?;
+            b.host_void(ctx, task_return, flat);
+            let one = b.i32_const(ctx, 1);
+            b.runtime_void(ctx, Runtime::TaskMarkReturned, vec![one]);
+            b.br(ctx, call_finish, vec![]);
+            b.block = call_finish;
+        }
         let call = CallOp::new(ctx, finish_name.clone(), vec![], vec![i32]);
         let code = b.result(ctx, call.get_operation());
         b.ret(ctx, vec![code]);
@@ -672,6 +734,42 @@ fn async_export(
 }
 
 impl FunctionLowering<'_, '_> {
+    fn cancel_and_count_detached(&mut self, ctx: &mut Context) -> Result<Value> {
+        // Propagate combinator cancellation ownership before checking helper-owned work.
+        let mut detached = self.runtime(ctx, Runtime::TaskCancel, vec![]);
+        self.cleanup_foreign(ctx)?;
+        if self.state.uses_fs {
+            let filesystem = self.runtime(ctx, Runtime::FsClose, vec![]);
+            detached = self.num(ctx, NumOpcode::I32Add, vec![detached, filesystem]);
+        }
+        for (used, check) in [
+            (self.state.uses_fetch, Runtime::WebFetchPending),
+            (self.state.uses_streams, Runtime::WebStreamsPending),
+        ] {
+            if used {
+                let count = self.runtime(ctx, check, vec![]);
+                detached = self.num(ctx, NumOpcode::I32Add, vec![detached, count]);
+            }
+        }
+        Ok(detached)
+    }
+
+    fn make_detached_rejection(&mut self, ctx: &mut Context) -> Value {
+        let message = self
+            .state
+            .data
+            .string("Unresolved detached work at task boundary; pending operations cancelled");
+        let message = self.i64_const(ctx, message as u64);
+        let kind = self.i32_const(ctx, 3);
+        let tag = self.i32_const(ctx, 3);
+        let exception = self.runtime(ctx, Runtime::ExceptionNew, vec![kind, tag, message]);
+        let status = self.runtime(ctx, Runtime::ExceptionRaise, vec![exception]);
+        let failure = self.runtime(ctx, Runtime::PromiseNew, vec![]);
+        self.runtime_void(ctx, Runtime::PromiseReject, vec![failure, status]);
+        self.runtime_void(ctx, Runtime::TaskSetResult, vec![failure]);
+        failure
+    }
+
     fn outbound_busy(&mut self, ctx: &mut Context) -> Value {
         let mut busy = self.i32_const(ctx, 0);
         for (used, check) in [

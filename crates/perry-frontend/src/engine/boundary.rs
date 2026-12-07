@@ -23,9 +23,16 @@ mod table;
 pub(crate) use table::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum PromiseSiteKind {
+    New,
+    Await,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct PromiseSite {
     pub(crate) index: ExprIdx,
     pub(crate) offset: u32,
+    pub(crate) kind: PromiseSiteKind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -285,7 +292,7 @@ pub(crate) struct ModuleIndex<'h> {
     pub(super) functions: Vec<Option<TemplateId>>,
     layouts: IdxVec<TemplateId, TemplateLayout>,
     pub(super) events: Vec<((TemplateId, ExprIdx), &'h Expr)>,
-    promises: Pool<super::types::PromiseSpan, (ExprIdx, TemplateId, TemplateId)>,
+    promises: Pool<super::types::PromiseSpan, (ExprIdx, PromiseSiteKind, TemplateId, TemplateId)>,
     bindings: Pool<BindingSpan, SourceLocal<'h>>,
     capture_pool: Pool<CaptureSpan, LocalId>,
     pub(crate) classes: indexmap::IndexMap<ClassId, ClassInfo<'h>>,
@@ -391,7 +398,10 @@ impl<'h> ModuleIndex<'h> {
         ParameterUse::Typed
     }
 
-    pub(super) fn promises(&self, template: TemplateId) -> &[(ExprIdx, TemplateId, TemplateId)] {
+    pub(super) fn promises(
+        &self,
+        template: TemplateId,
+    ) -> &[(ExprIdx, PromiseSiteKind, TemplateId, TemplateId)] {
         &self.promises[self.layouts[template].promises]
     }
     pub(super) fn bindings(&self, template: TemplateId) -> &[SourceLocal<'h>] {

@@ -251,17 +251,23 @@ impl FunctionLowering<'_, '_> {
                     })
                 }) {
                     let tag = self.load(ctx, sum.discriminant()?, area, offset);
-                    self.sum_switch(ctx, tag, sum.cases(), vec![], |b, ctx, _, (_, payload)| {
-                        if let Some(payload) = payload {
-                            b.discard_outbound_handles(
-                                ctx,
-                                &payload.ty,
-                                area,
-                                offset + payload.offset,
-                            )?;
-                        }
-                        Ok(vec![])
-                    })?;
+                    self.sum_switch(
+                        ctx,
+                        tag,
+                        sum.cases().enumerate(),
+                        vec![],
+                        |b, ctx, _, (_, payload)| {
+                            if let Some(payload) = payload {
+                                b.discard_outbound_handles(
+                                    ctx,
+                                    &payload.ty,
+                                    area,
+                                    offset + payload.offset,
+                                )?;
+                            }
+                            Ok(vec![])
+                        },
+                    )?;
                 }
             }
             AbiKind::Resource { key, owned: true } => {

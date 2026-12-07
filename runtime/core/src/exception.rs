@@ -127,6 +127,62 @@ pub(crate) extern "C" fn perry_exception_implicit(status: u32) -> u32 {
     status
 }
 
+/// Lightweight String conversion of caught `Error` objects and primitive string/boolean/nullish
+/// throws, living in `perry-core` so components without rich throws do not link `perry-std`.
+///
+/// # Safety
+/// `exception` must be a live exception object of the current task.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn perry_exception_display_plain(exception: *mut u8) -> *mut u8 {
+    use crate::layout::exception::{THROWN_VALUE, error_stem};
+    // SAFETY: guaranteed by the caller.
+    let ex = unsafe { &*(exception as *const Exception) };
+    if ex.kind == THROWN_VALUE {
+        return match ex.tag {
+            TAG_STRING => ex.value as usize as *mut u8,
+            TAG_BOOLEAN => crate::string::from_static(if ex.value != 0 {
+                perry_abi::static_text!("true")
+            } else {
+                perry_abi::static_text!("false")
+            }),
+            TAG_UNDEFINED => crate::string::from_static(perry_abi::static_text!("undefined")),
+            TAG_NULL => crate::string::from_static(perry_abi::static_text!("null")),
+            _ => crate::string::from_static(perry_abi::static_text!("")),
+        };
+    }
+    #[inline(never)]
+    unsafe fn join(a: *mut u8, b: *mut u8) -> *mut u8 {
+        unsafe { crate::string::perry_string_concat(a, b) }
+    }
+    // SAFETY: `error_stem` returns static ASCII slices, and `perry_exception_message` returns a live string.
+    unsafe {
+        let name = if let Some(stem) = error_stem(ex.kind) {
+            let err = crate::string::from_static(perry_abi::static_text!("Error"));
+            if stem.is_empty() {
+                err
+            } else {
+                let stem_str = crate::string::perry_string_adopt_counted(
+                    stem.as_ptr() as *mut u8,
+                    stem.len() as u32,
+                    stem.len() as u32,
+                );
+                join(stem_str, err)
+            }
+        } else {
+            crate::string::from_static(perry_abi::static_text!(""))
+        };
+        let message = perry_exception_message(exception);
+        if crate::string::bytes(message).is_empty() {
+            return name;
+        }
+        if crate::string::bytes(name).is_empty() {
+            return message;
+        }
+        let sep = crate::string::from_static(perry_abi::static_text!(": "));
+        join(join(name, sep), message)
+    }
+}
+
 /// Raise a native failure with a structured cause retained by the exception's pointer map.
 ///
 /// # Safety

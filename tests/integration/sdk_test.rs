@@ -65,7 +65,7 @@ fn generated_contracts_accept_only_matching_implementations() {
             "import {{load}} from 'test:async-sdk/lookup'; export async function run(key:string):Promise<string> {{{body}}}"
         )
     };
-    let cases: [ContractCase; 6] = [
+    let cases: [ContractCase; 7] = [
         (
             None,
             "command",
@@ -154,6 +154,24 @@ fn generated_contracts_accept_only_matching_implementations() {
         export function runTask(): Outcome { return { ok: true, value: [["hello"], {text: "item"}] }; }
         // @ts-expect-error the generated nested list must require strings
         const invalid: Outcome = { ok: true, value: [[42], {text: "item"}] };
+    "#
+                .into(),
+                true,
+            )],
+        ),
+        (
+            Some("package test:future-sdk; world task { type later = future<u32>; export named: async func() -> later; export bytes: async func() -> future<list<u8>>; }"),
+            "task",
+            "src/index.ts",
+            vec![(
+                r#"
+        import type { BytesFn, NamedFn } from '../.perry/types/world';
+        export async function named(): Promise<number> { return 1; }
+        export async function bytes(): Promise<Uint8Array> { return new Uint8Array([1]); }
+        const checkNamed: NamedFn = named;
+        const checkBytes: BytesFn = bytes;
+        void checkNamed;
+        void checkBytes;
     "#
                 .into(),
                 true,

@@ -800,6 +800,57 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(val)
     }
 
+    fn narrow_result_expected(
+        &mut self,
+        ctx: &mut Context,
+        expr: &'s Expr,
+        expected: TypeHandle,
+    ) -> Result<Option<TypeHandle>> {
+        let Some(record) = perry_mir::typed::<RecordType>(ctx, expected) else {
+            return Ok(None);
+        };
+        let fields = {
+            let binding = record.deref(ctx);
+            let Ok(fields) = binding.fields() else {
+                return Ok(None);
+            };
+            fields.to_vec()
+        };
+        let has_ok = fields.iter().any(|(name, ty)| {
+            name == perry_mir::RESULT_TAG
+                && ty
+                    .deref(ctx)
+                    .downcast_ref::<IntegerType>()
+                    .is_some_and(|int| int.width() == 1)
+        });
+        if !has_ok
+            || !fields.iter().all(|(name, _)| {
+                name == perry_mir::RESULT_TAG || perry_mir::RESULT_PAYLOADS.contains(&name.as_str())
+            })
+        {
+            return Ok(None);
+        }
+        let Some(pairs) = self.object_literal_pairs(expr) else {
+            return Ok(None);
+        };
+        let present: Vec<&str> = pairs.map(|(k, _)| k).collect();
+        if present.len() >= fields.len() {
+            return Ok(None);
+        }
+        let mut narrowed = Vec::with_capacity(present.len());
+        for (name, ty) in fields {
+            if present.contains(&name.as_str()) {
+                narrowed.push((name, ty));
+            } else if !absence(ctx, ty).is_some_and(|abs| abs.admits_undefined()) {
+                return Ok(None);
+            }
+        }
+        if narrowed.len() != present.len() {
+            return Ok(None);
+        }
+        Ok(Some(self.shapes.mir_record(ctx, narrowed)?.into()))
+    }
+
     pub(super) fn static_call(
         &mut self,
         ctx: &mut Context,
@@ -834,12 +885,21 @@ impl<'s> FunctionBuilder<'s, '_> {
                     bail_unsupported!("Promise.{name} is not supported yet")
                 };
                 if matches!(method, Resolve) {
-                    let value = self.expression_with(ctx, value, expected_settled)?;
+                    let narrowed = match expected_settled {
+                        Some(target) => self.narrow_result_expected(ctx, value, target)?,
+                        None => None,
+                    };
+                    let value = self.expression_with(ctx, value, narrowed.or(expected_settled))?;
                     let value = match expected_settled {
                         Some(target)
                             if !present_type(ctx, value.get_type(ctx))
                                 .deref(ctx)
-                                .is::<PromiseType>() =>
+                                .is::<PromiseType>()
+                                && !perry_mir::accepts_import_input(
+                                    ctx,
+                                    value.get_type(ctx),
+                                    target,
+                                ) =>
                         {
                             self.fit(ctx, value, target)?
                         }

@@ -43,7 +43,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         executor: crate::engine::solve::PromiseExecutor,
         args: &'s [Expr],
     ) -> Result<Value> {
-        let settled = self.shapes.specialization.locations[value_loc];
         let handles = executor.handles;
         let executor = executor.call;
         let mut value = None;
@@ -72,6 +71,46 @@ impl<'s> FunctionBuilder<'s, '_> {
             );
             self.switch_to(valid);
         }
+        self.execute_promise(ctx, value_loc, executor, handles, value, None)
+    }
+
+    pub(super) fn await_thenable(
+        &mut self,
+        ctx: &mut Context,
+        value_loc: crate::engine::types::LocId,
+        executor: crate::engine::solve::PromiseExecutor,
+        operand: &'s Expr,
+        byte_offset: u32,
+    ) -> Result<Value> {
+        ensure_unsupported!(self.is_async, "await is only valid in async functions");
+        let receiver = self.expression(ctx, operand)?;
+        let callee = if executor.call.needs_value() {
+            Some(self.property_of_value(ctx, operand, receiver, "then", byte_offset)?)
+        } else {
+            None
+        };
+        let promise = self.execute_promise(
+            ctx,
+            value_loc,
+            executor.call,
+            executor.handles,
+            callee,
+            Some(receiver),
+        )?;
+        let op = AwaitOp::new(ctx, promise).to_diag(ctx)?;
+        Ok(self.emit_value(op, ctx))
+    }
+
+    fn execute_promise(
+        &mut self,
+        ctx: &mut Context,
+        value_loc: crate::engine::types::LocId,
+        executor: CallTarget,
+        handles: [Option<crate::engine::types::FuncIdentity>; 2],
+        value: Option<Value>,
+        receiver: Option<Value>,
+    ) -> Result<Value> {
+        let settled = self.shapes.specialization.locations[value_loc];
         let settled = self
             .shapes
             .resolved_binding(if settled == Ty::BOTTOM {
@@ -89,7 +128,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let handler = self.catch_handler(ctx);
         self.with_handler(ctx, Some(handler), None, |b, ctx| {
-            executor.invoke(b, ctx, value, None, Values(&inputs))
+            executor.invoke(b, ctx, value, receiver, Values(&inputs))
         })?;
         let done = self.new_block(ctx, "executor_done");
         self.jump(ctx, done);

@@ -101,6 +101,29 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.intrinsic(ctx, Intrinsic::RequestNew, operands))
     }
 
+    /// `(new Response(arg)).bytes()`: drains a `ReadableStream` directly without allocating a
+    /// `Response` or `Headers`, falling back to `Response` construction for strings/bytes.
+    pub(super) fn response_bytes_from_single_arg(
+        &mut self,
+        ctx: &mut Context,
+        arg: &'s Expr,
+    ) -> Result<Value> {
+        let value = self.defined_operand(ctx, arg)?;
+        let (bytes, text) = match kind(ctx, value)? {
+            Kind::Readable => {
+                return Ok(self.intrinsic(ctx, Intrinsic::ReadableBytes, vec![value]));
+            }
+            Kind::Bytes => (self.optional(ctx, value), false),
+            Kind::String => {
+                let encoded = self.intrinsic(ctx, Intrinsic::TextEncode, vec![value]);
+                (self.optional(ctx, encoded), true)
+            }
+            _ => bail_unsupported!("bodies are strings, Uint8Arrays, and ReadableStreams yet"),
+        };
+        let response = self.response_init(ctx, ResponseBody::Body { bytes, text }, &[])?;
+        Ok(self.intrinsic(ctx, Intrinsic::ResponseBytes, vec![response]))
+    }
+
     pub(super) fn response_json(&mut self, ctx: &mut Context, args: &'s [Expr]) -> Result<Value> {
         ensure_diag!(
             (1..=2).contains(&args.len()),

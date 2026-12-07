@@ -349,14 +349,14 @@ async fn wit_futures_and_outbound_streams_survive_post_return_and_drops() -> Res
             }
         }
     }
-    impl<T: Send + Sync + Unpin + wasmtime::component::Lift + 'static> FutureConsumer<()>
+    impl<D: 'static, T: Send + Sync + Unpin + wasmtime::component::Lift + 'static> FutureConsumer<D>
         for TakeFuture<T>
     {
         type Item = T;
         fn poll_consume(
             mut self: std::pin::Pin<&mut Self>,
             _: &mut std::task::Context<'_>,
-            store: wasmtime::StoreContextMut<'_, ()>,
+            store: wasmtime::StoreContextMut<'_, D>,
             mut source: Source<'_, T>,
             finish: bool,
         ) -> std::task::Poll<wasmtime::Result<()>> {
@@ -766,7 +766,7 @@ export async function share(): Promise<{ value: Promise<number> }> {
   return { value: shared };
 }
 export async function rollbackPair(): Promise<number> {
-  const s1 = new Response(new Uint8Array([1, 2, 3])).body;
+  const s1 = new Response(new Uint8Array([37, 2, 3])).body;
   const s2 = new Response(new Uint8Array([4, 5, 6])).body;
   if (s1 === null || s2 === null) return 0;
   const reader = s2.getReader();
@@ -775,7 +775,9 @@ export async function rollbackPair(): Promise<number> {
     return 0;
   } catch {
     reader.releaseLock();
-    return 9;
+    const rr = s1.getReader();
+    const item = await rr.read();
+    return item.value[0];
   }
 }
 "#;
@@ -807,7 +809,7 @@ export async function rollbackPair(): Promise<number> {
         "rollback-pair",
     )?;
 
-    // Rollback cleans up `s1` synchronously when lowering `s2` throws on locked stream.
+    // Rollback cleans up `s1` synchronously and preserves its snapshot bytes when lowering `s2` throws.
     let rolled = edge_store
         .run_concurrent(async |accessor| -> Result<u32> {
             rollback_pair
@@ -817,7 +819,7 @@ export async function rollbackPair(): Promise<number> {
                 .map_err(|e| anyhow::anyhow!(e))
         })
         .await??;
-    assert_eq!(rolled, 9);
+    assert_eq!(rolled, 37);
     edge_store.assert_concurrent_state_empty();
 
     // Two overlapping exports return the same pending Promise; closing one reader early while
@@ -853,5 +855,140 @@ export async function rollbackPair(): Promise<number> {
         .await??;
     assert_eq!(shared_val, Some(123));
     edge_store.assert_concurrent_state_empty();
+
+    // 8. Bare output futures publish before input settles, per-export sync transfer checks ignore
+    // unrelated async exports, async future imports flatten to one await, await invokes guest
+    // thenables, and empty option<stream<u8>> returns preserve detached-work diagnostics.
+    assert!(
+        Standard
+            .component(
+                r#"package test:sync-mixed;
+                interface host { sink: func(x: future<u32>); }
+                world mixed { import host; export run: func() -> u32; export unrelated: async func() -> u32; }"#,
+                "mixed",
+                "mixed.ts",
+                r#"import { sink } from "test:sync-mixed/host";
+                export function run(): number { sink(Promise.resolve(42)); return 7; }
+                export async function unrelated(): Promise<number> { return 1; }"#,
+            )
+            .is_err(),
+        "synchronous export must reject future transfers even when another export is async"
+    );
+
+    let extra_wit = r#"
+package test:future-extra;
+interface host {
+  value: async func() -> future<u32>;
+  sleep: async func() -> u32;
+}
+world extra {
+  import wasi:cli/stderr@0.3.0;
+  import host;
+  export forward-bare: async func(input: future<u32>) -> future<u32>;
+  export read-async-future: async func() -> result<u32, string>;
+  export await-thenable: async func() -> result<u32, string>;
+  export empty-detached: async func() -> result<option<stream<u8>>, string>;
+}
+"#;
+    let extra_src = r#"
+import { value, sleep } from "test:future-extra/host";
+export async function forwardBare(input: Promise<number>): Promise<number> {
+  return input;
+}
+export async function readAsyncFuture(): Promise<number> {
+  const n = await value();
+  return n + 1;
+}
+export async function awaitThenable(): Promise<number> {
+  let observed = 0;
+  const v = await { then(resolve: (x: number) => void) { observed = 37; resolve(5); } };
+  return observed + v;
+}
+export async function emptyDetached(): Promise<ReadableStream<Uint8Array> | null> {
+  const _pending = sleep();
+  return null;
+}
+"#;
+    let extra_bytes = MemoryChecked.component(extra_wit, "extra", "extra.ts", extra_src)?;
+    let extra_comp = wasmtime::component::Component::new(&engine, extra_bytes)?;
+    let mut extra_linker = wasi_host::linker(&engine)?;
+    let mut host_inst = extra_linker.instance("test:future-extra/host")?;
+    host_inst.func_wrap_concurrent("value", |accessor, (): ()| {
+        Box::pin(async move {
+            let fut = accessor.with(|mut s| {
+                FutureReader::new(&mut s, async { Ok::<_, wasmtime::Error>(41u32) })
+            })?;
+            Ok((fut,))
+        })
+    })?;
+    host_inst.func_wrap_concurrent("sleep", |_, (): ()| {
+        Box::pin(std::future::pending::<wasmtime::Result<(u32,)>>())
+    })?;
+    let mut extra_store = wasi_host::store(&engine, wasi_host::Host::default());
+    let extra_inst = extra_linker
+        .instantiate_async(&mut extra_store, &extra_comp)
+        .await?;
+    let forward_bare = extra_inst.get_typed_func::<(FutureReader<u32>,), (FutureReader<u32>,)>(
+        &mut extra_store,
+        "forward-bare",
+    )?;
+    let (early_handle, delivered) = extra_store
+        .run_concurrent(async |a| -> Result<(bool, Option<u32>)> {
+            let (tx, rx) = tokio::sync::oneshot::channel::<u32>();
+            let input = a.with(|mut s| {
+                FutureReader::new(&mut s, async move {
+                    Ok::<_, wasmtime::Error>(rx.await.unwrap())
+                })
+            })?;
+            let call = forward_bare.call_concurrent(a, (input,));
+            tokio::pin!(call);
+            let before = tokio::time::timeout(std::time::Duration::from_secs(1), &mut call).await;
+            let (early, output) = match before {
+                Ok(res) => (true, res?.0),
+                Err(_) => {
+                    let _ = tx.send(77);
+                    return Ok((false, None));
+                }
+            };
+            let _ = tx.send(77);
+            let (tx_out, rx_out) = tokio::sync::oneshot::channel();
+            a.with(|mut s| output.pipe(&mut s, TakeFuture(Some(tx_out))))?;
+            let val = rx_out.await?;
+            tokio::task::yield_now().await;
+            Ok((early, val))
+        })
+        .await??;
+    assert!(
+        early_handle,
+        "bare future export must return handle before input settles"
+    );
+    assert_eq!(delivered, Some(77));
+    extra_store.assert_concurrent_state_empty();
+
+    let read_async_future = extra_inst.get_typed_func::<(), (std::result::Result<u32, String>,)>(
+        &mut extra_store,
+        "read-async-future",
+    )?;
+    let (val,) = read_async_future.call_async(&mut extra_store, ()).await?;
+    assert_eq!(val, Ok(42));
+
+    let await_thenable = extra_inst.get_typed_func::<(), (std::result::Result<u32, String>,)>(
+        &mut extra_store,
+        "await-thenable",
+    )?;
+    let (val,) = await_thenable.call_async(&mut extra_store, ()).await?;
+    assert_eq!(val, Ok(42));
+
+    let empty_detached = extra_inst
+        .get_typed_func::<(), (std::result::Result<Option<StreamReader<u8>>, String>,)>(
+            &mut extra_store,
+            "empty-detached",
+        )?;
+    let (res,) = empty_detached.call_async(&mut extra_store, ()).await?;
+    assert_eq!(
+        res.err().as_deref(),
+        Some("Unresolved detached work at task boundary; pending operations cancelled")
+    );
+    extra_store.assert_concurrent_state_empty();
     Ok(())
 }

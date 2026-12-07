@@ -19,26 +19,6 @@ function __convertScheme(scheme: __WasiScheme | null): __HandlerScheme | null {
   return { tag: "other", val: scheme.val };
 }
 
-async function __readBody(stream: ReadableStream<Uint8Array>): Promise<Uint8Array> {
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  for await (const chunk of stream) {
-    if (chunk.length > 0) {
-      chunks.push(chunk);
-      total += chunk.length;
-    }
-  }
-  if (chunks.length === 0) return new Uint8Array(0);
-  if (chunks.length === 1) return chunks[0];
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (let i = 0; i < chunks.length; i++) {
-    out.set(chunks[i], offset);
-    offset += chunks[i].length;
-  }
-  return out;
-}
-
 async function __awaitTransmission(
   done: Promise<{ ok: true } | { ok: false; error: __WasiErrorCode }>,
 ): Promise<void> {
@@ -47,9 +27,50 @@ async function __awaitTransmission(
   } catch {}
 }
 
+function __buildResponse(
+  status: number,
+  headers: [string, Uint8Array][],
+  body: Uint8Array,
+): __WasiResponse {
+  if (status < 100 || status > 599 || (status | 0) !== status) {
+    throw new RangeError("Invalid status code");
+  }
+  const outHeaders = new __WasiFields();
+  for (let i = 0; i < headers.length; i++) {
+    const pair = headers[i];
+    try {
+      outHeaders.append(pair[0], pair[1]);
+    } catch {
+      outHeaders[Symbol.dispose]();
+      throw new TypeError("Invalid header: " + pair[0]);
+    }
+  }
+  const contents = body.length === 0 ? null : new Response(body).body;
+  const created = __WasiResponse.new(
+    outHeaders,
+    contents,
+    Promise.resolve({ ok: true, value: null }),
+  );
+  const outResponse = created[0];
+  try {
+    outResponse.setStatusCode(status);
+  } catch {
+    outResponse[Symbol.dispose]();
+    throw new RangeError("Invalid status code");
+  }
+  __awaitTransmission(created[1]);
+  return outResponse;
+}
+
 export async function handlerHandle(
   request: __WasiRequest,
-): Promise<{ ok: true; value: __WasiResponse } | { ok: false; error: __WasiErrorCode }> {
+): Promise<
+  | { ok: true; value: __WasiResponse }
+  | {
+      ok: false;
+      error: { tag: "internal-error"; val: string | null } | { tag: "connection-terminated" };
+    }
+> {
   try {
     const method = request.getMethod();
     const scheme = __convertScheme(request.getScheme());
@@ -62,7 +83,7 @@ export async function handlerHandle(
       request,
       Promise.resolve({ ok: true }),
     );
-    const body = await __readBody(consumed[0]);
+    const body = await new Response(consumed[0]).bytes();
     const trailers = await consumed[1];
     if (trailers.ok && trailers.value !== null) {
       trailers.value[Symbol.dispose]();
@@ -78,36 +99,10 @@ export async function handlerHandle(
       headers,
       body,
     });
-    const status = response.status;
-    if (status < 100 || status > 599 || (status | 0) !== status) {
-      throw new RangeError("Invalid status code");
-    }
-    const outHeaders = new __WasiFields();
-    for (let i = 0; i < response.headers.length; i++) {
-      const pair = response.headers[i];
-      try {
-        outHeaders.append(pair[0], pair[1]);
-      } catch {
-        outHeaders[Symbol.dispose]();
-        throw new TypeError("Invalid header: " + pair[0]);
-      }
-    }
-    const contents =
-      response.body.length === 0 ? null : new Response(response.body).body;
-    const created = __WasiResponse.new(
-      outHeaders,
-      contents,
-      Promise.resolve({ ok: true, value: null }),
-    );
-    const outResponse = created[0];
-    try {
-      outResponse.setStatusCode(status);
-    } catch {
-      outResponse[Symbol.dispose]();
-      throw new RangeError("Invalid status code");
-    }
-    __awaitTransmission(created[1]);
-    return { ok: true, value: outResponse };
+    return {
+      ok: true,
+      value: __buildResponse(response.status, response.headers, response.body),
+    };
   } catch (err) {
     return {
       ok: false,

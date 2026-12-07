@@ -278,6 +278,8 @@ macro_rules! intrinsic_catalog {
                 PromiseRace = "perry_promise_race" (I32) -> I32;
                 ResourceDrop = "perry_resource_drop" (I32);
                 ResourceDropNext = "perry_resource_drop_next" () -> I64;
+                ResourceBorrowEnter = "perry_resource_borrow_enter" (I32) -> I32;
+                ResourceBorrowLeave = "perry_resource_borrow_leave" (I32);
                 ResourceHandle = "perry_resource_handle" (I32) -> I32;
                 ResourceIsRep = "perry_resource_is_rep" (I32) -> I32;
                 ResourceLower = "perry_resource_lower" (I32, I32, I32) -> I32;
@@ -548,8 +550,10 @@ macro_rules! intrinsic_catalog {
                 WebJsonSettle = "web_json_settle" ();
                 WebReadDone = "web_read_done" [ReadDone = "read_done" (ReadResult) -> (Bool), Pure, None;];
                 WebReadValue = "web_read_value" [ReadValue = "read_value" (ReadResult) -> (OptBytes), Pure, None;];
+                WebReadableBytes = "web_readable_bytes" [ReadableBytes = "readable_bytes" (Readable) -> (PromiseBytes), Effectful, Conservative;];
                 WebReadableCancel = "web_readable_cancel" [ReadableCancel = "readable_cancel" (Readable) -> (PromiseVoid), Effectful, Conservative;];
                 WebReadableDrop = "web_readable_drop" (I32);
+                WebReadableFromBytes = "web_readable_from_bytes" [ReadableFromBytes = "readable_from_bytes" (OptBytes) -> (NullReadable), Effectful, Conservative;];
                 WebReadableGetReader = "web_readable_get_reader" [ReadableGetReader = "readable_get_reader" (Readable) -> (Reader), Throws, Conservative;
                     ReadableGetByobReader = "readable_get_byob_reader" (Readable) -> (ByobReader), Throws, Conservative;];
                 WebReadableLocked = "web_readable_locked" [ReadableLocked = "readable_locked" (Readable) -> (Bool), Effectful, None;];

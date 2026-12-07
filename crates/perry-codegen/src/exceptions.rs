@@ -114,6 +114,7 @@ impl FunctionLowering<'_, '_> {
             return Ok(value);
         }
         if ty.deref(ctx).is::<perry_mir::JsonType>() {
+            self.state.thrown_rich_values = true;
             return Ok(self.runtime(ctx, Runtime::StdJsonToException, vec![value]));
         }
         let inner = crate::repr::optional_inner(ctx, ty).unwrap_or(ty);
@@ -125,6 +126,7 @@ impl FunctionLowering<'_, '_> {
             _ => bail_unsupported!("this value cannot be thrown yet"),
         };
         self.state.bigint_values |= tag == TAG_BIGINT;
+        self.state.thrown_rich_values |= matches!(tag, TAG_NUMBER | TAG_BIGINT);
         let kind = self.i32_const(ctx, status_code(ErrorKind::Value));
         let mut tag = self.i32_const(ctx, tag as i32);
         if inner != ty {

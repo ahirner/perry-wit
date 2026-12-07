@@ -176,6 +176,18 @@ pub(crate) struct ModuleState<'e> {
     pub(crate) bigint_values: bool,
     /// Whether an error can become a dynamic value ([perry_mir::error_views]).
     pub(crate) error_views: bool,
+    /// Whether any function throws a JSON, Number, or BigInt value. Without one, `String(err)`
+    /// imports the lightweight `std_exception_display_plain` helper without JSON/Number formatting.
+    pub(crate) thrown_rich_values: bool,
+    /// Whether any safe point called the combined `perry_gc_poll` helper (`GcCheck` + `drain`).
+    pub(crate) uses_gc_poll: bool,
+    /// Outlined memory-based sum lifters deduplicated by `(AbiType, mir_ty)`.
+    pub(crate) sum_lifters: Vec<(boundary::AbiType, TypeHandle, Identifier)>,
+    /// Record fields read by `FieldGetOp` across reachable functions.
+    pub(crate) read_record_fields: HashSet<(TypeHandle, String)>,
+    /// Record types whose fields may be inspected without `FieldGetOp` (exports, imports, JSON,
+    /// aggregate widening, or intrinsics).
+    pub(crate) opaque_records: HashSet<TypeHandle>,
     /// Operations whose previous results are dead whenever they run again (`lease`).
     pub(crate) leased: HashSet<Ptr<Operation>>,
     pub(crate) layout_descriptors: HashMap<TypeHandle, u32>,
@@ -341,6 +353,11 @@ pub(crate) fn lower(
         uses_json_bodies: false,
         bigint_values: false,
         error_views: perry_mir::error_views(ctx, root),
+        thrown_rich_values: false,
+        uses_gc_poll: false,
+        sum_lifters: Vec::new(),
+        read_record_fields: HashSet::new(),
+        opaque_records: HashSet::new(),
         layout_descriptors: HashMap::new(),
         json_copy_plans: HashMap::new(),
         json_result: None,
@@ -391,6 +408,12 @@ pub(crate) fn lower(
     for function in &functions {
         state.leased.extend(lease::leased(ctx, function, &live));
     }
+    collect_record_field_uses(
+        ctx,
+        &functions,
+        &mut state.read_record_fields,
+        &mut state.opaque_records,
+    );
     if let Some(report) = allocation_report {
         memory::explain_tiers(ctx, mir, &functions, &state, report)?;
     }
@@ -430,7 +453,13 @@ pub(crate) fn lower(
         );
     }
     if let Exports::Canonical { exports, .. } = exports {
-        bind_exports(ctx, &mut state, &lowered_functions, exports)?;
+        bind_exports(
+            ctx,
+            mir.get_operation(),
+            &mut state,
+            &lowered_functions,
+            exports,
+        )?;
     }
     boundary::emit_futures(ctx, &mut state)?;
     if !state.async_functions.is_empty() {
@@ -455,7 +484,7 @@ pub(crate) fn lower(
     for runtime in std::mem::take(&mut state.runtime) {
         let (params, results) = runtime.signature(ctx);
         let ty = FunctionType::get(ctx, params, results);
-        let name = runtime.export(state.bigint_values);
+        let name = runtime.export(state.bigint_values, state.thrown_rich_values);
         let import = ImportFuncOp::new(ctx, runtime.symbol(), ty, HELPER_MODULE, name);
         state.wasm.append_operation(ctx, import.get_operation(), 0);
     }
@@ -470,6 +499,86 @@ pub(crate) fn lower(
     Ok((state.wasm, state.data.bytes, memory))
 }
 
+/// Record which `RecordType` fields are read by `FieldGetOp` and which `RecordType`s escape to
+/// exports, foreign imports, JSON/stringify, aggregate widening, or intrinsics.
+fn collect_record_field_uses(
+    ctx: &Context,
+    functions: &[FuncOp],
+    read_fields: &mut HashSet<(TypeHandle, String)>,
+    opaque: &mut HashSet<TypeHandle>,
+) {
+    use pliron::r#type::Typed;
+    fn mark_nested(ctx: &Context, ty: TypeHandle, opaque: &mut HashSet<TypeHandle>) {
+        if let Some(opt) = perry_mir::optional_value(ctx, ty) {
+            mark_nested(ctx, opt, opaque);
+            return;
+        }
+        let d = ty.deref(ctx);
+        if let Some(record) = d.downcast_ref::<perry_mir::RecordType>() {
+            if !opaque.insert(ty) {
+                return;
+            }
+            if let Ok(fields) = record.fields() {
+                for (_, field_ty) in fields {
+                    mark_nested(ctx, *field_ty, opaque);
+                }
+            }
+        } else if let Some(arr) = d.downcast_ref::<perry_mir::ArrayType>() {
+            mark_nested(ctx, arr.element(), opaque);
+        } else if let Some(promise) = d.downcast_ref::<perry_mir::PromiseType>() {
+            mark_nested(ctx, promise.value(), opaque);
+        } else if let Some(variant) = d.downcast_ref::<perry_mir::VariantType>() {
+            for (_, payload) in variant.cases() {
+                if let Some(payload) = payload {
+                    mark_nested(ctx, *payload, opaque);
+                }
+            }
+        } else if d.is::<perry_mir::ValueUnionType>()
+            && let Ok(variant) = perry_mir::VariantType::of(ctx, ty)
+        {
+            for (_, payload) in variant.cases() {
+                if let Some(payload) = payload {
+                    mark_nested(ctx, *payload, opaque);
+                }
+            }
+        }
+    }
+
+    for function in functions {
+        if is_exported(ctx, function)
+            && let Ok((_, results)) = crate::analysis::function_signature(ctx, function)
+        {
+            for ty in results {
+                mark_nested(ctx, ty, opaque);
+            }
+        }
+        for (_, op) in perry_mir::block_operations(ctx, function) {
+            if let Some(get) = Operation::get_op::<perry_mir::FieldGetOp>(op, ctx) {
+                let record =
+                    perry_mir::present_type(ctx, op.deref(ctx).get_operand(0).get_type(ctx));
+                read_fields.insert((record, get.field(ctx)));
+                continue;
+            }
+            let escapes = Operation::get_op::<perry_mir::ForeignOp>(op, ctx)
+                .is_some_and(|f| f.phase(ctx) != perry_mir::Phase::Finish)
+                || perry_mir::is_any::<(
+                    perry_mir::JsonBoxOp,
+                    perry_mir::NativeJsonOp,
+                    perry_mir::JsonStringifyOp,
+                    perry_mir::AggregateViewOp,
+                    perry_mir::IntrinsicOp,
+                    perry_mir::RaiseOp,
+                    perry_mir::PromiseRejectedOp,
+                )>(ctx, op);
+            if escapes {
+                for operand in op.deref(ctx).operands() {
+                    mark_nested(ctx, operand.get_type(ctx), opaque);
+                }
+            }
+        }
+    }
+}
+
 /// A MIR function paired with its lowered Wasm entry-point function (or async ramp).
 #[derive(Clone, Copy)]
 struct LoweredFunction {
@@ -480,6 +589,7 @@ struct LoweredFunction {
 /// Emit the canonical-ABI glue of every WIT export.
 fn bind_exports(
     ctx: &mut Context,
+    mir: Ptr<Operation>,
     state: &mut ModuleState<'_>,
     lowered_functions: &HashMap<String, LoweredFunction>,
     exports: &[boundary::Export],
@@ -554,23 +664,51 @@ fn bind_exports(
     }) {
         state.uses_future_writers = true;
     }
-    let sync_future_or_stream = exports
-        .iter()
-        .find(|e| {
-            !e.is_async()
-                && (e.params.iter().any(|p| p.ty.has_future())
-                    || e.result
-                        .as_deref()
-                        .is_some_and(|ty| ty.has_future() || ty.has_stream()))
+    let sync_future_or_stream = exports.iter().find(|e| {
+        if e.is_async() {
+            return false;
+        }
+        if e.params.iter().any(|p| p.ty.has_future())
+            || e.result
+                .as_deref()
+                .is_some_and(|ty| ty.has_future() || ty.has_stream())
+        {
+            return true;
+        }
+        if !(state.uses_future_readers || state.uses_future_writers || state.uses_outbound_streams)
+        {
+            return false;
+        }
+        let init_name = state
+            .initializer
+            .is_some()
+            .then_some(perry_mir::INITIALIZER);
+        perry_mir::reachable_functions(ctx, mir, |f| {
+            let name = f.get_symbol_name(ctx);
+            (name.as_ref() == e.function || init_name == Some(name.as_ref())).then_some(name)
         })
-        .or_else(|| {
-            (exports.iter().all(|e| !e.is_async())
-                && (state.uses_future_readers
-                    || state.uses_future_writers
-                    || state.uses_outbound_streams))
-                .then(|| exports.first())
-                .flatten()
-        });
+        .iter()
+        .any(|func| {
+            perry_mir::block_operations(ctx, func).any(|(_, op)| {
+                let Some(foreign) = Operation::get_op::<perry_mir::ForeignOp>(op, ctx) else {
+                    return false;
+                };
+                state
+                    .bindings
+                    .get(foreign.binding(ctx).as_str())
+                    .is_some_and(|import| {
+                        import
+                            .params
+                            .iter()
+                            .any(|p| p.ty.has_future() || p.ty.has_stream())
+                            || import
+                                .result
+                                .as_deref()
+                                .is_some_and(boundary::AbiType::has_future)
+                    })
+            })
+        })
+    });
     if let Some(export) = sync_future_or_stream {
         return Err(diag!(
             codes::ASYNC_MISMATCH,

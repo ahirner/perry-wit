@@ -67,6 +67,15 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                             self.environment(handle)?;
                         }
                     }
+                    Some(SiteResolution::AwaitThenable { executor, .. }) => {
+                        if let Some(executor) = executor {
+                            for handle in executor.handles.into_iter().flatten() {
+                                self.environment(handle)?;
+                            }
+                        } else {
+                            site.resolution = None;
+                        }
+                    }
                     _ => {}
                 }
                 if site.erased || site.conversion.is_some() || site.resolution.is_some() {

@@ -54,6 +54,14 @@ pub(crate) fn emit_drain(ctx: &mut Context, state: &mut ModuleState) {
     b.state
         .wasm
         .append_operation(ctx, function.get_operation(), 0);
+    if state.uses_gc_poll {
+        let poll = FuncOp::new(ctx, pliron::ident!("perry_gc_poll"), ty);
+        let mut b = FunctionLowering::glue(state, ctx, &poll);
+        b.runtime_void(ctx, Runtime::GcCheck, vec![]);
+        b.drain_resources(ctx);
+        b.ret(ctx, vec![]);
+        b.state.wasm.append_operation(ctx, poll.get_operation(), 0);
+    }
 }
 
 impl FunctionLowering<'_, '_> {
@@ -168,9 +176,8 @@ impl FunctionLowering<'_, '_> {
         }
         self.boundary_tx = crate::function::BoundaryRollback::default();
     }
-    pub(super) fn resource_status(&mut self, ctx: &mut Context) {
-        let status = self.runtime(ctx, Runtime::Status, vec![]);
-        let normal = self.enter_if(ctx, status);
+    pub(super) fn rollback_boundary(&mut self, ctx: &mut Context) {
+        let had_scope = self.boundary_tx.scope.is_some();
         if let Some(scope) = self.boundary_tx.scope {
             self.runtime_void(ctx, Runtime::ResourceScopeFinish, vec![scope]);
         }
@@ -184,7 +191,14 @@ impl FunctionLowering<'_, '_> {
         if let Some(roots) = self.boundary_tx.roots {
             self.reset_roots(ctx, roots);
         }
-        self.drain_resources(ctx);
+        if had_scope {
+            self.drain_resources(ctx);
+        }
+    }
+    pub(super) fn resource_status(&mut self, ctx: &mut Context) {
+        let status = self.runtime(ctx, Runtime::Status, vec![]);
+        let normal = self.enter_if(ctx, status);
+        self.rollback_boundary(ctx);
         if self.throws {
             let (target, args) = self.throw_target(ctx, status);
             self.br(ctx, target, args);
@@ -236,11 +250,16 @@ impl FunctionLowering<'_, '_> {
         value: Value,
     ) -> Result<Value> {
         self.check_resource_type(ctx, ty, key)?;
-        let scope = self.boundary_tx.scope.ok_or_else(|| {
-            Diagnostic::internal("resource lowered outside a canonical resource scope")
-        })?;
-        let own = self.i32_const(ctx, i32::from(owned));
-        let handle = self.runtime(ctx, Runtime::ResourceLower, vec![scope, value, own]);
+        let handle = if let Some(scope) = self.boundary_tx.scope {
+            let own = self.i32_const(ctx, i32::from(owned));
+            self.runtime(ctx, Runtime::ResourceLower, vec![scope, value, own])
+        } else if !owned {
+            self.runtime(ctx, Runtime::ResourceBorrowEnter, vec![value])
+        } else {
+            return Err(Diagnostic::internal(
+                "owned resource lowered outside a canonical resource scope",
+            ));
+        };
         self.resource_status(ctx);
         Ok(handle)
     }

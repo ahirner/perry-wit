@@ -155,18 +155,27 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn resource_result(&mut self, member: crate::wit::MemberId) -> Ty {
-        member
-            .signature(self.decls.world)
+        let sig = member.signature(self.decls.world);
+        let ret = sig
             .result
             .and_then(|value| {
                 Some(crate::wit::WitValue {
-                    ty: value.result().map_or(Some(value.ty), |r| r.ok)?,
+                    ty: if sig.is_async {
+                        value.ty
+                    } else {
+                        value.result().map_or(Some(value.ty), |r| r.ok)?
+                    },
                     ..value
                 })
             })
             .map_or(Ty::VOID, |value| {
                 self.types.wit_type(self.ctx, value, WitView::Reference)
-            })
+            });
+        if sig.is_async && !matches!(self.types.kind(ret), TyKind::Promise(_)) {
+            self.types.promise(ret)
+        } else {
+            ret
+        }
     }
 
     pub(super) fn eval_call(&mut self, s: &mut EvalState<'h>, call: SourceCall<'h>) -> Result<Ty> {

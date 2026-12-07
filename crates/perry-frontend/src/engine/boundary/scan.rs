@@ -391,6 +391,17 @@ impl<'h> ModuleIndex<'h> {
                     PromiseSite {
                         index: site,
                         offset: *byte_offset,
+                        kind: PromiseSiteKind::New,
+                    },
+                ));
+            }
+            Expr::Await(_, byte_offset) => {
+                scan.promise_sites.push((
+                    owner,
+                    PromiseSite {
+                        index: site,
+                        offset: *byte_offset,
+                        kind: PromiseSiteKind::Await,
                     },
                 ));
             }
