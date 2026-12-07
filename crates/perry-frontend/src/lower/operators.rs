@@ -229,9 +229,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             .map(crate::engine::types::func_tag)
             .collect();
         let lhs = self.expression_with(ctx, left, Some(callable))?;
-        let lhs = self.fit(ctx, lhs, callable)?;
         let rhs = self.expression_with(ctx, right, Some(callable))?;
-        let rhs = self.fit(ctx, rhs, callable)?;
+        let mut target = callable;
+        for side in [lhs, rhs] {
+            if let Some(states) = absence(ctx, side.get_type(ctx)) {
+                target = super::coerce::admitting(ctx, target, states);
+            }
+        }
+        let lhs = self.fit(ctx, lhs, target)?;
+        let rhs = self.fit(ctx, rhs, target)?;
         let equal = self.function_equality(ctx, [lhs, rhs], &cases, &shared)?;
         Ok(self.equality_result(ctx, kind, equal))
     }

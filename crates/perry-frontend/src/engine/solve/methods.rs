@@ -139,18 +139,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             Some(expr) => self.eval_expr(s, expr)?,
             None => Ty::VOID,
         };
+        let mut non_sequence_apply = false;
         let mut inputs = (Vec::new(), None);
         for (expr, spread) in args {
             let ty = self.push_input(s, &mut inputs, expr, spread)?;
-            if spread && self.types.strip_nullish(ty).1.is_some() {
-                return Err(self.annotate_expr_error(
-                    s,
-                    Diagnostic::unsupported(
-                        "Function.prototype.apply with a list that may be null or undefined",
-                    ),
-                    call.offset,
-                ));
+            if spread
+                && (matches!(expr, Expr::IndexGet { .. })
+                    || self.types.strip_nullish(ty).1.is_some()
+                    || (self.types.is_array_test(self.ctx, ty) != Some(true)
+                        && !matches!(self.types.kind(ty), TyKind::Tuple(_))))
+            {
+                non_sequence_apply = true;
             }
+        }
+        if non_sequence_apply {
+            return self.eval_dynamic_function_method(s, call, function, callee, method);
         }
         let (inputs, spread) = inputs;
         let forwarded = SourceCall {
@@ -167,6 +170,22 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(s.inst, call.site, SiteResolution::Forward { target, apply });
         }
         Ok(result)
+    }
+
+    fn eval_dynamic_function_method(
+        &mut self,
+        s: &mut EvalState<'h>,
+        call: SourceCall<'h>,
+        object: &'h Expr,
+        obj_ty: Ty,
+        name: &str,
+    ) -> Result<Ty> {
+        self.clear_site(s.inst, call.site);
+        self.make_dynamic(obj_ty);
+        self.record_coercion(s.inst, object, obj_ty, Ty::DYNAMIC);
+        self.read_builtins(s.inst, |key| key.named(name));
+        let (arg_tys, spread) = self.call_inputs(s, call.args)?;
+        self.eval_callable(s, call, Ty::DYNAMIC, Some(Ty::DYNAMIC), &arg_tys, spread)
     }
 
     pub(super) fn eval_method_call(
@@ -309,6 +328,10 @@ impl<'h, 'a> Solver<'h, 'a> {
 
         // An absent function throws a TypeError at the call, as reading `call` from it does.
         if matches!(name, "call" | "apply") && self.types.is_function_set(obj_ty) {
+            self.subscriptions.read(s.inst, Fact::MutatesCallOrApply);
+            if self.facts.mutates_call_or_apply {
+                return self.eval_dynamic_function_method(s, call, object, obj_ty, name);
+            }
             return self.eval_forwarded_call(s, call, object, obj_ty, name == "apply");
         }
 

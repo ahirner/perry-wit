@@ -402,8 +402,8 @@
   },
   {
     "workload": "example: merge_docs",
-    "bytes": 139239,
-    "core_bytes": 132776,
+    "bytes": 139296,
+    "core_bytes": 132833,
     "defined_functions": 240,
     "helper_functions": 234,
     "optimization": {

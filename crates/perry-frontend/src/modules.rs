@@ -45,6 +45,7 @@ pub(crate) fn load<'s>(
             locations: crate::hir_compat::Locations::default(),
             entry_path: normalize(Path::new(file)),
             entry_source: source,
+            global_this_web: BTreeSet::new(),
         };
         // The entry module is the first source file, so a diagnostic without a span points at
         // it; the runtime module loads after the program but runs first.
@@ -144,19 +145,127 @@ pub(crate) fn in_runtime(name: &str) -> bool {
 const WEB_GLOBALS: (&str, &str) = ("web:globals", include_str!("web/globals.ts"));
 const GLOBAL_NAMES: [&str; 2] = ["Event", "EventTarget"];
 
-/// The free references to global names in a resolved module whose unresolved context is `free`.
-fn free_globals(module: &ast::Module, free: SyntaxContext) -> BTreeSet<ast::Id> {
-    struct Free(SyntaxContext, BTreeSet<ast::Id>);
-    impl Visit for Free {
+/// Free references to web globals and `globalThis` accesses that observe them.
+struct GlobalRefs {
+    free: BTreeSet<ast::Id>,
+    on_global_this: BTreeSet<&'static str>,
+}
+
+fn free_globals(module: &ast::Module, free: SyntaxContext) -> GlobalRefs {
+    struct Scanner {
+        free_ctxt: SyntaxContext,
+        refs: GlobalRefs,
+    }
+    impl Visit for Scanner {
+        fn visit_member_expr(&mut self, member: &ast::MemberExpr) {
+            if let ast::Expr::Ident(obj) = member.obj.as_ref()
+                && obj.ctxt == self.free_ctxt
+                && obj.sym.as_ref() == "globalThis"
+            {
+                match &member.prop {
+                    ast::MemberProp::Ident(prop) => {
+                        if let Some(&name) = GLOBAL_NAMES.iter().find(|&&n| n == prop.sym.as_ref())
+                        {
+                            self.refs.on_global_this.insert(name);
+                        }
+                    }
+                    ast::MemberProp::Computed(c) => {
+                        self.refs.on_global_this.extend(GLOBAL_NAMES);
+                        c.visit_with(self);
+                    }
+                    ast::MemberProp::PrivateName(_) => {}
+                }
+                return;
+            }
+            member.visit_children_with(self);
+        }
+        fn visit_bin_expr(&mut self, bin: &ast::BinExpr) {
+            if bin.op == ast::BinaryOp::In
+                && let ast::Expr::Ident(obj) = bin.right.as_ref()
+                && obj.ctxt == self.free_ctxt
+                && obj.sym.as_ref() == "globalThis"
+            {
+                match bin.left.as_ref() {
+                    ast::Expr::Lit(ast::Lit::Str(s)) => {
+                        if let Some(&name) =
+                            GLOBAL_NAMES.iter().find(|&&n| s.value.as_str() == Some(n))
+                        {
+                            self.refs.on_global_this.insert(name);
+                        }
+                    }
+                    _ => self.refs.on_global_this.extend(GLOBAL_NAMES),
+                }
+            }
+            bin.visit_children_with(self);
+        }
         fn visit_ident(&mut self, id: &ast::Ident) {
-            if id.ctxt == self.0 && GLOBAL_NAMES.contains(&id.sym.as_ref()) {
-                self.1.insert(id.to_id());
+            if id.ctxt == self.free_ctxt && GLOBAL_NAMES.contains(&id.sym.as_ref()) {
+                self.refs.free.insert(id.to_id());
             }
         }
     }
-    let mut found = Free(free, BTreeSet::new());
-    module.visit_with(&mut found);
-    found.1
+    let mut scanner = Scanner {
+        free_ctxt: free,
+        refs: GlobalRefs {
+            free: BTreeSet::new(),
+            on_global_this: BTreeSet::new(),
+        },
+    };
+    module.visit_with(&mut scanner);
+    scanner.refs
+}
+
+fn install_global_this_stmt(name: &str, binding: &ast::Ident) -> ast::ModuleItem {
+    let span = swc_common::DUMMY_SP;
+    let prop = |key: &str, value: ast::Expr| {
+        ast::PropOrSpread::Prop(Box::new(ast::Prop::KeyValue(ast::KeyValueProp {
+            key: ast::PropName::Ident(ast::IdentName::new(key.into(), span)),
+            value: Box::new(value),
+        })))
+    };
+    let bool_expr = |value: bool| ast::Expr::Lit(ast::Lit::Bool(ast::Bool { span, value }));
+    let descriptor = ast::Expr::Object(ast::ObjectLit {
+        span,
+        props: vec![
+            prop("value", ast::Expr::Ident(binding.clone())),
+            prop("writable", bool_expr(true)),
+            prop("enumerable", bool_expr(false)),
+            prop("configurable", bool_expr(true)),
+        ],
+    });
+    let callee = ast::Callee::Expr(Box::new(ast::Expr::Member(ast::MemberExpr {
+        span,
+        obj: Box::new(ast::Expr::Ident(ast::Ident::new_no_ctxt(
+            "Object".into(),
+            span,
+        ))),
+        prop: ast::MemberProp::Ident(ast::IdentName::new("defineProperty".into(), span)),
+    })));
+    let arg = |expr: ast::Expr| ast::ExprOrSpread {
+        spread: None,
+        expr: Box::new(expr),
+    };
+    let call = ast::CallExpr {
+        span,
+        callee,
+        args: vec![
+            arg(ast::Expr::Ident(ast::Ident::new_no_ctxt(
+                "globalThis".into(),
+                span,
+            ))),
+            arg(ast::Expr::Lit(ast::Lit::Str(ast::Str {
+                span,
+                value: name.into(),
+                raw: None,
+            }))),
+            arg(descriptor),
+        ],
+        ..Default::default()
+    };
+    ast::ModuleItem::Stmt(ast::Stmt::Expr(ast::ExprStmt {
+        span,
+        expr: Box::new(ast::Expr::Call(call)),
+    }))
 }
 
 /// The `node:` specifier of a built-in module, imported with or without the scheme.
@@ -320,6 +429,7 @@ struct Graph<'a, 'f> {
     locations: crate::hir_compat::Locations<'a>,
     entry_path: PathBuf,
     entry_source: &'a str,
+    global_this_web: BTreeSet<&'static str>,
 }
 impl<'a> Graph<'a, '_> {
     /// The text of a resolved module: the entry, a built-in or an acquired source file.
@@ -372,6 +482,16 @@ impl<'a> Graph<'a, '_> {
             self.evaluate(dependency);
         }
         self.body.extend(evaluation.items);
+        if path == Path::new(WEB_GLOBALS.0)
+            && !self.global_this_web.is_empty()
+            && let Some(exports) = self.loaded.get(path)
+        {
+            for &name in &self.global_this_web {
+                if let Some(binding) = exports.get(name) {
+                    self.body.push(install_global_this_stmt(name, binding));
+                }
+            }
+        }
     }
     /// Reject a type naming a class of a module that no evaluating import reaches: Perry types
     /// an instance by its class's runtime declaration. Types count from the statements, through
@@ -483,8 +603,15 @@ impl<'a> Graph<'a, '_> {
         };
         let unresolved = Mark::new();
         module.visit_mut_with(&mut resolver(unresolved, Mark::new(), true));
-        let globals = free_globals(&module, SyntaxContext::empty().apply_mark(unresolved));
-        let globals_path = if globals.is_empty() {
+        let globals = if path == Path::new(RUNTIME.0) || path == Path::new(WEB_GLOBALS.0) {
+            GlobalRefs {
+                free: BTreeSet::new(),
+                on_global_this: BTreeSet::new(),
+            }
+        } else {
+            free_globals(&module, SyntaxContext::empty().apply_mark(unresolved))
+        };
+        let globals_path = if globals.free.is_empty() && globals.on_global_this.is_empty() {
             None
         } else {
             Some(self.require(PathBuf::from(WEB_GLOBALS.0))?)
@@ -524,11 +651,14 @@ impl<'a> Graph<'a, '_> {
                 .loaded
                 .get(&path)
                 .ok_or_else(|| internal!("the globals module is not loaded"))?;
-            for id in globals {
+            for id in globals.free {
                 let binding = exports
                     .get(id.0.as_ref())
                     .ok_or_else(|| internal!("the globals module does not export {}", id.0))?;
                 renamer.names.insert(id, binding.clone());
+            }
+            for name in globals.on_global_this {
+                self.global_this_web.insert(name);
             }
         }
         for item in module.body {

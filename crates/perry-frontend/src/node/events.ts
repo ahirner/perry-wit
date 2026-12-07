@@ -13,8 +13,7 @@
 // - `once` rejects with a TypeError for an `EventTarget`: an `Event` in its `unknown[]` result
 //   would lose its accessors. The two listeners it adds to an emitter remove each other from
 //   the receiver of their call, so a direct call with another receiver differs from Node.
-// - `defaultMaxListeners` is a plain field: an assignment is not validated, and an `EventTarget`
-//   reads it when its maximum is read rather than when it is constructed.
+// - `defaultMaxListeners` is a plain field, so direct assignment is not range-validated.
 // - `setMaxListeners` accepts emitters and `EventTarget`s, not other objects with a
 //   `setMaxListeners` method.
 // - An unhandled `error` event that is not an Error describes objects with `String`, not
@@ -23,8 +22,12 @@
 import {
   coded,
   EventTarget,
+  eventTargetState,
+  getDefaultMaxListeners,
   invalidArgType,
   Listener as TargetListener,
+  setDefaultMaxListeners,
+  setTargetMaxListeners,
 } from "web:globals";
 
 type Callback = (...args: unknown[]) => unknown;
@@ -36,6 +39,61 @@ class Handler {
   once = false;
   /** A `once` listener was called. */
   fired = false;
+}
+
+/** A registered listener list with a unique numeric id so reentrant replacements stay distinct. */
+class HandlerList {
+  id: number;
+  items: Handler[] = [];
+  constructor(id: number) {
+    this.id = id;
+  }
+}
+
+let nextListId = 1;
+
+/**
+ * Typed internal state of an `EventEmitter`. Stored in a module table keyed by numeric id so
+ * subclasses (which run as dynamic objects) keep typed `Map` and `Handler[]` storage.
+ */
+class EmitterState {
+  events = new Map<string, HandlerList>();
+  eventsCount = 0;
+  maxListeners: number | undefined = undefined;
+}
+
+let nextEmitterId = 1;
+const emitterStates = new Map<number, EmitterState>();
+
+function hasEmitterState(id: number | undefined): boolean {
+  return id !== undefined && emitterStates.has(id);
+}
+
+function emitterStateById(id: number): EmitterState {
+  const state = emitterStates.get(id);
+  if (state === undefined) {
+    throw new Error("missing emitter state");
+  }
+  return state;
+}
+
+function allocEmitterState(): number {
+  const id = nextEmitterId++;
+  emitterStates.set(id, new EmitterState());
+  return id;
+}
+
+function getOrCreateById(id: number): EmitterState {
+  if (!emitterStates.has(id)) {
+    emitterStates.set(id, new EmitterState());
+  }
+  return emitterStateById(id);
+}
+
+function releaseIfIdle(id: number | undefined, state: EmitterState): void {
+  if (state.eventsCount === 0 && state.maxListeners === undefined && id !== undefined) {
+    emitterStates.delete(id);
+  }
 }
 
 /** Node's `addNumericalSeparator`. */
@@ -124,34 +182,43 @@ function notEmitted(type: string): void {
   }
 }
 
-function add(emitter: EventEmitter, type: string, listener, prepend: boolean, once: boolean) {
+function addToState(state: EmitterState, type: string, listener, prepend: boolean, once: boolean): void {
   if (typeof listener !== "function") {
     throw invalidArgType("listener", "of type function", listener);
   }
   notEmitted(type);
-  let handlers = emitter._events.get(type);
-  if (handlers === undefined) {
-    handlers = [];
-    emitter._events.set(type, handlers);
-    emitter._eventsCount++;
+  let list = state.events.get(type);
+  if (list === undefined) {
+    list = new HandlerList(nextListId++);
+    state.events.set(type, list);
+    state.eventsCount++;
   }
   const handler = new Handler();
   handler.callback = listener;
   handler.once = once;
   if (prepend) {
-    handlers.splice(0, 0, handler);
+    list.items.splice(0, 0, handler);
   } else {
-    handlers.push(handler);
+    list.items.push(handler);
   }
-  return emitter;
 }
 
-/** Remove `handlers[index]`, a listener for `type`. */
-function remove(emitter: EventEmitter, type: string, handlers: Handler[], index: number): void {
-  handlers.splice(index, 1);
-  if (handlers.length === 0) {
-    emitter._events.delete(type);
-    emitter._eventsCount--;
+/** Remove `list.items[index]`, a listener for `type`, without touching a replacement list. */
+function remove(
+  id: number | undefined,
+  state: EmitterState,
+  type: string,
+  list: HandlerList,
+  index: number,
+): void {
+  list.items.splice(index, 1);
+  if (list.items.length === 0) {
+    const current = state.events.get(type);
+    if (current !== undefined && current.id === list.id) {
+      state.events.delete(type);
+      state.eventsCount--;
+      releaseIfIdle(id, state);
+    }
   }
 }
 
@@ -162,29 +229,57 @@ function isIndex(name: string): boolean {
 }
 
 export class EventEmitter {
+  static EventEmitter = EventEmitter;
   static defaultMaxListeners = 10;
-  _events = new Map<string, Handler[]>();
-  _eventsCount = 0;
-  _maxListeners: number | undefined = undefined;
+  _eeId: number | undefined = undefined;
 
-  constructor(options?: { captureRejections?: boolean } | null) {
-    if (options?.captureRejections) {
+  constructor(options?: unknown | null) {
+    const settings: any =
+      options !== null && (typeof options === "object" || typeof options === "function")
+        ? options
+        : undefined;
+    if (settings?.captureRejections) {
       throw new TypeError("The captureRejections option of EventEmitter is not supported");
     }
   }
 
   setMaxListeners(n) {
-    this._maxListeners = count(n, "setMaxListeners");
+    let id = this._eeId;
+    if (typeof id !== "number") {
+      id = allocEmitterState();
+      this._eeId = id;
+    }
+    const state = getOrCreateById(+id);
+    state.maxListeners = count(n, "setMaxListeners");
     return this;
   }
 
   getMaxListeners(): number {
-    return this._maxListeners ?? EventEmitter.defaultMaxListeners;
+    const id = this._eeId;
+    if (typeof id === "number" && hasEmitterState(+id)) {
+      const max = emitterStateById(+id).maxListeners;
+      if (max !== undefined) {
+        return max;
+      }
+    }
+    return EventEmitter.defaultMaxListeners;
   }
 
   emit(type: string, ...args: unknown[]): boolean {
-    const handlers = this._events.get(type);
-    if (handlers === undefined) {
+    const id = this._eeId;
+    if (typeof id !== "number" || !hasEmitterState(+id)) {
+      if (type === "error") {
+        if (args.length === 0) {
+          throw unhandled(undefined);
+        }
+        throw unhandled(args[0]);
+      }
+      return false;
+    }
+    const numId = +id;
+    const state = emitterStateById(numId);
+    const list = state.events.get(type);
+    if (list === undefined) {
       if (type === "error") {
         if (args.length === 0) {
           throw unhandled(undefined);
@@ -194,15 +289,15 @@ export class EventEmitter {
       return false;
     }
     // Listeners added or removed by a listener take effect at the next emit.
-    for (const handler of handlers.slice()) {
+    for (const handler of list.items.slice()) {
       if (handler.once) {
         if (handler.fired) {
           continue;
         }
         handler.fired = true;
-        const index = handlers.indexOf(handler);
+        const index = list.items.indexOf(handler);
         if (index >= 0) {
-          remove(this, type, handlers, index);
+          remove(numId, state, type, list, index);
         }
       }
       handler.callback.apply(this, args);
@@ -211,35 +306,70 @@ export class EventEmitter {
   }
 
   addListener(type: string, listener) {
-    return add(this, type, listener, false, false);
+    let id = this._eeId;
+    if (typeof id !== "number") {
+      id = allocEmitterState();
+      this._eeId = id;
+    }
+    addToState(getOrCreateById(+id), type, listener, false, false);
+    return this;
   }
 
   on(type: string, listener) {
-    return add(this, type, listener, false, false);
+    let id = this._eeId;
+    if (typeof id !== "number") {
+      id = allocEmitterState();
+      this._eeId = id;
+    }
+    addToState(getOrCreateById(+id), type, listener, false, false);
+    return this;
   }
 
   prependListener(type: string, listener) {
-    return add(this, type, listener, true, false);
+    let id = this._eeId;
+    if (typeof id !== "number") {
+      id = allocEmitterState();
+      this._eeId = id;
+    }
+    addToState(getOrCreateById(+id), type, listener, true, false);
+    return this;
   }
 
   once(type: string, listener) {
-    return add(this, type, listener, false, true);
+    let id = this._eeId;
+    if (typeof id !== "number") {
+      id = allocEmitterState();
+      this._eeId = id;
+    }
+    addToState(getOrCreateById(+id), type, listener, false, true);
+    return this;
   }
 
   prependOnceListener(type: string, listener) {
-    return add(this, type, listener, true, true);
+    let id = this._eeId;
+    if (typeof id !== "number") {
+      id = allocEmitterState();
+      this._eeId = id;
+    }
+    addToState(getOrCreateById(+id), type, listener, true, true);
+    return this;
   }
 
   removeListener(type: string, listener) {
     if (typeof listener !== "function") {
       throw invalidArgType("listener", "of type function", listener);
     }
-    const handlers = this._events.get(type);
-    if (handlers !== undefined) {
-      for (let index = handlers.length - 1; index >= 0; index--) {
-        if (handlers[index].callback === listener) {
-          remove(this, type, handlers, index);
-          break;
+    const id = this._eeId;
+    if (typeof id === "number" && hasEmitterState(+id)) {
+      const numId = +id;
+      const state = emitterStateById(numId);
+      const list = state.events.get(type);
+      if (list !== undefined) {
+        for (let index = list.items.length - 1; index >= 0; index--) {
+          if (list.items[index].callback === listener) {
+            remove(numId, state, type, list, index);
+            break;
+          }
         }
       }
     }
@@ -250,30 +380,49 @@ export class EventEmitter {
     return this.removeListener(type, listener);
   }
 
-  removeAllListeners(type?: string) {
-    if (type === undefined) {
-      this._events.clear();
-      this._eventsCount = 0;
-    } else if (this._events.delete(type)) {
-      this._eventsCount--;
+  removeAllListeners(...args: unknown[]) {
+    const id = this._eeId;
+    if (typeof id === "number" && hasEmitterState(+id)) {
+      const numId = +id;
+      const state = emitterStateById(numId);
+      if (args.length === 0) {
+        state.events.clear();
+        state.eventsCount = 0;
+        releaseIfIdle(numId, state);
+      } else {
+        const key = `${args[0]}`;
+        if (state.events.delete(key)) {
+          state.eventsCount--;
+          releaseIfIdle(numId, state);
+        }
+      }
     }
     return this;
   }
 
   listeners(type: string) {
-    return (this._events.get(type) ?? []).map((handler) => handler.callback);
+    const id = this._eeId;
+    const list =
+      typeof id === "number" && hasEmitterState(+id)
+        ? emitterStateById(+id).events.get(type)
+        : undefined;
+    return (list !== undefined ? list.items : []).map((handler) => handler.callback);
   }
 
   listenerCount(type: string, listener?): number {
-    const handlers = this._events.get(type);
-    if (handlers === undefined) {
+    const id = this._eeId;
+    if (typeof id !== "number" || !hasEmitterState(+id)) {
+      return 0;
+    }
+    const list = emitterStateById(+id).events.get(type);
+    if (list === undefined) {
       return 0;
     }
     if (listener === undefined || listener === null) {
-      return handlers.length;
+      return list.items.length;
     }
     let matching = 0;
-    for (const handler of handlers) {
+    for (const handler of list.items) {
       if (handler.callback === listener) {
         matching++;
       }
@@ -282,13 +431,16 @@ export class EventEmitter {
   }
 
   eventNames(): string[] {
+    const id = this._eeId;
     const indices: string[] = [];
     const names: string[] = [];
-    for (const name of this._events.keys()) {
-      if (isIndex(name)) {
-        indices.push(name);
-      } else {
-        names.push(name);
+    if (typeof id === "number" && hasEmitterState(+id)) {
+      for (const name of emitterStateById(+id).events.keys()) {
+        if (isIndex(name)) {
+          indices.push(name);
+        } else {
+          names.push(name);
+        }
       }
     }
     indices.sort((a, b) => Number(a) - Number(b));
@@ -321,14 +473,14 @@ export class EventEmitter {
 }
 
 /** The listeners for `type` of `target`, in registration order. */
-function targetListeners(target: EventTarget, type: string) {
-  const items: TargetListener[] = [];
-  let item: TargetListener | undefined = target.eventTargetState().events.get(type)?.first;
+function targetListeners(target: EventTarget, type: string): unknown[] {
+  const callbacks: unknown[] = [];
+  let item: TargetListener | undefined = eventTargetState(target).events.get(type)?.first;
   while (item !== undefined) {
-    items.push(item);
+    callbacks.push(item.callback);
     item = item.next;
   }
-  return items.map((listener) => listener.callback);
+  return callbacks;
 }
 
 export function getEventListeners(emitterOrTarget, type: string) {
@@ -346,14 +498,14 @@ export function getMaxListeners(emitterOrTarget): number {
     return emitterOrTarget.getMaxListeners();
   }
   if (emitterOrTarget instanceof EventTarget) {
-    return emitterOrTarget.eventTargetState().maxListeners ?? EventEmitter.defaultMaxListeners;
+    return eventTargetState(emitterOrTarget).maxListeners;
   }
   throw invalidArgType("emitter", "an instance of EventEmitter or EventTarget", emitterOrTarget);
 }
 
 function setTargetMax(target, max: number): void {
   if (target instanceof EventTarget) {
-    target.eventTargetState().maxListeners = max;
+    setTargetMaxListeners(target, max);
   } else if (target instanceof EventEmitter) {
     target.setMaxListeners(max);
   } else {
@@ -365,6 +517,7 @@ export function setMaxListeners(n = EventEmitter.defaultMaxListeners, ...eventTa
   const max = count(n, "setMaxListeners");
   if (eventTargets.length === 0) {
     EventEmitter.defaultMaxListeners = max;
+    setDefaultMaxListeners(max);
     return;
   }
   for (let index = 0; index < eventTargets.length; index++) {
@@ -377,7 +530,7 @@ export function listenerCount(emitterOrTarget, type: string): number {
     return emitterOrTarget.listenerCount(type);
   }
   if (emitterOrTarget instanceof EventTarget) {
-    return emitterOrTarget.eventTargetState().events.get(type)?.size ?? 0;
+    return eventTargetState(emitterOrTarget).events.get(type)?.size ?? 0;
   }
   throw invalidArgType("emitter", "an instance of EventEmitter or EventTarget", emitterOrTarget);
 }

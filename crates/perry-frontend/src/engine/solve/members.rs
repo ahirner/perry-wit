@@ -75,8 +75,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             .any(|&a| matches!(self.types.kind(a), TyKind::ClassConstructor(_)));
         if receiver == Ty::DYNAMIC || self.types.has_func(receiver) || constructor {
             match key {
-                hir_compat::MemberKey::Named(name, _) => self.note_function_meta_name(name),
-                hir_compat::MemberKey::Computed(..) => self.note_function_meta_key(key_type),
+                hir_compat::MemberKey::Named(name, _) => {
+                    self.note_function_meta_name(name);
+                    if matches!(name, "call" | "apply") {
+                        self.mark_mutates_call_or_apply();
+                    }
+                }
+                hir_compat::MemberKey::Computed(..) => {
+                    self.note_function_meta_key(key_type);
+                    self.note_call_or_apply_write_key(key_type);
+                }
             }
         }
         if receiver == Ty::DYNAMIC && !self.reads_enumerable_keys(s.inst) {
@@ -485,10 +493,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.make_dynamic(obj_def);
             return Ok(Ty::DYNAMIC);
         }
-        Ok(
-            builtins::index_type(self.ctx, self.decls, self.types, obj_ty, position)
-                .unwrap_or(Ty::OPEN),
-        )
+        let result = builtins::index_type(self.ctx, self.decls, self.types, obj_ty, position)
+            .unwrap_or(Ty::OPEN);
+        if self.type_may_be_array(receiver) && self.types.has_func(result) {
+            return Ok(self.types.union(&[result, Ty::VOID]));
+        }
+        Ok(result)
     }
 
     pub(super) fn eval_property_get(
@@ -630,7 +640,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         property: &str,
         class: Option<ClassInstId>,
     ) -> Result<Option<Ty>> {
-        if stripped == Ty::OPEN || self.boxed_members(stripped) {
+        let reflective_class = class.is_some_and(|id| {
+            self.class_insts[id].prototype.is_some()
+                || self
+                    .index
+                    .class(self.class_insts[id].class)
+                    .identity_template()
+                    .is_some_and(|tid| self.is_dynamic(tid, inst))
+        });
+        if stripped == Ty::OPEN || self.boxed_members(stripped) || reflective_class {
             self.record_site(inst, site, SiteResolution::DynamicMember(None));
         }
         let bytes_union = matches!(self.types.kind(stripped), TyKind::Union(span) if self.types.ty_slice(span).iter().any(|&member| matches!(self.types.kind(member), TyKind::Named(name) if name.get(self.ctx) == "Uint8Array")));
@@ -661,7 +679,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if let Some(class) = class {
             if let Some(loc) = self.class_field_loc(class, property) {
-                return Ok(Some(self.read_loc(loc, inst)));
+                let ty = self.read_loc(loc, inst);
+                if reflective_class {
+                    self.make_dynamic(ty);
+                    return Ok(Some(Ty::DYNAMIC));
+                }
+                return Ok(Some(ty));
             }
             if let Some(target) = self.request_accessor(inst, class, property, None)? {
                 self.record_site(inst, site, SiteResolution::ReadMember(target));

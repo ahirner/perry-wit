@@ -14,10 +14,12 @@ pub(super) enum Fact {
     /// The closure template's values are compared with each other, so each evaluation allocates
     /// an environment that identifies it, even without captures.
     Identity(TemplateId),
+    /// A `.call` or `.apply` property may have been written on a function or `Function.prototype`.
+    MutatesCallOrApply,
 }
 
 /// The number of [Fact] kinds.
-const KINDS: usize = 6;
+const KINDS: usize = 7;
 
 impl Fact {
     fn key(self) -> (usize, usize) {
@@ -28,6 +30,7 @@ impl Fact {
             Self::EscapedConstructor(id) => (3, id.0 as usize),
             Self::MutatesIterator => (4, 0),
             Self::Identity(id) => (5, id.index()),
+            Self::MutatesCallOrApply => (6, 0),
         }
     }
 }
@@ -63,6 +66,8 @@ pub(super) struct Facts {
     pub(super) uses_global_this: bool,
     /// Whether any reachable expression observes `Symbol.toStringTag`.
     pub(super) reads_to_string_tag: bool,
+    /// Whether any reachable expression may mutate a `.call` or `.apply` property on a function.
+    pub(super) mutates_call_or_apply: bool,
 }
 
 pub(super) struct ResolvedFacts {

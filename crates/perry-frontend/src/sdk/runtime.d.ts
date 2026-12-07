@@ -203,6 +203,7 @@ declare module "node:events" {
   type Emitter = EventEmitter | EventTarget;
   export class EventEmitter {
     constructor(options?: { captureRejections?: false } | null);
+    static EventEmitter: typeof EventEmitter;
     static defaultMaxListeners: number;
     static getEventListeners(emitter: Emitter, type: string): Listener[];
     static getMaxListeners(emitter: Emitter): number;
