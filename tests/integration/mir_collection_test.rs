@@ -793,3 +793,392 @@ export function legacy() {
     assert_eq!(program.outcome("fields", &[]), (0.0, 0));
     assert_eq!(program.outcome("legacy", &[]), (0.0, 0));
 }
+
+#[test]
+fn dynamic_spillover_isolation_and_per_site_hooks() {
+    let source = r#"
+function aotHelper(prefix: string, fail: boolean): string {
+    if (fail) throw new RangeError(prefix + ":boom");
+    let a = prefix + "-a";
+    let b = prefix + "-b";
+    for (let i = 0; i < 3; i++) {
+        const tmp = a;
+        a = b;
+        b = tmp;
+    }
+    return a + ":" + b;
+}
+
+function dynamicWalk(obj: any, failInner: boolean): string {
+    const kept = "live-" + String(obj.seed);
+    let dead = "ephemeral-" + String(obj.seed);
+    if (obj.seed > 0) {
+        dead = kept;
+    }
+    try {
+        const fromGetter = String(obj.reenter);
+        if (failInner) {
+            return aotHelper(fromGetter, true);
+        }
+        return kept + "|" + dead + "|" + fromGetter;
+    } catch (e) {
+        if (e instanceof RangeError) {
+            return "caught:" + e.message + "|" + kept;
+        }
+        throw e;
+    }
+}
+
+function checkedUnwrap(a: string[], i: number, j: number, extra: any): number {
+    const p = a[i];
+    const q = a[j];
+    if (p === undefined) return 7;
+    try {
+        return p.length + q.length + (extra ? 0 : 1);
+    } catch {
+        return 11;
+    }
+}
+
+function deepVmRecurse(n: number, x: any): number {
+    if (n <= 0) return x.k;
+    return deepVmRecurse(n - 1, x) + 1;
+}
+
+export function run(): number {
+    // P0: Object.assign into JSON.parse("null") throws TypeError.
+    let nullAssignThrew = false;
+    try {
+        Object.assign(JSON.parse("null"), { x: 1 });
+    } catch (e) {
+        nullAssignThrew = e instanceof TypeError;
+    }
+    if (!nullAssignThrew) return 1;
+
+    // AOT -> VM (dynamicWalk / property_read) -> getter -> AOT (aotHelper) -> VM (JSON.stringify).
+    const box: any = { seed: 42 };
+    Object.defineProperty(box, "reenter", {
+        enumerable: true,
+        get() {
+            const inner = aotHelper("g", false);
+            return JSON.stringify({ v: inner });
+        },
+    });
+    const ok = dynamicWalk(box, false);
+    if (ok !== 'live-42|live-42|{"v":"g-b:g-a"}') return 2;
+
+    // Exception crossing AOT -> VM catch handler while keeping live roots intact.
+    const caught = dynamicWalk(box, true);
+    if (caught !== 'caught:{"v":"g-b:g-a"}:boom|live-42') return 3;
+
+    // Exception thrown from getter crossing VM -> AOT catch handler.
+    const bad: any = { seed: 7 };
+    Object.defineProperty(bad, "reenter", {
+        enumerable: true,
+        get() {
+            throw new TypeError("getter-fail");
+        },
+    });
+    let getterCaught = false;
+    try {
+        dynamicWalk(bad, false);
+    } catch (e) {
+        getterCaught = e instanceof TypeError && e.message === "getter-fail";
+    }
+    if (!getterCaught) return 4;
+
+    // Guarded unwrap recipe must not suppress absence check on a later unguarded unwrap.
+    if (checkedUnwrap(["x"], 0, 12, box) !== 11) return 5;
+
+    // Deep recursion across growable VM scratch chunks (exceeds 32 KiB) preserves roots.
+    const rec: any = JSON.parse('{"k":0}');
+    rec.valueOf = () => 0;
+    if (Number(rec) + deepVmRecurse(1200, rec) !== 1200) return 6;
+
+    // Sparse hole in typed array is preserved as undefined by for...of.
+    const sparse: number[] = [1, 2, 3];
+    delete sparse[1];
+    let holes = 0;
+    for (const item of sparse) {
+        if (item === undefined) holes++;
+    }
+    if (holes !== 1) return 7;
+
+    // Unrelated prototype mutation does not disrupt typed array loops.
+    const proto: any = Object.create(null);
+    Object.setPrototypeOf(proto, null);
+    const nums: number[] = [10, 20, 30];
+    let sum = 0;
+    for (const n of nums) sum += n;
+    return sum;
+}
+"#;
+    let mut program = Program::checked(source, "bytecode-reentrancy.ts");
+    program.stress_collection(true);
+    assert_eq!(program.outcome("run", &[]), (60.0, 0));
+    let baseline = program.counter(Counter::LiveBytes);
+    for _ in 0..3 {
+        assert_eq!(program.outcome("run", &[]), (60.0, 0));
+        assert_eq!(program.counter(Counter::LiveBytes), baseline);
+    }
+
+    // Isolated per-site ToPrimitive / BoxedBuiltin / export-order convergence regressions.
+    let isolated_cases = [
+        (
+            "export-order-proto.ts",
+            r#"
+export function run() {
+    Object.setPrototypeOf(JSON.parse("{}"), null);
+    return 1;
+}
+export function other() {
+    return Object.getPrototypeOf(JSON.parse("{}")) === null ? 0 : 1;
+}
+"#,
+        ),
+        (
+            "computed-index-hook.ts",
+            r#"
+export function run() {
+    const k = { toString() { return "a"; } };
+    const a: any = JSON.parse('{"a":10}');
+    return a[k] === 10 ? 1 : 0;
+}
+"#,
+        ),
+        (
+            "computed-literal-and-class-key.ts",
+            r#"
+let calls = 0;
+const k = { toString() { calls++; return "a"; } };
+class C { [k]() { return 3; } }
+export function run() {
+    const o = { [k]: 10, get b() { return 2; } };
+    return calls === 2 && (o as any).a === 10 && (new C() as any).a() === 3 ? 1 : 0;
+}
+"#,
+        ),
+        (
+            "numeric-intrinsic-and-method-args.ts",
+            r#"
+export function run() {
+    const a: any = JSON.parse("{}");
+    a.valueOf = () => 4;
+    const b: any = JSON.parse("{}");
+    b.valueOf = () => 2;
+    return Math.abs(a) === 4 && "a".repeat(b) === "aa" && "abcd".slice(b) === "cd" ? 1 : 0;
+}
+"#,
+        ),
+        (
+            "math-min-and-parse-int.ts",
+            r#"
+export function run() {
+    const a: any = JSON.parse("{}");
+    a.valueOf = () => 4;
+    const s: any = JSON.parse("{}");
+    s.toString = () => "17";
+    return Math.min(7, a) === 4 && parseInt(s) === 17 ? 1 : 0;
+}
+"#,
+        ),
+        (
+            "update-property-and-local.ts",
+            r#"
+export function run() {
+    const a: any = JSON.parse("{}");
+    a.x = { valueOf() { return 4; } };
+    a.x++;
+    let v: any = JSON.parse("{}");
+    v.valueOf = () => 9;
+    v++;
+    return a.x === 5 && v === 10 ? 1 : 0;
+}
+"#,
+        ),
+        (
+            "boxed-builtins-direct.ts",
+            r#"
+export function run() {
+    const n = Reflect.apply(Number, undefined, [{ valueOf() { return 4; } }]);
+    const s = Reflect.apply(String.prototype.trim, { toString() { return " a "; } }, []);
+    return n === 4 && s === "a" ? 1 : 0;
+}
+"#,
+        ),
+        (
+            "sort-default-element-hook.ts",
+            r#"
+export function run() {
+    const x: any = JSON.parse("{}");
+    x.toString = () => { throw new Error("hook"); };
+    try { [x, x].sort(); return 0; } catch (e) { return e.message === "hook" ? 1 : 0; }
+}
+"#,
+        ),
+        (
+            "sort-comparator-return-hook.ts",
+            r#"
+export function run() {
+    const x: any = JSON.parse("{}");
+    const a = [2, 1];
+    a.sort((p, q) => { x.valueOf = () => p - q; return x; });
+    return a[0] === 1 ? 1 : 0;
+}
+"#,
+        ),
+        (
+            "array-from-length-hook.ts",
+            r#"
+export function run() {
+    const x: any = JSON.parse("{}");
+    x.valueOf = () => 4;
+    return Array.from({ length: x }).length === 4 ? 1 : 0;
+}
+"#,
+        ),
+        (
+            "buffer-and-dataview-hooks.ts",
+            r#"
+export function run() {
+    const x: any = JSON.parse("{}");
+    x.valueOf = () => 4;
+    return new ArrayBuffer(x).byteLength === 4 && new DataView(new ArrayBuffer(8), x).byteOffset === 4 ? 1 : 0;
+}
+"#,
+        ),
+        (
+            "uint8array-multi-arg-getter.ts",
+            r#"
+export function run() {
+    const x: any = JSON.parse("{}");
+    Object.defineProperty(x, "length", { get() { return 2; } });
+    return new Uint8Array(x, 0).length === 2 ? 1 : 0;
+}
+"#,
+        ),
+        (
+            "response-status-hooks.ts",
+            r#"
+export function run() {
+    const x: any = JSON.parse("{}");
+    x.valueOf = () => 201;
+    return new Response(null, { status: x }).status === 201 && Response.json(1, { status: x }).status === 201 ? 1 : 0;
+}
+"#,
+        ),
+        (
+            "date-nullable-string-null.ts",
+            r#"
+export function run() {
+    const a: (string | null)[] = [null];
+    return new Date(a[0]).getTime() === 0 ? 1 : 0;
+}
+"#,
+        ),
+        (
+            "nested-tojson-stringify.ts",
+            r#"
+export function run() {
+    const child = { x: 1 };
+    Object.defineProperty(child, "toJSON", { value() { return 5; } });
+    return JSON.stringify({ child }) === '{"child":5}' ? 1 : 0;
+}
+"#,
+        ),
+        (
+            "unrelated-assign-map-loop.ts",
+            r#"
+export function other(): number {
+    const d = JSON.parse("{}");
+    const src = { x: 1 };
+    Object.assign(d, src);
+    return d.x;
+}
+export function run() {
+    const maps = [new Map([[1, 7]])];
+    for (const m of maps) return m.get(1) === 7 ? 1 : 0;
+    return 0;
+}
+"#,
+        ),
+    ];
+    for (name, case_source) in isolated_cases {
+        let mut case_prog = Program::checked(case_source, name);
+        let (values, _) = case_prog.call("run", &[]);
+        assert_eq!(values[0].unwrap_f64(), 1.0, "case {name}");
+        if values.len() == 2 {
+            assert_eq!(values[1].unwrap_i32(), 0, "case {name}");
+        }
+    }
+    for (name, async_source) in [
+        (
+            "mixed-promise-all.ts",
+            r#"
+export async function run(): Promise<number> {
+    const meta = Object.assign({}, { label: "a" });
+    return (await Promise.all([1, meta.label])).join(",") === "1,a" ? 1 : 0;
+}
+"#,
+        ),
+        (
+            "mixed-promise-race.ts",
+            r#"
+export async function run(): Promise<number> {
+    Object.assign({}, {});
+    return String(await Promise.race([1, "a"])) === "1" ? 1 : 0;
+}
+"#,
+        ),
+        (
+            "typed-promise-mixed-dynamic.ts",
+            r#"
+export async function run(): Promise<number> {
+    const all = (await Promise.all([Promise.resolve(1), JSON.parse("2")])).join(",");
+    const race = String(await Promise.race([Promise.resolve(1), JSON.parse("2")]));
+    return all === "1,2" && race === "1" ? 1 : 0;
+}
+"#,
+        ),
+    ] {
+        let mut case_prog = Program::checked(async_source, name);
+        let (values, _) = case_prog.call("run", &[]);
+        assert_eq!(values[0].unwrap_f64(), 1.0, "case {name}");
+        if values.len() == 2 {
+            assert_eq!(values[1].unwrap_i32(), 0, "case {name}");
+        }
+    }
+
+    // An unrelated export using Object.defineProperty + dynamic JSON.stringify must not spill
+    // runtime.ts stringify into a sibling typed export calling JSON.stringify({ n }).
+    let isolated_exports = r#"
+export function dynamicExport(): number {
+    const o: any = JSON.parse('{"a":2}');
+    Object.defineProperty(o, "x", { enumerable: true, get() { return 1; } });
+    return JSON.stringify(o) === '{"a":2,"x":1}' ? 1 : 0;
+}
+export function typedExport(n: number): number {
+    return JSON.stringify({ n }).length;
+}
+"#;
+    let mut isolated = Program::new(isolated_exports);
+    assert_eq!(isolated.outcome("dynamicExport", &[]), (1.0, 0));
+    assert_eq!(
+        isolated.outcome("typedExport", &[wasmtime::Val::F64(42.0f64.to_bits())]),
+        (8.0, 0)
+    );
+    let wat = wasmprinter::print_bytes(&isolated.wasm).expect("disassemble wasm");
+    let typed_wat = wat
+        .split("(func $typedExport ")
+        .nth(1)
+        .and_then(|s| s.split("\n  (func ").next())
+        .expect("typedExport wasm");
+    assert!(
+        typed_wat.contains("call $std_json_stringify"),
+        "typedExport should lower JSON.stringify({{ n }}) natively:\n{typed_wat}"
+    );
+    assert!(
+        !typed_wat.contains("perry_module_0_stringify"),
+        "typedExport should not call runtime.ts stringify:\n{typed_wat}"
+    );
+}

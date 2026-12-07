@@ -88,8 +88,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             _ => None,
         };
         let close = match input {
-            Input::Dynamic(dynamic) if dynamic.runtime => Some((
-                dynamic.source,
+            Input::Dynamic(super::DynamicInput::Runtime(state)) => Some((
+                state,
                 self.new_block(ctx, "iter_close"),
                 self.catch_handler(ctx),
             )),

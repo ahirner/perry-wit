@@ -360,6 +360,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             .args
             .plain()
             .and_then(|_| self.resolve_builtin(s, expr, stripped, name, false));
+        if matches!(builtin, Some(Builtin::Method(Method::ArrayJoin))) {
+            self.demand_guest_runtime(s.inst, Runtime::Join)?;
+        }
         if let Some(Builtin::Method(method)) = builtin
             && let Some((first, rest)) = call.args.plain().and_then(|args| args.split_first())
             && let Some(result) =
@@ -440,6 +443,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             });
         };
         if let Some(builtin) = builtin {
+            if let Builtin::Method(method) = builtin
+                && Self::method_coerces_arguments(method)
+            {
+                let resolved = self.resolve_cell_read(s.inst, stripped);
+                if arg_tys.iter().any(|&t| self.may_invoke_to_primitive(t))
+                    || stripped == Ty::DYNAMIC
+                    || (matches!(method, Method::ArraySort | Method::ArrayToSorted)
+                        && args.is_empty()
+                        && self
+                            .iterated_element_of(s.inst, resolved)
+                            .is_some_and(|e| self.may_invoke_to_primitive(e)))
+                {
+                    self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                }
+            }
             return Ok(self.builtin_call_result(s.inst, builtin, obj_ty, args, &arg_tys));
         }
         let is_known_js_cb_method = Method::accepts_callback(name)

@@ -151,7 +151,8 @@ fn format_float_radix(abs: f64, neg: bool, radix: u32) -> *mut u8 {
         }
     }
 
-    crate::runtime::from_bytes(out.as_slice())
+    // SAFETY: `format_float_radix` writes only ASCII digits, '-', and '.'.
+    unsafe { out.into_string() }
 }
 
 #[unsafe(no_mangle)]

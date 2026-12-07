@@ -24,7 +24,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             locals.dedup_by_key(|row| row.0);
             if !self.solved.live_instances.contains(instance.index()) {
                 if !locals.is_empty() {
-                    self.plans.decisions.record_body(owner, [], locals);
+                    self.plans.decisions.record_body(owner, [], locals, 0);
                 }
                 continue;
             }
@@ -65,9 +65,12 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     rows.push((index, site));
                 }
             }
-            self.plans
-                .decisions
-                .record_body(owner, rows.drain(..), locals);
+            self.plans.decisions.record_body(
+                owner,
+                rows.drain(..),
+                locals,
+                self.solved.runtime_demand[instance],
+            );
         }
         self.plans.capture_conversions = conversions;
         Ok(())

@@ -810,7 +810,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let mut inputs = Vec::with_capacity(items.len());
         let mut promised = None;
-        let mut first = None;
+        let mut item_settled = Vec::with_capacity(items.len());
         let mut has_reject = false;
         for item in items {
             if matches!(
@@ -825,10 +825,20 @@ impl<'s> FunctionBuilder<'s, '_> {
             } else {
                 let value = self.expression(ctx, item)?;
                 let ty = value.get_type(ctx);
-                first.get_or_insert(ty);
-                if let Some(promise) = perry_mir::typed::<PromiseType>(ctx, ty) {
-                    promised.get_or_insert(promise.deref(ctx).value());
-                }
+                let elem_ty = if let Some(promise) =
+                    perry_mir::typed::<PromiseType>(ctx, present_type(ctx, ty))
+                {
+                    let inner = promise.deref(ctx).value();
+                    if let Some(states) = absence(ctx, ty) {
+                        crate::lower::coerce::admitting(ctx, inner, states)
+                    } else {
+                        promised.get_or_insert(inner);
+                        inner
+                    }
+                } else {
+                    ty
+                };
+                item_settled.push(elem_ty);
                 inputs.push(CombinatorInput::Lowered(value));
             }
         }
@@ -848,7 +858,28 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Ok(ArrayOutput::Item(b.as_promise_value(ctx, item)?))
             });
         }
-        let settled = promised.or(first).unwrap_or_else(|| void_type(ctx));
+        let settled = if let Some((&first, rest)) = item_settled.split_first() {
+            let inner = present_type(ctx, first);
+            let mut states = absence(ctx, first);
+            let mut uniform = true;
+            for &ty in rest {
+                let ty_inner = present_type(ctx, ty);
+                if ty_inner != inner {
+                    uniform = false;
+                    break;
+                }
+                states = perry_mir::Absence::join_optional(states, absence(ctx, ty));
+            }
+            if uniform {
+                states.map_or(inner, |states| {
+                    perry_mir::OptionalType::get_with(ctx, inner, states).into()
+                })
+            } else {
+                JsonType::get(ctx).into()
+            }
+        } else {
+            void_type(ctx)
+        };
         let promise: TypeHandle = PromiseType::get(ctx, settled).into();
         let mut values = Vec::with_capacity(items.len());
         for input in inputs {
@@ -860,6 +891,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             };
             let value = if value.get_type(ctx) == promise {
                 value
+            } else if present_type(ctx, value.get_type(ctx))
+                .deref(ctx)
+                .is::<PromiseType>()
+            {
+                self.coerce_promise(ctx, value, settled)?
             } else {
                 let value = self.fit(ctx, value, settled)?;
                 self.emit_value(PromiseResolvedOp::new(ctx, value), ctx)

@@ -120,6 +120,59 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(())
     }
 
+    /// Convert `promise` into `Promise<target>`, converting its fulfilled value while preserving
+    /// any rejection through a deduplicated async adapter when the inner types differ.
+    pub(super) fn coerce_promise(
+        &mut self,
+        ctx: &mut Context,
+        promise: Value,
+        target: TypeHandle,
+    ) -> Result<Value> {
+        let promise = self.as_promise_value(ctx, promise)?;
+        let source = promise.get_type(ctx);
+        let desired: TypeHandle = PromiseType::get(ctx, target).into();
+        if source == desired {
+            return Ok(promise);
+        }
+        let key = (source, target);
+        let name = if let Some(name) = self.shapes.promise_coercions.get(&key) {
+            name.clone()
+        } else {
+            let mut index = self.shapes.promise_coercions.len();
+            let name = loop {
+                let candidate = format!("perry_promise_coerce_{index}");
+                if !self.shapes.has_function(&candidate)
+                    && self
+                        .shapes
+                        .promise_coercions
+                        .values()
+                        .all(|other| other.as_ref() != candidate)
+                {
+                    break identifier(&candidate)?;
+                }
+                index += 1;
+            };
+            let fn_ty = FunctionType::get(ctx, vec![source], vec![target]);
+            let func = FuncOp::new(ctx, name.clone(), fn_ty);
+            set_async(ctx, &func);
+            {
+                let mut b =
+                    FunctionBuilder::new(ctx, &func, None, true, self.signatures, self.shapes);
+                let arg = func.get_entry_block(ctx).deref(ctx).get_argument(0);
+                let awaited = b.emit_value(AwaitOp::new(ctx, arg).to_diag(ctx)?, ctx);
+                let fitted = b.fit(ctx, awaited, target)?;
+                b.emit(ReturnOp::new(ctx, vec![fitted]), ctx);
+            }
+            self.shapes
+                .module
+                .append_operation(ctx, func.get_operation(), 0);
+            self.shapes.promise_coercions.insert(key, name.clone());
+            name
+        };
+        let op = AsyncCallOp::new(ctx, name, vec![promise], target);
+        Ok(self.emit_value(op, ctx))
+    }
+
     pub(super) fn as_promise_value(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         let ty = value.get_type(ctx);
         let Some(promise) = perry_mir::typed::<PromiseType>(ctx, present_type(ctx, ty)) else {

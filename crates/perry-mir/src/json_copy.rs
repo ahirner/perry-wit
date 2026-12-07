@@ -226,11 +226,8 @@ fn value_reaches_stringify(ctx: &Context, root: Value) -> bool {
         return false;
     }
     let mut worklist = vec![root];
-    let mut visited = HashSet::new();
+    let mut visited = HashSet::from([root]);
     while let Some(val) = worklist.pop() {
-        if !visited.insert(val) || !may_contain_record(val.get_type(ctx)) {
-            continue;
-        }
         for use_site in val.uses(ctx) {
             let user = use_site.user_op();
             if Operation::get_op::<JsonStringifyOp>(user, ctx).is_some()
@@ -243,16 +240,27 @@ fn value_reaches_stringify(ctx: &Context, root: Value) -> bool {
                 && op_ref.get_num_operands() >= 2
                 && val == op_ref.get_operand(1)
             {
-                worklist.push(op_ref.get_operand(0));
+                let next = op_ref.get_operand(0);
+                if may_contain_record(next.get_type(ctx)) && visited.insert(next) {
+                    worklist.push(next);
+                }
             }
             if Operation::get_op::<BrOp>(user, ctx).is_some()
                 || Operation::get_op::<CondBrOp>(user, ctx).is_some()
             {
                 for dest in op_ref.successors() {
-                    worklist.extend(dest.deref(ctx).arguments());
+                    for arg in dest.deref(ctx).arguments() {
+                        if may_contain_record(arg.get_type(ctx)) && visited.insert(arg) {
+                            worklist.push(arg);
+                        }
+                    }
                 }
             }
-            worklist.extend(op_ref.results());
+            for res in op_ref.results() {
+                if may_contain_record(res.get_type(ctx)) && visited.insert(res) {
+                    worklist.push(res);
+                }
+            }
         }
     }
     false

@@ -109,7 +109,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     abrupt,
                 } => {
                     if let Some(pattern) = self.frame.pattern(source)
-                        && pattern.input.runtime
+                        && let control_flow::DynamicInput::Runtime(state) = pattern.input
                     {
                         let done = self.expression(ctx, done)?;
                         let done = self.truthy(ctx, done)?;
@@ -121,7 +121,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         self.runtime_call(
                             ctx,
                             crate::engine::solve::Runtime::CloseIterator,
-                            &[pattern.input.source, flag],
+                            &[state, flag],
                         )?;
                         self.jump(ctx, after);
                         self.switch_to(after);
@@ -291,19 +291,30 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::ObjectAssign { target, sources } => {
                 let target = self.dynamic_operand(ctx, target)?;
                 let sources = self.dynamic_arguments(ctx, sources)?;
-                let packed = self.packed_values(ctx, &sources);
-                match self.runtime_call(
-                    ctx,
-                    crate::engine::solve::Runtime::Assign,
-                    &[target, packed],
-                )? {
-                    Some(result) => result,
-                    None => {
-                        for source in sources {
-                            self.intrinsic_void(ctx, Intrinsic::JsonAssign, vec![target, source]);
-                        }
-                        target
+                if self.has_runtime(crate::engine::solve::Runtime::Assign) {
+                    let packed = self.packed_values(ctx, &sources);
+                    self.runtime_call(
+                        ctx,
+                        crate::engine::solve::Runtime::Assign,
+                        &[target, packed],
+                    )?
+                    .ok_or_else(|| internal!("missing runtime assign"))?
+                } else {
+                    let nullish = self.is_nullish(ctx, target)?;
+                    let fail = self.new_block(ctx, "assign_nullish");
+                    let ok = self.new_block(ctx, "assign_ok");
+                    self.branch(ctx, nullish, fail, ok);
+                    self.switch_to(fail);
+                    self.raise_error(
+                        ctx,
+                        ErrorKind::TypeError,
+                        "Cannot convert undefined or null to object",
+                    );
+                    self.switch_to(ok);
+                    for source in sources {
+                        self.intrinsic_void(ctx, Intrinsic::JsonAssign, vec![target, source]);
                     }
+                    target
                 }
             }
             Expr::Number(value) => self.number(ctx, *value),

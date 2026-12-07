@@ -71,6 +71,8 @@ pub(super) struct FunctionBuilder<'s, 'm> {
     /// Whether the function belongs to the runtime module, whose dynamic operations are the
     /// native ones ([crate::engine::solve::Runtime]).
     pub(super) runtime: bool,
+    /// Explicit runtime-helper demand override while lowering a boxed dispatcher arm.
+    pub(super) runtime_demand_override: Option<u16>,
 }
 
 impl<'s, 'm> FunctionBuilder<'s, 'm> {
@@ -233,6 +235,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             is_async,
             labels: 0,
             runtime: false,
+            runtime_demand_override: None,
         }
     }
 }

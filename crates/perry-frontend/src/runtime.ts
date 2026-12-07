@@ -396,7 +396,7 @@ export function create(prototype: unknown, properties: unknown): any {
  */
 export function assign(target: unknown, sources: unknown): any {
   if (target === undefined || target === null) {
-    return Object.assign(target);
+    throw new TypeError("Cannot convert undefined or null to object");
   }
   for (let i = 0; i < sources.length; i++) {
     const source: any = sources[i];

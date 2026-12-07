@@ -92,6 +92,7 @@ pub(super) struct Shapes<'h, T = Prepared<'h>> {
     pub(super) types: T,
     pub(super) module: pliron::builtin::ops::ModuleOp,
     pub(super) foreign_wrappers: HashMap<(&'h str, Vec<TypeHandle>), Identifier>,
+    pub(super) promise_coercions: HashMap<(TypeHandle, TypeHandle), Identifier>,
     /// Per local: `Some` for a module binding shared through a global slot, with its layout
     /// once declared.
     globals: IdxVec<LocalIdx, Option<Option<LocalBinding<TypeHandle>>>>,
@@ -130,6 +131,7 @@ impl<'h> Shapes<'h, Preparing<'h>> {
             },
             module,
             foreign_wrappers: HashMap::new(),
+            promise_coercions: HashMap::new(),
             globals: specialization.instances.locals.rows.map(|local| {
                 local
                     .flags
@@ -159,6 +161,7 @@ impl<'h> Shapes<'h, Preparing<'h>> {
             specialization: self.specialization,
             module: self.module,
             foreign_wrappers: self.foreign_wrappers,
+            promise_coercions: self.promise_coercions,
             globals: self.globals,
             decls: self.decls,
             callables: self.callables,

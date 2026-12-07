@@ -22,6 +22,51 @@ impl<'h, 'a> Solver<'h, 'a> {
         ) {
             return Ok(());
         }
+        if let TemplateKind::Builtin(builtin) = view.kind {
+            self.subscriptions.read(inst_id, Fact::HasBoxedCall);
+            if !self.facts.has_boxed_call {
+                return Ok(());
+            }
+            use crate::engine::boundary::BoxedBuiltin::*;
+            match builtin.action {
+                Apply => {
+                    self.demand_runtime(inst_id, Runtime::ArgumentList)?;
+                }
+                IterNext(0) => {
+                    self.demand_runtime(inst_id, Runtime::ArrayIterLength)?;
+                    self.demand_runtime(inst_id, Runtime::ArrayIterValue)?;
+                }
+                Intrinsic(op, _) => {
+                    if let Some(rt) = Runtime::for_intrinsic(op) {
+                        self.demand_guest_runtime(inst_id, rt)?;
+                    }
+                    if matches!(
+                        op,
+                        perry_mir::Intrinsic::JsonString
+                            | perry_mir::Intrinsic::JsonToNumber
+                            | perry_mir::Intrinsic::JsonNumberCall
+                            | perry_mir::Intrinsic::JsonDisplay
+                            | perry_mir::Intrinsic::JsonPropertyKey
+                    ) {
+                        self.demand_guest_runtime(inst_id, Runtime::ToPrimitive)?;
+                    }
+                    if op == perry_mir::Intrinsic::JsonObjectToString {
+                        self.demand_guest_runtime(inst_id, Runtime::ToStringTag)?;
+                    }
+                }
+                Method(method) => {
+                    self.demand_guest_runtime(inst_id, Runtime::ToPrimitive)?;
+                    if method == crate::methods::Method::ArrayJoin {
+                        self.demand_guest_runtime(inst_id, Runtime::Join)?;
+                    }
+                }
+                StringIterator | Array | MapArray => {
+                    self.demand_guest_runtime(inst_id, Runtime::ToPrimitive)?;
+                }
+                _ => {}
+            }
+            return Ok(());
+        }
         let mut s = EvalState::new(inst_id, receiver);
 
         for (p_idx, param) in view.params.iter().enumerate() {
@@ -458,7 +503,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let item = if ty == Ty::BOTTOM {
                         ty
                     } else {
-                        self.iterated_element_of(s.inst, ty).unwrap_or(Ty::OPEN)
+                        let mut elem = self.iterated_element_of(s.inst, ty).unwrap_or(Ty::OPEN);
+                        if self.type_may_be_array(ty) && elem != Ty::DYNAMIC && elem != Ty::OPEN {
+                            self.subscriptions.read(s.inst, Fact::SparseWrites);
+                            if self.hir.sparse_arrays || self.sparse_writes {
+                                elem = self.types.with_absences(elem, Absence::Undefined);
+                            }
+                        }
+                        elem
                     };
                     self.mark_written(s.inst, lidx);
                     self.write_local_value(s, lidx, item)?;
@@ -837,9 +889,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             sparse_writes: self.sparse_writes,
             reads_function_name: facts.reads_function_name,
             reads_function_length: facts.reads_function_length,
+            mutates_builtin_proto: facts.mutates_builtin_proto,
             mutates_iterator: facts.mutates_iterator,
             uses_global_this: facts.uses_global_this,
             reads_to_string_tag: facts.reads_to_string_tag,
+            runtime_demand: self.runtime_demand,
             runtime: self.runtime,
         }
     }

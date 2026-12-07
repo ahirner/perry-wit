@@ -281,11 +281,10 @@ pub(crate) fn writes_operands(ctx: &Context, op: Ptr<Operation>, kind: Operation
 
 /// Classify each operation once. Caller-dependent propagation runs in `ProgramFacts`.
 pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEffects>> {
-    let names: Vec<_> = functions.iter().map(|f| f.get_symbol_name(ctx)).collect();
-    let indices: HashMap<_, _> = names
+    let indices: HashMap<_, _> = functions
         .iter()
         .enumerate()
-        .map(|(i, name)| (name, i))
+        .map(|(i, f)| (f.get_symbol_name(ctx), i))
         .collect();
     let mut local: Vec<_> = functions
         .iter()
@@ -307,7 +306,7 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
             return pliron::verify_err!(
                 function.loc(ctx),
                 AtomicConstructionError {
-                    function: names[index].to_string(),
+                    function: function.get_symbol_name(ctx).to_string(),
                     operation: "async function".into()
                 }
             );
@@ -350,7 +349,7 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
                     return pliron::verify_err!(
                         Operation::get_op_dyn(op, ctx).loc(ctx),
                         AtomicConstructionError {
-                            function: names[index].to_string(),
+                            function: function.get_symbol_name(ctx).to_string(),
                             operation
                         }
                     );

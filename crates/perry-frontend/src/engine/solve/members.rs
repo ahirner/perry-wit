@@ -7,11 +7,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         s: &mut EvalState<'h>,
         expr: &'h Expr,
         evaluated: Option<&Expr>,
-    ) -> Result<()> {
-        let mut result = Ok(());
+    ) -> Result<bool> {
+        let mut result = Ok(false);
         perry_hir::walker::walk_expr_children(expr, &mut |child| {
-            if result.is_ok() && !evaluated.is_some_and(|e| std::ptr::eq(e, child)) {
-                result = self.eval_expr(s, child).map(drop);
+            if let Ok(may_hook) = &mut result
+                && !evaluated.is_some_and(|e| std::ptr::eq(e, child))
+            {
+                match self.eval_expr(s, child) {
+                    Ok(ty) => *may_hook |= self.may_invoke_to_primitive(ty),
+                    Err(err) => result = Err(err),
+                }
             }
         });
         result
@@ -31,6 +36,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             // ToString reads an object's `toString` and `valueOf` as a dynamic value's
             // properties, so its function fields are boxed for generated code to call.
             self.record_coercion(s.inst, object, ty, Ty::DYNAMIC);
+            if self.may_invoke_to_primitive(ty) {
+                self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+            }
             return Ok(Ty::STRING);
         };
         if let Some(template) = self.index.prototype_member(
@@ -61,7 +69,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let key_type = match key {
             hir_compat::MemberKey::Named(..) => Ty::STRING,
             hir_compat::MemberKey::Computed(index, _) => {
-                self.sparse_writes |= self.type_may_be_array(receiver);
+                if self.type_may_be_array(receiver) {
+                    self.mark_sparse_writes();
+                }
                 self.eval_expr(s, index)?
             }
         };
@@ -88,7 +98,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         if receiver == Ty::DYNAMIC && !self.reads_enumerable_keys(s.inst) {
-            self.facts.mutates_dynamic = true;
+            self.mark_mutates_dynamic();
+        }
+        if key.name().is_none() && self.may_invoke_to_primitive(key_type) {
+            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
         }
         if constructor {
             self.make_dynamic(receiver);
@@ -425,6 +438,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let (obj_def, _) = self.types.strip_nullish(obj_ty);
         self.check_timer_member(obj_def, byte_offset)?;
         let idx_ty = self.eval_expr(s, index)?;
+        if self.may_invoke_to_primitive(idx_ty) {
+            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+        }
         if let TyKind::Cell { loc, kind } = self.types.kind(obj_def) {
             if kind == CellKind::Dict && self.dict_reads.insert(loc.index()) {
                 self.facts.mark(Fact::Storage(loc));
@@ -513,6 +529,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             && self.index.expressions.static_field(object).is_some()
         {
             return Ok(self.read_static_field(s.inst, object));
+        }
+        if property == "prototype" && !self.reads_enumerable_keys(s.inst) {
+            self.mark_exposes_builtin_proto();
         }
         if matches!(object, Expr::ClassRef(_)) {
             self.note_function_meta_name(property);
@@ -743,6 +762,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(());
         }
         if !self.reads_enumerable_keys(reader)
+            && self.target_may_affect_iterators(reader, receiver)
             && self.types.alternatives(&key).iter().any(|&a| {
                 matches!(
                     self.types.kind(a),
@@ -820,6 +840,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let object = self.eval_expr(s, object)?;
         self.reach_homes(object);
         let key_ty = self.eval_expr(s, key)?;
+        if self.may_invoke_to_primitive(key_ty) {
+            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+        }
         self.read_key(s.inst, key, key_ty);
         Ok(Ty::BOOLEAN)
     }
@@ -834,14 +857,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             let obj_ty = self.eval_expr(s, object)?;
             if let hir_compat::MemberKey::Computed(index, _) = key {
                 let idx_ty = self.eval_expr(s, index)?;
+                if self.may_invoke_to_primitive(idx_ty) {
+                    self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                }
+                let sym_iter = match index {
+                    Expr::WellKnownSymbol(name) => *name == "iterator",
+                    _ => self.types.alternatives(&idx_ty).iter().any(|&a| {
+                        matches!(
+                            self.types.kind(a),
+                            TyKind::Symbol | TyKind::Dynamic | TyKind::Open
+                        )
+                    }),
+                };
                 if !self.reads_enumerable_keys(s.inst)
-                    && (matches!(index, Expr::WellKnownSymbol(_))
-                        || self.types.alternatives(&idx_ty).iter().any(|&a| {
-                            matches!(
-                                self.types.kind(a),
-                                TyKind::Symbol | TyKind::Dynamic | TyKind::Open
-                            )
-                        }))
+                    && self.target_may_affect_iterators(s.inst, obj_ty)
+                    && sym_iter
                 {
                     self.mark_mutates_iterator()?;
                 }
@@ -855,9 +885,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.make_dynamic(obj_ty);
             }
             if obj_ty == Ty::DYNAMIC && !self.reads_enumerable_keys(s.inst) {
-                self.facts.mutates_dynamic = true;
+                self.mark_mutates_dynamic();
             }
-            self.sparse_writes |= self.type_may_be_array(obj_ty);
+            if self.type_may_be_array(obj_ty) {
+                self.mark_sparse_writes();
+            }
         } else {
             self.eval_children(s, expr, None)?;
         }
@@ -884,7 +916,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                     operands.push((operand, self.eval_coerced(s, operand, Ty::DYNAMIC)?));
                 }
                 Number(e) | Length(Some(e)) | CoerceNumber(e) | Display(e) | Required(e, ..) => {
-                    self.eval_expr(s, e)?;
+                    let ty = self.eval_expr(s, e)?;
+                    if matches!(
+                        input,
+                        Number(_) | Length(Some(_)) | CoerceNumber(_) | Display(_)
+                    ) && self.may_invoke_to_primitive(ty)
+                    {
+                        self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                    }
                 }
                 Literal(_) | Dynamic(None) | Length(None) => {}
             }
@@ -902,8 +941,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Ty> {
         let ty = self.eval_expr(s, object)?;
         let receiver = self.types.strip_nullish(ty).0;
-        if receiver == Ty::DYNAMIC && !self.reads_enumerable_keys(s.inst) {
-            self.facts.mutates_dynamic = true;
+        if receiver == Ty::DYNAMIC {
+            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+            if !self.reads_enumerable_keys(s.inst) {
+                self.mark_mutates_dynamic();
+            }
         }
         let is_class_ctor = self
             .types
@@ -915,15 +957,36 @@ impl<'h, 'a> Solver<'h, 'a> {
                 || self.index.expressions.static_field(object).is_none())
         {
             self.make_dynamic(receiver);
+            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
         }
-        if let Some(class) = self.resolve_class_inst(s.inst, receiver, byte_offset)?
-            && self.class_field_loc(class, property).is_none()
-        {
-            let get = self.request_accessor(s.inst, class, property, None)?;
-            let set = self.request_accessor(s.inst, class, property, Some(Ty::NUMBER))?;
-            if get.is_some() || set.is_some() {
-                self.record_site(s.inst, expr, SiteResolution::UpdateMember { get, set });
+        if let Some(class) = self.resolve_class_inst(s.inst, receiver, byte_offset)? {
+            if let Some(loc) = self.class_field_loc(class, property) {
+                let field_ty = self.read_loc(loc, s.inst);
+                if self.may_invoke_to_primitive(field_ty) {
+                    self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                }
+            } else {
+                let get = self.request_accessor(s.inst, class, property, None)?;
+                let set = self.request_accessor(s.inst, class, property, Some(Ty::NUMBER))?;
+                if let Some(getter) = get {
+                    let get_ty = self.read_loc(self.instances[getter].return_loc, s.inst);
+                    if self.may_invoke_to_primitive(get_ty) {
+                        self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                    }
+                }
+                if get.is_some() || set.is_some() {
+                    self.record_site(s.inst, expr, SiteResolution::UpdateMember { get, set });
+                }
             }
+        } else if receiver != Ty::DYNAMIC
+            && self.object_props_of(receiver).is_none_or(|props| {
+                props
+                    .iter()
+                    .find(|p| self.types.name_str(p.name) == property)
+                    .is_none_or(|p| self.may_invoke_to_primitive(p.ty))
+            })
+        {
+            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
         }
         Ok(Ty::NUMBER)
     }
@@ -966,6 +1029,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .iter()
             .any(|part| part.defines_key() && hir_compat::static_property(part).is_none())
         {
+            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
             for operand in parts.iter().flatten() {
                 self.eval_coerced(s, operand, Ty::DYNAMIC)?;
             }

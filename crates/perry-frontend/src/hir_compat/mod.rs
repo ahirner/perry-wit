@@ -282,7 +282,7 @@ function builtin() { return new Set<string>(); }
     }
 
     #[test]
-    fn typed_array_bindings_reach_perry_for_of() {
+    fn synchronous_for_of_loops_use_unified_iteration_lowering() {
         let source = r#"
 function walk<T>(items: T[]) {
     const local: T[] = items, alias = local, literal = [1, 2];
@@ -307,7 +307,16 @@ function walk<T>(items: T[]) {
             })
             .map(|local| lowered.locations.source_text(local.span).unwrap())
             .collect();
-        assert_eq!(adapted, ["for (const scalar of items) {}"]);
+        assert_eq!(
+            adapted,
+            [
+                "for (const x of items) {}",
+                "for (const x of local) {}",
+                "for (const x of alias) {}",
+                "for (const x of literal) {}",
+                "for (const scalar of items) {}",
+            ]
+        );
     }
 }
 

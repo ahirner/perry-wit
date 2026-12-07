@@ -16,10 +16,22 @@ pub(super) enum Fact {
     Identity(TemplateId),
     /// A `.call` or `.apply` property may have been written on a function or `Function.prototype`.
     MutatesCallOrApply,
+    /// Dynamic values can invoke guest hooks (getters, `toJSON`, `toString`, `valueOf`, iterators).
+    GuestHooks,
+    /// A dynamic object's properties or prototypes may have been mutated.
+    MutatesDynamic,
+    /// A built-in prototype (`Object.getPrototypeOf`, `.prototype`) has been observed.
+    ExposesBuiltinProto,
+    /// An array, `Map`, or `Set` has escaped to `Ty::DYNAMIC`.
+    IterableEscaped,
+    /// An array element may have been deleted or written sparsely.
+    SparseWrites,
+    /// A boxed callable dispatcher (`BoxedDispatcher`) has been requested.
+    HasBoxedCall,
 }
 
 /// The number of [Fact] kinds.
-const KINDS: usize = 7;
+const KINDS: usize = 13;
 
 impl Fact {
     fn key(self) -> (usize, usize) {
@@ -31,6 +43,12 @@ impl Fact {
             Self::MutatesIterator => (4, 0),
             Self::Identity(id) => (5, id.index()),
             Self::MutatesCallOrApply => (6, 0),
+            Self::GuestHooks => (7, 0),
+            Self::MutatesDynamic => (8, 0),
+            Self::ExposesBuiltinProto => (9, 0),
+            Self::IterableEscaped => (10, 0),
+            Self::SparseWrites => (11, 0),
+            Self::HasBoxedCall => (12, 0),
         }
     }
 }
@@ -68,6 +86,14 @@ pub(super) struct Facts {
     pub(super) reads_to_string_tag: bool,
     /// Whether any reachable expression may mutate a `.call` or `.apply` property on a function.
     pub(super) mutates_call_or_apply: bool,
+    /// Whether dynamic values can reach guest hooks (getters, `toJSON`, conversion methods).
+    pub(super) guest_hooks: bool,
+    /// Whether a built-in prototype (`Object.getPrototypeOf`, `.prototype`) has been observed.
+    pub(super) exposes_builtin_proto: bool,
+    /// Whether an array, `Map`, or `Set` has escaped to `Ty::DYNAMIC`.
+    pub(super) iterable_escaped: bool,
+    /// Whether a boxed callable dispatcher has been requested.
+    pub(super) has_boxed_call: bool,
 }
 
 pub(super) struct ResolvedFacts {
@@ -77,6 +103,7 @@ pub(super) struct ResolvedFacts {
     pub(super) boxed_locals: BitSet,
     pub(super) reads_function_name: bool,
     pub(super) reads_function_length: bool,
+    pub(super) mutates_builtin_proto: bool,
     pub(super) mutates_iterator: bool,
     pub(super) uses_global_this: bool,
     pub(super) reads_to_string_tag: bool,
@@ -105,6 +132,13 @@ impl Facts {
     pub(super) fn mark(&mut self, fact: Fact) {
         let (kind, id) = fact.key();
         self.dirty[kind].insert(id);
+    }
+
+    pub(super) fn mark_iterable_escaped(&mut self) {
+        if !self.iterable_escaped {
+            self.iterable_escaped = true;
+            self.mark(Fact::IterableEscaped);
+        }
     }
 
     /// Marks `id` and every superclass in its heritage chain as an escaped constructor whose
@@ -220,6 +254,7 @@ impl Facts {
             boxed_locals: self.boxed_locals,
             reads_function_name: self.reads_function_name,
             reads_function_length: self.reads_function_length,
+            mutates_builtin_proto: self.exposes_builtin_proto && self.mutates_dynamic,
             mutates_iterator: self.mutates_iterator,
             uses_global_this: self.uses_global_this,
             reads_to_string_tag: self.reads_to_string_tag,

@@ -103,7 +103,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         hint: &str,
     ) -> Result<Value> {
-        if !value.get_type(ctx).deref(ctx).is::<JsonType>() {
+        if !value.get_type(ctx).deref(ctx).is::<JsonType>()
+            || !self.has_runtime(crate::engine::solve::Runtime::ToPrimitive)
+        {
             return Ok(value);
         }
         let hint = self.string(ctx, hint);

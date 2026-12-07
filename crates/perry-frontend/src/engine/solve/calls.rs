@@ -177,6 +177,28 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return Ok(array);
         }
+        if matches!(class_name, "ArrayBuffer" | "DataView" | "Uint8Array") {
+            if arg_tys.iter().any(|&ty| self.may_invoke_to_primitive(ty)) {
+                self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+            }
+            if class_name == "Uint8Array"
+                && let Some(&src_ty) = arg_tys.first()
+            {
+                if src_ty == Ty::DYNAMIC
+                    || (self.type_may_be_array(src_ty) && self.facts.mutates_iterator)
+                {
+                    self.demand_guest_runtime(s.inst, Runtime::Bytes)?;
+                }
+                if self.type_may_be_array(src_ty) {
+                    self.subscriptions.read(s.inst, Fact::MutatesIterator);
+                }
+            }
+        }
+        if class_name == "Response"
+            && let Some(&init_ty) = arg_tys.get(1)
+        {
+            self.demand_response_init_hooks(s.inst, init_ty)?;
+        }
         if let Some((op, _)) = builtins::hir_intrinsic(expr, true) {
             for (i, (arg, &ty)) in args.iter().zip(&arg_tys).enumerate() {
                 if op.takes_json(i) {
@@ -412,6 +434,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(op) = hir_compat::LiteralOp::of(name) {
                 use hir_compat::LiteralOp::*;
                 self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
+                if op == Key
+                    && arg_tys
+                        .first()
+                        .is_some_and(|&ty| self.may_invoke_to_primitive(ty))
+                {
+                    self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                }
                 if matches!(op, Data | Accessor | Prototype) {
                     for &ty in arg_tys.iter().skip(1) {
                         self.place(ty)?;
@@ -564,7 +593,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::Array(items, _) => operands.extend(items),
             list => {
                 operands.push(list);
-                self.request_runtime_fn(Runtime::ArgumentList, Some(s.inst))?;
+                self.demand_runtime(s.inst, Runtime::ArgumentList)?;
             }
         }
         for operand in operands {
@@ -578,6 +607,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn boxed_dispatcher(&mut self, offset: u32) -> FunctionTarget {
+        if !self.facts.has_boxed_call {
+            self.facts.has_boxed_call = true;
+            self.facts.mark(Fact::HasBoxedCall);
+        }
         let args = self.types.array(Ty::DYNAMIC);
         FunctionTarget::Boxed(self.intern_helper(HelperSpec::BoxedDispatcher(args), offset))
     }
@@ -645,7 +678,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         // A boxed guest function can reach dynamic values as a getter or a method, a built-in
         // one once the program stores dynamic values where conversions look (see [Self::place]).
         if !matches!(view.kind, TemplateKind::Builtin(_)) || self.places_dynamic {
-            self.request_runtime()?;
+            self.mark_guest_hooks();
         }
         Ok(index)
     }

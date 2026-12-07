@@ -18,6 +18,43 @@ fn primitive_type(ctx: &Context, ty: TypeHandle) -> bool {
     })
 }
 
+/// Whether `expr` (lowered with MIR type `ty`) is a primitive value or a freshly allocated plain
+/// object literal whose every field recursively satisfies the same property (no spreads, computed
+/// keys, getters, `toJSON`, or pre-existing objects that could carry own `toJSON` or getters).
+fn is_fresh_plain_stringify<'a>(
+    ctx: &Context,
+    literal_of: &impl Fn(&'a Expr) -> Option<&'a [perry_hir::ir::ClassField]>,
+    expr: &'a Expr,
+    ty: TypeHandle,
+) -> bool {
+    if primitive_type(ctx, ty) {
+        return true;
+    }
+    let definition = ty.deref(ctx);
+    let Some(record) = definition.downcast_ref::<perry_mir::RecordType>() else {
+        return false;
+    };
+    if record.kind() != perry_mir::RecordKind::Object {
+        return false;
+    }
+    let Ok(record_fields) = record.fields() else {
+        return false;
+    };
+    let Some(mut fields) = crate::hir_compat::object_literal_pairs(expr, literal_of(expr)) else {
+        return false;
+    };
+    fields.all(|(name, value)| {
+        name != "toJSON"
+            && !matches!(value, Expr::FuncRef(_) | Expr::Closure { .. })
+            && record_fields
+                .iter()
+                .find(|(field_name, _)| field_name == name)
+                .is_some_and(|(_, field_ty)| {
+                    is_fresh_plain_stringify(ctx, literal_of, value, *field_ty)
+                })
+    })
+}
+
 /// Accepted deviation: JSON revivers and indentation are diagnosed at compile time.
 pub(super) const JSON_CALLBACKS: &str = "JSON revivers and indentation are not supported (accepted profile): parse into a typed shape and transform it in code";
 
@@ -25,6 +62,12 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// `JSON.stringify(value)`.
     pub(super) fn stringify(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
         let value = self.stringify_operand(ctx, expr)?;
+        let expressions = self.shapes.specialization.instances.expressions();
+        if !self.shapes.specialization.mutates_builtin_proto
+            && is_fresh_plain_stringify(ctx, &|e| expressions.literal(e), expr, value.get_type(ctx))
+        {
+            return Ok(self.emit_value(JsonStringifyOp::new(ctx, value), ctx));
+        }
         self.json_text(ctx, value)
     }
 
@@ -47,14 +90,38 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// The result of runtime `function` with `arguments` as dynamic values: `None` in the
     /// runtime module itself, whose operations are the native ones, and in a program without
     /// function values, where no dynamic value reaches guest code.
+    pub(super) fn has_runtime(&self, function: Runtime) -> bool {
+        if self.runtime {
+            return false;
+        }
+        let demanded = match self.runtime_demand_override {
+            Some(mask) => mask & function.bit() != 0,
+            None => self
+                .shapes
+                .specialization
+                .instances
+                .demands_runtime(self.frame.owner, function),
+        };
+        demanded
+            && self
+                .shapes
+                .specialization
+                .instances
+                .runtime
+                .get(function)
+                .is_some()
+    }
+
     pub(super) fn runtime_call(
         &mut self,
         ctx: &mut Context,
         function: Runtime,
         arguments: &[Value],
     ) -> Result<Option<Value>> {
-        let runtime = &self.shapes.specialization.instances.runtime;
-        let Some(target) = runtime.get(function).filter(|_| !self.runtime) else {
+        if !self.has_runtime(function) {
+            return Ok(None);
+        }
+        let Some(target) = self.shapes.specialization.instances.runtime.get(function) else {
             return Ok(None);
         };
         let signature = self.signatures.solved.callee(target)?;
