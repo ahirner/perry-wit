@@ -1,4 +1,4 @@
-//! Statically typed Date construction and UTC mutation.
+//! Statically typed Date construction.
 use super::*;
 
 impl<'s> FunctionBuilder<'s, '_> {
@@ -83,29 +83,5 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.expression(ctx, arg)?;
         }
         Ok(self.intrinsic(ctx, Intrinsic::DateUtc, values))
-    }
-
-    pub(super) fn date_set(
-        &mut self,
-        ctx: &mut Context,
-        date: Value,
-        part: u32,
-        maximum: usize,
-        args: &'s [Expr],
-    ) -> Result<Option<Value>> {
-        let selector = self.number(ctx, part as f64);
-        let count = self.number(ctx, args.len().min(maximum) as f64);
-        let mut values = vec![date, selector, count];
-        for index in 0..4 {
-            let value = match args.get(index).filter(|_| index < maximum) {
-                None | Some(Expr::Undefined) => self.number(ctx, f64::NAN),
-                Some(value) => self.number_operand(ctx, value)?,
-            };
-            values.push(value);
-        }
-        for arg in args.iter().skip(maximum) {
-            self.expression(ctx, arg)?;
-        }
-        Ok(self.call_intrinsic(ctx, Intrinsic::DateSet, values))
     }
 }

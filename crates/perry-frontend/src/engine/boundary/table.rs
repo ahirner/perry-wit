@@ -143,6 +143,19 @@ pub(crate) enum Home {
 }
 
 impl Home {
+    /// The prototype that holds the methods of an instance of the built-in class `name`.
+    pub(crate) fn prototype(name: &str) -> Option<Self> {
+        Some(match name {
+            "Date" => Self::DatePrototype,
+            "Map" => Self::MapPrototype,
+            "Set" => Self::SetPrototype,
+            "Uint8Array" | "%TypedArray%" => Self::TypedArrayPrototype,
+            "ArrayBuffer" => Self::ArrayBufferPrototype,
+            name if NATIVE_ERRORS.contains(&name) => Self::ErrorPrototype,
+            _ => return None,
+        })
+    }
+
     /// The global constructor whose own properties this home holds.
     pub(crate) fn constructor(self) -> Option<&'static str> {
         match self {
@@ -207,20 +220,14 @@ impl Homes {
         self.0 & other.0 != 0
     }
 
-    /// The homes that an instance of the built-in class `name` reaches.
+    /// The homes that an instance of the built-in class `name` reaches: its prototype, and for
+    /// a byte view that of its `buffer`, an `ArrayBuffer`.
     pub(crate) fn instance(name: &str) -> Self {
-        Self::of(match name {
-            "Date" => &[Home::DatePrototype],
-            "Map" => &[Home::MapPrototype],
-            "Set" => &[Home::SetPrototype],
-            // A byte view's `buffer` is an `ArrayBuffer`.
-            "Uint8Array" | "%TypedArray%" => {
-                &[Home::TypedArrayPrototype, Home::ArrayBufferPrototype]
-            }
-            "ArrayBuffer" => &[Home::ArrayBufferPrototype],
-            name if NATIVE_ERRORS.contains(&name) => &[Home::ErrorPrototype],
-            _ => &[],
-        })
+        let mut homes = Self::of(Home::prototype(name).as_slice());
+        if Home::prototype(name) == Some(Home::TypedArrayPrototype) {
+            homes.insert(Self::of(&[Home::ArrayBufferPrototype]));
+        }
+        homes
     }
 
     /// The homes that the global binding `name` reaches: its instances', and those of
@@ -325,6 +332,16 @@ pub(crate) fn global_parent(parent: &perry_hir::ir::Expr) -> Option<&'static Bui
     (BUILTINS.iter()).find(|row| row.home == Home::Global && row.key == BuiltinKey::Name(name))
 }
 
+/// Whether a `builtins.ts` row of a prototype implements the method `name`.
+pub(crate) fn prototype_method(name: &str) -> bool {
+    BUILTINS.iter().any(|row| {
+        matches!(row.action, Script(_))
+            && row.home != Home::Global
+            && row.home.constructor().is_none()
+            && row.matches(&|key| key == BuiltinKey::Name(name))
+    })
+}
+
 pub(crate) const TYPED_ARRAY_CHAIN: [&str; 2] = ["Uint8Array", "%TypedArray%"];
 /// The native error classes, whose instances inherit from `Error.prototype`.
 const NATIVE_ERRORS: [&str; 5] = [
@@ -419,6 +436,21 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     DatePrototype, Name("getUTCMilliseconds"), 0, false, Script("dateGetMilliseconds");
     DatePrototype, Name("getMilliseconds"), 0, false, Script("dateGetMilliseconds");
     DatePrototype, Name("getTimezoneOffset"), 0, false, Script("dateGetTimezoneOffset");
+    DatePrototype, Name("setUTCFullYear"), 3, false, Script("dateSetFullYear");
+    DatePrototype, Name("setFullYear"), 3, false, Script("dateSetFullYear");
+    DatePrototype, Name("setUTCMonth"), 2, false, Script("dateSetMonth");
+    DatePrototype, Name("setMonth"), 2, false, Script("dateSetMonth");
+    DatePrototype, Name("setUTCDate"), 1, false, Script("dateSetDate");
+    DatePrototype, Name("setDate"), 1, false, Script("dateSetDate");
+    DatePrototype, Name("setUTCHours"), 4, false, Script("dateSetHours");
+    DatePrototype, Name("setHours"), 4, false, Script("dateSetHours");
+    DatePrototype, Name("setUTCMinutes"), 3, false, Script("dateSetMinutes");
+    DatePrototype, Name("setMinutes"), 3, false, Script("dateSetMinutes");
+    DatePrototype, Name("setUTCSeconds"), 2, false, Script("dateSetSeconds");
+    DatePrototype, Name("setSeconds"), 2, false, Script("dateSetSeconds");
+    DatePrototype, Name("setUTCMilliseconds"), 1, false, Script("dateSetMilliseconds");
+    DatePrototype, Name("setMilliseconds"), 1, false, Script("dateSetMilliseconds");
+    DatePrototype, Name("setTime"), 1, false, Script("dateSetTime");
     Global, Name("Array"), 1, true, Script("arrayCall");
     ArrayConstructor, Name("isArray"), 1, false, Script("arrayIsArray");
     ArrayConstructor, Name("from"), 1, false, Script("arrayFromCall");

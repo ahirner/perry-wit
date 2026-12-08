@@ -36,6 +36,11 @@ declare function json_is_frozen(object: unknown): boolean;
 declare function json_is_sealed(object: unknown): boolean;
 declare function json_object_to_string(value: unknown): string;
 declare function json_date(value: unknown): Date;
+declare function date_time(date: Date): number;
+declare function date_part(date: Date, part: number): number;
+declare function date_set(date: Date, part: number, count: number, a: number, b: number, c: number, d: number): number;
+declare function date_iso(date: Date): string;
+declare function date_json(date: Date): string | null;
 declare function json_array_construct(items: unknown[]): unknown;
 declare function json_iter_begin(iterator: unknown): unknown;
 declare function json_iter_advance(iterator: unknown, length: number): number;
@@ -164,18 +169,65 @@ function bufferThis(receiver: unknown): ArrayBuffer {
 
 export function bufferByteLength(this: unknown): number { return bufferThis(this).byteLength; }
 
-export function dateToJSON(this: unknown): unknown { return json_date(this).toJSON(); }
-export function dateGetTime(this: unknown): number { return json_date(this).getTime(); }
-export function dateToISOString(this: unknown): string { return json_date(this).toISOString(); }
-export function dateGetFullYear(this: unknown): number { return json_date(this).getUTCFullYear(); }
-export function dateGetMonth(this: unknown): number { return json_date(this).getUTCMonth(); }
-export function dateGetDate(this: unknown): number { return json_date(this).getUTCDate(); }
-export function dateGetDay(this: unknown): number { return json_date(this).getUTCDay(); }
-export function dateGetHours(this: unknown): number { return json_date(this).getUTCHours(); }
-export function dateGetMinutes(this: unknown): number { return json_date(this).getUTCMinutes(); }
-export function dateGetSeconds(this: unknown): number { return json_date(this).getUTCSeconds(); }
-export function dateGetMilliseconds(this: unknown): number { return json_date(this).getUTCMilliseconds(); }
-export function dateGetTimezoneOffset(this: unknown): number { return json_date(this).getTimezoneOffset(); }
+/** The date a `Date.prototype` method is called on. */
+function dateThis<T>(receiver: T): Date {
+  return receiver instanceof Date ? receiver : json_date(receiver);
+}
+
+export function dateToJSON(this: unknown): string | null { return date_json(dateThis(this)); }
+export function dateGetTime(this: unknown): number { return date_time(dateThis(this)); }
+export function dateToISOString(this: unknown): string { return date_iso(dateThis(this)); }
+export function dateGetFullYear(this: unknown): number { return date_part(dateThis(this), 0); }
+export function dateGetMonth(this: unknown): number { return date_part(dateThis(this), 1); }
+export function dateGetDate(this: unknown): number { return date_part(dateThis(this), 2); }
+export function dateGetDay(this: unknown): number { return date_part(dateThis(this), 3); }
+export function dateGetHours(this: unknown): number { return date_part(dateThis(this), 4); }
+export function dateGetMinutes(this: unknown): number { return date_part(dateThis(this), 5); }
+export function dateGetSeconds(this: unknown): number { return date_part(dateThis(this), 6); }
+export function dateGetMilliseconds(this: unknown): number { return date_part(dateThis(this), 7); }
+export function dateGetTimezoneOffset(this: unknown): number { return date_part(dateThis(this), 8); }
+
+/** ToNumber of `value`, a setter's argument at `index` of `count`; NaN past them. */
+function dateField<T>(value: T, index: number, count: number): number {
+  return index < count ? toNumber(value) : NaN;
+}
+
+/**
+ * Set the fields of the date `receiver` from `part` (year, month, date, hours, minutes,
+ * seconds, milliseconds, time) on to the first `count` of `a`, `b`, `c` and `d`.
+ */
+function dateSet<R, A, B, C, D>(receiver: R, part: number, count: number, a: A, b: B, c: C, d: D): number {
+  const date = dateThis(receiver);
+  const first = dateField(a, 0, count);
+  const second = dateField(b, 1, count);
+  const third = dateField(c, 2, count);
+  return date_set(date, part, count, first, second, third, dateField(d, 3, count));
+}
+
+export function dateSetFullYear<A, B, C>(this: unknown, year: A, month: B, date: C): number {
+  return dateSet(this, 0, Math.min(arguments.length, 3), year, month, date, undefined);
+}
+export function dateSetMonth<A, B>(this: unknown, month: A, date: B): number {
+  return dateSet(this, 1, Math.min(arguments.length, 2), month, date, undefined, undefined);
+}
+export function dateSetDate<A>(this: unknown, date: A): number {
+  return dateSet(this, 2, Math.min(arguments.length, 1), date, undefined, undefined, undefined);
+}
+export function dateSetHours<A, B, C, D>(this: unknown, hour: A, minute: B, second: C, ms: D): number {
+  return dateSet(this, 3, Math.min(arguments.length, 4), hour, minute, second, ms);
+}
+export function dateSetMinutes<A, B, C>(this: unknown, minute: A, second: B, ms: C): number {
+  return dateSet(this, 4, Math.min(arguments.length, 3), minute, second, ms, undefined);
+}
+export function dateSetSeconds<A, B>(this: unknown, second: A, ms: B): number {
+  return dateSet(this, 5, Math.min(arguments.length, 2), second, ms, undefined, undefined);
+}
+export function dateSetMilliseconds<A>(this: unknown, ms: A): number {
+  return dateSet(this, 6, Math.min(arguments.length, 1), ms, undefined, undefined, undefined);
+}
+export function dateSetTime<A>(this: unknown, time: A): number {
+  return dateSet(this, 7, Math.min(arguments.length, 1), time, undefined, undefined, undefined);
+}
 
 /** The text a `String.prototype` method called on `receiver` works on. */
 function stringThis<T>(receiver: T, name: string): string {

@@ -98,28 +98,6 @@ macro_rules! method_catalog {
                 BytesFill "fill" Upstream Method [args:rest] => intrinsic(BytesFill, args, [Number(0.0), Number(0.0), Number(f64::INFINITY)], Receiver), "accepts method arguments";
                 BytesCryptoFillRandom "$$cryptoFillRandom" -> Receiver Upstream Method [args:rest] => intrinsic(BytesFillRandom, args, [], Value), "accepts method arguments";
             }
-            Receiver::Value(Kind::Date), "Date" {
-                DateGetTime "getTime" | "valueOf" Upstream Method [args:rest] => intrinsic(DateTime, args, [], Value), "accepts method arguments";
-                DateToISOString "toISOString" Upstream Method [args:rest] => intrinsic(DateIso, args, [], Value), "accepts method arguments";
-                DateToJSON "toJSON" Upstream Method [args:rest] => intrinsic(DateJson, args, [], Value), "accepts method arguments";
-                DateGetFullYear "getUTCFullYear" | "getFullYear" Upstream Method [_args:rest] => intrinsic(DatePart, [], [Constant(0.0)], Value), "accepts method arguments";
-                DateGetMonth "getUTCMonth" | "getMonth" Upstream Method [_args:rest] => intrinsic(DatePart, [], [Constant(1.0)], Value), "accepts method arguments";
-                DateGetDate "getUTCDate" | "getDate" Upstream Method [_args:rest] => intrinsic(DatePart, [], [Constant(2.0)], Value), "accepts method arguments";
-                DateGetDay "getUTCDay" | "getDay" Upstream Method [_args:rest] => intrinsic(DatePart, [], [Constant(3.0)], Value), "accepts method arguments";
-                DateGetHours "getUTCHours" | "getHours" Upstream Method [_args:rest] => intrinsic(DatePart, [], [Constant(4.0)], Value), "accepts method arguments";
-                DateGetMinutes "getUTCMinutes" | "getMinutes" Upstream Method [_args:rest] => intrinsic(DatePart, [], [Constant(5.0)], Value), "accepts method arguments";
-                DateGetSeconds "getUTCSeconds" | "getSeconds" Upstream Method [_args:rest] => intrinsic(DatePart, [], [Constant(6.0)], Value), "accepts method arguments";
-                DateGetMilliseconds "getUTCMilliseconds" | "getMilliseconds" Upstream Method [_args:rest] => intrinsic(DatePart, [], [Constant(7.0)], Value), "accepts method arguments";
-                DateGetTimezoneOffset "getTimezoneOffset" Upstream Method [_args:rest] => intrinsic(DatePart, [], [Constant(8.0)], Value), "accepts method arguments";
-                DateSetFullYear "setUTCFullYear" | "setFullYear" -> [Number] Upstream Method [args:rest] => optional(date_set(0, 3, args)), "accepts date fields";
-                DateSetMonth "setUTCMonth" | "setMonth" -> [Number] Upstream Method [args:rest] => optional(date_set(1, 2, args)), "accepts date fields";
-                DateSetDate "setUTCDate" | "setDate" -> [Number] Upstream Method [args:rest] => optional(date_set(2, 1, args)), "accepts date fields";
-                DateSetHours "setUTCHours" | "setHours" -> [Number] Upstream Method [args:rest] => optional(date_set(3, 4, args)), "accepts date fields";
-                DateSetMinutes "setUTCMinutes" | "setMinutes" -> [Number] Upstream Method [args:rest] => optional(date_set(4, 3, args)), "accepts date fields";
-                DateSetSeconds "setUTCSeconds" | "setSeconds" -> [Number] Upstream Method [args:rest] => optional(date_set(5, 2, args)), "accepts date fields";
-                DateSetMilliseconds "setUTCMilliseconds" | "setMilliseconds" -> [Number] Upstream Method [args:rest] => optional(date_set(6, 1, args)), "accepts date fields";
-                DateSetTime "setTime" -> [Number] Upstream Method [args:rest] => optional(date_set(7, 1, args)), "accepts date fields";
-            }
             Receiver::Value(Kind::Stats), "Stats" {
                 StatsSize "size" Upstream Property [] => intrinsic(StatsSize), "takes no arguments";
                 StatsIsFile "isFile" Upstream Method [args:rest] => intrinsic(StatsIsFile, args, [], Value), "accepts method arguments";

@@ -86,28 +86,39 @@ impl<'h, 'a> Solver<'h, 'a> {
             })
     }
 
-    /// The `builtins.ts` function that a value of type `receiver` calls as its method `name`.
-    /// A method the registry also lowers takes its regex and callback arguments there.
+    /// The `builtins.ts` function that a call of the method `name` on a value of type
+    /// `receiver` with arguments of types `inputs` runs: the row of the receiver's prototype,
+    /// or one that the prototype shares. A method the registry still has a row for keeps it,
+    /// and so does a `String` method with a regex or function argument.
     pub(super) fn member_function(
         &self,
         receiver: Ty,
         name: &str,
         inputs: &[Ty],
     ) -> Result<Option<TemplateId>> {
-        let homes = self.direct_homes(self.types.kind(receiver));
-        let registry = || {
-            use crate::methods::{Kind, Method, Receiver};
-            Method::lookup(Receiver::Value(Kind::String), name).is_some()
+        let home = match self.types.kind(receiver) {
+            TyKind::String | TyKind::Literal(_) => Home::StringPrototype,
+            kind => match kind
+                .nominal()
+                .and_then(|(name, _)| Home::prototype(name.get(self.ctx)))
+            {
+                Some(home) => home,
+                None => return Ok(None),
+            },
         };
-        if !homes.intersects(Homes::of(&[Home::StringPrototype]))
-            || inputs.iter().any(|&ty| {
+        let pattern = || {
+            inputs.iter().any(|&ty| {
                 self.types.has_func(ty)
                     || (self.types.alternatives(&ty).iter())
                         .any(|&a| matches!(self.types.kind(a), TyKind::Regex(_)))
-            }) && registry()
-        {
+            })
+        };
+        let registry = builtins::receiver_of(self.ctx, self.decls, self.types, receiver)
+            .and_then(|family| crate::methods::Method::lookup(family, name));
+        if registry.is_some() && (home != Home::StringPrototype || pattern()) {
             return Ok(None);
         }
+        let homes = Homes::of(&[home]);
         let named = |key: BuiltinKey| matches!(key, BuiltinKey::Name(key) if key == name);
         let function =
             self.index

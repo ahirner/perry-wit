@@ -36,6 +36,8 @@ pub(super) fn preserve_arguments(call: &mut ast::CallExpr, classes: &HashSet<ast
                 || call.type_args.is_some()
                     && matches!(member.obj.as_ref(), ast::Expr::Ident(id) if classes.contains(&id.to_id()))
                 || crate::methods::Method::preserve_arguments(method.sym.as_ref(), call.args.len())
+                // A method that `builtins.ts` implements stays a call of the member.
+                || crate::engine::boundary::prototype_method(method.sym.as_ref())
         }
         _ => false,
     };

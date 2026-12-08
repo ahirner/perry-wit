@@ -380,6 +380,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         if ty == target {
             Ok(value)
+        } else if ty.deref(ctx).is::<JsonType>() && target.deref(ctx).is::<perry_mir::DateType>() {
+            // A dynamic value is a date where it has a date's time value, which `JsonDate` checks.
+            Ok(self.intrinsic(ctx, Intrinsic::JsonDate, vec![value]))
         } else if wanted.deref(ctx).is::<JsonType>() && !thrown.deref(ctx).is::<JsonType>() {
             let boxed = self.emit_value(perry_mir::JsonBoxOp::new(ctx, value), ctx);
             self.fit(ctx, boxed, target)

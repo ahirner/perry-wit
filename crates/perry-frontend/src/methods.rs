@@ -286,16 +286,12 @@ impl<'s> Call<'s> {
         }
         macro_rules! match_exprs {
             (
-                date_get { $($dg_utc:ident | $dg_loc:ident => $dg_call:ident,)* }
-                date_set { $($ds_utc:ident | $ds_loc:ident => $ds_call:ident,)* }
                 array_cb { $($acb:ident,)* }
                 map_key { $($mk:ident,)* }
                 set_val { $($sv:ident,)* }
                 rest { $($rest:tt)* }
             ) => {
                 match expr {
-                    $(Expr::$dg_utc(d) | Expr::$dg_loc(d) => (d, Self::$dg_call(&[])),)*
-                    $(Expr::$ds_utc { date, args } | Expr::$ds_loc { date, args } => (date, Self::$ds_call(args)),)*
                     $(Expr::$acb { array, callback } => (array, Self::$acb(callback)),)*
                     $(Expr::$mk { map, key } => (map, Self::$mk(key)),)*
                     $(Expr::$sv { set, value } => (set, Self::$sv(value)),)*
@@ -304,25 +300,6 @@ impl<'s> Call<'s> {
             };
         }
         let (receiver, call): (&Expr, Self) = match_exprs! {
-            date_get {
-                DateGetUtcFullYear | DateGetFullYear => DateGetFullYear,
-                DateGetUtcMonth | DateGetMonth => DateGetMonth,
-                DateGetUtcDate | DateGetDate => DateGetDate,
-                DateGetUtcDay | DateGetDay => DateGetDay,
-                DateGetUtcHours | DateGetHours => DateGetHours,
-                DateGetUtcMinutes | DateGetMinutes => DateGetMinutes,
-                DateGetUtcSeconds | DateGetSeconds => DateGetSeconds,
-                DateGetUtcMilliseconds | DateGetMilliseconds => DateGetMilliseconds,
-            }
-            date_set {
-                DateSetUtcFullYear | DateSetFullYear => DateSetFullYear,
-                DateSetUtcMonth | DateSetMonth => DateSetMonth,
-                DateSetUtcDate | DateSetDate => DateSetDate,
-                DateSetUtcHours | DateSetHours => DateSetHours,
-                DateSetUtcMinutes | DateSetMinutes => DateSetMinutes,
-                DateSetUtcSeconds | DateSetSeconds => DateSetSeconds,
-                DateSetUtcMilliseconds | DateSetMilliseconds => DateSetMilliseconds,
-            }
             array_cb {
                 ArrayMap, ArrayFilter, ArrayFlatMap, ArrayFind, ArrayFindIndex, ArraySome, ArrayEvery, ArrayForEach,
             }
@@ -336,11 +313,6 @@ impl<'s> Call<'s> {
                 } if matches!((&**offset, &**size), (Expr::Undefined, Expr::Undefined)) => {
                     (buffer, Self::BytesCryptoFillRandom(&[]))
                 }
-                Expr::DateGetTime(date) => (date, Self::DateGetTime(&[])),
-                Expr::DateToISOString(date) => (date, Self::DateToISOString(&[])),
-                Expr::DateToJSON(date) => (date, Self::DateToJSON(&[])),
-                Expr::DateGetTimezoneOffset(date) => (date, Self::DateGetTimezoneOffset(&[])),
-                Expr::DateSetTime { date, args } => (date, Self::DateSetTime(args)),
                 Expr::UrlInstanceToString(url) | Expr::UrlInstanceToJSON(url) => {
                     (url, Self::UrlString(&[]))
                 }

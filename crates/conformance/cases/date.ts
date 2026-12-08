@@ -66,3 +66,19 @@ const dates: Array<[string, number]> = [
   ["2024-13-01", 10],
 ];
 for (const [input, delta] of dates) console.log("utc", inspect(input, delta));
+
+// Setters convert their arguments in order after the receiver check, and an explicit
+// `undefined` is present; a dynamic date reaches the same methods.
+const order: string[] = [];
+const field = (name: string, value: number) => ({ valueOf() { order.push(name); return value; } });
+const fields = new Date(0);
+console.log("set", fields.setUTCHours(field("h", 1) as any, field("m", 2) as any), order.join(","), fields.setUTCMonth(1, undefined));
+const dynamic: any = new Date(86400000);
+console.log("dynamic", dynamic.getUTCDate(), dynamic.setUTCDate(5), dynamic.getTime(), dynamic.toISOString());
+try {
+  dynamic.getUTCFullYear.call({});
+} catch (e) {
+  console.log("receiver", e instanceof TypeError, (e as Error).message);
+}
+const bytes = new Uint8Array(2);
+console.log("brand", fields instanceof Date, (fields as any) instanceof Uint8Array, bytes instanceof Uint8Array, bytes.buffer instanceof ArrayBuffer, dynamic instanceof Date, (5 as any) instanceof Date);
