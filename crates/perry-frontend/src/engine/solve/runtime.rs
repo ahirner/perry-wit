@@ -110,10 +110,6 @@ runtime_functions! {
     Replace = "replace" / 3,
     /// `replaceAll(receiver, pattern, replacement)`, String.prototype.replaceAll.
     ReplaceAll = "replaceAll" / 3,
-    /// `match(receiver)`, String.prototype.match.
-    Match = "match" / 1,
-    /// `search(receiver)`, String.prototype.search.
-    Search = "search" / 1,
     /// `stringToString(receiver)`, String.prototype.toString.
     StringToString = "stringToString" / 1,
     /// `heritage(parent, constructor)`, the prototype that a class whose `extends` clause gives

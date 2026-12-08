@@ -760,20 +760,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if obj_ty == Ty::DYNAMIC {
                     self.read_key(s.inst, index, idx_ty);
                 }
-                // Deleting a user object's own `Symbol.iterator` exposes the inherited one, which
-                // only the iterator protocol of `runtime.ts` follows.
-                let iterator_key = match index {
-                    Expr::WellKnownSymbol(name) => *name == "iterator",
-                    _ => self.types.alternatives(&idx_ty).iter().any(|&a| {
-                        matches!(
-                            self.types.kind(a),
-                            TyKind::Symbol | TyKind::Dynamic | TyKind::Open
-                        )
-                    }),
-                };
-                if !self.reads_enumerable_keys(s.inst) && iterator_key {
-                    self.mark_guest_hooks();
-                }
+                self.note_symbol_key(s.inst, Some(index), idx_ty);
             }
             // A delete from an error removes an own property of its dynamic view.
             if self.types.alternatives(&obj_ty).iter().any(|&a| {
@@ -784,8 +771,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             }) {
                 self.make_dynamic(obj_ty);
             }
-            if obj_ty == Ty::DYNAMIC && !self.reads_enumerable_keys(s.inst) {
-                self.facts.mutates_dynamic = true;
+            if obj_ty == Ty::DYNAMIC {
+                self.note_dynamic_mutation(s.inst);
             }
             self.note_element_write(obj_ty);
         } else {
@@ -847,9 +834,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let receiver = self.types.strip_nullish(ty).0;
         if receiver == Ty::DYNAMIC {
             self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
-            if !self.reads_enumerable_keys(s.inst) {
-                self.facts.mutates_dynamic = true;
-            }
+            self.note_dynamic_mutation(s.inst);
         }
         if property == "length" {
             self.note_element_write(receiver);

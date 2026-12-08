@@ -553,7 +553,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<()> {
         let func = self.new_function(ctx, arm, env, 0, None)?;
         use crate::source::MemberKind::*;
-        if computed && self.shapes.specialization.reads_function_name {
+        if computed && self.shapes.specialization.flags.reads_function_name {
             let prefix = match kind {
                 Method => 0,
                 Getter => 1,

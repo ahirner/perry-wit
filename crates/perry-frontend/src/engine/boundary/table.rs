@@ -529,8 +529,8 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     StringPrototype, Name("split"), 2, false, BoxedBuiltin::Runtime(Runtime::Split, ReceiverTwo);
     StringPrototype, Name("replace"), 2, false, BoxedBuiltin::Runtime(Runtime::Replace, ReceiverTwo);
     StringPrototype, Name("replaceAll"), 2, false, BoxedBuiltin::Runtime(Runtime::ReplaceAll, ReceiverTwo);
-    StringPrototype, Name("match"), 1, false, BoxedBuiltin::Runtime(Runtime::Match, ReceiverOnly);
-    StringPrototype, Name("search"), 1, false, BoxedBuiltin::Runtime(Runtime::Search, ReceiverOnly);
+    StringPrototype, Name("match"), 1, false, Throws("String.prototype.match on a dynamic string is not supported");
+    StringPrototype, Name("search"), 1, false, Throws("String.prototype.search on a dynamic string is not supported");
     StringPrototype, Name("toString"), 0, false, BoxedBuiltin::Runtime(Runtime::StringToString, ReceiverOnly);
     StringPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::StringIterator;
     MapPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::CollectionIterator;

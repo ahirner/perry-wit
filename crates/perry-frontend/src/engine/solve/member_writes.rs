@@ -71,8 +71,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
         }
-        if reaches_builtins && !self.reads_enumerable_keys(s.inst) {
-            self.facts.mutates_dynamic = true;
+        if reaches_builtins {
+            self.note_dynamic_mutation(s.inst);
         }
         // A write to an error goes to the own properties of its dynamic view.
         let error = self.error_write(receiver, key.name());
@@ -301,16 +301,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.is_index(key) {
             return Ok(());
         }
-        if !self.reads_enumerable_keys(reader)
-            && self.types.alternatives(&key).iter().any(|&a| {
-                matches!(
-                    self.types.kind(a),
-                    TyKind::Symbol | TyKind::Dynamic | TyKind::Open
-                )
-            })
-        {
-            self.mark_guest_hooks();
-        }
+        self.note_symbol_key(reader, None, key);
         self.place(value)
     }
 }

@@ -209,7 +209,7 @@ pub(crate) fn build_module<'r>(
     let mut functions = HashMap::new();
     let mut command = None;
     let module = ModuleOp::new(ctx, identifier(&module_name(&declarations.name))?);
-    if specialization.error_views {
+    if specialization.flags.error_views {
         perry_mir::mark_error_views(ctx, module.get_operation());
     }
     let decls = decls.with_classes(

@@ -883,7 +883,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             live_helpers.insert(id.index());
         });
         let writes = self.write_effects(init_inst, &live_instances);
-        let present_builtins = self.present_builtins();
+        let present_builtins = self.present_builtins(&live_instances);
         let present_methods = self.present_methods();
         let facts = self.facts.finish();
         Solved {
@@ -907,13 +907,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             dict_reads: self.dict_reads,
             self_nested_locs: facts.self_nested_locs,
             sparse_writes: self.sparse_writes,
-            reads_function_name: facts.reads_function_name,
-            reads_function_length: facts.reads_function_length,
-            uses_global_this: facts.uses_global_this,
-            reads_prototype: facts.reads_prototype,
-            observes_integrity: facts.observes_integrity,
-            error_views: facts.error_views,
-            reads_to_string_tag: facts.reads_to_string_tag,
+            flags: facts.flags,
             present_builtins,
             present_methods,
             runtime_demand: self.runtime_demand,

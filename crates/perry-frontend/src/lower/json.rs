@@ -281,7 +281,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let key = self.dynamic_operand(ctx, key)?;
                     let key = self.property_key(ctx, key)?;
                     let val = self.dynamic_operand(ctx, value)?;
-                    if self.shapes.specialization.reads_function_name
+                    if self.shapes.specialization.flags.reads_function_name
                         && matches!(value, Expr::Closure { .. })
                     {
                         let zero = self.i32(ctx, 0);

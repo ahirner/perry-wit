@@ -674,7 +674,7 @@ impl FunctionBuilder<'_, '_> {
         mut args: Vec<Value>,
         span: Option<perry_mir::SourceSpan>,
     ) -> IntrinsicOp {
-        let intrinsic = if self.shapes.specialization.error_views {
+        let intrinsic = if self.shapes.specialization.flags.error_views {
             intrinsic
         } else {
             intrinsic.without_error_views()

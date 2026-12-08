@@ -277,6 +277,34 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.index.in_runtime(self.instances[reader].template)
     }
 
+    /// Records that `reader` writes, defines or deletes a key of type `key`, written as `index`
+    /// when known. Changing a user object's own `Symbol.iterator` replaces or exposes the
+    /// iterator that only the iterator protocol of `runtime.ts` follows.
+    pub(super) fn note_symbol_key(&mut self, reader: InstanceId, index: Option<&Expr>, key: Ty) {
+        if self.reads_enumerable_keys(reader) {
+            return;
+        }
+        let iterator_key = match index {
+            Some(Expr::WellKnownSymbol(name)) => *name == "iterator",
+            _ => self.types.alternatives(&key).iter().any(|&a| {
+                matches!(
+                    self.types.kind(a),
+                    TyKind::Symbol | TyKind::Dynamic | TyKind::Open
+                )
+            }),
+        };
+        if iterator_key {
+            self.mark_guest_hooks();
+        }
+    }
+
+    /// Records that `reader` mutates a dynamic object, unless it is a `runtime.ts` function.
+    pub(super) fn note_dynamic_mutation(&mut self, reader: InstanceId) {
+        if !self.reads_enumerable_keys(reader) {
+            self.facts.mutates_dynamic = true;
+        }
+    }
+
     pub(super) fn is_index(&self, key: Ty) -> bool {
         matches!(
             self.types.kind(key),
@@ -367,12 +395,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             _ => {}
         }
+        let target = operands
+            .and_then(|ops| ops.first())
+            .map(|&(_, target)| target);
         // A descriptor or an integrity test of a dynamic value shows the attributes of its
         // properties.
-        let dynamic_target = operands.is_none_or(|ops| {
-            ops.first()
-                .is_none_or(|&(_, target)| self.types.alternatives(&target).contains(&Ty::DYNAMIC))
-        });
+        let dynamic_target =
+            target.is_none_or(|target| self.types.alternatives(&target).contains(&Ty::DYNAMIC));
         match op {
             JsonDescriptor | JsonDescriptors if dynamic_target => {
                 self.facts.shows_descriptors = true;
@@ -388,10 +417,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             op,
             JsonDescriptor | JsonDescriptors | JsonDefineProperty | JsonDefineProperties
         ) && lists
-            && operands.is_none_or(|ops| {
-                ops.first()
-                    .is_none_or(|&(_, target)| self.may_be_error(target))
-            })
+            && target.is_none_or(|target| self.may_be_error(target))
         {
             self.request_init_runtime(Runtime::StackAccessors)?;
         }
@@ -408,21 +434,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             JsonDefineProperty | JsonDefineProperties | JsonReflectDelete
         ) && !self.reads_enumerable_keys(reader)
         {
-            let symbol_key = match second.flatten() {
-                Some((index, key)) => match index {
-                    Expr::WellKnownSymbol(name) => *name == "iterator",
-                    _ => key == Ty::SYMBOL || key == Ty::DYNAMIC || key == Ty::OPEN,
-                },
-                None => true,
-            };
-            if symbol_key {
-                self.mark_guest_hooks();
-            }
-            let target_may_be_func = operands.is_none_or(|ops| {
-                ops.first()
-                    .is_none_or(|&(_, t)| t == Ty::DYNAMIC || self.types.has_func(t))
-            });
-            if target_may_be_func {
+            let (index, key) = second.flatten().unzip();
+            self.note_symbol_key(reader, index, key.unwrap_or(Ty::DYNAMIC));
+            if target.is_none_or(|t| t == Ty::DYNAMIC || self.types.has_func(t)) {
                 // The target is an argument of a reflective operation, so it reaches dynamic code.
                 if let Some((_, key)) = second.flatten() {
                     self.note_call_or_apply_write_key(key);
@@ -437,10 +451,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             op,
             JsonReflectDelete | JsonDefineProperty | JsonDefineProperties
         ) {
-            let target = operands
-                .and_then(|ops| ops.first())
-                .map_or(Ty::DYNAMIC, |&(_, t)| t);
-            self.note_element_write(target);
+            self.note_element_write(target.unwrap_or(Ty::DYNAMIC));
         }
         if matches!(
             op,
@@ -451,8 +462,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 | JsonSetPrototype
                 | JsonReflectDelete
         ) {
-            if !matches!(op, JsonCreate | JsonCreateWith) && !self.reads_enumerable_keys(reader) {
-                self.facts.mutates_dynamic = true;
+            if !matches!(op, JsonCreate | JsonCreateWith) {
+                self.note_dynamic_mutation(reader);
             }
             self.place(Ty::DYNAMIC)?;
         }
@@ -491,8 +502,23 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// The built-in members installed without a boxed function at a home that dynamic values
     /// reach: those that readers observe only as [BuiltinRead::Presence], and data properties.
-    pub(super) fn present_builtins(&self) -> Vec<&'static Builtin> {
+    /// A member that a boxed arm of a `live` instance installs with its value needs no
+    /// placeholder, and a constructor's own member needs one only where the constructor holds
+    /// its value, the one way code reaches it.
+    pub(super) fn present_builtins(&self, live: &BitSet) -> Vec<&'static Builtin> {
         let homes = self.facts.homes;
+        let valued: Vec<&Builtin> = (self.boxed.iter())
+            .filter(|arm| live.contains(arm.target.index()))
+            .filter_map(|arm| match self.index.view(arm.identity.template).kind {
+                TemplateKind::Builtin(builtin) => Some(builtin),
+                _ => None,
+            })
+            .collect();
+        let holds = |home: Home| {
+            home.constructor().is_none_or(|name| {
+                (valued.iter()).any(|b| b.home == Home::Global && b.key.named(name))
+            })
+        };
         (self.index.builtins().zip(&self.builtin_readers))
             .filter_map(
                 |(template, reader)| match (self.index.view(template).kind, reader) {
@@ -505,6 +531,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     _ => None,
                 },
             )
+            .filter(|&present| {
+                !valued.iter().any(|&b| std::ptr::eq(b, present))
+                    && std::iter::once(present.home)
+                        .chain(present.also.iter().copied())
+                        .all(holds)
+            })
             .collect()
     }
 

@@ -443,8 +443,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         // An absent function throws a TypeError at the call, as reading `call` from it does.
         if matches!(name, "call" | "apply") && self.types.is_function_set(obj_ty) {
             self.subscriptions.read(s.inst, Fact::MutatesCallOrApply);
-            if self.facts.mutates_call_or_apply && self.reaches_dynamic(s.inst, obj_ty) {
-                return self.eval_dynamic_function_method(s, call, object, obj_ty, name);
+            // Only dynamic code can define an own `call` or `apply`, since `Function.prototype`
+            // is frozen.
+            if self.facts.mutates_call_or_apply {
+                let functions: Vec<_> = self.types.func_members(&obj_ty).collect();
+                if (functions.into_iter()).fold(false, |dynamic, f| {
+                    self.is_dynamic(f.template, s.inst) | dynamic
+                }) {
+                    return self.eval_dynamic_function_method(s, call, object, obj_ty, name);
+                }
             }
             return self.eval_forwarded_call(s, call, object, obj_ty, name == "apply");
         }

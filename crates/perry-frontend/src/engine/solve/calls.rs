@@ -618,18 +618,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.facts.dynamic.contains(template.index())
     }
 
-    /// Whether a function in `functions` reaches dynamic code, the only place an own `call` or
-    /// `apply` can be defined on it, since `Function.prototype` is frozen.
-    pub(super) fn reaches_dynamic(&mut self, reader: InstanceId, functions: Ty) -> bool {
-        let mut dynamic = false;
-        for identity in self.types.func_members(&functions) {
-            self.subscriptions
-                .read(reader, Fact::Dynamic(identity.template));
-            dynamic |= self.facts.dynamic.contains(identity.template.index());
-        }
-        dynamic
-    }
-
     pub(super) fn is_constructor_escaped(&mut self, class: ClassId, reader: InstanceId) -> bool {
         let mut escaped = false;
         for ancestor in self.index.ancestry(class) {

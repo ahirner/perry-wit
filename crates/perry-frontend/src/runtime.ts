@@ -958,17 +958,6 @@ export function replaceAll(receiver: unknown, search: unknown, replacement: unkn
   return replaced(receiver, search, replacement, true);
 }
 
-/** String.prototype.match and search build a RegExp from a text pattern, which Perry does not. */
-export function match(receiver: unknown): unknown {
-  stringThis(receiver, "match");
-  throw new TypeError("String.prototype.match on a dynamic string is not supported");
-}
-
-export function search(receiver: unknown): unknown {
-  stringThis(receiver, "search");
-  throw new TypeError("String.prototype.search on a dynamic string is not supported");
-}
-
 export function stringToString(receiver: unknown): string {
   if (typeof receiver !== "string") {
     throw new TypeError("String.prototype.toString requires that 'this' be a String");

@@ -30,7 +30,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             (Key, [key]) => return self.property_key(ctx, *key).map(Some),
             (Data, [obj, key, value]) => self.define_member(ctx, *obj, *key, *value, None, true),
             (Accessor, [obj, key, get, set]) => {
-                if self.shapes.specialization.reads_function_name {
+                if self.shapes.specialization.flags.reads_function_name {
                     let get_prefix = self.i32(ctx, 1);
                     let set_prefix = self.i32(ctx, 2);
                     self.intrinsic_void(
@@ -51,7 +51,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.intrinsic(ctx, Intrinsic::JsonSetPrototype, vec![*obj, *proto]);
             }
             (InferName, [key, value]) => {
-                if self.shapes.specialization.reads_function_name {
+                if self.shapes.specialization.flags.reads_function_name {
                     let zero = self.i32(ctx, 0);
                     self.intrinsic_void(
                         ctx,

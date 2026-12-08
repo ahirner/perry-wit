@@ -841,10 +841,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_coerced(s, proto, Ty::DYNAMIC)
             }
             Expr::ObjectAssign { target, sources } => {
-                if !self.reads_enumerable_keys(s.inst) {
-                    self.facts.mutates_dynamic = true;
-                    self.demand_guest_runtime(s.inst, Runtime::Assign)?;
-                }
+                self.note_dynamic_mutation(s.inst);
+                self.demand_guest_runtime(s.inst, Runtime::Assign)?;
                 // The target is dynamic where the sources' keys are written.
                 self.note_element_write(Ty::DYNAMIC);
                 for expr in std::iter::once(target.as_ref()).chain(sources) {

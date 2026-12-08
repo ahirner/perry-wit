@@ -92,17 +92,24 @@ pub(super) struct ResolvedFacts {
     pub(super) self_nested_locs: BitSet,
     pub(super) escaping_env_templates: BitSet,
     pub(super) boxed_locals: BitSet,
-    pub(super) reads_function_name: bool,
-    pub(super) reads_function_length: bool,
-    pub(super) uses_global_this: bool,
-    pub(super) reads_prototype: bool,
-    /// Whether any reachable expression mutates, describes or tests the integrity of a dynamic
-    /// object, which tells a frozen object from an unfrozen one.
-    pub(super) observes_integrity: bool,
-    /// Whether an error can become a dynamic value, whose own properties dynamic code can change
-    /// and whose name its prototype holds.
-    pub(super) error_views: bool,
-    pub(super) reads_to_string_tag: bool,
+    pub(super) flags: ProgramFlags,
+}
+
+/// What reachable code observes of built-in objects and function metadata, program-wide.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ProgramFlags {
+    pub(crate) reads_function_name: bool,
+    pub(crate) reads_function_length: bool,
+    pub(crate) uses_global_this: bool,
+    /// Whether code can hold a built-in prototype ([Facts::reads_prototype]).
+    pub(crate) reads_prototype: bool,
+    /// Whether code mutates, describes or tests the integrity of a dynamic object, which tells a
+    /// frozen object from an unfrozen one.
+    pub(crate) observes_integrity: bool,
+    /// Whether an error can become a dynamic value ([perry_mir::mark_error_views]), whose own
+    /// properties dynamic code can change and whose name its prototype holds.
+    pub(crate) error_views: bool,
+    pub(crate) reads_to_string_tag: bool,
 }
 
 impl Facts {
@@ -241,15 +248,17 @@ impl Facts {
             self_nested_locs: self.self_nested,
             escaping_env_templates: self.escaping,
             boxed_locals: self.boxed_locals,
-            reads_function_name: self.reads_function_name,
-            reads_function_length: self.reads_function_length,
-            uses_global_this: self.uses_global_this,
-            reads_prototype: self.reads_prototype,
-            observes_integrity: self.mutates_dynamic
-                || self.shows_descriptors
-                || self.tests_integrity,
-            error_views: self.homes.intersects(Homes::of(&[Home::ErrorPrototype])),
-            reads_to_string_tag: self.reads_to_string_tag,
+            flags: ProgramFlags {
+                reads_function_name: self.reads_function_name,
+                reads_function_length: self.reads_function_length,
+                uses_global_this: self.uses_global_this,
+                reads_prototype: self.reads_prototype,
+                observes_integrity: self.mutates_dynamic
+                    || self.shows_descriptors
+                    || self.tests_integrity,
+                error_views: self.homes.intersects(Homes::of(&[Home::ErrorPrototype])),
+                reads_to_string_tag: self.reads_to_string_tag,
+            },
         }
     }
 }

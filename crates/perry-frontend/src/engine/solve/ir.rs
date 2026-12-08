@@ -439,15 +439,7 @@ pub(crate) struct Solved {
     pub(crate) dict_reads: BitSet,
     pub(crate) self_nested_locs: BitSet,
     pub(crate) sparse_writes: bool,
-    pub(crate) reads_function_name: bool,
-    pub(crate) reads_function_length: bool,
-    pub(crate) uses_global_this: bool,
-    /// Whether code can hold a built-in prototype ([super::Facts::reads_prototype]).
-    pub(crate) reads_prototype: bool,
-    /// Whether code mutates, describes or tests the integrity of a dynamic object.
-    pub(crate) observes_integrity: bool,
-    pub(crate) error_views: bool,
-    pub(crate) reads_to_string_tag: bool,
+    pub(crate) flags: super::ProgramFlags,
     /// The built-in members installed without their values ([super::BuiltinRead::Presence]).
     pub(crate) present_builtins: Vec<&'static super::Builtin>,
     /// The class methods installed without their values, as [Self::present_builtins] are.

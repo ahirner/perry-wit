@@ -180,7 +180,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let arms = &spec.instances.boxed;
         let mut lengths = Vec::with_capacity(arms.len());
-        let mut names = if spec.reads_function_name {
+        let mut names = if spec.flags.reads_function_name {
             Vec::with_capacity(arms.len())
         } else {
             Vec::new()
@@ -201,7 +201,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .count(),
             };
             lengths.push(length as u32);
-            if spec.reads_function_name {
+            if spec.flags.reads_function_name {
                 names.push(pliron::builtin::attributes::StringAttr::new(
                     view.js_name.to_string(),
                 ));
@@ -271,7 +271,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.store(ctx, slot, value);
         }
         let mut iter_protos = [false; 4];
-        let mut install_to_string_tags = spec.reads_to_string_tag;
+        let mut install_to_string_tags = spec.flags.reads_to_string_tag;
         let mut typed_array_tag_getter = None;
         let mut boxed = Vec::new();
         for (id, identity, builtin) in builtins {
