@@ -116,6 +116,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             return self.dynamic_value(ctx, pattern.input).map(Some);
         }
+        if let Some(class) = crate::engine::boundary::builtin_prototype(expr) {
+            let name = self.string(ctx, class);
+            return Ok(Some(self.intrinsic(
+                ctx,
+                Intrinsic::JsonBuiltinPrototype,
+                vec![name],
+            )));
+        }
         if let Some((object, key)) = hir_compat::member(expr) {
             if let (Expr::ClassRef(class), Some(property)) = (object, key.name())
                 && plans.expressions().static_field(object).is_some()

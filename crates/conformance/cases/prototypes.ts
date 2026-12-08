@@ -460,6 +460,11 @@ console.log("byte-subclass", pair instanceof Uint8Array, pair instanceof Bytes, 
   console.log("dynamic-methods", date.getUTCDay(), date.getUTCHours(), date.toISOString(), date.getTime(),
     date.valueOf(), JSON.stringify(date), bytes.slice(1).join(), bytes.fill(9, 2) === bytes, bytes.join(),
     bytes.length, caught, text.trimStart.length, text.padStart.length);
+  // A built-in constructor's `prototype` is the object its instances inherit from.
+  const typedPrototype: any = Uint8Array.prototype;
+  console.log("builtin-prototypes", typedPrototype === Object.getPrototypeOf(bytes), typedPrototype.constructor === Uint8Array,
+    Object.getPrototypeOf(typedPrototype) === Object.getPrototypeOf(Uint8Array).prototype, RangeError.prototype.name,
+    bytes.toBase64(), typedPrototype.constructor.fromBase64("AQI=").join());
 }
 {
   // A hole reads what the array's prototype chain holds at its index, in every reader.

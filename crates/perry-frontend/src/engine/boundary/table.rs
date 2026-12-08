@@ -343,6 +343,21 @@ pub(crate) fn global_parent(parent: &perry_hir::ir::Expr) -> Option<&'static Bui
     (BUILTINS.iter()).find(|row| row.home == Home::Global && row.key == BuiltinKey::Name(name))
 }
 
+/// The built-in class whose `prototype` `expr` reads from its global constructor: the object
+/// its instances inherit from, which the runtime holds under the class name.
+pub(crate) fn builtin_prototype(expr: &perry_hir::ir::Expr) -> Option<&'static str> {
+    let (object, crate::hir_compat::MemberKey::Named("prototype", _)) =
+        crate::hir_compat::member(expr)?
+    else {
+        return None;
+    };
+    let name = crate::hir_compat::global_name(object)?;
+    let row = BUILTINS
+        .iter()
+        .find(|row| row.is_global_constructor() && row.key.named(name))?;
+    (!Home::prototype(name).is_empty()).then(|| row.key.name())
+}
+
 /// Whether evaluating `expr` has no effect: a read of a built-in global binding, a data
 /// property, such as a bundler leaves of a declaration it removed.
 pub(crate) fn inert(expr: &perry_hir::ir::Expr) -> bool {

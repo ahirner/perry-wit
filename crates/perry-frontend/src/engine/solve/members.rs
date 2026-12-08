@@ -422,6 +422,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         property: &'h str,
         byte_offset: u32,
     ) -> Result<Ty> {
+        // A built-in constructor's `prototype` reaches the homes of its instances only.
+        if let Some(class) = crate::engine::boundary::builtin_prototype(site) {
+            self.facts.homes.insert(Homes::instance(class));
+            return Ok(Ty::DYNAMIC);
+        }
         if matches!(object, Expr::ClassRef(_))
             && self.index.expressions.static_field(object).is_some()
         {
