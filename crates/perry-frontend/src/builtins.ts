@@ -41,6 +41,7 @@ declare function json_iter_begin(iterator: unknown): unknown;
 declare function json_iter_advance(iterator: unknown, length: number): number;
 declare function json_iter_next(iterator: unknown, done: unknown): unknown;
 declare function json_collection_iter_next(iterator: unknown, done: unknown): unknown;
+declare function string_pad_start(text: string, length: number, fill: string): string;
 
 export function numberCall(...values: unknown[]): number { return values.length === 0 ? 0 : json_number_call(values[0]); }
 export function stringCall(...values: unknown[]): string { return values.length === 0 ? "" : String(values[0]); }
@@ -156,7 +157,10 @@ export function dateGetMilliseconds(this: unknown): number { return json_date(th
 export function dateGetTimezoneOffset(this: unknown): number { return json_date(this).getTimezoneOffset(); }
 
 /** The text a `String.prototype` method called on `receiver` works on. */
-function stringThis(receiver: unknown, name: string): string {
+function stringThis<T>(receiver: T, name: string): string {
+  if (typeof receiver === "string") {
+    return receiver;
+  }
   if (receiver === null || receiver === undefined) {
     throw new TypeError("String.prototype." + name + " called on null or undefined");
   }
@@ -178,7 +182,19 @@ export function charAt(this: unknown, position: unknown): string { return string
 export function charCodeAt(this: unknown, position: unknown): number { return stringThis(this, "charCodeAt").charCodeAt(position); }
 export function codePointAt(this: unknown, position: unknown): unknown { return stringThis(this, "codePointAt").codePointAt(position); }
 export function at(this: unknown, index: unknown): unknown { return stringThis(this, "at").at(index); }
-export function padStart(this: unknown, length: unknown, fill: unknown): string { return stringThis(this, "padStart").padStart(length, fill); }
+/** A numeric argument converted with ToNumber, `absent` when undefined. */
+function numberOr<T>(value: T, absent: number): number {
+  return typeof value === "number" ? value : value === undefined ? absent : toNumber(value);
+}
+
+/** A text argument converted with ToString, `absent` when undefined. */
+function textOr<T>(value: T, absent: string): string {
+  return typeof value === "string" ? value : value === undefined ? absent : text(value, []);
+}
+
+export function padStart<L, F>(this: unknown, length?: L, fill?: F): string {
+  return string_pad_start(stringThis(this, "padStart"), numberOr(length, 0), textOr(fill, " "));
+}
 export function padEnd(this: unknown, length: unknown, fill: unknown): string { return stringThis(this, "padEnd").padEnd(length, fill); }
 export function stringSlice(this: unknown, start: unknown, end: unknown): string { return stringThis(this, "slice").slice(start, end); }
 export function substring(this: unknown, start: unknown, end: unknown): string { return stringThis(this, "substring").substring(start, end); }

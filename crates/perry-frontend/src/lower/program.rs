@@ -19,6 +19,8 @@ pub(super) struct ParamSig<'s> {
     pub(super) position: usize,
     pub(super) origin: Parameter<'s>,
     pub(super) is_never: bool,
+    /// Every call passes `undefined`, so the parameter holds it as a constant.
+    pub(super) is_undefined: bool,
     pub(super) binding: BindingType,
     pub(super) base: BindingType,
 }
@@ -65,6 +67,7 @@ impl<'s> ParamSig<'s> {
             binding,
             base: binding,
             is_never,
+            is_undefined: false,
         })
     }
 }
@@ -334,6 +337,7 @@ pub(crate) fn build_module<'r>(
                     Parameter::Source(function.id, param)
                 },
                 is_never,
+                is_undefined: incoming == Some(crate::engine::types::Ty::VOID),
                 binding: BindingType { carrier, ..base },
                 base,
             });

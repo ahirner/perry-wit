@@ -276,6 +276,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 } else {
                     param.binding
                 };
+                let value = if param.is_undefined {
+                    self.emit_value(UndefinedOp::with_type(ctx, value.get_type(ctx)), ctx)
+                } else {
+                    value
+                };
                 return self.bind_parameter(ctx, source, Some(value), binding, param.is_never);
             }
             program::Parameter::ClassEnvironment(id) => {

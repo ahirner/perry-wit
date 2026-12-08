@@ -86,6 +86,63 @@ impl<'h, 'a> Solver<'h, 'a> {
             })
     }
 
+    /// The `builtins.ts` function that a value of type `receiver` calls as its method `name`.
+    pub(super) fn member_function(&self, receiver: Ty, name: &str) -> Result<Option<TemplateId>> {
+        let homes = self.direct_homes(self.types.kind(receiver));
+        let named = |key: BuiltinKey| matches!(key, BuiltinKey::Name(key) if key == name);
+        let function = self.index.builtins().find_map(|template| {
+            match self.index.view(template).kind {
+                TemplateKind::Builtin(Builtin {
+                    home,
+                    also,
+                    key,
+                    alias,
+                    action: BoxedBuiltin::Script(function),
+                    ..
+                }) if (Homes::of(&[*home]).intersects(homes) || Homes::of(also).intersects(homes))
+                    && (named(*key) || alias.iter().copied().any(named)) =>
+                {
+                    Some(*function)
+                }
+                _ => None,
+            }
+        });
+        function
+            .filter(|&function| function == "padStart")
+            .map(|function| self.runtime_template(function))
+            .transpose()
+    }
+
+    /// A call of the `builtins.ts` function `template` as a method of a value of type
+    /// `receiver`, specialized to the receiver and argument types as a source call is.
+    pub(super) fn member_call(
+        &mut self,
+        inst_id: InstanceId,
+        call: SourceCall<'h>,
+        template: TemplateId,
+        receiver: Ty,
+        inputs: &[Ty],
+    ) -> Result<Ty> {
+        if inputs.contains(&Ty::BOTTOM) {
+            return Ok(Ty::BOTTOM);
+        }
+        let view = self.index.view(template);
+        // An argument the call omits is undefined.
+        let mut inputs = view.accepted_inputs(inputs).to_vec();
+        if inputs.len() < view.fixed_params() {
+            inputs.resize(view.fixed_params(), Ty::VOID);
+        }
+        let target = self.request_instance(
+            InstanceReq::new(template, &inputs, Some(inst_id))
+                .receiver(Some(Receiver::Object(self.types.widened(receiver))))
+                .at(call.offset),
+        )?;
+        let call_target = FunctionTarget::Direct(target).call(true);
+        self.record_site(inst_id, call.site, SiteResolution::Call(call_target));
+        let return_loc = self.instances[target].return_loc;
+        Ok(self.read_loc(return_loc, inst_id))
+    }
+
     pub(super) fn class_call(
         &mut self,
         inst_id: InstanceId,

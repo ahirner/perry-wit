@@ -477,6 +477,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return Ok(Ty::NUMBER);
         }
+        if let Some(args) = call.args.plain()
+            && let Some(template) = self.member_function(stripped, name)?
+        {
+            let arg_tys = self.eval_args(s, args)?;
+            return self.member_call(s.inst, call, template, stripped, &arg_tys);
+        }
         let builtin = call
             .args
             .plain()
