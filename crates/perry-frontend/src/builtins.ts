@@ -15,8 +15,24 @@ declare function json_is_safe_integer(value: unknown): boolean;
 declare function json_is_error(value: unknown): boolean;
 declare function json_is_array(value: unknown): boolean;
 declare function json_is_constructor(value: unknown): boolean;
-declare function json_bytes_subarray(bytes: unknown, args: unknown[]): unknown;
-declare function json_bytes_set(bytes: unknown, args: unknown[]): unknown;
+declare function bytes_length(bytes: Uint8Array): number;
+declare function bytes_offset(bytes: Uint8Array): number;
+declare function bytes_buffer(bytes: Uint8Array): ArrayBuffer;
+declare function bytes_slice(bytes: Uint8Array, start: number, end: number): Uint8Array;
+declare function bytes_subarray(bytes: Uint8Array, start: number, end: number): Uint8Array;
+declare function bytes_fill(bytes: Uint8Array, value: number, start: number, end: number): void;
+declare function bytes_set_from(bytes: Uint8Array, source: Uint8Array, offset: number): void;
+declare function bytes_to_base64(bytes: Uint8Array, url: boolean, omitPadding: boolean): string;
+declare function bytes_from_base64(text: string, url: boolean, tail: string): Uint8Array;
+declare function bytes_set_from_base64(bytes: Uint8Array, text: string, url: boolean, tail: string, counts: number[]): void;
+declare function buffer_length(buffer: ArrayBuffer): number;
+declare function data_view_buffer(view: DataView): ArrayBuffer;
+declare function data_view_offset(view: DataView): number;
+declare function data_view_length(view: DataView): number;
+declare function data_view_get_i32(view: DataView, offset: number, little: boolean): number;
+declare function data_view_get_u32(view: DataView, offset: number, little: boolean): number;
+declare function data_view_set_u32(view: DataView, offset: number, value: number, little: boolean): void;
+declare function data_view_set_f64(view: DataView, offset: number, value: number, little: boolean): void;
 declare function json_bytes_to_string_tag(value: unknown): unknown;
 declare function json_array_join(array: unknown, separator: unknown): string;
 declare function json_array_push(array: unknown, items: unknown[]): number;
@@ -46,6 +62,7 @@ declare function json_iter_begin(iterator: unknown): unknown;
 declare function json_iter_advance(iterator: unknown, length: number): number;
 declare function json_iter_next(iterator: unknown, done: unknown): unknown;
 declare function json_collection_iter_next(iterator: unknown, done: unknown): unknown;
+declare function string_from_code_point(point: number): string;
 declare function string_char_at(text: string, index: number): string;
 declare function string_char_code_at(text: string, index: number): number;
 declare function string_code_point_at(text: string, index: number): number | undefined;
@@ -112,15 +129,18 @@ export function keys(object: unknown): any { return Object.keys(object); }
 export function entries(object: unknown): any { return Object.entries(object); }
 export function values(object: unknown): any { return Object.values(object); }
 
-/** String.fromCodePoint of `points`, each converted with ToNumber and checked. */
-export function fromCodePoint(...points: unknown[]): string {
+/**
+ * String.fromCodePoint of `points`, each converted with ToNumber and checked. A surrogate code
+ * point throws, since Perry strings hold Unicode scalars.
+ */
+export function fromCodePoint<T>(...points: T[]): string {
   let result = "";
   for (let i = 0; i < points.length; i++) {
     const point = toNumber(points[i]);
     if (!Number.isInteger(point) || point < 0 || point > 0x10ffff) {
       throw new RangeError("Invalid code point " + point);
     }
-    result += String.fromCodePoint(point);
+    result += string_from_code_point(point);
   }
   return result;
 }
@@ -139,35 +159,156 @@ export function stringIteratorNext(this: unknown): unknown { return json_iter_ne
 export function collectionIteratorNext(this: unknown): unknown { return json_collection_iter_next(this, "done"); }
 
 /** The byte view a `%TypedArray%.prototype` method is called on, which Node's error names as `name`. */
-function bytesThis(receiver: unknown, name?: string): Uint8Array {
-  const bytes = asUint8Array(receiver);
-  if (bytes === undefined) {
-    const incompatible = "Method " + name + " called on incompatible receiver " + shown(receiver);
-    throw new TypeError(name === undefined ? "this is not a typed array." : incompatible);
+function bytesThis<T>(receiver: T, name?: string): Uint8Array {
+  if (isUint8Array(receiver)) {
+    return receiver;
+  }
+  const incompatible = "Method " + name + " called on incompatible receiver " + shown(receiver);
+  throw new TypeError(name === undefined ? "this is not a typed array." : incompatible);
+}
+
+export function bytesBuffer(this: unknown): ArrayBuffer { return bytes_buffer(bytesThis(this, "get %TypedArray%.prototype.buffer")); }
+export function bytesByteOffset(this: unknown): number { return bytes_offset(bytesThis(this, "get TypedArray.prototype.byteOffset")); }
+export function bytesByteLength(this: unknown): number { return bytes_length(bytesThis(this, "get TypedArray.prototype.byteLength")); }
+export function bytesLength(this: unknown): number { return bytes_length(bytesThis(this, "get TypedArray.prototype.length")); }
+export function bytesSlice<S, E>(this: unknown, start: S, end: E): Uint8Array {
+  const bytes = bytesThis(this, "%TypedArray%.prototype.slice");
+  return bytes_slice(bytes, numberOr(start, 0), numberOr(end, Infinity));
+}
+export function bytesFill<V, S, E>(this: unknown, value: V, start: S, end: E): Uint8Array {
+  const bytes = bytesThis(this);
+  bytes_fill(bytes, toNumber(value), numberOr(start, 0), numberOr(end, Infinity));
+  return bytes;
+}
+export function bytesSubarray<S, E>(this: unknown, start: S, end: E): Uint8Array {
+  const bytes = bytesThis(this, "%TypedArray%.prototype.subarray");
+  return bytes_subarray(bytes, numberOr(start, 0), numberOr(end, Infinity));
+}
+export function bytesSet<S, O>(this: unknown, source: S, offset: O): void {
+  const bytes = bytesThis(this);
+  const at = numberOr(offset, 0);
+  if (isUint8Array(source)) {
+    bytes_set_from(bytes, source, at);
+  } else {
+    bytes_set_from(bytes, arrayLikeBytes(source), at);
+  }
+}
+
+/** The elements of the array-like `source`, converted as byte view elements. */
+function arrayLikeBytes<T>(source: T): Uint8Array {
+  if (source === null || source === undefined) {
+    throw new TypeError("Cannot convert undefined or null to object");
+  }
+  const length = lengthOf(source);
+  const bytes = new Uint8Array(length);
+  for (let i = 0; i < length; i++) {
+    bytes[i] = toNumber(source[i]);
   }
   return bytes;
 }
-
-export function bytesBuffer(this: unknown): ArrayBuffer { return bytesThis(this, "get %TypedArray%.prototype.buffer").buffer; }
-export function bytesByteOffset(this: unknown): number { return bytesThis(this, "get TypedArray.prototype.byteOffset").byteOffset; }
-export function bytesByteLength(this: unknown): number { return bytesThis(this, "get TypedArray.prototype.byteLength").length; }
-export function bytesLength(this: unknown): number { return bytesThis(this, "get TypedArray.prototype.length").length; }
-export function bytesSlice(this: unknown, start: unknown, end: unknown): unknown { return bytesThis(this, "%TypedArray%.prototype.slice").slice(start, end); }
-export function bytesFill(this: unknown, value: unknown, start: unknown, end: unknown): unknown { bytesThis(this).fill(value, start, end); return this; }
-export function bytesSubarray(this: unknown, ...args: unknown[]): unknown { bytesThis(this, "%TypedArray%.prototype.subarray"); return json_bytes_subarray(this, args); }
-export function bytesSet(this: unknown, ...args: unknown[]): unknown { return json_bytes_set(this, args); }
-export function bytesJoin(this: unknown, separator: unknown): string { return json_array_join(bytesThis(this, "%TypedArray%.prototype.join"), separator); }
+export function bytesJoin<S>(this: unknown, separator: S): string { return json_array_join(bytesThis(this, "%TypedArray%.prototype.join"), separator); }
 export function bytesToStringTag(this: unknown): unknown { return json_bytes_to_string_tag(this); }
 
+/** The options object of a base64 method, which only `undefined` omits. */
+function base64Options<T>(options: T): unknown {
+  if (options !== undefined && !isObject(options)) {
+    throw new TypeError("invalid_argument");
+  }
+  return options;
+}
+
+/** Whether the `alphabet` of base64 `options` selects base64url. */
+function base64Url(options: unknown): boolean {
+  const alphabet = options === undefined ? undefined : (options as any).alphabet;
+  if (alphabet === undefined || alphabet === "base64") {
+    return false;
+  }
+  if (alphabet !== "base64url") {
+    throw new TypeError("invalid option " + String(alphabet));
+  }
+  return true;
+}
+
+/** The `lastChunkHandling` of base64 `options`. */
+function base64Tail(options: unknown): string {
+  const tail = options === undefined ? undefined : (options as any).lastChunkHandling;
+  if (tail === undefined) {
+    return "loose";
+  }
+  if (tail !== "loose" && tail !== "strict" && tail !== "stop-before-partial") {
+    throw new TypeError("invalid option " + String(tail));
+  }
+  return tail;
+}
+
+/** The text a base64 decoder reads, which must be a string. */
+function base64Input<T>(text: T): string {
+  if (typeof text !== "string") {
+    throw new TypeError("input argument must be a string");
+  }
+  return text;
+}
+
+export function bytesToBase64<O>(this: unknown, options: O): string {
+  const bytes = bytesThis(this, "Uint8Array.prototype.toBase64");
+  const settings = base64Options(options);
+  const url = base64Url(settings);
+  const omitPadding = settings === undefined ? false : !!(settings as any).omitPadding;
+  return bytes_to_base64(bytes, url, omitPadding);
+}
+
+export function bytesFromBase64<T, O>(text: T, options: O): Uint8Array {
+  const input = base64Input(text);
+  const settings = base64Options(options);
+  const url = base64Url(settings);
+  return bytes_from_base64(input, url, base64Tail(settings));
+}
+
+export function bytesSetFromBase64<T, O>(this: unknown, text: T, options: O): { read: number; written: number } {
+  const bytes = bytesThis(this, "Uint8Array.prototype.setFromBase64");
+  const input = base64Input(text);
+  const settings = base64Options(options);
+  const url = base64Url(settings);
+  const counts = [0, 0];
+  bytes_set_from_base64(bytes, input, url, base64Tail(settings), counts);
+  return { read: counts[0], written: counts[1] };
+}
+
 /** The buffer `ArrayBuffer.prototype.byteLength` reads. */
-function bufferThis(receiver: unknown): ArrayBuffer {
+function bufferThis<T>(receiver: T): ArrayBuffer {
   if (!(receiver instanceof ArrayBuffer)) {
     throw new TypeError("Method get ArrayBuffer.prototype.byteLength called on incompatible receiver " + shown(receiver));
   }
   return receiver;
 }
 
-export function bufferByteLength(this: unknown): number { return bufferThis(this).byteLength; }
+export function bufferByteLength(this: unknown): number { return buffer_length(bufferThis(this)); }
+
+/** The view a `DataView.prototype` member `name` is called on. */
+function viewThis<T>(receiver: T, name: string): DataView {
+  if (!(receiver instanceof DataView)) {
+    throw new TypeError("Method " + name + " called on incompatible receiver " + shown(receiver));
+  }
+  return receiver;
+}
+
+export function viewBuffer(this: unknown): ArrayBuffer { return data_view_buffer(viewThis(this, "get DataView.prototype.buffer")); }
+export function viewByteLength(this: unknown): number { return data_view_length(viewThis(this, "get DataView.prototype.byteLength")); }
+export function viewByteOffset(this: unknown): number { return data_view_offset(viewThis(this, "get DataView.prototype.byteOffset")); }
+export function viewGetInt32<O, L>(this: unknown, offset: O, little: L): number {
+  return data_view_get_i32(viewThis(this, "DataView.prototype.getInt32"), numberOr(offset, 0), !!little);
+}
+export function viewGetUint32<O, L>(this: unknown, offset: O, little: L): number {
+  return data_view_get_u32(viewThis(this, "DataView.prototype.getUint32"), numberOr(offset, 0), !!little);
+}
+export function viewSetUint32<O, V, L>(this: unknown, offset: O, value: V, little: L): void {
+  const view = viewThis(this, "DataView.prototype.setUint32");
+  data_view_set_u32(view, numberOr(offset, 0), toNumber(value), !!little);
+}
+export function viewSetFloat64<O, V, L>(this: unknown, offset: O, value: V, little: L): void {
+  const view = viewThis(this, "DataView.prototype.setFloat64");
+  data_view_set_f64(view, numberOr(offset, 0), toNumber(value), !!little);
+}
 
 /** The date a `Date.prototype` method is called on. */
 function dateThis<T>(receiver: T): Date {

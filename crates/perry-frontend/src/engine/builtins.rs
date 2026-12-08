@@ -490,7 +490,6 @@ pub(crate) fn hir_intrinsic<'h>(
         Expr::NumberIsSafeInteger(v) => JsonIsSafeInteger(json(v));
         Expr::MathRandom => MathRandom();
         Expr::DateNow => DateNow();
-        Expr::StringFromCodePoint(v) => StringFromCodePoint(Number(v));
         Expr::DateParse(v) => DateParse(string(v));
         Expr::Atob(v) => Atob(Display(v));
         Expr::Btoa(v) => Btoa(Display(v));

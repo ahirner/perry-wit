@@ -118,7 +118,7 @@ function toNumber<T>(value: T): number {
 }
 
 /** LengthOfArrayLike of `value`: its `length` as an integer, 0 if not positive. */
-function lengthOf(value: unknown): number {
+function lengthOf<T>(value: T): number {
   const length = Math.trunc(toNumber(value.length));
   return length > 0 ? length : 0;
 }

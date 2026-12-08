@@ -137,23 +137,41 @@ pub(crate) enum Home {
     MapPrototype,
     SetPrototype,
     DatePrototype,
+    Uint8ArrayPrototype,
     TypedArrayPrototype,
     ArrayBufferPrototype,
+    DataViewPrototype,
     ErrorPrototype,
 }
 
 impl Home {
-    /// The prototype that holds the methods of an instance of the built-in class `name`.
-    pub(crate) fn prototype(name: &str) -> Option<Self> {
-        Some(match name {
-            "Date" => Self::DatePrototype,
-            "Map" => Self::MapPrototype,
-            "Set" => Self::SetPrototype,
-            "Uint8Array" | "%TypedArray%" => Self::TypedArrayPrototype,
-            "ArrayBuffer" => Self::ArrayBufferPrototype,
-            name if NATIVE_ERRORS.contains(&name) => Self::ErrorPrototype,
-            _ => return None,
-        })
+    /// The built-in prototypes that an instance of the built-in class `name` inherits methods
+    /// from, nearest first.
+    pub(crate) fn prototype(name: &str) -> &'static [Self] {
+        match name {
+            "Date" => &[Self::DatePrototype],
+            "Map" => &[Self::MapPrototype],
+            "Set" => &[Self::SetPrototype],
+            "Uint8Array" => &[Self::Uint8ArrayPrototype, Self::TypedArrayPrototype],
+            "%TypedArray%" => &[Self::TypedArrayPrototype],
+            "ArrayBuffer" => &[Self::ArrayBufferPrototype],
+            "DataView" => &[Self::DataViewPrototype],
+            name if NATIVE_ERRORS.contains(&name) => &[Self::ErrorPrototype],
+            _ => &[],
+        }
+    }
+
+    /// The homes of the statics of the global constructor `name`, its own first.
+    pub(crate) fn statics(name: &str) -> &'static [Self] {
+        match name {
+            "Number" => &[Self::NumberConstructor],
+            "Object" => &[Self::ObjectConstructor],
+            "Array" => &[Self::ArrayConstructor],
+            "String" => &[Self::StringConstructor],
+            "Uint8Array" => &[Self::Uint8ArrayConstructor, Self::TypedArrayConstructor],
+            name if NATIVE_ERRORS.contains(&name) => &[Self::ErrorConstructor],
+            _ => &[],
+        }
     }
 
     /// The global constructor whose own properties this home holds.
@@ -194,8 +212,10 @@ impl Home {
             Self::MapPrototype => "Map.prototype",
             Self::SetPrototype => "Set.prototype",
             Self::DatePrototype => "Date.prototype",
+            Self::Uint8ArrayPrototype => "Uint8Array.prototype",
             Self::TypedArrayPrototype => "%TypedArray%.prototype",
             Self::ArrayBufferPrototype => "ArrayBuffer.prototype",
+            Self::DataViewPrototype => "DataView.prototype",
             Self::ErrorPrototype => "Error.prototype",
         }
     }
@@ -220,11 +240,11 @@ impl Homes {
         self.0 & other.0 != 0
     }
 
-    /// The homes that an instance of the built-in class `name` reaches: its prototype, and for
+    /// The homes that an instance of the built-in class `name` reaches: its prototypes, and for
     /// a byte view that of its `buffer`, an `ArrayBuffer`.
     pub(crate) fn instance(name: &str) -> Self {
-        let mut homes = Self::of(Home::prototype(name).as_slice());
-        if Home::prototype(name) == Some(Home::TypedArrayPrototype) {
+        let mut homes = Self::of(Home::prototype(name));
+        if matches!(name, "Uint8Array" | "DataView") {
             homes.insert(Self::of(&[Home::ArrayBufferPrototype]));
         }
         homes
@@ -244,16 +264,7 @@ impl Homes {
     /// The homes that the global binding `name` reaches as a function: `Function.prototype` and
     /// `Object.prototype`, and the statics of a constructor and of the one it inherits from.
     pub(crate) fn constructor(name: &str) -> Self {
-        let own: &[Home] = match name {
-            "Number" => &[Home::NumberConstructor],
-            "Object" => &[Home::ObjectConstructor],
-            "Array" => &[Home::ArrayConstructor],
-            "String" => &[Home::StringConstructor],
-            "Uint8Array" => &[Home::Uint8ArrayConstructor, Home::TypedArrayConstructor],
-            name if NATIVE_ERRORS.contains(&name) => &[Home::ErrorConstructor],
-            _ => &[],
-        };
-        let mut homes = Self::of(own);
+        let mut homes = Self::of(Home::statics(name));
         homes.insert(Self::of(&[Home::FunctionPrototype, Home::ObjectPrototype]));
         homes
     }
@@ -336,7 +347,7 @@ pub(crate) fn global_parent(parent: &perry_hir::ir::Expr) -> Option<&'static Bui
 /// property, such as a bundler leaves of a declaration it removed.
 pub(crate) fn inert(expr: &perry_hir::ir::Expr) -> bool {
     crate::hir_compat::global_name(expr)
-        .is_some_and(|name| global_property(name) || Home::prototype(name).is_some())
+        .is_some_and(|name| global_property(name) || !Home::prototype(name).is_empty())
 }
 
 /// Whether the global object holds a built-in function under `name`.
@@ -345,6 +356,29 @@ pub(crate) fn global_property(name: &str) -> bool {
     BUILTINS
         .iter()
         .any(|row| row.homes().intersects(global) && row.key.named(name))
+}
+
+/// The `builtins.ts` function of the member `key` of the first of `homes` that holds one.
+pub(crate) fn script_member(homes: &[Home], key: BuiltinKey) -> Option<&'static str> {
+    homes.iter().find_map(|&home| {
+        BUILTINS.iter().find_map(|row| match row.action {
+            Script(function)
+                if (row.home == home || row.also.contains(&home)) && row.matches(&|k| k == key) =>
+            {
+                Some(function)
+            }
+            _ => None,
+        })
+    })
+}
+
+/// The `builtins.ts` function that a typed call of the static `name` of the global constructor
+/// `class` runs. The statics of the other constructors take their arguments boxed, so a typed
+/// call keeps its native lowering.
+pub(crate) fn static_function(class: &str, name: &str) -> Option<&'static str> {
+    matches!(class, "Uint8Array" | "String")
+        .then(|| script_member(Home::statics(class), Name(name)))
+        .flatten()
 }
 
 /// Whether a `builtins.ts` row of a prototype implements the method `name`.
@@ -411,11 +445,13 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     StringConstructor, Name("fromCodePoint"), 1, false, Script("fromCodePoint");
     StringConstructor, Name("raw"), 1, false, Throws("String.raw is not supported");
     Uint8ArrayConstructor, Name("BYTES_PER_ELEMENT"), 0, false, Data(Constant::BytesPerElement);
-    Uint8ArrayConstructor, Name("fromBase64"), 1, false, Throws("Uint8Array.fromBase64 is not supported");
+    Uint8ArrayConstructor, Name("fromBase64"), 1, false, Script("bytesFromBase64");
     Uint8ArrayConstructor, Name("fromHex"), 1, false, Throws("Uint8Array.fromHex is not supported");
     TypedArrayConstructor, Name("of"), 0, false, Script("typedArrayOfCall");
     TypedArrayConstructor, Name("from"), 1, false, Script("typedArrayFromCall");
     TypedArrayConstructor, SymbolGetter("species"), 0, false, Script("receiverOf");
+    Uint8ArrayPrototype, Name("toBase64"), 0, false, Script("bytesToBase64");
+    Uint8ArrayPrototype, Name("setFromBase64"), 1, false, Script("bytesSetFromBase64");
     TypedArrayPrototype, Getter("buffer"), 0, false, Script("bytesBuffer");
     TypedArrayPrototype, Getter("byteOffset"), 0, false, Script("bytesByteOffset");
     TypedArrayPrototype, Getter("byteLength"), 0, false, Script("bytesByteLength");
@@ -430,6 +466,13 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     TypedArrayPrototype, Name("entries"), 0, false, BoxedBuiltin::BytesIterator(2);
     TypedArrayPrototype, SymbolGetter("toStringTag"), 0, false, Script("bytesToStringTag");
     ArrayBufferPrototype, Getter("byteLength"), 0, false, Script("bufferByteLength");
+    DataViewPrototype, Getter("buffer"), 0, false, Script("viewBuffer");
+    DataViewPrototype, Getter("byteLength"), 0, false, Script("viewByteLength");
+    DataViewPrototype, Getter("byteOffset"), 0, false, Script("viewByteOffset");
+    DataViewPrototype, Name("getInt32"), 1, false, Script("viewGetInt32");
+    DataViewPrototype, Name("getUint32"), 1, false, Script("viewGetUint32");
+    DataViewPrototype, Name("setUint32"), 2, false, Script("viewSetUint32");
+    DataViewPrototype, Name("setFloat64"), 2, false, Script("viewSetFloat64");
     DatePrototype, Name("toJSON"), 1, false, Script("dateToJSON");
     DatePrototype, Name("valueOf"), 0, false, Script("dateGetTime");
     DatePrototype, Name("getTime"), 0, false, Script("dateGetTime");

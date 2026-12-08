@@ -774,13 +774,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(builtins::leaf_expr_type(self.ctx, self.types, expr));
                 }
                 let arg_tys = self.eval_args(s, args)?;
-                if hir_compat::is_bytes_from_base64(expr) {
-                    let (index, _) = crate::methods::Base64::Decode.options();
-                    if let Some((option, &ty)) = args.iter().zip(&arg_tys).nth(index) {
-                        self.record_coercion(s.inst, option, ty, Ty::DYNAMIC);
-                    }
-                    return Ok(self.types.named(self.ctx, "Uint8Array"));
-                }
                 if hir_compat::is_response_json(expr) {
                     if let Some(&init_ty) = arg_tys.get(1) {
                         self.demand_response_init_hooks(s.inst, init_ty)?;

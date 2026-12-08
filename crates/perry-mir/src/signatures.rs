@@ -126,9 +126,6 @@ type_kinds! {
     Readable = ReadableType::get(ctx).into();
     Reader = ReaderType::get(ctx).into(),
         accepts ty == Ty::Reader.get(ctx) || ty == Ty::ByobReader.get(ctx);
-    ReadWritten = crate::RecordType::get(ctx, pliron::ident!("perry_read_written"),
-        Some(["read", "written"].map(|name| (name.to_owned(), Ty::Number.get(ctx))).into()))
-        .expect("fixed read and written record").into();
     ReadResult = ReadResultType::get(ctx).into();
     PromiseReadResult = PromiseType::get(ctx, Ty::ReadResult.get(ctx)).into();
     Incoming = IncomingType::get(ctx).into();

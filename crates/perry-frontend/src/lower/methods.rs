@@ -7,7 +7,7 @@ use perry_mir::DatePart;
 
 mod intrinsic;
 use intrinsic::{
-    Argument::{Constant, Dynamic, Missing, Number, Text, Truthy},
+    Argument::{Constant, Dynamic, Missing, Number, Text},
     IntrinsicCall, Return,
 };
 
@@ -287,32 +287,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.call_intrinsic(ctx, Intrinsic::NumberToStringRadix, vec![number, radix])
             }
         })
-    }
-
-    fn bytes_set(
-        &mut self,
-        ctx: &mut Context,
-        bytes: Value,
-        args: &'s [Expr],
-    ) -> Result<Option<Value>> {
-        let source = args
-            .first()
-            .ok_or_else(|| Diagnostic::new(codes::TYPE_MISMATCH, "set needs a source"))?;
-        let source = self.defined_operand(ctx, source)?;
-        let source = match kind(ctx, source)? {
-            Kind::Bytes => source,
-            Kind::Array => self.intrinsic(ctx, Intrinsic::BytesFromArray, vec![source]),
-            _ => bail_diag!(
-                codes::TYPE_MISMATCH,
-                "Uint8Array.set needs a Uint8Array or number[] source"
-            ),
-        };
-        let offset = self.number_or(ctx, args.get(1), 0.0)?;
-        for arg in args.iter().skip(2) {
-            self.expression(ctx, arg)?;
-        }
-        self.intrinsic_void(ctx, Intrinsic::BytesSetFrom, vec![bytes, source, offset]);
-        Ok(None)
     }
 
     fn plain_date_equals(

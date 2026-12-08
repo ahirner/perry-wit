@@ -10,10 +10,7 @@ pub(super) enum Builtin {
 
 impl Builtin {
     fn takes_json(self, position: usize) -> bool {
-        use crate::methods::Base64;
         match self {
-            Self::Method(Method::BytesToBase64) => position == Base64::Encode.options().0,
-            Self::Method(Method::BytesSetFromBase64) => position == Base64::Decode.options().0,
             Self::Method(method) => method
                 .intrinsic()
                 .is_some_and(|op| op.takes_json(position + 1)),
@@ -478,11 +475,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::NUMBER);
         }
         if let Some(args) = call.args.plain()
-            && self.member_function(stripped, name, &[])?.is_some()
+            && self
+                .member_function(stripped, BuiltinKey::Name(name), &[])?
+                .is_some()
         {
             let arg_tys = self.eval_args(s, args)?;
-            if let Some(template) = self.member_function(stripped, name, &arg_tys)? {
-                return self.member_call(s.inst, call, template, stripped, &arg_tys);
+            if let Some(template) =
+                self.member_function(stripped, BuiltinKey::Name(name), &arg_tys)?
+            {
+                return self.member_call(s.inst, call, template, Some(stripped), &arg_tys);
             }
         }
         let builtin = call

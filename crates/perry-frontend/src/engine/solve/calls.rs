@@ -86,25 +86,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             })
     }
 
-    /// The `builtins.ts` function that a call of the method `name` on a value of type
-    /// `receiver` with arguments of types `inputs` runs: the row of the receiver's prototype,
-    /// or one that the prototype shares. A method the registry still has a row for keeps it,
-    /// and so does a `String` method with a regex or function argument.
+    /// The `builtins.ts` function of the member `key` of a value of type `receiver`, called
+    /// with arguments of types `inputs`: the row of the nearest built-in prototype that holds
+    /// one. A method the registry still has a row for keeps it, and so does a `String` method
+    /// with a regex or function argument.
     pub(super) fn member_function(
         &self,
         receiver: Ty,
-        name: &str,
+        key: BuiltinKey,
         inputs: &[Ty],
     ) -> Result<Option<TemplateId>> {
-        let home = match self.types.kind(receiver) {
-            TyKind::String | TyKind::Literal(_) => Home::StringPrototype,
-            kind => match kind
+        let homes = match self.types.kind(receiver) {
+            TyKind::String | TyKind::Literal(_) => &[Home::StringPrototype],
+            kind => kind
                 .nominal()
-                .and_then(|(name, _)| Home::prototype(name.get(self.ctx)))
-            {
-                Some(home) => home,
-                None => return Ok(None),
-            },
+                .map_or(&[][..], |(name, _)| Home::prototype(name.get(self.ctx))),
         };
         let pattern = || {
             inputs.iter().any(|&ty| {
@@ -114,44 +110,23 @@ impl<'h, 'a> Solver<'h, 'a> {
             })
         };
         let registry = builtins::receiver_of(self.ctx, self.decls, self.types, receiver)
-            .and_then(|family| crate::methods::Method::lookup(family, name));
-        if registry.is_some() && (home != Home::StringPrototype || pattern()) {
+            .and_then(|family| crate::methods::Method::lookup(family, key.name()));
+        if registry.is_some() && (homes != [Home::StringPrototype] || pattern()) {
             return Ok(None);
         }
-        let homes = Homes::of(&[home]);
-        let named = |key: BuiltinKey| matches!(key, BuiltinKey::Name(key) if key == name);
-        let function =
-            self.index
-                .builtins()
-                .find_map(|template| match self.index.view(template).kind {
-                    TemplateKind::Builtin(Builtin {
-                        home,
-                        also,
-                        key,
-                        alias,
-                        action: BoxedBuiltin::Script(function),
-                        ..
-                    }) if (Homes::of(&[*home]).intersects(homes)
-                        || Homes::of(also).intersects(homes))
-                        && (named(*key) || alias.iter().copied().any(named)) =>
-                    {
-                        Some(*function)
-                    }
-                    _ => None,
-                });
-        function
+        (crate::engine::boundary::script_member(homes, key))
             .map(|function| self.runtime_template(function))
             .transpose()
     }
 
-    /// A call of the `builtins.ts` function `template` as a method of a value of type
-    /// `receiver`, specialized to the receiver and argument types as a source call is.
+    /// A call of the `builtins.ts` function `template`, as a method of a value of type
+    /// `receiver` if any, specialized to the receiver and argument types as a source call is.
     pub(super) fn member_call(
         &mut self,
         inst_id: InstanceId,
         call: SourceCall<'h>,
         template: TemplateId,
-        receiver: Ty,
+        receiver: Option<Ty>,
         inputs: &[Ty],
     ) -> Result<Ty> {
         if inputs.contains(&Ty::BOTTOM) {
@@ -165,10 +140,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let target = self.request_instance(
             InstanceReq::new(template, &inputs, Some(inst_id))
-                .receiver(Some(Receiver::Object(self.types.widened(receiver))))
+                .receiver(receiver.map(|ty| Receiver::Object(self.types.widened(ty))))
                 .at(call.offset),
         )?;
-        let call_target = FunctionTarget::Direct(target).call(true);
+        let call_target = FunctionTarget::Direct(target).call(receiver.is_some());
         self.record_site(inst_id, call.site, SiteResolution::Call(call_target));
         let return_loc = self.instances[target].return_loc;
         Ok(self.read_loc(return_loc, inst_id))
@@ -451,6 +426,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         };
         use crate::shapes::Imported;
+        // A static of a built-in constructor, which the global binding names.
+        if let Some((object, hir_compat::MemberKey::Named(name, _))) = hir_compat::member(callee)
+            && let Some(class) = hir_compat::global_name(object)
+            && let Some(function) = crate::engine::boundary::static_function(class, name)
+            && let Some(args) = call.args.plain()
+        {
+            let arg_tys = self.eval_args(s, args)?;
+            let template = self.runtime_template(function)?;
+            return self.member_call(s.inst, call, template, None, &arg_tys);
+        }
         if self.index.builtin(callee).is_some() {
             let value = self.eval_expr(s, callee)?;
             let (inputs, spread) = self.call_inputs(s, call.args)?;

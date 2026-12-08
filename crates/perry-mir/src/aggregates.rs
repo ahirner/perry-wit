@@ -100,10 +100,11 @@ pub fn function_values<C: Default + Extend<Value>>(ctx: &Context, function: &Fun
 }
 
 /// A function that can be inlined: synchronous, at most [LIMIT] operations, calling nothing
-/// (no calls, async calls, awaits, timers or WIT imports) and returning on some path. A copy's
-/// op that throws leaves the caller with its status, as the uncaught call did; a callee that
-/// never returns keeps its call, since the code after the call would be unreachable.
-fn is_leaf(ctx: &Context, function: &FuncOp) -> Option<usize> {
+/// (no calls, async calls, awaits, timers or WIT imports) and returning on some path, with its
+/// size and whether an op of it may throw. A copy's op that throws leaves the caller with its
+/// status, as the uncaught call did; a callee that never returns keeps its call, since the
+/// code after the call would be unreachable.
+fn is_leaf(ctx: &Context, function: &FuncOp) -> Option<(usize, bool)> {
     if is_async(ctx, function) {
         return None;
     }
@@ -126,19 +127,21 @@ fn is_leaf(ctx: &Context, function: &FuncOp) -> Option<usize> {
     {
         return None;
     }
-    Some(ops.len())
+    let throws = ops.iter().any(|&op| crate::intrinsics::may_throw(ctx, op));
+    Some((ops.len(), throws))
 }
 
 /// Inline calls to small leaf functions as described in the module documentation.
 pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut Context) -> IRStatus {
     let functions = functions(root, ctx);
-    let mut leaves: HashMap<Identifier, (FuncOp, usize)> = HashMap::new();
+    let mut leaves: HashMap<Identifier, (FuncOp, usize, bool)> = HashMap::new();
     for function in &functions {
-        if let Some(size) = is_leaf(ctx, function) {
-            leaves.insert(function.get_symbol_name(ctx), (*function, size));
+        if let Some((size, throws)) = is_leaf(ctx, function) {
+            leaves.insert(function.get_symbol_name(ctx), (*function, size, throws));
         }
     }
-    // Caught calls retain their status boundary even for nonthrowing leaf candidates.
+    // A caught call of a leaf that may throw enters the call's handler from the copy's throwing
+    // ops; one of a leaf that cannot throw has status 0.
     let mut callers: HashMap<Identifier, usize> = HashMap::new();
     let mut sites = Vec::new();
     let mut budgets = HashMap::new();
@@ -153,10 +156,12 @@ pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut Context) -> IRStatus
                 .deref(ctx)
                 .get_next()
                 .is_some_and(|next| Operation::get_op::<CaughtOp>(next, ctx).is_some());
+            let handler = caught.then(|| caught_handler(ctx, op)).flatten();
             if Operation::get_op::<CallOp>(op, ctx).is_some()
                 && callee != name
-                && leaves.contains_key(&callee)
-                && !caught
+                && leaves
+                    .get(&callee)
+                    .is_some_and(|&(_, _, throws)| !caught || !throws || handler.is_some())
                 && !function
                     .get_operation()
                     .deref(ctx)
@@ -164,14 +169,16 @@ pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut Context) -> IRStatus
                     .0
                     .contains_key(&crate::facts::SPECIALIZATION)
             {
-                sites.push((op, callee, name.clone()));
+                sites.push((op, callee, name.clone(), handler));
             }
         }
     }
     let mut status = IRStatus::Unchanged;
     let mut inlined: HashMap<Identifier, usize> = HashMap::new();
-    for (call, callee, caller) in sites {
-        let (function, size) = leaves[&callee];
+    for (call, callee, caller, handler) in sites {
+        let Some(&(function, size, _)) = leaves.get(&callee) else {
+            continue;
+        };
         let external =
             is_exported(ctx, &function) || crate::calls::is_specialized_entry(ctx, &function);
         let single = callers[&callee] == 1 && !external;
@@ -183,13 +190,16 @@ pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut Context) -> IRStatus
             continue;
         }
         *budget -= size;
-        inline_call(ctx, call, &function);
+        crate::exceptions::clear_caught(ctx, call);
+        inline_call(ctx, call, &function, handler);
         *inlined.entry(callee).or_default() += 1;
         status = IRStatus::Changed;
     }
     // Callees with no call left go, unless the world exports them.
     for (callee, count) in inlined {
-        let (function, _) = leaves[&callee];
+        let Some(&(function, _, _)) = leaves.get(&callee) else {
+            continue;
+        };
         let external =
             is_exported(ctx, &function) || crate::calls::is_specialized_entry(ctx, &function);
         if count == callers[&callee] && !external {
@@ -199,10 +209,36 @@ pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut Context) -> IRStatus
     status
 }
 
+/// The handler that the throw check after the caught `call` enters: the check that
+/// [crate::exceptions::branch_on_throw] ends the call's block with, where only the check reads
+/// the status.
+fn caught_handler(ctx: &Context, call: Ptr<Operation>) -> Option<Ptr<BasicBlock>> {
+    let caught = Operation::get_op::<CaughtOp>(call.deref(ctx).get_next()?, ctx)?;
+    let block = call.deref(ctx).get_parent_block()?;
+    let check = block.deref(ctx).get_terminator(ctx)?;
+    let branch = Operation::get_op::<crate::control::CondBrOp>(check, ctx)?;
+    let compare = caught
+        .get_operation()
+        .deref(ctx)
+        .get_next()?
+        .deref(ctx)
+        .get_next()?;
+    let read = |user: Ptr<Operation>| user == compare || user == branch.get_operation();
+    (caught.get_result(ctx).uses(ctx).iter())
+        .all(|use_| read(use_.user_op()))
+        .then(|| check.deref(ctx).get_successor(0))
+}
+
 /// Replace `call` with a copy of `callee`'s body: the caller's block is split after the
 /// call, the copy is entered with the call's operands, and its returns branch to the
-/// continuation with their values.
-fn inline_call(ctx: &mut Context, call: Ptr<Operation>, callee: &FuncOp) {
+/// continuation with their values. Within a `try`, each op of the copy that may throw is
+/// checked as the call was, entering `handler` with its status, and so is a rethrow.
+fn inline_call(
+    ctx: &mut Context,
+    call: Ptr<Operation>,
+    callee: &FuncOp,
+    handler: Option<Ptr<BasicBlock>>,
+) {
     let block = call.deref(ctx).get_parent_block().expect("call in a block");
     let region = block
         .deref(ctx)
@@ -224,15 +260,45 @@ fn inline_call(ctx: &mut Context, call: Ptr<Operation>, callee: &FuncOp) {
     let entry = mapper
         .lookup_block(body[0])
         .expect("the callee's entry is cloned");
-    // The copy's returns continue after the call.
-    for &block in &body {
-        let block = mapper.lookup_block(block).expect("cloned block");
-        let terminator = block.deref(ctx).get_terminator(ctx).expect("terminated");
-        if Operation::get_op::<ReturnOp>(terminator, ctx).is_some() {
-            let values: Vec<Value> = terminator.deref(ctx).operands().collect();
-            let branch = BrOp::new(ctx, continuation, values).get_operation();
-            branch.insert_before(ctx, terminator);
-            Operation::erase(terminator, ctx);
+    // The copy's returns continue after the call; within a `try`, its rethrows enter the handler.
+    let copies: Vec<Ptr<BasicBlock>> = (body.iter())
+        .filter_map(|&block| mapper.lookup_block(block))
+        .collect();
+    for &block in &copies {
+        let Some(terminator) = block.deref(ctx).get_terminator(ctx) else {
+            continue;
+        };
+        let values: Vec<Value> = terminator.deref(ctx).operands().collect();
+        let branch = if Operation::get_op::<ReturnOp>(terminator, ctx).is_some() {
+            BrOp::new(ctx, continuation, values)
+        } else if let (Some(handler), Some(_)) = (
+            handler,
+            Operation::get_op::<crate::exceptions::RethrowOp>(terminator, ctx),
+        ) {
+            BrOp::new(ctx, handler, values)
+        } else {
+            continue;
+        };
+        branch.get_operation().insert_before(ctx, terminator);
+        Operation::erase(terminator, ctx);
+    }
+    if let Some(handler) = handler {
+        for block in copies {
+            // A raise's status reaches the handler through the rethrow that follows it.
+            let throwing: Vec<Ptr<Operation>> = (block.deref(ctx).iter(ctx))
+                .filter(|&op| {
+                    crate::intrinsics::may_throw(ctx, op)
+                        && Operation::get_op::<crate::exceptions::RaiseOp>(op, ctx).is_none()
+                })
+                .collect();
+            for op in throwing {
+                let Some(block) = op.deref(ctx).get_parent_block() else {
+                    continue;
+                };
+                let rest =
+                    rewriter.split_block(ctx, block, OpInsertionPoint::AfterOperation(op), None);
+                crate::exceptions::branch_on_throw(ctx, block, handler, rest);
+            }
         }
     }
     let arguments: Vec<Value> = call.deref(ctx).operands().collect();

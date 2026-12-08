@@ -74,28 +74,8 @@ macro_rules! method_catalog {
                 SetClear "clear" -> [] Upstream Method [] => value(collection_clear()), "takes no arguments";
                 SetForEach "forEach" -> [] Always Method callback(Collection) [callback] => value(for_each(callback, Input::Collection)), "requires one callback argument";
             }
-            Receiver::Value(Kind::DataView), "DataView" {
-                DataViewGetU32 "getUint32" Upstream Method [args:rest] => intrinsic(DataViewGetU32, args, [Number(0.0), Truthy], Value), "accepts an offset and optional endianness";
-                DataViewGetI32 "getInt32" Upstream Method [args:rest] => intrinsic(DataViewGetI32, args, [Number(0.0), Truthy], Value), "accepts an offset and optional endianness";
-                DataViewSetU32 "setUint32" Upstream Method [args:rest] => intrinsic(DataViewSetU32, args, [Number(0.0), Number(0.0), Truthy], Undefined), "accepts an offset, value and optional endianness";
-                DataViewSetF64 "setFloat64" Upstream Method [args:rest] => intrinsic(DataViewSetF64, args, [Number(0.0), Number(0.0), Truthy], Undefined), "accepts an offset, value and optional endianness";
-                DataViewBuffer "buffer" Upstream Property [] => intrinsic(DataViewBuffer), "takes no arguments";
-                DataViewOffset "byteOffset" Upstream Property [] => intrinsic(DataViewOffset), "takes no arguments";
-                DataViewLength "byteLength" Upstream Property [] => intrinsic(DataViewLength), "takes no arguments";
-            }
-            Receiver::Value(Kind::ByteBuffer), "ArrayBuffer" {
-                BufferLength "byteLength" Upstream Property [] => intrinsic(BufferLength), "takes no arguments";
-            }
             Receiver::Value(Kind::Bytes), "Bytes" {
                 BytesEvery "every" -> [Bool] Options Method callback(AllIndices) [callback] => value(bytes_every(callback)), "requires one static callback";
-                BytesLength "length"|"byteLength" Upstream Property [] => intrinsic(BytesLength), "takes no arguments";
-                BytesOffset "byteOffset" Upstream Property [] => intrinsic(BytesOffset), "takes no arguments";
-                BytesBuffer "buffer" Upstream Property [] => intrinsic(BytesBuffer), "takes no arguments";
-                BytesToBase64 "toBase64" -> [String] Upstream Method [args:rest] => value(encode_base64(args)), "accepts an optional options object";
-                BytesSetFromBase64 "setFromBase64" -> [ReadWritten] Upstream Method [args:rest] => value(decode_base64(args)), "takes a string and optional options";
-                BytesSubarray "subarray" -> Receiver Upstream Method [args:rest] => intrinsic(BytesSubarray, args, [Number(0.0), Number(f64::INFINITY)], Value), "accepts method arguments";
-                BytesSlice "slice" -> Receiver Always Method [args:rest] => intrinsic(BytesSlice, args, [Number(0.0), Number(f64::INFINITY)], Value), "accepts method arguments";
-                BytesFill "fill" Upstream Method [args:rest] => intrinsic(BytesFill, args, [Number(0.0), Number(0.0), Number(f64::INFINITY)], Receiver), "accepts method arguments";
                 BytesCryptoFillRandom "$$cryptoFillRandom" -> Receiver Upstream Method [args:rest] => intrinsic(BytesFillRandom, args, [], Value), "accepts method arguments";
             }
             Receiver::Value(Kind::Stats), "Stats" {
@@ -155,9 +135,6 @@ macro_rules! method_catalog {
             }
             Receiver::Value(Kind::Number), "number" {
                 NumberToFixed "toFixed" -> [String] Always Method [args:rest] => intrinsic(NumberToFixed, args, [Number(0.0)], Value), "accepts method arguments";
-            }
-            Receiver::Value(Kind::Bytes), "method" {
-                BytesSet "set" -> [] Upstream Method [args:rest] => optional(bytes_set(args)), "needs a source and optional offset";
             }
             Receiver::Collection(_) | Receiver::Value(Kind::Array), "method" {
                 CollectionKeys "keys" Upstream Method [] => value(iterator_method(IteratorMethod::Keys)), "takes no arguments";

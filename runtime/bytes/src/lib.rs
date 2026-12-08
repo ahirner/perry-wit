@@ -152,7 +152,7 @@ fn view_index(number: f64) -> Option<i64> {
 }
 
 fn offset_out_of_bounds() {
-    perry_rt_sys::raise_static!(RANGE_ERROR, "offset is out of bounds");
+    perry_rt_sys::raise_static!(RANGE_ERROR, "Offset is outside the bounds of the DataView");
 }
 
 #[unsafe(no_mangle)]

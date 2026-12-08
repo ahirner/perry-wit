@@ -574,9 +574,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             {
                 self.web_new(ctx, class_name, args)?
             }
-            Expr::NativeMethodCall { args, .. } if hir_compat::is_bytes_from_base64(expr) => {
-                self.decode_base64(ctx, None, args)?
-            }
             Expr::NativeMethodCall { args, .. } if hir_compat::is_response_json(expr) => {
                 self.response_json(ctx, args)?
             }

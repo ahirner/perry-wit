@@ -626,7 +626,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 )
             ) =>
             {
-                if hir_compat::class_receiver(object).is_none() {
+                // Reading a built-in global has no effect.
+                if hir_compat::class_receiver(object).is_none()
+                    && !crate::engine::boundary::inert(object)
+                {
                     let receiver = self.expression(ctx, object)?;
                     self.receiver(ctx, receiver, *byte_offset)?;
                 }

@@ -377,8 +377,6 @@ macro_rules! intrinsic_catalog {
                 JsonIsSafeInteger = "std_json_is_safe_integer" [JsonIsSafeInteger = "json_is_safe_integer" (Json) -> (Bool), Pure, None;];
                 JsonIsError = "std_json_is_error" [JsonIsError = "json_is_error" (Json) -> (Bool), Pure, None;];
                 JsonBytesNew = "std_json_bytes_new" [JsonBytesNew = "json_bytes_new" (Json, Json, Json) -> (Bytes), Throws, Conservative;];
-                JsonBytesSubarray = "std_json_bytes_subarray" [JsonBytesSubarray = "json_bytes_subarray" (Json, JsonArray) -> (Bytes), Throws, Conservative;];
-                JsonBytesSet = "std_json_bytes_set" [JsonBytesSet = "json_bytes_set" (Json, JsonArray) -> (Json), Throws, Conservative;];
                 JsonInstallPrototypes = "std_json_install_prototypes" [JsonInstallPrototypes = "json_install_prototypes" (Json, String, String) -> (Json), Effectful, Conservative;];
                 JsonBuiltinPrototype = "std_json_builtin_prototype" [JsonBuiltinPrototype = "json_builtin_prototype" (String) -> (Json), Effectful, Conservative;];
                 JsonFreezeIntrinsics = "std_json_freeze_intrinsics" [JsonFreezeIntrinsics = "json_freeze_intrinsics" (Json, Json) -> (), Effectful, Conservative;];
@@ -490,10 +488,9 @@ macro_rules! intrinsic_catalog {
                 TimePlainParse = "time_plain_parse" (I32, I32, I32) -> I64;
                 TimePlainPart = "time_plain_part" (I32, I32, I32) -> I64;
                 TimePlainUntilPart = "time_plain_until_part" (I32, I32, I32, I32, I32) -> I64;
-                Base64Url = "base64_url" [Base64Url = "base64_url" (String) -> (Bool), Throws, Conservative;];
                 Base64Decode = "base64_decode" [BytesFromBase64 = "bytes_from_base64" (String, Bool, String) -> (Bytes), Throws, Conservative;];
                 Base64Encode = "base64_encode" [BytesToBase64 = "bytes_to_base64" (Bytes, Bool, Bool) -> (String), Throws, Conservative;];
-                Base64DecodeInto = "base64_decode_into" [BytesSetFromBase64 = "bytes_set_from_base64" (Bytes, String, Bool, String, ReadWritten) -> (), Throws, Conservative;];
+                Base64DecodeInto = "base64_decode_into" [BytesSetFromBase64 = "bytes_set_from_base64" (Bytes, String, Bool, String, NumberArray) -> (), Throws, Conservative;];
                 Base64Atob = "base64_atob" [Atob = "atob" (String) -> (String), Throws, Conservative;];
                 Base64Btoa = "base64_btoa" [Btoa = "btoa" (String) -> (String), Throws, Conservative;];
                 WebBodyBytes = "web_body_bytes" [ResponseBytes = "response_bytes" (Response) -> (PromiseBytes), Effectful, Conservative;

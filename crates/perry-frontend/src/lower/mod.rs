@@ -2,7 +2,6 @@
 mod aggregates;
 mod arguments;
 mod array_methods;
-mod base64;
 mod bindings;
 mod builder;
 mod builtins;

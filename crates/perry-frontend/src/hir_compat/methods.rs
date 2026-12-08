@@ -27,6 +27,16 @@ pub(super) fn preserve_arguments(call: &mut ast::CallExpr, classes: &HashSet<ast
         return;
     };
     // Perry's microtask intrinsics discard the call site. An ordinary call retains it.
+    // A static that `builtins.ts` implements stays a call of a member of the constructor, which
+    // perry-hir reads as the global binding only within parentheses.
+    if let ast::Expr::Member(member) = &mut **callee
+        && let (ast::Expr::Ident(class), ast::MemberProp::Ident(method)) =
+            (member.obj.as_ref(), &member.prop)
+        && crate::engine::boundary::static_function(&class.sym, &method.sym).is_some()
+    {
+        *member.obj = member.obj.take().wrap_with_paren();
+        return;
+    }
     let preserve = match &**callee {
         ast::Expr::Ident(id) => id.sym == "queueMicrotask",
         ast::Expr::Member(member) if let ast::MemberProp::Ident(method) = &member.prop => {

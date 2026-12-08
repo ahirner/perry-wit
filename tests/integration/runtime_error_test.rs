@@ -130,7 +130,7 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
             "TypeError",
             "The encoded data was not valid for encoding utf-8",
         ),
-        (3.0, "RangeError", "Invalid Unicode scalar value"),
+        (3.0, "RangeError", "Invalid code point 1114112"),
         (4.0, "RangeError", "Invalid typed array length"),
         (5.0, "RangeError", "Invalid time value for Temporal"),
         (6.0, "InvalidCharacterError", "Invalid character"),

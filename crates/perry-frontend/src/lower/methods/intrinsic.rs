@@ -4,7 +4,6 @@ use Argument::Number;
 
 pub(super) enum Argument {
     Number(f64),
-    Truthy,
     Constant(f64),
     Dynamic,
     Missing,
@@ -84,7 +83,6 @@ impl Argument {
                 builder.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])
             }
             (Number(default), None) => builder.number(ctx, *default),
-            (Argument::Truthy, None) => builder.boolean(ctx, false),
             (Argument::Text(description), None) => {
                 bail_diag!(codes::TYPE_MISMATCH, "{description} is required")
             }
@@ -96,7 +94,7 @@ impl Argument {
     }
 
     /// The argument from `value`, converted as the method converts the parameter: `undefined`
-    /// takes the default, another value ToNumber, ToBoolean or ToString.
+    /// takes the default, another value ToNumber or ToString.
     fn convert(
         &self,
         builder: &mut FunctionBuilder<'_, '_>,
@@ -114,7 +112,6 @@ impl Argument {
         Ok(match self {
             Argument::Dynamic | Argument::Missing => builder.box_json(ctx, value),
             Argument::Constant(constant) => builder.number(ctx, *constant),
-            Argument::Truthy => builder.truthy(ctx, value)?,
             Argument::Text(_) => builder.display(ctx, value)?,
             Number(default) => match absent(builder, ctx)? {
                 None => builder.require_number(ctx, value)?,
