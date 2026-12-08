@@ -318,6 +318,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                 };
                 let flags = self.i32(ctx, u64::from(flags));
                 for home in std::iter::once(builtin.home).chain(builtin.also.iter().copied()) {
+                    // A static is a property of its constructor where that is installed.
+                    if home.constructor().is_some_and(|name| {
+                        !boxed
+                            .iter()
+                            .any(|(b, _)| b.home == Home::Global && b.key.named(name))
+                    }) {
+                        continue;
+                    }
                     let home = self.string(ctx, home.path());
                     self.intrinsic_void(
                         ctx,

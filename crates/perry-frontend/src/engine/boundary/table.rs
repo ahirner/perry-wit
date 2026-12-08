@@ -393,8 +393,8 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     NumberConstructor, Name("isInteger"), 1, false, Script("numberIsInteger");
     NumberConstructor, Name("isNaN"), 1, false, Script("numberIsNaN");
     NumberConstructor, Name("isSafeInteger"), 1, false, Script("numberIsSafeInteger");
-    NumberConstructor, Name("parseFloat"), 1, false, Script("parseFloat");
-    NumberConstructor, Name("parseInt"), 2, false, Script("parseInt");
+    NumberConstructor, Name("parseFloat"), 1, false, Script("parseFloat"), also Global;
+    NumberConstructor, Name("parseInt"), 2, false, Script("parseInt"), also Global;
     NumberConstructor, Name("MAX_VALUE"), 0, false, Data(Constant::MaxValue);
     NumberConstructor, Name("MIN_VALUE"), 0, false, Data(Constant::MinValue);
     NumberConstructor, Name("NaN"), 0, false, Data(Constant::NaN);

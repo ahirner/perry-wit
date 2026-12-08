@@ -55,6 +55,14 @@ const numberFunction = globalThis.Number;
 const stringFunction = globalThis.String;
 console.log(numberFunction === Number, numberFunction(), numberFunction(undefined), numberFunction("42"));
 console.log(stringFunction === String, stringFunction(42), stringFunction(), stringFunction(undefined));
+// The global object holds the built-in functions under their names; a key names one or a
+// property of the program's own.
+globalThis.Number;
+const fiberKey = "~fiber";
+(globalThis as any)[fiberKey] = { context: 7 };
+console.log("global-object", "parseInt" in globalThis, (globalThis as any)["parseFloat"]("2.5"),
+  (globalThis as any)["parseInt"] === Number.parseInt, (globalThis as any)[fiberKey].context,
+  new Date(0) instanceof globalThis.Date, (globalThis as any)["~missing"]?.context);
 
 for (const x of [0, -0, 2.5, -2.5, 1.005, -0.0001, 999.995, 1e21, NaN, -Infinity]) {
   console.log("to-fixed", x.toFixed(), x.toFixed(2), x.toFixed(20));

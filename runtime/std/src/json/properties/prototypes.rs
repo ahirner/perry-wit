@@ -356,9 +356,11 @@ pub(crate) unsafe extern "C" fn std_json_install_builtin(
             }
             global
         }
+        // A global function that is no class, such as `parseInt`.
+        (None, Some(_)) => global,
         (Some(proto), None) if prototype_home.is_none() => object_member(proto, b"constructor"),
         (Some(proto), None) => proto,
-        (None, _) => object_member(global, home),
+        (None, None) => object_member(global, home),
     };
     std_json_define(object, name, value, null_mut(), flags);
 }
