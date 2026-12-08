@@ -114,12 +114,23 @@ impl TypeTable {
         self.union(&kept)
     }
 
-    /// `Array.isArray` of a value of `ty`, when every alternative decides it alike.
-    pub(crate) fn is_array_test(&self, ctx: &Context, ty: Ty) -> Option<bool> {
+    /// Whether a value of `ty` is an instance of the built-in class `class`, such as `Array`,
+    /// `Date` or `Uint8Array`, when every alternative decides it alike: a value of a built-in
+    /// type is an instance of its own class only, and a primitive, a function or a plain object
+    /// of none. An instance of a source class may extend `class`, which leaves the test open.
+    pub(crate) fn instance_test(&self, ctx: &Context, ty: Ty, class: &str) -> Option<bool> {
+        if !builtin_class(class) {
+            return None;
+        }
         let mut answers = self.alternatives(&ty).iter().map(|&t| match self.kind(t) {
-            TyKind::Array(_) | TyKind::Tuple(_) => Some(true),
-            TyKind::Cell { kind, .. } if kind.is_array() => Some(true),
-            _ => self.typeof_tag(ctx, t).map(|_| false),
+            TyKind::Array(_) | TyKind::Tuple(_) => Some(class == "Array"),
+            TyKind::Cell { kind, .. } if kind.is_array() => Some(class == "Array"),
+            TyKind::Regex(_) => Some(class == "RegExp"),
+            TyKind::ClassInst(_) => None,
+            kind => match kind.nominal() {
+                Some((name, _)) if builtin_class(name.get(ctx)) => Some(name.get(ctx) == class),
+                _ => self.typeof_tag(ctx, t).map(|_| false),
+            },
         });
         let first = answers.next()??;
         answers.all(|answer| answer == Some(first)).then_some(first)
@@ -186,4 +197,11 @@ impl TypeTable {
     pub(crate) fn literal(&mut self, ctx: &Context, value: &str) -> Ty {
         self.intern_kind(TyKind::Literal(shapes::TypeName::new(ctx, value.into())))
     }
+}
+
+/// Whether `name` is a built-in class whose instances have a type of their own.
+fn builtin_class(name: &str) -> bool {
+    matches!(name, "Array" | "Map" | "Set" | "RegExp")
+        || crate::methods::Kind::builtin(name)
+            .is_some_and(|kind| kind != crate::methods::Kind::Exception)
 }

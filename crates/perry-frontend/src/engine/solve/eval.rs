@@ -902,7 +902,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.types
             .alternatives(&ty)
             .iter()
-            .any(|&member| self.types.is_array_test(self.ctx, member) == Some(true))
+            .any(|&member| self.types.instance_test(self.ctx, member, "Array") == Some(true))
     }
 
     /// The rejection of the global binding `property`, which HIR reads at `byte_offset`, as

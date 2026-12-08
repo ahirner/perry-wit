@@ -251,7 +251,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if spread
                 && (matches!(expr, Expr::IndexGet { .. })
                     || self.types.strip_nullish(ty).1.is_some()
-                    || (self.types.is_array_test(self.ctx, ty) != Some(true)
+                    || (self.types.instance_test(self.ctx, ty, "Array") != Some(true)
                         && !matches!(self.types.kind(ty), TyKind::Tuple(_))))
             {
                 non_sequence_apply = true;

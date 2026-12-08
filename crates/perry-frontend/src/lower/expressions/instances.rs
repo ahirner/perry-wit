@@ -509,6 +509,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             (
                 FoldBool(value),
                 Expr::ArrayIsArray(operand)
+                | Expr::InstanceOf { expr: operand, .. }
                 | Expr::PrivateBrandCheck {
                     object: operand, ..
                 },
@@ -536,6 +537,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .ok_or_else(|| internal!("missing class of a static private name"))?;
                 let class = self.class_object(ctx, source)?;
                 self.intrinsic(ctx, Intrinsic::JsonStrictEqual, vec![value, class])
+            }
+            (FoldBool(value), Expr::NativeMethodCall { args, .. }) => {
+                for arg in args {
+                    self.discard_function_operand(ctx, arg)?;
+                }
+                self.boolean(ctx, value)
             }
             (FoldBool(value), Expr::Compare { left, right, .. }) => {
                 self.discard_function_operand(ctx, left)?;

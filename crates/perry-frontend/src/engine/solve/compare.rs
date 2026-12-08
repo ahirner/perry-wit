@@ -47,15 +47,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         )
     }
 
-    pub(super) fn eval_is_array(
+    /// `Array.isArray(value)`, `isUint8Array(value)` or `value instanceof class` at `expr` for
+    /// the built-in `class`, folded where the types decide it.
+    pub(super) fn eval_brand_test(
         &mut self,
         s: &mut EvalState<'h>,
         expr: &'h Expr,
         value: &'h Expr,
+        class: &str,
     ) -> Result<Ty> {
         self.clear_site(s.inst, expr);
         let ty = self.eval_expr(s, value)?;
-        Ok(match self.types.is_array_test(self.ctx, ty) {
+        Ok(match self.types.instance_test(self.ctx, ty, class) {
             Some(known) => {
                 self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                 self.types.boolean_literal(known)
@@ -69,10 +72,12 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_instance_of(
         &mut self,
         s: &mut EvalState<'h>,
+        expr: &'h Expr,
         value: &'h Expr,
         class: &str,
         binding: Option<&'h Expr>,
     ) -> Result<Ty> {
+        self.clear_site(s.inst, expr);
         let value = self.eval_expr(s, value)?;
         // A class that a value holds, such as one that a block or a call makes each time it
         // runs: lowering tests the dynamic value's prototype chain for its `prototype`.
@@ -118,14 +123,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(self.types.boolean_literal(false));
         }
-        let class = |c: &crate::engine::boundary::ClassInfo<'_>| c.declaration.name == class;
-        if !self.index.classes.values().any(class) {
-            return Ok(Ty::BOOLEAN);
+        let named = |c: &crate::engine::boundary::ClassInfo<'_>| c.declaration.name == class;
+        if !self.index.classes.values().any(named) {
+            let Some(known) = self.types.instance_test(self.ctx, value, class) else {
+                return Ok(Ty::BOOLEAN);
+            };
+            self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
+            return Ok(self.types.boolean_literal(known));
         }
         Ok(match self.types.kind(value) {
             TyKind::ClassInst(id) => {
                 let declared = self.index.class(self.class_insts[id].class);
-                self.types.boolean_literal(class(declared))
+                self.types.boolean_literal(named(declared))
             }
             _ if self.types.closed_record(value).is_some() => self.types.boolean_literal(false),
             _ => Ty::BOOLEAN,

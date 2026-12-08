@@ -28,7 +28,7 @@ pub(crate) use classes::{
 pub(crate) use dispose::{dispose_method, is_dispose_symbol, take_dispose_aliases};
 mod locations;
 pub(crate) use calls::{
-    is_array_insertion, is_bytes_from_base64, is_response_json, is_source_extern,
+    is_array_insertion, is_bytes_from_base64, is_response_json, is_source_extern, is_uint8_array,
 };
 pub(crate) use locations::{Locations, non_null_assertion};
 pub(crate) use locations::{display_name, function_label, has_source_offset, strip_module_prefix};

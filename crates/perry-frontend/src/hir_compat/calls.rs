@@ -7,6 +7,23 @@ pub(crate) fn is_bytes_from_base64(expr: &Expr) -> bool {
     } if module == "buffer" && method == "fromBase64")
 }
 
+/// The operand of `util.types.isUint8Array(value)`.
+pub(crate) fn is_uint8_array(expr: &Expr) -> Option<&Expr> {
+    match expr {
+        Expr::NativeMethodCall {
+            module,
+            object: None,
+            method,
+            args,
+            ..
+        } if module == "util/types" && method == "isUint8Array" => match args.as_slice() {
+            [value] => Some(value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 pub(crate) fn is_response_json(expr: &Expr) -> bool {
     matches!(expr, Expr::NativeMethodCall {
         module, class_name: Some(class), object: None, method, ..

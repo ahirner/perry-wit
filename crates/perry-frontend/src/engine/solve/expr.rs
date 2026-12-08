@@ -412,7 +412,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ty,
                 ty_expr,
                 ..
-            } => self.eval_instance_of(s, value, ty, ty_expr.as_deref()),
+            } => self.eval_instance_of(s, expr, value, ty, ty_expr.as_deref()),
             Expr::LinkGeneratorPrototype { obj, .. } => {
                 if let Expr::Closure { captures, .. } = obj.as_ref() {
                     for &id in captures {
@@ -763,6 +763,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 args,
                 ..
             } => {
+                if let Some(value) = hir_compat::is_uint8_array(expr) {
+                    return self.eval_brand_test(s, expr, value, "Uint8Array");
+                }
                 if let Some((op, inputs)) = builtins::hir_intrinsic(expr, false) {
                     self.eval_intrinsic(s, expr, op, inputs)?;
                     return Ok(builtins::leaf_expr_type(self.ctx, self.types, expr));
@@ -828,7 +831,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ))
             }
             Expr::TypeOf(operand) => self.eval_typeof(s, expr, operand),
-            Expr::ArrayIsArray(value) => self.eval_is_array(s, expr, value),
+            Expr::ArrayIsArray(value) => self.eval_brand_test(s, expr, value, "Array"),
             Expr::ObjectFreeze(value)
             | Expr::ObjectSeal(value)
             | Expr::ObjectPreventExtensions(value) => {
