@@ -16,7 +16,7 @@
 import { isUint8Array } from "node:util/types";
 
 /** Whether `value` is an object, as ECMAScript's Type(value) is Object. */
-function isObject(value: unknown): boolean {
+export function isObject(value: unknown): boolean {
   return (typeof value === "object" && value !== null) || typeof value === "function";
 }
 
@@ -590,16 +590,12 @@ function collect(state: any, callback: unknown, self: unknown, groups: unknown):
   return result;
 }
 
-/** The checks of Array.from and %TypedArray%.from on `map` and `items` before either is read. */
-function checkFrom(map: unknown, items: unknown): void {
+/** The check of Array.from and %TypedArray%.from on `map` before their source is read. */
+function checkFrom(map: unknown): void {
   if (map !== undefined && typeof map !== "function") {
     const kind = typeof map;
     const display = kind === "string" ? '"' + map + '"' : text(map, []);
     throw new TypeError(kind + (isObject(map) || kind === "symbol" ? "" : " " + display) + " is not a function");
-  }
-  if (items === undefined || items === null) {
-    const display = items === null ? "object null" : "undefined";
-    throw new TypeError(display + " is not iterable (cannot read property Symbol(Symbol.iterator))");
   }
 }
 
@@ -630,7 +626,7 @@ function defined(result: any, state: any, map: unknown, self: unknown): unknown 
  * iterable, with the length for an array-like.
  */
 export function arrayFrom(receiver: unknown, constructor: unknown, items: unknown, map: unknown, self: unknown): unknown {
-  checkFrom(map, items);
+  checkFrom(map);
   if (!constructor || receiver === Array) {
     return collect(openIterator(items, true), map, self, undefined);
   }
@@ -683,12 +679,7 @@ function sourceValues(source: unknown): any {
   if (method === undefined || method === null) {
     return source;
   }
-  const state: any = openWithMethod(source, method);
-  const values: unknown[] = [];
-  while (stepIterator(state, 0) !== Infinity) {
-    values.push(state.v.value);
-  }
-  return values;
+  return collect(openWithMethod(source, method), undefined, undefined, undefined);
 }
 
 /** `result` with `length` values of `values` written in turn, each passed through `map` on `self`. */
@@ -708,7 +699,7 @@ function bytesOf(source: unknown, map: unknown, self: unknown): Uint8Array {
 
 /** `Uint8Array.from` of `source`, each value passed through `map` called on `self`. */
 export function bytesFrom(source: unknown, map: unknown, self: unknown): Uint8Array {
-  checkFrom(map, source);
+  checkFrom(map);
   return bytesOf(source, map, self);
 }
 
@@ -718,7 +709,7 @@ export function bytesFrom(source: unknown, map: unknown, self: unknown): Uint8Ar
  */
 export function typedArrayFrom(receiver: unknown, constructor: unknown, source: unknown, map: unknown, self: unknown): unknown {
   bytesReceiver(receiver, constructor);
-  checkFrom(map, source);
+  checkFrom(map);
   const values = sourceValues(source);
   const length = lengthOf(values);
   return written(madeBytes(receiver, "%TypedArray%.from", length), values, length, map, self);

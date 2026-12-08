@@ -9,11 +9,7 @@
 // one instance whatever its callers pass. Nothing runs at the top level.
 
 import { isUint8Array } from "node:util/types";
-import { descriptor, propertyKey } from "perry:runtime";
-
-function isObject(value: unknown): boolean {
-  return (typeof value === "object" && value !== null) || typeof value === "function";
-}
+import { descriptor, isObject, propertyKey } from "perry:runtime";
 
 /** Node's TypeError for a `target` of `Reflect.<method>` that is not an object. */
 function check(target: unknown, method: string): void {

@@ -204,24 +204,6 @@ impl FunctionLowering<'_, '_> {
         self.block = next;
     }
 
-    /// Throw a `TypeError` with the text `message` if `failed` is non-zero.
-    pub(crate) fn throw_message_if(&mut self, ctx: &mut Context, failed: Value, message: &str) {
-        let raise = self.new_block(ctx, vec![]);
-        let next = self.new_block(ctx, vec![]);
-        self.cond_br(ctx, failed, (raise, vec![]), (next, vec![]));
-        self.in_block(raise, |b| {
-            let kind = b.i32_const(ctx, status_code(ErrorKind::TypeError));
-            let tag = b.i32_const(ctx, TAG_STRING as i32);
-            let text = b.state.data.string(message);
-            let text = b.i64_const(ctx, u64::from(text));
-            let error = b.runtime(ctx, Runtime::ExceptionNew, vec![kind, tag, text]);
-            let status = b.runtime(ctx, Runtime::ExceptionRaise, vec![error]);
-            let (target, args) = b.throw_target(ctx, status);
-            b.br(ctx, target, args);
-        });
-        self.block = next;
-    }
-
     /// Throw with `status` if `failed` is non-zero.
     pub(crate) fn throw_status_if(&mut self, ctx: &mut Context, failed: Value, status: Value) {
         let throw = self.throw_target(ctx, status);

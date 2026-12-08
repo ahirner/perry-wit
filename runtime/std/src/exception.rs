@@ -113,7 +113,7 @@ fn kind(exception: *mut u8) -> u32 {
 pub(crate) extern "C" fn std_exception_display(exception: *mut u8) -> *mut u8 {
     match reflection::thrown_value(exception) {
         Some(value) => std_json_display(value),
-        None => error_text(exception),
+        None => std_error_text(exception),
     }
 }
 
@@ -153,7 +153,8 @@ pub(crate) extern "C" fn std_exception_cause_from(exception: *mut u8, options: J
 
 /// Error.prototype.toString of an error: its name, then its message after `": "` unless the
 /// message is empty. Null after a raise.
-pub(crate) fn error_text(exception: *mut u8) -> *mut u8 {
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_error_text(exception: *mut u8) -> *mut u8 {
     match viewed(exception) {
         Some(view) => std_json_error_to_string(view),
         None => error_string(
@@ -161,12 +162,6 @@ pub(crate) fn error_text(exception: *mut u8) -> *mut u8 {
             crate::runtime::exception_message(exception),
         ),
     }
-}
-
-/// [error_text] of an error that a dynamic view reached.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_error_text(exception: *mut u8) -> *mut u8 {
-    error_text(exception)
 }
 
 /// `name: message`, or the one of the strings `name` and `message` that is not empty.

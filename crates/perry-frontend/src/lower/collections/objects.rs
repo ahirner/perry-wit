@@ -76,9 +76,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 )?
             }
             true => {
-                let op =
-                    perry_mir::UnwrapOp::with_message(ctx, value, CONVERT_NULLISH).to_diag(ctx)?;
-                self.emit_value(op, ctx)
+                let nullish = self.is_nullish(ctx, value)?;
+                let present = self.enter_case(ctx, nullish);
+                self.raise_error(ctx, ErrorKind::TypeError, CONVERT_NULLISH);
+                self.switch_to(present);
+                self.defined(ctx, value)?
             }
             false => value,
         };

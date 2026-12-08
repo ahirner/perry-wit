@@ -9,7 +9,7 @@ use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OptionalPayload, OutputContract, ResultType, Ty};
 use crate::{attrs::Absence, types::OptionalType};
 use pliron::{
-    builtin::attributes::{StringAttr, UnitAttr},
+    builtin::attributes::UnitAttr,
     common_traits::Verify,
     context::Context,
     op::Op,
@@ -22,7 +22,6 @@ use pliron::{
 
 pliron::dict_key!(ASSERT_PRESENT, "perry_assert_present");
 pliron::dict_key!(PROVEN_PRESENT, "perry_proven_present");
-pliron::dict_key!(ABSENT_MESSAGE, "perry_absent_message");
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum OptionalErr {
@@ -215,24 +214,6 @@ op_schema! {
 }
 
 impl UnwrapOp {
-    /// An unwrap for an operation whose TypeError Node words as `message`, such as the
-    /// conversion of `undefined` or `null` to an object; by default it is a property read's.
-    pub fn with_message(ctx: &mut Context, value: Value, message: &str) -> Result<Self> {
-        let op = Self::new(ctx, value)?;
-        op.get_operation()
-            .deref_mut(ctx)
-            .attributes
-            .set(ABSENT_MESSAGE.clone(), StringAttr::new(message.into()));
-        Ok(op)
-    }
-
-    /// The message of the TypeError this unwrap throws, where it is not a property read's.
-    pub fn message(&self, ctx: &Context) -> Option<String> {
-        let operation = self.get_operation().deref(ctx);
-        let message = operation.attributes.get::<StringAttr>(&ABSENT_MESSAGE)?;
-        Some(<StringAttr as AsRef<str>>::as_ref(message).to_owned())
-    }
-
     pub(crate) fn mark_present(&self, ctx: &mut Context) {
         self.get_operation()
             .deref_mut(ctx)

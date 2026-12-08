@@ -550,8 +550,10 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
 {
   // `Array.from` on a subclass defines each element before it reads the next and closes the
   // iterator when a definition fails. `%TypedArray%.from` tests its receiver before it reads
-  // the source, and `of` tests a derived byte view by its own length.
+  // the source, and `of` tests a derived byte view by its own length. Each reads the iterator
+  // method of a missing source, which throws Node's TypeError.
   const t = (f: () => unknown) => { try { return String(f()); } catch (e) { return (e as Error).name; } };
+  const said = (f: () => unknown) => { try { return String(f()); } catch (e) { return (e as Error).message; } };
   let made: any;
   class Collected extends Array<number> { constructor(...args: any[]) { super(...args); made = this; } }
   let seen = "";
@@ -564,4 +566,7 @@ function scaled(next: (x: number) => number[], k: number) { return (x: number) =
   class Short extends Uint8Array { constructor(n: number) { super(0); Object.defineProperty(this, "length", { value: n + 100 }); } }
   console.log("constructed-from", seen + ":" + collected.join(), t(() => Fixed.from(pair())) + closed,
     t(() => Reflect.apply(Uint8Array.from, () => 0, [source])) + sourceReads, t(() => Short.of(8)));
+  const ArrayValue: any = Array;
+  console.log("from-missing", said(() => Collected.from(null as any)), said(() => ArrayValue.from(undefined)),
+    said(() => Short.from(null as any)), said(() => Uint8Array.from(undefined as any)));
 }
