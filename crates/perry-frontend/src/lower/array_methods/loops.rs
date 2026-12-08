@@ -88,6 +88,24 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.switch_to(done);
         Ok(())
     }
+    /// `array[to] = array[from]` for a present `from`, else `delete array[to]`.
+    pub(crate) fn move_element(
+        &mut self,
+        ctx: &mut Context,
+        array: Value,
+        from: Value,
+        to: Value,
+    ) -> Result<()> {
+        if !self.shapes.specialization.sparse_arrays {
+            let value = self.element_at(ctx, array, from)?;
+            self.emit(ArraySetOp::new(ctx, array, to, value), ctx);
+            return Ok(());
+        }
+        let value = self.array_value(ctx, array, from)?;
+        let present = self.emit_value(perry_mir::ArrayPresentOp::new(ctx, array, from), ctx);
+        self.copy_array_slot(ctx, array, to, value, present)
+    }
+
     pub(crate) fn array_value(
         &mut self,
         ctx: &mut Context,

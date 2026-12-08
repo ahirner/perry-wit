@@ -182,16 +182,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
             }
             if class_name == "Uint8Array"
-                && let Some(&src_ty) = arg_tys.first()
+                && let Some(&source) = arg_tys.first()
+                && !self.native_bytes(source, true)
             {
-                if src_ty == Ty::DYNAMIC
-                    || (self.type_may_be_array(src_ty) && self.facts.mutates_iterator)
-                {
-                    self.demand_guest_runtime(s.inst, Runtime::Bytes)?;
-                }
-                if self.type_may_be_array(src_ty) {
-                    self.subscriptions.read(s.inst, Fact::MutatesIterator);
-                }
+                self.demand_runtime(s.inst, Runtime::Bytes)?;
             }
         }
         if class_name == "Response"
@@ -336,12 +330,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .and_then(|s| s.class_id())
                 {
                     let tid = self.index.static_method(cid, method);
+                    // A static that no class of the heritage defines is the inherited member of
+                    // a built-in constructor, which the constructor's dynamic value calls.
                     if self.is_constructor_escaped(cid, s.inst)
                         || tid.is_some_and(|tid| self.index.view(tid).uses_this)
+                        || (tid.is_none() && self.extends_builtin(cid))
                     {
                         self.facts.escape_constructor(self.index, cid);
                         self.construct_class(cid, &[], Vec::new(), byte_offset, Some(s.inst))?;
-                        self.read_builtins(s.inst, |key| key.named(method));
+                        let homes = self.constructor_homes(cid);
+                        self.read_builtins_at(s.inst, homes, method);
                         if let Some(args) = call.args.plain() {
                             self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
                         } else {
@@ -620,6 +618,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.facts.dynamic.contains(template.index())
     }
 
+    /// Whether a function in `functions` reaches dynamic code, the only place an own `call` or
+    /// `apply` can be defined on it, since `Function.prototype` is frozen.
+    pub(super) fn reaches_dynamic(&mut self, reader: InstanceId, functions: Ty) -> bool {
+        let mut dynamic = false;
+        for identity in self.types.func_members(&functions) {
+            self.subscriptions
+                .read(reader, Fact::Dynamic(identity.template));
+            dynamic |= self.facts.dynamic.contains(identity.template.index());
+        }
+        dynamic
+    }
+
     pub(super) fn is_constructor_escaped(&mut self, class: ClassId, reader: InstanceId) -> bool {
         let mut escaped = false;
         for ancestor in self.index.ancestry(class) {
@@ -675,9 +685,21 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             self.observe_reflectively(caller, *op, None)?;
         }
-        // A boxed guest function can reach dynamic values as a getter or a method, a built-in
-        // one once the program stores dynamic values where conversions look (see [Self::place]).
-        if !matches!(view.kind, TemplateKind::Builtin(_)) || self.places_dynamic {
+        // A constructor's prototype is its parent constructor, which holds inherited statics.
+        if let TemplateKind::Builtin(builtin) = view.kind
+            && let Some(name) = builtin.parent()
+        {
+            let parent = (self.index.global_builtin(name))
+                .ok_or_else(|| perry_wit_diagnostics::internal!("no built-in row for `{name}`"))?;
+            self.boxed_arm(parent.uncaptured(), caller)?;
+        }
+        // A boxed guest function can reach dynamic values as a getter or a method. A built-in
+        // one, or a getter or setter `runtime.ts` makes for a built-in prototype, which only a
+        // descriptor shows, does so once the program stores dynamic values where conversions
+        // look (see [Self::place]).
+        let guest = !matches!(view.kind, TemplateKind::Builtin(_))
+            && !self.index.in_runtime(identity.template);
+        if guest || self.places_dynamic {
             self.mark_guest_hooks();
         }
         Ok(index)
@@ -809,7 +831,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => {
                     first_spread.get_or_insert(expanded.len());
                     expanded.push(
-                        self.iterated_element_of(s.inst, present)
+                        self.iterated_element_of(s.inst, present)?
                             .unwrap_or(Ty::OPEN),
                     );
                 }
@@ -857,15 +879,17 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<()> {
         let fn_display = hir_compat::display_name(&target_view.name);
         for (param, &actual) in target_view.params.iter().zip(arg_tys) {
-            let func_ident = match self.types.kind(actual) {
-                TyKind::Func(id) => Some(id),
-                _ => None,
-            };
             let HirType::Function(expected) = &param.ty else {
                 continue;
             };
-            let Some(ident) = func_ident else {
-                if !self.types.is_open(actual) {
+            // Each function the argument may be checks against the parameter.
+            let idents: Vec<FuncIdentity> = match self.types.is_function_set(actual) {
+                true => self.types.func_members(&actual).collect(),
+                false => Vec::new(),
+            };
+            // A function object, as a function that dynamic storage holds is, calls dynamically.
+            if idents.is_empty() {
+                if !self.types.is_open(actual) && actual != Ty::DYNAMIC {
                     return Err(self.hir.locations.annotate_call(
                         diag!(
                             codes::TYPE_MISMATCH,
@@ -876,55 +900,57 @@ impl<'h, 'a> Solver<'h, 'a> {
                     ));
                 }
                 continue;
-            };
-            let cb_view = self.index.view(ident.template);
-            let mismatch = || {
-                self.hir.locations.annotate_call(
-                    diag!(
-                        codes::TYPE_MISMATCH,
-                        "callback does not match parameter '{}' of {fn_display}",
-                        param.name
-                    ),
-                    byte_offset,
-                )
-            };
-            let required = cb_view
-                .params
-                .iter()
-                .filter(|p| p.default.is_none() && !p.is_rest)
-                .count();
-            if (!cb_view.is_async && expected.is_async)
-                || cb_view.is_generator != expected.is_generator
-                || required > expected.params.len()
-            {
-                return Err(mismatch());
             }
-            let mut expected_param_tys = Vec::with_capacity(expected.params.len());
-            for (cb_p, (_, exp_p, _)) in cb_view.params.iter().zip(&expected.params) {
-                let (exp_ty, cb_ty) = (
-                    self.types.intern_hir(self.ctx, exp_p, true),
-                    self.types.intern_hir(self.ctx, &cb_p.ty, true),
-                );
-                if !self.types.is_open(cb_ty) && !self.types.accepts(cb_ty, exp_ty) {
+            for ident in idents {
+                let cb_view = self.index.view(ident.template);
+                let mismatch = || {
+                    self.hir.locations.annotate_call(
+                        diag!(
+                            codes::TYPE_MISMATCH,
+                            "callback does not match parameter '{}' of {fn_display}",
+                            param.name
+                        ),
+                        byte_offset,
+                    )
+                };
+                let required = cb_view
+                    .params
+                    .iter()
+                    .filter(|p| p.default.is_none() && !p.is_rest)
+                    .count();
+                if (!cb_view.is_async && expected.is_async)
+                    || cb_view.is_generator != expected.is_generator
+                    || required > expected.params.len()
+                {
                     return Err(mismatch());
                 }
-                expected_param_tys.push(exp_ty);
-            }
-            let bound_cb = self.request_instance(
-                InstanceReq::new(ident.template, &expected_param_tys, Some(caller))
-                    .owner(ident.capture_owner)
-                    .at(byte_offset),
-            )?;
-            let exp_ret = self.types.intern_hir(self.ctx, &expected.return_type, true);
-            if exp_ret != Ty::VOID {
-                self.result_contracts.insert(ResultContract {
-                    caller,
-                    parameter: param.id,
-                    inst: bound_cb,
-                    expected: exp_ret,
-                    param_name: &param.name,
-                    byte_offset,
-                });
+                let mut expected_param_tys = Vec::with_capacity(expected.params.len());
+                for (cb_p, (_, exp_p, _)) in cb_view.params.iter().zip(&expected.params) {
+                    let (exp_ty, cb_ty) = (
+                        self.types.intern_hir(self.ctx, exp_p, true),
+                        self.types.intern_hir(self.ctx, &cb_p.ty, true),
+                    );
+                    if !self.types.is_open(cb_ty) && !self.types.accepts(cb_ty, exp_ty) {
+                        return Err(mismatch());
+                    }
+                    expected_param_tys.push(exp_ty);
+                }
+                let bound_cb = self.request_instance(
+                    InstanceReq::new(ident.template, &expected_param_tys, Some(caller))
+                        .owner(ident.capture_owner)
+                        .at(byte_offset),
+                )?;
+                let exp_ret = self.types.intern_hir(self.ctx, &expected.return_type, true);
+                if exp_ret != Ty::VOID {
+                    self.result_contracts.insert(ResultContract {
+                        caller,
+                        parameter: param.id,
+                        inst: bound_cb,
+                        expected: exp_ret,
+                        param_name: &param.name,
+                        byte_offset,
+                    });
+                }
             }
         }
         Ok(())

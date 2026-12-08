@@ -12,6 +12,9 @@ pub(super) struct Frame<'s> {
     pub(super) owner: BodyOwner,
     pub(super) patterns: Vec<PatternIterator>,
     pub(super) this_slot: Option<Value>,
+    /// The own properties of the generator function expression's evaluation that runs
+    /// ([FunctionBuilder::generator_properties]).
+    pub(super) generator_properties: Option<Value>,
     pub(super) class_environment: Option<(crate::source::ClassId, Value)>,
     pub(super) controls: Vec<Control<'s>>,
     pub(super) return_to: Option<Ptr<BasicBlock>>,
@@ -22,6 +25,7 @@ impl<'s> Frame<'s> {
         Self {
             owner,
             this_slot,
+            generator_properties: None,
             class_environment: None,
             patterns: Vec::new(),
             controls: Vec::new(),

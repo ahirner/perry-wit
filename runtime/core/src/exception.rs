@@ -7,9 +7,10 @@
 //! `perry.unwrap` or array holes materialize an exception object when caught.
 //!
 //! Layout, read inline by compiled code: `kind: u32` at 0 (the status), `tag: u32` at 4,
-//! `value: u64` at 8, `cause: u32` at 16, `owner: u32` at 20, `properties: u32` at 24.
-//! `Error` objects have tag [TAG_STRING] and their message in `value`, with a JSON value or
-//! null in `cause`. Other thrown values keep their slot bits. The owner retains referenced
+//! `value: u64` at 8, `cause: u32` at 16, `owner: u32` at 20, `properties: u32` at 24, `flags:
+//! u32` at 28. `Error` objects have tag [TAG_STRING] and their message in `value`, or tag
+//! [TAG_UNDEFINED] without a message of their own, and a JSON value in `cause` when `flags` has
+//! `HAS_CAUSE`. Other thrown values keep their slot bits. The owner retains referenced
 //! payloads, and `properties` the own properties every dynamic view of the error shares.
 use crate::region::current;
 use core::ptr;
@@ -18,7 +19,7 @@ pub(crate) use crate::layout::exception::{
     ERROR, RANGE_ERROR, TAG_BIGINT, TAG_BOOLEAN, TAG_JSON, TAG_NULL, TAG_NUMBER, TAG_STRING,
     TAG_UNDEFINED, TYPE_ERROR,
 };
-use crate::layout::exception::{ERRORS, Exception, is};
+use crate::layout::exception::{ERRORS, Exception, HAS_CAUSE, is};
 
 pub(crate) const EXIT: u32 = 5;
 
@@ -49,6 +50,7 @@ pub extern "C" fn perry_exception_new(kind: u32, tag: u32, value: u64) -> *mut u
                 ptr::null_mut()
             },
             properties: ptr::null_mut(),
+            flags: 0,
         })
     };
     exception as *mut u8
@@ -73,13 +75,17 @@ pub(crate) extern "C" fn perry_exception_catch(status: u32) -> *mut u8 {
     if !pending.is_null() {
         return pending;
     }
-    let message = match status {
+    let message = crate::string::from_static(implicit_message(status));
+    perry_exception_new(status, TAG_STRING, message as usize as u64)
+}
+
+/// The message of an error that a compiled check throws as a bare `status`.
+pub(crate) fn implicit_message(status: u32) -> crate::utf8::StaticText {
+    match status {
         TYPE_ERROR => perry_abi::static_text!("Cannot read properties of undefined"),
         RANGE_ERROR => perry_abi::static_text!("Invalid array index"),
         _ => perry_abi::static_text!(""),
-    };
-    let message = crate::string::from_static(message);
-    perry_exception_new(status, TAG_STRING, message as usize as u64)
+    }
 }
 
 /// `e.message`: the message of an `Error`, the empty string for other thrown values.
@@ -128,7 +134,8 @@ pub(crate) extern "C" fn perry_exception_implicit(status: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn perry_raise_with_cause(kind: u32, message: *mut u8, cause: *mut u8) {
     perry_raise(kind, message);
-    unsafe {
-        (*current().exception.cast::<Exception>()).cause = cause;
-    }
+    // SAFETY: `perry_raise` made a new exception pending.
+    let exception = unsafe { &mut *current().exception.cast::<Exception>() };
+    exception.cause = cause;
+    exception.flags = HAS_CAUSE;
 }

@@ -17,6 +17,10 @@ use swc_common::{GLOBALS, Globals, Mark, SyntaxContext, util::take::Take};
 use swc_ecma_transforms_base::{hygiene::hygiene, resolver};
 use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
+mod globals;
+
+use globals::{GlobalRefs, REFLECT, WEB_GLOBALS, free_globals, install_global_this_stmt};
+
 type Exports = BTreeMap<String, ast::Ident>;
 
 pub(crate) struct Loaded<'s> {
@@ -51,10 +55,8 @@ pub(crate) fn load<'s>(
         // it; the runtime module loads after the program but runs first.
         let path = normalize(Path::new(file));
         let exports = graph.module(&path, initial)?;
-        let runtime = Path::new(RUNTIME.0);
-        let module = parse(RUNTIME.1, RUNTIME.0)?;
-        let _ = graph.module(runtime, module)?;
-        graph.evaluate(runtime);
+        let runtime = graph.require(PathBuf::from(RUNTIME.0))?;
+        graph.evaluate(&runtime);
         graph.evaluate(&path);
         graph.reject_unevaluated_class_types()?;
         let mut module = ast::Module {
@@ -139,134 +141,6 @@ pub(crate) fn in_runtime(name: &str) -> bool {
         .is_some_and(|rest| rest.starts_with("0_"))
 }
 
-/// Web globals implemented in TypeScript. A free reference to one of [GLOBAL_NAMES] in any module
-/// reads the export of that name.
-const WEB_GLOBALS: (&str, &str) = ("web:globals", include_str!("web/globals.ts"));
-const GLOBAL_NAMES: [&str; 2] = ["Event", "EventTarget"];
-
-/// Free references to web globals and `globalThis` accesses that observe them.
-struct GlobalRefs {
-    free: BTreeSet<ast::Id>,
-    on_global_this: BTreeSet<&'static str>,
-}
-
-fn free_globals(module: &ast::Module, free: SyntaxContext) -> GlobalRefs {
-    struct Scanner {
-        free_ctxt: SyntaxContext,
-        refs: GlobalRefs,
-    }
-    impl Visit for Scanner {
-        fn visit_member_expr(&mut self, member: &ast::MemberExpr) {
-            if let ast::Expr::Ident(obj) = member.obj.as_ref()
-                && obj.ctxt == self.free_ctxt
-                && obj.sym.as_ref() == "globalThis"
-            {
-                match &member.prop {
-                    ast::MemberProp::Ident(prop) => {
-                        if let Some(&name) = GLOBAL_NAMES.iter().find(|&&n| n == prop.sym.as_ref())
-                        {
-                            self.refs.on_global_this.insert(name);
-                        }
-                    }
-                    ast::MemberProp::Computed(c) => {
-                        self.refs.on_global_this.extend(GLOBAL_NAMES);
-                        c.visit_with(self);
-                    }
-                    ast::MemberProp::PrivateName(_) => {}
-                }
-                return;
-            }
-            member.visit_children_with(self);
-        }
-        fn visit_bin_expr(&mut self, bin: &ast::BinExpr) {
-            if bin.op == ast::BinaryOp::In
-                && let ast::Expr::Ident(obj) = bin.right.as_ref()
-                && obj.ctxt == self.free_ctxt
-                && obj.sym.as_ref() == "globalThis"
-            {
-                match bin.left.as_ref() {
-                    ast::Expr::Lit(ast::Lit::Str(s)) => {
-                        if let Some(&name) =
-                            GLOBAL_NAMES.iter().find(|&&n| s.value.as_str() == Some(n))
-                        {
-                            self.refs.on_global_this.insert(name);
-                        }
-                    }
-                    _ => self.refs.on_global_this.extend(GLOBAL_NAMES),
-                }
-            }
-            bin.visit_children_with(self);
-        }
-        fn visit_ident(&mut self, id: &ast::Ident) {
-            if id.ctxt == self.free_ctxt && GLOBAL_NAMES.contains(&id.sym.as_ref()) {
-                self.refs.free.insert(id.to_id());
-            }
-        }
-    }
-    let mut scanner = Scanner {
-        free_ctxt: free,
-        refs: GlobalRefs {
-            free: BTreeSet::new(),
-            on_global_this: BTreeSet::new(),
-        },
-    };
-    module.visit_with(&mut scanner);
-    scanner.refs
-}
-
-fn install_global_this_stmt(name: &str, binding: &ast::Ident) -> ast::ModuleItem {
-    let span = swc_common::DUMMY_SP;
-    let prop = |key: &str, value: ast::Expr| {
-        ast::PropOrSpread::Prop(Box::new(ast::Prop::KeyValue(ast::KeyValueProp {
-            key: ast::PropName::Ident(ast::IdentName::new(key.into(), span)),
-            value: Box::new(value),
-        })))
-    };
-    let bool_expr = |value: bool| ast::Expr::Lit(ast::Lit::Bool(ast::Bool { span, value }));
-    let descriptor = ast::Expr::Object(ast::ObjectLit {
-        span,
-        props: vec![
-            prop("value", ast::Expr::Ident(binding.clone())),
-            prop("writable", bool_expr(true)),
-            prop("enumerable", bool_expr(false)),
-            prop("configurable", bool_expr(true)),
-        ],
-    });
-    let callee = ast::Callee::Expr(Box::new(ast::Expr::Member(ast::MemberExpr {
-        span,
-        obj: Box::new(ast::Expr::Ident(ast::Ident::new_no_ctxt(
-            "Object".into(),
-            span,
-        ))),
-        prop: ast::MemberProp::Ident(ast::IdentName::new("defineProperty".into(), span)),
-    })));
-    let arg = |expr: ast::Expr| ast::ExprOrSpread {
-        spread: None,
-        expr: Box::new(expr),
-    };
-    let call = ast::CallExpr {
-        span,
-        callee,
-        args: vec![
-            arg(ast::Expr::Ident(ast::Ident::new_no_ctxt(
-                "globalThis".into(),
-                span,
-            ))),
-            arg(ast::Expr::Lit(ast::Lit::Str(ast::Str {
-                span,
-                value: name.into(),
-                raw: None,
-            }))),
-            arg(descriptor),
-        ],
-        ..Default::default()
-    };
-    ast::ModuleItem::Stmt(ast::Stmt::Expr(ast::ExprStmt {
-        span,
-        expr: Box::new(ast::Expr::Call(call)),
-    }))
-}
-
 /// The `node:` specifier of a built-in module, imported with or without the scheme.
 fn builtin(name: &str) -> Option<&'static str> {
     BUILTINS
@@ -275,9 +149,10 @@ fn builtin(name: &str) -> Option<&'static str> {
         .find(|specifier| *specifier == name || specifier.strip_prefix("node:") == Some(name))
 }
 
-/// Relative paths, built-in modules and the globals module join the flattened module graph.
+/// Relative paths, built-in modules and the embedded modules they import join the flattened
+/// module graph.
 fn in_graph(name: &str) -> bool {
-    local(name) || builtin(name).is_some() || name == WEB_GLOBALS.0
+    local(name) || builtin(name).is_some() || name == WEB_GLOBALS.0 || name == RUNTIME.0
 }
 
 pub(crate) fn candidates(parent: &Path, name: &str) -> Result<Vec<PathBuf>> {
@@ -317,12 +192,17 @@ fn resolve(parent: &Path, name: &str, sources: &BTreeMap<String, String>) -> Res
     if let Some(specifier) = builtin(name) {
         return Ok(PathBuf::from(specifier));
     }
-    // Built-in modules import the internals of the globals module; source modules cannot.
-    if name == WEB_GLOBALS.0 {
-        if BUILTINS
-            .iter()
-            .any(|(specifier, _)| parent == Path::new(specifier))
-        {
+    // Built-in modules import the internals of the globals module, and the Reflect module those
+    // of the runtime module; source modules cannot.
+    if name == WEB_GLOBALS.0 || name == RUNTIME.0 {
+        let internal = if name == RUNTIME.0 {
+            parent == Path::new(REFLECT.0)
+        } else {
+            BUILTINS
+                .iter()
+                .any(|(specifier, _)| parent == Path::new(specifier))
+        };
+        if internal {
             return Ok(PathBuf::from(name));
         }
         bail_diag!(
@@ -438,7 +318,7 @@ impl<'a> Graph<'a, '_> {
         }
         BUILTINS
             .iter()
-            .chain([&RUNTIME, &WEB_GLOBALS])
+            .chain([&RUNTIME, &WEB_GLOBALS, &REFLECT])
             .find(|(specifier, _)| path == Path::new(specifier))
             .map(|(_, text)| *text)
             .or_else(|| {
@@ -602,11 +482,12 @@ impl<'a> Graph<'a, '_> {
         };
         let unresolved = Mark::new();
         module.visit_mut_with(&mut resolver(unresolved, Mark::new(), true));
-        let globals = if path == Path::new(RUNTIME.0) || path == Path::new(WEB_GLOBALS.0) {
-            GlobalRefs {
-                free: BTreeSet::new(),
-                on_global_this: BTreeSet::new(),
-            }
+        // The embedded modules that implement globals use the native ones.
+        let globals = if [RUNTIME.0, WEB_GLOBALS.0, REFLECT.0]
+            .map(Path::new)
+            .contains(&path)
+        {
+            GlobalRefs::default()
         } else {
             free_globals(&module, SyntaxContext::empty().apply_mark(unresolved))
         };
@@ -615,8 +496,13 @@ impl<'a> Graph<'a, '_> {
         } else {
             Some(self.require(PathBuf::from(WEB_GLOBALS.0))?)
         };
+        let reflect_path = match globals.reflect {
+            Some(_) => Some(self.require(PathBuf::from(REFLECT.0))?),
+            None => None,
+        };
         let mut dependencies = HashMap::new();
-        let mut evaluated: Vec<PathBuf> = globals_path.iter().cloned().collect();
+        let mut evaluated: Vec<PathBuf> =
+            globals_path.iter().chain(&reflect_path).cloned().collect();
         for item in &module.body {
             let ast::ModuleItem::ModuleDecl(declaration) = item else {
                 continue;
@@ -659,6 +545,13 @@ impl<'a> Graph<'a, '_> {
             for name in globals.on_global_this {
                 self.global_this_web.insert(name);
             }
+        }
+        if let (Some(reflect), Some(path)) = (globals.reflect, reflect_path) {
+            let exports = self
+                .loaded
+                .get(&path)
+                .ok_or_else(|| internal!("the Reflect module is not loaded"))?;
+            renamer.reflect = Some((reflect, exports));
         }
         for item in module.body {
             let mut item = match item {
@@ -856,6 +749,7 @@ fn bind_module<'a>(
         Rename {
             names,
             namespaces,
+            reflect: None,
             error: None,
         },
         exports,
@@ -914,7 +808,57 @@ struct Namespace<'a> {
 struct Rename<'a> {
     names: HashMap<ast::Id, ast::Ident>,
     namespaces: HashMap<ast::Id, Namespace<'a>>,
+    /// The free `Reflect` and the exports of the module that implements its members.
+    reflect: Option<(ast::Id, &'a Exports)>,
     error: Option<(Diagnostic, swc_common::Span)>,
+}
+impl Rename<'_> {
+    /// The export that a static member read of `member` names: one of a namespace import, or a
+    /// `Reflect` function implemented in TypeScript.
+    fn member_binding(&mut self, member: &ast::MemberExpr) -> Option<ast::Ident> {
+        let ast::Expr::Ident(object) = member.obj.as_ref() else {
+            return None;
+        };
+        let id = object.to_id();
+        if let Some((reflect, exports)) = &self.reflect
+            && *reflect == id
+        {
+            return exports.get(globals::static_name(&member.prop)?).cloned();
+        }
+        let Namespace { specifier, exports } = self.namespaces.get(&id)?;
+        let error = match globals::static_name(&member.prop) {
+            Some(name) => match exports.get(name) {
+                Some(binding) => return Some(binding.clone()),
+                None => diag!(
+                    codes::UNKNOWN_EXPORT,
+                    "Module '{specifier}' has no export '{name}'"
+                ),
+            },
+            None => unsupported!("Local namespaces require a declared static member"),
+        };
+        self.error.get_or_insert((error, member.span));
+        None
+    }
+
+    /// The operand of `delete` or of an update, which writes a member instead of reading it: a
+    /// `Reflect` member stays the native one, whose frozen property throws, and a namespace
+    /// member is rejected.
+    fn visit_written(&mut self, operand: &mut ast::Expr) {
+        let ast::Expr::Member(member) = operand else {
+            return operand.visit_mut_with(self);
+        };
+        if let ast::Expr::Ident(object) = member.obj.as_ref()
+            && let Some(namespace) = self.namespaces.get(&object.to_id())
+        {
+            let error = unsupported!(
+                "The members of module namespace '{}' are read-only",
+                namespace.specifier
+            );
+            self.error.get_or_insert((error, member.span));
+            return;
+        }
+        member.visit_mut_children_with(self);
+    }
 }
 impl VisitMut for Rename<'_> {
     fn visit_mut_import_named_specifier(&mut self, import: &mut ast::ImportNamedSpecifier) {
@@ -960,42 +904,34 @@ impl VisitMut for Rename<'_> {
     }
     fn visit_mut_expr(&mut self, expression: &mut ast::Expr) {
         if let ast::Expr::Member(member) = expression
-            && let ast::Expr::Ident(namespace) = member.obj.as_ref()
-            && let Some(Namespace { specifier, exports }) = self.namespaces.get(&namespace.to_id())
+            && let ast::Expr::Ident(object) = member.obj.as_ref()
+            && (self.namespaces.contains_key(&object.to_id())
+                || self
+                    .reflect
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id == object.to_id()))
         {
-            match &member.prop {
-                ast::MemberProp::Ident(id) => {
-                    let name: &str = id.sym.as_ref();
-                    if let Some(binding) = exports.get(name) {
-                        *expression = ast::Expr::Ident(ast::Ident::new(
-                            binding.sym.clone(),
-                            member.span,
-                            binding.ctxt,
-                        ));
-                    } else {
-                        self.error.get_or_insert_with(|| {
-                            (
-                                diag!(
-                                    codes::UNKNOWN_EXPORT,
-                                    "Module '{specifier}' has no export '{name}'"
-                                ),
-                                member.span,
-                            )
-                        });
-                    }
+            match self.member_binding(member) {
+                Some(binding) => {
+                    *expression =
+                        ast::Expr::Ident(ast::Ident::new(binding.sym, member.span, binding.ctxt));
                 }
-                _ => {
-                    self.error.get_or_insert_with(|| {
-                        (
-                            unsupported!("Local namespaces require a declared static member"),
-                            member.span,
-                        )
-                    });
-                }
+                // A native `Reflect` member, or one that compiling the call rejects.
+                None => member.visit_mut_children_with(self),
             }
             return;
         }
         expression.visit_mut_children_with(self);
+    }
+    fn visit_mut_unary_expr(&mut self, unary: &mut ast::UnaryExpr) {
+        if unary.op == ast::UnaryOp::Delete {
+            self.visit_written(&mut unary.arg);
+        } else {
+            unary.visit_mut_children_with(self);
+        }
+    }
+    fn visit_mut_update_expr(&mut self, update: &mut ast::UpdateExpr) {
+        self.visit_written(&mut update.arg);
     }
     fn visit_mut_ident(&mut self, id: &mut ast::Ident) {
         if let Some(name) = self.names.get(&id.to_id()) {

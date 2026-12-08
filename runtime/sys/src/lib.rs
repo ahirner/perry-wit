@@ -342,10 +342,13 @@ pub fn raise_string(kind: u32, message: *mut u8) {
     unsafe { imports::perry_raise(kind, message) }
 }
 
-/// Format `value` into `output` according to ECMAScript `Number::toString`, returning the byte length.
-pub fn number_format(value: f64, output: &mut [u8; 40]) -> usize {
-    // SAFETY: the number helper writes at most 40 bytes.
-    unsafe { imports::number_format(value, output.as_mut_ptr()) as usize }
+/// Format `value` into `output` according to ECMAScript `Number::toString`, returning the text.
+pub fn number_format(value: f64, output: &mut [u8; 40]) -> &[u8] {
+    // SAFETY: the number helper writes at most 40 bytes and returns their count.
+    unsafe {
+        let len = imports::number_format(value, output.as_mut_ptr()) as usize;
+        output.get_unchecked(..len)
+    }
 }
 
 /// A pending promise of the current task.
@@ -666,15 +669,16 @@ pub fn exception_message(exception: *mut u8) -> *mut u8 {
     unsafe { imports::perry_exception_message(exception) }
 }
 
+/// A new native error of `kind` with the string `message`, or without a message of its own for
+/// null.
 #[allow(unused_unsafe)]
-pub fn error(message: *mut u8) -> *mut u8 {
-    unsafe {
-        imports::perry_exception_new(
-            layout::exception::ERROR,
-            TAG_STRING,
-            message as usize as u64,
-        )
-    }
+pub fn error(kind: u32, message: *mut u8) -> *mut u8 {
+    let tag = if message.is_null() {
+        layout::exception::TAG_UNDEFINED
+    } else {
+        TAG_STRING
+    };
+    unsafe { imports::perry_exception_new(kind, tag, message as usize as u64) }
 }
 
 /// Box a supported thrown value, retaining reference payloads through their runtime tag.

@@ -93,9 +93,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
         }
         let result = match target.try_map(|id| self.signatures.solved.instance(id))? {
-            Target::Function(id) | Target::Static(_, id) | Target::Method(_, id) => {
-                self.call_values(ctx, id, args.into_iter())?
-            }
+            // An async adapter returns the value its target's promise settles with.
+            Target::Function(id) | Target::Static(_, id) | Target::Method(_, id) => self
+                .call_values(ctx, id, args.into_iter())?
+                .map(|value| self.adopt(ctx, value))
+                .transpose()?,
             Target::Constructor(owner) => {
                 let id = self.guest_class(owner)?.class;
                 self.call_values(

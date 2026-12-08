@@ -385,6 +385,21 @@ pub(crate) enum IntrinsicInput<'h> {
     Display(&'h Expr),
     Required(&'h Expr, Kind, &'static str),
     Literal(&'h str),
+    /// An error's message: absent when missing or undefined, else its string.
+    ErrorMessage(Option<&'h Expr>),
+}
+
+/// The test on a number that `op`, a `Number` predicate that converts no other value, runs on a
+/// number operand.
+pub(crate) fn number_predicate(op: perry_mir::Intrinsic) -> Option<perry_mir::Intrinsic> {
+    use perry_mir::Intrinsic::*;
+    Some(match op {
+        JsonIsNaN => NumberIsNaN,
+        JsonIsFinite => NumberIsFinite,
+        JsonIsInteger => NumberIsInteger,
+        JsonIsSafeInteger => NumberIsSafeInteger,
+        _ => return None,
+    })
 }
 
 pub(crate) fn hir_intrinsic<'h>(
@@ -422,6 +437,9 @@ pub(crate) fn hir_intrinsic<'h>(
         Expr::NativeMethodCall { module, method, args, .. }
             if module == "util/types" && method == "isArrayBufferView" && args.len() == 1
             => JsonIsView(Dynamic(args.first()));
+        Expr::NativeMethodCall { module, method, args, .. }
+            if module == "util/types" && method == "isUint8Array" && args.len() == 1
+            => JsonIsBytes(Dynamic(args.first()));
         Expr::New { class_name, args, .. } if builtin && matches!(class_name.as_str(), "WeakMap" | "WeakSet") && args.is_empty()
             => WeakNew();
         Expr::New { class_name, args, .. } if builtin && class_name == "ArrayBuffer"
@@ -429,18 +447,25 @@ pub(crate) fn hir_intrinsic<'h>(
         Expr::New { class_name, args, .. } if builtin && class_name == "Uint8Array"
             => JsonBytesNew(Dynamic(args.first()), Dynamic(args.get(1)), Dynamic(args.get(2)));
         Expr::New { class_name, args, .. } if builtin && class_name == "SuppressedError"
-            => SuppressedNew(Dynamic(args.first()), Dynamic(args.get(1)), optional_string(args.get(2)));
+            => SuppressedNew(Dynamic(args.first()), Dynamic(args.get(1)), ErrorMessage(args.get(2)));
         Expr::Uint8ArrayNew(None) => BytesNew(Length(None));
         Expr::ArrayIsArray(v) => JsonIsArray(json(v));
         Expr::ObjectDefineProperty(o, k, d) => JsonDefineProperty(json(o), json(k), json(d));
         Expr::SymbolNew(v) => SymbolNew(Dynamic(v.as_deref()));
         Expr::SymbolDescription(v) => SymbolDescription(json(v));
         Expr::SymbolKeyFor(v) => SymbolKeyFor(json(v));
-        Expr::ObjectCreate(v, d) => JsonCreate(json(v), Dynamic(d.as_deref()));
+        Expr::ObjectCreate(v, None) => JsonCreate(json(v));
+        Expr::ObjectCreate(v, Some(d)) => JsonCreateWith(json(v), json(d));
         Expr::ObjectDefineProperties(v, d) => JsonDefineProperties(json(v), json(d));
         Expr::ObjectGetPrototypeOf(v) => JsonGetPrototype(json(v));
+        Expr::ObjectCoerce(v) => JsonToObject(json(v));
         Expr::ObjectSetPrototypeOf(v, p) => JsonSetPrototype(json(v), json(p));
         Expr::ObjectIsExtensible(v) => JsonIsExtensible(json(v));
+        Expr::ObjectIsSealed(v) => JsonIsSealed(json(v));
+        Expr::ObjectIsFrozen(v) => JsonIsFrozen(json(v));
+        Expr::ReflectDefineProperty { target, key, descriptor } => JsonReflectDefineProperty(json(target), json(key), json(descriptor));
+        Expr::ReflectDelete { target, key } => JsonReflectDelete(json(target), json(key));
+        Expr::ReflectSetPrototypeOf { target, proto } => JsonReflectSetPrototype(json(target), json(proto));
         Expr::ObjectGetOwnPropertyDescriptors(v) => JsonDescriptors(json(v));
         Expr::ReflectOwnKeys(v) => JsonOwnKeys(json(v));
         Expr::ObjectGetOwnPropertyDescriptor(v, k) => JsonDescriptor(json(v), json(k));
@@ -454,12 +479,15 @@ pub(crate) fn hir_intrinsic<'h>(
         Expr::MathRound(v) => MathRound(Number(v));
         Expr::MathSqrt(v) => MathSqrt(Number(v));
         Expr::MathImul(a, b) => MathImul(Number(a), Number(b));
+        Expr::MathClz32(v) => MathClz32(Number(v));
+        Expr::MathF16round(v) => MathF16round(Number(v));
+        Expr::MathFround(v) => MathFround(Number(v));
         Expr::IsNaN(v) => NumberIsNaN(CoerceNumber(v));
         Expr::IsFinite(v) => NumberIsFinite(CoerceNumber(v));
-        Expr::NumberIsNaN(v) => NumberIsNaN(Number(v));
-        Expr::NumberIsFinite(v) => NumberIsFinite(Number(v));
+        Expr::NumberIsNaN(v) => JsonIsNaN(json(v));
+        Expr::NumberIsFinite(v) => JsonIsFinite(json(v));
         Expr::NumberIsInteger(v) => JsonIsInteger(json(v));
-        Expr::NumberIsSafeInteger(v) => NumberIsSafeInteger(Number(v));
+        Expr::NumberIsSafeInteger(v) => JsonIsSafeInteger(json(v));
         Expr::MathRandom => MathRandom();
         Expr::DateNow => DateNow();
         Expr::StringFromCodePoint(v) => StringFromCodePoint(Number(v));
@@ -529,6 +557,9 @@ pub(crate) fn leaf_expr_type(ctx: &Context, types: &mut TypeTable, expr: &Expr) 
         Expr::JsonParse(_) | Expr::JsonParseWithReviver(..) => Ty::DYNAMIC,
         Expr::SymbolNew(_) | Expr::SymbolFor(_) | Expr::WellKnownSymbol(_) => Ty::SYMBOL,
         Expr::ObjectGetOwnPropertySymbols(_) => types.array(Ty::SYMBOL),
+        // Each evaluation of a class definition creates its class object, which a test for the
+        // class's shared first evaluation therefore never finds.
+        Expr::ClassIsFirstEvaluation { .. } => types.boolean_literal(false),
         expr if let Some((op, _)) = hir_intrinsic(expr, false) => {
             signature_result(ctx, types, op.result_kinds())
         }
@@ -628,6 +659,19 @@ pub(crate) fn property_type(
                         _ => None,
                     };
                 }
+            }
+            // A property the runtime reads as a dynamic value, such as an error's `stack`, holds
+            // whatever was stored, whatever its declaration says.
+            if let Some(receiver) = receiver_of(ctx, decls, types, stripped)
+                && let Some(method) = Method::lookup(receiver, property).filter(|m| m.is_property())
+                && apply_method_result(
+                    ctx,
+                    types,
+                    method.result_rule(),
+                    MethodResultArgs::receiver_only(stripped),
+                ) == Ty::DYNAMIC
+            {
+                return Some(Ty::DYNAMIC);
             }
             if let Some((ty, optional)) = crate::shapes::generics::Resolver::new(ctx, decls, types)
                 .property(stripped, property)

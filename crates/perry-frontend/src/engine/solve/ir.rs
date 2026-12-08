@@ -230,7 +230,12 @@ pub(crate) enum OperandUse {
 pub(crate) enum ValueCoercion {
     Zero,
     Tag(FuncIdentity, Ty),
-    Widen { from: Ty, to: Ty },
+    Widen {
+        from: Ty,
+        to: Ty,
+    },
+    /// A tuple read as the array `Ty` of its elements, which lowering copies it into.
+    Elements(Ty),
 }
 
 impl ValueCoercion {
@@ -262,7 +267,7 @@ impl ValueCoercion {
     }
 
     pub(crate) fn reads_operand(self) -> bool {
-        matches!(self, Self::Widen { .. })
+        matches!(self, Self::Widen { .. } | Self::Elements(_))
     }
 }
 
@@ -316,6 +321,9 @@ pub(crate) enum SiteResolution {
     ObjectSpread(Ty),
     DynamicMember(Option<FunctionTarget>),
     TypedArray(Ty),
+    /// `new Uint8Array(source)` or `Uint8Array.from`, made natively or by the `runtime.ts`
+    /// function.
+    Bytes(Option<super::Runtime>),
     ZeroSizedFieldSet,
     Literal(&'static perry_hir::ir::Expr),
     Local(perry_hir::types::LocalId),
@@ -326,6 +334,11 @@ pub(crate) enum SiteResolution {
     },
     Cell(LocId),
     FoldBool(bool),
+    /// A private name test that the receiver's field slot answers: whether the field's
+    /// initializer has run.
+    PrivateSlot,
+    /// A static private name test: whether the receiver is the class.
+    IsClass(ClassInstId),
     PromiseNew {
         value_loc: LocId,
         resolve_tid: TemplateId,
@@ -428,10 +441,18 @@ pub(crate) struct Solved {
     pub(crate) sparse_writes: bool,
     pub(crate) reads_function_name: bool,
     pub(crate) reads_function_length: bool,
-    pub(crate) mutates_builtin_proto: bool,
-    pub(crate) mutates_iterator: bool,
     pub(crate) uses_global_this: bool,
+    /// Whether code can hold a built-in prototype ([super::Facts::reads_prototype]).
+    pub(crate) reads_prototype: bool,
+    /// Whether code mutates, describes or tests the integrity of a dynamic object.
+    pub(crate) observes_integrity: bool,
+    pub(crate) error_views: bool,
     pub(crate) reads_to_string_tag: bool,
-    pub(crate) runtime_demand: IdxVec<InstanceId, u16>,
+    /// The built-in members installed without their values ([super::BuiltinRead::Presence]).
+    pub(crate) present_builtins: Vec<&'static super::Builtin>,
+    /// The class methods installed without their values, as [Self::present_builtins] are.
+    pub(crate) present_methods: BitSet,
+    /// Per instance, the [super::Runtime] functions its code calls, a bit each.
+    pub(crate) runtime_demand: IdxVec<InstanceId, super::RuntimeDemand>,
     pub(crate) runtime: super::Runtimes<InstanceId>,
 }

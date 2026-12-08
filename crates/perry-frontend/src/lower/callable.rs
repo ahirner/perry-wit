@@ -2,7 +2,7 @@
 use super::*;
 use crate::engine::ClosureValue;
 use crate::engine::boundary::{
-    BoxedBuiltin, Builtin, BuiltinKey, Home, Inputs, TYPED_ARRAY_CHAIN, TemplateKind,
+    BoxedBuiltin, BuiltinKey, Constant, Home, TYPED_ARRAY_CHAIN, TemplateKind,
 };
 use crate::engine::solve::{CallTarget, OperandUse, Runtime, SiteResolution, ValueCoercion};
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, Ty, func_tag};
@@ -50,6 +50,24 @@ impl ValueCoercion {
                 let ty = b.shapes.callable_type(from)?;
                 let value = read(b, ctx, ty)?;
                 b.fit(ctx, value, b.shapes.resolved_binding(to)?.carrier)
+            }
+            Self::Elements(array) => {
+                let array = b.shapes.resolved_binding(array)?.carrier;
+                let value = read(b, ctx, Some(array))?;
+                // A tuple narrowed to present, as an optional chain's is, is stored optional.
+                let value = if b.is_optional(ctx, value) && perry_mir::absence(ctx, array).is_none()
+                {
+                    b.defined(ctx, value)?
+                } else {
+                    value
+                };
+                match perry_mir::typed::<ArrayType>(ctx, array) {
+                    Some(target) => {
+                        let element = target.deref(ctx).element();
+                        b.array_of(ctx, value, element)
+                    }
+                    None => b.fit(ctx, value, array),
+                }
             }
         }
     }
@@ -137,13 +155,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         env: Option<ClosureValue>,
         module_function: bool,
     ) -> Result<Value> {
-        let constructible = self.shapes.specialization.templates[identity.template].constructible;
+        let template = &self.shapes.specialization.templates[identity.template];
+        let kind = match (template.kind, template.constructible) {
+            (TemplateKind::Builtin(_), true) => u64::from(perry_mir::BUILTIN_CONSTRUCTOR),
+            (_, constructible) => u64::from(constructible),
+        };
         let create = |b: &mut Self, ctx: &mut Context| {
             let env = match env {
                 Some(value) => b.closure_environment(ctx, value)?,
                 None => b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
             };
-            b.new_function(ctx, arm, env, u64::from(constructible), None)
+            b.new_function(ctx, arm, env, kind, None)
         };
         if !module_function {
             return create(self, ctx);
@@ -151,38 +173,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.cached_json(ctx, format!("boxed_{}", arm.index()), create)
     }
 
-    pub(super) fn new_function(
-        &mut self,
-        ctx: &mut Context,
-        arm: BoxedId,
-        env: Value,
-        kind: u64,
-        prototype: Option<Value>,
-    ) -> Result<Value> {
-        let plans = self.shapes.specialization;
-        let arms = &plans.instances.boxed;
-        // Live arms are sorted by id; a function object holds its arm's position.
-        let pos = arms.partition_point(|(id, _)| id.index() < arm.index());
-        if arms.get(pos).is_none_or(|(id, _)| *id != arm) {
-            bail_internal!("unreachable function object");
-        }
-        let index = self.i32(ctx, pos as u64);
-        let kind = self.i32(ctx, kind);
-        let prototype =
-            prototype.unwrap_or_else(|| self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]));
-        Ok(self.intrinsic(
-            ctx,
-            Intrinsic::JsonClosure,
-            vec![index, env, kind, prototype],
-        ))
-    }
-
     pub(super) fn initialize_function_meta(&mut self, ctx: &mut Context) {
         let spec = self.shapes.specialization;
-        let arms = &spec.instances.boxed;
-        if arms.is_empty() || (!spec.reads_function_length && !spec.reads_function_name) {
+        if !spec.installs_function_meta() {
             return;
         }
+        let arms = &spec.instances.boxed;
         let mut lengths = Vec::with_capacity(arms.len());
         let mut names = if spec.reads_function_name {
             Vec::with_capacity(arms.len())
@@ -257,13 +253,12 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     pub(super) fn initialize_builtins(&mut self, ctx: &mut Context) -> Result<()> {
         let spec = self.shapes.specialization;
-        let mut builtins = spec
-            .builtin_arms()
-            .map(|(id, arm, builtin)| (id, arm.identity, builtin))
-            .peekable();
-        if builtins.peek().is_none() && !spec.uses_global_this && !spec.reads_to_string_tag {
+        if !spec.initializes_builtins() {
             return Ok(());
         }
+        let builtins = spec
+            .builtin_arms()
+            .map(|(id, arm, builtin)| (id, arm.identity, builtin));
         let registry = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
         let [child, parent] = TYPED_ARRAY_CHAIN.map(|name| self.string(ctx, name));
         let global = self.intrinsic(
@@ -278,8 +273,27 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mut iter_protos = [false; 4];
         let mut install_to_string_tags = spec.reads_to_string_tag;
         let mut typed_array_tag_getter = None;
+        let mut boxed = Vec::new();
         for (id, identity, builtin) in builtins {
-            let value = self.boxed_function(ctx, id, identity, None, true)?;
+            boxed.push((builtin, self.boxed_function(ctx, id, identity, None, true)?));
+        }
+        let mut members = boxed.clone();
+        // No code reads the value of a member it observes only as installed.
+        let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+        for &builtin in &spec.present_builtins {
+            let value = match builtin.data().and_then(Constant::number) {
+                Some(number) => {
+                    let number = self.number(ctx, number);
+                    self.box_json(ctx, number)
+                }
+                None => absent,
+            };
+            members.push((builtin, value));
+        }
+        // A constructor's statics need it installed: the rows of the one table install in its
+        // order, which puts each constructor first and each home's keys in Node's order.
+        members.sort_by_key(|&(builtin, _)| std::ptr::from_ref(builtin).addr());
+        for (builtin, value) in members {
             match builtin.action {
                 BoxedBuiltin::Intrinsic(Intrinsic::JsonObjectToString, _) => {
                     install_to_string_tags = true;
@@ -297,13 +311,18 @@ impl<'s> FunctionBuilder<'s, '_> {
                     }
                     key => self.string(ctx, key.name()),
                 };
-                let getter = self.boolean(ctx, key.is_getter());
+                let flags = match builtin.data() {
+                    _ if key.is_getter() => perry_mir::property_flags::ACCESSOR,
+                    Some(constant) => constant.flags(),
+                    None => 0,
+                };
+                let flags = self.i32(ctx, u64::from(flags));
                 for home in std::iter::once(builtin.home).chain(builtin.also.iter().copied()) {
                     let home = self.string(ctx, home.path());
                     self.intrinsic_void(
                         ctx,
                         Intrinsic::JsonInstallBuiltin,
-                        vec![global, home, name, value, getter],
+                        vec![global, home, name, value, flags],
                     );
                 }
             }
@@ -314,6 +333,16 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Home::CollectionIteratorPrototype => iter_protos[3] = true,
                 _ => {}
             }
+        }
+        // The solver boxes the parent of each boxed constructor that has one.
+        for &(builtin, value) in &boxed {
+            let Some(name) = builtin.parent() else {
+                continue;
+            };
+            let parent = (boxed.iter())
+                .find(|(b, _)| b.home == Home::Global && b.key.named(name))
+                .ok_or_else(|| internal!("built-in `{name}` is not boxed with its child"))?;
+            self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![value, parent.1]);
         }
         let need_sym_tag = install_to_string_tags || iter_protos[1] || iter_protos[2];
         let sym_tag = if need_sym_tag {
@@ -357,7 +386,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 let name = self.string(ctx, name);
                 let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
-                self.intrinsic(ctx, Intrinsic::JsonSetPrototype, vec![proto, iter_proto]);
+                self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![proto, iter_proto]);
                 if let (Some(sym), Some(tag)) = (sym_tag, tag) {
                     let tag = self.string(ctx, tag);
                     let tag = self.box_json(ctx, tag);
@@ -369,6 +398,35 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             }
         }
+        // A global slot keeps the pair alive; the runtime holds the same pointer.
+        if let Some(pair) = self.call_runtime(ctx, Runtime::StackAccessors, &[])? {
+            let slot =
+                self.named_global_slot(ctx, "error_stack_accessors".into(), pair.get_type(ctx))?;
+            self.store(ctx, slot, pair);
+            self.intrinsic_void(ctx, Intrinsic::JsonInstallStackAccessors, vec![pair]);
+        }
+        // Programs run as under `node --frozen-intrinsics`, so compiled code may assume every
+        // built-in member is the original; only a program that can tell needs the freeze. One
+        // that can show a built-in prototype's descriptor first makes the getters and setters
+        // Node shows for its data properties.
+        if !spec.freezes_intrinsics() {
+            return Ok(());
+        }
+        let runtime = &spec.instances.runtime;
+        let overrides = match runtime.get(Runtime::Overrides) {
+            Some(_) => {
+                let members = self.intrinsic(ctx, Intrinsic::JsonOverrideMembers, vec![]);
+                self.call_runtime(ctx, Runtime::Overrides, &[members])?
+            }
+            None => None,
+        };
+        let overrides =
+            overrides.unwrap_or_else(|| self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]));
+        self.intrinsic_void(
+            ctx,
+            Intrinsic::JsonFreezeIntrinsics,
+            vec![global, overrides],
+        );
         Ok(())
     }
 
@@ -396,7 +454,12 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// The arguments `Function.prototype.apply` passes to `callee` from a dynamic `list`: a
     /// `callee` that is not callable throws before the list is read, then `runtime.ts` reads
     /// the list through getters and conversion methods.
-    fn argument_list(&mut self, ctx: &mut Context, callee: Value, list: Value) -> Result<Value> {
+    pub(super) fn argument_list(
+        &mut self,
+        ctx: &mut Context,
+        callee: Value,
+        list: Value,
+    ) -> Result<Value> {
         let list = self
             .runtime_call(ctx, Runtime::ArgumentList, &[callee, list])?
             .ok_or_else(|| internal!("missing argumentList runtime"))?;
@@ -496,210 +559,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(())
     }
 
-    fn boxed_builtin(
-        &mut self,
-        ctx: &mut Context,
-        row: &Builtin,
-        receiver: Value,
-        argc: Value,
-        packed: Value,
-    ) -> Result<Value> {
-        let array = packed.get_type(ctx);
-        let first = self.packed_argument(ctx, packed, 0.0)?;
-        let builtin = row.action;
-        Ok(match builtin {
-            BoxedBuiltin::IteratorSelf => receiver,
-            BoxedBuiltin::ArrayIterator(subkind) => {
-                let receiver = self.defined(ctx, receiver)?;
-                let obj = self.intrinsic(ctx, Intrinsic::JsonToObject, vec![receiver]);
-                let name = self.string(ctx, "%ArrayIterator%");
-                let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
-                let subkind = self.i32(ctx, u64::from(subkind));
-                self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![obj, subkind, proto])
-            }
-            BoxedBuiltin::BytesIterator(subkind) => {
-                let _ = self.fit(ctx, receiver, BytesType::get(ctx).into())?;
-                let name = self.string(ctx, "%ArrayIterator%");
-                let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
-                let subkind = self.i32(ctx, u64::from(subkind));
-                self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![receiver, subkind, proto])
-            }
-            BoxedBuiltin::StringIterator => {
-                let receiver = self.defined(ctx, receiver)?;
-                let text = self.display(ctx, receiver)?;
-                let text = self.box_json(ctx, text);
-                let name = self.string(ctx, "%StringIterator%");
-                let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
-                let subkind = self.i32(ctx, 3);
-                self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![text, subkind, proto])
-            }
-            BoxedBuiltin::CollectionIterator => {
-                let name = self.string(ctx, "%CollectionIterator%");
-                let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
-                let subkind = self.i32(ctx, 4);
-                self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![receiver, subkind, proto])
-            }
-            BoxedBuiltin::IterNext(group) => match group {
-                0 => {
-                    let source = self.intrinsic(ctx, Intrinsic::JsonIterBegin, vec![receiver]);
-                    let len = self
-                        .runtime_call(
-                            ctx,
-                            crate::engine::solve::Runtime::ArrayIterLength,
-                            &[source],
-                        )?
-                        .ok_or_else(|| internal!("missing arrayIterLength runtime"))?;
-                    let encoded =
-                        self.intrinsic(ctx, Intrinsic::JsonIterAdvance, vec![receiver, len]);
-                    self.runtime_call(
-                        ctx,
-                        crate::engine::solve::Runtime::ArrayIterValue,
-                        &[source, encoded],
-                    )?
-                    .ok_or_else(|| internal!("missing arrayIterValue runtime"))?
-                }
-                1 => {
-                    let done_key = self.string(ctx, "done");
-                    let done_key = self.box_json(ctx, done_key);
-                    self.intrinsic(ctx, Intrinsic::JsonIterNext, vec![receiver, done_key])
-                }
-                _ => {
-                    let done_key = self.string(ctx, "done");
-                    let done_key = self.box_json(ctx, done_key);
-                    self.intrinsic(
-                        ctx,
-                        Intrinsic::JsonCollectionIterNext,
-                        vec![receiver, done_key],
-                    )
-                }
-            },
-            BoxedBuiltin::Method(method) => {
-                self.boxed_method(ctx, row, method, receiver, packed)?
-            }
-            BoxedBuiltin::MapArray => {
-                let this = self.packed_argument(ctx, packed, 1.0)?;
-                self.transform_values(
-                    ctx,
-                    receiver,
-                    Callback::Dynamic(first, Some(this)),
-                    super::array_methods::Transform::Map,
-                )?
-            }
-            BoxedBuiltin::Array => {
-                let one = self.number(ctx, 1.0);
-                let single = self.compare(ctx, CompareKind::Eq, argc, one);
-                self.choose(
-                    ctx,
-                    array,
-                    single,
-                    |b, ctx| {
-                        let empty = b.array_literal(ctx, &[], Some(array))?;
-                        b.initialize_single_array(ctx, empty, first)
-                    },
-                    |b, ctx| {
-                        let zero = b.number(ctx, 0.0);
-                        b.slice_between(ctx, packed, zero, argc, None)
-                    },
-                )?
-            }
-            BoxedBuiltin::Resume(mode) => {
-                let table = self.weak_table(ctx, "generator_records")?;
-                let frame = self.intrinsic(ctx, Intrinsic::WeakGet, vec![table, receiver]);
-                let mode = self.number(ctx, f64::from(mode));
-                let args = self.packed_values(ctx, &[mode, first]);
-                self.dispatch_packed(ctx, frame, None, args, false)?
-            }
-            BoxedBuiltin::Call | BoxedBuiltin::Apply => {
-                let args = if builtin == BoxedBuiltin::Call {
-                    let one = self.number(ctx, 1.0);
-                    self.slice_between(ctx, packed, one, argc, None)?
-                } else {
-                    let list = self.packed_argument(ctx, packed, 1.0)?;
-                    let absent = self.is_nullish(ctx, list)?;
-                    self.choose(
-                        ctx,
-                        array,
-                        absent,
-                        |b, ctx| Ok(b.packed_values(ctx, &[])),
-                        |b, ctx| b.argument_list(ctx, receiver, list),
-                    )?
-                };
-                self.dispatch_packed(ctx, receiver, Some(first), args, false)?
-            }
-            BoxedBuiltin::Freeze => {
-                self.freeze(ctx, first)?;
-                first
-            }
-            BoxedBuiltin::Intrinsic(op, recipe) => {
-                let inputs = match recipe {
-                    Inputs::BytesFirst => {
-                        let bytes = self.fit(ctx, receiver, BytesType::get(ctx).into())?;
-                        vec![self.box_json(ctx, bytes), first]
-                    }
-                    Inputs::ReceiverPacked => vec![receiver, packed],
-                    Inputs::ReceiverOnly => vec![receiver],
-                    Inputs::ReceiverUndefined => {
-                        vec![
-                            receiver,
-                            self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
-                        ]
-                    }
-                    Inputs::OwnProperty => vec![receiver, first, self.boolean(ctx, false)],
-                    Inputs::ReceiverFirst => {
-                        vec![receiver, first]
-                    }
-                    Inputs::Three => vec![
-                        first,
-                        self.packed_argument(ctx, packed, 1.0)?,
-                        self.packed_argument(ctx, packed, 2.0)?,
-                    ],
-                    Inputs::DefaultString | Inputs::ErrorOptions => {
-                        let zero = self.number(ctx, 0.0);
-                        let empty = self.compare(ctx, CompareKind::Eq, argc, zero);
-                        let first = self.choose(
-                            ctx,
-                            JsonType::get(ctx).into(),
-                            empty,
-                            |b, ctx| {
-                                let text = b.string(ctx, "");
-                                Ok(b.box_json(ctx, text))
-                            },
-                            |_, _| Ok(first),
-                        )?;
-                        let mut inputs = vec![first];
-                        if recipe == Inputs::ErrorOptions {
-                            inputs.push(self.packed_argument(ctx, packed, 1.0)?);
-                        }
-                        inputs
-                    }
-                    Inputs::First => vec![first],
-                };
-                if op == Intrinsic::JsonObjectToString
-                    && let Some(tag) = self.runtime_call(
-                        ctx,
-                        crate::engine::solve::Runtime::ToStringTag,
-                        &[receiver],
-                    )?
-                {
-                    let absent = self.is_undefined(ctx, tag)?;
-                    let json = JsonType::get(ctx).into();
-                    self.choose(
-                        ctx,
-                        json,
-                        absent,
-                        |b, ctx| {
-                            let s = b.guest_intrinsic(ctx, op, inputs)?;
-                            Ok(b.box_json(ctx, s))
-                        },
-                        |_, _| Ok(tag),
-                    )?
-                } else {
-                    self.guest_intrinsic(ctx, op, inputs)?
-                }
-            }
-        })
-    }
-
     pub(super) fn boxed_dispatch(&mut self, ctx: &mut Context, args: &[Value]) -> Result<()> {
         let arms = &self.shapes.specialization.instances.boxed;
         let &[callee, this, argc, packed, index] = args else {
@@ -714,17 +573,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             if let TemplateKind::Builtin(builtin) =
                 self.shapes.specialization.templates[arm.identity.template].kind
             {
-                let arm_demand =
-                    self.shapes.specialization.instances.instance_runtime_demand[arm.target];
-                self.runtime_demand_override = Some(arm_demand);
+                let demand = &self.shapes.specialization.instances.instance_runtime_demand;
+                self.runtime_demand_override = Some(demand[arm.target]);
                 let value = self.boxed_builtin(ctx, builtin, this, argc, packed);
                 self.runtime_demand_override = None;
-                let value = value?;
-                let result = self.box_json(ctx, value);
+                let result = self.box_json(ctx, value?);
                 self.emit(ReturnOp::new(ctx, vec![result]), ctx);
                 continue;
             }
-            self.runtime_demand_override = Some(u16::MAX);
+            self.runtime_demand_override = Some(crate::engine::solve::RuntimeDemand::MAX);
             let mut values = Vec::new();
             if !arm.identity.capture_owner.is_none() {
                 let ty = self.shapes.environment(arm.identity)?.record.into();

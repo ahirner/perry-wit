@@ -27,16 +27,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             if !self.facts.has_boxed_call {
                 return Ok(());
             }
-            use crate::engine::boundary::BoxedBuiltin::*;
+            use crate::engine::boundary::BoxedBuiltin as B;
             match builtin.action {
-                Apply => {
+                B::Apply => {
                     self.demand_runtime(inst_id, Runtime::ArgumentList)?;
                 }
-                IterNext(0) => {
+                B::IterNext(0) => {
                     self.demand_runtime(inst_id, Runtime::ArrayIterLength)?;
                     self.demand_runtime(inst_id, Runtime::ArrayIterValue)?;
                 }
-                Intrinsic(op, _) => {
+                B::Intrinsic(op, _) => {
                     if let Some(rt) = Runtime::for_intrinsic(op) {
                         self.demand_guest_runtime(inst_id, rt)?;
                     }
@@ -54,13 +54,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.demand_guest_runtime(inst_id, Runtime::ToStringTag)?;
                     }
                 }
-                Method(method) => {
+                B::Method(method) => {
                     self.demand_guest_runtime(inst_id, Runtime::ToPrimitive)?;
                     if method == crate::methods::Method::ArrayJoin {
                         self.demand_guest_runtime(inst_id, Runtime::Join)?;
                     }
                 }
-                StringIterator | Array | MapArray => {
+                B::Runtime(function, _) => {
+                    self.demand_runtime(inst_id, function)?;
+                }
+                B::StringIterator | B::Array | B::MapArray => {
                     self.demand_guest_runtime(inst_id, Runtime::ToPrimitive)?;
                 }
                 _ => {}
@@ -81,18 +84,25 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let Some(ploc) = activation.locations().nth(p_idx)
                 {
                     let def_ty = self.eval_expr(&mut s, default_expr)?;
+                    // An annotated parameter is the context of its default.
+                    let annotated = self.types.strip_nullish(self.facts[ploc]).0;
+                    let def_ty = self
+                        .contextual_array(default_expr, def_ty, annotated)
+                        .unwrap_or(def_ty);
                     let norm = self
                         .types
                         .normalize_for_storage(self.ctx, self.decls, def_ty);
+                    let mut read = |loc| {
+                        let (root, value) = self.facts.resolve(loc);
+                        self.subscriptions.read(inst_id, Fact::Storage(root));
+                        (root, value)
+                    };
                     if matches!(default_expr, Expr::Undefined) {
                         if !is_witness {
                             self.write_loc(ploc, Ty::VOID);
                         }
-                    } else if !self.types.is_open_with(
-                        norm,
-                        |loc| self.facts.resolve(loc),
-                        &self.dict_reads,
-                    ) || self.types.is_open(self.facts[ploc])
+                    } else if !self.types.is_open_with(norm, &mut read, &self.dict_reads)
+                        || self.types.is_open(self.facts[ploc])
                     {
                         self.write_loc(ploc, norm);
                     }
@@ -291,61 +301,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         value: &Expr,
         ty: Ty,
         spread: bool,
-    ) {
+    ) -> Result<()> {
         if spread {
             self.share_element_layouts(&[target, ty]);
             let source = self.resolve_cell_read(inst, ty);
-            if let Some(element) = self.iterated_element_of(inst, source) {
+            if let Some(element) = self.iterated_element_of(inst, source)? {
                 self.push_into_cells(target, &[element]);
             }
         } else {
             self.push_values(inst, target, std::slice::from_ref(value), &[ty]);
         }
-    }
-
-    pub(super) fn write_cell_indexed(&mut self, obj_def: Ty, idx_ty: Ty, val_ty: Ty) {
-        match self.types.kind(obj_def) {
-            TyKind::Union(span) => {
-                for member in self.types.ty_slice(span).to_vec() {
-                    self.write_cell_indexed(member, idx_ty, val_ty);
-                }
-            }
-            TyKind::Cell { loc, kind } => {
-                if kind.accepts_index(self.types.widened(idx_ty)) {
-                    self.write_cell(loc, val_ty);
-                } else if idx_ty != Ty::BOTTOM {
-                    self.write_loc(loc, Ty::OPEN);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    pub(super) fn awaited_type(&mut self, inst: InstanceId, ty: Ty) -> Ty {
-        match self.types.kind(ty) {
-            TyKind::Promise(value) => self.awaited_type(inst, value),
-            TyKind::Cell {
-                loc,
-                kind: CellKind::Promise,
-            } => {
-                let value = self.read_loc(loc, inst);
-                self.awaited_type(inst, value)
-            }
-            TyKind::Union(_) => self
-                .try_map_children(ty, |solver, child| {
-                    let value = solver.awaited_type(inst, child);
-                    (value != Ty::BOTTOM).then_some(value).ok_or(())
-                })
-                .unwrap_or(Ty::BOTTOM),
-            _ => ty,
-        }
-    }
-
-    pub(super) fn constrain_promise_loc(&mut self, loc: LocId, expected: Ty) {
-        if self.types.is_open(expected) {
-            return;
-        }
-        self.facts.declare(loc, expected);
+        Ok(())
     }
 
     pub(super) fn resolve_cell_read(&mut self, inst_id: InstanceId, ty: Ty) -> Ty {
@@ -374,7 +340,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let obj = self.types.object(&[], Some(elem));
                     return self.types.with_absences(obj, abs);
                 }
-                Ty::OPEN
+                // Function objects and dynamic values, which no dictionary holds, read as
+                // dynamic values; others stay unknown.
+                if elem == Ty::DYNAMIC || self.types.is_function_set(elem) {
+                    Ty::DYNAMIC
+                } else {
+                    Ty::OPEN
+                }
             }
             TyKind::Union(span) => {
                 let members = self.types.ty_slice(span);
@@ -499,11 +471,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let Some(source) = init
                 {
                     let value = self.eval_expr(s, source)?;
+                    let value = self.tuple_elements(s.inst, source, value);
                     let ty = self.resolve_cell_read(s.inst, value);
                     let item = if ty == Ty::BOTTOM {
                         ty
                     } else {
-                        let mut elem = self.iterated_element_of(s.inst, ty).unwrap_or(Ty::OPEN);
+                        let mut elem = self.iterated_element_of(s.inst, ty)?.unwrap_or(Ty::OPEN);
                         if self.type_may_be_array(ty) && elem != Ty::DYNAMIC && elem != Ty::OPEN {
                             self.subscriptions.read(s.inst, Fact::SparseWrites);
                             if self.hir.sparse_arrays || self.sparse_writes {
@@ -528,8 +501,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                     declared
                 };
                 let regex = !is_inferred && self.regex_annotation(declared);
-                let needs_context =
-                    is_inferred || self.types.is_open(declared) || regex && init.is_some();
+                // A definition in a block or function makes a class each time it runs, which an
+                // annotation does not tell apart: the binding holds what it stores.
+                let evaluated_class = matches!(self.types.kind(declared), TyKind::ClassInst(id)
+                    if self.index.class(self.class_insts[id].class).declaration.is_nested);
+                let needs_context = is_inferred
+                    || self.types.is_open(declared)
+                    || self.types.annotates_function(declared)
+                    || evaluated_class
+                    || regex && init.is_some();
                 if !needs_context {
                     self.write_local_value(s, lidx, declared)?;
                 }
@@ -543,12 +523,25 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
 
                 if let Some(init_expr) = init {
+                    // A bare `any[]`, written or such as HIR declares for the cell through which
+                    // a class's own code reads the class, holds what code writes into it later.
+                    let bare_array =
+                        matches!(self.types.kind(declared), TyKind::Array(e) if e == Ty::OPEN);
+                    if (!is_inferred || local.flags.contains(LocalFlags::GENERATED))
+                        && bare_array
+                        && let Expr::Array(items, _) = init_expr
+                        && !items.is_empty()
+                    {
+                        let array = self.array_literal(s, init_expr, items, true)?;
+                        self.write_local_value(s, lidx, array)?;
+                        self.mark_written(s.inst, lidx);
+                        return Ok(FALLTHROUGH);
+                    }
                     let cell_kind = if matches!(init_expr, Expr::Array(items, _) if items.is_empty())
                     {
-                        if is_inferred {
+                        if is_inferred || self.types.annotates_function(declared) {
                             Some(CellKind::Array)
-                        } else if matches!(self.types.kind(declared), TyKind::Array(e) if e == Ty::OPEN)
-                        {
+                        } else if bare_array {
                             Some(CellKind::LocalArray)
                         } else {
                             None
@@ -557,7 +550,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                         && !local.flags.contains(LocalFlags::REASSIGNED)
                         && self.index.is_empty_object_expr(init_expr)
                     {
-                        if is_inferred {
+                        // Functions written into it decide its values, which no dictionary holds.
+                        if is_inferred || self.types.annotates_function(declared) {
                             self.write_local_value(s, lidx, Ty::DYNAMIC)?;
                             self.mark_written(s.inst, lidx);
                             return Ok(FALLTHROUGH);
@@ -605,11 +599,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let is_kind = |t, k| matches!(self.types.kind(t), TyKind::Named(id) if crate::methods::Kind::builtin(id.get(self.ctx)) == Some(k));
                         let keep_declared = (init_ty == Ty::DYNAMIC
                             && (!is_inferred || local.flags.contains(LocalFlags::ASSERTED))
-                            && !matches!(self.types.kind(declared), TyKind::Signature { .. })
+                            && !self.types.annotates_function(declared)
                             || regex && !matches!(self.types.kind(init_ty), TyKind::Regex(_))
                             || (is_kind(declared, crate::methods::Kind::Reader)
                                 && !is_kind(init_ty, crate::methods::Kind::ByobReader)))
-                            && !self.types.is_open(declared);
+                            && !self.types.is_open(declared)
+                            && !evaluated_class;
                         let stored = if keep_declared {
                             declared
                         } else if self.types.widened(init_ty) != init_ty
@@ -630,9 +625,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             Stmt::Throw(e) => {
-                // A caught value is dynamic.
+                // A caught value is dynamic. A catch binding, a rejection handler and a settled
+                // `reason` receive a native error as an `Error`, which becomes dynamic only where
+                // a coercion makes it so.
                 let thrown = self.eval_expr(s, e)?;
-                self.make_dynamic(thrown);
+                let others: Vec<_> = (self.types.alternatives(&thrown).iter().copied())
+                    .filter(|&alternative| !self.native_error(alternative))
+                    .collect();
+                let others = self.types.union(&others);
+                self.make_dynamic(others);
                 return Ok(0);
             }
             Stmt::Break => return Ok(BREAK),
@@ -651,6 +652,23 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let Some(list) = self.instances[s.inst].list_result
                 {
                     ty = list;
+                }
+                let inst = &self.instances[s.inst];
+                let declared = inst
+                    .has_explicit_return
+                    .then(|| self.facts[inst.return_loc]);
+                let declared = match declared.map(|ty| self.types.kind(ty)) {
+                    Some(TyKind::Promise(result))
+                        if self.index.view(self.instances[s.inst].template).is_async =>
+                    {
+                        Some(result)
+                    }
+                    _ => declared,
+                };
+                if let (Some(e), Some(declared)) = (value, declared)
+                    && let Some(collection) = self.contextual_collection(e, declared)
+                {
+                    ty = collection;
                 }
                 if let TyKind::Cell {
                     loc,
@@ -865,6 +883,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             live_helpers.insert(id.index());
         });
         let writes = self.write_effects(init_inst, &live_instances);
+        let present_builtins = self.present_builtins();
+        let present_methods = self.present_methods();
         let facts = self.facts.finish();
         Solved {
             writes,
@@ -889,12 +909,29 @@ impl<'h, 'a> Solver<'h, 'a> {
             sparse_writes: self.sparse_writes,
             reads_function_name: facts.reads_function_name,
             reads_function_length: facts.reads_function_length,
-            mutates_builtin_proto: facts.mutates_builtin_proto,
-            mutates_iterator: facts.mutates_iterator,
             uses_global_this: facts.uses_global_this,
+            reads_prototype: facts.reads_prototype,
+            observes_integrity: facts.observes_integrity,
+            error_views: facts.error_views,
             reads_to_string_tag: facts.reads_to_string_tag,
+            present_builtins,
+            present_methods,
             runtime_demand: self.runtime_demand,
             runtime: self.runtime,
+        }
+    }
+
+    /// Records a write of an element or of the length of `receiver`, which can leave holes in an
+    /// array: a compiled one it may be, or one a dynamic value shows.
+    pub(super) fn note_element_write(&mut self, receiver: Ty) {
+        if self.type_may_be_array(receiver) {
+            self.mark_sparse_writes();
+        }
+        if receiver == Ty::DYNAMIC {
+            self.dynamic_element_writes = true;
+            if self.facts.dynamic_arrays {
+                self.mark_sparse_writes();
+            }
         }
     }
 
@@ -905,22 +942,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             .any(|&member| self.types.is_array_test(self.ctx, member) == Some(true))
     }
 
-    pub(super) fn type_may_be_iterable_override(&self, ty: Ty) -> bool {
-        self.types.alternatives(&ty).iter().any(|&member| {
-            self.types.is_array_test(self.ctx, member) == Some(true)
-                || matches!(
-                    self.types.kind(member),
-                    TyKind::Generic { base, .. }
-                        if matches!(base.get(self.ctx).as_str(), "Map" | "Set")
-                )
-        })
-    }
-
-    pub(super) fn unsupported_global_value(
+    /// The rejection of the global binding `property`, which HIR reads at `byte_offset`, as
+    /// `role`.
+    pub(super) fn unsupported_global(
         &self,
         s: &EvalState<'h>,
         property: &str,
         byte_offset: u32,
+        role: &str,
     ) -> Diagnostic {
         let (name, span) = match self.hir.locations.member_text(byte_offset) {
             Some(text) => (text, self.hir.locations.member_span(byte_offset)),
@@ -931,7 +960,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .offset_span(byte_offset, property.len() as u32),
             ),
         };
-        let error = Diagnostic::unsupported(format!("global '{name}' is unsupported as a value"))
+        let error = Diagnostic::unsupported(format!("global '{name}' is unsupported as {role}"))
             .with_fallback_span(span);
         self.annotate_expr_error(s, error, byte_offset)
     }

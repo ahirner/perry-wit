@@ -96,3 +96,10 @@ console.log(JSON.stringify(decoded));
   console.log("builtin-join", String(nested), nested.join("-"), `${errors}`, String(deep), symbolText,
     Number(JSON.parse("[[5]]")));
 }
+{
+  // A bare `any[]` holds what code writes into it later, as `unknown[]` does.
+  const cell: any[] = [undefined];
+  cell[0] = { ready: true };
+  cell.push("text");
+  console.log("any-array-writes", JSON.stringify(cell), typeof cell[0]);
+}

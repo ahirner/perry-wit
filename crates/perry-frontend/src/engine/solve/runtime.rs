@@ -3,65 +3,130 @@
 //! runtime cannot make such calls, since the collector runs only at guest safe points.
 use super::*;
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Runtime {
-    /// `toPrimitive(value, hint)`, ToPrimitive with hint `"default"`, `"number"` or `"string"`.
-    ToPrimitive,
-    /// `join(array, separator)`, Array.prototype.join.
-    Join,
-    /// `defineProperty(target, key, attributes)`.
-    DefineProperty,
-    /// `defineProperties(target, properties)`.
-    DefineProperties,
-    /// `create(prototype, properties)`, Object.create.
-    Create,
-    /// `assign(target, sources)`, Object.assign with its sources in an array.
-    Assign,
-    /// `stringify(value, replacer)`, JSON.stringify.
-    Stringify,
-    /// `bytes(source, offset, length)`, `new Uint8Array`.
-    Bytes,
-    /// `argumentList(target, list)`, the callable check and CreateListFromArrayLike of
-    /// `Function.prototype.apply`.
-    ArgumentList,
-    /// `openIterator(source, arrayLike)`, open a dynamic iterable or array-like.
-    OpenIterator,
-    /// `stepIterator(state, position)`, advance a dynamic iterator opened by `openIterator`.
-    StepIterator,
-    /// `iteratorValue(state)`, read the current element from a dynamic iterator state.
-    IteratorValue,
-    /// `closeIterator(state, abrupt)`, close a dynamic iterator on early loop exit.
-    CloseIterator,
-    /// `arrayIterLength(source)`, accessor-aware length for `%ArrayIterator%.prototype.next`.
-    ArrayIterLength,
-    /// `arrayIterValue(source, encoded)`, accessor-aware step result for `%ArrayIterator%.prototype.next`.
-    ArrayIterValue,
-    /// `toStringTag(value)`, accessor-aware `Symbol.toStringTag` read for `Object.prototype.toString`.
-    ToStringTag,
+/// Declares [Runtime], each function with its name in `runtime.ts` and its parameter count.
+macro_rules! runtime_functions {
+    ($($(#[doc = $doc:literal])* $function:ident = $name:literal / $arity:literal,)*) => {
+        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        pub(crate) enum Runtime {
+            $($(#[doc = $doc])* $function,)*
+        }
+
+        impl Runtime {
+            pub(super) const ALL: [Self; [$($name),*].len()] = [$(Self::$function),*];
+
+            /// The function's name in `runtime.ts` and its parameter count.
+            fn signature(self) -> (&'static str, usize) {
+                match self {
+                    $(Self::$function => ($name, $arity),)*
+                }
+            }
+        }
+    };
 }
 
-impl Runtime {
-    pub(super) const ALL: [Self; 16] = [
-        Self::ToPrimitive,
-        Self::Join,
-        Self::DefineProperty,
-        Self::DefineProperties,
-        Self::Create,
-        Self::Assign,
-        Self::Stringify,
-        Self::Bytes,
-        Self::ArgumentList,
-        Self::OpenIterator,
-        Self::StepIterator,
-        Self::IteratorValue,
-        Self::CloseIterator,
-        Self::ArrayIterLength,
-        Self::ArrayIterValue,
-        Self::ToStringTag,
-    ];
+runtime_functions! {
+    /// `toPrimitive(value, hint)`, ToPrimitive with hint `"default"`, `"number"` or `"string"`.
+    ToPrimitive = "toPrimitive" / 2,
+    /// `join(array, separator)`, Array.prototype.join.
+    Join = "join" / 2,
+    /// `defineProperty(target, key, attributes)`.
+    DefineProperty = "defineProperty" / 3,
+    /// `defineProperties(target, properties)`.
+    DefineProperties = "defineProperties" / 2,
+    /// `create(prototype, properties)`, Object.create.
+    Create = "create" / 2,
+    /// `assign(target, sources)`, Object.assign with its sources in an array.
+    Assign = "assign" / 2,
+    /// `stringify(value, replacer)`, JSON.stringify.
+    Stringify = "stringify" / 2,
+    /// `bytes(source, offset, length)`, `new Uint8Array`.
+    Bytes = "bytes" / 3,
+    /// `bytesFrom(source, map, self)`, `Uint8Array.from`.
+    BytesFrom = "bytesFrom" / 3,
+    /// `argumentList(target, list)`, the callable check and CreateListFromArrayLike of
+    /// `Function.prototype.apply`.
+    ArgumentList = "argumentList" / 2,
+    /// `openIterator(source, arrayLike)`, open a dynamic iterable or array-like.
+    OpenIterator = "openIterator" / 2,
+    /// `stepIterator(state, position)`, advance a dynamic iterator opened by `openIterator`.
+    StepIterator = "stepIterator" / 2,
+    /// `iteratorValue(state)`, read the current element from a dynamic iterator state.
+    IteratorValue = "iteratorValue" / 1,
+    /// `closeIterator(state, abrupt)`, close a dynamic iterator on early loop exit.
+    CloseIterator = "closeIterator" / 2,
+    /// `arrayIterLength(source)`, accessor-aware length for `%ArrayIterator%.prototype.next`.
+    ArrayIterLength = "arrayIterLength" / 1,
+    /// `arrayIterValue(source, encoded)`, accessor-aware step result for
+    /// `%ArrayIterator%.prototype.next`.
+    ArrayIterValue = "arrayIterValue" / 2,
+    /// `toStringTag(value)`, accessor-aware `Symbol.toStringTag` read for
+    /// `Object.prototype.toString`.
+    ToStringTag = "toStringTag" / 1,
+    /// `errorToString(error)`, Error.prototype.toString.
+    ErrorToString = "errorToString" / 1,
+    /// `stackAccessors()`, the getter and setter of an error's `stack`. The initializer calls it.
+    StackAccessors = "stackAccessors" / 0,
+    /// `overrides(members)`, the getters and setters `node --frozen-intrinsics` shows for the
+    /// built-in prototypes' configurable data properties, which `members` lists. The initializer
+    /// calls it, not guest code.
+    Overrides = "overrides" / 1,
+    /// `arrayFrom(receiver, items, map, self)`, Array.from.
+    ArrayFrom = "arrayFrom" / 5,
+    /// `arrayOf(receiver, items)`, Array.of with its arguments in an array.
+    ArrayOf = "arrayOf" / 3,
+    /// `typedArrayFrom(receiver, source, map, self)`, %TypedArray%.from.
+    TypedArrayFrom = "typedArrayFrom" / 5,
+    /// `typedArrayOf(receiver, items)`, %TypedArray%.of with its arguments in an array.
+    TypedArrayOf = "typedArrayOf" / 3,
+    /// `is(a, b)`, Object.is.
+    Is = "is" / 2,
+    /// `keys(object)`, Object.keys.
+    Keys = "keys" / 1,
+    /// `entries(object)`, Object.entries.
+    Entries = "entries" / 1,
+    /// `values(object)`, Object.values.
+    Values = "values" / 1,
+    /// `fromEntries(entries)`, Object.fromEntries.
+    FromEntries = "fromEntries" / 1,
+    /// `groupBy(items, callback)`, Object.groupBy.
+    GroupBy = "groupBy" / 2,
+    /// `parseFloat(text)`, Number.parseFloat.
+    ParseFloat = "parseFloat" / 1,
+    /// `parseInt(text, radix)`, Number.parseInt.
+    ParseInt = "parseInt" / 2,
+    /// `fromCodePoint(points)`, String.fromCodePoint with its arguments in an array.
+    FromCodePoint = "fromCodePoint" / 1,
+    /// `captureStackTrace(target)`, Error.captureStackTrace.
+    CaptureStackTrace = "captureStackTrace" / 1,
+    /// `concat(receiver, values)`, String.prototype.concat with its arguments in an array.
+    Concat = "concat" / 2,
+    /// `localeCompare(receiver, that)`, String.prototype.localeCompare.
+    LocaleCompare = "localeCompare" / 2,
+    /// `normalize(receiver, form)`, String.prototype.normalize.
+    Normalize = "normalize" / 2,
+    /// `split(receiver, separator, limit)`, String.prototype.split.
+    Split = "split" / 3,
+    /// `replace(receiver, pattern, replacement)`, String.prototype.replace.
+    Replace = "replace" / 3,
+    /// `replaceAll(receiver, pattern, replacement)`, String.prototype.replaceAll.
+    ReplaceAll = "replaceAll" / 3,
+    /// `match(receiver)`, String.prototype.match.
+    Match = "match" / 1,
+    /// `search(receiver)`, String.prototype.search.
+    Search = "search" / 1,
+    /// `stringToString(receiver)`, String.prototype.toString.
+    StringToString = "stringToString" / 1,
+    /// `heritage(parent, constructor)`, the prototype that a class whose `extends` clause gives
+    /// `parent` inherits, after ClassDefinitionEvaluation's checks.
+    Heritage = "heritage" / 2,
+}
 
-    pub(crate) const fn bit(self) -> u16 {
-        1u16 << (self as u8)
+/// The [Runtime] functions an instance calls, one bit each.
+pub(crate) type RuntimeDemand = u64;
+
+impl Runtime {
+    pub(crate) const fn bit(self) -> RuntimeDemand {
+        1 << (self as u8)
     }
 
     pub(super) const fn for_intrinsic(op: perry_mir::Intrinsic) -> Option<Self> {
@@ -69,34 +134,13 @@ impl Runtime {
         match op {
             JsonDefineProperty => Some(Self::DefineProperty),
             JsonDefineProperties => Some(Self::DefineProperties),
-            JsonCreate => Some(Self::Create),
+            JsonCreateWith => Some(Self::Create),
             JsonArrayJoin => Some(Self::Join),
             JsonBytesNew => Some(Self::Bytes),
             JsonString | JsonToNumber | JsonNumberCall => Some(Self::ToPrimitive),
             JsonObjectToString => Some(Self::ToStringTag),
+            JsonErrorToString => Some(Self::ErrorToString),
             _ => None,
-        }
-    }
-
-    /// The function's name in `runtime.ts` and its parameter count.
-    fn signature(self) -> (&'static str, usize) {
-        match self {
-            Self::ToPrimitive => ("toPrimitive", 2),
-            Self::Join => ("join", 2),
-            Self::DefineProperty => ("defineProperty", 3),
-            Self::DefineProperties => ("defineProperties", 2),
-            Self::Create => ("create", 2),
-            Self::Assign => ("assign", 2),
-            Self::Stringify => ("stringify", 2),
-            Self::Bytes => ("bytes", 3),
-            Self::ArgumentList => ("argumentList", 2),
-            Self::OpenIterator => ("openIterator", 2),
-            Self::StepIterator => ("stepIterator", 2),
-            Self::IteratorValue => ("iteratorValue", 1),
-            Self::CloseIterator => ("closeIterator", 2),
-            Self::ArrayIterLength => ("arrayIterLength", 1),
-            Self::ArrayIterValue => ("arrayIterValue", 2),
-            Self::ToStringTag => ("toStringTag", 1),
         }
     }
 }
@@ -121,7 +165,7 @@ impl<T: Copy> Runtimes<T> {
     }
 }
 
-impl Solver<'_, '_> {
+impl<'h> Solver<'h, '_> {
     /// Instantiate one `runtime.ts` function with dynamic arguments, parented to `caller`.
     pub(super) fn demand_runtime(&mut self, caller: InstanceId, function: Runtime) -> Result<()> {
         if self.reads_enumerable_keys(caller) {
@@ -132,9 +176,21 @@ impl Solver<'_, '_> {
             return Ok(());
         }
         self.runtime_demand[caller] |= bit;
-        if self.runtime.get(function).is_some() {
-            return Ok(());
+        if self.runtime.get(function).is_none() {
+            self.instantiate_runtime(function, Some(caller))?;
         }
+        Ok(())
+    }
+
+    /// Instantiate `function`, which the initializer calls, without a caller, so it stays live.
+    pub(super) fn request_init_runtime(&mut self, function: Runtime) -> Result<()> {
+        if self.runtime.get(function).is_none() {
+            self.instantiate_runtime(function, None)?;
+        }
+        Ok(())
+    }
+
+    fn instantiate_runtime(&mut self, function: Runtime, caller: Option<InstanceId>) -> Result<()> {
         let (name, arity) = function.signature();
         let binding = crate::modules::runtime_function(name);
         let template = self
@@ -145,7 +201,7 @@ impl Solver<'_, '_> {
             .map(|(id, _)| id)
             .ok_or_else(|| Diagnostic::internal(format!("runtime.ts has no {name}")))?;
         let args = vec![Ty::DYNAMIC; arity];
-        let instance = self.request_instance(InstanceReq::new(template, &args, Some(caller)))?;
+        let instance = self.request_instance(InstanceReq::new(template, &args, caller))?;
         let slot = (self.runtime.0)
             .get_mut(function as usize)
             .ok_or_else(|| Diagnostic::internal("runtime function out of range"))?;
@@ -169,14 +225,13 @@ impl Solver<'_, '_> {
         Ok(())
     }
 
-    /// Demand the dynamic iterator helpers for `caller` once guest hooks or iterator mutation exist.
+    /// Demand the dynamic iterator helpers for `caller` once guest hooks are reachable.
     pub(super) fn demand_iter_runtime(&mut self, caller: InstanceId) -> Result<()> {
         if self.reads_enumerable_keys(caller) {
             return Ok(());
         }
         self.subscriptions.read(caller, Fact::GuestHooks);
-        self.subscriptions.read(caller, Fact::MutatesIterator);
-        if self.facts.guest_hooks || self.facts.mutates_iterator {
+        if self.facts.guest_hooks {
             for func in [
                 Runtime::OpenIterator,
                 Runtime::StepIterator,
@@ -195,22 +250,6 @@ impl Solver<'_, '_> {
         if !self.facts.guest_hooks {
             self.facts.guest_hooks = true;
             self.facts.mark(Fact::GuestHooks);
-        }
-    }
-
-    /// Mark that a dynamic object's properties or prototypes may have been mutated.
-    pub(super) fn mark_mutates_dynamic(&mut self) {
-        if !self.facts.mutates_dynamic {
-            self.facts.mutates_dynamic = true;
-            self.facts.mark(Fact::MutatesDynamic);
-        }
-    }
-
-    /// Mark that a built-in prototype (`Object.getPrototypeOf`, `.prototype`) has been observed.
-    pub(super) fn mark_exposes_builtin_proto(&mut self) {
-        if !self.facts.exposes_builtin_proto {
-            self.facts.exposes_builtin_proto = true;
-            self.facts.mark(Fact::ExposesBuiltinProto);
         }
     }
 
@@ -244,6 +283,64 @@ impl Solver<'_, '_> {
                     | TyKind::Bottom
             )
         })
+    }
+
+    /// `new Uint8Array(source)`, or `Uint8Array.from(source, map, self)` at `expr`. A source of
+    /// [Self::native_bytes] makes the view natively; another source, and every mapped one,
+    /// makes it in `runtime.ts`, which reads an object as %TypedArray%.from does. The site
+    /// records which, for lowering.
+    pub(super) fn eval_bytes(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        source: &'h Expr,
+    ) -> Result<()> {
+        let (items, map, this, function) = match expr {
+            Expr::Uint8ArrayFrom(_) => {
+                let (items, map, this) = hir_compat::bytes_from(source);
+                (items, map, this, Runtime::BytesFrom)
+            }
+            _ => (source, None, None, Runtime::Bytes),
+        };
+        let ty = self.eval_expr(s, items)?;
+        for operand in map.into_iter().chain(this) {
+            self.eval_coerced(s, operand, Ty::DYNAMIC)?;
+        }
+        let native =
+            map.is_none() && this.is_none() && self.native_bytes(ty, function == Runtime::Bytes);
+        let runtime = (!native).then_some(function);
+        self.record_site(s.inst, expr, SiteResolution::Bytes(runtime));
+        if native {
+            return Ok(());
+        }
+        self.record_coercion(s.inst, items, ty, Ty::DYNAMIC);
+        self.demand_runtime(s.inst, function)
+    }
+
+    /// Whether a byte view of a source of type `ty` is made natively: of an array of numbers or
+    /// a byte view, and with `construct`, as `new Uint8Array` takes them, of a length or a buffer.
+    pub(super) fn native_bytes(&self, ty: Ty, construct: bool) -> bool {
+        let number = |ty| ty == Ty::BOTTOM || self.is_index(ty);
+        match self.types.kind(ty) {
+            TyKind::Array(element) => number(element),
+            TyKind::Named(name) => match name.get(self.ctx).as_str() {
+                "Uint8Array" => true,
+                "ArrayBuffer" => construct,
+                _ => false,
+            },
+            _ => construct && number(ty),
+        }
+    }
+
+    /// Records that code in `reader` converts a value of type `ty` with ToPrimitive, which calls
+    /// an object's conversion methods: they become reachable from dynamic code, and `reader`
+    /// calls `toPrimitive` of `runtime.ts` once guest hooks are reachable.
+    pub(super) fn convert_to_primitive(&mut self, reader: InstanceId, ty: Ty) -> Result<()> {
+        if !self.may_invoke_to_primitive(ty) {
+            return Ok(());
+        }
+        self.make_dynamic(ty);
+        self.demand_guest_runtime(reader, Runtime::ToPrimitive)
     }
 
     /// Whether built-in `method` can coerce its arguments through `number_operand`, `number_or`,

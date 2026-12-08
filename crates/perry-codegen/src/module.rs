@@ -169,6 +169,8 @@ pub(crate) struct ModuleState<'e> {
     /// Whether a JSON value can be a BigInt: some function boxes or throws one. Without one,
     /// the JSON operators import their variants without BigInt support.
     pub(crate) bigint_values: bool,
+    /// Whether an error can become a dynamic value ([perry_mir::error_views]).
+    pub(crate) error_views: bool,
     /// Operations whose previous results are dead whenever they run again (`lease`).
     pub(crate) leased: HashSet<Ptr<Operation>>,
     pub(crate) layout_descriptors: HashMap<TypeHandle, u32>,
@@ -329,6 +331,7 @@ pub(crate) fn lower(
         uses_json_bodies: false,
         uses_http_server: false,
         bigint_values: false,
+        error_views: perry_mir::error_views(ctx, root),
         layout_descriptors: HashMap::new(),
         json_copy_plans: HashMap::new(),
         json_result: None,

@@ -191,15 +191,22 @@ pub mod exception {
         pub value: u64,
         pub cause: *mut u8,
         pub owner: *mut u8,
-        /// The object of the error's own properties, such as Node's `code`, or null until
-        /// the error is first read as a dynamic value.
+        /// Null until the error is first read as a dynamic value, then the object of its own
+        /// properties, such as Node's `code`, and their only record: the first view moves the
+        /// message and the cause there.
         pub properties: *mut u8,
+        /// [HAS_CAUSE] when the error has its own `cause`, which may be `undefined`.
+        pub flags: u32,
     }
 
     pub const KIND: u32 = 0;
     pub const TAG: u32 = 4;
     pub const VALUE: u32 = 8;
     pub const CAUSE: u32 = 16;
+    pub const PROPERTIES: u32 = 24;
+    pub const FLAGS: u32 = 28;
+    /// The [Exception::flags] bit of an error made with a `cause` option.
+    pub const HAS_CAUSE: u32 = 1;
     pub const TYPE_ERROR: u32 = 1;
     pub const RANGE_ERROR: u32 = 2;
     pub const ERROR: u32 = 3;

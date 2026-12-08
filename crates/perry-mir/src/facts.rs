@@ -740,8 +740,13 @@ impl Analysis for ProgramFacts {
                 has_array_holes: functions.iter().any(|function| {
                     crate::block_operations(ctx, function).any(|(_, op)| {
                         Operation::is_op::<crate::ArrayHoleOp>(op, ctx)
-                            || Operation::get_op::<crate::IntrinsicOp>(op, ctx)
-                                .is_some_and(|op| op.intrinsic(ctx) == crate::Intrinsic::JsonDelete)
+                            || Operation::get_op::<crate::IntrinsicOp>(op, ctx).is_some_and(|op| {
+                                matches!(
+                                    op.intrinsic(ctx),
+                                    crate::Intrinsic::JsonDelete
+                                        | crate::Intrinsic::JsonReflectDelete
+                                )
+                            })
                     })
                 }),
             },

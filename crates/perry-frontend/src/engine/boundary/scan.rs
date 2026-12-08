@@ -68,6 +68,11 @@ impl<'h> ModuleIndex<'h> {
                         flags.insert(LocalFlags::MODULE);
                     }
                     let declared = scan.types.intern_hir(scan.ctx, ty, flags.is_explicit());
+                    let declared = if flags.is_explicit() {
+                        scan.types.local_annotation(declared)
+                    } else {
+                        declared
+                    };
                     let local = self.ensure_local(*id, owner, declared, flags);
                     self.locals.bind(local, name, init.as_ref());
                     self.locals.rows[local].annotation = if flags.is_explicit() {
@@ -216,10 +221,27 @@ impl<'h> ModuleIndex<'h> {
         owner: TemplateId,
     ) {
         let view = &mut self.views[owner];
-        view.freezes_objects |= matches!(expr, Expr::ObjectFreeze(_));
-        view.uses_class_environment |=
-            matches!(expr, Expr::ClassEnvGet { .. } | Expr::ClassEnvSet { .. })
-                || hir_compat::super_method(expr).is_some();
+        view.freezes_objects |= matches!(
+            expr,
+            Expr::ObjectFreeze(_) | Expr::ObjectSeal(_) | Expr::ObjectPreventExtensions(_)
+        );
+        // A generator function's body makes its generator objects; it is no constructor.
+        if matches!(
+            expr,
+            Expr::LinkGeneratorPrototype {
+                fixed_state: true,
+                ..
+            }
+        ) {
+            view.makes_generators = true;
+            view.constructible = false;
+        }
+        view.uses_class_environment |= matches!(
+            expr,
+            Expr::ClassEnvGet { .. }
+                | Expr::ClassEnvSet { .. }
+                | Expr::ClassCaptureValue { fallback: None, .. }
+        ) || hir_compat::super_method(expr).is_some();
         // Any use of the `arguments` value other than its length needs the full object.
         let counted = view.argc.filter(|&arguments| {
             matches!(expr, Expr::PropertyGet { object, property, .. }
@@ -408,6 +430,7 @@ impl<'h> ModuleIndex<'h> {
                 is_arrow,
                 captures_this,
                 captures_new_target,
+                byte_offset,
                 ..
             } => {
                 self.max_func_id = self.max_func_id.max(*func_id);
@@ -433,7 +456,10 @@ impl<'h> ModuleIndex<'h> {
                     type_params,
                     is_async: *is_async,
                     is_generator: *is_generator,
-                    constructible: !is_arrow && !is_async && !is_generator,
+                    constructible: !is_arrow
+                        && !is_async
+                        && !is_generator
+                        && !scan.declarations.is_method_at(*byte_offset),
 
                     captures_this: *captures_this,
                     captures_new_target: *captures_new_target,
@@ -483,6 +509,9 @@ impl<'h> ModuleIndex<'h> {
             self.views[tid].generator_controls = Some(controls);
             scan.pending_captures
                 .extend(controls.map(|id| (id, true, false)));
+        }
+        if let Expr::ClassExprFresh { template, .. } = expr {
+            scan.per_evaluation.push(template);
         }
         match expr {
             Expr::StaticFieldGet {

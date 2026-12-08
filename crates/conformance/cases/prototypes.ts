@@ -212,6 +212,27 @@ function* nestedGenerator(n:number) { yield n; return n + 1; }
 function* delegatingGenerator(n:number) { const result = yield* nestedGenerator(n); return result + 1; }
 const delegated = delegatingGenerator(5);
 console.log(delegated.next().value, delegated.next().value, delegated.next().done);
+// Each generator function has its own extensible `prototype` without `constructor`, which its
+// generator objects inherit from, and each evaluation of a generator function expression or
+// declaration its own.
+const generatorPrototype: any = Object.getPrototypeOf(delegated);
+const makeGenerator = () => function* () { yield 1; };
+const declareGenerator = () => { function* declared() { yield 1; } return declared; };
+const madeA: any = makeGenerator();
+const madeB: any = makeGenerator();
+const plainFunction: any = increment;
+const classValue: any = CounterBase;
+console.log("generator-prototypes", generatorPrototype === Object.getPrototypeOf(delegated),
+  generatorPrototype === Object.getPrototypeOf(nestedGenerator(1)), generatorPrototype === (delegatingGenerator as any).prototype,
+  Object.isExtensible(generatorPrototype), Object.isExtensible(Object.getPrototypeOf(generatorPrototype)),
+  Object.hasOwn(generatorPrototype, "constructor"), Reflect.ownKeys(delegatingGenerator).join(),
+  JSON.stringify(Object.getOwnPropertyDescriptor(delegatingGenerator, "prototype")),
+  JSON.stringify(Object.getOwnPropertyDescriptor(plainFunction, "prototype")),
+  JSON.stringify(Object.getOwnPropertyDescriptor(classValue, "prototype")),
+  (() => { try { return new (delegatingGenerator as any)(1); } catch (e) { return (e as Error).name; } })(),
+  madeA.prototype === madeB.prototype, Object.getPrototypeOf(madeA()) === madeA.prototype,
+  declareGenerator() === declareGenerator(), declareGenerator().prototype === declareGenerator().prototype,
+  declareGenerator().name);
 
 holder.make = () => new CounterChild();
 const instance = holder.make();
@@ -368,12 +389,57 @@ console.log("byte-subclass", pair instanceof Uint8Array, pair instanceof Bytes, 
     Object.hasOwn(number, name), Reflect.ownKeys(number).includes(name), "toJSON" in new Date(0));
 }
 {
-  // A definition keeps the attributes it omits, so an enumerable built-in keeps its function,
-  // and Object.assign copies it.
+  // A definition keeps the attributes it omits, so a method made enumerable keeps its function,
+  // and Object.assign copies it. Built-in prototypes are frozen, so the same definition throws.
+  const host: any = JSON.parse("{}");
+  Object.defineProperty(host, "join", { value: () => "joined", writable: true, configurable: true });
   const enumerableJoin: any = { join: { enumerable: true } };
-  Object.defineProperties(Array.prototype, enumerableJoin);
-  const copied: any = Object.assign({}, Array.prototype);
-  console.log("enumerable-builtin", typeof copied.join, Object.keys(copied).join(","));
+  Object.defineProperties(host, enumerableJoin);
+  const copied: any = Object.assign({}, host);
+  let frozen = "";
+  try { Object.defineProperties(Array.prototype, enumerableJoin); } catch (e) { frozen = (e as Error).name; }
+  console.log("enumerable-builtin", copied.join(), Object.keys(copied).join(","), frozen,
+    Object.keys(Object.assign({}, Array.prototype)).length);
+}
+{
+  // Built-in objects are frozen as under `node --frozen-intrinsics`, so changing one throws,
+  // while a function's own `call` still replaces the built-in one. A definition of a
+  // non-configurable property succeeds only when it changes nothing but a writable value.
+  const results: string[] = [];
+  const attempt = (label: string, action: () => unknown) => {
+    try { action(); results.push(label + ":ok"); } catch (e) { results.push(label + ":" + (e as Error).name); }
+  };
+  const arrayProto: any = Object.getPrototypeOf([]);
+  const functionProto: any = Object.getPrototypeOf(attempt);
+  const objectProto: any = Object.prototype;
+  const key = ["to", "String"].join("");
+  attempt("iterator", () => { arrayProto[Symbol.iterator] = null; });
+  attempt("toJSON", () => Object.defineProperty(Object.prototype, "toJSON", { value: () => 1 }));
+  attempt("setPrototypeOf", () => Object.setPrototypeOf(arrayProto, null));
+  attempt("delete", () => delete arrayProto.push);
+  attempt("deleteKey", () => delete objectProto[key]);
+  attempt("deleteAbsent", () => delete arrayProto.absent);
+  attempt("add", () => { arrayProto.extra = 1; });
+  attempt("assign", () => Object.assign(arrayProto, { x: 1 }));
+  attempt("call", () => { functionProto.call = () => 42; });
+  attempt("endsWith", () => { (String.prototype as any).endsWith = () => false; });
+  attempt("same", () => Object.defineProperty(arrayProto, "push", { enumerable: false }));
+  const fixed: any = JSON.parse("{}");
+  Object.defineProperty(fixed, "a", { value: 1 });
+  attempt("fixedSame", () => Object.defineProperty(fixed, "a", { value: 1, writable: false }));
+  attempt("fixedValue", () => Object.defineProperty(fixed, "a", { value: 2 }));
+  attempt("fixedAccessor", () => Object.defineProperty(fixed, "a", { get: () => 1 }));
+  attempt("fixedEnumerable", () => Object.defineProperty(fixed, "a", { enumerable: true }));
+  attempt("frozenSame", () => Object.defineProperty(Object.freeze({ b: 1 }), "b", { value: 1 }));
+  function add(a: number, b: number) { return a + b; }
+  function own(a: number) { return a + 1; }
+  Object.defineProperty(own, "call", { value: () => "own call" });
+  const orphan: any = JSON.parse("[1]");
+  Object.setPrototypeOf(orphan, null);
+  attempt("orphan", () => { for (const x of orphan) results.push(String(x)); });
+  console.log("frozen-intrinsics", results.join(" "), [1, 2].join(), JSON.stringify({ n: 3 }), add.call(null, 1, 2),
+    own.call(null, 1), "ab".endsWith("b"), typeof [].push, typeof objectProto[key],
+    JSON.stringify(Object.getOwnPropertyDescriptor(fixed, "a")));
 }
 {
   // String.prototype, Date.prototype and byte view methods read from dynamic values call the
@@ -396,7 +462,8 @@ console.log("byte-subclass", pair instanceof Uint8Array, pair instanceof Bytes, 
 {
   // A hole reads what the array's prototype chain holds at its index, in every reader.
   const holes: any = JSON.parse("[0,1]");
-  const arrayPrototype: any = Object.getPrototypeOf(holes);
+  const arrayPrototype: any = Object.create(Object.getPrototypeOf(holes));
+  Object.setPrototypeOf(holes, arrayPrototype);
   delete holes[0];
   arrayPrototype[0] = "7";
   const increment: any = (x: string, y: number) => x + y;
@@ -404,7 +471,6 @@ console.log("byte-subclass", pair instanceof Uint8Array, pair instanceof Bytes, 
   for (const x of holes) read.push(x);
   console.log("inherited-holes", holes[0], holes.join("-"), String([...holes]), String(read), Array.from(holes).join(),
     JSON.stringify(holes), Reflect.apply(increment, null, holes));
-  delete arrayPrototype[0];
 }
 // A class value is its constructor object: it holds the static methods and fields, so a write
 // through an alias is what the class name reads.
@@ -430,8 +496,11 @@ class Scale {
   const a: any = JSON.parse("[1,2,3]");
   const f: any = a[Symbol.iterator];
   const it: any = f.call(a);
-  const proto: any = Object.getPrototypeOf(a);
+  // Built-in prototypes are frozen, so a user prototype between the array and
+  // Array.prototype replaces the iterator.
+  const proto: any = Object.create(Object.getPrototypeOf(a));
   const origIter: any = proto[Symbol.iterator];
+  Object.setPrototypeOf(a, proto);
   proto[Symbol.iterator] = function* () { yield 7; };
   const fromProto: any[] = [];
   for (const x of a) fromProto.push(x);
@@ -444,6 +513,7 @@ class Scale {
   delete a[Symbol.iterator];
   const src: any = JSON.parse("[0,2]");
   src[0] = { valueOf() { src[1] = 9; return 5; } };
+  Object.setPrototypeOf(src, proto);
   proto[Symbol.iterator] = null;
   const disabledBytes = new Uint8Array(src);
   let disabledErr = "";
@@ -562,13 +632,12 @@ class Scale {
   const tagAfter = Object.prototype.toString.call(bytesNoProto);
   const iterNums = [1, 2];
   const arrProto: any = Object.getPrototypeOf(iterNums);
-  const origArrIter = arrProto[Symbol.iterator];
-  arrProto[Symbol["iterator"]] = function* () { yield "nine"; };
+  let replaced = "";
+  try { arrProto[Symbol["iterator"]] = function* () { yield "nine"; }; } catch (e) { replaced = (e as Error).name; }
   let yieldedType = "";
   for (const item of iterNums) { yieldedType = typeof item; break; }
   const spreadRes = [...iterNums].join(",");
   const fromRes = Array.from(iterNums).join(",");
-  arrProto[Symbol.iterator] = origArrIter;
   console.log("function-name",
     declared.name, declared.length, expr.name, anon.name,
     NamedClass.name, NamedClass.make.name, NamedClass.prototype.run.name,
@@ -584,5 +653,344 @@ class Scale {
     readerInst[readKey](), readerInst[7](), directInherited, aliasInherited, afterCtorWrite,
     staticFieldVal, delOk + ":" + afterDel, elideSteps + ":" + elideCloses,
     ChildThis.get(), Object.keys(dvEnum).join(",") + ":" + JSON.stringify(dvEnum),
-    tagBefore + ":" + tagAfter, yieldedType + ":" + spreadRes + ":" + fromRes);
+    tagBefore + ":" + tagAfter, replaced + ":" + yieldedType + ":" + spreadRes + ":" + fromRes);
 }
+{
+  // Reflect checks its target and converts keys with ToPropertyKey; Reflect.get and
+  // Reflect.set with a receiver walk the prototype chain and call accessors on the receiver.
+  const t = (f: () => unknown) => { try { return String(f()); } catch (e) { return (e as Error).name; } };
+  const key = { toString() { return "a"; } };
+  const base: any = JSON.parse("{}");
+  Object.defineProperty(base, "g", { get() { return (this as any).tag; } });
+  Object.defineProperty(base, "s", { set(v: number) { (this as any).seen = v; } });
+  const child: any = Object.create(base);
+  const receiver: any = JSON.parse('{"tag":"receiver"}');
+  const xs = [1, 2];
+  const flags = [true];
+  console.log("reflect", t(() => Reflect.get(child, "g", receiver)), t(() => Reflect.set(child, "s", 5, receiver)), receiver.seen,
+    t(() => Reflect.has(child, key as any)), t(() => Reflect.get(1 as any, "a")), t(() => Reflect.ownKeys(receiver).join()),
+    t(() => Reflect.defineProperty(xs, "3", { value: 4, writable: true, enumerable: true, configurable: true })),
+    xs.length, 2 in xs, JSON.stringify(xs), t(() => Reflect.set(flags, "length", 3)), flags.length, 1 in flags,
+    t(() => Reflect.deleteProperty(xs, "0")), xs.join("-"), t(() => Reflect.isExtensible(Object.preventExtensions({}))),
+    t(() => JSON.stringify(Reflect.getOwnPropertyDescriptor(receiver, key as any))));
+  // A byte view's elements ignore its `length` property, a DataView has none, and Reflect's
+  // functions are found under a computed literal key too.
+  const bytes: any = new Uint8Array([5]);
+  let lengthReads = 0;
+  Object.defineProperty(bytes, "length", { get() { lengthReads++; return 0; } });
+  const byteReceiver: any = JSON.parse("{}");
+  const viewReceiver: any = JSON.parse("{}");
+  // A byte view of an array whose elements have dynamic types converts each with ToNumber.
+  const converted = new Uint8Array(JSON.parse('["7", true, null, "x"]') as any[]);
+  console.log("byte-input", converted.length, converted[0], converted[1], converted[2], converted[3]);
+  console.log("reflect-views", Reflect.set(bytes, "0", 9, byteReceiver), lengthReads, byteReceiver[0],
+    Reflect.set(new DataView(new ArrayBuffer(4)), "0", 9, viewReceiver), viewReceiver[0], Reflect["get"](receiver, "tag"),
+    t(() => Reflect.defineProperty(xs, "length", { configurable: true })), t(() => Reflect.defineProperty(xs, "length", { enumerable: true })),
+    t(() => Reflect.defineProperty(Object.freeze([1]), "0", { value: 2 })), t(() => Reflect.defineProperty(Object.seal([1]), "0", { value: 2 })),
+    t(() => Reflect.defineProperty(Object.preventExtensions([1]), "1", { value: 2, writable: true, enumerable: true, configurable: true })),
+    t(() => Reflect.defineProperty(Object.seal([1, 2]), "length", { value: 0 })));
+}
+{
+  // Integrity levels, nullish conversions and object keys converted with their `toString`.
+  const t = (f: () => unknown) => { try { return String(f()); } catch (e) { return (e as Error).name; } };
+  const sealed: any = Object.seal(JSON.parse('{"a":1}'));
+  const frozen: any = Object.freeze(JSON.parse('{"b":2}'));
+  const closed: any = Object.preventExtensions(JSON.parse('{"c":3}'));
+  sealed.a = 5;
+  const one: any = JSON.parse("1");
+  const none = one > 5 ? { a: 1 } : null;
+  let visited = 0;
+  for (const _k in none) visited++;
+  const key = { toString() { return "a"; } };
+  const parsed: any = JSON.parse('{"a":1,"b":2}');
+  console.log("integrity", Object.isSealed(sealed), Object.isFrozen(frozen), Object.isFrozen(sealed), Object.isExtensible(closed),
+    sealed.a, t(() => delete sealed.a), t(() => { frozen.b = 3; }), t(() => { closed.d = 4; }), visited, (() => { try { return Object.keys(none!).length; } catch (e) { return (e as Error).message; } })(),
+    t(() => parsed[key as any]), t(() => delete parsed[key as any]), JSON.stringify(parsed));
+  // splice runs its steps in order, so a step that the integrity level refuses leaves the earlier
+  // ones done; a byte view that cannot be frozen is still made non-extensible.
+  const spliced = (level: number, f: (xs: number[]) => unknown) => {
+    const xs = [1, 2, 3, 4];
+    if (level === 0) Object.preventExtensions(xs);
+    else if (level === 1) Object.seal(xs);
+    else Object.freeze(xs);
+    return t(() => f(xs)) + "=" + xs.join("");
+  };
+  const view: any = new Uint8Array(1);
+  const viewWithProperty: any = new Uint8Array(1);
+  Object.defineProperty(viewWithProperty, "p", { value: 1, configurable: true });
+  Object.preventExtensions(viewWithProperty);
+  console.log("integrity-splice", spliced(1, (xs) => xs.splice(1, 1, 7)), spliced(1, (xs) => xs.splice(0, 1)),
+    spliced(1, (xs) => xs.splice(0, 2, 9)), spliced(1, (xs) => xs.splice(2, 2, 7, 8, 9)),
+    spliced(0, (xs) => xs.splice(0, 1)), spliced(0, (xs) => xs.splice(0, 1, 7, 8)),
+    spliced(2, (xs) => xs.splice(0, 0)), spliced(2, (xs) => xs.splice(3, 1)), spliced(2, (xs) => xs.splice(0, 1)),
+    t(() => Object.freeze(view)), Object.isExtensible(view), Object.isSealed(viewWithProperty), Object.isFrozen(viewWithProperty));
+  // A sealed array shortens past its holes and refuses only to delete an element it holds.
+  // Freezing a byte view with elements fixes its other properties before it throws, and its
+  // elements stay writable.
+  const holed = (f: (xs: number[]) => unknown) => {
+    const xs = [1, 2, 3, 4];
+    delete xs[2];
+    delete xs[3];
+    Object.seal(xs);
+    return t(() => f(xs)) + "=" + xs.length + Object.keys(xs).join("");
+  };
+  const fixed: any = new Uint8Array(2);
+  Object.defineProperty(fixed, "p", { value: 1, writable: true, configurable: true });
+  const refused = t(() => Object.freeze(fixed));
+  fixed[0] = 5;
+  console.log("integrity-holes", holed((xs) => xs.splice(2, 2)), holed((xs) => xs.pop()), holed((xs) => xs.splice(1, 3)),
+    refused, fixed[0], JSON.stringify(Object.getOwnPropertyDescriptor(fixed, "p")), Reflect.set(fixed, "p", 3),
+    Reflect.deleteProperty(fixed, "p"), Object.isFrozen(fixed), Object.isSealed(fixed));
+}
+{
+  // Only an error with a dynamic view can hold a getter or an own `toString`, which typed reads
+  // and conversions then call; a data property that replaces an accessor is read-only.
+  const plain = new Error("plain");
+  const got = new Error("x");
+  let seen = "";
+  Object.defineProperty(got, "message", { get() { return "m:" + seen; }, set(v: string) { seen = v; } });
+  got.message = "set";
+  const named = new RangeError("r");
+  Object.defineProperty(named, "name", { get() { return "N"; } });
+  const own = new TypeError("t");
+  (own as any).toString = () => "own";
+  own.message = "m2";
+  const restacked = new TypeError("s");
+  Object.defineProperty(restacked, "stack", { value: "S" });
+  class Named extends Error {
+    get name(): string { return "Named"; }
+  }
+  const show = (e: Error) => e.name + "|" + e.message;
+  console.log("error-accessors", plain.toString(), got.message, String(got), `${named}`, named.toString(), String(own),
+    own.toString(), own.message, restacked.stack, JSON.stringify(Object.getOwnPropertyDescriptor(restacked, "stack")),
+    String(new Named("n")), show(new Named("c")));
+}
+{
+  // A subclass of Array constructs a dynamic array that holds the subclass prototype, and a
+  // class defined in a block is the one its binding holds.
+  class Stack extends Array<number> {
+    peek() { return this[this.length - 1]; }
+  }
+  const stack = new Stack();
+  stack.push(1, 2, 3);
+  const seen: number[] = [];
+  for (const x of stack) seen.push(x);
+  class Sized extends Array<string> { constructor(n: number) { super(n); } }
+  const sized = new Sized(2);
+  class Failure extends Error {}
+  const failure: unknown = new Failure("f");
+  console.log("array-subclass", failure instanceof Failure, stack.peek(), stack.length, seen.join(), Array.isArray(stack), stack instanceof Stack,
+    stack instanceof Array, JSON.stringify(stack), Object.getPrototypeOf(stack) === Stack.prototype, sized.length, 0 in sized,
+    sized instanceof Sized);
+}
+{
+  // A caught value is what was thrown, such as an instance of a subclass of `Error` or of
+  // another class, and writes and deletes change a caught error's own properties.
+  class Coded extends Error { code = 7; }
+  class Plain { n = 1; }
+  const thrower = (k: number) => {
+    if (k === 0) throw new Coded("k");
+    if (k === 1) throw new RangeError("r", { cause: k });
+    if (k === 2) throw new Plain();
+    throw k;
+  };
+  for (const k of [0, 1, 2, 3]) {
+    try { thrower(k); } catch (e) {
+      console.log("caught", k, e instanceof Coded, e instanceof Plain, e instanceof Error, e instanceof RangeError);
+    }
+  }
+  try { thrower(1); } catch (e) {
+    const error = e as Error;
+    error.message = "changed";
+    delete error.cause;
+    console.log("caught-writes", error.message, String(error), error.cause, "cause" in error);
+  }
+}
+{
+  // Under a key a write or a key test does not name, a frozen built-in member, a method of a
+  // class value and a getter without a setter show as installed, as their values do.
+  class Present {
+    method(): number { return 1; }
+    static make(): number { return 2; }
+  }
+  const presentKeys: string[] = ["toString", "join", "method", "make", "byteLength", "hasOwnProperty"];
+  const presentPool: unknown[] = [JSON.parse("{}"), JSON.parse("[1]"), new Present(), Present, new Uint8Array(2)];
+  for (const name of presentKeys) {
+    console.log("present", name, presentPool.map((target) => name in (target as any)).join());
+  }
+  for (const name of presentKeys) {
+    for (const target of presentPool) {
+      try {
+        (target as any)[name] = 7;
+        console.log("present-write", name, Object.keys(target as any).join());
+      } catch (error) {
+        console.log("present-write", name, (error as Error).name);
+      }
+    }
+  }
+  console.log("present-delete", Reflect.deleteProperty(Array.prototype, presentKeys[1]), typeof (presentPool[3] as any).make);
+}
+{
+  // A class definition evaluated in a function makes a class each time, which inherits from its
+  // parent class.
+  class LocalBase {
+    n: number;
+    constructor(n: number) { this.n = n; }
+    hi(): string { return "base" + this.n; }
+  }
+  const makeLocal = (k: number) => class extends LocalBase { hi(): string { return super.hi() + ":" + k; } };
+  function declareLocal() {
+    class Declared extends LocalBase {}
+    return Declared;
+  }
+  const First = makeLocal(1);
+  const declared = new (declareLocal())(4);
+  console.log("local-classes", new First(3).hi(), new (makeLocal(2))(5).hi(), declared.n, declared instanceof LocalBase,
+    First === makeLocal(1), declareLocal() === declareLocal(), declareLocal().name);
+}
+{
+  // A built-in parent makes the object of `super()` with the subclass's prototype, and an object
+  // that another parent returns stays as it is, frozen or not. A write to the statics of a class
+  // that extends a built-in finds the frozen member of the built-in's constructor.
+  const kept = Object.freeze({ tag: 1 });
+  const ReturnsKept: any = function () { return kept; };
+  class FromKept extends ReturnsKept {}
+  class Bytes extends Uint8Array {}
+  class List extends Array<number> {}
+  const made: any = new FromKept();
+  let staticWrite = "ok";
+  try {
+    List.isArray = (value: unknown): value is unknown[] => false;
+  } catch (error) {
+    staticWrite = (error as Error).name;
+  }
+  console.log("super-results", made === kept, Object.getPrototypeOf(made) === Object.prototype,
+    Object.getPrototypeOf(new Bytes(1)) === Bytes.prototype, staticWrite);
+}
+class NameHolder { #hidden = () => 1; get hidden() { return this.#hidden; } static Inner = class {}; }
+let assignedLater: () => number;
+assignedLater = function () { return 3; };
+{
+  // A function takes its `name` from where it stands: a binding, an assignment to a name, a key,
+  // a field or a default names an anonymous one, also in a nested object, and one that a function returns
+  // has none.
+  const makeFunction = () => function () { return 1; };
+  const makeClass = () => class {};
+  const makeArrow = () => () => 2;
+  const withDefault = (f = () => 1) => f;
+  const asserted = (() => 4) as () => number;
+  const keyed = { "k-1": () => 1, 7: () => 7, method: function () { return 2; }, outer: { inner: () => 5 } };
+  const assign = () => {
+    let assigned = () => 0;
+    assigned = function () { return 3; };
+    return assigned;
+  };
+  console.log("function-names", JSON.stringify([makeFunction().name, makeClass().name, makeArrow().name,
+    makeArrow.name, withDefault().name, asserted.name, keyed["k-1"].name, keyed[7].name, keyed.method.name,
+    keyed.outer.inner.name,
+    new NameHolder().hidden.name, NameHolder.Inner.name, assign().name, assignedLater.name]), assignedLater());
+}
+{
+  // The statics of a built-in constructor are installed where code holds the constructor: a
+  // dynamic read finds them, key lists show them in Node's order, and a native error inherits
+  // those of `Error` through its constructor's prototype, as `Uint8Array` does those of the
+  // abstract `%TypedArray%`.
+  const ArrayValue: any = Array;
+  const NumberValue: any = Number;
+  const RangeErrorValue: any = RangeError;
+  const ObjectValue: any = Object;
+  const target: any = JSON.parse('{"name":"Probe","message":"m"}');
+  RangeErrorValue.captureStackTrace(target);
+  target.name = "Renamed";
+  const BytesValue: any = Uint8Array;
+  const TypedArray: any = Object.getPrototypeOf(Uint8Array);
+  let abstract = "constructed";
+  try {
+    new TypedArray();
+  } catch (error) {
+    abstract = (error as Error).message;
+  }
+  const grouped: any = ObjectValue.groupBy([1, 2, 3], (n: number) => (n % 2 ? "odd" : "even"));
+  console.log("constructor-statics", ArrayValue.from([1, 2], (n: number) => n * 2).join(), ArrayValue.of(3, 4).length,
+    Object.getOwnPropertyNames(Number).join(), NumberValue.isNaN("x"), NumberValue.parseInt("ff", 16),
+    Object.getPrototypeOf(RangeError) === Error, RangeErrorValue.isError(new RangeError("r")), target.stack.split("\n")[0],
+    JSON.stringify(Object.getOwnPropertyDescriptor(Number, "EPSILON")), abstract, BytesValue.from([1, 300]).join(),
+    JSON.stringify(grouped), Object.getPrototypeOf(grouped) === null, ObjectValue.fromEntries([["a", 1]]).a);
+}
+class SidedShape { #sides = 0; constructor(sides: number) { this.#sides = sides; } sides(): number { return this.#sides; } }
+{
+  // A definition in a function makes a class each time it runs: `instanceof` tests the
+  // prototype of the class a value holds, the class holds its static fields and runs its static
+  // blocks, and private fields are read through subclasses and dynamic instances alike.
+  function define(count: number) {
+    class Polygon extends SidedShape {
+      static made = count;
+      static doubled = Polygon.made * 2;
+      static { Polygon.made += 100; }
+      corner = count;
+      static next(): number { return ++Polygon.made; }
+      total(): number { return this.sides() + this.corner; }
+    }
+    return Polygon;
+  }
+  class Module { static { (this as any).ran = true; } }
+  const Triangle = define(3);
+  const Square = define(4);
+  const triangle = new Triangle(3);
+  const held: any = new Triangle(3);
+  const notClasses: string[] = [];
+  for (const right of [3, null, {}]) {
+    try {
+      console.log(triangle instanceof (right as any));
+    } catch (error) {
+      notClasses.push((error as Error).message);
+    }
+  }
+  let foreign = "";
+  try {
+    SidedShape.prototype.sides.call({});
+  } catch (error) {
+    foreign = (error as Error).message;
+  }
+  console.log("evaluated-classes", triangle instanceof Triangle, triangle instanceof Square, triangle instanceof define(3),
+    triangle instanceof SidedShape, notClasses.join(), Triangle.next(), Square.made, Triangle.doubled,
+    Object.keys(Triangle).join(), triangle.total(), held.total(), foreign, Object.getOwnPropertyNames(Module).join());
+}
+class Sealed {
+  #s = 5;
+  static has(o: any): boolean { return #s in o; }
+  static owns(o: Sealed): boolean { return #s in o; }
+  static read(o: any): number { return o.#s; }
+  static write(o: any, f: () => number): void { o.#s = f(); }
+  bump(): number { return ++this.#s; }
+}
+class Unsealed extends Sealed { #t = 2; }
+class Ordered {
+  before = #later in this;
+  #later = 7;
+  after = #later in this;
+  static #own = 1;
+  static owns(o: any): boolean { return #own in o; }
+}
+class Inherits extends Ordered {}
+{
+  // A private name is no property: reflection lists none, and a frozen instance still writes
+  // it. `#name in` and a read test an object's own private names: a field's once its
+  // initializer has run, and a static one only on its class. A write computes its value first.
+  const sealed: any = new Unsealed();
+  Object.freeze(sealed);
+  const failures: string[] = [];
+  for (const other of [5, null, {}]) {
+    try { Sealed.has(other); } catch (error) { failures.push((error as Error).message); }
+    try { Sealed.read(other); } catch (error) { failures.push((error as Error).message); }
+  }
+  let computed = 0;
+  try { Sealed.write(JSON.parse("{}"), () => ++computed); } catch (error) { failures.push((error as Error).name + computed); }
+  const ordered = new Ordered();
+  console.log("private-names", sealed.bump(), Sealed.has(sealed), Sealed.owns(new Unsealed()),
+    Sealed.has(Object.create(sealed)), Object.getOwnPropertyNames(sealed).length, Reflect.ownKeys(new Sealed()).length,
+    JSON.stringify(sealed), ordered.before, ordered.after, Ordered.owns(Ordered), Ordered.owns(Inherits),
+    Ordered.owns(ordered), failures.join("|"));
+}
+// A module, so the oracle runs it in strict mode, as every compiled program runs.
+export {};

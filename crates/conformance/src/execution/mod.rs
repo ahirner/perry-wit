@@ -524,6 +524,7 @@ impl Executor {
         } else if matches!(case, Case::Command { .. }) {
             Ok(Outcome::Command(command(
                 Command::new("node")
+                    .arg("--frozen-intrinsics")
                     .arg("--no-warnings")
                     .arg(&path)
                     .env("PERRY_CONFORMANCE", ENV_FIXTURE)

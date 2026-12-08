@@ -5,10 +5,12 @@ use crate::{
     repr::{Repr, i32_type, repr},
     runtime::Runtime,
 };
-use perry_abi::layout::exception::{KIND, TAG_BIGINT, TAG_BOOLEAN, TAG_NUMBER, TAG_STRING};
+use perry_abi::layout::exception::{
+    KIND, TAG_BIGINT, TAG_BOOLEAN, TAG_NUMBER, TAG_STRING, TAG_UNDEFINED,
+};
 use perry_mir::{
-    BigIntType, CatchOp, ErrorKind, ErrorNewOp, ExceptionIsOp, ExceptionMessageOp, ExceptionType,
-    ExitOp, RaiseOp, RethrowOp, StringType,
+    BigIntType, CatchOp, ErrorKind, ErrorNewOp, ExceptionIsOp, ExceptionType, ExitOp, RaiseOp,
+    RethrowOp, StringType,
 };
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::bail_unsupported;
@@ -39,8 +41,14 @@ impl FunctionLowering<'_, '_> {
     pub(crate) fn exception_op(&mut self, ctx: &mut Context, op: Ptr<Operation>) -> Result<bool> {
         if let Some(error) = Operation::get_op::<ErrorNewOp>(op, ctx) {
             let kind = self.i32_const(ctx, status_code(error.kind(ctx)));
-            let tag = self.i32_const(ctx, TAG_STRING as i32);
             let message = self.operand(ctx, op, 0)?;
+            let mut tag = self.i32_const(ctx, TAG_STRING as i32);
+            // An optional message is the null address when the error has none.
+            let message_type = op.deref(ctx).get_operand(0).get_type(ctx);
+            if perry_mir::typed::<perry_mir::OptionalType>(ctx, message_type).is_some() {
+                let undefined = self.i32_const(ctx, TAG_UNDEFINED as i32);
+                tag = self.select(ctx, message, tag, undefined);
+            }
             let message = self.num(ctx, NumOpcode::I64ExtendI32U, vec![message]);
             let value = self.runtime(ctx, Runtime::ExceptionNew, vec![kind, tag, message]);
             self.define(ctx, op, value);
@@ -67,12 +75,6 @@ impl FunctionLowering<'_, '_> {
         if Operation::get_op::<CatchOp>(op, ctx).is_some() {
             let status = self.operand(ctx, op, 0)?;
             let value = self.runtime(ctx, Runtime::ExceptionCatch, vec![status]);
-            self.define(ctx, op, value);
-            return Ok(true);
-        }
-        if Operation::get_op::<ExceptionMessageOp>(op, ctx).is_some() {
-            let exception = self.operand(ctx, op, 0)?;
-            let value = self.runtime(ctx, Runtime::ExceptionMessage, vec![exception]);
             self.define(ctx, op, value);
             return Ok(true);
         }
@@ -196,6 +198,24 @@ impl FunctionLowering<'_, '_> {
         self.in_block(raise, |b| {
             let status = b.i32_const(ctx, status_code(kind));
             let status = b.runtime(ctx, Runtime::ExceptionImplicit, vec![status]);
+            let (target, args) = b.throw_target(ctx, status);
+            b.br(ctx, target, args);
+        });
+        self.block = next;
+    }
+
+    /// Throw a `TypeError` with the text `message` if `failed` is non-zero.
+    pub(crate) fn throw_message_if(&mut self, ctx: &mut Context, failed: Value, message: &str) {
+        let raise = self.new_block(ctx, vec![]);
+        let next = self.new_block(ctx, vec![]);
+        self.cond_br(ctx, failed, (raise, vec![]), (next, vec![]));
+        self.in_block(raise, |b| {
+            let kind = b.i32_const(ctx, status_code(ErrorKind::TypeError));
+            let tag = b.i32_const(ctx, TAG_STRING as i32);
+            let text = b.state.data.string(message);
+            let text = b.i64_const(ctx, u64::from(text));
+            let error = b.runtime(ctx, Runtime::ExceptionNew, vec![kind, tag, text]);
+            let status = b.runtime(ctx, Runtime::ExceptionRaise, vec![error]);
             let (target, args) = b.throw_target(ctx, status);
             b.br(ctx, target, args);
         });

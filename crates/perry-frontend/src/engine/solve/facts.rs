@@ -9,21 +9,13 @@ pub(super) enum Fact {
     Dynamic(TemplateId),
     /// The class constructor itself escaped as a dynamic value.
     EscapedConstructor(ClassId),
-    /// An iterator protocol entry (`Symbol.iterator` or prototype) may be mutated or deleted.
-    MutatesIterator,
     /// The closure template's values are compared with each other, so each evaluation allocates
     /// an environment that identifies it, even without captures.
     Identity(TemplateId),
-    /// A `.call` or `.apply` property may have been written on a function or `Function.prototype`.
+    /// A function may have an own `.call` or `.apply` property, which replaces the frozen built-in.
     MutatesCallOrApply,
     /// Dynamic values can invoke guest hooks (getters, `toJSON`, `toString`, `valueOf`, iterators).
     GuestHooks,
-    /// A dynamic object's properties or prototypes may have been mutated.
-    MutatesDynamic,
-    /// A built-in prototype (`Object.getPrototypeOf`, `.prototype`) has been observed.
-    ExposesBuiltinProto,
-    /// An array, `Map`, or `Set` has escaped to `Ty::DYNAMIC`.
-    IterableEscaped,
     /// An array element may have been deleted or written sparsely.
     SparseWrites,
     /// A boxed callable dispatcher (`BoxedDispatcher`) has been requested.
@@ -31,7 +23,7 @@ pub(super) enum Fact {
 }
 
 /// The number of [Fact] kinds.
-const KINDS: usize = 13;
+const KINDS: usize = 9;
 
 impl Fact {
     fn key(self) -> (usize, usize) {
@@ -40,15 +32,11 @@ impl Fact {
             Self::Storage(id) => (1, id.index()),
             Self::Dynamic(id) => (2, id.index()),
             Self::EscapedConstructor(id) => (3, id.0 as usize),
-            Self::MutatesIterator => (4, 0),
-            Self::Identity(id) => (5, id.index()),
-            Self::MutatesCallOrApply => (6, 0),
-            Self::GuestHooks => (7, 0),
-            Self::MutatesDynamic => (8, 0),
-            Self::ExposesBuiltinProto => (9, 0),
-            Self::IterableEscaped => (10, 0),
-            Self::SparseWrites => (11, 0),
-            Self::HasBoxedCall => (12, 0),
+            Self::Identity(id) => (4, id.index()),
+            Self::MutatesCallOrApply => (5, 0),
+            Self::GuestHooks => (6, 0),
+            Self::SparseWrites => (7, 0),
+            Self::HasBoxedCall => (8, 0),
         }
     }
 }
@@ -70,6 +58,8 @@ pub(super) struct Facts {
     pub(super) escaped: BitSet,
     /// The objects holding built-in functions that dynamic values reach.
     pub(super) homes: Homes,
+    /// Whether a compiled array reaches dynamic code, whose writes can leave holes in it.
+    pub(super) dynamic_arrays: bool,
     /// Whether any reachable read can observe `Function.prototype.name`.
     pub(super) reads_function_name: bool,
     /// Whether any reachable read can observe `Function.prototype.length`.
@@ -78,20 +68,21 @@ pub(super) struct Facts {
     pub(super) reads_constructor: bool,
     /// Whether any reachable expression mutates or deletes a property on a dynamic object.
     pub(super) mutates_dynamic: bool,
-    /// Whether any reachable expression can mutate an iterator protocol entry (`Symbol.iterator` or prototype).
-    pub(super) mutates_iterator: bool,
     /// Whether any reachable expression observes `globalThis`.
     pub(super) uses_global_this: bool,
     /// Whether any reachable expression observes `Symbol.toStringTag`.
     pub(super) reads_to_string_tag: bool,
+    /// Whether any reachable expression can hold a built-in prototype: it reads a `prototype`
+    /// or `__proto__` property, or asks for an object's prototype.
+    pub(super) reads_prototype: bool,
+    /// Whether any reachable expression takes a descriptor of a dynamic object.
+    pub(super) shows_descriptors: bool,
+    /// Whether any reachable expression tests the integrity of a dynamic object.
+    pub(super) tests_integrity: bool,
     /// Whether any reachable expression may mutate a `.call` or `.apply` property on a function.
     pub(super) mutates_call_or_apply: bool,
     /// Whether dynamic values can reach guest hooks (getters, `toJSON`, conversion methods).
     pub(super) guest_hooks: bool,
-    /// Whether a built-in prototype (`Object.getPrototypeOf`, `.prototype`) has been observed.
-    pub(super) exposes_builtin_proto: bool,
-    /// Whether an array, `Map`, or `Set` has escaped to `Ty::DYNAMIC`.
-    pub(super) iterable_escaped: bool,
     /// Whether a boxed callable dispatcher has been requested.
     pub(super) has_boxed_call: bool,
 }
@@ -103,9 +94,14 @@ pub(super) struct ResolvedFacts {
     pub(super) boxed_locals: BitSet,
     pub(super) reads_function_name: bool,
     pub(super) reads_function_length: bool,
-    pub(super) mutates_builtin_proto: bool,
-    pub(super) mutates_iterator: bool,
     pub(super) uses_global_this: bool,
+    pub(super) reads_prototype: bool,
+    /// Whether any reachable expression mutates, describes or tests the integrity of a dynamic
+    /// object, which tells a frozen object from an unfrozen one.
+    pub(super) observes_integrity: bool,
+    /// Whether an error can become a dynamic value, whose own properties dynamic code can change
+    /// and whose name its prototype holds.
+    pub(super) error_views: bool,
     pub(super) reads_to_string_tag: bool,
 }
 
@@ -132,13 +128,6 @@ impl Facts {
     pub(super) fn mark(&mut self, fact: Fact) {
         let (kind, id) = fact.key();
         self.dirty[kind].insert(id);
-    }
-
-    pub(super) fn mark_iterable_escaped(&mut self) {
-        if !self.iterable_escaped {
-            self.iterable_escaped = true;
-            self.mark(Fact::IterableEscaped);
-        }
     }
 
     /// Marks `id` and every superclass in its heritage chain as an escaped constructor whose
@@ -254,9 +243,12 @@ impl Facts {
             boxed_locals: self.boxed_locals,
             reads_function_name: self.reads_function_name,
             reads_function_length: self.reads_function_length,
-            mutates_builtin_proto: self.exposes_builtin_proto && self.mutates_dynamic,
-            mutates_iterator: self.mutates_iterator,
             uses_global_this: self.uses_global_this,
+            reads_prototype: self.reads_prototype,
+            observes_integrity: self.mutates_dynamic
+                || self.shows_descriptors
+                || self.tests_integrity,
+            error_views: self.homes.intersects(Homes::of(&[Home::ErrorPrototype])),
             reads_to_string_tag: self.reads_to_string_tag,
         }
     }

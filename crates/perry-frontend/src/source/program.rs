@@ -151,9 +151,17 @@ pub(crate) struct ModuleDeclarations {
     pub(crate) type_aliases: Vec<TypeAlias>,
     /// Indexed by `LocalId`. Perry records source spans for authored declarations only.
     pub(crate) locals: Vec<Option<LocalDeclaration>>,
-    /// Indexed by `FuncId`. Anonymous closures have no display name.
+    /// Indexed by `FuncId`. Anonymous closures have no name, and neither does one that no
+    /// binding, property or default names, whose display name Perry takes from an enclosing
+    /// binding.
     closure_names: Vec<Option<String>>,
-    /// Indexed by `ClassId`. Anonymous class expressions have an empty display name.
+    /// Indexed by `FuncId`: the methods of object literals that Perry makes module functions.
+    closure_methods: Vec<Option<()>>,
+    /// The start offsets of the methods, getters and setters of object literals, where Perry's
+    /// closures of them start.
+    method_offsets: std::collections::HashSet<u32>,
+    /// Indexed by `ClassId`. Anonymous class expressions have an empty name, as one that no
+    /// binding, property or default names does.
     class_names: Vec<Option<String>>,
     pub(crate) has_top_level_await: bool,
 }
@@ -165,6 +173,19 @@ impl ModuleDeclarations {
 
     pub(crate) fn closure_name(&self, id: FuncId) -> Option<&str> {
         self.closure_names.get(id as usize)?.as_deref()
+    }
+
+    /// Whether the module function `id` is a method of an object literal, which is no
+    /// constructor.
+    pub(crate) fn is_method(&self, id: FuncId) -> bool {
+        self.closure_methods
+            .get(id as usize)
+            .is_some_and(Option::is_some)
+    }
+
+    /// Whether the closure at `offset` is a method, getter or setter of an object literal.
+    pub(crate) fn is_method_at(&self, offset: u32) -> bool {
+        self.method_offsets.contains(&offset)
     }
 
     pub(crate) fn class_name(&self, id: u32) -> Option<&str> {
@@ -218,6 +239,42 @@ impl<'s> SourceModule<'s> {
             }
             (id, LocalDeclaration { span, flags })
         }));
+        // A function takes its `name` from where it stands (NamedEvaluation), not from the
+        // enclosing binding Perry displays.
+        let mut closure_names = std::mem::take(&mut module.closure_display_names);
+        for (&id, text) in &module.closure_source_text {
+            match text
+                .source_span
+                .and_then(|(lo, _)| analysis.function_name(lo))
+            {
+                Some(super::FunctionName::Named(name)) => {
+                    closure_names.insert(id, name.clone());
+                }
+                Some(super::FunctionName::Unnamed) => {
+                    closure_names.remove(&id);
+                }
+                Some(super::FunctionName::Computed) | None => {}
+            }
+        }
+        let closure_methods = dense((module.closure_source_text.iter()).filter_map(
+            |(&id, text)| {
+                let (lo, _) = text.source_span?;
+                analysis.methods.contains(&lo).then_some((id, ()))
+            },
+        ));
+        let mut class_names = std::mem::take(&mut module.class_display_names);
+        for (&id, text) in &module.class_source_text {
+            let start = u32::try_from(text.source_range().start).ok();
+            match start.and_then(|start| analysis.function_name(start + 1)) {
+                Some(super::FunctionName::Named(name)) => {
+                    class_names.insert(id, name.clone());
+                }
+                Some(super::FunctionName::Unnamed) => {
+                    class_names.insert(id, String::new());
+                }
+                Some(super::FunctionName::Computed) | None => {}
+            }
+        }
         Self {
             locations,
             resources,
@@ -230,8 +287,10 @@ impl<'s> SourceModule<'s> {
                 interfaces: module.interfaces,
                 type_aliases: module.type_aliases,
                 locals,
-                closure_names: dense(module.closure_display_names),
-                class_names: dense(module.class_display_names),
+                closure_names: dense(closure_names),
+                closure_methods,
+                method_offsets: analysis.methods,
+                class_names: dense(class_names),
                 has_top_level_await: module.has_top_level_await,
             },
             bodies: Bodies {
@@ -301,6 +360,8 @@ pub(crate) struct InstanceFunction<'s> {
     pub(crate) receiver: Option<crate::engine::types::Ty>,
     pub(crate) result: crate::engine::InstanceResult,
     pub(crate) is_exported: bool,
+    /// Whether the function is one of `runtime.ts` or a closure inside one.
+    pub(crate) in_runtime: bool,
 }
 
 pub(crate) struct InstanceClass<'s> {
@@ -315,6 +376,10 @@ pub(crate) struct InstanceClass<'s> {
     pub(crate) boxed: Option<crate::engine::types::BoxedId>,
     pub(crate) members: Vec<(&'s str, super::MemberKind, crate::engine::types::BoxedId)>,
     pub(crate) statics: Vec<(&'s str, crate::engine::types::BoxedId)>,
+    /// The prototype methods and static methods that code observes only as installed, which
+    /// the class installs without their values.
+    pub(crate) present_methods: Vec<&'s str>,
+    pub(crate) present_statics: Vec<&'s str>,
     pub(crate) initializer: Option<FuncId>,
     pub(crate) parent: Option<crate::engine::types::ClassInstId>,
     pub(crate) constructor: Option<InstanceFunction<'s>>,
@@ -333,7 +398,7 @@ impl InstanceClass<'_> {
 }
 
 pub(crate) struct InstanceBodies<'s> {
-    pub(crate) static_fields: Vec<(LocalId, Option<crate::engine::types::Ty>)>,
+    pub(crate) static_fields: Vec<(LocalId, Option<crate::engine::Storage>)>,
     pub(crate) native: Vec<(FuncId, crate::engine::NativeFunction)>,
     pub(crate) init: &'s [Stmt],
     pub(crate) functions: indexmap::IndexMap<FuncId, InstanceFunction<'s>>,

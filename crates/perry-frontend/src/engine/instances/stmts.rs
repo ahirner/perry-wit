@@ -24,14 +24,17 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 self.locals[inst_id].push((binding.local, Storage::ErasedFunction(None)));
                 return Ok(());
             }
+            // An annotation with `any` anywhere in it or a function takes the solved type.
             Some(t)
                 if self.is_resolved(t)
                     && (is_inferred
-                        || matches!(local.declared, Ty::OPEN | Ty::DYNAMIC)
+                        || local.declared == Ty::DYNAMIC
+                        || self.types.is_open(local.declared)
+                        || self.types.annotates_function(local.declared)
                         || self.types.has_type_parameter(local.declared)
                         || matches!(
                             self.types.kind(local.declared),
-                            TyKind::Array(Ty::OPEN | Ty::DYNAMIC)
+                            TyKind::Array(Ty::DYNAMIC)
                         )
                         || matches!(self.types.kind(t), TyKind::ClassInst(_))) =>
             {

@@ -1,8 +1,9 @@
 //! Lazy JSON views over native slots: values are read when a traversal visits them.
 use super::*;
 use crate::runtime::{Buffer, bytes};
+use crate::weak::Integrity;
 use core::ptr::null_mut;
-use perry_rt_sys::json::{METADATA, keys};
+use perry_rt_sys::json::{ARRAY_PROTOTYPE, METADATA, NODE_FLAGS, keys};
 use perry_rt_sys::layout::{array, descriptor as d, record, variant};
 
 fn read_slot(origin: *mut u8, offset: u32, schema: *mut u8) -> *mut u8 {
@@ -56,44 +57,178 @@ pub(super) fn declared_field(value: Json, key: Json) -> Option<u32> {
 /// Store `value` in declared field `index` of a record view as compiled writes do, so compiled
 /// reads see it. False when the field's representation cannot hold `value`.
 pub(super) fn store_field(view: Json, index: u32, value: Json) -> bool {
-    use perry_rt_sys::layout::numeric::Tag;
+    // SAFETY: a declared field of a live record view.
     unsafe {
         let entry = field_descriptor(pointer(view, 12), index);
         let at = pointer(view, 8).add(word(entry, d::FIELD_OFFSET as usize) as usize);
-        let desc = word(entry, d::FIELD_SCHEMA as usize);
-        let schema = node(desc & d::SCHEMA_MASK as u32);
-        let kind = word(schema, 0);
-        if kind == d::JSON_NUMERIC {
-            let Some((tag, bits)) = (match tag(value) {
-                NULL => Some((Tag::Null as i32, 0)),
-                UNDEFINED => Some((Tag::Undefined as i32, 0)),
-                _ => json_number(value).map(Number::into_numeric),
-            }) else {
-                return false;
-            };
-            at.cast::<i32>().write(tag);
-            at.add(8).cast::<u64>().write(bits);
-            return true;
+        let Some(bits) = slot_bits(word(entry, d::FIELD_SCHEMA as usize), value) else {
+            return false;
+        };
+        bits.write(at);
+    }
+    true
+}
+
+/// What a native slot holds for a value, as compiled writes store it.
+enum SlotBits {
+    /// A numeric tag and its payload.
+    Numeric(i32, u64),
+    Word(u64),
+}
+
+impl SlotBits {
+    /// # Safety
+    /// `at` is a live slot of the representation these bits are for.
+    unsafe fn write(self, at: *mut u8) {
+        unsafe {
+            match self {
+                Self::Numeric(tag, bits) => {
+                    at.cast::<i32>().write(tag);
+                    at.add(8).cast::<u64>().write(bits);
+                }
+                Self::Word(bits) => at.cast::<u64>().write(bits),
+            }
         }
-        let base = match kind {
-            d::NUMBER => d::UNDEFINED_BITS,
-            d::BOOLEAN => d::UNDEFINED_BOOL as u64,
-            _ => 0,
+    }
+}
+
+/// The bits of `value` in a slot of the schema `desc` describes; none when the slot's
+/// representation cannot hold `value`.
+fn slot_bits(desc: u32, value: Json) -> Option<SlotBits> {
+    use perry_rt_sys::layout::numeric::Tag;
+    let schema = node(desc & d::SCHEMA_MASK as u32);
+    // SAFETY: a schema descriptor names a live schema node.
+    let kind = unsafe { word(schema, 0) };
+    if kind == d::JSON_NUMERIC {
+        let (tag, bits) = match tag(value) {
+            NULL => (Tag::Null as i32, 0),
+            UNDEFINED => (Tag::Undefined as i32, 0),
+            _ => json_number(value)?.into_numeric(),
         };
-        let bits = match tag(value) {
-            UNDEFINED if desc & d::UNDEFINED_ALLOWED != 0 => Some(base),
-            NULL if desc & d::NULL_ALLOWED != 0 => Some(base + 1),
-            tag => match kind {
-                d::NUMBER => json_number(value).map(|number| number.as_f64().to_bits()),
-                d::BOOLEAN => (tag == BOOLEAN).then(|| u64::from(std_json_truthy(value))),
-                d::STRING => (tag == STRING).then(|| u64::from(address(value))),
-                d::JSON_VALUE => Some(u64::from(address(value))),
-                d::JSON_BIGINT => (tag == BIGINT).then(|| u64::from(word(value, 8))),
-                _ => (tag == VIEW && word(value, 12) & d::SCHEMA_MASK as u32 == address(schema))
-                    .then(|| u64::from(word(value, 8))),
+        return Some(SlotBits::Numeric(tag, bits));
+    }
+    let base = match kind {
+        d::NUMBER => d::UNDEFINED_BITS,
+        d::BOOLEAN => d::UNDEFINED_BOOL as u64,
+        _ => 0,
+    };
+    let bits = match tag(value) {
+        UNDEFINED if desc & d::UNDEFINED_ALLOWED != 0 => Some(base),
+        NULL if desc & d::NULL_ALLOWED != 0 => Some(base + 1),
+        tag => match kind {
+            d::NUMBER => json_number(value).map(|number| number.as_f64().to_bits()),
+            d::BOOLEAN => (tag == BOOLEAN).then(|| u64::from(std_json_truthy(value))),
+            d::STRING => (tag == STRING).then(|| u64::from(address(value))),
+            d::JSON_VALUE => Some(u64::from(address(value))),
+            // SAFETY: a BigInt node holds its value's address.
+            d::JSON_BIGINT => (tag == BIGINT).then(|| u64::from(unsafe { word(value, 8) })),
+            // SAFETY: a view holds its origin and schema.
+            _ => unsafe {
+                (tag == VIEW && word(value, 12) & d::SCHEMA_MASK as u32 == address(schema))
+                    .then(|| u64::from(word(value, 8)))
             },
+        },
+    };
+    bits.map(SlotBits::Word)
+}
+
+/// An array that a reflective write reaches: a JSON array, or the compiled array a view shows.
+#[derive(Clone, Copy)]
+pub(super) enum ArrayValue {
+    Json(Json),
+    Compiled {
+        view: Json,
+        origin: *mut u8,
+        /// The element representation, as [array::Elements] encodes it.
+        elements: u32,
+        /// The schema descriptor of the elements.
+        element: u32,
+    },
+}
+
+impl ArrayValue {
+    pub(super) fn of(value: Json) -> Option<Self> {
+        if tag(value) == ARRAY {
+            return Some(Self::Json(value));
+        }
+        let schema = native_schema(value, &[d::ARRAY])?;
+        // SAFETY: an array view holds its origin, and its schema the element representation
+        // and schema.
+        unsafe {
+            Some(Self::Compiled {
+                view: value,
+                origin: pointer(value, 8),
+                elements: word(schema, 8),
+                element: word(schema, 4),
+            })
+        }
+    }
+
+    /// The array as a value.
+    pub(super) fn value(self) -> Json {
+        match self {
+            Self::Json(array) => array,
+            Self::Compiled { view, .. } => view,
+        }
+    }
+
+    pub(super) fn length(self) -> u32 {
+        // SAFETY: a live JSON array or compiled array.
+        unsafe {
+            match self {
+                Self::Json(array) => object::length(array),
+                Self::Compiled { origin, .. } => word(origin, array::LEN as usize),
+            }
+        }
+    }
+
+    /// Sets the length, as ArraySetLength does past its checks: a longer one adds holes.
+    pub(super) fn set_length(self, length: u32) {
+        // SAFETY: a live JSON array, or a live compiled array of the representation `elements`.
+        unsafe {
+            match self {
+                Self::Json(array) => object::set_length(array, length),
+                Self::Compiled {
+                    origin, elements, ..
+                } => match length.checked_sub(1) {
+                    Some(last) if length > word(origin, array::LEN as usize) => {
+                        perry_rt_sys::array_hole(origin, last, elements)
+                    }
+                    _ => set_word(origin, array::LEN as usize, length),
+                },
+            }
+        }
+    }
+
+    /// Stores `value` as element `index` of a compiled array, as a compiled write does, after
+    /// holes that extend the array to it. False when its elements cannot hold `value`.
+    pub(super) fn store_compiled(self, index: u32, value: Json) -> bool {
+        let Self::Compiled {
+            origin,
+            elements,
+            element,
+            ..
+        } = self
+        else {
+            return false;
         };
-        bits.map(|bits| at.cast::<u64>().write(bits)).is_some()
+        let Some(bits) = slot_bits(element, value) else {
+            return false;
+        };
+        // SAFETY: a live compiled array of the representation `elements`, which the hole
+        // extends through `index`.
+        unsafe {
+            if index >= word(origin, array::LEN as usize) {
+                perry_rt_sys::array_hole(origin, index, elements);
+            }
+            let stride = array::Elements::decode(elements).stride();
+            bits.write(pointer(origin, array::DATA as usize).add((index * stride) as usize));
+            let holes = pointer(origin, array::HOLES as usize);
+            if !holes.is_null() {
+                *holes.add((index / 8) as usize) &= !(1 << (index % 8));
+            }
+        }
+        true
     }
 }
 
@@ -144,6 +279,8 @@ pub(super) fn array_length(value: Json) -> Option<u32> {
                     _ => None,
                 }
             }
+            // An `OBJECT` node has a flags word.
+            OBJECT if word(value, NODE_FLAGS) & ARRAY_PROTOTYPE != 0 => Some(0),
             _ => None,
         }
     }
@@ -185,8 +322,17 @@ pub(super) fn native_schema(value: Json, kinds: &[u32]) -> Option<*mut u8> {
 #[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_array_push(array: *mut u8, args: &array::Header) -> f64 {
-    if !checked(array) || crate::weak::is_frozen(array) {
-        perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot append to array");
+    if !checked(array, Access::Read(Key::String(b"push").into())) {
+        return 0.0;
+    }
+    // Without items, push only sets the length, which only freezing fixes.
+    let level = crate::weak::integrity(array);
+    if args.len == 0 && level == Integrity::Frozen {
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AssignReadOnly));
+        return 0.0;
+    }
+    if args.len > 0 && level != Integrity::Extensible {
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AddProperty));
         return 0.0;
     }
     let schema = native_schema(array, &[d::ARRAY]);
@@ -225,7 +371,7 @@ pub(crate) unsafe extern "C" fn std_json_array_push(array: *mut u8, args: &array
 
 #[inline(always)]
 fn json_array_join(array: *mut u8, separator: *mut u8, inherited: bool) -> *mut u8 {
-    if !checked(array) {
+    if !checked(array, Access::Read(Key::String(b"join").into())) {
         return null_mut();
     }
     let separator = if separator.is_null() {
@@ -333,8 +479,10 @@ pub(super) fn element_text(text: &mut Buffer, item: Json, outer: Json, inherited
 
 /// Own element `index` of an array, tuple or byte view, or `None` at a hole or past its length.
 pub(super) fn own_element(value: Json, index: u32) -> Option<Json> {
-    if tag(value) == ARRAY {
-        return own_array_element(value, index);
+    match tag(value) {
+        ARRAY => return own_array_element(value, index),
+        VIEW => {}
+        _ => return None,
     }
     unsafe {
         let (origin, schema) = (pointer(value, 8), pointer(value, 12));
@@ -358,7 +506,7 @@ pub(super) fn element(value: Json, index: u32) -> Json {
     own_element(value, index).unwrap_or_else(|| properties::inherited_element(value, index))
 }
 
-pub(super) fn bytes_length(value: Json) -> Option<u32> {
+pub(crate) fn bytes_length(value: Json) -> Option<u32> {
     native_schema(value, &[d::JSON_BYTES])?;
     Some(crate::bytes::std_bytes_length(unsafe { pointer(value, 8) }) as u32)
 }
@@ -376,12 +524,13 @@ pub(crate) extern "C" fn std_json_iteration_bound(value: Json, array_like: bool)
     {
         return -1.0;
     }
-    if array_like && checked(value) {
-        to_length(value) as f64
-    } else {
-        perry_rt_sys::raise_static!(TYPE_ERROR, "value is not iterable");
-        0.0
+    match nullish(value) {
+        None if array_like => return to_length(value) as f64,
+        // `Array.from` reads the iterator method of a nullish value first.
+        Some(_) if array_like => raise_not_iterable(value),
+        _ => perry_rt_sys::raise_static!(TYPE_ERROR, "value is not iterable"),
     }
+    0.0
 }
 
 /// Next live entry of a boxed `Map` or `Set` at or after insertion sequence `from`.
@@ -629,6 +778,71 @@ pub(super) unsafe fn key_graph(value: Json) -> *mut u8 {
 
 pub(super) fn array_present(origin: *mut u8, index: u32) -> bool {
     unsafe { !array::is_hole(pointer(origin, array::HOLES as usize), index) }
+}
+
+/// Throw when the integrity level of the compiled `array` refuses a method's shortening of it to
+/// `length`, as Node words the first refused step: deleting an element it holds there, which a
+/// sealed array refuses, or else setting `length`, which a frozen one refuses.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_check_truncate(array: *mut u8, length: u32) {
+    let level = crate::weak::closed(array);
+    // SAFETY: a live compiled array.
+    let current = unsafe { word(array, array::LEN as usize) };
+    if kept_length(level, current, length, |index| array_present(array, index)) != length {
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::DeleteProperty));
+    } else if level == Integrity::Frozen && length < current {
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::AssignReadOnly));
+    }
+}
+
+/// The length ArraySetLength leaves an array of `current` elements at integrity `level` when it
+/// sets `length`: a sealed array deletes elements from the end only down to the last one it
+/// holds (`present`), so a result above `length` means the change failed.
+pub(super) fn kept_length(
+    level: Integrity,
+    current: u32,
+    length: u32,
+    present: impl Fn(u32) -> bool,
+) -> u32 {
+    if level < Integrity::Sealed {
+        return length;
+    }
+    (length..current)
+        .rev()
+        .find(|&index| present(index))
+        .map_or(length, |index| index + 1)
+}
+
+/// The array length `number` converts to; None after Node's RangeError for another number.
+pub(super) fn valid_length(number: f64) -> Option<u32> {
+    let length = number as u32;
+    if f64::from(length) != number {
+        perry_rt_sys::raise_static!(crate::runtime::RANGE_ERROR, "Invalid array length");
+        return None;
+    }
+    Some(length)
+}
+
+/// `array.length = length` of a compiled array past its frozen check: shortens the array, then
+/// raises where a sealed one keeps an element, and returns the length compiled code extends it
+/// to with holes.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_array_set_length(array: *mut u8, length: f64) -> f64 {
+    let Some(length) = valid_length(length) else {
+        return 0.0;
+    };
+    // SAFETY: a live compiled array.
+    let current = unsafe { word(array, array::LEN as usize) };
+    if length < current {
+        let level = crate::weak::closed(array);
+        let kept = kept_length(level, current, length, |index| array_present(array, index));
+        // SAFETY: a shorter length of a live compiled array.
+        unsafe { set_word(array, array::LEN as usize, kept) };
+        if kept != length {
+            perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::DeleteProperty));
+        }
+    }
+    f64::from(length)
 }
 
 #[cfg(target_arch = "wasm32")]

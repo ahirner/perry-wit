@@ -197,7 +197,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
-    fn adopt(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+    pub(super) fn adopt(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         if self.is_async && value.get_type(ctx).deref(ctx).is::<PromiseType>() {
             let op = AwaitOp::new(ctx, value).to_diag(ctx)?;
             Ok(self.emit_value(op, ctx))

@@ -53,3 +53,28 @@ impl TypeContext for TypeTable {
         self
     }
 }
+
+impl TypeTable {
+    /// The storage that the explicit annotation `ty` of a local binding names. The solver infers
+    /// a bare `any` and the element of a bare `any[]` from what the binding stores; an `any`
+    /// anywhere else outside a function type holds any value, as `unknown` does.
+    pub(in crate::engine) fn local_annotation(&mut self, ty: Ty) -> Ty {
+        match self.kind(ty) {
+            TyKind::Open | TyKind::Array(Ty::OPEN) => ty,
+            _ => self.dynamic_any(ty),
+        }
+    }
+
+    fn dynamic_any(&mut self, ty: Ty) -> Ty {
+        if ty == Ty::OPEN {
+            return Ty::DYNAMIC;
+        }
+        if !self.is_open(ty) || matches!(self.kind(ty), TyKind::Signature { .. }) {
+            return ty;
+        }
+        let Ok(ty) = self.try_map_children(ty, |types, child| {
+            Ok::<_, std::convert::Infallible>(types.dynamic_any(child))
+        });
+        ty
+    }
+}

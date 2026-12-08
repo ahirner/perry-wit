@@ -179,8 +179,19 @@ impl<'e> FunctionLowering<'_, 'e> {
             let matches = self.status_in(ctx, kind, exception_layout::ERRORS);
             self.trap_unless(ctx, matches, true);
             let record = self.state.record_layouts.completion_error;
-            let name = self.runtime(ctx, Runtime::StdExceptionName, vec![exception]);
-            let message = self.runtime(ctx, Runtime::ExceptionMessage, vec![exception]);
+            let (name, message) = if self.state.error_views {
+                let name = self.runtime(ctx, Runtime::StdExceptionName, vec![exception]);
+                let message = self.runtime(ctx, Runtime::StdExceptionMessage, vec![exception]);
+                // A name or message that reflection made another value than a string fails here.
+                let status = self.runtime(ctx, Runtime::Status, vec![]);
+                let read = self.num(ctx, NumOpcode::I32Eqz, vec![status]);
+                self.trap_unless(ctx, read, true);
+                (name, message)
+            } else {
+                let name = self.runtime(ctx, Runtime::StdExceptionNamePlain, vec![exception]);
+                let message = self.runtime(ctx, Runtime::ExceptionMessageOf, vec![exception]);
+                (name, message)
+            };
             let layout = self.state.record_layouts.get(ctx, record)?;
             let fields = [("name", name), ("message", message)]
                 .into_iter()

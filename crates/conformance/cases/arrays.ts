@@ -281,3 +281,125 @@ console.log("indexed fill", filled.join(","), gaps.join(","), aliasedFill.join("
   console.log("array-index-identity", seen.indexOf(aliases.second), seen.lastIndexOf(aliases.second),
     seen.includes(aliases.second), seen.indexOf({ n: 1 }), aliases.nested[0][0].next());
 }
+
+// A two-element literal is a tuple whose methods and conversions see its elements, and a tuple
+// that meets an array of another length widens to an array.
+function tupleShape(long: boolean) { const v = long ? ["b", 2, 3] : ["a", 1]; return v.join(); }
+function maybeTuple(present: boolean): [string, number] | undefined { return present ? ["q", 7] : undefined; }
+function tupleLabel(): string { return "x"; }
+{
+  const t: [string, number] = ["a", 2];
+  const inferred = ["a", 2];
+  const kinds = [typeof tupleLabel, tupleLabel()];
+  let joined = "";
+  for (const part of kinds) joined += part;
+  console.log("tuple-methods", t.join("-"), t.concat(["z"]).join(), String(t.at(-1)), t.toString(), JSON.stringify(t),
+    JSON.stringify([t.map((x) => typeof x), t.filter((x) => typeof x === "number"), t.find((x) => x === 2),
+      t.some((x) => x === "a"), t.reduce((acc: string, x) => acc + x, ""), t.toReversed(), t.with(0, "z")]),
+    inferred.indexOf(2), inferred.includes("a"), inferred.slice(1).join(), tupleShape(true), tupleShape(false),
+    String(maybeTuple(true)?.join("-")), String(maybeTuple(false)?.join()), kinds.join(), joined);
+}
+
+// `++` and `--` of an element read, convert and write it: a dynamic value converts as a number
+// does, a byte wraps, and a bigint steps by one.
+{
+  const parsed: any = JSON.parse('{"n":1,"s":"4"}');
+  parsed["n"]++;
+  parsed["s"]++;
+  parsed["z"]--;
+  const bytes = new Uint8Array(2);
+  bytes[0]++;
+  bytes[1]--;
+  const stepped = ++bytes[0];
+  const counts = [1];
+  counts[0]++;
+  const before = counts[0]--;
+  const big = { b: 1n };
+  big.b++;
+  let local = 1n;
+  local++;
+  --local;
+  const previous = local++;
+  console.log("element-updates", JSON.stringify(parsed), String(parsed.z), Array.from(bytes).join(), stepped,
+    counts[0], before, String(big.b), String(local), String(previous));
+}
+
+// An array converts to text as `join()` does, also nested and with absent elements, a byte
+// array lists its bytes for `Array.from`, a spread and `for...of`, and `concat` makes an array
+// whose element also holds the arguments'.
+{
+  const nested: number[][] = [[1], [2, 3]];
+  const bytes = new Uint8Array([1, 2, 3]);
+  let sum = 0;
+  for (const byte of bytes) sum += byte;
+  const spread: number[] = [0, ...bytes];
+  const pair = (x: number): number[] => [x, x + 1];
+  console.log("array-conversions", [1, 2].toString(), String(nested), ["a", undefined, null].toString(),
+    [1].concat(2, [3, 4]).join(), Array.from(bytes).join(), Array.from(bytes, (b) => b * 2).join(),
+    Array.from(new Uint8Array(0)).length, sum, spread.join(), Math.max(...bytes), [...bytes].join(),
+    (pair(7) as (number | string)[]).concat(["a"], 8).join());
+}
+
+// An array annotated with a function type holds the functions that code pushes into it later,
+// each with the variables of its own iteration.
+{
+  const calls: (() => number)[] = [];
+  for (let j = 0; j < 3; j++) calls.push(() => j);
+  const literal = [() => 1];
+  literal.push(() => 2);
+  console.log("function-arrays", calls.map((call) => call()).join(), calls.length, literal[1]());
+}
+
+// `new Uint8Array(source)`, `Uint8Array.from(source, map, self)` and `%TypedArray%.from` on
+// another constructor read an object as %TypedArray%.from does: an iterable's values all before
+// the first is mapped and converted, an array-like's elements as they are written. An
+// ArrayBuffer is neither for `from`, and Array.from evaluates its `this` argument.
+{
+  const log: string[] = [];
+  function* counted(): any {
+    try {
+      for (let i = 1; i <= 2; i++) {
+        log.push("yield" + i);
+        yield i;
+      }
+    } finally {
+      log.push("finally");
+    }
+  }
+  const show = (bytes: Uint8Array): string => Array.from(bytes).join();
+  const mapped = Uint8Array.from(counted(), (v: number) => {
+    log.push("map" + v);
+    return v * 2;
+  });
+  const source = [1, 2, 3];
+  const snapshot = Uint8Array.from(source, (v: number, k: number) => {
+    source[k + 1] = 9;
+    return v;
+  });
+  const like: any = JSON.parse('{"length":3,"0":1,"1":2,"2":3}');
+  const live = Uint8Array.from(like, (v: any, k: number) => {
+    like[k + 1] = 9;
+    return v;
+  });
+  const objects: any[] = [{ valueOf() { objects[1] = 7; return 1; } }, 2];
+  const converted = show(new Uint8Array(objects)) + "/" + show(Uint8Array.from(objects));
+  const scaled = Uint8Array.from([1, 2], function (this: any, v: number) { return v + this.k; }, { k: 10 });
+  class Short extends Uint8Array {
+    constructor(length: number) {
+      super(length > 0 ? length - 1 : 0);
+    }
+  }
+  const failures: string[] = [];
+  for (const make of [() => Uint8Array.from(null as any), () => Short.from(counted())]) {
+    try {
+      make();
+    } catch (error) {
+      failures.push((error as Error).message);
+    }
+  }
+  const sources = [show(new Uint8Array(new Set([1, 2]) as any)), show(Uint8Array.from("12")),
+    show(new Uint8Array(["1", "2"] as any)), new Uint8Array("3" as any).length, new Uint8Array(null as any).length,
+    Uint8Array.from(5 as any).length, Uint8Array.from(new ArrayBuffer(4) as any).length];
+  console.log("byte-sources", show(mapped), show(snapshot), source.join(), show(live), converted, show(scaled),
+    sources.join("|"), failures.join("|"), Array.from([1], (v: number) => v, log.push("this")).join(), log.join());
+}

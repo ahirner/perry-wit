@@ -196,7 +196,9 @@ impl NodeDaemon {
     fn spawn() -> Result<Self> {
         let sdk = shared_sdk()?;
         let sandbox = tempfile::Builder::new().prefix("perry-oracle-").tempdir()?;
+        // Compiled programs run with frozen intrinsics, so the oracle does too.
         let mut child = Command::new("node")
+            .arg("--frozen-intrinsics")
             .arg("--disable-warning=ExperimentalWarning")
             .arg(&sdk.oracle_mjs)
             .env("TZ", "UTC")

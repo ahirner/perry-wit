@@ -2,6 +2,7 @@
 use super::*;
 use core::ptr::{NonNull, null_mut};
 use core::sync::atomic::{AtomicPtr, Ordering::Relaxed};
+use perry_rt_sys::layout::exception::{DOM_EXCEPTIONS, is};
 
 static REGISTRY: AtomicPtr<u8> = AtomicPtr::new(null_mut());
 static TO_STRING_TAG: AtomicPtr<u8> = AtomicPtr::new(null_mut());
@@ -99,7 +100,11 @@ pub(in crate::json) fn object_to_string(value: Json, check_proto: bool) -> *mut 
     } else if tag(value) == NULL {
         b"Null".as_slice()
     } else {
-        let name = brand(value);
+        // An array's class is `Array`, `Array.prototype` included.
+        let name = match view::array_length(value) {
+            Some(_) => b"Array".as_slice(),
+            None => brand(value),
+        };
         // ES6+ views/collections derive their `Object.prototype.toString` tag solely from
         // `Symbol.toStringTag` on their prototype chain; once those tags are installed, falling
         // through here means the tag was deleted, shadowed by a non-string, or detached.
@@ -124,12 +129,19 @@ pub(in crate::json) fn object_to_string(value: Json, check_proto: bool) -> *mut 
     if custom.is_none() && tag_bytes == b"Object" {
         return from_static(static_text!("[object Object]"));
     }
+    // SAFETY: an ASCII frame around a UTF-8 class name or tag.
+    unsafe { class_text(tag_bytes).into_string() }
+}
+
+/// `[object <class>]`, built from the one `[object Object]` constant.
+#[inline(always)]
+pub(in crate::json) fn class_text(class: &[u8]) -> crate::runtime::Buffer {
     const OBJECT_TAG: &[u8] = b"[object Object]";
     let mut text = crate::runtime::Buffer::new();
     text.extend_from_slice(&OBJECT_TAG[..8]);
-    text.extend_from_slice(tag_bytes);
+    text.extend_from_slice(class);
     text.push(OBJECT_TAG[14]);
-    unsafe { text.into_string() }
+    text
 }
 
 #[unsafe(no_mangle)]
@@ -148,7 +160,21 @@ pub(in crate::json) fn has_null_prototype(value: Json) -> bool {
     !storage.is_null() && tag(unsafe { pointer(storage, PROTOTYPE_OFFSET) }) == NULL
 }
 
+/// The prototype the registry holds for the built-in class `name`. Not inlined: each caller
+/// would copy the registry lookup.
+#[inline(never)]
 pub(super) fn builtin_prototype(name: &[u8]) -> Json {
+    // Every error prototype but `Error.prototype` inherits from it, which exists first.
+    let parent = match error_class(name) {
+        Some(_) if name != b"Error" => registered_prototype(b"Error", null_mut()),
+        _ => null_mut(),
+    };
+    registered_prototype(name, parent)
+}
+
+/// The prototype the registry holds for `name`, made when it holds none, with the parent
+/// `parent` unless null.
+fn registered_prototype(name: &[u8], parent: Json) -> Json {
     let registry = REGISTRY.load(Relaxed);
     if registry.is_null() {
         return registry;
@@ -157,8 +183,25 @@ pub(super) fn builtin_prototype(name: &[u8]) -> Json {
     if !stored.is_null() {
         return stored;
     }
-    let result = object::new_object(null_mut());
-    put_member(registry, string_node(name), result, 0);
+    let result = object::new_object(parent);
+    // `Array.prototype` is itself an array, with no elements.
+    let flags = match name {
+        b"Array" => INTRINSIC | ARRAY_PROTOTYPE,
+        _ => INTRINSIC,
+    };
+    // SAFETY: a new `OBJECT` node has a flags word.
+    unsafe { set_word(result, NODE_FLAGS, flags) };
+    // The name may live in a temporary buffer, so the key is a copy.
+    // SAFETY: a copy of UTF-8 bytes.
+    let key = unsafe { crate::runtime::Buffer::join([name], b"").into_string() };
+    put_member(registry, key, result, 0);
+    if let Some(dom) = error_class(name) {
+        seed_error_prototype(result, key, dom);
+    }
+    // A prototype made after the built-ins were frozen is frozen as the registry is.
+    if crate::weak::is_frozen(registry) {
+        crate::weak::freeze_node(result);
+    }
     result
 }
 
@@ -179,39 +222,145 @@ pub(crate) unsafe extern "C" fn std_json_install_prototypes(
         set_word(object, PROTOTYPE_OFFSET, address(new_node(NULL)));
     }
     let global = new_node(OBJECT);
-    put_member(global, keys::GLOBAL_THIS.node(), global, 0);
+    // As under `node --frozen-intrinsics`, `globalThis` is read-only and permanent.
+    put_member(
+        global,
+        keys::GLOBAL_THIS.node(),
+        global,
+        READ_ONLY | PERMANENT,
+    );
     let proto = |name| builtin_prototype(unsafe { crate::runtime::bytes(name) });
-    std_json_set_prototype(proto(child), proto(parent));
+    std_json_link_prototype(proto(child), proto(parent));
     global
 }
 
+/// Gives `object`, which no code holds yet, the prototype `parent` once that is an object or
+/// null: a class's prototype or constructor, or a built-in prototype.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_link_prototype(object: Json, parent: Json) {
+    let target = storage(object);
+    if prototype_value(parent) && !target.is_null() {
+        // SAFETY: `target` is the live property storage of `object`.
+        unsafe { set_word(target, PROTOTYPE_OFFSET, address(parent)) };
+    }
+}
+
+/// The object of a `super(...)` call to `parent`: a built-in constructor makes it as for
+/// `new.target`, with the receiver's prototype `prototype`, and another parent's object stays as
+/// that parent returned it.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_super_result(
+    instance: Json,
+    prototype: Json,
+    parent: Json,
+) -> Json {
+    // SAFETY: a `FUNCTION` node has a kind word.
+    if tag(parent) == FUNCTION
+        && unsafe { word(parent, function::CONSTRUCTIBLE) } == function::BUILTIN_CONSTRUCTOR
+    {
+        std_json_link_prototype(instance, prototype);
+    }
+    instance
+}
+
+/// Freezes the built-in objects as `node --frozen-intrinsics` does: every prototype of the
+/// registry and every constructor and namespace `global` holds, with the objects and functions
+/// their own members hold (methods, accessors and a constructor's statics). `global` stays
+/// extensible. The override members first get the getters and setters `overrides` lists, if a
+/// program can show them.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_freeze_intrinsics(global: Json, overrides: Json) {
+    let registry = REGISTRY.load(Relaxed);
+    install_overrides(overrides);
+    freeze_members(registry, global, 2);
+    freeze_members(global, global, 2);
+    crate::weak::freeze_node(registry);
+}
+
+/// The override members ([is_override]) of the built-in prototypes, each as its prototype, key
+/// and value, for which `runtime.ts` makes the getters and setters.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_override_members() -> Json {
+    let mut list = crate::runtime::ReferenceArray::with_capacity(0);
+    for (_, registered) in members(REGISTRY.load(Relaxed)) {
+        let prototype = registered.data();
+        if tag(prototype) != OBJECT {
+            continue;
+        }
+        for (member, entry) in members(prototype) {
+            // A constructor's place that no constructor took is no property.
+            if is_override(prototype, entry.attributes) && tag(entry.data()) != ABSENT {
+                list.push(prototype);
+                // SAFETY: `member` is a member of the `OBJECT` `prototype`.
+                list.push(unsafe { object::key(prototype, member) });
+                list.push(entry.data());
+            }
+        }
+    }
+    list.finish()
+}
+
+/// Freezes the objects and functions other than `global` that the own members of `holder`
+/// hold, and, `depth` levels down, those that theirs hold.
+pub(super) fn freeze_members(holder: Json, global: Json, depth: u32) {
+    let storage = match tag(holder) {
+        OBJECT => holder,
+        // SAFETY: a live `FUNCTION` node holds its properties object or null.
+        FUNCTION => unsafe { pointer(holder, function::PROPERTIES) },
+        _ => return,
+    };
+    if depth == 0 || tag(storage) != OBJECT {
+        return;
+    }
+    // SAFETY: `storage` is a live `OBJECT` node.
+    for member in unsafe { object::members(storage) } {
+        let slot = unsafe { object::slot(storage, member) };
+        for value in [data(slot), setter(slot)] {
+            if value != global && crate::weak::freeze_node(value) {
+                freeze_members(value, global, depth - 1);
+            }
+        }
+    }
+}
+
+/// Installs `value` as the built-in member `name` of the object at `home` in `global`, with the
+/// attribute `flags`: an accessor's getter, or an enumerable data property. An undefined `value`
+/// installs a member whose value no code reads, which only its presence and attributes show, as
+/// for the `constructor` of a global constructor's prototype. A constructor whose name starts
+/// with `%`, such as `%TypedArray%`, is no global binding: its prototype's `constructor` holds it.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_install_builtin(
     global: Json,
     home: *mut u8,
     name: Json,
     value: Json,
-    getter: bool,
+    flags: u32,
 ) {
     let home = unsafe { crate::runtime::bytes(home) };
-    let object = if home.is_empty() {
-        // A global function is a class whose prototype exists even where `new` is unsupported.
-        let proto = builtin_prototype(string_bytes(name));
-        std_json_define(value, keys::PROTOTYPE.node(), proto, null_mut(), PERMANENT);
-        put_member(proto, keys::CONSTRUCTOR.node(), value, 0);
-        global
-    } else if let Some(name) = home.strip_suffix(b".prototype") {
-        builtin_prototype(name)
-    } else {
-        object_member(global, home)
+    let constructor = home.is_empty().then(|| string_bytes(name));
+    let prototype_home = home.strip_suffix(b".prototype");
+    // The prototype that holds the member, or whose `constructor` does.
+    let prototype = (constructor.or(prototype_home))
+        .or_else(|| home.starts_with(b"%").then_some(home))
+        .map(builtin_prototype);
+    let object = match (prototype, constructor) {
+        (Some(proto), Some(constructor)) => {
+            // A global function is a class whose prototype exists even where `new` is
+            // unsupported.
+            if !value.is_null() {
+                std_json_define(value, keys::PROTOTYPE.node(), proto, null_mut(), PERMANENT);
+            }
+            put_member(proto, keys::CONSTRUCTOR.node(), value, 0);
+            if constructor.starts_with(b"%") {
+                return;
+            }
+            global
+        }
+        (Some(proto), None) if prototype_home.is_none() => object_member(proto, b"constructor"),
+        (Some(proto), None) => proto,
+        (None, _) => object_member(global, home),
     };
-    std_json_define(
-        object,
-        name,
-        value,
-        null_mut(),
-        if getter { ACCESSOR } else { 0 },
-    );
+    std_json_define(object, name, value, null_mut(), flags);
 }
 
 pub(super) fn prototype(value: Json) -> Json {
@@ -221,10 +370,65 @@ pub(super) fn prototype(value: Json) -> Json {
     prototype_from_storage(value, property_storage(value, false))
 }
 
+/// Whether a change replaced the prototype [default_prototype] gives `value`.
+pub(super) fn replaced(value: Json) -> bool {
+    NonNull::new(property_storage(value, false))
+        .is_some_and(|storage| !unsafe { pointer(storage.as_ptr(), PROTOTYPE_OFFSET) }.is_null())
+}
+
 pub(super) fn prototype_from_storage(value: Json, storage: Json) -> Json {
     NonNull::new(storage)
         .and_then(|object| NonNull::new(unsafe { pointer(object.as_ptr(), PROTOTYPE_OFFSET) }))
-        .map_or_else(|| builtin_prototype(brand(value)), NonNull::as_ptr)
+        .map_or_else(|| default_prototype(value), NonNull::as_ptr)
+}
+
+/// The prototype of `value` that no change replaced: its class's, and for an error its kind's.
+fn default_prototype(value: Json) -> Json {
+    if tag(value) != EXCEPTION {
+        return builtin_prototype(brand(value));
+    }
+    // SAFETY: an error view holds its error, whose first word is its kind, at 8.
+    let kind = unsafe { word(pointer(value, 8), 0) };
+    let mut name = crate::runtime::Buffer::new();
+    match perry_rt_sys::layout::exception::error_stem(kind) {
+        _ if is(DOM_EXCEPTIONS, kind) => name.extend_from_slice(b"DOMException"),
+        Some(stem) => name.extend_from_slice(stem.as_bytes()),
+        None => {}
+    }
+    if !is(DOM_EXCEPTIONS, kind) {
+        name.extend_from_slice(b"Error");
+    }
+    builtin_prototype(name.as_slice())
+}
+
+/// For the name of a built-in error class, whether it is `DOMException`.
+fn error_class(name: &[u8]) -> Option<bool> {
+    if name == b"DOMException" {
+        return Some(true);
+    }
+    error_kind(name).map(|_| false)
+}
+
+/// The kind of the native error class `name`, such as `TypeError`.
+pub(in crate::json) fn error_kind(name: &[u8]) -> Option<u32> {
+    let stem = name.strip_suffix(b"Error")?;
+    (0..u32::BITS)
+        .filter(|&kind| !is(DOM_EXCEPTIONS, kind))
+        .find(|&kind| {
+            perry_rt_sys::layout::exception::error_stem(kind)
+                .is_some_and(|known| known.as_bytes() == stem)
+        })
+}
+
+/// Makes the new prototype `object` of the error class `name` hold what Node's holds before its
+/// methods: a place for its constructor, which keeps its position once installed, and unless it
+/// is `DOMException`'s, whose getters read each error, its `name` and empty `message`.
+fn seed_error_prototype(object: Json, name: Json, dom: bool) {
+    put_member(object, keys::CONSTRUCTOR.node(), object::hole(), 0);
+    if !dom {
+        put_member(object, string_node(b"name"), name, 0);
+        put_member(object, string_node(b"message"), string_node(b""), 0);
+    }
 }
 
 /// What the prototype chain of `array` holds at `index`, which the array itself lacks, as
@@ -259,7 +463,7 @@ pub(in crate::json) fn inherited_element(array: Json, index: u32) -> Json {
     null_mut()
 }
 
-pub(super) fn ancestors(value: Json) -> impl Iterator<Item = Json> {
+pub(in crate::json) fn ancestors(value: Json) -> impl Iterator<Item = Json> {
     core::iter::successors(NonNull::new(value), |p| NonNull::new(prototype(p.as_ptr())))
         .map(NonNull::as_ptr)
 }
@@ -278,9 +482,19 @@ pub(crate) unsafe extern "C" fn std_json_instanceof(value: Json, name: *mut u8) 
     std_json_has_prototype(value, builtin_prototype(name))
 }
 
+/// Whether `parent` is an object or null, which a prototype must be; otherwise raises Node's
+/// TypeError.
+pub(super) fn prototype_value(parent: Json) -> bool {
+    if is_object(parent) || tag(parent) == NULL {
+        return true;
+    }
+    raise_with_value(Message::PrototypeValue, parent);
+    false
+}
+
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_get_prototype(value: Json) -> Json {
-    if !checked(value) {
+    if !checked(value, Access::Object) {
         return null_mut();
     }
     NonNull::new(prototype(value)).map_or_else(|| new_node(NULL), NonNull::as_ptr)
@@ -288,30 +502,61 @@ pub(crate) extern "C" fn std_json_get_prototype(value: Json) -> Json {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_set_prototype(value: Json, parent: Json) -> Json {
-    if !checked(value) {
+    if nullish(value).is_some() {
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::SetPrototypeTarget));
         return value;
     }
-    if !is_object(parent) && tag(parent) != NULL {
-        perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid prototype");
-        return value;
+    set_prototype(value, parent, true);
+    value
+}
+
+/// `Reflect.setPrototypeOf` of an object: false where `Object.setPrototypeOf` throws because of
+/// its target.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_reflect_set_prototype(value: Json, parent: Json) -> bool {
+    set_prototype(value, parent, false)
+}
+
+/// [[SetPrototypeOf]] of `value` to `parent`, which must be an object or null: whether the
+/// prototype of `value` is `parent` now. A change that a non-extensible `value` or a cycle
+/// refuses raises when `throw` holds, else returns false. A primitive keeps its prototype, and
+/// a change to a statically typed value without property storage raises.
+fn set_prototype(value: Json, parent: Json, throw: bool) -> bool {
+    if !prototype_value(parent) {
+        return false;
     }
-    if prototype(value) == parent {
-        return value;
+    let current = prototype(value);
+    if identity(current) == identity(parent) || tag(current) == NULL && tag(parent) == NULL {
+        return true;
     }
-    if crate::weak::is_frozen(value) {
-        perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot change the prototype of a frozen object");
-        return value;
+    if crate::weak::integrity(value) != Integrity::Extensible {
+        if throw {
+            // SAFETY: the rendering and the message are live strings.
+            let text = unsafe {
+                let object = crate::runtime::bytes(object_to_string(value, true));
+                let suffix = messages::text(Message::NotExtensible).as_str().as_bytes();
+                crate::runtime::Buffer::join([object, suffix], b"").into_string()
+            };
+            perry_rt_sys::raise_string(TYPE_ERROR, text);
+        }
+        return false;
     }
     let target = storage(value);
     if target.is_null() {
-        return value;
+        if !is_object(value) {
+            return true;
+        }
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::FixedValue));
+        return false;
     }
     if ancestors(parent).any(|p| identity(p) == identity(value)) {
-        perry_rt_sys::raise_static!(TYPE_ERROR, "Cyclic prototype");
-        return value;
+        if throw {
+            perry_rt_sys::raise_static!(TYPE_ERROR, "Cyclic __proto__ value");
+        }
+        return false;
     }
     unsafe {
         set_word(target, PROTOTYPE_OFFSET, address(parent));
     }
-    value
+    true
 }

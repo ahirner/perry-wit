@@ -15,8 +15,8 @@
 //!   [RethrowOp] leaves the function with a status.
 //! - [CatchOp] takes the pending exception or materializes one for a status raised by the
 //!   runtime, such as the `TypeError` from `perry.unwrap`.
-//! - [ErrorNewOp], [ExceptionIsOp], and [ExceptionMessageOp] implement `new Error(...)`,
-//!   `instanceof`, and `.message`.
+//! - [ErrorNewOp] and [ExceptionIsOp] implement `new Error(...)` and `instanceof`; the
+//!   runtime reads an error's properties, which its first dynamic view moves.
 use crate::attrs::{ErrorKind, ErrorStatuses};
 use crate::operation_schema::op_schema;
 use crate::signatures::{ResultType, Ty};
@@ -47,7 +47,7 @@ enum ExceptionErr {
     Status(&'static str),
     #[error("perry.caught must directly follow an op that may throw")]
     Caught,
-    #[error("perry.error_new takes a perry.string message")]
+    #[error("perry.error_new takes a perry.string message or an optional one")]
     Message,
     #[error("{0} has a wrong result type")]
     Result(&'static str),
@@ -55,7 +55,7 @@ enum ExceptionErr {
 
 op_schema! {
     /// `new Error(message)`, `new TypeError(message)`, `new RangeError(message)` (kind `any` is
-    /// plain `Error`).
+    /// plain `Error`). An optional message is absent when the error has no message of its own.
     pub ErrorNewOp(message) -> infallible;
     name = "perry.error_new";
     format = "attr($perry_error_kind, $ErrorKind) ` ` $0";
@@ -64,7 +64,10 @@ op_schema! {
     attribute(kind: ErrorKind, get_attr_perry_error_kind, set_attr_perry_error_kind) = kind;
     result(ctx): Ty = Ty::Exception;
     error = ExceptionErr::Result("perry.error_new");
-    check_before Ty::String.matches(ctx, message.get_type(ctx)) => ExceptionErr::Message;
+    check_before {
+        let ty = message.get_type(ctx);
+        Ty::String.matches(ctx, ty) || Ty::OptString.matches(ctx, ty)
+    } => ExceptionErr::Message;
 }
 
 op_schema! {
@@ -168,17 +171,6 @@ op_schema! {
         => ExceptionErr::Exception("perry.exception_is");
 }
 
-op_schema! {
-    /// Read `e.message` from an `Error` instance, returning the empty string for other thrown values.
-    pub ExceptionMessageOp(exception) -> infallible;
-    name = "perry.exception_message";
-    format = "$0";
-    constructors { pub new(exception: Value) => infer(); }
-    result(ctx): Ty = Ty::String;
-    error = ExceptionErr::Result("perry.exception_message");
-    check_before Ty::Exception.matches(ctx, exception.get_type(ctx)) => ExceptionErr::Exception("perry.exception_message");
-}
-
 /// Mark the status-only bypass that sends process.exit around catch and finally.
 pub fn set_exit_only(ctx: &mut Context, op: &RethrowOp) {
     op.get_operation().deref_mut(ctx).attributes.set(
@@ -226,4 +218,40 @@ pub fn branch_on_throw(
     crate::control::CondBrOp::new(ctx, failed, handler, vec![status], next, vec![])
         .get_operation()
         .insert_at_back(block, ctx);
+}
+
+pliron::dict_key!(ERROR_VIEWS, "perry_error_views");
+
+/// Marks `module` as a program in which an error can become a dynamic value, whose own
+/// properties dynamic code can change. Elsewhere an error's struct holds all its properties,
+/// which typed reads read ([crate::Intrinsic::without_error_views]).
+pub fn mark_error_views(ctx: &mut Context, module: Ptr<Operation>) {
+    let marker = pliron::builtin::attributes::UnitAttr::new();
+    module
+        .deref_mut(ctx)
+        .attributes
+        .set(ERROR_VIEWS.clone(), marker);
+}
+
+/// Whether [mark_error_views] marked `module`.
+pub fn error_views(ctx: &Context, module: Ptr<Operation>) -> bool {
+    (module.deref(ctx).attributes)
+        .get::<pliron::builtin::attributes::UnitAttr>(&ERROR_VIEWS)
+        .is_some()
+}
+
+impl crate::Intrinsic {
+    /// This read of an error's property in a program without error views ([error_views]): the
+    /// read of the error's struct, which cannot throw.
+    pub fn without_error_views(self) -> Self {
+        match self {
+            Self::ExceptionMessage => Self::ExceptionMessagePlain,
+            Self::ExceptionCause => Self::ExceptionCausePlain,
+            Self::ExceptionName => Self::ExceptionNamePlain,
+            Self::ExceptionDisplay => Self::ExceptionDisplayPlain,
+            Self::SuppressedError => Self::SuppressedErrorPlain,
+            Self::SuppressedPrior => Self::SuppressedPriorPlain,
+            other => other,
+        }
+    }
 }

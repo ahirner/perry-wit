@@ -107,6 +107,23 @@ impl<'s> FunctionBuilder<'s, '_> {
             length
         };
         let removed = self.slice_between(ctx, array, start, end, None)?;
+        if self.shapes.specialization.freezes_objects {
+            self.ordered_splice(ctx, array, (start, end, length), items)?;
+        } else {
+            self.replace_range(ctx, array, (start, end, length), items)?;
+        }
+        Ok(removed)
+    }
+
+    /// Replaces `array[start..end]` by `items`: truncates at `start`, then appends the items and
+    /// the elements after the range.
+    fn replace_range(
+        &mut self,
+        ctx: &mut Context,
+        array: Value,
+        (start, end, length): (Value, Value, Value),
+        items: Value,
+    ) -> Result<()> {
         let tail = self.slice_between(ctx, array, end, length, None)?;
         let index = IntegerType::get(ctx, 32, Signedness::Signless).into();
         let new_length = self.emit_value(NumericCastOp::new(ctx, start, index), ctx);
@@ -114,7 +131,70 @@ impl<'s> FunctionBuilder<'s, '_> {
         for part in [items, tail] {
             self.emit(perry_mir::ArrayExtendOp::new(ctx, array, part), ctx);
         }
-        Ok(removed)
+        Ok(())
+    }
+
+    /// [Self::replace_range] for an array that may be non-extensible, sealed or frozen, in
+    /// Node's order of steps, so that a refused step leaves the earlier ones done: the elements
+    /// after the range move down before the surplus ones are deleted, a move up past the end
+    /// adds an element first, and items overwrite before the ones past the end are added.
+    fn ordered_splice(
+        &mut self,
+        ctx: &mut Context,
+        array: Value,
+        (start, end, length): (Value, Value, Value),
+        items: Value,
+    ) -> Result<()> {
+        let zero = self.number(ctx, 0.0);
+        let (yes, no) = (self.boolean(ctx, true), self.boolean(ctx, false));
+        let deleted = self.binary(ctx, BinaryKind::Sub, end, start);
+        let inserted = self.array_length(ctx, items);
+        // Without a change, only the final write of `length` remains.
+        let changes = self.binary(ctx, BinaryKind::Add, deleted, inserted);
+        let unchanged = self.compare(ctx, CompareKind::Eq, changes, zero);
+        let next = self.enter_case(ctx, unchanged);
+        self.check_mutable(ctx, array, yes, no);
+        self.jump(ctx, next);
+        self.switch_to(next);
+        let shrinks = self.compare(ctx, CompareKind::Gt, deleted, inserted);
+        let next = self.enter_case(ctx, shrinks);
+        let shift = self.binary(ctx, BinaryKind::Sub, inserted, deleted);
+        self.index_loop(ctx, "splice_down", end, length, |b, ctx, from, _, _| {
+            let to = b.binary(ctx, BinaryKind::Add, from, shift);
+            b.move_element(ctx, array, from, to)
+        })?;
+        let kept = self.binary(ctx, BinaryKind::Add, length, shift);
+        let index = IntegerType::get(ctx, 32, Signedness::Signless).into();
+        let kept = self.emit_value(NumericCastOp::new(ctx, kept, index), ctx);
+        self.emit(ArrayTruncateOp::new(ctx, array, kept), ctx);
+        self.jump(ctx, next);
+        self.switch_to(next);
+        let grows = self.compare(ctx, CompareKind::Lt, deleted, inserted);
+        let in_place = self.enter_case(ctx, grows);
+        let moves = self.compare(ctx, CompareKind::Lt, end, length);
+        let appends = self.enter_case(ctx, moves);
+        self.check_mutable(ctx, array, no, no);
+        self.replace_range(ctx, array, (start, end, length), items)?;
+        let done = self.new_block(ctx, "spliced");
+        self.jump(ctx, done);
+        self.switch_to(appends);
+        self.jump(ctx, in_place);
+        self.switch_to(in_place);
+        let written = self.intrinsic(ctx, Intrinsic::MathMin, vec![deleted, inserted]);
+        self.index_loop(ctx, "splice_items", zero, written, |b, ctx, item, _, _| {
+            let value = b.element_at(ctx, items, item)?;
+            let at = b.binary(ctx, BinaryKind::Add, start, item);
+            b.emit(ArraySetOp::new(ctx, array, at, value), ctx);
+            Ok(())
+        })?;
+        let next = self.enter_case(ctx, grows);
+        let added = self.slice_between(ctx, items, written, inserted, None)?;
+        self.emit(perry_mir::ArrayExtendOp::new(ctx, array, added), ctx);
+        self.jump(ctx, next);
+        self.switch_to(next);
+        self.jump(ctx, done);
+        self.switch_to(done);
+        Ok(())
     }
 
     pub(crate) fn slice_between(
@@ -211,6 +291,21 @@ impl<'s> FunctionBuilder<'s, '_> {
         let opt_ty = crate::lower::coerce::admitting(ctx, element, perry_mir::Absence::Undefined);
         let len = self.array_length(ctx, array);
         let zero = self.number(ctx, 0.0);
+        if self.shapes.specialization.freezes_objects {
+            // Node's shift first moves the rest down, and an empty array only sets its length.
+            // Otherwise the first step deletes the last element, which the truncation checks.
+            let overwrites = if first {
+                let one = self.number(ctx, 1.0);
+                self.compare(ctx, CompareKind::Ne, len, one)
+            } else {
+                self.compare(ctx, CompareKind::Eq, len, zero)
+            };
+            let done = self.enter_case(ctx, overwrites);
+            let (yes, no) = (self.boolean(ctx, true), self.boolean(ctx, false));
+            self.check_mutable(ctx, array, yes, no);
+            self.jump(ctx, done);
+            self.switch_to(done);
+        }
         let has_elems = self.compare(ctx, CompareKind::Gt, len, zero);
         self.choose(
             ctx,

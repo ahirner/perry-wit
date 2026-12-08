@@ -107,7 +107,7 @@ test("64-bit WIT imports accept safe integer literals in the declared domain", a
 });
 
 test("reports diagnostics as a CompileError", async () => {
-  const error = await compile({ source: { path: "src/main.ts", contents: "export function run(n) { const values: any[] = []; return n + values.length; }" }, wit }).then(
+  const error = await compile({ source: { path: "src/main.ts", contents: "export function run(n) { const a = []; a.push(a); return n + a.length; }" }, wit }).then(
     () => assert.fail("expected a CompileError"),
     (error: unknown) => error,
   );

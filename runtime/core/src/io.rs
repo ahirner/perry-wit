@@ -625,13 +625,18 @@ unsafe fn describe(text: &mut Bytes, status: u32, exception: *mut u8) {
         (stem, error) => {
             text.push_str(stem.unwrap_or(""));
             text.push_str("Error");
-            if let Some(error) = error {
-                // Native errors store their message as a string.
-                let message = unsafe { crate::string::bytes(error.value as usize as *mut u8) };
-                if !message.is_empty() {
-                    text.push_str(": ");
-                    text.extend_from_slice(message);
-                }
+            let message = match error {
+                // SAFETY: a native error's string tag marks a string message.
+                Some(error) if error.tag == TAG_STRING => unsafe {
+                    crate::string::bytes(error.value as usize as *mut u8)
+                },
+                Some(_) => b"",
+                // A compiled check threw the bare status, which `catch` gives this message.
+                None => crate::exception::implicit_message(kind).as_str().as_bytes(),
+            };
+            if !message.is_empty() {
+                text.push_str(": ");
+                text.extend_from_slice(message);
             }
             return;
         }

@@ -66,6 +66,18 @@ macro_rules! bind_arguments {
     (@next $args:ident, $error:ident) => { $args.next().ok_or_else($error)? };
 }
 
+macro_rules! push_argument {
+    ($all:ident, $name:ident) => {
+        $all.push($name)
+    };
+    ($all:ident, $name:ident:optional) => {
+        $all.extend($name)
+    };
+    ($all:ident, $name:ident:rest) => {
+        $all.extend($name.iter())
+    };
+}
+
 macro_rules! argument_type {
     ($name:ident) => { &'s Expr };
     ($name:ident:optional) => { Option<&'s Expr> };
@@ -183,6 +195,15 @@ macro_rules! registry {
             pub(crate) fn preserve_arguments(name: &str, count: usize) -> bool {
                 false $($(|| (matches!(name, $($name)|+) && Preservation::$preserve.needed(count)))*)*
             }
+
+            /// Whether the call converts its argument at `position` with ToString or passes it to
+            /// dynamic code, which can call the argument's methods: a padding, a join separator,
+            /// a concatenated value, a replacement, or a dynamic operand.
+            pub(crate) fn boxes_argument(self, position: usize) -> bool {
+                matches!(self, Self::ArrayJoin | Self::StringConcat)
+                    || matches!(self, Self::StringReplace | Self::StringReplaceAll) && position == 1
+                    || match self { $($(Self::$variant => registry!(@boxes $action $recipe, position),)*)* }
+            }
         }
 
         pub(crate) enum Call<'s> {
@@ -199,6 +220,15 @@ macro_rules! registry {
 
             pub(crate) fn method(&self) -> Method {
                 match self { $($(Self::$variant(..) => Method::$variant,)*)* }
+            }
+
+            /// The argument expressions, in source order.
+            pub(crate) fn arguments(&self) -> Vec<&'s Expr> {
+                let mut all = Vec::new();
+                match *self {
+                    $($(Self::$variant($($argument),*) => { $(push_argument!(all, $argument $(:$mode)?);)* },)*)*
+                }
+                all
             }
 
             pub(crate) fn member(receiver: Receiver, name: &str, args: Option<&'s [Expr]>) -> Result<Option<Self>> {
@@ -220,6 +250,14 @@ macro_rules! registry {
     };
     (@intrinsic intrinsic ($name:ident $(, $args:expr, $inputs:tt, $result:ident)?)) => { Some(perry_mir::Intrinsic::$name) };
     (@intrinsic $action:ident $recipe:tt) => { None };
+    (@boxes intrinsic ($op:ident, $args:expr, [$($slot:ident $(($($inner:tt)*))?),*], $result:ident), $position:ident) => {{
+        let slots: &[bool] = &[$(registry!(@slot_boxes $slot)),*];
+        matches!(slots.get($position), Some(true))
+    }};
+    (@boxes $action:ident $recipe:tt, $position:ident) => { false };
+    (@slot_boxes Padding) => { true };
+    (@slot_boxes Dynamic) => { true };
+    (@slot_boxes $slot:ident) => { false };
     (@property Method) => { false };
     (@property Property) => { true };
 }

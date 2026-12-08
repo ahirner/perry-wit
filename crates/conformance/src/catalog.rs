@@ -333,7 +333,7 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
     ),
     cli(
         "ecma.json.command",
-        "CLI JSON serialization and schema-guided parsing",
+        "CLI JSON serialization, schema-guided parsing, Object and String methods of parsed values, and collections and promises typed by their annotations",
     ),
     cli(
         "ecma.command.arrays",
@@ -359,7 +359,7 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
     ),
     cli(
         "ecma.command.prototypes",
-        "Symbol identity, own properties, prototype mutation and dynamic values through generators, closures and parsed arrays",
+        "Symbol identity, own properties, frozen built-ins and their constructor statics, Reflect, integrity levels, error accessors, function names, classes defined in functions, private fields through subclasses, subclasses of Array and Error in blocks and dynamic values through generators, closures and parsed arrays",
     ),
     cli(
         "ecma.command.dispose",
@@ -621,6 +621,7 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
             "returned-alias",
             "mixed-function-write",
             "reassigned-alias",
+            "no-writes",
             "no-writes-serialized",
             "string-key-write",
             "conflicting-conditional-field",
@@ -630,7 +631,6 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
             "reassigned-typed-alias",
             "stored-alias",
             "mutable-element-alias",
-            "no-writes",
             "conditional-temporary",
             "number-writes",
             "string-writes",

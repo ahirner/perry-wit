@@ -85,6 +85,11 @@ enum FieldValue<'s> {
 impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn raise_error(&mut self, ctx: &mut Context, kind: ErrorKind, msg: &str) {
         let message = self.string(ctx, msg);
+        self.raise_message(ctx, kind, message);
+    }
+
+    /// Raise a new error of `kind` with the string `message`.
+    pub(super) fn raise_message(&mut self, ctx: &mut Context, kind: ErrorKind, message: Value) {
         let error = self.emit_value(ErrorNewOp::new(ctx, kind, message), ctx);
         let status = self.emit_value(RaiseOp::new(ctx, error), ctx);
         self.propagate(ctx, status);

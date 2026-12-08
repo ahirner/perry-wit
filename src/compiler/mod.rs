@@ -176,6 +176,7 @@ pub(super) fn emit_component(
     let streams = bind::stream_anchor(resolve, world);
     let stdout = !strip_unused_stdio || uses_stdout(ctx, mir);
     let stderr = !strip_unused_stdio || imports.iter().any(|name| name == "wasi:cli/stderr@0.3.0");
+    let error_views = perry_mir::error_views(ctx, mir.get_operation());
     let exports = Exports::Canonical {
         memory_checks,
         exports,
@@ -189,9 +190,10 @@ pub(super) fn emit_component(
         core,
         streams.as_ref(),
         &link::canonical::Requirements::for_world(resolve, world),
-        |module, _| match module {
+        |module, name| match module {
             "wasi:cli/stdout@0.3.0" => !stdout,
             "wasi:cli/stderr@0.3.0" => !stderr,
+            perry_codegen::HELPER_MODULE => !error_views && link::error_view_entry(name).is_some(),
             _ => false,
         },
     )?;
@@ -232,13 +234,17 @@ pub(crate) fn compile_core_sources(
     } else {
         Exports::Raw
     };
+    let error_views = perry_mir::error_views(ctx, mir.get_operation());
     let core = perry_codegen::compile(ctx, &mir, &exports, &mut analyses, None)?;
     let (core, _) = finish(
         core,
         None,
         &link::canonical::Requirements::default(),
         |module, name| {
-            name.ends_with(component::reactions::ANCHOR)
+            (module == perry_codegen::HELPER_MODULE
+                && !error_views
+                && link::error_view_entry(name).is_some())
+                || name.ends_with(component::reactions::ANCHOR)
                 || (module == "$root"
                     && matches!(
                         name,

@@ -8,8 +8,7 @@ pub(super) fn append_number(text: &mut Buffer, number: Number) {
         Number::Float(number) => {
             if number.is_finite() {
                 let mut digits = [0; 40];
-                let len = crate::runtime::number_format(number, &mut digits);
-                text.extend_from_slice(&digits[..len]);
+                text.extend_from_slice(crate::runtime::number_format(number, &mut digits));
             } else {
                 text.extend_from_slice(b"null");
             }

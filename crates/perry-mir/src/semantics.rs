@@ -10,10 +10,7 @@ use crate::{
     },
     control::ReturnOp,
     effects::{Allocation, Mutation},
-    exceptions::{
-        CatchOp, CaughtOp, ErrorNewOp, ExceptionIsOp, ExceptionMessageOp, ExitOp, RaiseOp,
-        RethrowOp,
-    },
+    exceptions::{CatchOp, CaughtOp, ErrorNewOp, ExceptionIsOp, ExitOp, RaiseOp, RethrowOp},
     foreign::{ForeignOp, Phase},
     globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp},
     heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp},
@@ -231,7 +228,7 @@ primitive_semantics! { _ctx, _this;
         InstallCallableMetaOp => OperationKind::Unknown;
     }
     (Allocation::Conservative, None, false) {
-        ErrorNewOp, ExceptionMessageOp => OperationKind::Unknown;
+        ErrorNewOp => OperationKind::Unknown;
     }
 }
 

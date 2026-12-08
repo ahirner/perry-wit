@@ -50,6 +50,7 @@ pub(crate) fn validate_ast(module: &ast::Module, locations: &Locations<'_>) -> R
     struct SyntaxValidator {
         invalid_surrogate: Option<Span>,
         code_point_arity: Option<Span>,
+        from_async: Option<Span>,
         enum_decl: Option<Span>,
     }
 
@@ -80,6 +81,15 @@ pub(crate) fn validate_ast(module: &ast::Module, locations: &Locations<'_>) -> R
             }
             call.visit_children_with(self);
         }
+        // `perry-hir` reads `Array.fromAsync` as a global binding `fromAsync`.
+        fn visit_member_expr(&mut self, member: &ast::MemberExpr) {
+            if matches!(member.obj.as_ref(), ast::Expr::Ident(id) if id.sym == "Array")
+                && matches!(&member.prop, ast::MemberProp::Ident(id) if id.sym == "fromAsync")
+            {
+                self.from_async.get_or_insert(member.span);
+            }
+            member.visit_children_with(self);
+        }
     }
 
     let mut v = SyntaxValidator::default();
@@ -93,6 +103,7 @@ pub(crate) fn validate_ast(module: &ast::Module, locations: &Locations<'_>) -> R
             v.code_point_arity,
             "String.fromCodePoint currently requires exactly one scalar argument",
         ),
+        (v.from_async, "Array.fromAsync is not supported"),
         (
             v.enum_decl,
             "TypeScript enum declarations are not supported yet; use a union of string or number literals instead",
@@ -110,7 +121,13 @@ pub(crate) struct Analysis {
     pub(crate) using_sites: HashSet<u32>,
     bindings: HashMap<u32, SourceBinding>,
     pub(crate) classes: HashSet<ast::Id>,
+    arrays: HashSet<ast::Id>,
     pub(crate) sparse_arrays: bool,
+    /// The `name` of each anonymous function, arrow and class expression, by start offset.
+    function_names: HashMap<u32, FunctionName>,
+    /// The start offsets of the methods, getters and setters of object literals, which are no
+    /// constructors.
+    methods: HashSet<u32>,
 
     pub(crate) names: FreshNames,
 }
@@ -120,10 +137,81 @@ impl Analysis {
         self.bindings.entry(span.lo.0).or_default()
     }
 
+    pub(crate) fn array_source(&self, source: &ast::Expr) -> bool {
+        match source {
+            ast::Expr::Array(array) => !array.elems.is_empty(),
+            ast::Expr::Ident(id) => self.arrays.contains(&id.to_id()),
+            ast::Expr::Paren(paren) => self.array_source(&paren.expr),
+            _ => false,
+        }
+    }
+
     pub(crate) fn record_iteration(&mut self, span: Span) {
-        let binding = self.binding(span);
-        binding.flags.insert(LocalFlags::FOR_OF);
-        binding.inferred_end = Some(span.hi.0);
+        self.record_inferred(span);
+        self.binding(span).flags.insert(LocalFlags::FOR_OF);
+    }
+
+    /// A binding at `span` that the compiler declares without a type annotation.
+    pub(crate) fn record_inferred(&mut self, span: Span) {
+        self.binding(span).inferred_end = Some(span.hi.0);
+    }
+
+    /// The `name` of the anonymous function, arrow or class expression starting at `lo`, which
+    /// Perry displays under the name of an enclosing binding.
+    pub(crate) fn function_name(&self, lo: u32) -> Option<&FunctionName> {
+        self.function_names.get(&lo)
+    }
+
+    /// Records that `value`, if an anonymous function, arrow or class expression, takes `name`
+    /// (NamedEvaluation); it has none elsewhere.
+    fn name_function(&mut self, value: &ast::Expr, name: FunctionName) {
+        if let Some(lo) = anonymous_function(value) {
+            self.function_names.insert(lo, name);
+        }
+    }
+}
+
+/// The `name` an anonymous function, arrow or class expression takes from where it stands.
+pub(crate) enum FunctionName {
+    /// It stands where nothing names it, so its `name` is empty.
+    Unnamed,
+    /// A binding, an assignment to a name, a property or field key, a default or
+    /// `export default` names it.
+    Named(String),
+    /// A computed key names it when the program runs.
+    Computed,
+}
+
+impl FunctionName {
+    fn of_key(key: &ast::PropName) -> Self {
+        match key {
+            ast::PropName::Ident(key) => Self::Named(key.sym.to_string()),
+            ast::PropName::Str(key) => key
+                .value
+                .as_str()
+                .map_or(Self::Computed, |key| Self::Named(key.to_owned())),
+            ast::PropName::Num(key) if key.value.fract() == 0.0 && key.value.abs() < 1e21 => {
+                Self::Named(format!("{}", key.value as i128))
+            }
+            _ => Self::Computed,
+        }
+    }
+}
+
+/// The start offset of an anonymous function, arrow or class expression, inside parentheses and
+/// type assertions, which IsAnonymousFunctionDefinition sees through.
+fn anonymous_function(expr: &ast::Expr) -> Option<u32> {
+    match expr {
+        ast::Expr::Paren(inner) => anonymous_function(&inner.expr),
+        ast::Expr::TsAs(inner) => anonymous_function(&inner.expr),
+        ast::Expr::TsTypeAssertion(inner) => anonymous_function(&inner.expr),
+        ast::Expr::TsNonNull(inner) => anonymous_function(&inner.expr),
+        ast::Expr::TsSatisfies(inner) => anonymous_function(&inner.expr),
+        ast::Expr::TsConstAssertion(inner) => anonymous_function(&inner.expr),
+        ast::Expr::Fn(function) if function.ident.is_none() => Some(function.function.span.lo.0),
+        ast::Expr::Arrow(arrow) => Some(arrow.span.lo.0),
+        ast::Expr::Class(class) if class.ident.is_none() => Some(class.class.span.lo.0),
+        _ => None,
     }
 }
 
@@ -145,6 +233,13 @@ pub(crate) fn analyze(
                     BindingSite::Name(name) => (name.span, Some(name)),
                     BindingSite::Pattern(span) => (span, None),
                 };
+                if let Some(name) = name
+                    && !name.optional
+                    && let Some(ann) = &name.type_ann
+                    && ann.type_ann.is_ts_array_type()
+                {
+                    self.analysis.arrays.insert(name.to_id());
+                }
                 if parameter {
                     if annotated {
                         self.analysis
@@ -232,6 +327,10 @@ pub(crate) fn analyze(
         fn visit_mut_var_decl(&mut self, declaration: &mut ast::VarDecl) {
             for decl in &mut declaration.decls {
                 if let ast::Pat::Ident(name) = &decl.name {
+                    if let Some(init) = &decl.init {
+                        let named = FunctionName::Named(name.sym.to_string());
+                        self.analysis.name_function(init, named);
+                    }
                     match &decl.init {
                         None => self
                             .analysis
@@ -249,6 +348,13 @@ pub(crate) fn analyze(
                                 .flags
                                 .insert(LocalFlags::ASSERTED);
                         }
+                        Some(init)
+                            if declaration.kind == ast::VarDeclKind::Const
+                                && name.type_ann.is_none()
+                                && self.analysis.array_source(init) =>
+                        {
+                            self.analysis.arrays.insert(name.to_id());
+                        }
                         _ => {}
                     }
                 }
@@ -256,7 +362,85 @@ pub(crate) fn analyze(
                 decl.visit_mut_children_with(self);
             }
         }
+        fn visit_mut_assign_expr(&mut self, assign: &mut ast::AssignExpr) {
+            use ast::AssignOp::{AndAssign, Assign, NullishAssign, OrAssign};
+            if matches!(assign.op, Assign | AndAssign | OrAssign | NullishAssign)
+                && let ast::AssignTarget::Simple(ast::SimpleAssignTarget::Ident(name)) =
+                    &assign.left
+            {
+                let named = FunctionName::Named(name.sym.to_string());
+                self.analysis.name_function(&assign.right, named);
+            }
+            assign.visit_mut_children_with(self);
+        }
+        fn visit_mut_key_value_prop(&mut self, prop: &mut ast::KeyValueProp) {
+            // `__proto__: value` sets the prototype instead of defining a property.
+            let proto = match &prop.key {
+                ast::PropName::Ident(key) => key.sym == "__proto__",
+                ast::PropName::Str(key) => key.value.as_str() == Some("__proto__"),
+                _ => false,
+            };
+            if !proto {
+                self.analysis
+                    .name_function(&prop.value, FunctionName::of_key(&prop.key));
+            }
+            prop.visit_mut_children_with(self);
+        }
+        fn visit_mut_method_prop(&mut self, prop: &mut ast::MethodProp) {
+            self.analysis.methods.insert(prop.function.span.lo.0);
+            prop.visit_mut_children_with(self);
+        }
+        fn visit_mut_getter_prop(&mut self, prop: &mut ast::GetterProp) {
+            self.analysis.methods.insert(prop.span.lo.0);
+            prop.visit_mut_children_with(self);
+        }
+        fn visit_mut_setter_prop(&mut self, prop: &mut ast::SetterProp) {
+            self.analysis.methods.insert(prop.span.lo.0);
+            prop.visit_mut_children_with(self);
+        }
+        fn visit_mut_class_prop(&mut self, prop: &mut ast::ClassProp) {
+            if let Some(value) = &prop.value {
+                self.analysis
+                    .name_function(value, FunctionName::of_key(&prop.key));
+            }
+            prop.visit_mut_children_with(self);
+        }
+        fn visit_mut_private_prop(&mut self, prop: &mut ast::PrivateProp) {
+            if let Some(value) = &prop.value {
+                let named = FunctionName::Named(format!("#{}", prop.key.name));
+                self.analysis.name_function(value, named);
+            }
+            prop.visit_mut_children_with(self);
+        }
+        fn visit_mut_assign_pat(&mut self, pattern: &mut ast::AssignPat) {
+            if let ast::Pat::Ident(name) = pattern.left.as_ref() {
+                let named = FunctionName::Named(name.sym.to_string());
+                self.analysis.name_function(&pattern.right, named);
+            }
+            pattern.visit_mut_children_with(self);
+        }
+        fn visit_mut_assign_pat_prop(&mut self, prop: &mut ast::AssignPatProp) {
+            if let Some(value) = &prop.value {
+                let named = FunctionName::Named(prop.key.sym.to_string());
+                self.analysis.name_function(value, named);
+            }
+            prop.visit_mut_children_with(self);
+        }
+        fn visit_mut_export_default_expr(&mut self, export: &mut ast::ExportDefaultExpr) {
+            let named = FunctionName::Named("default".to_owned());
+            self.analysis.name_function(&export.expr, named);
+            export.visit_mut_children_with(self);
+        }
         fn visit_mut_expr(&mut self, expr: &mut ast::Expr) {
+            if matches!(
+                expr,
+                ast::Expr::Fn(_) | ast::Expr::Arrow(_) | ast::Expr::Class(_)
+            ) && let Some(lo) = anonymous_function(expr)
+            {
+                (self.analysis.function_names)
+                    .entry(lo)
+                    .or_insert(FunctionName::Unnamed);
+            }
             expr.visit_mut_children_with(self);
             self.locations.bind_expression(expr);
         }

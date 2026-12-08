@@ -8,23 +8,62 @@ use perry_rt_sys::messages::{self, Message};
 use properties::{Entry, Key, data};
 mod order;
 pub(crate) mod reflection;
+mod symbols;
 mod view;
 mod writer;
 
 use perry_rt_sys::{number::Number, static_text};
+pub(crate) use properties::{ErrorField, error_field};
 pub(crate) use reflection::std_json_display;
+pub(crate) use view::bytes_length;
 
 use crate::runtime::{TYPE_ERROR, from_static, raise, scalars_length};
 
 use perry_rt_sys::json::{
     MEMBER_COUNT, address, array_index, function, kind::*, new_node, node, pointer, set_word, word,
 };
-use perry_rt_sys::layout::descriptor;
+use perry_rt_sys::layout::{descriptor, exception::DOM_EXCEPTIONS};
 
 /// A guest graph node. A null pointer represents JavaScript `undefined`.
-type Json = *mut u8;
+pub(crate) type Json = *mut u8;
 
-fn tag(value: *mut u8) -> u32 {
+/// The property `key` of `value` as [[Get]] reads it, without calling a getter, which the
+/// runtime cannot: `None` after raising for one.
+pub(crate) fn read_data(value: Json, key: &[u8]) -> Option<Json> {
+    let read = properties::read(value, Key::String(key).into(), true);
+    if tag(read) == MEMBER {
+        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::ErrorGetter));
+        return None;
+    }
+    Some(read)
+}
+
+/// Whether `value` has the property `key`, as the `in` operator tests it.
+pub(crate) fn has_property(value: Json, key: &[u8]) -> bool {
+    properties::lookup(value, Key::String(key).into()).is_some()
+}
+
+/// The getter and setter of `stack` that all errors share, as an array a module cell retains.
+static STACK_ACCESSORS: core::sync::atomic::AtomicPtr<u8> =
+    core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
+
+/// Installs the shared getter and setter of `stack`, which a program that can show the
+/// descriptor of an error's `stack` makes.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_install_stack_accessors(pair: Json) {
+    STACK_ACCESSORS.store(pair, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// The shared getter and setter of `stack`, once installed.
+fn stack_accessors() -> Option<(Json, Json)> {
+    let pair = STACK_ACCESSORS.load(core::sync::atomic::Ordering::Relaxed);
+    if pair.is_null() {
+        return None;
+    }
+    Some((view::own_element(pair, 0)?, view::own_element(pair, 1)?))
+}
+
+pub(crate) fn tag(value: *mut u8) -> u32 {
     if value.is_null() {
         UNDEFINED
     } else {
@@ -116,31 +155,138 @@ fn string_bytes(node: *mut u8) -> &'static [u8] {
     unsafe { crate::runtime::bytes(node) }
 }
 
-/// Reading a property of `undefined` or `null` throws, as in ECMAScript.
-fn checked(value: *mut u8) -> bool {
-    if matches!(tag(value), NULL | UNDEFINED | ABSENT) {
-        perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot read properties of undefined or null");
-        return false;
+/// What an operation on `undefined` or `null` does, which words the TypeError it throws.
+#[derive(Clone, Copy)]
+enum Access<'k> {
+    /// A read of the property, as `value.key` does.
+    Read(properties::Name<'k>),
+    /// A conversion to an object, as `Object.keys`, `Object.hasOwn` and `delete` do.
+    Object,
+}
+
+/// Whether `value` is neither `undefined` nor `null`; otherwise raises Node's TypeError for
+/// `access`. Inlined, so a caller with a fixed `access` links only that access's message.
+#[inline(always)]
+fn checked(value: *mut u8, access: Access) -> bool {
+    let Some(nullish) = nullish(value) else {
+        return true;
+    };
+    match access {
+        Access::Read(name) => raise_read(value, nullish, name),
+        Access::Object => {
+            perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot convert undefined or null to object");
+        }
     }
-    true
+    false
+}
+
+/// Raises Node's TypeError for reading `name` of `value`, the nullish value `nullish` names.
+#[inline(never)]
+fn raise_read(value: *mut u8, nullish: &[u8], name: properties::Name) {
+    if symbols::is_iterator_symbol(name.node()) {
+        raise_not_iterable(value);
+    } else {
+        raise_nullish(
+            [b"Cannot read properties of ", nullish, b" (reading '"],
+            name,
+        );
+    }
+}
+
+/// The text of a `null` or `undefined` value; none for another value.
+fn nullish(value: *mut u8) -> Option<&'static [u8]> {
+    match tag(value) {
+        NULL => Some(b"null"),
+        UNDEFINED | ABSENT => Some(b"undefined"),
+        _ => None,
+    }
+}
+
+/// Raises V8's TypeError for a read of the iterator method of `undefined` or `null`.
+fn raise_not_iterable(value: *mut u8) {
+    let shown: &[u8] = if tag(value) == NULL {
+        b"object null"
+    } else {
+        b"undefined"
+    };
+    let suffix = b" is not iterable (cannot read property Symbol(Symbol.iterator))";
+    let text = crate::runtime::Buffer::join([shown, suffix], b"");
+    // SAFETY: UTF-8 parts.
+    perry_rt_sys::raise_string(TYPE_ERROR, unsafe { text.into_string() });
+}
+
+/// Whether `value` is neither `undefined` nor `null`; otherwise raises Node's TypeError for a
+/// write of `name`.
+fn settable(value: Json, name: properties::Name) -> bool {
+    let Some(nullish) = nullish(value) else {
+        return true;
+    };
+    let [prefix, verb] = [Message::SetProperties, Message::Setting].map(messages::text);
+    raise_nullish(
+        [
+            prefix.as_str().as_bytes(),
+            nullish,
+            verb.as_str().as_bytes(),
+        ],
+        name,
+    );
+    false
+}
+
+/// The text of the key `name` names in a message: a string, or a symbol's descriptive string.
+fn key_text(name: properties::Name) -> crate::runtime::Buffer {
+    match name.key() {
+        Key::String(bytes) => crate::runtime::Buffer::join([bytes], b""),
+        Key::Symbol(_) => reflection::symbol_descriptive(name.node()),
+    }
+}
+
+/// Raises a TypeError of `parts`, then the key `name` names, then `')`.
+fn raise_nullish(parts: [&[u8]; 3], name: properties::Name) {
+    let [prefix, value, verb] = parts;
+    let key = key_text(name);
+    let text = crate::runtime::Buffer::join([prefix, value, verb, key.as_slice(), b"')"], b"");
+    // SAFETY: fixed UTF-8 parts and a UTF-8 key.
+    perry_rt_sys::raise_string(TYPE_ERROR, unsafe { text.into_string() });
+}
+
+/// Raises Node's TypeError for `name in value` of a `value` that is not an object.
+fn raise_in(name: properties::Name, value: *mut u8) {
+    let key = key_text(name);
+    // SAFETY: a displayed value is a live string.
+    let shown = unsafe { crate::runtime::bytes(reflection::std_json_display(value)) };
+    let parts = [
+        &b"Cannot use 'in' operator to search for '"[..],
+        key.as_slice(),
+        b"' in ",
+        shown,
+    ];
+    let text = crate::runtime::Buffer::join(parts, b"");
+    // SAFETY: fixed UTF-8 parts, a UTF-8 key and a string.
+    perry_rt_sys::raise_string(TYPE_ERROR, unsafe { text.into_string() });
+}
+
+/// The `name` or `message` of `error` if it is a `DOMException`, whose prototype's getters read
+/// them from the error's struct.
+fn dom_exception_property(error: *mut u8, name: &[u8]) -> Option<*mut u8> {
+    // SAFETY: a live exception object, whose first word is its kind.
+    if !perry_rt_sys::layout::exception::is(DOM_EXCEPTIONS, unsafe { word(error, 0) }) {
+        return None;
+    }
+    match name {
+        b"name" => Some(crate::exception::kind_name(error)),
+        b"message" => Some(crate::runtime::exception_message(error)),
+        _ => None,
+    }
 }
 
 fn builtin_property(value: *mut u8, name: &[u8]) -> Option<*mut u8> {
     unsafe {
         Some(match word(value, 0) {
             VIEW => return view::property(value, name),
-            EXCEPTION => {
-                let error = pointer(value, 8);
-                match name {
-                    b"name" => crate::exception::std_exception_name(error),
-                    b"message" => crate::runtime::exception_message(error),
-                    b"error" => crate::exception::std_suppressed_error(error),
-                    b"suppressed" => crate::exception::std_suppressed_prior(error),
-                    b"cause" => *error
-                        .add(crate::runtime::layout::exception::CAUSE as usize)
-                        .cast(),
-                    _ => return None,
-                }
+            EXCEPTION => return dom_exception_property(pointer(value, 8), name),
+            OBJECT if name == b"length" => {
+                std_json_from_number(f64::from(view::array_length(value)?))
             }
             ARRAY if name == b"length" => {
                 std_json_from_number(f64::from(word(value, MEMBER_COUNT)))
@@ -219,23 +365,17 @@ fn member_value(value: *mut u8) -> *mut u8 {
 /// `value[index]` of an array, or `undefined`.
 #[inline(always)]
 pub(super) fn json_index(value: *mut u8, index: f64, inherited: bool) -> *mut u8 {
-    if !checked(value) {
-        return core::ptr::null_mut();
+    if tag(value) != ARRAY {
+        let mut text = [0; 40];
+        let name = Key::String(crate::runtime::number_format(index, &mut text)).into();
+        return if inherited {
+            properties::read(value, name, false)
+        } else {
+            properties::read_own(value, name)
+        };
     }
-    unsafe {
-        if word(value, 0) != ARRAY {
-            let mut text = [0; 40];
-            let len = crate::runtime::number_format(index, &mut text);
-            let name = Key::String(&text[..len]).into();
-            return if inherited {
-                properties::read(value, name, false)
-            } else {
-                properties::read_own(value, name)
-            };
-        }
-        if !(index >= 0.0 && libm::trunc(index) == index && index < f64::from(u32::MAX)) {
-            return core::ptr::null_mut();
-        }
+    if !(index >= 0.0 && libm::trunc(index) == index && index < f64::from(u32::MAX)) {
+        return core::ptr::null_mut();
     }
     if inherited {
         array_element(value, index as u32)
@@ -305,21 +445,59 @@ pub(crate) extern "C" fn std_json_symbols(value: *mut u8) -> *mut u8 {
 }
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_own_keys(value: *mut u8) -> *mut u8 {
+    if !is_object(value) {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "Reflect.ownKeys called on non-object");
+        return crate::runtime::ReferenceArray::with_capacity(0).finish();
+    }
     own_keys(value, Keys::All).finish()
+}
+
+/// The keys `for (key in value)` visits: the enumerable string keys of `value` and then of each
+/// prototype, without a key that an earlier object has, enumerable or not. None for `undefined`
+/// or `null`.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_for_in_keys(value: Json) -> Json {
+    let mut keys = crate::runtime::ReferenceArray::with_capacity(0);
+    let mut seen = crate::runtime::ReferenceArray::with_capacity(0);
+    if nullish(value).is_some() {
+        return keys.finish();
+    }
+    // The chain ends at a `null` node.
+    for holder in properties::ancestors(value).take_while(|&holder| nullish(holder).is_none()) {
+        for key in own_keys(holder, Keys::Names).values() {
+            // SAFETY: string keys are live strings.
+            let text = |key| unsafe { crate::runtime::bytes(key) };
+            if seen.values().any(|prior| text(prior) == text(key)) {
+                continue;
+            }
+            seen.push(key);
+            if properties::std_json_enumerable_property(holder, key) {
+                keys.push(key);
+            }
+        }
+    }
+    keys.finish()
+}
+
+/// [std_json_for_in_keys] when only the frozen built-in prototypes, which hold no enumerable
+/// property, can be on a prototype chain: the own enumerable string keys.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_for_in_keys_own(value: Json) -> Json {
+    match nullish(value) {
+        Some(_) => crate::runtime::ReferenceArray::with_capacity(0),
+        None => own_keys(value, Keys::Enumerable),
+    }
+    .finish()
 }
 
 fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
     let enumerable = matches!(keys, Keys::Enumerable | Keys::EnumerableProperties);
     let property_keys = matches!(keys, Keys::All | Keys::EnumerableProperties);
-    if !checked(value) {
+    if !checked(value, Access::Object) {
         return crate::runtime::ReferenceArray::with_capacity(0);
     }
     unsafe {
         let kind = word(value, 0);
-        if keys == Keys::All && !is_object(value) {
-            perry_rt_sys::raise_static!(TYPE_ERROR, "Reflect.ownKeys requires an object");
-            return crate::runtime::ReferenceArray::with_capacity(0);
-        }
         let indexed = view::indexed_length(value);
         let graph = if kind == VIEW {
             view::key_graph(value)
@@ -357,7 +535,8 @@ fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
         for (member, entry) in members(graph) {
             let key = object::key(graph, member);
             let flags = entry.attributes;
-            let listed = !enumerable || flags & member::ENUMERABLE != 0;
+            let listed =
+                (!enumerable || flags & member::ENUMERABLE != 0) && flags & member::PRIVATE == 0;
             if flags & member::SYMBOL_KEY != 0 {
                 if listed && (keys == Keys::Symbols || property_keys) {
                     out.push(key);
@@ -375,10 +554,33 @@ pub(crate) extern "C" fn std_array_constructor_length(value: *mut u8) -> f64 {
     let Some(length) = json_number(value).map(Number::as_f64) else {
         return -1.0;
     };
-    if length != f64::from(length as u32) {
-        perry_rt_sys::raise_static!(crate::runtime::RANGE_ERROR, "Invalid array length");
+    view::valid_length(length).map_or(0.0, f64::from)
+}
+
+/// `Array(...items)` through a dynamic call or construction: a dynamic array, which can hold own
+/// properties and the prototype of a subclass. A single number is the length of an array of
+/// holes.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_array_construct(
+    items: &perry_rt_sys::layout::array::Header,
+) -> Json {
+    let array = object::with_capacity(items.len);
+    // SAFETY: packed arguments hold `len` initialized references.
+    let items = unsafe { core::slice::from_raw_parts(items.data, items.len as usize) };
+    if let [single] = items
+        && let Some(length) = json_number(perry_rt_sys::json::node(*single as u32))
+    {
+        if let Some(length) = view::valid_length(length.as_f64()) {
+            // SAFETY: a fresh `ARRAY` node.
+            unsafe { object::set_length(array, length) };
+        }
+        return array;
     }
-    length
+    for &item in items {
+        // SAFETY: a fresh `ARRAY` node and a live reference.
+        unsafe { object::push(array, perry_rt_sys::json::node(item as u32)) };
+    }
+    array
 }
 
 fn expected(value: *mut u8, kind: u32, what: perry_rt_sys::StaticText) -> bool {
@@ -597,9 +799,39 @@ pub(crate) extern "C" fn std_json_object() -> *mut u8 {
     new_node(OBJECT)
 }
 
-/// Copy enumerable own properties into an object literal, in ECMAScript key order.
+/// `Object.assign(object, source)`: defines each enumerable own property of `source` on
+/// `object`, which a frozen or non-extensible `object` refuses with Node's TypeError.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_assign(object: *mut u8, source: *mut u8) {
+    if !checked(object, Access::Object) {
+        return;
+    }
+    copy_enumerable(source, |key, value| {
+        properties::define_key(
+            object,
+            key,
+            value,
+            core::ptr::null_mut(),
+            member::ENUMERABLE,
+        );
+    });
+}
+
+/// `{ ...source }`: defines each enumerable own property of `source` on `object`, an object
+/// literal under construction. Such a literal is extensible and its members are configurable, so
+/// each definition succeeds without the checks of [std_json_assign].
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_spread_properties(object: *mut u8, source: *mut u8) {
+    copy_enumerable(source, |key, value| {
+        properties::define_literal(object, key, value)
+    });
+}
+
+/// Passes each enumerable own property of `source` to `define` with its key, in ECMAScript key
+/// order; nothing for `undefined` and `null`. An accessor passes undefined, since the runtime
+/// cannot call its getter.
+#[inline(always)]
+fn copy_enumerable(source: *mut u8, mut define: impl FnMut(Json, Json)) {
     if source.is_null() || std_json_is_null(source) != 0 {
         return;
     }
@@ -608,13 +840,7 @@ pub(crate) extern "C" fn std_json_assign(object: *mut u8, source: *mut u8) {
         let value = properties::own_entry(source, unsafe { properties::Name::of(key) })
             .filter(|entry| entry.attributes & member::ACCESSOR == 0)
             .map_or(core::ptr::null_mut(), Entry::value);
-        properties::define_key(
-            object,
-            key,
-            value,
-            core::ptr::null_mut(),
-            member::ENUMERABLE,
-        );
+        define(key, value);
     }
 }
 

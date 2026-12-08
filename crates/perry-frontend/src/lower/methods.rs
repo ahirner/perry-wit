@@ -192,16 +192,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.kv_set(ctx, map, key, value)
     }
 
+    /// `error.toString()`, which ToString of the error matches unless an own `toString` returns
+    /// an object.
+    fn error_to_string(&mut self, ctx: &mut Context, error: Value) -> Result<Value> {
+        self.display_as(ctx, error, super::coerce::DisplayMode::StringCall)
+    }
+
     fn utf8_encoding(&mut self, ctx: &mut Context, _codec: Value) -> Result<Value> {
         Ok(self.string(ctx, "utf-8"))
     }
 
     fn iso_calendar_id(&mut self, ctx: &mut Context, _date: Value) -> Result<Value> {
         Ok(self.string(ctx, "iso8601"))
-    }
-
-    fn exception_message(&mut self, ctx: &mut Context, error: Value) -> Result<Value> {
-        Ok(self.emit_value(ExceptionMessageOp::new(ctx, error), ctx))
     }
 
     fn encode(&mut self, ctx: &mut Context, _encoder: Value, args: &'s [Expr]) -> Result<Value> {

@@ -1,7 +1,7 @@
 //! Expressions: the dispatch over HIR expressions, and locals, literals and member reads.
 use super::*;
+use crate::lower::json::JSON_CALLBACKS;
 use crate::lower::methods::Call;
-use crate::lower::{builtins::BytesCreation, json::JSON_CALLBACKS};
 
 mod instances;
 mod members;
@@ -70,9 +70,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     if matches!(
                         Kind::of(ctx, present_type(ctx, ty)),
                         Some(Kind::Json | Kind::String)
-                    ) || (self.shapes.specialization.mutates_iterator
-                        && Kind::of(ctx, present_type(ctx, ty)) == Some(Kind::Array))
-                        || self.shapes.iterable_record(ctx, ty)
+                    ) || self.shapes.iterable_record(ctx, ty)
                     {
                         let json = JsonType::get(ctx).into();
                         let source = self.fit(ctx, value, json)?;
@@ -176,8 +174,20 @@ impl<'s> FunctionBuilder<'s, '_> {
                 crate::engine::builtins::hir_intrinsic(expr, self.shapes.is_builtin(expr)) =>
             {
                 use crate::engine::builtins::IntrinsicInput::*;
+                let predicate = crate::engine::builtins::number_predicate(op);
+                let mut op = op;
                 let values: Vec<Value> = inputs
                     .map(|input| match input {
+                        // A number predicate tests a number operand unboxed, and boxes any other,
+                        // such as an element read that may be `undefined`.
+                        Dynamic(Some(expr)) if let Some(predicate) = predicate => {
+                            let value = self.expression(ctx, expr)?;
+                            if Kind::of(ctx, value.get_type(ctx)) == Some(Kind::Number) {
+                                op = predicate;
+                                return Ok(value);
+                            }
+                            Ok(self.box_json(ctx, value))
+                        }
                         Dynamic(Some(expr)) => self.dynamic_operand(ctx, expr),
                         Dynamic(None) => Ok(self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
                         Length(expr) => self.number_or(ctx, expr, 0.0),
@@ -191,6 +201,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                             self.display(ctx, value)
                         }
                         Literal(text) => Ok(self.string(ctx, text)),
+                        ErrorMessage(expr) => self.optional_error_message(ctx, expr),
                     })
                     .collect::<Result<_>>()?;
                 if let Expr::New { args, .. } = expr {
@@ -200,53 +211,34 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 self.guest_intrinsic(ctx, op, values)?
             }
-            Expr::PrivateGuard {
-                kind: 0, object, ..
-            } => self.expression_with(ctx, object, expected)?,
-            Expr::RegisterClassCaptures { captures, .. } => {
-                let id = self
-                    .shapes
-                    .symbol(expr)
-                    .and_then(|s| s.class_id())
-                    .ok_or_else(|| internal!("missing class for capture registration"))?;
-                let env = self.shared_class_environment(ctx, id.0)?;
-                self.write_class_captures(ctx, env, captures)?;
-                return Ok(None);
-            }
-            Expr::RefreshClassExprCaptures {
-                class_value,
-                captures,
-                ..
-            } => {
-                let class = self.dynamic_operand(ctx, class_value)?;
-                let present = self.truthy(ctx, class)?;
-                let done = self.enter_case(ctx, present);
-                let env = self.function_environment(ctx, class);
-                self.write_class_captures(ctx, env, captures)?;
-                self.jump(ctx, done);
-                self.switch_to(done);
-                return Ok(None);
-            }
-            Expr::ClassCaptureValue {
-                fallback: Some(value),
-                ..
-            } => self.expression(ctx, value)?,
-            Expr::ClassEnvGet { index, .. } | Expr::ClassEnvSet { index, .. } => {
-                let env = self.frame.class_env()?;
-                self.class_slot(ctx, env, &index.to_string(), expr)?
-            }
+            Expr::PrivateGuard { kind: 0, .. }
+            | Expr::PrivateBrandCheck { .. }
+            | Expr::RegisterClassCaptures { .. }
+            | Expr::RefreshClassExprCaptures { .. }
+            | Expr::ClassCaptureValue { .. }
+            | Expr::ClassEnvGet { .. }
+            | Expr::ClassEnvSet { .. } => match self.class_expression(ctx, expr, expected)? {
+                Some(value) => value,
+                None => return Ok(None),
+            },
             Expr::LinkGeneratorPrototype {
                 obj,
                 fixed_state: true,
                 ..
             } => {
                 let resume = self.dynamic_operand(ctx, obj)?;
-                let table = self.weak_table(ctx, "generator_records")?;
-                self.intrinsic(ctx, Intrinsic::JsonGenerator, vec![table, resume])
+                self.generator_object(ctx, resume)?
             }
-            Expr::ObjectFreeze(value) => {
+            Expr::ObjectFreeze(value)
+            | Expr::ObjectSeal(value)
+            | Expr::ObjectPreventExtensions(value) => {
+                let level = match expr {
+                    Expr::ObjectFreeze(_) => perry_mir::integrity::FROZEN,
+                    Expr::ObjectSeal(_) => perry_mir::integrity::SEALED,
+                    _ => perry_mir::integrity::NON_EXTENSIBLE,
+                };
                 let value = self.expression_with(ctx, value, expected)?;
-                self.freeze(ctx, value)?;
+                self.set_integrity(ctx, value, level)?;
                 value
             }
             Expr::ObjectSpread { parts } => self.object_spread(ctx, parts, expected, None)?,
@@ -300,17 +292,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                     )?
                     .ok_or_else(|| internal!("missing runtime assign"))?
                 } else {
-                    let nullish = self.is_nullish(ctx, target)?;
-                    let fail = self.new_block(ctx, "assign_nullish");
-                    let ok = self.new_block(ctx, "assign_ok");
-                    self.branch(ctx, nullish, fail, ok);
-                    self.switch_to(fail);
-                    self.raise_error(
-                        ctx,
-                        ErrorKind::TypeError,
-                        "Cannot convert undefined or null to object",
-                    );
-                    self.switch_to(ok);
+                    // Each call checks the target, so without sources one skipped `undefined`
+                    // source checks it.
+                    let sources = match sources.is_empty() {
+                        true => vec![self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])],
+                        false => sources,
+                    };
                     for source in sources {
                         self.intrinsic_void(ctx, Intrinsic::JsonAssign, vec![target, source]);
                     }
@@ -377,6 +364,21 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::Null | Expr::Undefined => {
                 self.absent_literal(ctx, matches!(expr, Expr::Null), expected)?
             }
+            // A local that holds one known function, which may be a module binding another
+            // function assigns, stores nothing.
+            Expr::LocalSet(id, value)
+                if [self.frame.owner, crate::engine::BodyOwner::Initializer]
+                    .into_iter()
+                    .any(|owner| {
+                        matches!(
+                            self.shapes.specialization.instances.storage(owner, *id),
+                            Some(crate::engine::Storage::ErasedFunction(_))
+                        )
+                    }) =>
+            {
+                self.discard_function_operand(ctx, value)?;
+                return Ok(None);
+            }
             Expr::LocalSet(id, value) => self
                 .local_set(ctx, *id, value)
                 .map_err(|error| self.shapes.annotate_local(error, *id))?,
@@ -418,6 +420,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.array_length(ctx, array)
             }
             Expr::CallSpread { callee, args, .. } => self.array_push_spread(ctx, callee, args)?,
+            Expr::MathHypot(values) => self.math_hypot(ctx, values)?,
             Expr::MathMin(values) => self.math_extremum(ctx, false, Arguments::Plain(values))?,
             Expr::MathMax(values) => self.math_extremum(ctx, true, Arguments::Plain(values))?,
             Expr::MathMinSpread(array) => {
@@ -436,10 +439,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let radix = self.number_or(ctx, radix.as_deref(), 0.0)?;
                 self.intrinsic(ctx, Intrinsic::ParseInt, vec![text, radix])
             }
-            Expr::Uint8ArrayNew(Some(source)) => {
-                self.bytes_from(ctx, BytesCreation::Construct, source)?
-            }
-            Expr::Uint8ArrayFrom(source) => self.bytes_from(ctx, BytesCreation::From, source)?,
             Expr::Uint8ArraySet {
                 array,
                 index,
@@ -513,8 +512,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Expr::ErrorNew(message) => {
                 let message = match message {
-                    Some(message) => self.string_operand(ctx, message)?,
-                    None => self.string(ctx, ""),
+                    Some(message) => self.error_message(ctx, message)?,
+                    None => self.no_error_message(ctx),
                 };
                 self.emit_value(ErrorNewOp::new(ctx, ErrorKind::Any, message), ctx)
             }
@@ -528,7 +527,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Expr::ReferenceErrorNew(_) => ErrorKind::ReferenceError,
                     _ => ErrorKind::SyntaxError,
                 };
-                let message = self.string_operand(ctx, message)?;
+                let message = self.error_message(ctx, message)?;
                 self.emit_value(ErrorNewOp::new(ctx, kind, message), ctx)
             }
             // Literal causes keep their authored value through the shared cause conversion.
@@ -541,8 +540,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 options,
             } => self.error_with_options(ctx, *error_kind, message, options)?,
             Expr::InstanceOf {
-                expr: value, ty, ..
-            } => self.instance_of(ctx, value, ty)?,
+                expr: value,
+                ty,
+                ty_expr,
+                ..
+            } => self.instance_of(ctx, value, ty, ty_expr.as_deref())?,
             Expr::Await(promise, _) => self.await_(ctx, promise)?,
             Expr::New {
                 class_name,
@@ -653,6 +655,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let env = self.shared_class_environment(ctx, id.0)?;
                 self.class_slot(ctx, env, field_name, expr)?
             }
+            // A field holding one known function stores nothing.
+            Expr::StaticFieldSet { value, .. } if self.shapes.erased_static(expr) => {
+                self.discard_function_operand(ctx, value)?;
+                return Ok(None);
+            }
             Expr::StaticFieldGet {
                 class_name,
                 field_name,
@@ -698,10 +705,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Expr::Array(items, _) => self.array_literal(ctx, items, expected)?,
             Expr::ArraySpread(items) => self.array_spread(ctx, items, expected)?,
-            Expr::ArrayFrom(iterable, _) => self.array_from(ctx, iterable, None, expected)?,
+            Expr::ArrayFrom(iterable, _) => self.array_from(ctx, iterable, None, None, expected)?,
             Expr::ArrayFromMapped {
-                iterable, map_fn, ..
-            } => self.array_from(ctx, iterable, Some(map_fn), expected)?,
+                iterable,
+                map_fn,
+                this_arg,
+            } => self.array_from(ctx, iterable, Some(map_fn), this_arg.as_deref(), expected)?,
             Expr::Object(fields) => {
                 let pairs: Vec<(&str, &'s Expr)> =
                     fields.iter().map(|(k, v)| (k.as_str(), v)).collect();
@@ -729,9 +738,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         result
     }
 
-    pub(super) fn freeze(&mut self, ctx: &mut Context, value: Value) -> Result<()> {
-        let set = self.weak_table(ctx, "frozen")?;
-        self.intrinsic_void(ctx, Intrinsic::JsonFreeze, vec![set, value]);
+    /// Raises the integrity level of `value` to the one the node flag `level` records.
+    pub(super) fn set_integrity(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        level: u32,
+    ) -> Result<()> {
+        let set = self.weak_table(ctx, "closed")?;
+        let level = self.i32(ctx, u64::from(level));
+        self.intrinsic_void(ctx, Intrinsic::JsonSetIntegrity, vec![set, value, level]);
         Ok(())
     }
 
@@ -882,22 +898,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         let stored = self.assign_local(ctx, local, new)?;
         self.variant_guards.assign(id);
         Ok(if prefix { stored } else { old })
-    }
-
-    fn numeric_update(
-        &mut self,
-        ctx: &mut Context,
-        value: Value,
-        op: &BinaryOp,
-    ) -> Result<(Value, Value)> {
-        let old = self.checked_number(ctx, value, "++/-- needs a number")?;
-        let op = match op {
-            BinaryOp::Add => BinaryKind::Add,
-            BinaryOp::Sub => BinaryKind::Sub,
-            _ => bail_internal!("invalid property update"),
-        };
-        let one = self.number(ctx, 1.0);
-        Ok((old, self.binary(ctx, op, old, one)))
     }
 
     pub(super) fn branch_operand(

@@ -46,3 +46,24 @@ const typedCause = sparseError.cause as (string | undefined)[];
 const typedRecord = recordError.cause as { a: number; b?: number; missing?: number };
 const typedSpread = recordSpread as { a: number; b?: number; missing?: number };
 console.log("typed-cause", typedCause.length, 0 in typedCause, 2 in typedCause, "b" in typedRecord, "missing" in typedRecord, "b" in typedSpread, "missing" in typedSpread);
+// A read of a `T[]` that may have holes is `T | undefined`; a JSON one converts as a present one does.
+// The array from `Object.keys` keeps what code pushes into it.
+function ownKeys(self: object) {
+  const keys = Object.keys(self);
+  // @ts-expect-error: a JavaScript array takes a symbol, as in effect's `ownEnumerableKeys`.
+  for (const key of Object.getOwnPropertySymbols(self)) keys.push(key);
+  return keys;
+}
+const symbolKeys = ownKeys({ a: 1, [Symbol.for("s")]: 2 });
+console.log("own-keys", ownKeys({ a: 1, b: 2 }).join(","), ownKeys(JSON.parse('{"c":3}')).join(","),
+  symbolKeys.map((key) => typeof key).join(","), String(symbolKeys[1]));
+// A binding that may be unset holds the array from `Object.keys`, as effect's
+// `getIndexSignatureKeys` caches it, also once the function that sets it escapes.
+function cachedKeys(input: any, tags: any) {
+  let keys;
+  function go(tag: any): any {
+    return tag === "keys" ? (keys ??= Object.keys(input)) : tags.map(go);
+  }
+  return go("all");
+}
+console.log("cached-keys", cachedKeys(JSON.parse('{"a":1,"b":2}'), JSON.parse('["keys","keys"]')).join(","));
