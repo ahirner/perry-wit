@@ -321,6 +321,8 @@ console.log("byte-subclass", pair instanceof Uint8Array, pair instanceof Bytes, 
   console.log("descriptor-errors", show(() => Object.defineProperty({}, "a", { get() { return 1; }, value: 2 } as any)));
   console.log("descriptor-errors", show(() => Object.defineProperties(primitive, {})));
   console.log("descriptor-errors", show(() => Object.defineProperties({}, { a: primitive })));
+  console.log("descriptor-errors", show(() => Object.defineProperty(Object.freeze(JSON.parse('{"a":1}')), "a", { value: 2 })),
+    show(() => Object.defineProperty(Object.defineProperty(JSON.parse("{}"), Symbol.for("k"), { value: 1 }), Symbol.for("k"), { value: 2 })));
 }
 
 // Object.defineProperties takes symbol keys and checks each key's enumerability when it reaches

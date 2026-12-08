@@ -343,21 +343,16 @@ export function defineProperties(target: unknown, properties: unknown): any {
     return Object.defineProperties(target, properties);
   }
   const keys: any = Reflect.ownKeys(properties);
-  const names: any[] = [];
-  const fields: any[] = [];
+  const fields: unknown = {};
   for (let i = 0; i < keys.length; i++) {
     const key: any = keys[i];
     if (enumerable(properties, key)) {
       const read: any = descriptor(properties[key]);
       Object.defineProperty({}, key, read);
-      names.push(key);
-      fields.push(read);
+      Object.defineProperty(fields, key, { value: read, enumerable: true });
     }
   }
-  for (let i = 0; i < names.length; i++) {
-    Object.defineProperty(target, names[i], fields[i]);
-  }
-  return target;
+  return Object.defineProperties(target, fields);
 }
 
 /**

@@ -823,7 +823,7 @@ pub(crate) extern "C" fn std_json_assign(object: *mut u8, source: *mut u8) {
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_spread_properties(object: *mut u8, source: *mut u8) {
     copy_enumerable(source, |key, value| {
-        properties::define_literal(object, key, value)
+        properties::put_member(object, key, value, member::ENUMERABLE)
     });
 }
 

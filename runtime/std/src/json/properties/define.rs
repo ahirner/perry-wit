@@ -189,10 +189,7 @@ fn define_array(
         ArrayKey::Element(index) => match view::own_element(array.value(), index) {
             Some(current) => Some(current),
             None if level != Integrity::Extensible => {
-                if throw {
-                    perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::DefineNewProperty));
-                }
-                return false;
+                return refuse(throw, Message::DefineNewProperty, b"");
             }
             None => {
                 let set = |field: Option<Json>| field.is_some_and(truthy);
@@ -287,14 +284,7 @@ fn define(object: Json, key: Json, desc: &Descriptor, throw: bool) -> bool {
         let attributes = reported_attributes(object, name, current);
         if attributes & PERMANENT != 0 {
             if !redefinable(current, attributes, desc) {
-                let symbol;
-                let text = if tag(property) == SYMBOL {
-                    symbol = reflection::symbol_descriptive(property);
-                    symbol.as_slice()
-                } else {
-                    unsafe { crate::runtime::bytes(property) }
-                };
-                return refuse(throw, Message::RedefineProperty, text);
+                return refuse(throw, Message::RedefineProperty, key_text(name).as_slice());
             }
             // Every property of a frozen object is fixed, so the definition changes nothing.
             if crate::weak::is_frozen(object) {
@@ -302,7 +292,8 @@ fn define(object: Json, key: Json, desc: &Descriptor, throw: bool) -> bool {
             }
         }
     }
-    let Some(place @ (target, _, prior)) = destination_key(object, property, throw, false) else {
+    let frozen = throw.then_some(Message::DefineNewProperty);
+    let Some((holder, prior)) = target(object, name, frozen, false) else {
         return false;
     };
     let Descriptor {
@@ -314,7 +305,7 @@ fn define(object: Json, key: Json, desc: &Descriptor, throw: bool) -> bool {
         set,
     } = *desc;
     let defines_accessor = get.is_some() || set.is_some();
-    let entry = prior.map(|member| Entry::member(target, member));
+    let entry = prior.map(|member| Entry::member(holder, member));
     let was_accessor = entry.is_some_and(|entry| entry.attributes & ACCESSOR != 0);
     let is_accessor = defines_accessor || was_accessor && value.is_none() && writable.is_none();
     // A data property that replaces an accessor is read-only unless the definition says not.
@@ -362,7 +353,7 @@ fn define(object: Json, key: Json, desc: &Descriptor, throw: bool) -> bool {
         attributes &= !ACCESSOR;
         (value.unwrap_or(prior_value), null_mut())
     };
-    store_own(object, place, data, setter, attributes)
+    store_own(object, (holder, property, prior), data, setter, attributes)
 }
 
 /// Whether `desc` may define the non-configurable property whose entry is `current` and whose

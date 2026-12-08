@@ -332,22 +332,11 @@ fn target(
     Some((object, prior))
 }
 
-/// Where a definition of `key` on `value`, a private name if `private`, stores it.
-fn destination_key(
-    value: Json,
-    key: Json,
-    throw: bool,
-    private: bool,
-) -> Option<(Json, Json, Option<Member>)> {
-    let frozen = throw.then_some(Message::DefineNewProperty);
-    let (object, prior) = target(value, unsafe { Name::of(key) }, frozen, private)?;
-    Some((object, key, prior))
-}
-
 /// Define a property whose `key` is already a `STRING` or `SYMBOL` node.
 pub(super) fn define_key(value: Json, key: Json, data: Json, setter: Json, flags: u32) {
+    let frozen = Some(Message::DefineNewProperty);
     let private = flags & PRIVATE != 0;
-    let Some(place @ (object, _, prior)) = destination_key(value, key, true, private) else {
+    let Some((object, prior)) = target(value, unsafe { Name::of(key) }, frozen, private) else {
         return;
     };
     let entry = prior.map(|member| Entry::member(object, member));
@@ -358,14 +347,7 @@ pub(super) fn define_key(value: Json, key: Json, data: Json, setter: Json, flags
     };
     let getter = preserve(data, Entry::data);
     let setter = preserve(setter, Entry::setter);
-    store_own(value, place, getter, setter, flags);
-}
-
-/// Defines the enumerable data property `key`, a `STRING` or `SYMBOL` node, on `object`, an object
-/// literal under construction, which admits every definition.
-pub(super) fn define_literal(object: Json, key: Json, value: Json) {
-    let prior = own(object, unsafe { Name::of(key) });
-    store(object, prior, key, value, null_mut(), ENUMERABLE);
+    store_own(value, (object, key, prior), getter, setter, flags);
 }
 
 #[unsafe(no_mangle)]
