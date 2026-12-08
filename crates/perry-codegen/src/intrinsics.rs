@@ -324,21 +324,22 @@ impl FunctionLowering<'_, '_> {
             Intrinsic::JsonIsUndefined => Some(self.num(ctx, NumOpcode::I32Eqz, args)),
             Intrinsic::ExceptionSetCause => {
                 let (exception, cause) = (args[0], args[1]);
-                self.store(
-                    ctx,
-                    MemKind::I32,
-                    exception,
-                    perry_abi::layout::exception::CAUSE,
-                    cause,
-                );
+                use perry_abi::layout::exception::{CAUSE, FLAGS, HAS_CAUSE};
+                self.store(ctx, MemKind::I32, exception, CAUSE, cause);
+                let flags = self.load(ctx, MemKind::I32, exception, FLAGS);
+                let has_cause = self.i32_const(ctx, HAS_CAUSE as i32);
+                let flags = self.num(ctx, NumOpcode::I32Or, vec![flags, has_cause]);
+                self.store(ctx, MemKind::I32, exception, FLAGS, flags);
                 None
             }
-            Intrinsic::ExceptionCause => Some(self.load(
-                ctx,
-                MemKind::I32,
-                args[0],
-                perry_abi::layout::exception::CAUSE,
-            )),
+            // An error made without a cause holds null, the JSON `undefined`.
+            Intrinsic::ExceptionCausePlain => {
+                let &[exception] = args.as_slice() else {
+                    return Err(internal!("an error's cause read takes the error"));
+                };
+                let cause = perry_abi::layout::exception::CAUSE;
+                Some(self.load(ctx, MemKind::I32, exception, cause))
+            }
             // The null address is the JSON `undefined`.
             Intrinsic::JsonUndefined => Some(self.i32_const(ctx, 0)),
             Intrinsic::JsonNull => {

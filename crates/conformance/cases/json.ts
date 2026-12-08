@@ -430,3 +430,66 @@ class Stamp {
   const listed: string[] = JSON.parse('["byteLength","length"]');
   console.log("replacer-getters", JSON.stringify(new Uint8Array(2), listed));
 }
+{
+  // `Object.values`, `Object.entries`, `Object.fromEntries` and `Object.groupBy` of dynamic
+  // values give dynamic values, as do the entries of a tuple whose entries differ in type. A
+  // numeric key names an object's property by its string, an annotation with `any` in it takes
+  // the type of what it holds, and a `Number` predicate converts no other value.
+  const parsed: any = JSON.parse('{"a":1,"b":[2]}');
+  const values: any = Object.values(parsed);
+  const entries: any = Object.entries(parsed);
+  const rebuilt: any = Object.fromEntries(JSON.parse('[["k",1]]'));
+  const mixed = Object.fromEntries([["a", parsed.a], ["b", "two"]]);
+  const groups: any = Object.groupBy([1, 2, 3], (n: number) => (n % 2 ? "odd" : "even"));
+  const numbered = { 7: "seven", x: 1 };
+  numbered[7] = "SEVEN";
+  const pair: [string, any] = ["p", parsed.b];
+  const read: number[] = [1];
+  console.log("dynamic-objects", JSON.stringify([values, entries, rebuilt, mixed, groups, numbered[7], pair]),
+    Number.isNaN(parsed.a), Number.isNaN("x" as any), Number.isSafeInteger(parsed.a), Number.isNaN(read[3]));
+}
+{
+  // A dynamic string has the String.prototype methods: `trimLeft` is `trimStart`, and a
+  // replacement function receives each match and its position.
+  const parsed: any = JSON.parse('"a-b-c"');
+  console.log("dynamic-strings", JSON.stringify([parsed.split("-", 2), parsed.split(), parsed.replace("-", "$&$&"),
+    parsed.replaceAll("-", (match: string, at: number) => match + at), parsed.concat(1, "x"), parsed.normalize(),
+    parsed.toString(), parsed.trimLeft === parsed.trimStart, parsed.trimRight.name, parsed.localeCompare("b")]));
+}
+class Registry {
+  private items: Map<string, number> = new Map();
+  static names: Set<string> = new Set();
+  add(name: string): number {
+    this.items.set(name, name.length);
+    Registry.names.add(name);
+    return this.items.size;
+  }
+}
+function emptyIndex(): Map<string, number | string> {
+  return new Map();
+}
+function countKeys(map: Map<string, string>): number {
+  map.set("k", "v");
+  return map.size;
+}
+{
+  // A `Map` or `Set` constructed without type arguments takes them from the binding, field,
+  // result or parameter it is written to, an `any` inside an annotation holds any value, and
+  // `Promise.resolve` settles as the promise type it is written to.
+  const local: Map<string, unknown> = new Map();
+  local.set("a", 1);
+  local.set("b", "x");
+  const index = emptyIndex();
+  index.set("n", 1);
+  index.set("s", "two");
+  const field: { a: any } = { a: 1 };
+  field.a = "s";
+  const loose: Record<string, any> = { a: 1 };
+  loose.b = [2];
+  const rows: Array<{ v: any }> = [{ v: 1 }];
+  rows.push({ v: "s" });
+  const settled: Promise<number | string> = Promise.resolve(1);
+  console.log("contextual-types", JSON.stringify([[...local], [...index], new Registry().add("ab"),
+    [...Registry.names], countKeys(new Map()), field, loose, rows]), typeof settled);
+  settled.then((value) => console.log("contextual-promise", value));
+}

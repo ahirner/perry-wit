@@ -89,6 +89,9 @@ pub(crate) enum EnvironmentField {
     },
     Receiver(types::Ty),
     Settler(types::Ty),
+    /// The own properties of a generator function expression's evaluation, which its function
+    /// object and its generator objects share.
+    GeneratorProperties,
     Unit,
 }
 
@@ -100,6 +103,7 @@ impl EnvironmentField {
             }
             Self::Receiver(ty) => Storage::Value(ty),
             Self::Settler(ty) => Storage::Promise(ty),
+            Self::GeneratorProperties => Storage::Value(types::Ty::DYNAMIC),
             Self::Unit => Storage::Value(types::Ty::NUMBER),
         }
     }
@@ -156,7 +160,7 @@ pub(crate) struct InstancePlans<'s> {
     /// The instances of the runtime module's functions that generated code calls.
     pub(crate) runtime: solve::Runtimes<solve::FunctionTarget>,
     /// Per-instance runtime helper demand bitmask, indexed by `InstanceId`.
-    pub(crate) instance_runtime_demand: types::IdxVec<types::InstanceId, u16>,
+    pub(crate) instance_runtime_demand: types::IdxVec<types::InstanceId, solve::RuntimeDemand>,
     pub(crate) boxed: Vec<(types::BoxedId, solve::DispatchArm)>,
     pub(crate) dispatch_arms: types::Pool<types::DispatchArmSpan, solve::DispatchArm>,
     decisions: plans::Decisions<'s>,
@@ -180,10 +184,15 @@ pub(crate) struct Specialization<'s> {
     pub(crate) freezes_objects: bool,
     pub(crate) reads_function_name: bool,
     pub(crate) reads_function_length: bool,
-    pub(crate) mutates_builtin_proto: bool,
-    pub(crate) mutates_iterator: bool,
     pub(crate) uses_global_this: bool,
+    reads_prototype: bool,
+    observes_integrity: bool,
+    /// Whether an error can become a dynamic value ([perry_mir::mark_error_views]).
+    pub(crate) error_views: bool,
     pub(crate) reads_to_string_tag: bool,
+    /// The built-in members that code observes only as installed, which the initializer
+    /// installs without their values.
+    pub(crate) present_builtins: Vec<&'static boundary::Builtin>,
     pub(crate) locations: types::IdxVec<types::LocId, types::Ty>,
     pub(crate) dict_reads: BitSet,
     pub(crate) capture_free: BitSet,
@@ -193,6 +202,56 @@ pub(crate) struct Specialization<'s> {
 }
 
 impl<'s> Specialization<'s> {
+    /// Whether the initializer installs the `length` and `name` of the function objects, for
+    /// code that reads them.
+    pub(crate) fn installs_function_meta(&self) -> bool {
+        !self.instances.boxed.is_empty() && (self.reads_function_name || self.reads_function_length)
+    }
+
+    /// Whether the initializer freezes the built-in objects, as `node --frozen-intrinsics` does,
+    /// which only code that holds one tells apart: it mutates, describes or tests the integrity
+    /// of a dynamic value, or calls a built-in method that writes its receiver. Code holds a
+    /// built-in object once it reads a prototype, `globalThis` or a built-in member's value.
+    pub(crate) fn freezes_intrinsics(&self) -> bool {
+        let mut members = self
+            .builtin_arms()
+            .map(|(_, _, builtin)| builtin)
+            .peekable();
+        let holds = self.reads_prototype || self.uses_global_this || members.peek().is_some();
+        holds && (self.observes_integrity || members.any(|builtin| builtin.writes_receiver()))
+    }
+
+    /// Whether the initializer installs built-in objects: built-in members, the prototypes,
+    /// `Symbol.toStringTag` values, or the getter and setter of an error's `stack`.
+    pub(crate) fn initializes_builtins(&self) -> bool {
+        self.builtin_arms().next().is_some()
+            || !self.present_builtins.is_empty()
+            || self.uses_global_this
+            || self.error_views
+            || self.reads_to_string_tag
+            || (self.instances.runtime)
+                .get(solve::Runtime::StackAccessors)
+                .is_some()
+    }
+
+    /// Keeps the members observed only as installed that need a placeholder: not those installed
+    /// with their values, and a constructor's own member only where the constructor holds its
+    /// value, the one way code reaches it.
+    fn retain_placeholders(&mut self) {
+        let valued: Vec<_> = self.builtin_arms().map(|(_, _, builtin)| builtin).collect();
+        let holds = |home: boundary::Home| {
+            home.constructor().is_none_or(|name| {
+                (valued.iter()).any(|b| b.home == boundary::Home::Global && b.key.named(name))
+            })
+        };
+        self.present_builtins.retain(|&present| {
+            !valued.iter().any(|&b| std::ptr::eq(b, present))
+                && std::iter::once(present.home)
+                    .chain(present.also.iter().copied())
+                    .all(holds)
+        });
+    }
+
     /// The live boxed arms that call builtins.
     pub(crate) fn builtin_arms(
         &self,
@@ -314,7 +373,7 @@ pub(crate) fn lower_module<'r>(
         .collect();
     instances.dispatch_arms = solved.dispatch_arms;
     let capture_free = index.capture_free_templates;
-    let specialization = Specialization {
+    let mut specialization = Specialization {
         resources: solved.resources,
         freezes_objects: solved.instances.iter_enumerated().any(|(id, inst)| {
             solved.live_instances.contains(id.index()) && index.views[inst.template].freezes_objects
@@ -327,16 +386,19 @@ pub(crate) fn lower_module<'r>(
         sparse_arrays: source.sparse_arrays || solved.sparse_writes,
         reads_function_name: solved.reads_function_name,
         reads_function_length: solved.reads_function_length,
-        mutates_builtin_proto: solved.mutates_builtin_proto,
-        mutates_iterator: solved.mutates_iterator,
         uses_global_this: solved.uses_global_this,
+        reads_prototype: solved.reads_prototype,
+        observes_integrity: solved.observes_integrity,
+        error_views: solved.error_views,
         reads_to_string_tag: solved.reads_to_string_tag,
+        present_builtins: solved.present_builtins,
         locations: solved.locations,
         dict_reads: solved.dict_reads,
         capture_free,
 
         instances,
     };
+    specialization.retain_placeholders();
     crate::lower::program::build_module(
         ctx,
         &source.declarations,

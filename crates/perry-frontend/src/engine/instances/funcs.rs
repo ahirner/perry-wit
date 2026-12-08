@@ -76,6 +76,9 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
             };
             fields.push(EnvironmentField::Receiver(ty));
         }
+        if self.index.view(ident.template).generator_environment() {
+            fields.push(EnvironmentField::GeneratorProperties);
+        }
         if fields.is_empty() {
             fields.push(EnvironmentField::Unit);
         }

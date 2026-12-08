@@ -153,11 +153,10 @@ console.log("buffer-to-json-hidden", JSON.stringify(unmarked));
     thrown = (error as Error).name;
   }
   const input: any = JSON.parse("[1,2]");
-  const prototype: any = Object.getPrototypeOf(input);
-  const original: any = prototype[Symbol.iterator];
+  const prototype: any = Object.create(Object.getPrototypeOf(input));
+  Object.setPrototypeOf(input, prototype);
   prototype[Symbol.iterator] = once(8);
   const iterated = new Uint8Array(input);
-  prototype[Symbol.iterator] = original;
   console.log("buffer-source-order", Buffer.from(both).toString("hex"), new Uint8Array(both)[0],
     Buffer.from(guarded).toString("hex"), Buffer.from(wrapped).toString(), Buffer.from(hinted).toString(),
     Buffer.from(serialized).toString("hex"), thrown, Number(big[0]), iterated.length, iterated[0], indexed, iteratedShort);

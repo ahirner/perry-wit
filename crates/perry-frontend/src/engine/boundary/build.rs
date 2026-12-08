@@ -35,6 +35,7 @@ impl<'h> ModuleIndex<'h> {
             decls,
             strings: Default::default(),
             static_uses: Vec::new(),
+            per_evaluation: Vec::new(),
             literals: bodies
                 .classes
                 .iter()
@@ -110,6 +111,7 @@ impl<'h> ModuleIndex<'h> {
                     members: Vec::new(),
                     statics: Vec::new(),
                     static_fields: Vec::new(),
+                    per_evaluation: false,
                 },
             );
             idx.register_type_params(scan.ctx, GenericOwner::Class(cid), &class.type_params);
@@ -236,11 +238,14 @@ impl<'h> ModuleIndex<'h> {
         for (&cid, class) in &idx.classes {
             for field in &class.declaration.static_fields {
                 let declared = scan.types.intern_hir(scan.ctx, &field.ty, true);
-                let loc = idx.location_types.push(if declared == Ty::OPEN {
-                    Ty::BOTTOM
-                } else {
-                    declared
-                });
+                // Values decide the type of a field whose annotation admits a function.
+                let loc = idx.location_types.push(
+                    if declared == Ty::OPEN || scan.types.annotates_function(declared) {
+                        Ty::BOTTOM
+                    } else {
+                        declared
+                    },
+                );
                 let id = idx.locals.ids.len() as LocalId;
                 let local = idx.locals.insert(LocalInfo {
                     iteration: None,
@@ -261,6 +266,11 @@ impl<'h> ModuleIndex<'h> {
         }
         for (cid, loc) in class_fields {
             idx.classes[&cid].static_fields.push(loc);
+        }
+        for name in scan.per_evaluation {
+            if let Some(class) = class_named(name).and_then(|id| idx.classes.get_mut(&id)) {
+                class.per_evaluation = true;
+            }
         }
         for (site, class, field) in scan.static_uses {
             if let Some(&local) = static_fields.get(&(class, field)) {
@@ -347,6 +357,7 @@ impl<'h> ModuleIndex<'h> {
             if captures.peek().is_some() {
                 idx.layouts[tid].captures = idx.capture_pool.extend(captures);
             } else if !view.captures_this
+                && !view.generator_environment()
                 && !matches!(
                     view.kind,
                     TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_)

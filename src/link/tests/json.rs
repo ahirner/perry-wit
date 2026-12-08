@@ -49,6 +49,8 @@ fn descriptor_readers_link_only_their_input_mechanism() -> Result<()> {
                 if !seen.insert(entry) {
                     continue;
                 }
+                // An error view import reaches its entry under another name.
+                let entry = crate::link::error_view_entry(entry).unwrap_or(entry);
                 let id = LibraryId::for_entry(entry)?;
                 assert_ne!(
                     id,

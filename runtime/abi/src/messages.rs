@@ -20,6 +20,17 @@ pub enum Message {
     BigIntToNumber,
     /// A `delete` of a non-configurable property, which throws in strict code.
     DeleteProperty,
+    /// A write to a read-only data property, which throws in strict code.
+    AssignReadOnly,
+    /// A write that would add a property to an object that is not extensible.
+    AddProperty,
+    /// A definition that would add a property to an object that is not extensible.
+    DefineNewProperty,
+    /// The suffix of a prototype change of an object that is not extensible; the object
+    /// precedes it.
+    NotExtensible,
+    /// A write to an accessor property without a setter, which throws in strict code.
+    SetGetterOnly,
     /// A property descriptor field held by a getter, which the runtime cannot call.
     DescriptorGetter,
     /// The prefix of a property descriptor that is not an object; the value follows.
@@ -37,16 +48,40 @@ pub enum Message {
     /// The prefix of an array element or length definition as an accessor or with a fixed
     /// attribute; the key follows.
     ArrayAttributes,
+    /// The prefix of a property write to `undefined` or `null`; the value follows.
+    SetProperties,
+    /// The text after the value of [Message::SetProperties]; the key follows.
+    Setting,
+    /// `Object.setPrototypeOf` of `undefined` or `null`.
+    SetPrototypeTarget,
+    /// The prefix of a prototype that is neither an object nor null; the value follows.
+    PrototypeValue,
+    /// An error's name, message or cause held by a getter, which the runtime cannot call.
+    ErrorGetter,
+    /// A typed read of an error's name or message that holds another value than a string.
+    ErrorText,
+    /// `Error.prototype.toString` called on a primitive.
+    ErrorToStringTarget,
+    /// The functions of an error's `stack` accessor, which this program cannot show.
+    StackAccessors,
+    /// An own property or a prototype change of a statically typed value other than a record,
+    /// such as an array, a Date or a Map, which has no property storage.
+    FixedValue,
 }
 
 /// The text of each [Message], in declaration order.
-const ROWS: [&str; 14] = [
+const ROWS: [&str; 28] = [
     "this is not a typed array.",
     "this is not a Date object.",
     "Invalid typed array index",
     "Cannot redefine property: ",
     "Cannot convert a BigInt value to a number",
-    "Cannot delete a non-configurable property",
+    "Cannot delete property",
+    "Cannot assign to read only property",
+    "Cannot add property",
+    "Cannot define property",
+    " is not extensible",
+    "Cannot set property",
     "Property descriptor getters are not supported",
     "Property description must be an object: ",
     "Getter must be a function: ",
@@ -55,6 +90,15 @@ const ROWS: [&str; 14] = [
     "Object.defineProperty called on non-object",
     "Object.defineProperties called on non-object",
     "An array element or length is a writable data property here: ",
+    "Cannot set properties of ",
+    " (setting '",
+    "Object.setPrototypeOf called on null or undefined",
+    "Object prototype may only be an Object or null: ",
+    "Error property getters are not supported",
+    "An error's name or message is not a string",
+    "Error.prototype.toString requires that 'this' be an Object",
+    "The functions of an error's stack accessor are not available",
+    "Own properties and prototype changes of this statically typed value are not supported",
 ];
 
 /// The text of `message`.

@@ -63,9 +63,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn stringify(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
         let value = self.stringify_operand(ctx, expr)?;
         let expressions = self.shapes.specialization.instances.expressions();
-        if !self.shapes.specialization.mutates_builtin_proto
-            && is_fresh_plain_stringify(ctx, &|e| expressions.literal(e), expr, value.get_type(ctx))
-        {
+        if is_fresh_plain_stringify(ctx, &|e| expressions.literal(e), expr, value.get_type(ctx)) {
             return Ok(self.emit_value(JsonStringifyOp::new(ctx, value), ctx));
         }
         self.json_text(ctx, value)
@@ -87,31 +85,19 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.fit(ctx, text, ty)
     }
 
-    /// The result of runtime `function` with `arguments` as dynamic values: `None` in the
-    /// runtime module itself, whose operations are the native ones, and in a program without
-    /// function values, where no dynamic value reaches guest code.
+    /// Whether the code being lowered calls runtime `function`, which its body demands; never in
+    /// the runtime module itself, whose operations are the native ones.
     pub(super) fn has_runtime(&self, function: Runtime) -> bool {
-        if self.runtime {
-            return false;
-        }
+        let instances = &self.shapes.specialization.instances;
         let demanded = match self.runtime_demand_override {
             Some(mask) => mask & function.bit() != 0,
-            None => self
-                .shapes
-                .specialization
-                .instances
-                .demands_runtime(self.frame.owner, function),
+            None => instances.demands_runtime(self.frame.owner, function),
         };
-        demanded
-            && self
-                .shapes
-                .specialization
-                .instances
-                .runtime
-                .get(function)
-                .is_some()
+        !self.runtime && demanded && instances.runtime.get(function).is_some()
     }
 
+    /// The result of runtime `function` with `arguments` as dynamic values: `None` in the
+    /// runtime module itself and where no dynamic value reaches guest code.
     pub(super) fn runtime_call(
         &mut self,
         ctx: &mut Context,
@@ -121,6 +107,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         if !self.has_runtime(function) {
             return Ok(None);
         }
+        self.call_runtime(ctx, function, arguments)
+    }
+
+    /// [Self::runtime_call] without the caller's demand: the initializer calls the functions
+    /// the solver instantiates for it (`Solver::request_init_runtime`).
+    pub(super) fn call_runtime(
+        &mut self,
+        ctx: &mut Context,
+        function: Runtime,
+        arguments: &[Value],
+    ) -> Result<Option<Value>> {
         let Some(target) = self.shapes.specialization.instances.runtime.get(function) else {
             return Ok(None);
         };
@@ -152,10 +149,16 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let primitive = self.primitive_operand(ctx, value, "number")?;
                 return Ok(self.intrinsic(ctx, op, vec![primitive]));
             }
+            // ToPropertyKey of an object key calls its methods.
+            (Intrinsic::JsonDescriptor, &[target, key]) => {
+                let key = self.property_key(ctx, key)?;
+                return Ok(self.intrinsic(ctx, op, vec![target, key]));
+            }
             (Intrinsic::JsonDefineProperty, _) => Runtime::DefineProperty,
             (Intrinsic::JsonDefineProperties, _) => Runtime::DefineProperties,
-            (Intrinsic::JsonCreate, _) => Runtime::Create,
+            (Intrinsic::JsonCreateWith, _) => Runtime::Create,
             (Intrinsic::JsonArrayJoin, _) => Runtime::Join,
+            (Intrinsic::JsonErrorToString, _) => Runtime::ErrorToString,
             (Intrinsic::JsonBytesNew, _) => Runtime::Bytes,
             _ => return Ok(self.intrinsic(ctx, op, values)),
         };
@@ -319,7 +322,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<()> {
         use crate::lower::control_flow::{Holes, Input};
         if excluded.is_empty() && self.shapes.specialization.instances.dispatcher.is_none() {
-            self.intrinsic_void(ctx, Intrinsic::JsonAssign, vec![object, source]);
+            self.intrinsic_void(ctx, Intrinsic::JsonSpreadProperties, vec![object, source]);
             return Ok(());
         }
         let keys = self.intrinsic(ctx, Intrinsic::JsonEnumerableKeys, vec![source]);

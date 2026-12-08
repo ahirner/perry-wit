@@ -21,8 +21,64 @@ pub(crate) enum ClassOp<'a> {
     Fresh {
         parent: Option<&'a Expr>,
         captures: &'a [Expr],
-        simple: bool,
+        statics: FreshStatics<'a>,
     },
+}
+
+/// What each evaluation of a class definition runs: the steps that compute member keys into
+/// the class environment, then, once it makes the class, the static initializers in source
+/// order.
+#[derive(Clone, Copy)]
+pub(crate) struct FreshStatics<'a> {
+    /// The binding through which the class's own code reads the class: itself, or the first
+    /// element of it when that code captures it.
+    pub(crate) owner: Option<super::LocalId>,
+    pub(crate) definition_steps: &'a [Expr],
+    named: &'a [(String, Expr)],
+    computed: &'a [(String, Expr)],
+    order: &'a [perry_hir::ir::ClassFreshStaticInit],
+}
+
+/// A static initializer of a class definition.
+pub(crate) enum StaticInit<'a> {
+    /// A static field: its name or the class environment slot of its computed key, and its
+    /// value.
+    Field(std::result::Result<&'a str, &'a str>, &'a Expr),
+    /// The static method that holds a static block.
+    Block(String),
+}
+
+impl<'a> FreshStatics<'a> {
+    pub(crate) fn initializers(self) -> impl Iterator<Item = Option<StaticInit<'a>>> {
+        use perry_hir::ir::ClassFreshStaticInit::*;
+        self.order.iter().map(move |init| match *init {
+            Named(index) => {
+                let (name, value) = self.named.get(usize::try_from(index).ok()?)?;
+                Some(StaticInit::Field(Ok(name), value))
+            }
+            Computed(index) => {
+                let (slot, value) = self.computed.get(usize::try_from(index).ok()?)?;
+                Some(StaticInit::Field(Err(slot), value))
+            }
+            Block(index) => Some(StaticInit::Block(static_block(index))),
+        })
+    }
+
+    pub(crate) fn values(self) -> impl Iterator<Item = &'a Expr> {
+        (self.named.iter().chain(self.computed)).map(|(_, value)| value)
+    }
+}
+
+/// The name of the static method that holds static block `index` of a class.
+fn static_block(index: u32) -> String {
+    format!("__perry_static_init_{index}")
+}
+
+/// Whether the static method `name` holds a static block, which the class runs once it is
+/// defined and which is no property of it.
+pub(crate) fn is_static_block(name: &str) -> bool {
+    name.strip_prefix("__perry_static_init_")
+        .is_some_and(|index| index.parse::<u32>().is_ok())
 }
 
 pub(crate) fn class_op(expr: &Expr) -> Option<(&str, ClassOp<'_>)> {
@@ -46,16 +102,22 @@ pub(crate) fn class_op(expr: &Expr) -> Option<(&str, ClassOp<'_>)> {
             captured_args,
             definition_steps,
             named_statics,
-            computed_keys,
+            computed_statics,
+            static_init_order,
+            evaluation_owner,
             ..
         } => (
             template,
             Fresh {
                 parent: evaluated_parent.as_deref(),
                 captures: captured_args,
-                simple: definition_steps.is_empty()
-                    && named_statics.is_empty()
-                    && computed_keys.is_empty(),
+                statics: FreshStatics {
+                    owner: *evaluation_owner,
+                    definition_steps,
+                    named: named_statics,
+                    computed: computed_statics,
+                    order: static_init_order,
+                },
             },
         ),
         Expr::RegisterClassComputedMethod {
@@ -126,6 +188,12 @@ pub(super) fn preserve_field_type(property: &mut ast::ClassProp) {
         );
         property.type_ann = Some(annotation);
     }
+}
+
+/// Whether no reflection lists `field`: a private name, or a variable of the defining function,
+/// which HIR stores on each instance of a class with private or computed fields.
+pub(crate) fn hidden_field(field: &ClassField) -> bool {
+    private_field(field) || matches!(field.origin, perry_hir::ir::ClassFieldOrigin::Capture)
 }
 
 pub(crate) fn private_field(field: &ClassField) -> bool {

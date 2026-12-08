@@ -84,7 +84,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Expr::JsonStringify(value) | Expr::JsonStringifyFull(value, ..) = expr {
             // The serializer reads the value as a dynamic one: a function in it can be a getter
             // or a `toJSON` method, which the runtime module calls.
-            let val_ty = self.eval_coerced(s, value, Ty::DYNAMIC)?;
+            let value_ty = self.eval_coerced(s, value, Ty::DYNAMIC)?;
+            // The text is undefined for undefined, a function or a symbol, which a dynamic or
+            // absent value, a `toJSON` method or a replacer can give.
+            let mut silent = self.types.has_func(value_ty)
+                || self
+                    .types
+                    .alternatives(&value_ty)
+                    .iter()
+                    .any(|&alternative| matches!(alternative, Ty::DYNAMIC | Ty::VOID | Ty::SYMBOL));
             if let Expr::JsonStringifyFull(_, replacer, space) = expr {
                 self.eval_expr(s, space)?;
                 if !matches!(replacer.as_ref(), Expr::Null | Expr::Undefined) {
@@ -97,28 +105,26 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.read_key(s.inst, replacer, names);
                     }
                     self.demand_runtime(s.inst, Runtime::Stringify)?;
+                    silent = true;
                 } else {
                     self.demand_guest_runtime(s.inst, Runtime::Stringify)?;
                 }
-            } else {
-                self.subscriptions.read(s.inst, Fact::ExposesBuiltinProto);
-                self.subscriptions.read(s.inst, Fact::MutatesDynamic);
-                let mutates_builtin_proto =
-                    self.facts.exposes_builtin_proto && self.facts.mutates_dynamic;
-                let fresh_plain =
-                    !mutates_builtin_proto && self.is_fresh_plain_stringify(value, val_ty);
-                if !fresh_plain {
-                    self.demand_guest_runtime(s.inst, Runtime::Stringify)?;
-                }
+            } else if !self.is_fresh_plain_stringify(value, value_ty) {
+                self.demand_guest_runtime(s.inst, Runtime::Stringify)?;
             }
-            return Ok(Some(builtins::leaf_expr_type(self.ctx, self.types, expr)));
+            let text = builtins::leaf_expr_type(self.ctx, self.types, expr);
+            return Ok(Some(if silent {
+                self.types.with_absences(text, Absence::Undefined)
+            } else {
+                text
+            }));
         }
         if let Some((items, key_fn)) = hir_compat::map_group_by(expr)? {
             let src = self.eval_expr(s, items)?;
             if src == Ty::BOTTOM {
                 return Ok(Some(Ty::BOTTOM));
             }
-            let elem = self.iterated_element_of(s.inst, src).unwrap_or(Ty::OPEN);
+            let elem = self.iterated_element_of(s.inst, src)?.unwrap_or(Ty::OPEN);
             if elem == Ty::BOTTOM {
                 return Ok(Some(Ty::BOTTOM));
             }
@@ -140,12 +146,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
 
         if let Expr::ArrayFromMapped {
-            iterable, map_fn, ..
+            iterable,
+            map_fn,
+            this_arg,
         } = expr
         {
             let src = self.eval_expr(s, iterable)?;
             if src == Ty::BOTTOM {
                 return Ok(Some(Ty::BOTTOM));
+            }
+            if let Some(this) = this_arg {
+                self.eval_expr(s, this)?;
             }
             let len_name = self.types.intern_name("length");
             let src_def = self.types.strip_nullish(src).0;
@@ -171,7 +182,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 Ty::VOID
             } else {
-                self.iterated_element_of(s.inst, src).unwrap_or(Ty::OPEN)
+                self.iterated_element_of(s.inst, src)?.unwrap_or(Ty::OPEN)
             };
             return self.eval_method_callback(
                 s,
@@ -499,6 +510,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             };
             self.closure_identity(s.inst, template)
         } else {
+            // A callback can take its environment in a later pass, which retires its direct
+            // target.
+            self.clear_site(s.inst, callback);
             let value = self.eval_expr(s, callback)?;
             if value == Ty::BOTTOM {
                 return Ok(Some(value));

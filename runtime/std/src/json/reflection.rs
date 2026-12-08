@@ -1,4 +1,5 @@
 //! Exception cause nodes, native reference reflection, and dynamic JSON equality/display.
+use super::symbols::std_symbol_description;
 use super::*;
 use crate::integers::{self, Integer};
 use core::cmp::Ordering;
@@ -10,40 +11,116 @@ use perry_rt_sys::{
     number::Number,
 };
 
-pub(crate) fn std_json_from_exception(exception: *mut u8) -> Json {
-    // A catch binding boxes primitive throws as exceptions; JS still observes the primitive.
+/// The value a thrown value other than an error boxes: a catch binding boxes primitive throws
+/// as exceptions, and JS still observes the primitive.
+pub(crate) fn thrown_value(exception: *mut u8) -> Option<Json> {
     unsafe {
-        if word(exception, KIND as usize) == THROWN_VALUE {
-            let bits = *exception.add(VALUE as usize).cast::<u64>();
-            match word(exception, TAG as usize) {
-                TAG_UNDEFINED => return null_mut(),
-                TAG_NULL => return new_node(NULL),
-                TAG_BOOLEAN => return scalar_node(BOOLEAN, bits as u32),
-                TAG_NUMBER => return std_json_from_number(f64::from_bits(bits)),
-                TAG_STRING => return node(bits as u32),
-                TAG_BIGINT => return scalar_node(BIGINT, bits as u32),
-                TAG_JSON => return node(bits as u32),
-                _ => {}
-            };
+        if word(exception, KIND as usize) != THROWN_VALUE {
+            return None;
         }
+        let bits = *exception.add(VALUE as usize).cast::<u64>();
+        Some(match word(exception, TAG as usize) {
+            TAG_UNDEFINED => null_mut(),
+            TAG_NULL => new_node(NULL),
+            TAG_BOOLEAN => scalar_node(BOOLEAN, bits as u32),
+            TAG_NUMBER => std_json_from_number(f64::from_bits(bits)),
+            TAG_BIGINT => scalar_node(BIGINT, bits as u32),
+            // A string's header is its node.
+            TAG_STRING | TAG_JSON => node(bits as u32),
+            _ => return None,
+        })
     }
-    // Every dynamic view of one error shares its own properties.
-    let error = exception.cast::<Exception>();
+}
+
+pub(crate) fn std_json_from_exception(exception: *mut u8) -> Json {
+    thrown_value(exception).unwrap_or_else(|| exception_view(exception))
+}
+
+/// A dynamic view of the error `exception`.
+pub(crate) fn exception_view(exception: *mut u8) -> Json {
+    scalar_node(EXCEPTION, address(exception))
+}
+
+perry_rt_sys::wasm_imports!("__perry_helper";
+    /// [std_error_properties], which only an error's dynamic view reaches. Std calls it, and the
+    /// error text entries, through imports because the linker can only cut a call between
+    /// libraries: in a program where no error can become dynamic, each links to a trap.
+    pub(super) fn std_error_view_properties(exception: *mut u8) -> Json => {
+        std_error_properties(exception)
+    };
+    /// [crate::exception::std_error_text] behind an import, as [std_error_view_properties] is.
+    pub(crate) fn std_error_view_text(exception: *mut u8) -> *mut u8 => {
+        crate::exception::std_error_text(exception)
+    };
+);
+
+/// The own properties of the error `exception`, which every dynamic view of it shares. The first
+/// property operation on a view moves them from the error's struct.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_error_properties(exception: *mut u8) -> Json {
     // SAFETY: `exception` is a live exception object.
-    let mut properties = unsafe { (*error).properties };
-    if properties.is_null() {
-        properties = new_node(OBJECT);
-        // SAFETY: as above; the reference map traces `properties`.
-        unsafe { (*error).properties = properties };
+    let error = unsafe { &mut *exception.cast::<Exception>() };
+    if error.properties.is_null() {
+        // The reference map traces `properties`.
+        error.properties = own_properties(error);
     }
-    let value = scalar_node(EXCEPTION, address(exception));
-    unsafe { set_word(value, 16, address(properties)) };
-    value
+    error.properties
+}
+
+/// The own properties of `error`, which no property operation reached yet, in Node's order: the
+/// `stack` accessor, the message unless it has none, the cause if it has one, and the values a
+/// `SuppressedError` wraps, all non-enumerable. From then on they are the error's only record
+/// of these properties.
+fn own_properties(error: &Exception) -> Json {
+    let properties = new_node(OBJECT);
+    let put = |key: &[u8], value, flags| {
+        properties::put_member(properties, string_node(key), value, flags)
+    };
+    put(b"stack", null_mut(), properties::ERROR_STACK);
+    if is(ERRORS & !DOM_EXCEPTIONS, error.kind) && error.tag == TAG_STRING {
+        put(b"message", node(error.value as u32), 0);
+    }
+    if error.flags & HAS_CAUSE != 0 {
+        put(b"cause", properties::materialized(error.cause), 0);
+    }
+    if error.kind == SUPPRESSED_ERROR {
+        let exception = core::ptr::from_ref(error).cast_mut().cast();
+        put(
+            b"error",
+            crate::exception::std_suppressed_error_plain(exception),
+            0,
+        );
+        put(
+            b"suppressed",
+            crate::exception::std_suppressed_prior_plain(exception),
+            0,
+        );
+    }
+    properties
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_is_finite(value: Json) -> bool {
     json_number(value).is_some_and(|n| n.as_f64().is_finite())
+}
+
+/// `Number.isNaN`: a number that is NaN, without converting another value.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_is_nan(value: Json) -> bool {
+    json_number(value).is_some_and(|n| n.as_f64().is_nan())
+}
+
+/// `Number.isSafeInteger`: an integer whose magnitude is at most 2^53 - 1.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_is_safe_integer(value: Json) -> bool {
+    std_json_is_integer(value)
+        && json_number(value).is_some_and(|n| libm::fabs(n.as_f64()) <= 9_007_199_254_740_991.0)
+}
+
+/// `Error.isError`: a native error, which an error's dynamic view is.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_is_error(value: Json) -> bool {
+    tag(value) == EXCEPTION
 }
 
 #[unsafe(no_mangle)]
@@ -199,76 +276,38 @@ pub(crate) extern "C" fn std_json_is_view(value: Json) -> bool {
     view::native_schema(value, &[descriptor::JSON_BYTES, descriptor::JSON_DATA_VIEW]).is_some()
 }
 
+/// `util.types.isUint8Array`: the brand of a byte view, whatever its prototype.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_new_error(message: Json, options: Json) -> Json {
-    let text = if message.is_null() {
-        from_static(static_text!(""))
-    } else {
-        symbol_text(message)
+pub(crate) extern "C" fn std_json_is_bytes(value: Json) -> bool {
+    view::bytes_length(value).is_some()
+}
+
+/// `new Error(message, options)` and the other native error constructors, by `class` name.
+///
+/// # Safety
+/// `class` is a string.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn std_json_new_error(
+    message: Json,
+    options: Json,
+    class: *mut u8,
+) -> Json {
+    let Some(kind) = properties::error_kind(unsafe { crate::runtime::bytes(class) }) else {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "Unknown error class");
+        return null_mut();
     };
-    let error = crate::runtime::error(text);
-    if is_object(options) {
-        let cause = properties::read(options, Key::String(b"cause").into(), false);
-        unsafe { set_word(error, CAUSE as usize, address(cause)) };
-    }
-    std_json_from_exception(error)
-}
-
-fn symbol(description: *mut u8, registered: bool) -> Json {
-    let value = new_node(SYMBOL);
-    unsafe {
-        set_word(value, 8, address(value));
-        set_word(value, 12, u32::from(registered));
-        set_word(value, 16, address(description));
-    }
-    value
-}
-
-fn symbol_text(key: Json) -> *mut u8 {
-    if tag(key) == SYMBOL {
-        perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot convert a Symbol value to a string");
-        return null_mut();
-    }
-    std_json_display(key)
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_symbol_new(key: Json) -> Json {
-    symbol(if key.is_null() { key } else { symbol_text(key) }, false)
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_symbol_intern(registry: Json, key: Json, registered: bool) -> Json {
-    let text = symbol_text(key);
-    if text.is_null() {
-        return text;
-    }
-    let entry = object_member(registry, unsafe { crate::runtime::bytes(text) });
-    if !entry.is_null() {
-        return entry;
-    }
-    let value = symbol(text, registered);
-    properties::put_member(registry, text, value, 0);
-    value
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_symbol_description(value: Json) -> *mut u8 {
-    if tag(value) != SYMBOL {
-        perry_rt_sys::raise_static!(TYPE_ERROR, "Expected a symbol");
-        return null_mut();
-    }
-    unsafe { pointer(value, 16) }
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_symbol_key_for(value: Json) -> *mut u8 {
-    let description = std_symbol_description(value);
-    if !description.is_null() && unsafe { word(value, 12) } != 0 {
-        description
+    let text = if message.is_null() {
+        message
     } else {
-        null_mut()
-    }
+        let text = symbols::symbol_text(message);
+        if text.is_null() {
+            return text;
+        }
+        text
+    };
+    let error = crate::runtime::error(kind, text);
+    crate::exception::std_exception_cause_from(error, options);
+    std_json_from_exception(error)
 }
 
 #[unsafe(no_mangle)]
@@ -428,21 +467,24 @@ pub(crate) extern "C" fn std_json_set_function_name(func: Json, key: Json, prefi
     properties::put_member(props, name_key, name_node, member::READ_ONLY);
 }
 
+/// A function object of `kind`: 0 a function that is no constructor, 1 a constructor, 2 a
+/// class whose prototype is `shared`, 3 a generator function, which is no constructor and
+/// whose own properties are `shared` ([properties::std_json_generator_properties]), and
+/// [function::BUILTIN_CONSTRUCTOR].
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_closure(
-    index: u32,
-    env: Json,
-    kind: u32,
-    prototype: Json,
-) -> Json {
+pub(crate) extern "C" fn std_json_closure(index: u32, env: Json, kind: u32, shared: Json) -> Json {
     let value = new_node(FUNCTION);
     unsafe {
         set_word(value, function::INDEX, index);
-        set_word(value, function::CONSTRUCTIBLE, kind);
         set_word(value, function::ENVIRONMENT, address(env));
+        if kind == 3 {
+            set_word(value, function::PROPERTIES, address(shared));
+        } else {
+            set_word(value, function::CONSTRUCTIBLE, kind);
+        }
     }
     if kind == 2 {
-        function_properties(value, prototype);
+        function_properties(value, shared);
     }
     value
 }
@@ -453,35 +495,61 @@ pub(super) fn function_properties(value: Json, prototype: Json) -> Json {
         if !existing.is_null() {
             return existing;
         }
-        let object = new_node(OBJECT);
+        let object = own_function_properties(word(value, function::INDEX));
         set_word(value, function::PROPERTIES, address(object));
-        let meta = FUNCTION_META.load(core::sync::atomic::Ordering::Relaxed);
-        if !meta.is_null() {
-            let entry = meta.add(word(value, function::INDEX) as usize * 2);
-            let length = std_json_from_number(f64::from(*entry));
-            let key = NAME_KEY.load(core::sync::atomic::Ordering::Relaxed);
-            for (k, v) in [(keys::LENGTH.node(), length), (key, node(*entry.add(1)))] {
-                if !k.is_null() {
-                    properties::put_member(object, k, v, member::READ_ONLY);
-                }
-            }
-        }
-        if word(value, function::CONSTRUCTIBLE) != 0 {
+        let kind = word(value, function::CONSTRUCTIBLE);
+        if kind != 0 {
             let proto = if prototype.is_null() {
                 new_node(OBJECT)
             } else {
                 prototype
             };
-            properties::put_member(object, keys::PROTOTYPE.node(), proto, 0);
+            // A class's `prototype` is read-only.
+            let fixed = if kind == 2 { member::READ_ONLY } else { 0 };
+            properties::put_member(
+                object,
+                keys::PROTOTYPE.node(),
+                proto,
+                fixed | member::PERMANENT,
+            );
             properties::put_member(proto, keys::CONSTRUCTOR.node(), value, 0);
         }
         object
     }
 }
 
+/// A new object with the `length` and `name` of the function object at `index` where the
+/// program reads them, for `u32::MAX` without them.
+pub(super) fn own_function_properties(index: u32) -> Json {
+    let object = new_node(OBJECT);
+    let meta = FUNCTION_META.load(core::sync::atomic::Ordering::Relaxed);
+    if meta.is_null() || index == u32::MAX {
+        return object;
+    }
+    // SAFETY: the table holds a length and a name for every function object's index.
+    let entry = unsafe { meta.add(index as usize * 2) };
+    let length = std_json_from_number(f64::from(unsafe { *entry }));
+    let key = NAME_KEY.load(core::sync::atomic::Ordering::Relaxed);
+    for (k, v) in [
+        (keys::LENGTH.node(), length),
+        (key, unsafe { node(*entry.add(1)) }),
+    ] {
+        if !k.is_null() {
+            properties::put_member(object, k, v, member::READ_ONLY);
+        }
+    }
+    object
+}
+
+/// IsConstructor: whether `value` is a function object that `new` calls.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_is_constructor(value: Json) -> bool {
+    tag(value) == FUNCTION && unsafe { word(value, function::CONSTRUCTIBLE) != 0 }
+}
+
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_construct_receiver(callee: Json) -> Json {
-    if tag(callee) != FUNCTION || unsafe { word(callee, function::CONSTRUCTIBLE) == 0 } {
+    if !std_json_is_constructor(callee) {
         perry_rt_sys::raise_static!(TYPE_ERROR, "value is not a constructor");
         return null_mut();
     }
@@ -583,7 +651,8 @@ pub(super) fn object_string(value: Json, check_proto: bool) -> *mut u8 {
             perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot convert a Symbol value to a string");
             null_mut()
         }
-        EXCEPTION => crate::exception::error_text(unsafe { pointer(value, 8) }),
+        // SAFETY: an error view holds its error at 8, and the import takes a live error.
+        EXCEPTION => unsafe { std_error_view_text(pointer(value, 8)) },
         _ if properties::has_null_prototype(value) => {
             perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot convert object to primitive value");
             null_mut()
@@ -640,7 +709,7 @@ arithmetic! {
     std_json_mul, std_json_mul_numeric, |a, b| a * b, integers::std_bigint_mul, false;
     std_json_div, std_json_div_numeric, |a, b| a / b, integers::std_bigint_div, false;
     std_json_rem, std_json_rem_numeric, |a, b| a % b, integers::std_bigint_rem, false;
-    std_json_pow, std_json_pow_numeric, libm::pow, integers::std_bigint_pow, false;
+    std_json_pow, std_json_pow_numeric, crate::math::pow, integers::std_bigint_pow, false;
 }
 
 #[unsafe(no_mangle)]
@@ -802,16 +871,21 @@ fn json_string(value: Json, primitive: Json, inherited: bool) -> *mut u8 {
     if tag(value) != SYMBOL {
         return json_display(primitive, inherited);
     }
+    unsafe { symbol_descriptive(value).into_string() }
+}
+
+/// The descriptive string of `symbol`: `Symbol(description)`.
+pub(super) fn symbol_descriptive(symbol: Json) -> crate::runtime::Buffer {
     let mut text = crate::runtime::Buffer::new();
     // A symbol's class name is "Symbol".
-    text.extend_from_slice(properties::brand(value));
+    text.extend_from_slice(properties::brand(symbol));
     text.push(b'(');
-    let description = std_symbol_description(value);
+    let description = std_symbol_description(symbol);
     if !description.is_null() {
         text.extend_from_slice(unsafe { crate::runtime::bytes(description) });
     }
     text.push(b')');
-    unsafe { text.into_string() }
+    text
 }
 
 #[unsafe(no_mangle)]
@@ -825,7 +899,7 @@ pub(crate) extern "C" fn std_json_string_plain(value: Json, primitive: Json) -> 
 }
 
 /// ToString of a primitive other than a symbol; `None` for a symbol or an object.
-pub(super) fn primitive_text(value: Json) -> Option<*mut u8> {
+pub(crate) fn primitive_text(value: Json) -> Option<*mut u8> {
     if let Some(number) = json_number(value) {
         let (tag, bits) = number.into_numeric();
         return Some(crate::number::std_number_to_string(tag, bits));

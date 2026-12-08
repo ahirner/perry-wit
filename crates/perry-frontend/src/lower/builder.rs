@@ -72,7 +72,7 @@ pub(super) struct FunctionBuilder<'s, 'm> {
     /// native ones ([crate::engine::solve::Runtime]).
     pub(super) runtime: bool,
     /// Explicit runtime-helper demand override while lowering a boxed dispatcher arm.
-    pub(super) runtime_demand_override: Option<u16>,
+    pub(super) runtime_demand_override: Option<crate::engine::solve::RuntimeDemand>,
 }
 
 impl<'s, 'm> FunctionBuilder<'s, 'm> {
@@ -98,7 +98,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
         );
         builder.runtime = match signature.body {
             super::program::Body::Source(function) | super::program::Body::Inline(function) => {
-                crate::modules::in_runtime(&function.name)
+                function.in_runtime
             }
             _ => false,
         };
@@ -193,8 +193,10 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             builder.initialize_function_meta(ctx);
             builder.initialize_builtins(ctx)?;
             builder.initialize_resources(ctx)?;
-            for &(id, ty) in &builder.shapes.specialization.bodies.static_fields {
-                builder.binding(ctx, id, None, ty.map(crate::engine::Storage::Value))?;
+            for &(id, storage) in &builder.shapes.specialization.bodies.static_fields {
+                if !matches!(storage, Some(crate::engine::Storage::ErasedFunction(_))) {
+                    builder.binding(ctx, id, None, storage)?;
+                }
             }
         }
         builder.statements(ctx, statements)?;
@@ -293,21 +295,45 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn emit<T: Op>(&mut self, op: T, ctx: &mut Context) -> T {
         let operation = op.get_operation();
         if self.shapes.specialization.freezes_objects
-            && perry_mir::is_any::<(
-                FieldSetOp,
-                ArrayPushOp,
-                ArraySetOp,
-                ArrayTruncateOp,
-                perry_mir::ArrayHoleOp,
-                perry_mir::ArrayExtendOp,
-            )>(ctx, operation)
-            && let Some(object) = { operation.deref(ctx).operands().next() }
+            && let Some((object, step)) = first_step(ctx, operation)
         {
-            self.intrinsic_void(ctx, Intrinsic::CheckMutable, vec![object]);
+            self.check_step(ctx, object, step);
         }
         self.ins.append_op(ctx, &op);
         self.guard(ctx, operation);
         op
+    }
+
+    /// Throw where the integrity level of `object` refuses `step`.
+    fn check_step(&mut self, ctx: &mut Context, object: Value, step: Step) {
+        let present = |b: &mut Self, ctx: &mut Context, index| {
+            b.emit_value(perry_mir::ArrayPresentOp::new(ctx, object, index), ctx)
+        };
+        let overwrites = match step {
+            Step::Truncate(length) => {
+                return self.intrinsic_void(ctx, Intrinsic::CheckTruncate, vec![object, length]);
+            }
+            Step::Overwrite => self.boolean(ctx, true),
+            Step::Element(index) => present(self, ctx, index),
+            Step::Add | Step::Extend(_) | Step::Hole(_) => self.boolean(ctx, false),
+        };
+        let removes = self.boolean(ctx, matches!(step, Step::Hole(_)));
+        // Clearing a slot deletes the element there, and past the end it adds no property. An
+        // empty extension adds none either.
+        let applies = match step {
+            Step::Hole(index) => Some(present(self, ctx, index)),
+            Step::Extend(items) => {
+                let (count, zero) = (self.array_length(ctx, items), self.number(ctx, 0.0));
+                Some(self.compare(ctx, CompareKind::Gt, count, zero))
+            }
+            _ => None,
+        };
+        let done = applies.map(|applies| self.enter_case(ctx, applies));
+        self.check_mutable(ctx, object, overwrites, removes);
+        if let Some(done) = done {
+            self.jump(ctx, done);
+            self.switch_to(done);
+        }
     }
 
     pub(super) fn emit_value<T: Op + OneResultInterface>(
@@ -648,6 +674,11 @@ impl FunctionBuilder<'_, '_> {
         mut args: Vec<Value>,
         span: Option<perry_mir::SourceSpan>,
     ) -> IntrinsicOp {
+        let intrinsic = if self.shapes.specialization.error_views {
+            intrinsic
+        } else {
+            intrinsic.without_error_views()
+        };
         for (index, value) in args.iter_mut().enumerate() {
             if intrinsic.takes_json(index) {
                 *value = self.box_json(ctx, *value);
@@ -752,4 +783,68 @@ impl FunctionBuilder<'_, '_> {
         let op = self.emit_intrinsic(ctx, intrinsic, args, None);
         op.get_operation().deref(ctx).results().next()
     }
+
+    /// Throw if `object` is frozen, worded as Node words the first step of the write:
+    /// overwriting an existing property, removing one, or adding one.
+    pub(super) fn check_mutable(
+        &mut self,
+        ctx: &mut Context,
+        object: Value,
+        overwrites: Value,
+        removes: Value,
+    ) {
+        self.intrinsic_void(
+            ctx,
+            Intrinsic::CheckMutable,
+            vec![object, overwrites, removes],
+        );
+    }
+}
+
+/// The first step of a typed write as the algorithm Node runs takes it.
+enum Step {
+    Overwrite,
+    /// A write of the element at this index, which overwrites it when present.
+    Element(Value),
+    Add,
+    /// The append of the elements of this array.
+    Extend(Value),
+    /// The shortening of an array to this length, which deletes the elements past it.
+    Truncate(Value),
+    /// The clearing of the slot at this index, which deletes the element there if any.
+    Hole(Value),
+}
+
+/// The object a typed write changes and the write's first step. Collection, iterator and
+/// environment records hold internal state, which freezing does not fix.
+fn first_step(ctx: &Context, operation: Ptr<Operation>) -> Option<(Value, Step)> {
+    let definition = operation.deref(ctx);
+    let mut operands = definition.operands();
+    let object = operands.next()?;
+    let step = if Operation::is_op::<FieldSetOp>(operation, ctx) {
+        let internal =
+            perry_mir::typed::<RecordType>(ctx, object.get_type(ctx)).is_some_and(|record| {
+                !matches!(
+                    record.deref(ctx).kind(),
+                    RecordKind::Object | RecordKind::Tuple
+                )
+            });
+        if internal {
+            return None;
+        }
+        Step::Overwrite
+    } else if Operation::is_op::<ArraySetOp>(operation, ctx) {
+        Step::Element(operands.next()?)
+    } else if Operation::is_op::<perry_mir::ArrayHoleOp>(operation, ctx) {
+        Step::Hole(operands.next()?)
+    } else if Operation::is_op::<ArrayPushOp>(operation, ctx) {
+        Step::Add
+    } else if Operation::is_op::<perry_mir::ArrayExtendOp>(operation, ctx) {
+        Step::Extend(operands.next()?)
+    } else if Operation::is_op::<ArrayTruncateOp>(operation, ctx) {
+        Step::Truncate(operands.next()?)
+    } else {
+        return None;
+    };
+    Some((object, step))
 }

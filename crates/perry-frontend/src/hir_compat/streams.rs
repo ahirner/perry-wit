@@ -24,6 +24,9 @@ impl super::Prepare<'_> {
         let [declarator] = declaration.decls.as_mut_slice() else {
             bail_unsupported!("{ONE_BINDING}");
         };
+        if !iteration.is_await && self.analysis.array_source(&iteration.right) {
+            return Ok(iteration.into());
+        }
         let binding = declarator.name.take();
         let prefix = self.analysis.names.prefix("loop");
         let ident = |suffix| ast::Ident::new_no_ctxt(format!("{prefix}{suffix}").into(), DUMMY_SP);

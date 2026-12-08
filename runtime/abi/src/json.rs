@@ -21,12 +21,28 @@ pub mod kind {
 pub mod function {
     pub const INDEX: usize = 8;
     pub const CONSTRUCTIBLE: usize = 12;
+    /// The `CONSTRUCTIBLE` word of a built-in constructor, which makes its objects itself.
+    pub const BUILTIN_CONSTRUCTOR: u32 = 4;
     pub const ENVIRONMENT: usize = 16;
     pub const PROPERTIES: usize = 20;
     /// The shared layout of the last instance `new` finished, which the next one follows.
     pub const ARCHETYPE: usize = 24;
 }
 pub const PROTOTYPE_OFFSET: usize = 12;
+/// An `OBJECT` or `FUNCTION` node's flags word.
+pub const NODE_FLAGS: usize = 4;
+/// Node flag of a frozen object or function.
+pub const FROZEN: u32 = 1;
+/// Node flag of a sealed object or function: it admits no new property and deletes none.
+pub const SEALED: u32 = 8;
+/// Node flag of an object or function that admits no new property.
+pub const NON_EXTENSIBLE: u32 = 16;
+/// Node flag of a built-in prototype. `node --frozen-intrinsics` shows each of its configurable
+/// data properties as a getter and a setter, which defines an own property on an inheriting
+/// object.
+pub const INTRINSIC: u32 = 2;
+/// Node flag of `Array.prototype`, which is an array with no elements.
+pub const ARRAY_PROTOTYPE: u32 = 4;
 pub mod member {
     pub const VALUE: usize = 8;
     pub const SETTER: usize = 16;
@@ -36,6 +52,8 @@ pub mod member {
     pub const NATIVE_FIELD: u32 = 8;
     pub const READ_ONLY: u32 = 16;
     pub const PERMANENT: u32 = 32;
+    /// A private name of a class, which no reflection lists.
+    pub const PRIVATE: u32 = 64;
 }
 pub const MAX_DEPTH: u32 = 128;
 pub const MEMBER_COUNT: usize = 20;

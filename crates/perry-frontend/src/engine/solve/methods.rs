@@ -21,6 +21,12 @@ impl Builtin {
         }
     }
 
+    /// Whether the call converts the argument at `position` with ToString or passes it to
+    /// dynamic code.
+    fn boxes(self, position: usize) -> bool {
+        matches!(self, Self::Method(method) if method.boxes_argument(position))
+    }
+
     pub(super) fn result(self) -> MethodResult {
         match self {
             Self::Method(m) => m.result_rule(),
@@ -41,6 +47,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         for (i, (arg, &ty)) in args.iter().zip(types).enumerate() {
             if builtin.takes_json(i) {
                 self.record_coercion(inst, arg, ty, Ty::DYNAMIC);
+            } else if builtin.boxes(i) {
+                self.make_dynamic(ty);
             }
         }
         let mut rule = builtin.result();
@@ -85,6 +93,103 @@ impl<'h, 'a> Solver<'h, 'a> {
         let method = Method::lookup(family, name).filter(|m| !m.is_property() || allow_property)?;
         self.record_site(s.inst, expr, SiteResolution::Builtin(method));
         Some(Builtin::Method(method))
+    }
+
+    /// The type the method `method` reads its receiver `receiver` of type `ty` as: an array
+    /// method reads a tuple as the array of its elements, which lowering copies the tuple into,
+    /// so a method that changes its receiver would change only the copy.
+    pub(super) fn tuple_receiver(
+        &mut self,
+        inst: InstanceId,
+        receiver: Option<&Expr>,
+        ty: Ty,
+        method: Method,
+    ) -> Result<Ty> {
+        let present = self.types.strip_nullish(ty).0;
+        let (TyKind::Tuple(_), Some(receiver)) = (self.types.kind(present), receiver) else {
+            return Ok(ty);
+        };
+        let changes = match method {
+            Method::ArrayPush => Some("push"),
+            Method::ArrayPop => Some("pop"),
+            Method::ArrayShift => Some("shift"),
+            Method::ArraySplice => Some("splice"),
+            Method::ArraySort => Some("sort"),
+            Method::ArrayReverse => Some("reverse"),
+            _ => None,
+        };
+        if let Some(name) = changes {
+            return Err(Diagnostic::unsupported(format!(
+                "Array.prototype.{name}, which changes its receiver, is not supported on a tuple yet"
+            )));
+        }
+        Ok(self.tuple_elements(inst, receiver, ty))
+    }
+
+    /// The array of the elements of the tuple `expr` of type `ty`, which lowering copies the
+    /// tuple into where code reads it as one; another value reads as it is.
+    pub(super) fn tuple_elements(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) -> Ty {
+        let (present, absences) = self.types.strip_nullish(ty);
+        let TyKind::Tuple(span) = self.types.kind(present) else {
+            return ty;
+        };
+        let element = self.types.union_span(span);
+        let array = self.types.array(element);
+        let array = self.types.with_absences(array, absences);
+        let conversion = OperandUse::Value(ValueCoercion::Elements(array));
+        self.record_operand_use(inst, expr, conversion);
+        array
+    }
+
+    /// The element of `ty`, an array or a union of arrays that are no storage.
+    fn array_element(&mut self, ty: Ty) -> Option<Ty> {
+        let alternatives = self.types.alternatives(&ty).to_vec();
+        alternatives
+            .into_iter()
+            .try_fold(Ty::BOTTOM, |joined, alternative| {
+                match self.types.kind(alternative) {
+                    TyKind::Array(element) => Some(self.types.join(joined, element)),
+                    _ => None,
+                }
+            })
+    }
+
+    /// The new array that `concat` makes from `receiver`, an `array` of `element` that is no
+    /// storage, and arguments of `types`: its element joins theirs, an array argument's elements,
+    /// where `element` does not hold them. Where that differs, lowering copies the receiver into
+    /// it.
+    fn concat_result(
+        &mut self,
+        inst: InstanceId,
+        receiver: &Expr,
+        array: Ty,
+        element: Ty,
+        types: &[Ty],
+    ) -> Ty {
+        let mut joined = element;
+        for &ty in types {
+            let resolved = self.resolve_cell_read(inst, ty);
+            if resolved == Ty::BOTTOM {
+                continue;
+            }
+            let (present, absences) = self.types.strip_nullish(resolved);
+            let item = match self.types.listed(present) {
+                Some(item) => self.types.with_absences(item, absences),
+                None => resolved,
+            };
+            let item = self.types.normalize_for_storage(self.ctx, self.decls, item);
+            if self.types.accepts(element, item) || self.is_shaped_as(item, element) {
+                continue;
+            }
+            joined = self.types.join(joined, item);
+        }
+        let result = self.types.array(joined);
+        if result == array {
+            return array;
+        }
+        let conversion = OperandUse::Value(ValueCoercion::Elements(result));
+        self.record_operand_use(inst, receiver, conversion);
+        result
     }
 
     pub(super) fn method_result(
@@ -233,6 +338,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let obj_ty = self.eval_expr(s, object)?;
+        let obj_ty = match Method::lookup(
+            crate::methods::Receiver::Value(crate::methods::Kind::Array),
+            name,
+        ) {
+            Some(method) if !method.is_property() => self
+                .tuple_receiver(s.inst, Some(object), obj_ty, method)
+                .map_err(|error| self.annotate_expr_error(s, error, byte_offset))?,
+            _ => obj_ty,
+        };
         let (present, abs) = self.types.strip_nullish(obj_ty);
         let obj_ty = if self.types.kind(present).nominal().is_some()
             && let Some(array) =
@@ -329,7 +443,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         // An absent function throws a TypeError at the call, as reading `call` from it does.
         if matches!(name, "call" | "apply") && self.types.is_function_set(obj_ty) {
             self.subscriptions.read(s.inst, Fact::MutatesCallOrApply);
-            if self.facts.mutates_call_or_apply {
+            if self.facts.mutates_call_or_apply && self.reaches_dynamic(s.inst, obj_ty) {
                 return self.eval_dynamic_function_method(s, call, object, obj_ty, name);
             }
             return self.eval_forwarded_call(s, call, object, obj_ty, name == "apply");
@@ -352,7 +466,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if call.args.plain().is_none() && name == "push" && self.type_may_be_array(stripped) {
             for (value, spread) in call.args {
                 let ty = self.eval_expr(s, value)?;
-                self.push_argument(s.inst, stripped, value, ty, spread);
+                self.push_argument(s.inst, stripped, value, ty, spread)?;
             }
             return Ok(Ty::NUMBER);
         }
@@ -360,7 +474,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             .args
             .plain()
             .and_then(|_| self.resolve_builtin(s, expr, stripped, name, false));
-        if matches!(builtin, Some(Builtin::Method(Method::ArrayJoin))) {
+        // A dictionary's own function, which the call reads as a member expression does.
+        let stripped = if builtin.is_none() {
+            self.read_dict(s.inst, stripped)
+        } else {
+            stripped
+        };
+        if let Some(Builtin::Method(Method::ArrayJoin | Method::ArrayToString)) = builtin {
             self.demand_guest_runtime(s.inst, Runtime::Join)?;
         }
         if let Some(Builtin::Method(method)) = builtin
@@ -377,9 +497,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && self.arrays.contains(self.types, stripped)
             {
                 for (value, &ty) in args.iter().zip(&arg_tys) {
-                    self.push_argument(s.inst, stripped, value, ty, self.type_may_be_array(ty));
+                    self.push_argument(s.inst, stripped, value, ty, self.type_may_be_array(ty))?;
                 }
                 return Ok(stripped);
+            }
+            if name == "concat"
+                && let Some(element) = self.array_element(stripped)
+            {
+                return Ok(self.concat_result(s.inst, object, stripped, element, &arg_tys));
             }
             if matches!(builtin, Some(Builtin::Method(Method::MapSet)))
                 && arg_tys.get(1).is_some_and(|&ty| self.types.has_func(ty))
@@ -451,8 +576,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     || stripped == Ty::DYNAMIC
                     || (matches!(method, Method::ArraySort | Method::ArrayToSorted)
                         && args.is_empty()
-                        && self
-                            .iterated_element_of(s.inst, resolved)
+                        && (self.iterated_element_of(s.inst, resolved)?)
                             .is_some_and(|e| self.may_invoke_to_primitive(e)))
                 {
                     self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;

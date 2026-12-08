@@ -165,7 +165,7 @@ impl Solved {
 struct Body {
     sites: PlanSpan,
     locals: LocalPlanSpan,
-    runtime_demand: u16,
+    runtime_demand: super::solve::RuntimeDemand,
 }
 
 #[derive(Default)]
@@ -187,7 +187,7 @@ impl Decisions<'_> {
         owner: BodyOwner,
         sites: impl IntoIterator<Item = (ExprIdx, SiteEntry)>,
         locals: impl IntoIterator<Item = (LocalIdx, super::Storage)>,
-        runtime_demand: u16,
+        runtime_demand: super::solve::RuntimeDemand,
     ) {
         let body = Body {
             sites: self.sites.extend(sites),
@@ -197,7 +197,7 @@ impl Decisions<'_> {
         self.bodies.insert(owner, body);
     }
 
-    pub(super) fn runtime_demand(&self, owner: BodyOwner) -> u16 {
+    pub(super) fn runtime_demand(&self, owner: BodyOwner) -> super::solve::RuntimeDemand {
         self.bodies
             .get(&owner)
             .map_or(0, |body| body.runtime_demand)

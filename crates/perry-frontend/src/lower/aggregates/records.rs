@@ -1,7 +1,111 @@
 //! Native record construction and projection.
 use super::*;
+use crate::engine::types::{BoxedId, FuncIdentity, Idx, TemplateId};
 
 impl<'s> FunctionBuilder<'s, '_> {
+    /// A function object of `kind` for a boxed arm (`std_json_closure`); a generator function's
+    /// shares its own properties with its calls ([Self::generator_properties]).
+    pub(in crate::lower) fn new_function(
+        &mut self,
+        ctx: &mut Context,
+        arm: BoxedId,
+        env: Value,
+        kind: u64,
+        prototype: Option<Value>,
+    ) -> Result<Value> {
+        let arms = &self.shapes.specialization.instances.boxed;
+        // Live arms are sorted by id; a function object holds its arm's position.
+        let pos = arms.partition_point(|(id, _)| id.index() < arm.index());
+        let Some(&(_, dispatch)) = arms.get(pos).filter(|(id, _)| *id == arm) else {
+            bail_internal!("unreachable function object");
+        };
+        let (kind, shared) =
+            if self.shapes.specialization.templates[dispatch.identity.template].makes_generators {
+                (
+                    3,
+                    Some(self.generator_properties(ctx, dispatch.identity, env)?),
+                )
+            } else {
+                (kind, prototype)
+            };
+        let index = self.i32(ctx, pos as u64);
+        let kind = self.i32(ctx, kind);
+        let shared =
+            shared.unwrap_or_else(|| self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]));
+        Ok(self.intrinsic(ctx, Intrinsic::JsonClosure, vec![index, env, kind, shared]))
+    }
+
+    /// The own properties of the generator function `identity`, which its function object and
+    /// its generator objects share. Each evaluation of a generator function expression makes
+    /// its own, which its environment `env` holds; another generator function has one set, in
+    /// a global.
+    pub(in crate::lower) fn generator_properties(
+        &mut self,
+        ctx: &mut Context,
+        identity: FuncIdentity,
+        env: Value,
+    ) -> Result<Value> {
+        if !self.shapes.specialization.templates[identity.template].generator_environment() {
+            return self.global_generator_properties(ctx, identity.template);
+        }
+        let layout = self.shapes.environment(identity)?;
+        let slot = self.shapes.specialization.instances.environment_fields[layout.fields]
+            .iter()
+            .position(|field| matches!(field, crate::engine::EnvironmentField::GeneratorProperties))
+            .ok_or_else(|| internal!("generator environment without its properties"))?;
+        self.capture_field(ctx, env, slot)
+    }
+
+    /// A generator object of a call of the generator function whose body is being lowered, which
+    /// `resume` runs: it inherits from the function's `prototype`.
+    pub(in crate::lower) fn generator_object(
+        &mut self,
+        ctx: &mut Context,
+        resume: Value,
+    ) -> Result<Value> {
+        let table = self.weak_table(ctx, "generator_records")?;
+        let properties = match self.frame.generator_properties {
+            Some(properties) => properties,
+            None => {
+                let BodyOwner::Function(id) = self.frame.owner else {
+                    bail_internal!("generator object outside a function")
+                };
+                let function = self.signature(id)?.source();
+                let function = function.ok_or_else(|| internal!("native generator"))?;
+                self.global_generator_properties(ctx, function.template)?
+            }
+        };
+        Ok(self.intrinsic(
+            ctx,
+            Intrinsic::JsonGenerator,
+            vec![table, resume, properties],
+        ))
+    }
+
+    /// The own properties of the generator function `template`, which is no function expression.
+    pub(in crate::lower) fn global_generator_properties(
+        &mut self,
+        ctx: &mut Context,
+        template: TemplateId,
+    ) -> Result<Value> {
+        let name = format!("generator_properties_{}", template.index());
+        self.cached_json(ctx, name, |b, ctx| {
+            Ok(b.new_generator_properties(ctx, template))
+        })
+    }
+
+    /// New own properties of the generator function `template`: `length` and `name` for the
+    /// function object of one of its arms, and a new `prototype`.
+    fn new_generator_properties(&mut self, ctx: &mut Context, template: TemplateId) -> Value {
+        let arms = &self.shapes.specialization.instances.boxed;
+        let index = arms
+            .iter()
+            .position(|(_, arm)| arm.identity.template == template)
+            .map_or(u64::from(u32::MAX), |position| position as u64);
+        let index = self.i32(ctx, index);
+        self.intrinsic(ctx, Intrinsic::JsonGeneratorProperties, vec![index])
+    }
+
     pub(in crate::lower) fn closure_value(
         &mut self,
         ctx: &mut Context,
@@ -36,6 +140,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             let value = match field {
                 EnvironmentField::Receiver(_) => self.class_this(ctx)?,
                 EnvironmentField::Unit => self.number(ctx, 0.0),
+                EnvironmentField::GeneratorProperties => {
+                    self.new_generator_properties(ctx, closure.identity.template)
+                }
                 EnvironmentField::Settler(_) => {
                     bail_internal!("promise settlement handle in a source closure")
                 }

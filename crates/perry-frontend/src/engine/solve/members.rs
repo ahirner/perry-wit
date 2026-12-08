@@ -1,5 +1,6 @@
 //! Property access, class fields, object spreads, collections, and function comparisons.
 use super::*;
+use crate::engine::types::LocalStorage;
 
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_children(
@@ -8,13 +9,31 @@ impl<'h, 'a> Solver<'h, 'a> {
         expr: &'h Expr,
         evaluated: Option<&Expr>,
     ) -> Result<bool> {
+        self.eval_children_boxing(s, expr, evaluated, &[])
+    }
+
+    /// [Self::eval_children], where the children in `boxed` are operands that generated code
+    /// converts with ToPrimitive or passes to dynamic code, which can call their methods.
+    /// Returns whether a child may be an object whose conversion calls its methods.
+    pub(super) fn eval_children_boxing(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        evaluated: Option<&Expr>,
+        boxed: &[&Expr],
+    ) -> Result<bool> {
         let mut result = Ok(false);
         perry_hir::walker::walk_expr_children(expr, &mut |child| {
             if let Ok(may_hook) = &mut result
                 && !evaluated.is_some_and(|e| std::ptr::eq(e, child))
             {
                 match self.eval_expr(s, child) {
-                    Ok(ty) => *may_hook |= self.may_invoke_to_primitive(ty),
+                    Ok(ty) => {
+                        if boxed.iter().any(|&operand| std::ptr::eq(operand, child)) {
+                            self.make_dynamic(ty);
+                        }
+                        *may_hook |= self.may_invoke_to_primitive(ty);
+                    }
                     Err(err) => result = Err(err),
                 }
             }
@@ -55,197 +74,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(Ty::STRING)
     }
 
-    pub(super) fn eval_member_assignment(
-        &mut self,
-        s: &mut EvalState<'h>,
-        expr: &'h Expr,
-        object: &'h Expr,
-        key: hir_compat::MemberKey<'h>,
-        value: &'h Expr,
-    ) -> Result<Ty> {
-        self.clear_site(s.inst, expr);
-        let receiver = self.eval_expr(s, object)?;
-        let receiver = self.types.strip_nullish(receiver).0;
-        let key_type = match key {
-            hir_compat::MemberKey::Named(..) => Ty::STRING,
-            hir_compat::MemberKey::Computed(index, _) => {
-                if self.type_may_be_array(receiver) {
-                    self.mark_sparse_writes();
-                }
-                self.eval_expr(s, index)?
-            }
-        };
-        let ty = self.eval_expr(s, value)?;
-        self.write_member(s.inst, receiver, key_type, ty)?;
-        // A class value is its constructor object, which holds the static members.
-        let constructor = self
-            .types
-            .alternatives(&receiver)
-            .iter()
-            .any(|&a| matches!(self.types.kind(a), TyKind::ClassConstructor(_)));
-        if receiver == Ty::DYNAMIC || self.types.has_func(receiver) || constructor {
-            match key {
-                hir_compat::MemberKey::Named(name, _) => {
-                    self.note_function_meta_name(name);
-                    if matches!(name, "call" | "apply") {
-                        self.mark_mutates_call_or_apply();
-                    }
-                }
-                hir_compat::MemberKey::Computed(..) => {
-                    self.note_function_meta_key(key_type);
-                    self.note_call_or_apply_write_key(key_type);
-                }
-            }
-        }
-        if receiver == Ty::DYNAMIC && !self.reads_enumerable_keys(s.inst) {
-            self.mark_mutates_dynamic();
-        }
-        if key.name().is_none() && self.may_invoke_to_primitive(key_type) {
-            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
-        }
-        if constructor {
-            self.make_dynamic(receiver);
-        }
-        if receiver == Ty::DYNAMIC
-            || constructor
-            || self.dict_cell(receiver) && self.resolve_cell_read(s.inst, receiver) == Ty::OPEN
-            || self.empty_record(receiver)
-            || key.name().is_none() && matches!(self.types.kind(receiver), TyKind::ClassInst(_))
-            || key
-                .name()
-                .is_some_and(|name| self.own_error_property(receiver, name))
-        {
-            self.record_site(s.inst, expr, SiteResolution::DynamicMember(None));
-            self.record_coercion(s.inst, value, ty, Ty::DYNAMIC);
-            return Ok(ty);
-        }
-        if let Some(name) = key.name() {
-            self.assign_property(s, expr, receiver, name, value, ty)?;
-        }
-        self.coerce_array_write(s.inst, receiver, std::slice::from_ref(value), &[ty]);
-        Ok(ty)
-    }
-
-    pub(super) fn assign_property(
-        &mut self,
-        s: &EvalState<'h>,
-        site: &'h Expr,
-        obj_def: Ty,
-        property: &str,
-        value: &'h Expr,
-        val_ty: Ty,
-    ) -> Result<()> {
-        let val_ty = self.escaping_type(s.inst, val_ty);
-        let field_ty = match self.types.kind(obj_def) {
-            TyKind::Object { .. } => {
-                let declared =
-                    builtins::property_type(self.ctx, self.decls, self.types, obj_def, property);
-                let touches_func =
-                    self.types.has_func(val_ty) || declared.is_some_and(|p| self.types.has_func(p));
-                if touches_func
-                    && val_ty != Ty::BOTTOM
-                    && !declared.is_some_and(|p| self.types.accepts(p, val_ty))
-                {
-                    let err = Diagnostic::unsupported(format!(
-                        "reassigning function property '{property}' on an object literal is not supported yet"
-                    ));
-                    return Err(self.annotate_expr_error(s, err, 0));
-                }
-                declared.unwrap_or(val_ty)
-            }
-            TyKind::ClassInst(class) => {
-                if let Some(loc) = self.class_field_loc(class, property) {
-                    self.write_class_field(s.inst, class, loc, value, val_ty)
-                } else if val_ty != Ty::BOTTOM
-                    && let Some(setter) =
-                        self.request_accessor(s.inst, class, property, Some(val_ty))?
-                {
-                    self.record_site(s.inst, site, SiteResolution::WriteMember(setter));
-                    return Ok(());
-                } else {
-                    self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
-                    self.record_coercion(s.inst, value, val_ty, Ty::DYNAMIC);
-                    return Ok(());
-                }
-            }
-            _ => val_ty,
-        };
-        if self
-            .types
-            .is_zero_sized_func(field_ty, &self.index.capture_free_templates)
-        {
-            self.record_site(s.inst, site, SiteResolution::ZeroSizedFieldSet);
-        } else {
-            self.clear_site(s.inst, site);
-            self.record_coercion(s.inst, value, val_ty, field_ty);
-        }
-        Ok(())
-    }
-
-    pub(super) fn write_class_field(
-        &mut self,
-        inst_id: InstanceId,
-        class: ClassInstId,
-        loc: LocId,
-        value: &Expr,
-        ty: Ty,
-    ) -> Ty {
-        let existing = self.facts[loc];
-        let mut storage = self.types.normalize_for_storage(self.ctx, self.decls, ty);
-        if matches!(value, Expr::Array(items, _) if items.is_empty())
-            && let TyKind::Cell { loc: element, .. } = self.types.kind(ty)
-        {
-            match self.types.kind(existing) {
-                TyKind::Cell { loc: prior, kind } if kind.is_array() => {
-                    self.facts.share_elements(self.types, prior, element);
-                    storage = existing;
-                }
-                TyKind::Array(declared) => {
-                    self.write_cell(element, declared);
-                    storage = existing;
-                }
-                _ => {}
-            }
-        }
-        if !self.types.is_open(storage) || self.types.is_open(existing) {
-            self.write_loc(loc, storage);
-        }
-        if self
-            .index
-            .class(self.class_insts[class].class)
-            .identity_template()
-            .is_some_and(|template| self.is_dynamic(template, inst_id))
-        {
-            self.record_coercion(inst_id, value, ty, Ty::DYNAMIC);
-        }
-        self.read_loc(loc, inst_id)
-    }
-
-    pub(super) fn request_accessor(
-        &mut self,
-        caller: InstanceId,
-        receiver: ClassInstId,
-        property: &str,
-        assigned: Option<Ty>,
-    ) -> Result<Option<InstanceId>> {
-        let kind = if assigned.is_some() {
-            MemberKind::Setter
-        } else {
-            MemberKind::Getter
-        };
-        let Some(template) =
-            self.index
-                .prototype_member(self.class_insts[receiver].class, property, kind)
-        else {
-            return Ok(None);
-        };
-        self.request_instance(
-            InstanceReq::new(template, assigned.as_slice(), Some(caller))
-                .receiver(Some(Receiver::Class(receiver))),
-        )
-        .map(Some)
-    }
-
     pub(super) fn eval_local_get(&mut self, s: &mut EvalState<'h>, id: LocalId) -> Result<Ty> {
         let Some(lidx) = self.index.local_idx(id) else {
             return Ok(Ty::OPEN);
@@ -276,6 +104,44 @@ impl<'h, 'a> Solver<'h, 'a> {
             ty = self.types.exclude_absences(ty, ex);
         }
         Ok(ty)
+    }
+
+    fn static_field_loc(&self, site: &Expr) -> Option<LocId> {
+        match self.index.locals.rows[self.index.expressions.static_field(site)?].storage {
+            LocalStorage::Module(loc) => Some(loc),
+            LocalStorage::Activation(_) => None,
+        }
+    }
+
+    pub(super) fn read_static_field(&mut self, reader: InstanceId, site: &Expr) -> Ty {
+        self.static_field_loc(site)
+            .map_or(Ty::OPEN, |loc| self.read_loc(loc, reader))
+    }
+
+    /// `site`, a write of `value` to a static field. A field whose annotation names its type
+    /// keeps that type, which the value converts to, as a declared binding's does; functions
+    /// decide the type of one whose annotation admits them.
+    pub(super) fn write_static_field(
+        &mut self,
+        s: &mut EvalState<'h>,
+        site: &'h Expr,
+        value: &'h Expr,
+    ) -> Result<Ty> {
+        let val_ty = self.eval_expr(s, value)?;
+        let Some(loc) = self.static_field_loc(site) else {
+            return Ok(val_ty);
+        };
+        let declared = (self.index.expressions.static_field(site))
+            .map_or(Ty::OPEN, |local| self.index.locals.rows[local].declared);
+        if self.types.is_open(declared) || self.types.annotates_function(declared) {
+            let norm = self
+                .types
+                .normalize_for_storage(self.ctx, self.decls, val_ty);
+            self.write_loc(loc, norm);
+        } else {
+            self.record_coercion(s.inst, value, val_ty, declared);
+        }
+        Ok(val_ty)
     }
 
     pub(super) fn eval_collection_constructor(
@@ -312,7 +178,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let [key, value] = pair.as_slice()
                 {
                     parameters = [self.eval_expr(s, key)?, self.eval_expr(s, value)?];
-                } else if let Some(elem) = self.iterated_element_of(s.inst, source) {
+                } else if let Some(elem) = self.iterated_element_of(s.inst, source)? {
                     match self.types.kind(elem) {
                         TyKind::Array(value) => parameters.fill(value),
                         TyKind::Tuple(span) if let [key, value] = self.types.ty_slice(span) => {
@@ -321,7 +187,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         _ => {}
                     }
                 }
-            } else if let Some(elem) = self.iterated_element_of(s.inst, source) {
+            } else if let Some(elem) = self.iterated_element_of(s.inst, source)? {
                 parameters[0] = elem;
             }
         }
@@ -385,6 +251,22 @@ impl<'h, 'a> Solver<'h, 'a> {
         )
     }
 
+    /// What a member expression reads from `ty`: a dictionary, then read, gives its values.
+    pub(super) fn read_dict(&mut self, inst: InstanceId, ty: Ty) -> Ty {
+        let present = self.types.strip_nullish(ty).0;
+        let TyKind::Cell {
+            loc,
+            kind: CellKind::Dict,
+        } = self.types.kind(present)
+        else {
+            return ty;
+        };
+        if self.dict_reads.insert(loc.index()) {
+            self.facts.mark(Fact::Storage(loc));
+        }
+        self.resolve_cell_read(inst, ty)
+    }
+
     pub(super) fn empty_record(&self, ty: Ty) -> bool {
         self.types
             .closed_record(ty)
@@ -438,9 +320,21 @@ impl<'h, 'a> Solver<'h, 'a> {
         let (obj_def, _) = self.types.strip_nullish(obj_ty);
         self.check_timer_member(obj_def, byte_offset)?;
         let idx_ty = self.eval_expr(s, index)?;
-        if self.may_invoke_to_primitive(idx_ty) {
-            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
-        }
+        self.read_index(s, site, obj_ty, (index, idx_ty), byte_offset)
+    }
+
+    /// The element of `obj_ty` that `site` reads at the key `index` of type `idx_ty`.
+    pub(super) fn read_index(
+        &mut self,
+        s: &mut EvalState<'h>,
+        site: &'h Expr,
+        obj_ty: Ty,
+        (index, idx_ty): (&'h Expr, Ty),
+        byte_offset: u32,
+    ) -> Result<Ty> {
+        let (obj_def, _) = self.types.strip_nullish(obj_ty);
+        // A key converts with ToPropertyKey, which can call its methods.
+        self.convert_to_primitive(s.inst, idx_ty)?;
         if let TyKind::Cell { loc, kind } = self.types.kind(obj_def) {
             if kind == CellKind::Dict && self.dict_reads.insert(loc.index()) {
                 self.facts.mark(Fact::Storage(loc));
@@ -478,7 +372,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         });
         if receiver == Ty::DYNAMIC || self.boxed_members(receiver) || is_class {
             if self.is_index(idx_ty) {
-                self.record_numeric_class_reads(s.inst);
+                self.record_numeric_class_reads(s.inst, BuiltinRead::Exact);
             } else {
                 self.reach_homes(receiver);
                 self.read_key(s.inst, index, idx_ty);
@@ -530,14 +424,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(self.read_static_field(s.inst, object));
         }
-        if property == "prototype" && !self.reads_enumerable_keys(s.inst) {
-            self.mark_exposes_builtin_proto();
-        }
         if matches!(object, Expr::ClassRef(_)) {
             self.note_function_meta_name(property);
             let constructor = self.eval_expr(s, object)?;
             self.make_dynamic(constructor);
-            self.read_builtins(s.inst, |key| key.named(property));
+            let homes = self.member_homes(constructor);
+            self.read_builtins_at(s.inst, homes, property);
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
             return Ok(Ty::DYNAMIC);
         }
@@ -561,16 +453,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             ))
             .with_fallback_span(self.hir.locations.member_span(byte_offset)));
         }
-        if let TyKind::Cell {
-            loc,
-            kind: CellKind::Dict,
-        } = self.types.kind(stripped)
-        {
-            if self.dict_reads.insert(loc.index()) {
-                self.facts.mark(Fact::Storage(loc));
-            }
-            obj_ty = self.resolve_cell_read(s.inst, obj_ty);
-        }
+        obj_ty = self.read_dict(s.inst, obj_ty);
         let stripped = self.types.strip_nullish(obj_ty).0;
         if property == "val"
             && let Some(path) = crate::narrowing::path(object)
@@ -579,6 +462,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(payload);
         }
         let class = self.resolve_class_inst(s.inst, stripped, byte_offset)?;
+        // `stack` is an accessor that only an error's dynamic view holds (`std_exception_stack`).
+        if property == "stack" && self.native_error(stripped) {
+            self.make_dynamic(stripped);
+        }
         if let Some(ty) = self.member_type(s.inst, site, stripped, property, class)? {
             return Ok(ty);
         }
@@ -595,6 +482,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::DYNAMIC);
         }
         if self.own_error_property(stripped, property) {
+            // As a write does, the read goes to the own properties of the error's dynamic view.
+            self.make_dynamic(stripped);
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
             return Ok(Ty::DYNAMIC);
         }
@@ -614,10 +503,15 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Whether `property` of `receiver` is an own property of an `Error` object such as
     /// Node's `code`, kept in the property storage all dynamic views of the error share.
     pub(super) fn own_error_property(&mut self, receiver: Ty, property: &str) -> bool {
-        receiver == self.types.named(self.ctx, "Error")
-            && !matches!(property, "payload" | "val")
+        self.error_write(receiver, Some(property))
             && builtins::property_type(self.ctx, self.decls, self.types, receiver, property)
                 .is_none()
+    }
+
+    /// Whether a write of `property` (`None` for a computed key) to `receiver` goes to the
+    /// property storage of an error, which its typed reads consult once a view exists.
+    pub(super) fn error_write(&mut self, receiver: Ty, property: Option<&str>) -> bool {
+        self.native_error(receiver) && !matches!(property, Some("payload" | "val"))
     }
 
     fn guarded_payload(
@@ -677,7 +571,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             .iter()
             .any(|&a| matches!(self.types.kind(a), TyKind::ClassConstructor(_)));
         if stripped == Ty::DYNAMIC || constructor {
-            self.read_builtins(inst, |key| key.named(property));
+            let homes = self.member_homes(stripped);
+            self.read_builtins_at(inst, homes, property);
         } else if bytes_union
             && self.index.builtins().any(|template| {
                 matches!(self.index.view(template).kind, TemplateKind::Builtin(b) if matches!(b.key, BuiltinKey::Getter(name) if name == property))
@@ -747,34 +642,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.index.template_of_func(method.function.id)
     }
 
-    /// `receiver[key] = value`. A key that is not an index can name a conversion method.
-    /// Writing a symbol key (such as `Symbol.iterator = null`) can also disable iteration even
-    /// without a boxed guest function.
-    pub(super) fn write_member(
-        &mut self,
-        reader: InstanceId,
-        receiver: Ty,
-        key: Ty,
-        value: Ty,
-    ) -> Result<()> {
-        self.write_cell_indexed(receiver, key, value);
-        if self.is_index(key) {
-            return Ok(());
-        }
-        if !self.reads_enumerable_keys(reader)
-            && self.target_may_affect_iterators(reader, receiver)
-            && self.types.alternatives(&key).iter().any(|&a| {
-                matches!(
-                    self.types.kind(a),
-                    TyKind::Symbol | TyKind::Dynamic | TyKind::Open
-                )
-            })
-        {
-            self.mark_mutates_iterator()?;
-        }
-        self.place(value)
-    }
-
+    /// `Object.values(object)` or `Object.entries(object)`: an array of the values, or of
+    /// `[key, value]` tuples. A dynamic object's or a `DataView`'s values are dynamic.
     pub(super) fn eval_object_values(
         &mut self,
         s: &mut EvalState<'h>,
@@ -787,10 +656,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let obj_ty = self.resolve_cell_read(s.inst, obj_ty);
         let stripped = self.types.strip_nullish(obj_ty).0;
+        self.box_own_methods(stripped);
         let pair = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
             .dictionary(stripped)
             .or_else(|| {
-                (stripped == self.types.named(self.ctx, "DataView"))
+                (stripped == Ty::DYNAMIC || stripped == self.types.named(self.ctx, "DataView"))
                     .then_some((Ty::STRING, Ty::DYNAMIC))
             });
         Ok(pair.map_or(Ty::OPEN, |(k, v)| {
@@ -804,7 +674,8 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     /// `Object.fromEntries(entries)`: a `Record<string, V>` for an array of `[key, V]` pairs.
-    /// Its keys are arbitrary, so it stores a dynamic value as a property does.
+    /// Its keys are arbitrary, so it stores a dynamic value as a property does. `runtime.ts`
+    /// reads the entries of a dynamic iterable or a tuple into a dynamic object.
     pub(super) fn eval_from_entries(
         &mut self,
         s: &mut EvalState<'h>,
@@ -816,6 +687,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::BOTTOM);
         }
         let stripped = self.types.strip_nullish(ent_ty).0;
+        // A tuple's entries may differ in type.
+        if stripped == Ty::DYNAMIC || matches!(self.types.kind(stripped), TyKind::Tuple(_)) {
+            self.record_coercion(s.inst, entries, ent_ty, Ty::DYNAMIC);
+            self.demand_runtime(s.inst, Runtime::FromEntries)?;
+            return Ok(Ty::DYNAMIC);
+        }
         if let TyKind::Array(inner) = self.types.kind(stripped)
             && let TyKind::Tuple(span) = self.types.kind(inner)
             && let [_, val] = self.types.ty_slice(span)
@@ -829,6 +706,23 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(Ty::OPEN)
     }
 
+    /// `Object.groupBy(items, callback)`, which `runtime.ts` runs on dynamic values: the groups
+    /// object has no prototype, and the keys the callback returns become property keys.
+    pub(super) fn eval_object_group_by(
+        &mut self,
+        s: &mut EvalState<'h>,
+        items: &'h Expr,
+        callback: &'h Expr,
+    ) -> Result<Ty> {
+        for operand in [items, callback] {
+            if self.eval_coerced(s, operand, Ty::DYNAMIC)? == Ty::BOTTOM {
+                return Ok(Ty::BOTTOM);
+            }
+        }
+        self.demand_runtime(s.inst, Runtime::GroupBy)?;
+        Ok(Ty::DYNAMIC)
+    }
+
     /// `key in object` and `Object.hasOwn(object, key)` observe whether a built-in function is
     /// installed on what `object` reaches, so they read the name as a property read does.
     pub(super) fn eval_presence(
@@ -840,9 +734,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let object = self.eval_expr(s, object)?;
         self.reach_homes(object);
         let key_ty = self.eval_expr(s, key)?;
-        if self.may_invoke_to_primitive(key_ty) {
-            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
-        }
+        self.convert_to_primitive(s.inst, key_ty)?;
         self.read_key(s.inst, key, key_ty);
         Ok(Ty::BOOLEAN)
     }
@@ -855,12 +747,22 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Ty> {
         if let Some((object, key)) = hir_compat::member(target) {
             let obj_ty = self.eval_expr(s, object)?;
+            // A dynamic receiver may be a frozen built-in prototype, whose delete throws only if
+            // the member is present.
+            if let hir_compat::MemberKey::Named(name, _) = key
+                && obj_ty == Ty::DYNAMIC
+            {
+                self.read_builtins(s.inst, |builtin| builtin.named(name));
+            }
             if let hir_compat::MemberKey::Computed(index, _) = key {
                 let idx_ty = self.eval_expr(s, index)?;
-                if self.may_invoke_to_primitive(idx_ty) {
-                    self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                self.convert_to_primitive(s.inst, idx_ty)?;
+                if obj_ty == Ty::DYNAMIC {
+                    self.read_key(s.inst, index, idx_ty);
                 }
-                let sym_iter = match index {
+                // Deleting a user object's own `Symbol.iterator` exposes the inherited one, which
+                // only the iterator protocol of `runtime.ts` follows.
+                let iterator_key = match index {
                     Expr::WellKnownSymbol(name) => *name == "iterator",
                     _ => self.types.alternatives(&idx_ty).iter().any(|&a| {
                         matches!(
@@ -869,27 +771,23 @@ impl<'h, 'a> Solver<'h, 'a> {
                         )
                     }),
                 };
-                if !self.reads_enumerable_keys(s.inst)
-                    && self.target_may_affect_iterators(s.inst, obj_ty)
-                    && sym_iter
-                {
-                    self.mark_mutates_iterator()?;
+                if !self.reads_enumerable_keys(s.inst) && iterator_key {
+                    self.mark_guest_hooks();
                 }
             }
+            // A delete from an error removes an own property of its dynamic view.
             if self.types.alternatives(&obj_ty).iter().any(|&a| {
                 matches!(
                     self.types.kind(a),
                     TyKind::ClassConstructor(_) | TyKind::ClassInst(_)
-                )
+                ) || self.native_error(a)
             }) {
                 self.make_dynamic(obj_ty);
             }
             if obj_ty == Ty::DYNAMIC && !self.reads_enumerable_keys(s.inst) {
-                self.mark_mutates_dynamic();
+                self.facts.mutates_dynamic = true;
             }
-            if self.type_may_be_array(obj_ty) {
-                self.mark_sparse_writes();
-            }
+            self.note_element_write(obj_ty);
         } else {
             self.eval_children(s, expr, None)?;
         }
@@ -904,7 +802,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         op: perry_mir::Intrinsic,
         inputs: impl Iterator<Item = builtins::IntrinsicInput<'h>>,
     ) -> Result<()> {
-        if op == perry_mir::Intrinsic::JsonDefineProperty {
+        if matches!(
+            op,
+            perry_mir::Intrinsic::JsonDefineProperty
+                | perry_mir::Intrinsic::JsonReflectDefineProperty
+        ) {
             let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
             self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
         }
@@ -915,17 +817,19 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Dynamic(Some(operand)) => {
                     operands.push((operand, self.eval_coerced(s, operand, Ty::DYNAMIC)?));
                 }
-                Number(e) | Length(Some(e)) | CoerceNumber(e) | Display(e) | Required(e, ..) => {
+                // ToNumber and ToString call an object's methods through ToPrimitive.
+                Number(e)
+                | Length(Some(e))
+                | CoerceNumber(e)
+                | Display(e)
+                | ErrorMessage(Some(e)) => {
                     let ty = self.eval_expr(s, e)?;
-                    if matches!(
-                        input,
-                        Number(_) | Length(Some(_)) | CoerceNumber(_) | Display(_)
-                    ) && self.may_invoke_to_primitive(ty)
-                    {
-                        self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
-                    }
+                    self.convert_to_primitive(s.inst, ty)?;
                 }
-                Literal(_) | Dynamic(None) | Length(None) => {}
+                Required(e, ..) => {
+                    self.eval_expr(s, e)?;
+                }
+                Literal(_) | Dynamic(None) | Length(None) | ErrorMessage(None) => {}
             }
         }
         self.observe_reflectively(s.inst, op, Some(&operands))
@@ -944,8 +848,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         if receiver == Ty::DYNAMIC {
             self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
             if !self.reads_enumerable_keys(s.inst) {
-                self.mark_mutates_dynamic();
+                self.facts.mutates_dynamic = true;
             }
+        }
+        if property == "length" {
+            self.note_element_write(receiver);
         }
         let is_class_ctor = self
             .types
@@ -959,9 +866,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.make_dynamic(receiver);
             self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
         }
+        let mut previous = Ty::NUMBER;
         if let Some(class) = self.resolve_class_inst(s.inst, receiver, byte_offset)? {
             if let Some(loc) = self.class_field_loc(class, property) {
                 let field_ty = self.read_loc(loc, s.inst);
+                previous = field_ty;
                 if self.may_invoke_to_primitive(field_ty) {
                     self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
                 }
@@ -978,17 +887,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.record_site(s.inst, expr, SiteResolution::UpdateMember { get, set });
                 }
             }
-        } else if receiver != Ty::DYNAMIC
-            && self.object_props_of(receiver).is_none_or(|props| {
-                props
-                    .iter()
-                    .find(|p| self.types.name_str(p.name) == property)
-                    .is_none_or(|p| self.may_invoke_to_primitive(p.ty))
-            })
-        {
-            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+        } else if receiver != Ty::DYNAMIC {
+            let field = (self
+                .object_props_of(receiver)
+                .unwrap_or_default()
+                .into_iter())
+            .find(|p| self.types.name_str(p.name) == property);
+            match field {
+                Some(field) if !self.may_invoke_to_primitive(field.ty) => previous = field.ty,
+                _ => self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?,
+            }
         }
-        Ok(Ty::NUMBER)
+        Ok(self.updated(previous))
     }
     pub(super) fn class_field_loc(&self, cinst_id: ClassInstId, property: &str) -> Option<LocId> {
         let cinst = &self.class_insts[cinst_id];
@@ -1065,6 +975,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if stripped == Ty::DYNAMIC {
                     is_dynamic = true;
                     continue;
+                }
+                // Lowering boxes a spread source, and a boxed error is its dynamic view.
+                if self.native_error(stripped) {
+                    self.make_dynamic(stripped);
                 }
                 for sp in self.object_props_of(stripped).into_iter().flatten() {
                     if let Some(ex) = props.iter_mut().find(|p| p.name == sp.name) {

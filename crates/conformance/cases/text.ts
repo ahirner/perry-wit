@@ -143,3 +143,10 @@ console.log(clonedPattern.source, clonedPattern.flags, clonedPattern === globalP
     clonedPattern.test("Aa"), clonedPattern.lastIndex, globalPattern.lastIndex);
 console.log(clonedPattern.exec("Aa") === null, clonedPattern.lastIndex);
 console.log(RegExp(globalPattern) === globalPattern, new RegExp(globalPattern) === globalPattern);
+
+// A program whose errors become dynamic only through an `any` binding, a spread or `stack` reads
+// them through their dynamic views.
+const rangeFailure: any = new RangeError("range");
+const plainFailure = new Error("plain");
+console.log(rangeFailure.code, String(rangeFailure.stack).split("\n")[0],
+    JSON.stringify({ ...plainFailure }), plainFailure.stack?.split("\n")[0]);

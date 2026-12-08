@@ -49,10 +49,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             element.is_some_and(|ty| ty.deref(ctx).is::<JsonType>() && a.deref(ctx).element() != ty)
         });
         if val_ty.deref(ctx).is::<JsonType>()
+            || val_ty.deref(ctx).is::<BytesType>()
             || self.shapes.iterable_record(ctx, val_ty)
             || convert
-            || (self.shapes.specialization.mutates_iterator
-                && perry_mir::typed::<ArrayType>(ctx, val_ty).is_some())
         {
             let val = self.defined(ctx, val)?;
             let input = self.iterable_input(ctx, val)?;
@@ -84,6 +83,30 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.emit_value(ConcatOp::from_sources(ctx, operands), ctx))
     }
 
+    /// `value` as an array of `element`: an array whose element cannot widen to it is copied,
+    /// each element converted.
+    pub(super) fn array_of(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        element: TypeHandle,
+    ) -> Result<Value> {
+        let ty = value.get_type(ctx);
+        let target = ArrayType::get(ctx, element).into();
+        if perry_mir::typed::<ArrayType>(ctx, ty)
+            .is_some_and(|array| array.deref(ctx).element() != element)
+            && !perry_mir::can_widen(ctx, ty, target)
+        {
+            use crate::lower::control_flow::Input;
+            let holes = self.preserve_holes(ctx);
+            self.collect_items(ctx, Input::Array(value, holes), |b, ctx, item, _, _| {
+                b.fit(ctx, item, element).map(ArrayOutput::Item)
+            })
+        } else {
+            self.fit(ctx, value, target)
+        }
+    }
+
     fn concat_segment(
         &mut self,
         ctx: &mut Context,
@@ -93,7 +116,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         let ty = value.get_type(ctx);
         let target = ArrayType::get(ctx, element).into();
         if ty.deref(ctx).is::<ArrayType>() {
-            self.fit(ctx, value, target)
+            // `concat` copies the elements of an array argument.
+            self.array_of(ctx, value, element)
         } else if present_type(ctx, ty).deref(ctx).is::<ArrayType>() {
             // An absent array argument, such as a spread hole, is appended as one element.
             let states = absence(ctx, element);
@@ -242,6 +266,17 @@ impl<'s> FunctionBuilder<'s, '_> {
             let value = b.require_number(ctx, item)?;
             Ok(b.intrinsic(ctx, op, vec![previous, value]))
         })
+    }
+
+    /// `Math.hypot(...values)`, which the runtime sums once it has every number.
+    pub(super) fn math_hypot(&mut self, ctx: &mut Context, values: &'s [Expr]) -> Result<Value> {
+        let numbers = ArrayType::get(ctx, FP64Type::get(ctx).into()).into();
+        let array = self.array_literal(ctx, &[], Some(numbers))?;
+        for value in values {
+            let number = self.number_operand(ctx, value)?;
+            self.emit(ArrayPushOp::new(ctx, array, number), ctx);
+        }
+        Ok(self.intrinsic(ctx, Intrinsic::MathHypot, vec![array]))
     }
 
     pub(super) fn fold_arguments(

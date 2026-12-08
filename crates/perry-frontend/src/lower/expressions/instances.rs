@@ -2,6 +2,7 @@
 use super::*;
 use crate::engine::solve::{SiteEntry, SiteResolution};
 use crate::engine::types::Ty;
+use crate::lower::classes::Heritage;
 use crate::source::constructors;
 
 impl<'s> FunctionBuilder<'s, '_> {
@@ -139,9 +140,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         if let Some((object, key, value)) = hir_compat::member_assignment(expr) {
             if matches!(site, Some(DynamicMember(_))) {
-                let receiver = self.defined_operand(ctx, object)?;
+                let (receiver, private) = self.assigned_receiver(ctx, object)?;
                 let key = self.member_key(ctx, key)?;
                 let value = self.dynamic_operand(ctx, value)?;
+                self.private_write(ctx, receiver, private)?;
                 return self
                     .dynamic_property(ctx, receiver, key, Some(value))
                     .map(Some);
@@ -163,15 +165,57 @@ impl<'s> FunctionBuilder<'s, '_> {
                 prefix,
                 ..
             } => self.property_update(ctx, object, property, op, *prefix, (get, set))?,
+            Expr::IndexUpdate {
+                object,
+                index,
+                op,
+                prefix,
+                ..
+            } => {
+                let dynamic = matches!(site, Some(DynamicMember(_)));
+                self.index_update(ctx, (object, index, dynamic), op, *prefix)?
+            }
             Expr::StringCoerce(object) | Expr::TemplateStringCoerce(object)
                 if let Some(id) = get =>
             {
                 let object = self.expression(ctx, object)?;
                 Member::Accessor(self.defined(ctx, object)?, id).read(self, ctx)?
             }
+            // Each evaluation of a class definition creates its class object, as the solver types.
+            Expr::ClassIsFirstEvaluation { value, .. } => {
+                self.discard_function_operand(ctx, value)?;
+                self.boolean(ctx, false)
+            }
             _ => return self.source_operand(ctx, expr, expected, required),
         };
         Ok(Some(value))
+    }
+
+    /// The new array `array` as its storage `storage` holds it: a built-in creates the array
+    /// with the elements it produces, and code that writes others into it reads a copy whose
+    /// element type also takes those. A storage that may be absent holds the present array.
+    fn stored_array(
+        &mut self,
+        ctx: &mut Context,
+        array: Value,
+        storage: TypeHandle,
+    ) -> Result<Value> {
+        let produced = array.get_type(ctx);
+        let storage = present_type(ctx, storage);
+        let Some(element) = perry_mir::typed::<ArrayType>(ctx, storage) else {
+            return Ok(array);
+        };
+        if produced == storage || !produced.deref(ctx).is::<ArrayType>() {
+            return Ok(array);
+        }
+        let element = element.deref(ctx).element();
+        use crate::lower::control_flow::{ArrayOutput, Holes, Input};
+        // A built-in's array has no holes.
+        self.collect_items(
+            ctx,
+            Input::Array(array, Holes::Dense),
+            |b, ctx, item, _, _| b.fit(ctx, item, element).map(ArrayOutput::Item),
+        )
     }
 
     fn solved_value(
@@ -225,23 +269,44 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let class = if let Fresh {
                     parent,
                     captures,
-                    simple,
+                    statics,
                 } = op
                 {
-                    ensure_unsupported!(
-                        simple,
-                        "evaluated class definition requires a class environment"
-                    );
-                    let parent = parent.map(|p| self.dynamic_operand(ctx, p)).transpose()?;
+                    // HIR evaluates a parent expression; a parent class declaration is static.
+                    let parent = match (parent, source.parent) {
+                        (Some(parent), _) => Some(self.heritage(ctx, parent)?),
+                        (None, Some(id)) => {
+                            let parent = &self.shapes.specialization.bodies.classes[id];
+                            Some(Heritage::Class(self.class_object(ctx, parent)?))
+                        }
+                        (None, None) => None,
+                    };
                     let env = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
                     self.write_class_captures(ctx, env, captures)?;
-                    self.new_class(ctx, source, env, parent)?
+                    // The definition reads the variables of the defining function from this
+                    // evaluation's class environment.
+                    let own = crate::source::ClassId(source.declaration.id);
+                    let outer = self.frame.class_environment.replace((own, env));
+                    // The steps compute the keys of computed fields, which this evaluation's
+                    // class environment keeps.
+                    for step in statics.definition_steps {
+                        match step {
+                            Expr::StaticFieldSet { field_name, .. } => {
+                                self.class_slot(ctx, env, field_name, step)?;
+                            }
+                            step => self.effect(ctx, step)?,
+                        }
+                    }
+                    let class = self.new_class(ctx, source, env, parent)?;
+                    self.initialize_statics(ctx, source, class, env, statics)?;
+                    self.frame.class_environment = outer;
+                    class
                 } else {
                     self.class_object(ctx, source)?
                 };
-                if let Parent(parent_expr) = op {
-                    let parent = self.dynamic_operand(ctx, parent_expr)?;
-                    self.inherit_class(ctx, class, parent);
+                if let Parent(parent) = op {
+                    let heritage = self.heritage(ctx, parent)?;
+                    self.inherit(ctx, class, heritage)?;
                     return Ok(None);
                 }
                 let home = if matches!(op, Home(false) | Member(_, _, false, _)) {
@@ -259,6 +324,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 home
             }
             (Environment(value), _) => self.closure_value(ctx, value, expected)?,
+            (Bytes(runtime), _) => self.bytes_from(ctx, expr, runtime)?,
             (Boxed { arm, identity, env }, _) => {
                 let module_function = matches!(expr, Expr::FuncRef(_))
                     || matches!(
@@ -282,7 +348,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                     }
                     _ => self.shapes.resolved_binding(ty)?.carrier,
                 };
-                return self.source_operand(ctx, expr, Some(ty), required);
+                let value = self.source_operand(ctx, expr, Some(ty), required)?;
+                return match value {
+                    Some(array) if matches!(site, TypedArray(_)) => {
+                        self.stored_array(ctx, array, ty).map(Some)
+                    }
+                    other => Ok(other),
+                };
             }
             (Call(_), Expr::NewDynamic { callee, args, .. }) => {
                 let callee = self.dynamic_operand(ctx, callee)?;
@@ -314,7 +386,18 @@ impl<'s> FunctionBuilder<'s, '_> {
             ) => self.new_promise(ctx, value_loc, executor, args)?,
             (ReadFile { text }, Expr::Call { args, .. }) => self.read_file(ctx, args, text)?,
             (CollectionNew(ty), _) => {
-                let ty = self.shapes.resolved_binding(ty)?.carrier;
+                // A `Map` or `Set` constructed without type arguments or entries takes the layout
+                // wanted where it is written, as TypeScript infers its type arguments from there.
+                let wanted = crate::source::constructors::collection(expr)
+                    .filter(|new| new.types.is_empty() && new.init.is_none())
+                    .and_then(|new| {
+                        expected
+                            .filter(|&ty| self.shapes.boxed_collection(ctx, ty, new.kind).is_some())
+                    });
+                let ty = match wanted {
+                    Some(ty) => ty,
+                    None => self.shapes.resolved_binding(ty)?.carrier,
+                };
                 return self.source_operand(ctx, expr, Some(ty), required);
             }
             (PromiseReaction { helper, .. }, Expr::Call { callee, args, .. })
@@ -372,7 +455,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             ) => {
                 return self.builtin_call(ctx, receiver, selected, Some(method), args, None);
             }
-            (Static(method), Expr::Call { args, .. }) => self.static_call(ctx, method, args)?,
+            (Static(method), Expr::Call { args, .. }) => {
+                self.static_call(ctx, method, args, expected)?
+            }
             (UsingCheck, _) if !required => return Ok(None),
             (ResourceCall(id), _) => {
                 let (args, _) = hir_compat::call_arguments(expr)
@@ -421,9 +506,36 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return self.instance_operand(ctx, operand, expected, required);
             }
             (Local(id), _) => self.load_local(ctx, id)?,
-            (FoldBool(value), Expr::ArrayIsArray(operand)) => {
+            (
+                FoldBool(value),
+                Expr::ArrayIsArray(operand)
+                | Expr::PrivateBrandCheck {
+                    object: operand, ..
+                },
+            ) => {
                 self.discard_function_operand(ctx, operand)?;
                 self.boolean(ctx, value)
+            }
+            (
+                PrivateSlot,
+                Expr::PrivateBrandCheck {
+                    object,
+                    class_id,
+                    field_name,
+                    ..
+                },
+            ) => {
+                let record = self.expression(ctx, object)?;
+                let key = perry_hir::private_names::private_value_key(*class_id, field_name);
+                let present = FieldPresentOp::new(ctx, record, key).to_diag(ctx)?;
+                self.emit_value(present, ctx)
+            }
+            (IsClass(id), Expr::PrivateBrandCheck { object, .. }) => {
+                let value = self.dynamic_operand(ctx, object)?;
+                let source = (self.shapes.specialization.bodies.classes.get(id))
+                    .ok_or_else(|| internal!("missing class of a static private name"))?;
+                let class = self.class_object(ctx, source)?;
+                self.intrinsic(ctx, Intrinsic::JsonStrictEqual, vec![value, class])
             }
             (FoldBool(value), Expr::Compare { left, right, .. }) => {
                 self.discard_function_operand(ctx, left)?;

@@ -38,6 +38,7 @@ macro_rules! method_catalog {
                 ArrayReduce "reduce" -> Reduced Always Method callback(Fold) [callback, initial:optional] => value(array_reduce(callback, initial, Direction::Forward)), "requires a callback and optional initial value";
                 ArrayReduceRight "reduceRight" -> Reduced Always Method callback(Fold) [callback, initial:optional] => value(array_reduce(callback, initial, Direction::Reverse)), "requires a callback and optional initial value";
                 ArrayJoin "join" -> [String] Always Method [separator:optional] => value(array_join(separator)), "accepts at most one separator";
+                ArrayToString "toString" -> [String] Always Method [] => value(array_join(None)), "takes no arguments";
                 ArraySplice "splice" -> Receiver Always Method [args:rest] => value(array_splice(args)), "accepts bounds and replacement values";
                 ArraySlice "slice" -> Receiver Always Method [start:optional, end:optional] => value(array_slice(start, end)), "accepts at most two bounds";
                 ArrayReverse "reverse" -> Receiver Always Method [] => value(array_reverse(Mutation::InPlace)), "takes no arguments";
@@ -192,7 +193,9 @@ macro_rules! method_catalog {
                 SuppressedPrior "suppressed" Upstream Property [] => intrinsic(SuppressedPrior), "takes no arguments";
                 ExceptionCause "cause" Upstream Property [] => intrinsic(ExceptionCause), "takes no arguments";
                 ExceptionName "name" Upstream Property [] => intrinsic(ExceptionName), "takes no arguments";
-                ExceptionMessage "message" -> [String] Upstream Property [] => value(exception_message()), "takes no arguments";
+                ExceptionMessage "message" Upstream Property [] => intrinsic(ExceptionMessage), "takes no arguments";
+                ExceptionStack "stack" Upstream Property [] => intrinsic(ExceptionStack), "takes no arguments";
+                ExceptionToString "toString" -> [String] Upstream Method [] => value(error_to_string()), "takes no arguments";
             }
             Receiver::Value(Kind::Number | Kind::BigInt), "method" {
                 NumberToString "toString" -> [String] Arguments Method [radix:optional] => optional(number_to_string(radix)), "accepts at most one radix";

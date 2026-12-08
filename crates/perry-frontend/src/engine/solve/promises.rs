@@ -16,14 +16,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             Reject => Ty::NEVER,
             Combine(combinator) => {
                 let source = self.resolve_cell_read(s.inst, first);
-                self.subscriptions.read(s.inst, Fact::MutatesIterator);
                 let element = match args {
-                    [Expr::Array(items, _)] if items.is_empty() && !self.facts.mutates_iterator => {
-                        Ty::VOID
-                    }
-                    [Expr::Array(items, _)] if items.is_empty() => Ty::DYNAMIC,
+                    [Expr::Array(items, _)] if items.is_empty() => Ty::VOID,
                     [_] if source == Ty::BOTTOM => return Ok(Ty::BOTTOM),
-                    [_] => self.iterated_element_of(s.inst, source).unwrap_or(Ty::OPEN),
+                    [_] => self
+                        .iterated_element_of(s.inst, source)?
+                        .unwrap_or(Ty::OPEN),
                     _ => Ty::OPEN,
                 };
                 let value = self.awaited_type(s.inst, element);
@@ -415,5 +413,32 @@ impl<'h, 'a> Solver<'h, 'a> {
             },
         );
         Ok(Ty::VOID)
+    }
+
+    pub(super) fn awaited_type(&mut self, inst: InstanceId, ty: Ty) -> Ty {
+        match self.types.kind(ty) {
+            TyKind::Promise(value) => self.awaited_type(inst, value),
+            TyKind::Cell {
+                loc,
+                kind: CellKind::Promise,
+            } => {
+                let value = self.read_loc(loc, inst);
+                self.awaited_type(inst, value)
+            }
+            TyKind::Union(_) => self
+                .try_map_children(ty, |solver, child| {
+                    let value = solver.awaited_type(inst, child);
+                    (value != Ty::BOTTOM).then_some(value).ok_or(())
+                })
+                .unwrap_or(Ty::BOTTOM),
+            _ => ty,
+        }
+    }
+
+    pub(super) fn constrain_promise_loc(&mut self, loc: LocId, expected: Ty) {
+        if self.types.is_open(expected) {
+            return;
+        }
+        self.facts.declare(loc, expected);
     }
 }

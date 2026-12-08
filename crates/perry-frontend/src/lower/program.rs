@@ -209,6 +209,9 @@ pub(crate) fn build_module<'r>(
     let mut functions = HashMap::new();
     let mut command = None;
     let module = ModuleOp::new(ctx, identifier(&module_name(&declarations.name))?);
+    if specialization.error_views {
+        perry_mir::mark_error_views(ctx, module.get_operation());
+    }
     let decls = decls.with_classes(
         ctx,
         bodies
@@ -415,10 +418,8 @@ pub(crate) fn build_module<'r>(
             if hir_compat::is_import_initializer(callee))
     });
     let entries = statements || exports.iter().any(|witness| witness.target.is_some());
-    let has_init = (entries
-        && (specialization.builtin_arms().next().is_some()
-            || specialization.uses_global_this
-            || specialization.reads_to_string_tag))
+    let installs = specialization.initializes_builtins() || specialization.installs_function_meta();
+    let has_init = (entries && installs)
         || !specialization.resources.is_empty()
         || !bodies.static_fields.is_empty()
         || statements;

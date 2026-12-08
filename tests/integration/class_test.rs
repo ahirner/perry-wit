@@ -34,6 +34,19 @@ export function run(): number {
 }
 "#,
         &[("run", &[], 42.0)],
+    )?;
+    // A class declared in a function is a new class per call, which inherits from its parent.
+    // The program has no top-level statements, so reading `name` alone runs the initializer.
+    assert_numbers(
+        r#"
+class Base { n: number; constructor(n: number) { this.n = n; } read() { return this.n; } }
+function local(k: number) { class Local extends Base { read() { return super.read() + k; } } return Local; }
+export function run(): number {
+    const Made = local(2);
+    return new Made(30).read() + new (local(4))(4).read() + Made.name.length - (Made === local(2) ? 100 : 0);
+}
+"#,
+        &[("run", &[], 45.0)],
     )
 }
 

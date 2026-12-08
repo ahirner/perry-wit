@@ -330,6 +330,8 @@ pub(crate) fn contract() -> Contract {
             "reassigned-alias",
             "const a:any[]=[];let alias=a;a.push('s');alias=[2];alias.push(3);console.log(JSON.stringify(a),JSON.stringify(alias));",
         ),
+        // An array that no element reaches holds nothing.
+        ("no-writes", "const a:any[]=[];console.log(a.length);"),
         // Serialization reads the array as a dynamic value, which gives it dynamic storage.
         (
             "no-writes-serialized",
@@ -368,7 +370,6 @@ pub(crate) fn contract() -> Contract {
             "mutable-element-alias",
             "const a:any[]=[];a.push({tags:['ok']});a[0].tags.push(1);",
         ),
-        ("no-writes", "const a:any[]=[];console.log(a.length);"),
     ] {
         let diagnostic = if matches!(
             partition,

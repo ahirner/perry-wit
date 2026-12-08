@@ -22,7 +22,8 @@ pub(crate) use calls::{
     global_receiver, map_group_by, member, member_assignment, runtime_call,
 };
 pub(crate) use classes::{
-    ClassOp, class_op, direct_constructor, private_field, super_arguments, super_method,
+    ClassOp, FreshStatics, StaticInit, class_op, direct_constructor, hidden_field, is_static_block,
+    private_field, super_arguments, super_method,
 };
 pub(crate) use dispose::{dispose_method, is_dispose_symbol, take_dispose_aliases};
 mod locations;
@@ -50,6 +51,51 @@ struct Prepare<'a> {
     analysis: &'a mut crate::source::Analysis,
     error: Option<Diagnostic>,
     generators: bool,
+    /// Whether the statement list visited next is the consequent of a `switch` case, whose
+    /// declarations the whole `switch` block holds.
+    case: bool,
+}
+
+impl Prepare<'_> {
+    /// Perry makes a generator function declaration without captures a module function, which
+    /// has one identity and one `prototype`; each evaluation of the declaration has its own.
+    /// Such a declaration becomes a `let` of a generator function expression at the start of
+    /// its block, where the declaration initializes its binding.
+    fn declare_generators(&mut self, stmts: &mut Vec<ast::Stmt>) {
+        if !stmts.iter().any(|stmt| {
+            matches!(stmt, ast::Stmt::Decl(ast::Decl::Fn(declaration)) if declaration.function.is_generator)
+        }) {
+            return;
+        }
+        let mut rest = Vec::with_capacity(stmts.len());
+        for stmt in std::mem::take(stmts) {
+            match stmt {
+                ast::Stmt::Decl(ast::Decl::Fn(ast::FnDecl {
+                    ident, function, ..
+                })) if function.is_generator => {
+                    let span = function.span;
+                    self.analysis.record_inferred(ident.span);
+                    let init = ast::Expr::Fn(ast::FnExpr {
+                        ident: None,
+                        function,
+                    });
+                    stmts.push(ast::Stmt::Decl(ast::Decl::Var(Box::new(ast::VarDecl {
+                        span,
+                        kind: ast::VarDeclKind::Let,
+                        decls: vec![ast::VarDeclarator {
+                            span,
+                            name: ast::BindingIdent::from(ident).into(),
+                            init: Some(Box::new(init)),
+                            definite: false,
+                        }],
+                        ..Default::default()
+                    }))));
+                }
+                stmt => rest.push(stmt),
+            }
+        }
+        stmts.extend(rest);
+    }
 }
 
 impl VisitMut for Prepare<'_> {
@@ -59,7 +105,11 @@ impl VisitMut for Prepare<'_> {
     }
 
     fn visit_mut_stmts(&mut self, stmts: &mut Vec<ast::Stmt>) {
+        let case = std::mem::take(&mut self.case);
         stmts.visit_mut_children_with(self);
+        if !case {
+            self.declare_generators(stmts);
+        }
         if !stmts
             .iter()
             .any(|stmt| matches!(stmt, ast::Stmt::Decl(ast::Decl::Using(u)) if u.decls.len() > 1))
@@ -85,6 +135,12 @@ impl VisitMut for Prepare<'_> {
                 stmt => stmts.push(stmt),
             }
         }
+    }
+
+    fn visit_mut_switch_case(&mut self, case: &mut ast::SwitchCase) {
+        case.test.visit_mut_with(self);
+        self.case = true;
+        case.cons.visit_mut_with(self);
     }
 
     fn visit_mut_stmt(&mut self, statement: &mut ast::Stmt) {
@@ -137,6 +193,7 @@ pub(crate) fn lower<'s, 'r>(
         analysis: &mut analysis,
         error: None,
         generators: false,
+        case: false,
     };
     ast.visit_mut_with(&mut prepare);
     if let Some(error) = prepare.error {
@@ -282,7 +339,7 @@ function builtin() { return new Set<string>(); }
     }
 
     #[test]
-    fn synchronous_for_of_loops_use_unified_iteration_lowering() {
+    fn typed_array_bindings_reach_perry_for_of() {
         let source = r#"
 function walk<T>(items: T[]) {
     const local: T[] = items, alias = local, literal = [1, 2];
@@ -307,16 +364,7 @@ function walk<T>(items: T[]) {
             })
             .map(|local| lowered.locations.source_text(local.span).unwrap())
             .collect();
-        assert_eq!(
-            adapted,
-            [
-                "for (const x of items) {}",
-                "for (const x of local) {}",
-                "for (const x of alias) {}",
-                "for (const x of literal) {}",
-                "for (const scalar of items) {}",
-            ]
-        );
+        assert_eq!(adapted, ["for (const scalar of items) {}"]);
     }
 }
 
@@ -363,5 +411,29 @@ pub(crate) fn tuple_position(index: &perry_hir::ir::Expr) -> Option<usize> {
         Expr::Number(n) if *n >= 0.0 && n.fract() == 0.0 => Some(*n as usize),
         Expr::Integer(n) => usize::try_from(*n).ok(),
         _ => None,
+    }
+}
+
+/// The source, the mapping function and its `this` value of `Uint8Array.from(source, map,
+/// self)`, whose argument HIR gives as `ArrayFromMapped` when a function is passed.
+pub(crate) fn bytes_from(
+    source: &perry_hir::ir::Expr,
+) -> (
+    &perry_hir::ir::Expr,
+    Option<&perry_hir::ir::Expr>,
+    Option<&perry_hir::ir::Expr>,
+) {
+    use perry_hir::ir::Expr;
+    match source {
+        Expr::ArrayFromMapped {
+            iterable,
+            map_fn,
+            this_arg,
+        } => (
+            iterable,
+            (!matches!(map_fn.as_ref(), Expr::Undefined)).then_some(map_fn.as_ref()),
+            this_arg.as_deref(),
+        ),
+        _ => (source, None, None),
     }
 }

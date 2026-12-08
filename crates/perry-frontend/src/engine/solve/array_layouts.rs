@@ -45,7 +45,9 @@ impl ArrayLayouts {
 }
 
 impl Solver<'_, '_> {
-    pub(super) fn callable_array(
+    /// The storage of the array `expr` creates with elements of type `element`, whose element
+    /// type also takes what code writes into the array.
+    pub(super) fn array_storage(
         &mut self,
         inst: InstanceId,
         expr: &Expr,

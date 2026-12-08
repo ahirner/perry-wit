@@ -18,6 +18,7 @@ world timers {
   export run: async func(x: f64) -> observation;
   export label: async func(name: string) -> string;
   export json-body: async func(text: string) -> string;
+  export json-field: async func(text: string) -> string;
   export count: async func(n: u32) -> u32;
   export pressure: async func(n: u32) -> u32;
   export rotate: async func(n: u32) -> f64;
@@ -47,6 +48,11 @@ export async function jsonBody(text:string) {
   }
   if(view!==text || value.escaped!=='é')throw 2;
   return JSON.stringify(value);
+}
+// A dynamic or undefined result converts to its WIT type after the promise settles.
+export async function jsonField(text:string) {
+  const value=await new Response(text).json();
+  return value.name;
 }
 async function finishAdopt(label:string, fail:boolean) {
   await setTimeout(1);
@@ -410,6 +416,11 @@ async fn cyclic_values_and_text_survive_multiple_host_suspension_states() -> Res
         store.assert_concurrent_state_empty();
         assert!(store.data().table.is_empty());
     }
+    let json_field = instance.get_typed_func::<(&str,), (String,)>(&mut store, "json-field")?;
+    let (name,) = json_field
+        .call_async(&mut store, (r#"{"name":"é"}"#,))
+        .await?;
+    assert_eq!(name, "é");
     let rotate = instance.get_typed_func::<(u32,), (f64,)>(&mut store, "rotate")?;
     for n in [0, 1, 2, 11] {
         let (mut a, mut b, mut c) = (1, 2, 3);
@@ -423,6 +434,7 @@ async fn cyclic_values_and_text_survive_multiple_host_suspension_states() -> Res
         store.assert_concurrent_state_empty();
         assert!(store.data().table.is_empty());
     }
+    assert!(json_field.call_async(&mut store, ("{}",)).await.is_err());
     Ok(())
 }
 

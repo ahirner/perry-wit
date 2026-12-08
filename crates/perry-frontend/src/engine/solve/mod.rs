@@ -5,6 +5,7 @@ mod array_layouts;
 mod arrays;
 mod callbacks;
 mod calls;
+mod classes;
 mod compare;
 mod escape;
 mod eval;
@@ -12,6 +13,7 @@ mod expr;
 mod facts;
 mod instances;
 mod ir;
+mod member_writes;
 mod members;
 mod methods;
 mod promises;
@@ -19,7 +21,8 @@ mod runtime;
 mod writes;
 use super::BitSet;
 use super::boundary::{
-    BuiltinKey, GenericOwner, Home, Homes, LocalFlags, ModuleIndex, TemplateKind,
+    Builtin, BuiltinKey, GenericOwner, Home, Homes, LocalFlags, ModuleIndex, TemplateKind,
+    global_parent,
 };
 use super::builtins::{self, MethodResultArgs};
 use super::types::{
@@ -42,7 +45,7 @@ use perry_hir::{
 };
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
-pub(crate) use runtime::{Runtime, Runtimes};
+pub(crate) use runtime::{Runtime, RuntimeDemand, Runtimes};
 use std::collections::HashMap;
 pub(crate) use writes::WriteEffects;
 
@@ -67,6 +70,19 @@ struct ResultContract<'h> {
     inst: InstanceId,
     expected: Ty,
     param_name: &'h str,
+}
+
+/// What a reader observes of the built-in members it reads, from least to most.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum BuiltinRead {
+    /// Whether a member is installed, and its attributes: a write looks a key up along the
+    /// prototype chain, where a frozen member makes it throw, and a key test or a deletion shows
+    /// whether one is installed. Such a member is installed without its value.
+    Presence,
+    /// The value of a member under a key the reader does not name.
+    Wildcard,
+    /// The value of a member under a key the reader names, so calls through the reader reach it.
+    Exact,
 }
 
 #[derive(Clone, Copy)]
@@ -215,6 +231,9 @@ pub(crate) fn solve<'h, 'r: 'h>(
         }
         solver.run_worklist()?;
     }
+    while solver.settle_empty_arrays() {
+        solver.run_worklist()?;
+    }
     solver.verify_fixed_point()?;
     solver.verify_contracts()?;
     let exports = solver.boundary_adapters(exports);
@@ -254,19 +273,22 @@ struct Solver<'h, 'a> {
 
     dict_reads: BitSet,
     /// For each built-in function, and for each static method template, the first instance that
-    /// reads its name from a dynamic value.
-    builtin_readers: Vec<Option<(InstanceId, bool)>>,
-    static_readers: IdxVec<TemplateId, Option<InstanceId>>,
+    /// reads its name from a dynamic value, with the most it observes.
+    builtin_readers: Vec<Option<(InstanceId, BuiltinRead)>>,
+    static_readers: IdxVec<TemplateId, Option<(InstanceId, BuiltinRead)>>,
     class_insts: IdxVec<ClassInstId, ClassInst>,
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
     type_bindings: IdxVec<InstanceId, Box<[TypeScope]>>,
     result_contracts: std::collections::BTreeSet<ResultContract<'h>>,
     next_func_id: u32,
     sparse_writes: bool,
+    /// Whether a write through a dynamic value can add an element or set a length, which leaves
+    /// holes in a compiled array that dynamic code reaches ([Facts::dynamic_arrays]).
+    dynamic_element_writes: bool,
     /// The runtime functions' instances, once requested.
     runtime: Runtimes<InstanceId>,
     /// Per-instance bitmask of demanded `Runtime` functions (bit `1 << func as u8`).
-    runtime_demand: IdxVec<InstanceId, u16>,
+    runtime_demand: IdxVec<InstanceId, RuntimeDemand>,
     /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
     places_dynamic: bool,
 }
@@ -378,6 +400,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             result_contracts: Default::default(),
             next_func_id: index.max_func_id.saturating_add(1),
             sparse_writes: false,
+            dynamic_element_writes: false,
             runtime: Runtimes::default(),
             runtime_demand: IdxVec::default(),
             places_dynamic: false,
@@ -566,10 +589,20 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let mut builtin_by_reader = self.instances.filled(Vec::new());
         for (template, reader) in self.index.builtins().zip(&self.builtin_readers) {
-            if let Some((reader, true)) = *reader
+            if let Some((reader, BuiltinRead::Exact)) = *reader
                 && let Some(arm) = self.boxed_templates[template]
             {
                 builtin_by_reader[reader].push(self.boxed[arm].target);
+            }
+        }
+        // A live constructor links its parent constructor as its prototype.
+        for arm in self.boxed.iter() {
+            if let TemplateKind::Builtin(builtin) = self.index.view(arm.identity.template).kind
+                && let Some(name) = builtin.parent()
+                && let Some(parent) = self.index.global_builtin(name)
+                && let Some(parent) = self.boxed_templates[parent]
+            {
+                builtin_by_reader[arm.target].push(self.boxed[parent].target);
             }
         }
         for (caller, &mask) in self.runtime_demand.iter_enumerated() {
@@ -646,16 +679,37 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             self.activate_builtins()?;
-            for reader in self.subscriptions.affected(&self.facts.dirty) {
-                if !self.inst_superseded.contains(reader.index())
-                    && self.queued.insert(reader.index())
-                {
-                    self.worklist.push(reader);
-                }
-            }
-            self.facts.dirty.iter_mut().for_each(BitSet::make_empty);
+            self.enqueue_affected();
         }
         Ok(())
+    }
+
+    /// Queue the instances that read a fact that changed.
+    fn enqueue_affected(&mut self) {
+        for reader in self.subscriptions.affected(&self.facts.dirty) {
+            if !self.inst_superseded.contains(reader.index()) && self.queued.insert(reader.index())
+            {
+                self.worklist.push(reader);
+            }
+        }
+        self.facts.dirty.iter_mut().for_each(BitSet::make_empty);
+    }
+
+    /// An array that no element reached at the fixed point holds nothing: its element becomes
+    /// `never`, which code reading it then settles on. Whether it changed any array.
+    fn settle_empty_arrays(&mut self) -> bool {
+        let empty: Vec<LocId> = (self.types.ids())
+            .filter_map(|ty| match self.types.kind(ty) {
+                TyKind::Cell { loc, kind } if kind.is_array() => Some(loc),
+                _ => None,
+            })
+            .filter(|&loc| self.facts.resolve(loc).1 == Ty::BOTTOM)
+            .collect();
+        for &loc in &empty {
+            self.write_cell(loc, Ty::NEVER);
+        }
+        self.enqueue_affected();
+        !empty.is_empty()
     }
 
     fn verify_fixed_point(&mut self) -> Result<()> {

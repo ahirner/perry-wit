@@ -13,6 +13,7 @@ use perry_bytes as bytes;
 mod exception;
 mod integers;
 mod json;
+mod math;
 mod number;
 mod random;
 mod weak;

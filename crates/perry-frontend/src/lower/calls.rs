@@ -142,7 +142,11 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let proto = self.intrinsic(ctx, Intrinsic::JsonGetPrototype, vec![this]);
         let instance = self.dispatch_packed(ctx, parent, Some(this), packed, true)?;
-        Ok(self.intrinsic(ctx, Intrinsic::JsonSetPrototype, vec![instance, proto]))
+        Ok(self.intrinsic(
+            ctx,
+            Intrinsic::JsonSuperResult,
+            vec![instance, proto, parent],
+        ))
     }
 
     pub(super) fn invoke_constructor(
@@ -290,6 +294,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                     if matches!(field, crate::engine::EnvironmentField::Receiver(_)) {
                         let receiver = self.capture_field(ctx, value, slot)?;
                         self.frame.this_slot = Some(self.initialized_local(ctx, receiver).slot);
+                        continue;
+                    }
+                    if matches!(field, crate::engine::EnvironmentField::GeneratorProperties) {
+                        self.frame.generator_properties =
+                            Some(self.capture_field(ctx, value, slot)?);
                         continue;
                     }
                     let &crate::engine::EnvironmentField::Capture {
@@ -720,6 +729,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         method: crate::methods::StaticMethod,
         args: &'s [Expr],
+        expected: Option<TypeHandle>,
     ) -> Result<Value> {
         use crate::methods::StaticMethod::*;
         match method {
@@ -743,7 +753,17 @@ impl<'s> FunctionBuilder<'s, '_> {
                     bail_unsupported!("Promise.{name} is not supported yet")
                 };
                 let value = self.expression(ctx, value)?;
-                if matches!(method, Resolve) {
+                // A value resolved where a `Promise<U>` is wanted settles as a `U`.
+                let settled = expected
+                    .and_then(|ty| perry_mir::typed::<PromiseType>(ctx, present_type(ctx, ty)))
+                    .map(|promise| promise.deref(ctx).value())
+                    .filter(|_| {
+                        !(present_type(ctx, value.get_type(ctx)).deref(ctx)).is::<PromiseType>()
+                    });
+                if let (Resolve, Some(settled)) = (method, settled) {
+                    let value = self.fit(ctx, value, settled)?;
+                    Ok(self.emit_value(PromiseResolvedOp::new(ctx, value), ctx))
+                } else if matches!(method, Resolve) {
                     self.as_promise_value(ctx, value)
                 } else {
                     let settled = void_type(ctx);
@@ -774,31 +794,19 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     fn combinator_inputs(&mut self, ctx: &mut Context, inputs: &'s Expr) -> Result<Value> {
         use crate::lower::control_flow::{ArrayOutput, Holes, Input};
-        let mutates = self.shapes.specialization.mutates_iterator;
         let Expr::Array(items, _) = inputs else {
             let array = self.expression(ctx, inputs)?;
             let element = perry_mir::typed::<ArrayType>(ctx, array.get_type(ctx))
                 .map(|a| a.deref(ctx).element());
-            let is_promise =
-                element.is_some_and(|e| present_type(ctx, e).deref(ctx).is::<PromiseType>());
             if !self.shapes.specialization.sparse_arrays
-                && (!mutates || is_promise)
                 && element.is_some_and(|e| e.deref(ctx).is::<PromiseType>())
             {
                 return Ok(array);
             }
-            let (input, target) = if let Some(elem) = element
-                && (!mutates || is_promise)
-            {
+            let (input, target) = if let Some(elem) = element {
                 (Input::Array(array, Holes::Dense), Some(elem))
             } else {
-                let input = self.iterable_input(ctx, array)?;
-                let target = if mutates {
-                    Some(JsonType::get(ctx).into())
-                } else {
-                    None
-                };
-                (input, target)
+                (self.iterable_input(ctx, array)?, None)
             };
             return self.collect_items(ctx, input, |b, ctx, item, _, _| {
                 let item = match target {
@@ -809,9 +817,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             });
         };
         let mut inputs = Vec::with_capacity(items.len());
-        let mut promised = None;
         let mut item_settled = Vec::with_capacity(items.len());
-        let mut has_reject = false;
         for item in items {
             if matches!(
                 self.site(item)?.resolution,
@@ -820,7 +826,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 ))
             ) && let Some(([reason], _)) = hir_compat::call_arguments(item)
             {
-                has_reject = true;
                 inputs.push(CombinatorInput::Reject(self.expression(ctx, reason)?));
             } else {
                 let value = self.expression(ctx, item)?;
@@ -829,11 +834,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     perry_mir::typed::<PromiseType>(ctx, present_type(ctx, ty))
                 {
                     let inner = promise.deref(ctx).value();
-                    if let Some(states) = absence(ctx, ty) {
-                        crate::lower::coerce::admitting(ctx, inner, states)
-                    } else {
-                        promised.get_or_insert(inner);
-                        inner
+                    match absence(ctx, ty) {
+                        Some(states) => crate::lower::coerce::admitting(ctx, inner, states),
+                        None => inner,
                     }
                 } else {
                     ty
@@ -841,22 +844,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 item_settled.push(elem_ty);
                 inputs.push(CombinatorInput::Lowered(value));
             }
-        }
-        if mutates && promised.is_none() && !has_reject {
-            let json: TypeHandle = JsonType::get(ctx).into();
-            let boxed = inputs
-                .into_iter()
-                .map(|input| match input {
-                    CombinatorInput::Lowered(v) => self.box_json(ctx, v),
-                    CombinatorInput::Reject(_) => unreachable!(),
-                })
-                .collect();
-            let array = self.emit_value(ArrayNewOp::new(ctx, json, boxed), ctx);
-            let input = self.iterable_input(ctx, array)?;
-            return self.collect_items(ctx, input, |b, ctx, item, _, _| {
-                let item = b.fit(ctx, item, json)?;
-                Ok(ArrayOutput::Item(b.as_promise_value(ctx, item)?))
-            });
         }
         let settled = if let Some((&first, rest)) = item_settled.split_first() {
             let inner = present_type(ctx, first);

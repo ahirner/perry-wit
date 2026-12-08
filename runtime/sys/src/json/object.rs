@@ -38,15 +38,19 @@ static ARRAY_SHAPE: [u32; 4] = [
 /// A layout shared by several objects; it never changes.
 const SHARED: u32 = 1 << 31;
 /// Layout header: `[count, 0, capacity | SHARED, 0]`, then entries `[meta, key]` where `meta` is
-/// the key's byte length above its attribute byte. The stride traces each entry's key.
+/// the key's byte length above its attribute bits. The stride traces each entry's key.
 const HEADER: usize = 16;
 static LAYOUT_SHAPE: [u32; 3] = [8, 1, 4];
 static POINTERS: [u32; 3] = [4, 1, 0];
-/// Attribute byte bits of a canonical array-index key and of an atom key.
-const INDEX: u32 = 1 << 6;
-const ATOM: u32 = 1 << 7;
+/// Attribute bits of the `member::*` flags an entry stores.
+const ATTRIBUTES: u32 = 0x7f;
+/// Attribute bits of a canonical array-index key and of an atom key.
+const INDEX: u32 = 1 << 7;
+const ATOM: u32 = 1 << 8;
+/// The position of the key length above the attribute bits.
+const LENGTH_SHIFT: u32 = 9;
 /// Key lengths a layout entry records; longer keys compare their bytes.
-const LENGTHS: u32 = 0x00ff_ffff;
+const LENGTHS: u32 = u32::MAX >> LENGTH_SHIFT;
 
 /// Immutable shared nodes: the `ABSENT` node marking an array hole, and the booleans.
 #[repr(C, align(8))]
@@ -163,7 +167,7 @@ impl Name<'static> {
             Self {
                 key,
                 node,
-                meta: key.length() << 8 | atom(node),
+                meta: key.length() << LENGTH_SHIFT | atom(node),
             }
         }
     }
@@ -199,7 +203,7 @@ impl<'a> From<Key<'a>> for Name<'a> {
         Self {
             key,
             node: core::ptr::null_mut(),
-            meta: key.length() << 8,
+            meta: key.length() << LENGTH_SHIFT,
         }
     }
 }
@@ -253,7 +257,7 @@ pub unsafe fn key(object: *mut u8, member: Member) -> *mut u8 {
 /// # Safety
 /// As [key].
 pub unsafe fn attributes(object: *mut u8, member: Member) -> u32 {
-    unsafe { word(pointer(object, LAYOUT), HEADER + 8 * member.0 as usize) & 0x3f }
+    unsafe { word(pointer(object, LAYOUT), HEADER + 8 * member.0 as usize) & ATTRIBUTES }
 }
 
 /// The member's slot: its value, or for an accessor its `MEMBER` getter/setter pair.
@@ -288,7 +292,7 @@ pub unsafe fn find(object: *mut u8, name: Name) -> Option<Member> {
             let stored = pointer(layout, at + 4);
             stored == name.node || {
                 let meta = word(layout, at);
-                meta >> 8 == name.meta >> 8
+                meta >> LENGTH_SHIFT == name.meta >> LENGTH_SHIFT
                     && meta & name.meta & ATOM == 0
                     && name.key.names(stored)
             }
@@ -419,7 +423,7 @@ pub unsafe fn remove(object: *mut u8, member: Member) {
 
 /// The member flags an entry stores of `attributes`; whether a key is a symbol comes from it.
 fn stored(attributes: u32) -> u32 {
-    attributes & 0x3f & !member::SYMBOL_KEY
+    attributes & ATTRIBUTES & !member::SYMBOL_KEY
 }
 
 /// Replace a member's attributes, keeping its key-derived bits.
@@ -435,7 +439,11 @@ unsafe fn set_attributes(object: *mut u8, member: Member, attributes: u32) {
         let at = HEADER + 8 * member.0 as usize;
         let meta = word(layout, at);
         let derived = meta & (INDEX | ATOM | member::SYMBOL_KEY);
-        set_word(layout, at, meta & !0xff | derived | stored(attributes));
+        set_word(
+            layout,
+            at,
+            meta & !(ATTRIBUTES | INDEX | ATOM) | derived | stored(attributes),
+        );
     }
 }
 
@@ -758,7 +766,7 @@ pub unsafe fn literal<const N: usize>(members: [(*mut u8, *mut u8); N]) -> *mut 
     let slots = inline(object);
     unsafe {
         for (i, (key, value)) in members.into_iter().enumerate() {
-            let meta = Key::of(key).length() << 8 | member::ENUMERABLE;
+            let meta = Key::of(key).length() << LENGTH_SHIFT | member::ENUMERABLE;
             set_word(layout, HEADER + 8 * i, meta);
             set_word(layout, HEADER + 8 * i + 4, address(key));
             set_word(slots, 4 * i, address(value));

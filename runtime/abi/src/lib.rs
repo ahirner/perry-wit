@@ -93,7 +93,9 @@ mod tests {
             (InvalidTypedArrayIndex, "Invalid typed array index"),
             (RedefineProperty, "Cannot redefine property: "),
             (BigIntToNumber, "Cannot convert a BigInt value to a number"),
-            (DeleteProperty, "Cannot delete a non-configurable property"),
+            (DeleteProperty, "Cannot delete property"),
+            (AssignReadOnly, "Cannot assign to read only property"),
+            (NotExtensible, " is not extensible"),
             (
                 ArrayAttributes,
                 "An array element or length is a writable data property here: ",

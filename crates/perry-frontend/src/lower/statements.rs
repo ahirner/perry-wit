@@ -610,6 +610,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::FuncRef(_)
             | Expr::Closure { .. }
             | Expr::LocalGet(_)
+            | Expr::StaticFieldGet { .. }
             | Expr::This
             | Expr::ClassRef(_) => Ok(()),
             Expr::PropertyGet {

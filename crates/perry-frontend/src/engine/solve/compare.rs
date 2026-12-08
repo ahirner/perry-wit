@@ -8,6 +8,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         expr: &'h Expr,
         operand: &'h Expr,
     ) -> Result<Ty> {
+        // A function operand can become dynamic in a later pass, which retires the resolution.
+        self.clear_site(s.inst, expr);
         let op_ty = if let Expr::PropertyGet {
             object,
             property,
@@ -51,6 +53,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         expr: &'h Expr,
         value: &'h Expr,
     ) -> Result<Ty> {
+        self.clear_site(s.inst, expr);
         let ty = self.eval_expr(s, value)?;
         Ok(match self.types.is_array_test(self.ctx, ty) {
             Some(known) => {
@@ -71,9 +74,20 @@ impl<'h, 'a> Solver<'h, 'a> {
         binding: Option<&'h Expr>,
     ) -> Result<Ty> {
         let value = self.eval_expr(s, value)?;
+        // A class that a value holds, such as one that a block or a call makes each time it
+        // runs: lowering tests the dynamic value's prototype chain for its `prototype`.
         if let Some(binding) = binding.filter(|binding| hir_compat::global_name(binding).is_none())
         {
-            self.eval_expr(s, binding)?;
+            let holder = self.eval_expr(s, binding)?;
+            self.make_dynamic(holder);
+            self.make_dynamic(value);
+            for &alternative in self.types.alternatives(&value) {
+                if let TyKind::ClassInst(id) = self.types.kind(alternative) {
+                    self.facts
+                        .escape_constructor(self.index, self.class_insts[id].class);
+                }
+            }
+            return Ok(Ty::BOOLEAN);
         }
         // As lowering decides, so that a test selects one branch: no value reaches a test of a
         // value without type, a primitive, `null` and `undefined` are instances of nothing, an
@@ -118,6 +132,91 @@ impl<'h, 'a> Solver<'h, 'a> {
         })
     }
 
+    /// `#name in value` for the private name `name` of the class `class`. An instance of
+    /// `class` or of a subclass holds a private method from the start, and a private field once
+    /// the field's initializer has run, which code can observe unless the constructor only
+    /// assigns its parameters. Only the class itself holds a static private name, and a plain
+    /// object holds none. Where the types leave the test open, lowering tests the field slot of
+    /// an instance, compares the value with the class, or tests the value, made dynamic, for the
+    /// own member. A class that a function defines has new private names on each call, which
+    /// no type tells apart, so there a dynamic value is no receiver.
+    pub(super) fn eval_brand_check(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        value: &'h Expr,
+        (class, name): (perry_hir::ir::ClassId, &str),
+    ) -> Result<Ty> {
+        #[derive(Clone, Copy, PartialEq)]
+        enum Brand {
+            Known(bool),
+            Slot,
+            Dynamic,
+        }
+        self.clear_site(s.inst, expr);
+        let value = self.eval_expr(s, value)?;
+        let id = ClassId(class);
+        let info = (self.index.classes.get(&id))
+            .ok_or_else(|| perry_wit_diagnostics::internal!("private name of an unknown class"))?;
+        let is_static = info
+            .declaration
+            .static_fields
+            .iter()
+            .any(|f| f.name == name)
+            || info.statics.iter().any(|&(member, _)| member == name);
+        let key = perry_hir::private_names::private_value_key(class, name);
+        let late = !info.direct_constructor && info.fields.iter().any(|(f, _)| f.name == key);
+        let per_evaluation = info.per_evaluation;
+        let mut outcomes = Vec::new();
+        for alternative in self.types.alternatives(&value).to_vec() {
+            outcomes.push(match self.types.kind(alternative) {
+                TyKind::ClassConstructor(other) if is_static => Brand::Known(other == id),
+                TyKind::ClassInst(_) if is_static => Brand::Known(false),
+                TyKind::ClassInst(instance) => {
+                    match (self.index.ancestry(self.class_insts[instance].class))
+                        .any(|ancestor| self.index.class(ancestor).declaration.id == class)
+                    {
+                        true if late => Brand::Slot,
+                        declares => Brand::Known(declares),
+                    }
+                }
+                _ if self.types.closed_record(alternative).is_some() => Brand::Known(false),
+                _ => Brand::Dynamic,
+            });
+        }
+        let resolution = match outcomes.split_first() {
+            Some((&Brand::Known(known), rest))
+                if rest.iter().all(|&o| o == Brand::Known(known)) =>
+            {
+                self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
+                return Ok(self.types.boolean_literal(known));
+            }
+            Some((Brand::Slot, [])) => SiteResolution::PrivateSlot,
+            _ if per_evaluation && outcomes.contains(&Brand::Dynamic) => {
+                return Err(Diagnostic::unsupported(format!(
+                    "receiver of private name '{name}' must be an instance of its declaring class known at compile time, since a function defines the class"
+                )));
+            }
+            _ if is_static => {
+                let ctor = self.index.class(id).ctor;
+                let args =
+                    vec![Ty::DYNAMIC; ctor.map_or(0, |tid| self.index.view(tid).params.len())];
+                let class = self.construct_class(id, &args, Vec::new(), 0, Some(s.inst))?;
+                self.class_arm(class)?;
+                let constructor = self.types.class_constructor(id);
+                self.make_dynamic(constructor);
+                self.make_dynamic(value);
+                SiteResolution::IsClass(class)
+            }
+            _ => {
+                self.make_dynamic(value);
+                return Ok(Ty::BOOLEAN);
+            }
+        };
+        self.record_site(s.inst, expr, resolution);
+        Ok(Ty::BOOLEAN)
+    }
+
     pub(super) fn eval_compare(
         &mut self,
         s: &mut EvalState<'h>,
@@ -133,6 +232,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
         }
         self.clear_site(s.inst, expr);
+        // An ordering converts both operands with ToPrimitive, which can call their methods.
+        if matches!(
+            op,
+            CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge
+        ) {
+            self.make_dynamic(l);
+            self.make_dynamic(r);
+        }
         let l = self.literal_type(left).unwrap_or(l);
         let r = self.literal_type(right).unwrap_or(r);
         // An unchecked index read may still produce `undefined`: keep those tests.

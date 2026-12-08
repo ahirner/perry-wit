@@ -32,8 +32,7 @@ fn format_number(number: Number, radix: u32) -> *mut u8 {
         // `std_number_to_string_radix` formats floats in other radixes, so display links none of it.
         Number::Float(value) => {
             let mut buf = [0u8; 40];
-            let len = crate::runtime::number_format(value, &mut buf);
-            crate::runtime::from_bytes(&buf[..len])
+            crate::runtime::from_bytes(crate::runtime::number_format(value, &mut buf))
         }
     }
 }

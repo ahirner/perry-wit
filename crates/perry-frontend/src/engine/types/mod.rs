@@ -294,30 +294,23 @@ impl TypeTable {
         } else if a == Ty::DYNAMIC || b == Ty::DYNAMIC {
             Ty::DYNAMIC
         } else if let (Some(left), Some(right)) = (self.closed_record(a), self.closed_record(b))
-            && let (left, right) = (self.object_slice(left), self.object_slice(right))
-            && left.len() == right.len()
-            && left.iter().zip(right).all(|(l, r)| {
-                l.name == r.name
-                    && l.optional == r.optional
-                    && l.readonly == r.readonly
-                    && (l.ty == r.ty
-                        || l.ty == Ty::DYNAMIC
-                        || r.ty == Ty::DYNAMIC
-                        || self.is_function_set(l.ty) && self.is_function_set(r.ty))
-            })
+            && self.same_shape(a, b)
         {
             // Which function a field holds does not distinguish shapes: the field joins the
-            // identities, and a call through it dispatches over them.
-            let pairs = left
-                .iter()
-                .copied()
-                .zip(right.iter().copied())
+            // identities, and a call through it dispatches over them. A field of a record of
+            // the same shape joins as the record does.
+            let pairs = (self.object_slice(left).iter().copied())
+                .zip(self.object_slice(right).iter().copied())
                 .collect::<Vec<_>>();
             let props = pairs
                 .into_iter()
                 .map(|(l, r)| match (l.ty, r.ty) {
                     (Ty::DYNAMIC, _) => l,
                     (_, Ty::DYNAMIC) => r,
+                    (left, right) if self.closed_record(left).is_some() => ObjectProp {
+                        ty: self.join(left, right),
+                        ..l
+                    },
                     (left, right) => ObjectProp {
                         ty: self.union(&[left, right]),
                         ..l
@@ -325,9 +318,48 @@ impl TypeTable {
                 })
                 .collect::<Vec<_>>();
             self.object(&props, None)
+        } else if let (Some(left), Some(right)) = (self.listed(a), self.listed(b))
+            && matches!(
+                (self.kind(a), self.kind(b)),
+                (TyKind::Tuple(_), _) | (_, TyKind::Tuple(_))
+            )
+        {
+            // A tuple that meets another list widens to the array of their elements, as
+            // TypeScript types the literal outside a tuple context.
+            let element = self.join(left, right);
+            self.array(element)
         } else {
             self.union(&[a, b])
         }
+    }
+
+    /// The element type of an array, or the union of the elements of a tuple.
+    pub(crate) fn listed(&mut self, ty: Ty) -> Option<Ty> {
+        match self.kind(ty) {
+            TyKind::Array(element) => Some(element),
+            TyKind::Tuple(span) => Some(self.union_span(span)),
+            _ => None,
+        }
+    }
+
+    /// Whether the closed records `a` and `b` have the same keys, and fields that hold the same
+    /// type, a dynamic value, functions, or records of the same shape.
+    fn same_shape(&self, a: Ty, b: Ty) -> bool {
+        let (Some(left), Some(right)) = (self.closed_record(a), self.closed_record(b)) else {
+            return false;
+        };
+        let (left, right) = (self.object_slice(left), self.object_slice(right));
+        left.len() == right.len()
+            && left.iter().zip(right).all(|(l, r)| {
+                l.name == r.name
+                    && l.optional == r.optional
+                    && l.readonly == r.readonly
+                    && (l.ty == r.ty
+                        || l.ty == Ty::DYNAMIC
+                        || r.ty == Ty::DYNAMIC
+                        || self.is_function_set(l.ty) && self.is_function_set(r.ty)
+                        || self.same_shape(l.ty, r.ty))
+            })
     }
 
     fn is_composite(kind: TyKind) -> bool {

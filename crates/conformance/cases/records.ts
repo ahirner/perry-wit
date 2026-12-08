@@ -457,3 +457,111 @@ function freshFunction() {
 }
 console.log("identity", sameFunction(sharedFunction, sharedFunction), localFunction(),
   sameFunction(freshFunction(), freshFunction()));
+
+// A dictionary, field or static field annotated with a function type holds the functions that
+// code writes into it, a function written into a dynamic object stays callable, and a parameter
+// with a function type takes either of the closures a function returns.
+const fnHandlers: Record<string, (x: number) => number> = {};
+fnHandlers.double = (x) => x * 2;
+fnHandlers["inc"] = (x) => x + 1;
+class FnBus {
+  handlers: (() => number)[] = [];
+  nested: { g: () => number } = { g: () => 7 };
+  on(h: () => number) { this.handlers.push(h); }
+  fire(): number { let t = 0; for (const h of this.handlers) t += h(); return t; }
+}
+class FnStatics {
+  static count = 0;
+  static k = 3;
+  static inc = () => ++FnStatics.count;
+  static make = (n: number) => n * FnStatics.k;
+}
+function storeFunction(target: any, key: string, f: (x: number) => number) { target[key] = f; return f(2); }
+function scaled(next: (x: number) => number[], k: number) { return (x: number) => next(x * k); }
+{
+  const bus = new FnBus();
+  const idle = new FnBus();
+  bus.on(() => 1);
+  bus.on(() => 2);
+  const target: any = {};
+  const stored = storeFunction(target, "a", (x) => x * 4);
+  FnStatics.inc();
+  FnStatics.inc();
+  const make = FnStatics.make;
+  console.log("function-containers", fnHandlers.double(3), fnHandlers.inc(3), Object.keys(fnHandlers).join(),
+    bus.fire() + idle.fire(), bus.nested.g(), stored, target.a(3), FnStatics.count, make(3),
+    [1, 2].map(FnStatics.make).join("-"), FnStatics.make.name, typeof FnStatics.inc,
+    scaled(scaled((x) => [x], 2), 3)(1).join());
+}
+
+{
+  // A static that no class of the heritage defines is the built-in constructor's, and another
+  // constructor than the built-in makes the result of `from` and `of`, as `new` does, before
+  // the values are read. A class's parent value is checked as ClassDefinitionEvaluation does.
+  // The methods, getters and setters of an object literal are no constructors.
+  class Bytes extends Uint8Array {}
+  class List extends Array<number> {}
+  const order: string[] = [];
+  class Logged extends Array<string> {
+    constructor(...items: any[]) {
+      order.push("new:" + items.length);
+      super(...items);
+    }
+  }
+  const mapped = Logged.from({ length: 2, 0: "a", 1: "b" }, (value: string) => {
+    order.push("map:" + value);
+    return value;
+  });
+  const listed = List.from(new Set([5, 6]));
+  const bytes = Bytes.of(7, 8);
+  const plain: any = (Array.from as any).call(() => 1, [4]);
+  let count = 1;
+  const literal: any = {
+    m() { return count; },
+    h() { return 4; },
+    get g() { return 2; },
+    set s(value: number) { count = value; },
+    f: function () { return 3; },
+  };
+  const functions = [literal.m, literal.h, Object.getOwnPropertyDescriptor(literal, "g")!.get,
+    Object.getOwnPropertyDescriptor(literal, "s")!.set, literal.f];
+  const constructs = functions.map((f: any) => {
+    try {
+      return typeof new f();
+    } catch (error) {
+      return (error as Error).name + ":" + typeof f.prototype;
+    }
+  });
+  const parents: string[] = [];
+  const Odd: any = function () {};
+  Odd.prototype = 3;
+  for (const value of [5, undefined, {}, null, Odd] as any[]) {
+    try {
+      const Made = class extends value {};
+      parents.push(String(Object.getPrototypeOf(Made.prototype)));
+    } catch (error) {
+      parents.push((error as Error).message);
+    }
+  }
+  console.log("inherited-statics", listed.join(), listed instanceof List, bytes.join(), bytes instanceof Bytes,
+    mapped instanceof Logged, mapped.join(), order.join(), Array.isArray(plain) && !(plain instanceof Logged),
+    parents.join("|"), constructs.join());
+}
+{
+  // `Array.from` on a subclass defines each element before it reads the next and closes the
+  // iterator when a definition fails. `%TypedArray%.from` tests its receiver before it reads
+  // the source, and `of` tests a derived byte view by its own length.
+  const t = (f: () => unknown) => { try { return String(f()); } catch (e) { return (e as Error).name; } };
+  let made: any;
+  class Collected extends Array<number> { constructor(...args: any[]) { super(...args); made = this; } }
+  let seen = "";
+  const collected = Collected.from([5, 6], (v: number, k: number) => { if (k === 1) seen += made[0]; return v; });
+  class Fixed extends Array<number> { constructor() { super(); Object.preventExtensions(this); } }
+  let closed = "";
+  function* pair() { try { yield 7; yield 8; } finally { closed += "c"; } }
+  let sourceReads = 0;
+  const source = { get length() { sourceReads++; return 1; }, 0: 7 };
+  class Short extends Uint8Array { constructor(n: number) { super(0); Object.defineProperty(this, "length", { value: n + 100 }); } }
+  console.log("constructed-from", seen + ":" + collected.join(), t(() => Fixed.from(pair())) + closed,
+    t(() => Reflect.apply(Uint8Array.from, () => 0, [source])) + sourceReads, t(() => Short.of(8)));
+}

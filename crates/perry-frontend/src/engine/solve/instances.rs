@@ -134,10 +134,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok((init_inst, exports))
     }
 
-    /// Route each unannotated synchronous export whose result has dynamic parts through an
-    /// adapter that converts those parts to their WIT types after the call. The function's
-    /// instance keeps its guest result, so internal calls observe no conversion and each WIT
-    /// export of the function converts to its own result type.
+    /// Route each unannotated export whose result has dynamic or undefined parts through an
+    /// adapter that converts those parts to their WIT types after the call, and after its
+    /// promise settles for an async function. The function's instance keeps its guest result,
+    /// so internal calls observe no conversion and each WIT export of the function converts to
+    /// its own result type.
     pub(super) fn boundary_adapters<'r>(
         &mut self,
         exports: hir_compat::Witnesses<'r, ExportRoot>,
@@ -152,12 +153,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return witness;
                 };
                 let instance = &self.instances[id];
-                let Some(declared) = signature.result.filter(|_| {
-                    !instance.has_explicit_return && !self.index.view(instance.template).is_async
-                }) else {
+                let Some(declared) = signature.result.filter(|_| !instance.has_explicit_return)
+                else {
                     return witness;
                 };
                 let inferred = self.facts[instance.return_loc];
+                let inferred = self.awaited_type(id, inferred);
                 let declared = self.types.export_type(self.ctx, declared);
                 let result = self.boundary_type(inferred, declared);
                 if result == inferred || self.types.is_open(inferred) {
@@ -187,12 +188,26 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     /// An export's inferred result with each dynamic part replaced by that part of its WIT
     /// type. A dynamic `list<u8>` part is a `Uint8Array`, which the adapter converts as
-    /// `new Uint8Array(value)` does, from a byte view or an array of numbers alike.
+    /// `new Uint8Array(value)` does, from a byte view or an array of numbers alike. An
+    /// undefined part where the WIT type is a string, a list or a record converts by throwing a
+    /// `TypeError`, as a JavaScript component's binding does.
     fn boundary_type(&mut self, inferred: Ty, declared: Ty) -> Ty {
-        let dynamic = self.types.strip_nullish(inferred).0 == Ty::DYNAMIC;
+        let (present, absence) = self.types.strip_nullish(inferred);
+        let dynamic = present == Ty::DYNAMIC;
         let wit = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
             .structure(declared)
             .unwrap_or(declared);
+        if !dynamic
+            && absence == Some(Absence::Undefined)
+            && present != Ty::VOID
+            && (declared == Ty::STRING
+                || matches!(
+                    self.types.kind(wit),
+                    TyKind::Array(_) | TyKind::Object { .. }
+                ))
+        {
+            return self.boundary_type(present, declared);
+        }
         match (self.types.kind(inferred), self.types.kind(wit)) {
             (TyKind::Array(item), TyKind::Named(name)) if name.get(self.ctx) == "Uint8Array" => {
                 let item = self.boundary_type(item, Ty::NUMBER);
@@ -459,7 +474,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             && view.type_params.is_empty()
             && !args.iter().any(|&ty| self.specialized_argument(ty, None))
             && view.params.iter().all(|p| {
-                !matches!(p.ty, HirType::Any | HirType::Unknown | HirType::Function(_))
+                let declared = (index.param_local(p).ok())
+                    .and_then(|id| index.locals.rows.get(id))
+                    .map(|row| row.declared);
+                !matches!(p.ty, HirType::Any | HirType::Unknown)
+                    && declared.is_some_and(|ty| {
+                        !self.types.is_open(ty) && !self.types.annotates_function(ty)
+                    })
                     && !p.is_rest
                     && p.default.is_none()
             });
@@ -652,8 +673,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let s = self.types.exclude_absences(incoming, Absence::Undefined);
                         if s == Ty::NEVER { Ty::BOTTOM } else { s }
                     }
-                } else if !self.types.is_open(declared)
-                    && !matches!(self.types.kind(declared), TyKind::Signature { .. })
+                } else if !self.types.is_open(declared) && !self.types.annotates_function(declared)
                 {
                     declared
                 } else {
@@ -778,7 +798,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         for skip_open in [true, false] {
             for (param, &arg_ty) in params.iter().zip(args) {
-                if skip_open && self.types.is_open_with(arg_ty, &mut read, &self.dict_reads) {
+                // An array that holds nothing is TypeScript's `never[]`, which any other
+                // argument outranks.
+                let holds_nothing = match self.types.kind(arg_ty) {
+                    TyKind::Cell { loc, kind } => kind.is_array() && read(loc).1 == Ty::NEVER,
+                    _ => false,
+                };
+                if skip_open
+                    && (holds_nothing
+                        || self.types.is_open_with(arg_ty, &mut read, &self.dict_reads))
+                {
                     continue;
                 }
                 let resolved_arg = self.types.promise_argument(arg_ty, |loc| read(loc).1);
@@ -826,84 +855,5 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         self.hir.locations.annotate_call(err, call_byte_offset)
-    }
-
-    pub(super) fn request_class_inst(
-        &mut self,
-        class: ClassId,
-        args: &[Ty],
-        byte_offset: u32,
-        caller: Option<InstanceId>,
-    ) -> Result<ClassInstId> {
-        let inputs = self.types.tuple(args);
-        let args_key = self.arrays.argument_key(self.types, inputs);
-        let key = (class, args_key);
-        if let Some(&id) = self.class_index.get(&key) {
-            self.share_array_layouts(inputs, self.class_insts[id].args);
-            return Ok(id);
-        }
-        let cinfo = self.index.class(class);
-        let hir_class = cinfo.declaration;
-
-        let scope = TypeScope {
-            declaration: GenericOwner::Class(class),
-            arguments: inputs,
-        };
-        let mut field_loc_buf = Vec::with_capacity(hir_class.fields.len());
-        for &(field, annotation) in &cinfo.fields {
-            let ty = match field.ty {
-                HirType::Any | HirType::Unknown | HirType::Function(_) => Ty::OPEN,
-                _ => self.index.substitute(self.types, annotation, &[scope]),
-            };
-            let declared = !self.types.is_open(ty);
-            let loc = self.facts.alloc(if declared { ty } else { Ty::BOTTOM });
-            if declared {
-                self.facts.declare(loc, ty);
-            }
-            field_loc_buf.push(loc);
-        }
-        let field_locs = self.field_locs.extend(field_loc_buf);
-        let next_idx = self.class_insts.len();
-        let emitted_name = if !self.class_insts.iter().any(|c| c.class == class) {
-            hir_class.name.clone()
-        } else {
-            format!("{}__inst_{next_idx}", hir_class.name)
-        };
-
-        let cinst_id = self.class_insts.push(ClassInst {
-            ty: self.types.named(self.ctx, &emitted_name),
-            class,
-            args: inputs,
-            field_locs,
-            initializer: None,
-            parent: None,
-            boxed: None,
-            prototype: None,
-            ctor_inst: None,
-            emitted_name,
-        });
-        self.class_index.insert(key, cinst_id);
-
-        self.class_insts[cinst_id].initializer = cinfo
-            .field_init
-            .map(|template| {
-                self.request_instance(
-                    InstanceReq::new(template, &[], caller)
-                        .receiver(Some(Receiver::Class(cinst_id)))
-                        .at(byte_offset),
-                )
-            })
-            .transpose()?;
-        if let Some(ctor_tid) = cinfo.ctor {
-            let ctor_inst = self.request_instance(
-                InstanceReq::new(ctor_tid, args, caller)
-                    .receiver(Some(Receiver::Class(cinst_id)))
-                    .at(byte_offset),
-            )?;
-            if let Some(ci) = self.class_insts.get_mut(cinst_id) {
-                ci.ctor_inst = Some(ctor_inst);
-            }
-        }
-        Ok(cinst_id)
     }
 }

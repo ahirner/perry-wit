@@ -167,7 +167,14 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             .filter_map(|local| match local.storage {
                 LocalStorage::Module(loc) => {
                     let ty = self.solved.locations[loc];
-                    Some((local.id, self.is_resolved(ty).then_some(ty)))
+                    // A field holding one known function stores nothing, as such a binding does.
+                    let storage = match self.types.kind(ty) {
+                        TyKind::Func(identity) if !self.is_env_template(identity.template) => {
+                            Some(super::Storage::ErasedFunction(None))
+                        }
+                        _ => self.is_resolved(ty).then_some(super::Storage::Value(ty)),
+                    };
+                    Some((local.id, storage))
                 }
                 LocalStorage::Activation(_) => None,
             })
@@ -202,9 +209,10 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     params,
                     result,
                 }) => {
+                    use crate::hir_compat::Target;
                     let id = self.fresh_func_id()?;
                     let name = crate::hir_compat::adapter_name(i);
-                    if let crate::hir_compat::Target::Function(id) = target {
+                    if let Target::Function(id) = target {
                         let template = self
                             .index
                             .view(self.solved.instances[*id].template)
@@ -212,6 +220,15 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                         self.locations
                             .record_instantiation(name.clone(), template, 0, None);
                     }
+                    // An adapter of an async function awaits its promise before converting.
+                    let is_async = match target {
+                        Target::Function(id) | Target::Method(_, id) | Target::Static(_, id) => {
+                            self.index
+                                .view(self.solved.instances[*id].template)
+                                .is_async
+                        }
+                        Target::Constructor(_) | Target::Destructor(..) => false,
+                    };
                     self.native.push((
                         id,
                         NativeFunction {
@@ -229,7 +246,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                                     self.solved.locations[loc]
                                 }
                             },
-                            is_async: false,
+                            is_async,
                             body: NativeBody::Export(*target),
                         },
                     ));
@@ -284,6 +301,8 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             boxed: instantiated.and_then(|i| i.boxed),
             members: Vec::new(),
             statics: Vec::new(),
+            present_methods: Vec::new(),
+            present_statics: Vec::new(),
             initializer: own_init.map(|i| self.solved.instances[i].emitted_func_id),
             parent: instantiated.and_then(|i| i.parent),
             constructor: None,
@@ -300,6 +319,9 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             self.prepare_bindings(init)?;
         }
         if cls.reflective {
+            let present = |template: super::types::TemplateId| {
+                self.solved.present_methods.contains(template.index())
+            };
             cls.members
                 .extend(class.members.iter().filter_map(|&(name, kind, template)| {
                     Some((name, kind, self.solved.boxed_templates[template]?))
@@ -308,6 +330,14 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 .extend(class.statics.iter().filter_map(|&(name, template)| {
                     Some((name, self.solved.boxed_templates[template]?))
                 }));
+            (cls.present_methods).extend(
+                (class.members.iter())
+                    .filter_map(|&(name, _, template)| present(template).then_some(name)),
+            );
+            (cls.present_statics).extend(
+                (class.statics.iter())
+                    .filter_map(|&(name, template)| present(template).then_some(name)),
+            );
         }
         cls.constructor = cinst
             .ctor_inst
@@ -405,7 +435,15 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 ));
                 continue;
             }
-            let resolved = self.is_resolved(param_ty).then_some(param_ty);
+            // A dictionary whose values no dictionary holds is a dynamic object, as a local's is.
+            let dictionary = matches!(
+                self.types.kind(param_ty),
+                TyKind::Cell {
+                    kind: CellKind::Dict,
+                    ..
+                }
+            );
+            let resolved = (self.is_resolved(param_ty) || dictionary).then_some(param_ty);
             if resolved.is_none()
                 && !inst.is_witness
                 && self.index.locals.rows[local]
@@ -494,6 +532,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 inst.emitted_name.clone().into()
             },
             is_exported: inst.is_witness,
+            in_runtime: self.index.in_runtime(inst.template),
         })
     }
 }

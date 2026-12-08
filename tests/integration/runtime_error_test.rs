@@ -113,6 +113,8 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
             if (which === 6) atob('!');
             if (which === 7) Object.defineProperty(locked, 'z', { value: 9, writable: false });
             if (which === 8) Object.defineProperty(locked, 'missing', { value: 3 });
+            if (which === 9) Object.setPrototypeOf([1, 2], null);
+            if (which === 10) Object.defineProperty(new Map<string, number>(), 'k', { value: 1 });
             return 'unexpected success';
         }
     "#;
@@ -142,6 +144,16 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
             "TypeError",
             "Cannot define a read-only or accessor declared field",
         ),
+        (
+            9.0,
+            "TypeError",
+            "Own properties and prototype changes of this statically typed value are not supported",
+        ),
+        (
+            10.0,
+            "TypeError",
+            "Own properties and prototype changes of this statically typed value are not supported",
+        ),
     ] {
         assert_eq!(
             run.call(&mut store, (which,))?.0,
@@ -152,6 +164,18 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
             "which={which}"
         );
     }
+
+    // An undefined result where the WIT type takes none throws a `TypeError`, as a JavaScript
+    // component's binding does.
+    let absent_wit =
+        "package test:absent; world boundary { export lookup:func(key:string)->string; }";
+    let absent_source = "const table=new Map([['k','v']]); export function lookup(key:string){return table.get(key);}";
+    let absent_component =
+        Standard.component(absent_wit, "boundary", "absent.ts", absent_source)?;
+    let (mut store, instance) = crate::world::instantiate(&engine, &absent_component)?;
+    let lookup = instance.get_typed_func::<(&str,), (String,)>(&mut store, "lookup")?;
+    assert_eq!(lookup.call(&mut store, ("k",))?.0, "v");
+    assert!(lookup.call(&mut store, ("missing",)).is_err());
     Ok(())
 }
 

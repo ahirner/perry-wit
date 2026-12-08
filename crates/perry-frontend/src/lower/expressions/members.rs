@@ -95,7 +95,7 @@ impl<'p> Member<'p> {
                     .class_records
                     .get(&object.get_type(ctx))
                     .and_then(|class| class.fields().nth(index))
-                    .is_some_and(|(field, _)| hir_compat::private_field(field))
+                    .is_some_and(|(field, _)| hir_compat::hidden_field(field))
                 {
                     FieldSetOp::private
                 } else {
@@ -159,6 +159,70 @@ impl<'s> FunctionBuilder<'s, '_> {
         let previous = read.read(self, ctx)?;
         let (old, next) = self.numeric_update(ctx, previous, op)?;
         write.write(self, ctx, Assigned::Value(next))?;
+        Ok(if prefix { next } else { old })
+    }
+
+    /// `object[index]++` and its kin, on the element of an array or a byte array, the value of
+    /// a dictionary entry, a record's field that a constant key names, or the property of a
+    /// dynamic value, which `dynamic` reads.
+    pub(super) fn index_update(
+        &mut self,
+        ctx: &mut Context,
+        (object, index, dynamic): (&'s Expr, &'s Expr, bool),
+        op: &BinaryOp,
+        prefix: bool,
+    ) -> Result<Value> {
+        let receiver = self.defined_operand(ctx, object)?;
+        let ty = receiver.get_type(ctx);
+        let (old, next) = if dynamic || kind(ctx, receiver)? == Kind::Json {
+            let key = self.dynamic_operand(ctx, index)?;
+            let previous = self.dynamic_property(ctx, receiver, key, None)?;
+            let number = self.arithmetic(ctx, previous)?;
+            let (old, next) = self.numeric_update(ctx, number, op)?;
+            let boxed = self.box_json(ctx, next);
+            self.dynamic_property(ctx, receiver, key, Some(boxed))?;
+            (old, next)
+        } else if kind(ctx, receiver)? == Kind::Array
+            && let Some((k_ty, v_ty, _)) = dict_entry_types(ctx, ty)
+        {
+            let key = self.coerced_operand(ctx, index, k_ty)?;
+            let previous = self.kv_get(ctx, receiver, key, k_ty, v_ty)?;
+            let number = self.arithmetic(ctx, previous)?;
+            let (old, next) = self.numeric_update(ctx, number, op)?;
+            let value = self.fit(ctx, next, v_ty)?;
+            self.kv_set(ctx, receiver, key, value)?;
+            (old, next)
+        } else if kind(ctx, receiver)? == Kind::Array {
+            let element = self.array_element(ctx, receiver)?;
+            let index = self.index(ctx, index)?;
+            let op_get = ArrayGetOp::new(ctx, receiver, index).to_diag(ctx)?;
+            let previous = self.emit_value(op_get, ctx);
+            let number = self.arithmetic(ctx, previous)?;
+            let (old, next) = self.numeric_update(ctx, number, op)?;
+            let value = self.fit(ctx, next, element)?;
+            self.emit(ArraySetOp::new(ctx, receiver, index, value), ctx);
+            (old, next)
+        } else if kind(ctx, receiver)? == Kind::Bytes {
+            let index = self.number_operand(ctx, index)?;
+            let previous = self.intrinsic(ctx, Intrinsic::BytesGet, vec![receiver, index]);
+            let number = self.arithmetic(ctx, previous)?;
+            let (old, next) = self.numeric_update(ctx, number, op)?;
+            self.intrinsic_void(ctx, Intrinsic::BytesSet, vec![receiver, index, next]);
+            (old, next)
+        } else if kind(ctx, receiver)? == Kind::Record
+            && let Some(name) = self.record_key(ctx, ty, index)
+        {
+            let field = Member::field(ctx, receiver, &name, None)?;
+            let previous = field.read(self, ctx)?;
+            let number = self.arithmetic(ctx, previous)?;
+            let (old, next) = self.numeric_update(ctx, number, op)?;
+            field.write(self, ctx, Assigned::Value(next))?;
+            (old, next)
+        } else {
+            bail_unsupported!(
+                "++ and -- on an element are supported on arrays, byte arrays, dictionaries, records with a constant key and dynamic values"
+            )
+        };
         Ok(if prefix { next } else { old })
     }
 
@@ -336,6 +400,31 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 Err(error) => return Err(error),
             },
+            (Kind::Exception, field)
+                if self.shapes.specialization.instances.dispatcher.is_some()
+                    && let Some(call) = crate::lower::methods::Call::member(
+                        crate::lower::methods::Receiver::Value(Kind::Exception),
+                        field,
+                        None,
+                    )? =>
+            {
+                // Only an error with a dynamic view can hold a getter for a property the
+                // runtime reads natively, so such an error reads it as a dynamic value does.
+                let view = self.intrinsic(ctx, Intrinsic::ExceptionView, vec![value]);
+                let plain = self.is_undefined(ctx, view)?;
+                self.choose_with(
+                    ctx,
+                    plain,
+                    |b, ctx| {
+                        call.lower(b, ctx, value, Some(byte_offset))?
+                            .ok_or_else(|| {
+                                Diagnostic::new(codes::TYPE_MISMATCH, "properties produce a value")
+                            })
+                    },
+                    |b, ctx| b.named_property(ctx, view, field),
+                    |ctx, [native, _]| native.get_type(ctx),
+                )?
+            }
             (receiver_kind, property) => {
                 if let Some(call) = crate::lower::methods::Call::member(
                     crate::lower::methods::Receiver::Value(receiver_kind),
@@ -371,6 +460,22 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     /// `object[index]` on arrays, strings, bytes, JSON values and records (literal keys).
+    /// The field of the record type `ty` that the constant key `index` names: a tuple names its
+    /// fields by position, an object by the key's string.
+    fn record_key(&self, ctx: &Context, ty: TypeHandle, index: &Expr) -> Option<String> {
+        let position = (self.shapes.specialization.instances.expressions()).tuple_position(index);
+        match (index, position) {
+            (Expr::String(name), _) => Some(name.clone()),
+            (_, Some(position))
+                if perry_mir::typed::<RecordType>(ctx, ty)
+                    .is_some_and(|rec| rec.deref(ctx).kind() == RecordKind::Tuple) =>
+            {
+                Some(format!("_{position}"))
+            }
+            (_, position) => position.map(|position| position.to_string()),
+        }
+    }
+
     fn index_get(&mut self, ctx: &mut Context, array: Value, index: &'s Expr) -> Result<Value> {
         let array = self.defined(ctx, array)?;
         let ty = array.get_type(ctx);
@@ -388,23 +493,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.collection_view_element_at(ctx, array, idx)
             }
             Kind::Record => {
-                let field = match (
-                    index,
-                    self.shapes
-                        .specialization
-                        .instances
-                        .expressions()
-                        .tuple_position(index),
-                ) {
-                    (Expr::String(name), _) => name.clone(),
-                    (_, Some(position)) => format!("_{position}"),
-                    _ => {
-                        let Some(rec) = perry_mir::typed::<RecordType>(ctx, ty) else {
-                            bail_internal!("expected a record for dynamic index");
-                        };
-                        let key = self.dynamic_operand(ctx, index)?;
-                        return self.record_dynamic_get(ctx, array, key, rec);
-                    }
+                let Some(field) = self.record_key(ctx, ty, index) else {
+                    let Some(rec) = perry_mir::typed::<RecordType>(ctx, ty) else {
+                        bail_internal!("expected a record for dynamic index");
+                    };
+                    let key = self.dynamic_operand(ctx, index)?;
+                    return self.record_dynamic_get(ctx, array, key, rec);
                 };
                 let op = FieldGetOp::new(ctx, array, field.clone())
                     .map_err(|_| diag!(codes::TYPE_MISMATCH, "record has no field {field}"))?;
@@ -422,5 +516,26 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             _ => bail_unsupported!("indexing is only supported on arrays so far"),
         }
+    }
+
+    /// The value before and after `++` or `--` of a number or bigint `value`.
+    pub(super) fn numeric_update(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        op: &BinaryOp,
+    ) -> Result<(Value, Value)> {
+        let old = self.arithmetic(ctx, value)?;
+        let one = match kind(ctx, old)? {
+            Kind::BigInt => self.bigint_literal(ctx, "1")?,
+            Kind::Number => self.number(ctx, 1.0),
+            _ => bail_diag!(codes::TYPE_MISMATCH, "++/-- needs a number or a bigint"),
+        };
+        let op = match op {
+            BinaryOp::Add => BinaryKind::Add,
+            BinaryOp::Sub => BinaryKind::Sub,
+            _ => bail_internal!("invalid property update"),
+        };
+        Ok((old, self.binary(ctx, op, old, one)))
     }
 }

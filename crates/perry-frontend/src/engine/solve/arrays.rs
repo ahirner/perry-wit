@@ -8,6 +8,18 @@ impl<'h> Solver<'h, '_> {
         expr: &'h Expr,
         elements: &'h [Expr],
     ) -> Result<Ty> {
+        self.array_literal(s, expr, elements, false)
+    }
+
+    /// The array literal `expr`. As `storage`, it is an array whose element also takes what
+    /// code writes into it later, as a binding of a bare `any[]` holds.
+    pub(super) fn array_literal(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        elements: &'h [Expr],
+        storage: bool,
+    ) -> Result<Ty> {
         if elements.is_empty() {
             return self.alloc_expr_cell(s.inst, expr, CellKind::Array);
         }
@@ -19,6 +31,7 @@ impl<'h> Solver<'h, '_> {
             self.mark_escaping_env(et);
         }
         if let [a, b] = elem_tys.as_slice()
+            && !storage
             && self.types.strip_nullish(*a).0 != self.types.strip_nullish(*b).0
             && !self.types.is_open(*a)
             && !self.types.is_open(*b)
@@ -31,12 +44,21 @@ impl<'h> Solver<'h, '_> {
             .copied()
             .fold(Ty::BOTTOM, |acc, t| self.types.join(acc, t));
         let joined = self.escaping_type(s.inst, joined);
-        if self.types.has_func(joined) || joined == Ty::DYNAMIC {
-            let array = self.callable_array(s.inst, expr, joined)?;
+        if storage || self.types.has_func(joined) || joined == Ty::DYNAMIC {
+            let array = self.array_storage(s.inst, expr, joined)?;
             self.coerce_array_write(s.inst, array, elements, &elem_tys);
             return Ok(array);
         }
         Ok(self.types.array(joined))
+    }
+
+    /// The result of type `ty` of the built-in `expr`: a new array is storage, which also takes
+    /// what code writes into it, such as a symbol pushed into the keys from `Object.keys`.
+    pub(super) fn fresh_array(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) -> Result<Ty> {
+        match self.types.kind(ty) {
+            TyKind::Array(element) => self.array_storage(inst, expr, element),
+            _ => Ok(ty),
+        }
     }
 
     pub(super) fn eval_array_spread(
@@ -68,7 +90,7 @@ impl<'h> Solver<'h, '_> {
                         has_bottom = true;
                         Ty::BOTTOM
                     } else {
-                        let element = self.iterated_element_of(s.inst, src).unwrap_or(Ty::OPEN);
+                        let element = self.iterated_element_of(s.inst, src)?.unwrap_or(Ty::OPEN);
                         if self.types.has_func(element) {
                             functions.push((e, input, true));
                         }
@@ -86,9 +108,9 @@ impl<'h> Solver<'h, '_> {
             joined = self.types.with_absences(Ty::NUMBER, abs);
         }
         if self.types.has_func(joined) {
-            let array = self.callable_array(s.inst, expr, joined)?;
+            let array = self.array_storage(s.inst, expr, joined)?;
             for (value, ty, spread) in functions {
-                self.push_argument(s.inst, array, value, ty, spread);
+                self.push_argument(s.inst, array, value, ty, spread)?;
             }
             return Ok(array);
         }
@@ -126,9 +148,9 @@ impl<'h> Solver<'h, '_> {
             }
             return Ok(self.types.array(Ty::OPEN));
         }
-        Ok(match self.iterated_element_of(s.inst, src) {
+        Ok(match self.iterated_element_of(s.inst, src)? {
             Some(element) if self.types.has_func(element) => {
-                let array = self.callable_array(s.inst, expr, element)?;
+                let array = self.array_storage(s.inst, expr, element)?;
                 self.share_element_layouts(&[array, input]);
                 array
             }

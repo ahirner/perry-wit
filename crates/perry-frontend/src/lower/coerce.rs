@@ -103,9 +103,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         hint: &str,
     ) -> Result<Value> {
-        if !value.get_type(ctx).deref(ctx).is::<JsonType>()
-            || !self.has_runtime(crate::engine::solve::Runtime::ToPrimitive)
-        {
+        let value = match Kind::of(ctx, value.get_type(ctx)) {
+            // A typed object converts through its methods, which the solver boxed.
+            Some(Kind::Record) => self.box_json(ctx, value),
+            _ if value.get_type(ctx).deref(ctx).is::<JsonType>() => value,
+            _ => return Ok(value),
+        };
+        if !self.has_runtime(crate::engine::solve::Runtime::ToPrimitive) {
             return Ok(value);
         }
         let hint = self.string(ctx, hint);
@@ -385,9 +389,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             && optional_value(ctx, target) == optional_value(ctx, ty)
         {
             Ok(self.emit_value(OptionalCastOp::new(ctx, value, target), ctx))
-        } else if optional_value(ctx, ty)
-            .is_some_and(|inner| inner == target || perry_mir::can_widen(ctx, inner, target))
-        {
+        } else if optional_value(ctx, ty).is_some_and(|inner| {
+            inner == target
+                || perry_mir::can_widen(ctx, inner, target)
+                // A JSON value decodes after the `undefined` check, as a present one does: a
+                // read of a `T[]` that may have holes is `T | undefined`.
+                || inner.deref(ctx).is::<JsonType>()
+                    && !admits_undefined(ctx, target)
+                    && perry_mir::JsonSchema::supports_descriptor(ctx, target)
+        }) {
             let value = self.defined(ctx, value)?;
             self.fit(ctx, value, target)
         } else if perry_mir::can_widen(ctx, ty, target) {
@@ -411,6 +421,24 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let source = self.defined(ctx, value)?;
                 let record = self.copy_record(ctx, source, dst_rec, Self::fit)?;
                 return self.fit(ctx, record, target);
+            }
+            // A tuple converts to the array of its elements, as positional records convert.
+            if ty == source
+                && let Some(tuple) = perry_mir::typed::<RecordType>(ctx, source)
+                && tuple.deref(ctx).is_tuple()
+                && let Some(array) = perry_mir::typed::<ArrayType>(ctx, wanted)
+            {
+                let element = array.deref(ctx).element();
+                let names: Vec<String> = (tuple.deref(ctx).fields().to_diag(ctx)?.iter())
+                    .map(|(name, _)| name.clone())
+                    .collect();
+                let mut items = Vec::with_capacity(names.len());
+                for name in &names {
+                    let item = self.record_field(ctx, value, name)?;
+                    items.push(self.fit(ctx, item, element)?);
+                }
+                let array = self.emit_value(ArrayNewOp::new(ctx, element, items), ctx);
+                return self.fit(ctx, array, target);
             }
             let actual = self.shapes.describe_type(ctx, ty);
             let expected = self.shapes.describe_type(ctx, target);
@@ -445,6 +473,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 |b, ctx, item, _, _| b.boundary_fit(ctx, item, to).map(ArrayOutput::Item),
             )?;
             return self.fit(ctx, converted, target);
+        }
+        // An absent dynamic value is the dynamic value `undefined`, which converts as one.
+        if optional_value(ctx, ty).is_some_and(|payload| payload.deref(ctx).is::<JsonType>()) {
+            let boxed = self.box_json(ctx, value);
+            return self.boundary_fit(ctx, boxed, target);
         }
         if ty.deref(ctx).is::<JsonType>() && ty != target {
             if target.deref(ctx).is::<BytesType>() {
@@ -544,6 +577,47 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// An expression that must be a string (`undefined` throws `TypeError`).
     pub(super) fn string_operand(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
         self.typed_operand(ctx, expr, Kind::String, "a string")
+    }
+
+    /// The message an Error constructor stores: ToString of `message`, or none, which an
+    /// optional string leaves absent, when it is `undefined`.
+    pub(super) fn error_message(&mut self, ctx: &mut Context, message: &'s Expr) -> Result<Value> {
+        let value = self.expression(ctx, message)?;
+        if Kind::of(ctx, value.get_type(ctx)) == Some(Kind::String) {
+            return Ok(value);
+        }
+        let undefined = self.is_undefined(ctx, value)?;
+        let optional = perry_mir::OptionalType::get(ctx, StringType::get(ctx).into()).into();
+        self.choose(
+            ctx,
+            optional,
+            undefined,
+            |b, ctx| Ok(b.no_error_message(ctx)),
+            |b, ctx| {
+                let text = b.display(ctx, value)?;
+                b.fit(ctx, text, optional)
+            },
+        )
+    }
+
+    /// An error's message as an optional string: absent when missing or undefined.
+    pub(super) fn optional_error_message(
+        &mut self,
+        ctx: &mut Context,
+        message: Option<&'s Expr>,
+    ) -> Result<Value> {
+        let Some(message) = message else {
+            return Ok(self.no_error_message(ctx));
+        };
+        let value = self.error_message(ctx, message)?;
+        let optional = perry_mir::OptionalType::get(ctx, StringType::get(ctx).into()).into();
+        self.fit(ctx, value, optional)
+    }
+
+    /// The absent message of an Error constructed without one.
+    pub(super) fn no_error_message(&mut self, ctx: &mut Context) -> Value {
+        let optional = perry_mir::OptionalType::get(ctx, StringType::get(ctx).into()).into();
+        self.emit_value(UndefinedOp::with_type(ctx, optional), ctx)
     }
 
     /// An ECMAScript number used as an array index (out-of-bounds reads yield `undefined`).
@@ -652,6 +726,21 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.intrinsic(ctx, Intrinsic::BigIntDisplay, vec![value])
             }
             Kind::String => value,
+            // ToString of an error with a dynamic view calls its own `toString` or getters.
+            Kind::Exception
+                if !matches!(mode, DisplayMode::Console)
+                    && self.shapes.specialization.instances.dispatcher.is_some() =>
+            {
+                let view = self.intrinsic(ctx, Intrinsic::ExceptionView, vec![value]);
+                let plain = self.is_undefined(ctx, view)?;
+                self.choose(
+                    ctx,
+                    StringType::get(ctx).into(),
+                    plain,
+                    |b, ctx| Ok(b.intrinsic(ctx, Intrinsic::ExceptionDisplay, vec![value])),
+                    |b, ctx| b.display_as(ctx, view, mode),
+                )?
+            }
             Kind::Exception => self.intrinsic(ctx, Intrinsic::ExceptionDisplay, vec![value]),
             Kind::Number => self.intrinsic(
                 ctx,
@@ -693,6 +782,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 |b, ctx| Ok(b.string(ctx, "object")),
                 |b, ctx, defined| b.type_of(ctx, defined),
             );
+        }
+        if value.get_type(ctx).deref(ctx).is::<PromiseType>() {
+            return Ok(self.string(ctx, "object"));
         }
         let name = match kind(ctx, value)? {
             Kind::ValueUnion => {

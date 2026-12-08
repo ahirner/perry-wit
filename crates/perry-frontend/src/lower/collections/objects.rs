@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Node's TypeError for ToObject of `undefined` or `null`.
+const CONVERT_NULLISH: &str = "Cannot convert undefined or null to object";
+
 impl<'s> FunctionBuilder<'s, '_> {
     /// Lower an object literal `{ k1: v1, ... }` when expected type is `Record<K, V>`.
     pub(crate) fn dict_literal(
@@ -42,17 +45,45 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.fit(ctx, value, opt_ty)
     }
 
-    /// Closed-record enumeration shares presence checks and value normalization.
+    /// Closed-record enumeration shares presence checks and value normalization. The keys of
+    /// `for_in` also include inherited enumerable keys, and none for `undefined` or `null`.
     pub(super) fn object_members(
         &mut self,
         ctx: &mut Context,
         obj_expr: &'s Expr,
         method: IteratorMethod,
+        for_in: bool,
     ) -> Result<Value> {
-        let obj = self.defined_operand(ctx, obj_expr)?;
-        let ty = obj.get_type(ctx);
+        let value = self.expression(ctx, obj_expr)?;
+        let ty = perry_mir::present_type(ctx, value.get_type(ctx));
+        let array = ty.deref(ctx).is::<ArrayType>();
+        // ToObject of `undefined` or `null` throws, and a for-in over either visits no key; the
+        // runtime does both for a JSON value, and a for-in over an empty array visits none.
+        let obj = match self.is_optional(ctx, value) {
+            true if !array => self.fit(ctx, value, JsonType::get(ctx).into())?,
+            true if for_in => {
+                let nullish = self.is_nullish(ctx, value)?;
+                let element = TypedHandle::<ArrayType>::from_handle(ty, ctx)
+                    .to_diag(ctx)?
+                    .deref(ctx)
+                    .element();
+                self.choose(
+                    ctx,
+                    ty,
+                    nullish,
+                    |b, ctx| Ok(b.emit_value(ArrayNewOp::new(ctx, element, vec![]), ctx)),
+                    |b, ctx| b.defined(ctx, value),
+                )?
+            }
+            true => {
+                let op =
+                    perry_mir::UnwrapOp::with_message(ctx, value, CONVERT_NULLISH).to_diag(ctx)?;
+                self.emit_value(op, ctx)
+            }
+            false => value,
+        };
         use crate::lower::control_flow::{ArrayOutput, Holes};
-        if ty.deref(ctx).is::<ArrayType>() {
+        if obj.get_type(ctx).deref(ctx).is::<ArrayType>() {
             let dictionary = dict_entry_types(ctx, ty).is_some();
             return self.collect_items(
                 ctx,
@@ -82,12 +113,22 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let view = self.fit(ctx, obj, JsonType::get(ctx).into())?;
         if method == IteratorMethod::Keys {
-            return Ok(self.intrinsic(ctx, Intrinsic::JsonKeys, vec![view]));
+            let keys = match for_in {
+                true => Intrinsic::JsonForInKeys,
+                false => Intrinsic::JsonKeys,
+            };
+            return Ok(self.intrinsic(ctx, keys, vec![view]));
         }
         // Snapshot all own string keys per ECMAScript EnumerableOwnProperties so a getter that
         // flips a later property's enumerability (in either direction) is observed accurately.
         let keys = self.intrinsic(ctx, Intrinsic::JsonNames, vec![view]);
-        let element = record.map(|rec| record_uniform_field_type(ctx, rec).ok_or_else(|| unsupported!(
+        // A record without fields has no values to convert.
+        let fields = |rec: TypedHandle<RecordType>| {
+            rec.deref(ctx)
+                .fields()
+                .is_ok_and(|fields| !fields.is_empty())
+        };
+        let element = record.filter(|&rec| fields(rec)).map(|rec| record_uniform_field_type(ctx, rec).ok_or_else(|| unsupported!(
             "Object.{} on a closed record requires all fields to share a uniform value type", method.name()
         ))).transpose()?;
         self.collect_items(
@@ -122,7 +163,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         entries_expr: &'s Expr,
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
-        let entries_val = self.expression_with(ctx, entries_expr, expected)?;
+        let entries_val = self.expression(ctx, entries_expr)?;
+        let tuple = perry_mir::typed::<RecordType>(ctx, entries_val.get_type(ctx))
+            .is_some_and(|record| record.deref(ctx).kind() == RecordKind::Tuple);
+        if tuple || kind(ctx, entries_val)? == Kind::Json {
+            let entries = self.box_json(ctx, entries_val);
+            let object =
+                self.runtime_call(ctx, crate::engine::solve::Runtime::FromEntries, &[entries])?;
+            return object.ok_or_else(|| internal!("Object.fromEntries without `fromEntries`"));
+        }
         let entries_val = self.defined(ctx, entries_val)?;
         let (k_ty, v_ty) = self
             .shapes
@@ -163,14 +212,19 @@ impl<'s> FunctionBuilder<'s, '_> {
         ))
     }
 
-    /// `delete obj[key]` or `delete obj.prop` on a `Record<K, V>` dictionary or optional record field.
+    /// `delete obj[key]` or `delete obj.prop` on a `Record<K, V>` dictionary, an optional record
+    /// field, a dynamic value or an error, whose view shares the error's own properties.
     pub(super) fn delete_operator(&mut self, ctx: &mut Context, inner: &'s Expr) -> Result<Value> {
         use hir_compat::MemberKey;
         let (object, property) = hir_compat::member(inner).ok_or_else(|| {
             unsupported!("delete operator requires a property or index access on a Record<K, V>")
         })?;
-        let obj = self.defined_operand(ctx, object)?;
-        let ty = obj.get_type(ctx);
+        let mut obj = self.defined_operand(ctx, object)?;
+        let mut ty = obj.get_type(ctx);
+        if ty.deref(ctx).is::<ExceptionType>() {
+            obj = self.box_json(ctx, obj);
+            ty = obj.get_type(ctx);
+        }
         let dictionary = dict_entry_types(ctx, ty);
         if dictionary.is_some() || ty.deref(ctx).is::<JsonType>() || ty.deref(ctx).is::<ArrayType>()
         {

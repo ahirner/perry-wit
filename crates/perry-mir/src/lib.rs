@@ -122,8 +122,8 @@ pub use diagnostics::{
 };
 pub use effects::{Allocation, Effects, Failure, Summary, allocates, allocation};
 pub use exceptions::{
-    CatchOp, CaughtOp, ErrorNewOp, ExceptionIsOp, ExceptionMessageOp, ExitOp, RaiseOp, RethrowOp,
-    branch_on_throw, set_exit_only,
+    CatchOp, CaughtOp, ErrorNewOp, ExceptionIsOp, ExitOp, RaiseOp, RethrowOp, branch_on_throw,
+    error_views, mark_error_views, set_exit_only,
 };
 pub use facts::{
     FactLimits, ProgramFacts, constrain_signature, specialized_implementation, wit_signature,
@@ -146,7 +146,13 @@ pub use optional::{
     UndefinedOp, UnwrapOp, WrapOp, absence, admits_undefined, field_order_may_change,
     optional_parts, optional_value, present_type,
 };
+pub use perry_abi::json::function::BUILTIN_CONSTRUCTOR;
 pub use perry_abi::json::member as property_flags;
+/// The node flags of the integrity levels `Object.preventExtensions`, `Object.seal` and
+/// `Object.freeze` raise an object to.
+pub mod integrity {
+    pub use perry_abi::json::{FROZEN, NON_EXTENSIBLE, SEALED};
+}
 pub use perry_abi::layout::time::{DatePart, DurationPart, Overflow, Unit as CalendarUnit};
 pub use pipeline::{canonicalize, optimization_statistics};
 pub use regex::{RegexConstOp, RegexLiteral, RegexShape};
