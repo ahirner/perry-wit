@@ -49,7 +49,7 @@ use perry_mir::{
     PromiseType, RaiseOp, RecordKind, RecordType, RethrowOp, ReturnOp, SettledField,
     SettledFieldOp, StoreOp, StringLenOp, StringType, TimerOp, ToNumberOp, ToStringOp, UndefOp,
     UndefinedOp, UnwrapOp, WrapOp, absence, admits_undefined, may_throw, optional_parts,
-    optional_value, present_type, set_async,
+    optional_value, present_type, property_flags::ENUMERABLE, set_async,
 };
 use perry_wit_diagnostics::{
     Diagnostic, Result, bail_diag, bail_internal, bail_unsupported, codes, diag, ensure_diag,

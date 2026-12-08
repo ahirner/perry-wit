@@ -329,7 +329,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             _ => None,
         };
         let done = applies.map(|applies| self.enter_case(ctx, applies));
-        self.check_mutable(ctx, object, overwrites, removes);
+        self.intrinsic_void(
+            ctx,
+            Intrinsic::CheckMutable,
+            vec![object, overwrites, removes],
+        );
         if let Some(done) = done {
             self.jump(ctx, done);
             self.switch_to(done);
@@ -782,22 +786,6 @@ impl FunctionBuilder<'_, '_> {
     ) -> Option<Value> {
         let op = self.emit_intrinsic(ctx, intrinsic, args, None);
         op.get_operation().deref(ctx).results().next()
-    }
-
-    /// Throw if `object` is frozen, worded as Node words the first step of the write:
-    /// overwriting an existing property, removing one, or adding one.
-    pub(super) fn check_mutable(
-        &mut self,
-        ctx: &mut Context,
-        object: Value,
-        overwrites: Value,
-        removes: Value,
-    ) {
-        self.intrinsic_void(
-            ctx,
-            Intrinsic::CheckMutable,
-            vec![object, overwrites, removes],
-        );
     }
 }
 

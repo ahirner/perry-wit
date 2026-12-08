@@ -277,7 +277,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let target = self.dynamic_operand(ctx, func)?;
                 let key = self.string(ctx, "prototype");
                 let value = self.dynamic_operand(ctx, proto)?;
-                self.define_member(ctx, target, key, value, None, false);
+                self.define_member(ctx, target, key, value, None, 0);
                 value
             }
             Expr::ObjectAssign { target, sources } => {

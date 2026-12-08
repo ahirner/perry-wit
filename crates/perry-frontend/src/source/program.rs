@@ -240,21 +240,20 @@ impl<'s> SourceModule<'s> {
             (id, LocalDeclaration { span, flags })
         }));
         // A function takes its `name` from where it stands (NamedEvaluation), not from the
-        // enclosing binding Perry displays.
+        // enclosing binding Perry displays: the one at `lo` has none for `Some(None)`, and keeps
+        // Perry's for `None`.
+        let named = |lo: Option<u32>| match lo.and_then(|lo| analysis.function_name(lo))? {
+            super::FunctionName::Named(name) => Some(Some(name.clone())),
+            super::FunctionName::Unnamed => Some(None),
+            super::FunctionName::Computed => None,
+        };
         let mut closure_names = std::mem::take(&mut module.closure_display_names);
         for (&id, text) in &module.closure_source_text {
-            match text
-                .source_span
-                .and_then(|(lo, _)| analysis.function_name(lo))
-            {
-                Some(super::FunctionName::Named(name)) => {
-                    closure_names.insert(id, name.clone());
-                }
-                Some(super::FunctionName::Unnamed) => {
-                    closure_names.remove(&id);
-                }
-                Some(super::FunctionName::Computed) | None => {}
-            }
+            match named(text.source_span.map(|(lo, _)| lo)) {
+                Some(Some(name)) => closure_names.insert(id, name),
+                Some(None) => closure_names.remove(&id),
+                None => None,
+            };
         }
         let closure_methods = dense((module.closure_source_text.iter()).filter_map(
             |(&id, text)| {
@@ -265,14 +264,8 @@ impl<'s> SourceModule<'s> {
         let mut class_names = std::mem::take(&mut module.class_display_names);
         for (&id, text) in &module.class_source_text {
             let start = u32::try_from(text.source_range().start).ok();
-            match start.and_then(|start| analysis.function_name(start + 1)) {
-                Some(super::FunctionName::Named(name)) => {
-                    class_names.insert(id, name.clone());
-                }
-                Some(super::FunctionName::Unnamed) => {
-                    class_names.insert(id, String::new());
-                }
-                Some(super::FunctionName::Computed) | None => {}
+            if let Some(name) = named(start.map(|start| start + 1)) {
+                class_names.insert(id, name.unwrap_or_default());
             }
         }
         Self {

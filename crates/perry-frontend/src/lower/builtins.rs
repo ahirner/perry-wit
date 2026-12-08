@@ -438,6 +438,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         let array = packed.get_type(ctx);
         let first = self.packed_argument(ctx, packed, 0.0)?;
         let builtin = row.action;
+        // An iterator of `subkind` over `source` that inherits from the built-in prototype `name`.
+        let iterator = |b: &mut Self, ctx: &mut Context, source, name: &str, subkind: u32| {
+            let name = b.string(ctx, name);
+            let proto = b.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
+            let subkind = b.i32(ctx, u64::from(subkind));
+            b.intrinsic(ctx, Intrinsic::JsonIterNew, vec![source, subkind, proto])
+        };
         Ok(match builtin {
             BoxedBuiltin::Receiver => receiver,
             BoxedBuiltin::Runtime(function, recipe) => {
@@ -454,32 +461,20 @@ impl<'s> FunctionBuilder<'s, '_> {
             BoxedBuiltin::ArrayIterator(subkind) => {
                 let receiver = self.defined(ctx, receiver)?;
                 let obj = self.intrinsic(ctx, Intrinsic::JsonToObject, vec![receiver]);
-                let name = self.string(ctx, "%ArrayIterator%");
-                let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
-                let subkind = self.i32(ctx, u64::from(subkind));
-                self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![obj, subkind, proto])
+                iterator(self, ctx, obj, "%ArrayIterator%", subkind)
             }
             BoxedBuiltin::BytesIterator(subkind) => {
                 let _ = self.fit(ctx, receiver, BytesType::get(ctx).into())?;
-                let name = self.string(ctx, "%ArrayIterator%");
-                let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
-                let subkind = self.i32(ctx, u64::from(subkind));
-                self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![receiver, subkind, proto])
+                iterator(self, ctx, receiver, "%ArrayIterator%", subkind)
             }
             BoxedBuiltin::StringIterator => {
                 let receiver = self.defined(ctx, receiver)?;
                 let text = self.display(ctx, receiver)?;
                 let text = self.box_json(ctx, text);
-                let name = self.string(ctx, "%StringIterator%");
-                let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
-                let subkind = self.i32(ctx, 3);
-                self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![text, subkind, proto])
+                iterator(self, ctx, text, "%StringIterator%", 3)
             }
             BoxedBuiltin::CollectionIterator => {
-                let name = self.string(ctx, "%CollectionIterator%");
-                let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
-                let subkind = self.i32(ctx, 4);
-                self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![receiver, subkind, proto])
+                iterator(self, ctx, receiver, "%CollectionIterator%", 4)
             }
             BoxedBuiltin::IterNext(group) => match group {
                 0 => {
@@ -492,19 +487,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.runtime_call(ctx, Runtime::ArrayIterValue, &[source, encoded])?
                         .ok_or_else(|| internal!("missing arrayIterValue runtime"))?
                 }
-                1 => {
-                    let done_key = self.string(ctx, "done");
-                    let done_key = self.box_json(ctx, done_key);
-                    self.intrinsic(ctx, Intrinsic::JsonIterNext, vec![receiver, done_key])
-                }
                 _ => {
+                    let next = match group {
+                        1 => Intrinsic::JsonIterNext,
+                        _ => Intrinsic::JsonCollectionIterNext,
+                    };
                     let done_key = self.string(ctx, "done");
                     let done_key = self.box_json(ctx, done_key);
-                    self.intrinsic(
-                        ctx,
-                        Intrinsic::JsonCollectionIterNext,
-                        vec![receiver, done_key],
-                    )
+                    self.intrinsic(ctx, next, vec![receiver, done_key])
                 }
             },
             BoxedBuiltin::Method(method) => {

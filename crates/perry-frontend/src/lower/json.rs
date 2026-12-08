@@ -291,7 +291,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                             vec![val, key, zero],
                         );
                     }
-                    self.define_member(ctx, object, key, val, None, true);
+                    self.define_member(ctx, object, key, val, None, ENUMERABLE);
                 }
                 ObjectPart::Define(name, expr) => {
                     let key = self.string(ctx, name);
@@ -339,7 +339,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     b.switch_to(copy);
                 }
                 let value = b.dynamic_property(ctx, source, key, None)?;
-                b.define_member(ctx, object, key, value, None, true);
+                b.define_member(ctx, object, key, value, None, ENUMERABLE);
                 Ok(())
             },
         )
