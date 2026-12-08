@@ -1,6 +1,6 @@
 //! Built-in methods whose arguments feed one intrinsic in source order.
 use super::super::*;
-use Argument::{Number, Padding};
+use Argument::Number;
 
 pub(super) enum Argument {
     Number(f64),
@@ -8,14 +8,12 @@ pub(super) enum Argument {
     Constant(f64),
     Dynamic,
     Missing,
-    Padding,
     Text(&'static str),
 }
 
 pub(super) enum Return {
     Value,
     Receiver,
-    Found,
     Undefined,
 }
 
@@ -64,12 +62,6 @@ impl IntrinsicCall {
                 Some(builder.emit_value(UndefinedOp::new(ctx, number), ctx))
             }
             Return::Receiver => Some(receiver),
-            Return::Found => {
-                let found = value
-                    .ok_or_else(|| Diagnostic::internal("string search must return an index"))?;
-                let missing = builder.number(ctx, -1.0);
-                Some(builder.compare(ctx, CompareKind::Ne, found, missing))
-            }
         })
     }
 }
@@ -93,7 +85,6 @@ impl Argument {
             }
             (Number(default), None) => builder.number(ctx, *default),
             (Argument::Truthy, None) => builder.boolean(ctx, false),
-            (Padding, None) => builder.string(ctx, " "),
             (Argument::Text(description), None) => {
                 bail_diag!(codes::TYPE_MISMATCH, "{description} is required")
             }
@@ -133,16 +124,6 @@ impl Argument {
                     absent,
                     |b, ctx| Ok(b.number(ctx, *default)),
                     |b, ctx| b.require_number(ctx, value),
-                )?,
-            },
-            Padding => match absent(builder, ctx)? {
-                None => builder.display(ctx, value)?,
-                Some(absent) => builder.choose(
-                    ctx,
-                    StringType::get(ctx).into(),
-                    absent,
-                    |b, ctx| Ok(b.string(ctx, " ")),
-                    |b, ctx| b.display(ctx, value),
                 )?,
             },
         })

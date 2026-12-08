@@ -74,27 +74,6 @@ macro_rules! method_catalog {
                 SetClear "clear" -> [] Upstream Method [] => value(collection_clear()), "takes no arguments";
                 SetForEach "forEach" -> [] Always Method callback(Collection) [callback] => value(for_each(callback, Input::Collection)), "requires one callback argument";
             }
-            Receiver::Value(Kind::String), "String" {
-                StringCharAt "charAt" Upstream Method [args:rest] => intrinsic(StringCharAt, args, [Number(0.0)], Value), "accepts method arguments";
-                StringCharCodeAt "charCodeAt" Upstream Method [args:rest] => intrinsic(StringCharCodeAt, args, [Number(0.0)], Value), "accepts method arguments";
-                StringCodePointAt "codePointAt" Upstream Method [args:rest] => intrinsic(StringCodePointAt, args, [Number(0.0)], Value), "accepts method arguments";
-                StringAt "at" -> At Always Method [args:rest] => intrinsic(StringAt, args, [Number(0.0)], Value), "accepts method arguments";
-                StringPadStart "padStart" Always Method [args:rest] => intrinsic(StringPadStart, args, [Number(0.0), Padding], Value), "accepts method arguments";
-                StringPadEnd "padEnd" Always Method [args:rest] => intrinsic(StringPadEnd, args, [Number(0.0), Padding], Value), "accepts method arguments";
-                StringSlice "slice" Always Method [args:rest] => intrinsic(StringSlice, args, [Number(0.0), Number(f64::INFINITY)], Value), "accepts method arguments";
-                StringSubstring "substring" Upstream Method [args:rest] => intrinsic(StringSubstring, args, [Number(0.0), Number(f64::INFINITY)], Value), "accepts method arguments";
-                StringIndexOf "indexOf" Upstream Method [args:rest] => intrinsic(StringIndexOf, args, [Text("a search string"), Number(0.0)], Value), "accepts method arguments";
-                StringLastIndexOf "lastIndexOf" Always Method [args:rest] => intrinsic(StringLastIndexOf, args, [Text("a search string"), Number(f64::INFINITY)], Value), "accepts method arguments";
-                StringIncludes "includes" Always Method [args:rest] => intrinsic(StringIndexOf, args, [Text("a search string"), Number(0.0)], Found), "accepts method arguments";
-                StringStartsWith "startsWith" Upstream Method [args:rest] => intrinsic(StringStartsWith, args, [Text("a search string"), Number(0.0)], Value), "accepts method arguments";
-                StringEndsWith "endsWith" Upstream Method [args:rest] => intrinsic(StringEndsWith, args, [Text("a search string"), Number(f64::INFINITY)], Value), "accepts method arguments";
-                StringTrim "trim" Upstream Method [args:rest] => intrinsic(StringTrim, args, [], Value), "accepts method arguments";
-                StringTrimStart "trimStart" | "trimLeft" Always Method [args:rest] => intrinsic(StringTrimStart, args, [], Value), "accepts method arguments";
-                StringTrimEnd "trimEnd" | "trimRight" Always Method [args:rest] => intrinsic(StringTrimEnd, args, [], Value), "accepts method arguments";
-                StringToLowerCase "toLowerCase" | "toLocaleLowerCase" Upstream Method [args:rest] => intrinsic(StringLower, args, [], Value), "accepts method arguments";
-                StringToUpperCase "toUpperCase" | "toLocaleUpperCase" Upstream Method [args:rest] => intrinsic(StringUpper, args, [], Value), "accepts method arguments";
-                StringRepeat "repeat" Upstream Method [args:rest] => intrinsic(StringRepeat, args, [Number(0.0)], Value), "accepts method arguments";
-            }
             Receiver::Value(Kind::DataView), "DataView" {
                 DataViewGetU32 "getUint32" Upstream Method [args:rest] => intrinsic(DataViewGetU32, args, [Number(0.0), Truthy], Value), "accepts an offset and optional endianness";
                 DataViewGetI32 "getInt32" Upstream Method [args:rest] => intrinsic(DataViewGetI32, args, [Number(0.0), Truthy], Value), "accepts an offset and optional endianness";
@@ -147,15 +126,11 @@ macro_rules! method_catalog {
                 StatsIsDirectory "isDirectory" Upstream Method [args:rest] => intrinsic(StatsIsDirectory, args, [], Value), "accepts method arguments";
             }
             Receiver::Value(Kind::String), "method" {
-                StringConcat "concat" -> [String] Upstream Method [args:rest] => value(string_concat(args)), "accepts values";
-                StringNormalize "normalize" -> [String] Always Method [form:optional] => optional(string_normalize(form)), "accepts at most one form argument";
-                StringLocaleCompare "localeCompare" -> [Number] Upstream Method [other] => value(locale_compare(other)), "requires one string";
                 StringSplit "split" -> [StringArray] Always Method [separator] => optional(string_split(separator)), "requires one string or regex separator";
                 StringReplace "replace" -> [String] Always Method callback(Replacement) [search, replacement] => value(replace_string(search, replacement, false)), "requires a search pattern and replacement string";
                 StringReplaceAll "replaceAll" -> [String] Always Method callback(Replacement) [search, replacement] => value(replace_string(search, replacement, true)), "requires a search pattern and replacement string";
                 StringMatch "match" -> [NullOptStringArray] Always Method [regex] => optional(string_match(regex)), "requires one literal regex";
                 StringSearch "search" -> [Number] Upstream Method [regex] => located(string_search(regex)), "requires one literal regex";
-                StringToString "toString" -> [String] Upstream Method [args:rest] => receiver(args), "accepts method arguments";
             }
             Receiver::Value(Kind::Regex), "method" {
                 RegexSource "source" Upstream Property [] => intrinsic(RegexSource), "takes no arguments";

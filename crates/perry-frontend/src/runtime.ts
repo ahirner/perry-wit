@@ -64,8 +64,10 @@ function primitive(value: unknown, hint: unknown, joining: unknown[]): any {
 }
 
 /** ToString of `value`, while the arrays of `joining` are being joined. */
-function text(value: unknown, joining: unknown[]): string {
-  return "" + primitive(value, "string", joining);
+function text<T>(value: T, joining: unknown[]): string {
+  return "" + (typeof value === "object" || typeof value === "function"
+    ? primitive(value, "string", joining)
+    : value);
 }
 
 /** Array.prototype.toString of `value`, which calls its `join` method. */
@@ -109,8 +111,10 @@ function joined(array: unknown, separator: unknown, joining: unknown[]): string 
 }
 
 /** ToNumber of `value`, which rejects a BigInt. */
-function toNumber(value: unknown): number {
-  return +primitive(value, "number", []);
+function toNumber<T>(value: T): number {
+  return +(typeof value === "object" || typeof value === "function"
+    ? primitive(value, "number", [])
+    : value);
 }
 
 /** LengthOfArrayLike of `value`: its `length` as an integer, 0 if not positive. */

@@ -93,6 +93,27 @@ impl TypeTable {
         }
     }
 
+    /// The alternatives of the union `ty` whose `typeof` tag passes every guard, given as a tag
+    /// and whether the test held, as TypeScript narrows. An alternative whose static type
+    /// leaves its tag open stays.
+    pub(crate) fn typeof_narrowed<'g>(
+        &mut self,
+        ctx: &Context,
+        ty: Ty,
+        guards: impl Iterator<Item = (&'g str, bool)> + Clone,
+    ) -> Ty {
+        let TyKind::Union(span) = self.kind(ty) else {
+            return ty;
+        };
+        let kept: Vec<Ty> = (self.ty_slice(span).iter().copied())
+            .filter(|&member| {
+                self.typeof_tag(ctx, member)
+                    .is_none_or(|tag| guards.clone().all(|(guard, equal)| (tag == guard) == equal))
+            })
+            .collect();
+        self.union(&kept)
+    }
+
     /// `Array.isArray` of a value of `ty`, when every alternative decides it alike.
     pub(crate) fn is_array_test(&self, ctx: &Context, ty: Ty) -> Option<bool> {
         let mut answers = self.alternatives(&ty).iter().map(|&t| match self.kind(t) {

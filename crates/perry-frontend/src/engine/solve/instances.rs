@@ -536,13 +536,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         if arguments.contains(&Ty::OPEN) {
             self.unify_params(view.params, args, declaration, &mut arguments, caller)?;
         }
-        if witness.is_some() {
-            for (slot, tp) in arguments.iter_mut().zip(view.type_params) {
-                if *slot == Ty::OPEN
-                    && let Some(default) = tp.constraint.as_deref().or(tp.default.as_deref())
-                {
-                    *slot = self.types.intern_hir(self.ctx, default, true);
-                }
+        // An argument the call does not infer takes the parameter's default, as TypeScript
+        // does; a witness, which has no call, also takes its constraint.
+        for (slot, tp) in arguments.iter_mut().zip(view.type_params) {
+            let fallback = match witness {
+                Some(_) => tp.constraint.as_deref().or(tp.default.as_deref()),
+                None => tp.default.as_deref(),
+            };
+            if *slot == Ty::OPEN
+                && let Some(default) = fallback
+            {
+                *slot = self.types.intern_hir(self.ctx, default, true);
             }
         }
         let type_arguments = self.types.tuple(&arguments);
@@ -795,7 +799,19 @@ impl<'h, 'a> Solver<'h, 'a> {
             (root, value)
         };
         for skip_open in [true, false] {
-            for (param, &arg_ty) in params.iter().zip(args) {
+            for (index, param) in params.iter().enumerate() {
+                // A rest parameter holds the array of the arguments from its position on.
+                let arg_ty = match args.get(index..) {
+                    Some(rest @ [_, ..]) if param.is_rest => {
+                        let element = rest.iter().fold(Ty::NEVER, |element, &ty| {
+                            let ty = self.types.widened(ty);
+                            self.types.join(element, ty)
+                        });
+                        self.types.array(element)
+                    }
+                    Some([arg_ty, ..]) => *arg_ty,
+                    _ => continue,
+                };
                 // An array that holds nothing is TypeScript's `never[]`, which any other
                 // argument outranks.
                 let holds_nothing = match self.types.kind(arg_ty) {

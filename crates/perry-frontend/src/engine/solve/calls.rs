@@ -87,28 +87,48 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     /// The `builtins.ts` function that a value of type `receiver` calls as its method `name`.
-    pub(super) fn member_function(&self, receiver: Ty, name: &str) -> Result<Option<TemplateId>> {
+    /// A method the registry also lowers takes its regex and callback arguments there.
+    pub(super) fn member_function(
+        &self,
+        receiver: Ty,
+        name: &str,
+        inputs: &[Ty],
+    ) -> Result<Option<TemplateId>> {
         let homes = self.direct_homes(self.types.kind(receiver));
+        let registry = || {
+            use crate::methods::{Kind, Method, Receiver};
+            Method::lookup(Receiver::Value(Kind::String), name).is_some()
+        };
+        if !homes.intersects(Homes::of(&[Home::StringPrototype]))
+            || inputs.iter().any(|&ty| {
+                self.types.has_func(ty)
+                    || (self.types.alternatives(&ty).iter())
+                        .any(|&a| matches!(self.types.kind(a), TyKind::Regex(_)))
+            }) && registry()
+        {
+            return Ok(None);
+        }
         let named = |key: BuiltinKey| matches!(key, BuiltinKey::Name(key) if key == name);
-        let function = self.index.builtins().find_map(|template| {
-            match self.index.view(template).kind {
-                TemplateKind::Builtin(Builtin {
-                    home,
-                    also,
-                    key,
-                    alias,
-                    action: BoxedBuiltin::Script(function),
-                    ..
-                }) if (Homes::of(&[*home]).intersects(homes) || Homes::of(also).intersects(homes))
-                    && (named(*key) || alias.iter().copied().any(named)) =>
-                {
-                    Some(*function)
-                }
-                _ => None,
-            }
-        });
+        let function =
+            self.index
+                .builtins()
+                .find_map(|template| match self.index.view(template).kind {
+                    TemplateKind::Builtin(Builtin {
+                        home,
+                        also,
+                        key,
+                        alias,
+                        action: BoxedBuiltin::Script(function),
+                        ..
+                    }) if (Homes::of(&[*home]).intersects(homes)
+                        || Homes::of(also).intersects(homes))
+                        && (named(*key) || alias.iter().copied().any(named)) =>
+                    {
+                        Some(*function)
+                    }
+                    _ => None,
+                });
         function
-            .filter(|&function| function == "padStart")
             .map(|function| self.runtime_template(function))
             .transpose()
     }

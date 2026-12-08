@@ -129,7 +129,6 @@ macro_rules! registry {
     };
     (@result $action:ident $recipe:tt; $rule:ident) => { MethodResult::$rule };
     (@result intrinsic ($op:ident, $args:expr, $inputs:tt, Receiver);) => { MethodResult::Receiver };
-    (@result intrinsic ($op:ident, $args:expr, $inputs:tt, Found);) => { MethodResult::Signature(&[perry_mir::SignatureType::Bool]) };
     (@result intrinsic ($op:ident, $args:expr, $inputs:tt, Undefined);) => { MethodResult::Signature(&[]) };
     (@result intrinsic ($op:ident $(, $args:expr, $inputs:tt, Value)?);) => {
         MethodResult::Signature(perry_mir::Intrinsic::$op.result_kinds())
@@ -200,7 +199,7 @@ macro_rules! registry {
             /// dynamic code, which can call the argument's methods: a padding, a join separator,
             /// a concatenated value, a replacement, or a dynamic operand.
             pub(crate) fn boxes_argument(self, position: usize) -> bool {
-                matches!(self, Self::ArrayJoin | Self::StringConcat)
+                matches!(self, Self::ArrayJoin)
                     || matches!(self, Self::StringReplace | Self::StringReplaceAll) && position == 1
                     || match self { $($(Self::$variant => registry!(@boxes $action $recipe, position),)*)* }
             }
@@ -255,7 +254,6 @@ macro_rules! registry {
         matches!(slots.get($position), Some(true))
     }};
     (@boxes $action:ident $recipe:tt, $position:ident) => { false };
-    (@slot_boxes Padding) => { true };
     (@slot_boxes Dynamic) => { true };
     (@slot_boxes $slot:ident) => { false };
     (@property Method) => { false };

@@ -98,10 +98,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(Ty::VOID);
         }
-        if !local.flags.contains(LocalFlags::WRITTEN_FROM_CLOSURE)
-            && let Some(ex) = s.guards.excluded(&crate::narrowing::Path::local(id))
-        {
-            ty = self.types.exclude_absences(ty, ex);
+        if !local.flags.contains(LocalFlags::WRITTEN_FROM_CLOSURE) {
+            let path = crate::narrowing::Path::local(id);
+            if let Some(ex) = s.guards.excluded(&path) {
+                ty = self.types.exclude_absences(ty, ex);
+            }
+            let tags = s.guards.tags(&path, crate::narrowing::Discriminant::TypeOf);
+            ty = self.types.typeof_narrowed(self.ctx, ty, tags);
         }
         Ok(ty)
     }

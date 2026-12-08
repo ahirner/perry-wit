@@ -7,7 +7,7 @@ use perry_mir::DatePart;
 
 mod intrinsic;
 use intrinsic::{
-    Argument::{Constant, Dynamic, Missing, Number, Padding, Text, Truthy},
+    Argument::{Constant, Dynamic, Missing, Number, Text, Truthy},
     IntrinsicCall, Return,
 };
 
@@ -166,10 +166,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.intrinsic(ctx, Intrinsic::TextEncode, vec![text]))
     }
 
-    fn string_concat(&mut self, ctx: &mut Context, text: Value, args: &'s [Expr]) -> Result<Value> {
-        self.concat_strings(ctx, text, Arguments::Plain(args))
-    }
-
     pub(super) fn concat_strings(
         &mut self,
         ctx: &mut Context,
@@ -180,24 +176,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             let text = b.display(ctx, item)?;
             Ok(b.emit_value(ConcatOp::new(ctx, previous, text), ctx))
         })
-    }
-
-    fn string_normalize(
-        &mut self,
-        ctx: &mut Context,
-        text: Value,
-        form: Option<&'s Expr>,
-    ) -> Result<Option<Value>> {
-        let form = match form {
-            None | Some(Expr::Undefined) => self.string(ctx, "NFC"),
-            Some(arg) => self.string_operand(ctx, arg)?,
-        };
-        Ok(self.call_intrinsic(ctx, Intrinsic::StringNormalize, vec![text, form]))
-    }
-
-    fn locale_compare(&mut self, ctx: &mut Context, text: Value, other: &'s Expr) -> Result<Value> {
-        let other = self.string_operand(ctx, other)?;
-        self.compare_sign(ctx, text, other)
     }
 
     fn string_split(

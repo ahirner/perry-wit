@@ -41,7 +41,28 @@ declare function json_iter_begin(iterator: unknown): unknown;
 declare function json_iter_advance(iterator: unknown, length: number): number;
 declare function json_iter_next(iterator: unknown, done: unknown): unknown;
 declare function json_collection_iter_next(iterator: unknown, done: unknown): unknown;
+declare function string_char_at(text: string, index: number): string;
+declare function string_char_code_at(text: string, index: number): number;
+declare function string_code_point_at(text: string, index: number): number | undefined;
+declare function string_at(text: string, index: number): string | undefined;
 declare function string_pad_start(text: string, length: number, fill: string): string;
+declare function string_pad_end(text: string, length: number, fill: string): string;
+declare function string_slice(text: string, start: number, end: number): string;
+declare function string_substring(text: string, start: number, end: number): string;
+declare function string_index_of(text: string, search: string, position: number): number;
+declare function string_last_index_of(text: string, search: string, position: number): number;
+declare function string_starts_with(text: string, search: string, position: number): boolean;
+declare function string_ends_with(text: string, search: string, position: number): boolean;
+declare function string_trim(text: string): string;
+declare function string_trim_start(text: string): string;
+declare function string_trim_end(text: string): string;
+declare function string_lower(text: string): string;
+declare function string_upper(text: string): string;
+declare function string_repeat(text: string, count: number): string;
+declare function string_normalize(text: string, form: string): string;
+declare function string_split(text: string, separator: string): string[];
+declare function string_replace(text: string, search: string, replacement: string): string;
+declare function string_replace_all(text: string, search: string, replacement: string): string;
 
 export function numberCall(...values: unknown[]): number { return values.length === 0 ? 0 : json_number_call(values[0]); }
 export function stringCall(...values: unknown[]): string { return values.length === 0 ? "" : String(values[0]); }
@@ -168,80 +189,85 @@ function stringThis<T>(receiver: T, name: string): string {
 }
 
 /**
- * A pattern that a dynamic string's method takes as text: Perry builds no RegExp at run time,
- * so a RegExp, which a regex literal on a string of known type matches, is not supported here.
+ * A pattern that a string method takes as text, which throws `rejection` for a RegExp: the
+ * search methods reject one, and Perry builds no RegExp at run time for the others.
  */
-function stringPattern(pattern: unknown, name: string): string {
+function stringPattern<T>(pattern: T, rejection: string): string {
+  if (typeof pattern === "string") {
+    return pattern;
+  }
   if (Object.prototype.toString.call(pattern) === "[object RegExp]") {
-    throw new TypeError("String.prototype." + name + " with a RegExp on a dynamic string is not supported");
+    throw new TypeError(rejection);
   }
   return text(pattern, []);
 }
 
-export function charAt(this: unknown, position: unknown): string { return stringThis(this, "charAt").charAt(position); }
-export function charCodeAt(this: unknown, position: unknown): number { return stringThis(this, "charCodeAt").charCodeAt(position); }
-export function codePointAt(this: unknown, position: unknown): unknown { return stringThis(this, "codePointAt").codePointAt(position); }
-export function at(this: unknown, index: unknown): unknown { return stringThis(this, "at").at(index); }
-/** A numeric argument converted with ToNumber, `absent` when undefined. */
+/** A position or count argument converted with ToNumber, `absent` when undefined. */
 function numberOr<T>(value: T, absent: number): number {
-  return typeof value === "number" ? value : value === undefined ? absent : toNumber(value);
+  return value === undefined ? absent : toNumber(value);
 }
 
 /** A text argument converted with ToString, `absent` when undefined. */
 function textOr<T>(value: T, absent: string): string {
-  return typeof value === "string" ? value : value === undefined ? absent : text(value, []);
+  return value === undefined ? absent : text(value, []);
 }
 
-export function padStart<L, F>(this: unknown, length?: L, fill?: F): string {
-  return string_pad_start(stringThis(this, "padStart"), numberOr(length, 0), textOr(fill, " "));
-}
-export function padEnd(this: unknown, length: unknown, fill: unknown): string { return stringThis(this, "padEnd").padEnd(length, fill); }
-export function stringSlice(this: unknown, start: unknown, end: unknown): string { return stringThis(this, "slice").slice(start, end); }
-export function substring(this: unknown, start: unknown, end: unknown): string { return stringThis(this, "substring").substring(start, end); }
-export function indexOf(this: unknown, search: unknown, position: unknown): number { return stringThis(this, "indexOf").indexOf(search, position); }
-export function lastIndexOf(this: unknown, search: unknown, position: unknown): number { return stringThis(this, "lastIndexOf").lastIndexOf(search, position); }
-export function includes(this: unknown, search: unknown, position: unknown): boolean { return stringThis(this, "includes").includes(search, position); }
-export function startsWith(this: unknown, search: unknown, position: unknown): boolean { return stringThis(this, "startsWith").startsWith(search, position); }
-export function endsWith(this: unknown, search: unknown, position: unknown): boolean { return stringThis(this, "endsWith").endsWith(search, position); }
-export function trim(this: unknown): string { return stringThis(this, "trim").trim(); }
-export function trimStart(this: unknown): string { return stringThis(this, "trimStart").trimStart(); }
-export function trimEnd(this: unknown): string { return stringThis(this, "trimEnd").trimEnd(); }
-export function toLowerCase(this: unknown): string { return stringThis(this, "toLowerCase").toLowerCase(); }
-export function toUpperCase(this: unknown): string { return stringThis(this, "toUpperCase").toUpperCase(); }
-export function repeat(this: unknown, count: unknown): string { return stringThis(this, "repeat").repeat(count); }
-export function localeCompare(this: unknown, that: unknown): number { return stringThis(this, "localeCompare").localeCompare(text(that, [])); }
-export function normalize(this: unknown, form: unknown): string { return stringThis(this, "normalize").normalize(form === undefined ? "NFC" : text(form, [])); }
+export function charAt<P>(this: unknown, position: P): string { return string_char_at(stringThis(this, "charAt"), numberOr(position, 0)); }
+export function charCodeAt<P>(this: unknown, position: P): number { return string_char_code_at(stringThis(this, "charCodeAt"), numberOr(position, 0)); }
+export function codePointAt<P>(this: unknown, position: P): number | undefined { return string_code_point_at(stringThis(this, "codePointAt"), numberOr(position, 0)); }
+export function at<P>(this: unknown, index: P): string | undefined { return string_at(stringThis(this, "at"), numberOr(index, 0)); }
+export function padStart<L, F>(this: unknown, length: L, fill: F): string { return string_pad_start(stringThis(this, "padStart"), numberOr(length, 0), textOr(fill, " ")); }
+export function padEnd<L, F>(this: unknown, length: L, fill: F): string { return string_pad_end(stringThis(this, "padEnd"), numberOr(length, 0), textOr(fill, " ")); }
+export function stringSlice<S, E>(this: unknown, start: S, end: E): string { return string_slice(stringThis(this, "slice"), numberOr(start, 0), numberOr(end, Infinity)); }
+export function substring<S, E>(this: unknown, start: S, end: E): string { return string_substring(stringThis(this, "substring"), numberOr(start, 0), numberOr(end, Infinity)); }
+export function indexOf<S, P>(this: unknown, search: S, position: P): number { return string_index_of(stringThis(this, "indexOf"), textOr(search, "undefined"), numberOr(position, 0)); }
+export function lastIndexOf<S, P>(this: unknown, search: S, position: P): number { return string_last_index_of(stringThis(this, "lastIndexOf"), textOr(search, "undefined"), numberOr(position, Infinity)); }
+export function includes<S, P>(this: unknown, search: S, position: P): boolean { return string_index_of(stringThis(this, "includes"), stringPattern(search, "First argument to String.prototype.includes must not be a regular expression"), numberOr(position, 0)) !== -1; }
+export function startsWith<S, P>(this: unknown, search: S, position: P): boolean { return string_starts_with(stringThis(this, "startsWith"), stringPattern(search, "First argument to String.prototype.startsWith must not be a regular expression"), numberOr(position, 0)); }
+export function endsWith<S, P>(this: unknown, search: S, position: P): boolean { return string_ends_with(stringThis(this, "endsWith"), stringPattern(search, "First argument to String.prototype.endsWith must not be a regular expression"), numberOr(position, Infinity)); }
+export function trim(this: unknown): string { return string_trim(stringThis(this, "trim")); }
+export function trimStart(this: unknown): string { return string_trim_start(stringThis(this, "trimStart")); }
+export function trimEnd(this: unknown): string { return string_trim_end(stringThis(this, "trimEnd")); }
+export function toLowerCase(this: unknown): string { return string_lower(stringThis(this, "toLowerCase")); }
+export function toUpperCase(this: unknown): string { return string_upper(stringThis(this, "toUpperCase")); }
+export function repeat<C>(this: unknown, count: C): string { return string_repeat(stringThis(this, "repeat"), numberOr(count, 0)); }
+export function normalize<F>(this: unknown, form: F): string { return string_normalize(stringThis(this, "normalize"), textOr(form, "NFC")); }
 
-export function concat(this: unknown, ...values: unknown[]): string {
+export function localeCompare<T>(this: unknown, that: T): number {
+  const value = stringThis(this, "localeCompare");
+  const other = textOr(that, "undefined");
+  return value < other ? -1 : value > other ? 1 : 0;
+}
+
+export function concat<T = string>(this: unknown, ...values: T[]): string {
   let result = stringThis(this, "concat");
   for (let i = 0; i < values.length; i++) {
-    result += text(values[i], []);
+    result += textOr(values[i], "undefined");
   }
   return result;
 }
 
-export function split(this: unknown, separator: unknown, limit: unknown): unknown {
+export function split<S, L>(this: unknown, separator: S, limit: L): string[] {
   const value = stringThis(this, "split");
-  const count = limit === undefined ? 4294967295 : toNumber(limit) >>> 0;
-  const pattern = separator === undefined ? "" : stringPattern(separator, "split");
+  const count = numberOr(limit, 4294967295) >>> 0;
   if (count === 0) {
     return [];
   }
   if (separator === undefined) {
     return [value];
   }
-  const parts = value.split(pattern);
+  const parts = string_split(value, stringPattern(separator, "String.prototype.split with a RegExp on a dynamic string is not supported"));
   return parts.length > count ? parts.slice(0, count) : parts;
 }
 
 /** String.prototype.replace or replaceAll of a text pattern. */
-function replaced(receiver: unknown, search: unknown, replacement: unknown, all: boolean): string {
+function replaced<T, S, R>(receiver: T, search: S, replacement: R, all: boolean): string {
   const name = all ? "replaceAll" : "replace";
   const value = stringThis(receiver, name);
-  const pattern = stringPattern(search, name);
+  const pattern = stringPattern(search, "String.prototype." + name + " with a RegExp on a dynamic string is not supported");
   if (typeof replacement !== "function") {
-    const template = text(replacement, []);
-    return all ? value.replaceAll(pattern, template) : value.replace(pattern, template);
+    const template = textOr(replacement, "undefined");
+    return all ? string_replace_all(value, pattern, template) : string_replace(value, pattern, template);
   }
   const positions: number[] = [];
   let position = value.indexOf(pattern);
@@ -262,8 +288,8 @@ function replaced(receiver: unknown, search: unknown, replacement: unknown, all:
   return result + value.slice(end);
 }
 
-export function replace(this: unknown, search: unknown, replacement: unknown): string { return replaced(this, search, replacement, false); }
-export function replaceAll(this: unknown, search: unknown, replacement: unknown): string { return replaced(this, search, replacement, true); }
+export function replace<S, R>(this: unknown, search: S, replacement: R): string { return replaced(this, search, replacement, false); }
+export function replaceAll<S, R>(this: unknown, search: S, replacement: R): string { return replaced(this, search, replacement, true); }
 
 export function stringToString(this: unknown): string {
   if (typeof this !== "string") {
