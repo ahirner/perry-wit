@@ -99,14 +99,19 @@ pub fn function_values<C: Default + Extend<Value>>(ctx: &Context, function: &Fun
     values
 }
 
-/// A function that can be inlined: synchronous, at most [LIMIT] operations, and calling
-/// nothing (no calls, async calls, awaits, timers or WIT imports).
+/// A function that can be inlined: synchronous, at most [LIMIT] operations, calling nothing
+/// (no calls, async calls, awaits, timers or WIT imports) and returning on some path. A copy's
+/// op that throws leaves the caller with its status, as the uncaught call did; a callee that
+/// never returns keeps its call, since the code after the call would be unreachable.
 fn is_leaf(ctx: &Context, function: &FuncOp) -> Option<usize> {
     if is_async(ctx, function) {
         return None;
     }
     let ops = operations(ctx, function);
     if ops.len() > LIMIT
+        || !ops
+            .iter()
+            .any(|&op| Operation::get_op::<ReturnOp>(op, ctx).is_some())
         || ops.iter().any(|&op| {
             matches!(
                 OperationKind::classify(ctx, op),
@@ -116,8 +121,7 @@ fn is_leaf(ctx: &Context, function: &FuncOp) -> Option<usize> {
                     | OperationKind::PromisePending
                     | OperationKind::PromiseSettle
                     | OperationKind::Foreign(_)
-            ) || crate::intrinsics::may_throw(ctx, op)
-                || op.deref(ctx).num_regions() != 0
+            ) || op.deref(ctx).num_regions() != 0
         })
     {
         return None;

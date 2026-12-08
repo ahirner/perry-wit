@@ -177,8 +177,9 @@ export async function run(n: number) { return await compute(n); }
 fn proven_frame_records_reuse_storage_across_calls_and_iterations() {
     let source = r#"
 interface Cell { value: number }
+function fail(): never { throw new RangeError('negative'); }
 export function inspect(cell: Cell) {
-    if (cell.value < 0) throw new RangeError('negative');
+    if (cell.value < 0) fail();
     let result = 0;
     for (let i = 0; i < 3; i++) result = result + cell.value;
     return result;

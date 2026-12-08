@@ -159,8 +159,9 @@ export function run(n: number) {{ let sum = 0; {calls} return sum; }}
     );
 }
 
-/// Projections through resolved generic shapes and in-bounds character loops cannot throw, so
-/// their exports carry no exception status result.
+/// Projections through resolved generic shapes, in-bounds character loops and typed String
+/// methods, whose `builtins.ts` functions reduce to their standard library calls, cannot throw,
+/// so their exports carry no exception status result. `repeat` raises a RangeError and keeps it.
 #[test]
 fn proven_non_throwing_exports_have_no_status_result() -> Result<()> {
     let mut program = Program::from_wasm(perry_wit::compile_core(
@@ -188,16 +189,31 @@ export function charLoop(s: string) {
  for (let i = 0; i < s.length; i++) { if (s[i] === '-') count++; }
  return count;
 }
+
+export function typedText(s: string, n: number) {
+ return s.padStart(n, '*') + s.charAt(n) + s.slice(1, n) + s.trim().toUpperCase() + s.concat(s, 'x') + s.indexOf('-', n);
+}
+
+export function repeated(s: string, n: number) { return s.repeat(n); }
 "#,
         "projections.ts",
     )?);
     assert_eq!(program.call("run", &[]).0[0].unwrap_f64(), 29.0);
-    for export in ["run", "charLoop"] {
+    for (export, results) in [
+        ("run", 1),
+        ("charLoop", 1),
+        ("typedText", 1),
+        ("repeated", 2),
+    ] {
         let function = program
             .instance
             .get_func(&mut program.store, export)
             .with_context(|| format!("missing export {export}"))?;
-        assert_eq!(function.ty(&program.store).results().len(), 1, "{export}");
+        assert_eq!(
+            function.ty(&program.store).results().len(),
+            results,
+            "{export}"
+        );
     }
     Ok(())
 }
