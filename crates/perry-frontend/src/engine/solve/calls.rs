@@ -49,7 +49,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             let ty = self.eval_expr(s, expr)?;
             self.invalidate_conservative_cell(ty);
             let ty = self.escaping_type(s.inst, ty);
-            self.place(ty)?;
+            // An object the runtime module makes, such as an iterator result, holds values the
+            // program already reaches.
+            if !self.reads_enumerable_keys(s.inst) {
+                self.place(ty)?;
+            }
             self.site_mut(s.inst, expr)?.erased = self
                 .types
                 .is_zero_sized_func(ty, &self.index.capture_free_templates);

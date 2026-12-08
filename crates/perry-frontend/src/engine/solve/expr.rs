@@ -115,8 +115,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn eval_value(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
-        if let Some(name) = hir_compat::global_name(expr) {
-            // A global binding reaches its homes; the global object as a receiver reaches none.
+        if let Some(name) = hir_compat::global_name(expr)
+            && !self.index.in_runtime(self.instances[s.inst].template)
+        {
+            // A global binding reaches its homes; the global object as a receiver reaches none,
+            // and the runtime module's uses of a binding reach what its values do.
             self.facts.homes.insert(Homes::binding(name));
         }
         if hir_compat::global_receiver(expr) {

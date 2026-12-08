@@ -119,9 +119,16 @@ impl<T: Copy> Runtimes<T> {
 }
 
 impl<'h> Solver<'h, '_> {
+    /// Whether `caller` runs with native operations in place of runtime calls: a function of the
+    /// runtime module other than a built-in member, which runs as source code does.
+    fn runs_natively(&self, caller: InstanceId) -> bool {
+        let instance = &self.instances[caller];
+        self.index.in_runtime(instance.template) && instance.invocation != Invocation::Builtin
+    }
+
     /// Instantiate one `runtime.ts` function with dynamic arguments, parented to `caller`.
     pub(super) fn demand_runtime(&mut self, caller: InstanceId, function: Runtime) -> Result<()> {
-        if self.reads_enumerable_keys(caller) {
+        if self.runs_natively(caller) {
             return Ok(());
         }
         let bit = function.bit();
@@ -170,7 +177,7 @@ impl<'h> Solver<'h, '_> {
         caller: InstanceId,
         function: Runtime,
     ) -> Result<()> {
-        if self.reads_enumerable_keys(caller) {
+        if self.runs_natively(caller) {
             return Ok(());
         }
         self.subscriptions.read(caller, Fact::GuestHooks);
@@ -182,7 +189,7 @@ impl<'h> Solver<'h, '_> {
 
     /// Demand the dynamic iterator helpers for `caller` once guest hooks are reachable.
     pub(super) fn demand_iter_runtime(&mut self, caller: InstanceId) -> Result<()> {
-        if self.reads_enumerable_keys(caller) {
+        if self.runs_natively(caller) {
             return Ok(());
         }
         self.subscriptions.read(caller, Fact::GuestHooks);
