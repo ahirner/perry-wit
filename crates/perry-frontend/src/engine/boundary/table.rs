@@ -1,35 +1,26 @@
 //! The built-in members a dynamic value can reach, by the object that holds them.
-use crate::engine::solve::Runtime;
-use perry_mir::Intrinsic;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BoxedBuiltin {
-    Intrinsic(Intrinsic, Inputs),
-    /// A method of the catalog, lowered from the receiver and arguments as a static call is.
-    Method(crate::methods::Method),
     Call,
     Apply,
-    Array,
     MapArray,
     Resume(u8),
-    /// Returns its receiver: an iterator's `[Symbol.iterator]`, a constructor's
-    /// `get [Symbol.species]`.
-    Receiver,
     ArrayIterator(u32),
     BytesIterator(u32),
     StringIterator,
     CollectionIterator,
-    IterNext(u32),
     /// `Object.preventExtensions`, `Object.seal` or `Object.freeze`, by the node flag of its
     /// integrity level.
     SetIntegrity(u32),
-    /// A function of `runtime.ts` called with these inputs.
-    Runtime(Runtime, Inputs),
     /// A data property, which is no function.
     Data(Constant),
     /// A function that throws a `TypeError` with this message: a member Perry does not
     /// implement, or the abstract `%TypedArray%`.
     Throws(&'static str),
+    /// The function of this name in `builtins.ts`, which runs as source code does; a `this`
+    /// parameter takes the receiver.
+    Script(&'static str),
 }
 
 /// The value of a built-in data property.
@@ -77,38 +68,6 @@ impl Constant {
             _ => READ_ONLY | PERMANENT,
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Inputs {
-    First,
-    DefaultString,
-    ErrorOptions,
-    /// A byte view receiver and the first argument.
-    BytesFirst,
-    ReceiverPacked,
-    ReceiverFirst,
-    ReceiverOnly,
-    /// The receiver and `undefined`: a method that takes no argument calling one that does.
-    ReceiverUndefined,
-    OwnProperty,
-    /// The first two arguments.
-    Two,
-    /// The first two arguments and `false`: an own key test.
-    OwnKey,
-    Three,
-    /// The receiver and the first two arguments.
-    ReceiverTwo,
-    /// The receiver and the arguments in an array.
-    ReceiverRest,
-    /// The receiver, whether it is a constructor, and the first three arguments.
-    ConstructorThree,
-    /// The receiver, whether it is a constructor, and the arguments in an array.
-    ConstructorRest,
-    /// The first argument and the others in an array.
-    FirstRest,
-    /// The arguments in an array.
-    Rest,
 }
 
 /// The key of a function that a dynamic read can name: a built-in row's, or a static method's.
@@ -320,10 +279,7 @@ impl Builtin {
 
     /// Whether a call writes the receiver, which may be a built-in object.
     pub(crate) fn writes_receiver(&self) -> bool {
-        matches!(
-            self.action,
-            BoxedBuiltin::Intrinsic(Intrinsic::JsonArrayPush, _)
-        )
+        self.action == BoxedBuiltin::Script("arrayPush")
     }
 
     /// Whether `read` matches this built-in's primary key or alias, or a constructor's
@@ -378,12 +334,9 @@ const NATIVE_ERRORS: [&str; 5] = [
     "ReferenceError",
     "SyntaxError",
 ];
-use crate::methods::Method as M;
-use BoxedBuiltin::{Data, Intrinsic as Op, Method, Throws};
+use BoxedBuiltin::{Data, Script, Throws};
 use BuiltinKey::{Getter, Name, Symbol, SymbolGetter};
 use Home::*;
-use Inputs::*;
-use Intrinsic::*;
 use perry_mir::integrity;
 macro_rules! builtins {
     ($( $home:expr, $key:expr, $length:literal, $constructible:literal, $action:expr $(, also $also:expr)? $(, alias $alias:expr)?; )*) => {
@@ -391,25 +344,25 @@ macro_rules! builtins {
     };
 }
 pub(super) const BUILTINS: &[Builtin] = builtins! {
-    Global, Name("Number"), 1, false, Op(JsonNumberCall, DefaultString);
-    Global, Name("String"), 1, false, Op(JsonString, DefaultString);
-    Global, Name(NATIVE_ERRORS[0]), 1, true, Op(JsonNewError, ErrorOptions);
-    Global, Name(NATIVE_ERRORS[1]), 1, true, Op(JsonNewError, ErrorOptions);
-    Global, Name(NATIVE_ERRORS[2]), 1, true, Op(JsonNewError, ErrorOptions);
-    Global, Name(NATIVE_ERRORS[3]), 1, true, Op(JsonNewError, ErrorOptions);
-    Global, Name(NATIVE_ERRORS[4]), 1, true, Op(JsonNewError, ErrorOptions);
-    ErrorPrototype, Name("toString"), 0, false, Op(JsonErrorToString, ReceiverOnly);
-    Global, Name("Object"), 1, true, Op(JsonToObject, First);
+    Global, Name("Number"), 1, false, Script("numberCall");
+    Global, Name("String"), 1, false, Script("stringCall");
+    Global, Name(NATIVE_ERRORS[0]), 1, true, Script("errorCall");
+    Global, Name(NATIVE_ERRORS[1]), 1, true, Script("typeErrorCall");
+    Global, Name(NATIVE_ERRORS[2]), 1, true, Script("rangeErrorCall");
+    Global, Name(NATIVE_ERRORS[3]), 1, true, Script("referenceErrorCall");
+    Global, Name(NATIVE_ERRORS[4]), 1, true, Script("syntaxErrorCall");
+    ErrorPrototype, Name("toString"), 0, false, Script("errorPrototypeToString");
+    Global, Name("Object"), 1, true, Script("objectCall");
     // Not a global binding: the constructor of `%TypedArray%.prototype`.
     Global, Name(TYPED_ARRAY_CHAIN[1]), 0, true, Throws("Abstract class TypedArray not directly constructable");
-    Global, Name(TYPED_ARRAY_CHAIN[0]), 3, true, Op(JsonBytesNew, Three);
+    Global, Name(TYPED_ARRAY_CHAIN[0]), 3, true, Script("uint8ArrayCall");
     // The statics of each constructor, in Node's order.
-    NumberConstructor, Name("isFinite"), 1, false, Op(JsonIsFinite, First);
-    NumberConstructor, Name("isInteger"), 1, false, Op(JsonIsInteger, First);
-    NumberConstructor, Name("isNaN"), 1, false, Op(JsonIsNaN, First);
-    NumberConstructor, Name("isSafeInteger"), 1, false, Op(JsonIsSafeInteger, First);
-    NumberConstructor, Name("parseFloat"), 1, false, BoxedBuiltin::Runtime(Runtime::ParseFloat, First);
-    NumberConstructor, Name("parseInt"), 2, false, BoxedBuiltin::Runtime(Runtime::ParseInt, Two);
+    NumberConstructor, Name("isFinite"), 1, false, Script("numberIsFinite");
+    NumberConstructor, Name("isInteger"), 1, false, Script("numberIsInteger");
+    NumberConstructor, Name("isNaN"), 1, false, Script("numberIsNaN");
+    NumberConstructor, Name("isSafeInteger"), 1, false, Script("numberIsSafeInteger");
+    NumberConstructor, Name("parseFloat"), 1, false, Script("parseFloat");
+    NumberConstructor, Name("parseInt"), 2, false, Script("parseInt");
     NumberConstructor, Name("MAX_VALUE"), 0, false, Data(Constant::MaxValue);
     NumberConstructor, Name("MIN_VALUE"), 0, false, Data(Constant::MinValue);
     NumberConstructor, Name("NaN"), 0, false, Data(Constant::NaN);
@@ -418,133 +371,133 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     NumberConstructor, Name("MAX_SAFE_INTEGER"), 0, false, Data(Constant::MaxSafeInteger);
     NumberConstructor, Name("MIN_SAFE_INTEGER"), 0, false, Data(Constant::MinSafeInteger);
     NumberConstructor, Name("EPSILON"), 0, false, Data(Constant::Epsilon);
-    ErrorConstructor, Name("captureStackTrace"), 2, false, BoxedBuiltin::Runtime(Runtime::CaptureStackTrace, First);
+    ErrorConstructor, Name("captureStackTrace"), 2, false, Script("captureStackTrace");
     ErrorConstructor, Name("prepareStackTrace"), 0, false, Data(Constant::Undefined);
-    ErrorConstructor, Name("isError"), 1, false, Op(JsonIsError, First);
+    ErrorConstructor, Name("isError"), 1, false, Script("errorIsError");
     ErrorConstructor, Name("stackTraceLimit"), 0, false, Data(Constant::StackTraceLimit);
     StringConstructor, Name("fromCharCode"), 1, false, Throws("String.fromCharCode makes UTF-16 code units; Perry strings hold Unicode scalars");
-    StringConstructor, Name("fromCodePoint"), 1, false, BoxedBuiltin::Runtime(Runtime::FromCodePoint, Rest);
+    StringConstructor, Name("fromCodePoint"), 1, false, Script("fromCodePoint");
     StringConstructor, Name("raw"), 1, false, Throws("String.raw is not supported");
     Uint8ArrayConstructor, Name("BYTES_PER_ELEMENT"), 0, false, Data(Constant::BytesPerElement);
     Uint8ArrayConstructor, Name("fromBase64"), 1, false, Throws("Uint8Array.fromBase64 is not supported");
     Uint8ArrayConstructor, Name("fromHex"), 1, false, Throws("Uint8Array.fromHex is not supported");
-    TypedArrayConstructor, Name("of"), 0, false, BoxedBuiltin::Runtime(Runtime::TypedArrayOf, ConstructorRest);
-    TypedArrayConstructor, Name("from"), 1, false, BoxedBuiltin::Runtime(Runtime::TypedArrayFrom, ConstructorThree);
-    TypedArrayConstructor, SymbolGetter("species"), 0, false, BoxedBuiltin::Receiver;
-    TypedArrayPrototype, Getter("buffer"), 0, false, Method(M::BytesBuffer);
-    TypedArrayPrototype, Getter("byteOffset"), 0, false, Method(M::BytesOffset);
-    TypedArrayPrototype, Getter("byteLength"), 0, false, Method(M::BytesLength);
-    TypedArrayPrototype, Getter("length"), 0, false, Method(M::BytesLength);
-    TypedArrayPrototype, Name("slice"), 2, false, Method(M::BytesSlice);
-    TypedArrayPrototype, Name("fill"), 1, false, Method(M::BytesFill);
-    TypedArrayPrototype, Name("subarray"), 2, false, Op(JsonBytesSubarray, ReceiverPacked);
-    TypedArrayPrototype, Name("set"), 1, false, Op(JsonBytesSet, ReceiverPacked);
-    TypedArrayPrototype, Name("join"), 1, false, Op(JsonArrayJoin, BytesFirst);
+    TypedArrayConstructor, Name("of"), 0, false, Script("typedArrayOfCall");
+    TypedArrayConstructor, Name("from"), 1, false, Script("typedArrayFromCall");
+    TypedArrayConstructor, SymbolGetter("species"), 0, false, Script("receiverOf");
+    TypedArrayPrototype, Getter("buffer"), 0, false, Script("bytesBuffer");
+    TypedArrayPrototype, Getter("byteOffset"), 0, false, Script("bytesByteOffset");
+    TypedArrayPrototype, Getter("byteLength"), 0, false, Script("bytesByteLength");
+    TypedArrayPrototype, Getter("length"), 0, false, Script("bytesLength");
+    TypedArrayPrototype, Name("slice"), 2, false, Script("bytesSlice");
+    TypedArrayPrototype, Name("fill"), 1, false, Script("bytesFill");
+    TypedArrayPrototype, Name("subarray"), 2, false, Script("bytesSubarray");
+    TypedArrayPrototype, Name("set"), 1, false, Script("bytesSet");
+    TypedArrayPrototype, Name("join"), 1, false, Script("bytesJoin");
     TypedArrayPrototype, Name("values"), 0, false, BoxedBuiltin::BytesIterator(0), alias Symbol("iterator");
     TypedArrayPrototype, Name("keys"), 0, false, BoxedBuiltin::BytesIterator(1);
     TypedArrayPrototype, Name("entries"), 0, false, BoxedBuiltin::BytesIterator(2);
-    TypedArrayPrototype, SymbolGetter("toStringTag"), 0, false, Op(JsonBytesToStringTag, ReceiverOnly);
-    ArrayBufferPrototype, Getter("byteLength"), 0, false, Method(M::BufferLength);
-    DatePrototype, Name("toJSON"), 1, false, Method(M::DateToJSON);
-    DatePrototype, Name("valueOf"), 0, false, Method(M::DateGetTime);
-    DatePrototype, Name("getTime"), 0, false, Method(M::DateGetTime);
-    DatePrototype, Name("toISOString"), 0, false, Method(M::DateToISOString);
-    DatePrototype, Name("getUTCFullYear"), 0, false, Method(M::DateGetFullYear);
-    DatePrototype, Name("getFullYear"), 0, false, Method(M::DateGetFullYear);
-    DatePrototype, Name("getUTCMonth"), 0, false, Method(M::DateGetMonth);
-    DatePrototype, Name("getMonth"), 0, false, Method(M::DateGetMonth);
-    DatePrototype, Name("getUTCDate"), 0, false, Method(M::DateGetDate);
-    DatePrototype, Name("getDate"), 0, false, Method(M::DateGetDate);
-    DatePrototype, Name("getUTCDay"), 0, false, Method(M::DateGetDay);
-    DatePrototype, Name("getDay"), 0, false, Method(M::DateGetDay);
-    DatePrototype, Name("getUTCHours"), 0, false, Method(M::DateGetHours);
-    DatePrototype, Name("getHours"), 0, false, Method(M::DateGetHours);
-    DatePrototype, Name("getUTCMinutes"), 0, false, Method(M::DateGetMinutes);
-    DatePrototype, Name("getMinutes"), 0, false, Method(M::DateGetMinutes);
-    DatePrototype, Name("getUTCSeconds"), 0, false, Method(M::DateGetSeconds);
-    DatePrototype, Name("getSeconds"), 0, false, Method(M::DateGetSeconds);
-    DatePrototype, Name("getUTCMilliseconds"), 0, false, Method(M::DateGetMilliseconds);
-    DatePrototype, Name("getMilliseconds"), 0, false, Method(M::DateGetMilliseconds);
-    DatePrototype, Name("getTimezoneOffset"), 0, false, Method(M::DateGetTimezoneOffset);
-    Global, Name("Array"), 1, true, BoxedBuiltin::Array;
-    ArrayConstructor, Name("isArray"), 1, false, Op(JsonIsArray, First);
-    ArrayConstructor, Name("from"), 1, false, BoxedBuiltin::Runtime(Runtime::ArrayFrom, ConstructorThree);
+    TypedArrayPrototype, SymbolGetter("toStringTag"), 0, false, Script("bytesToStringTag");
+    ArrayBufferPrototype, Getter("byteLength"), 0, false, Script("bufferByteLength");
+    DatePrototype, Name("toJSON"), 1, false, Script("dateToJSON");
+    DatePrototype, Name("valueOf"), 0, false, Script("dateGetTime");
+    DatePrototype, Name("getTime"), 0, false, Script("dateGetTime");
+    DatePrototype, Name("toISOString"), 0, false, Script("dateToISOString");
+    DatePrototype, Name("getUTCFullYear"), 0, false, Script("dateGetFullYear");
+    DatePrototype, Name("getFullYear"), 0, false, Script("dateGetFullYear");
+    DatePrototype, Name("getUTCMonth"), 0, false, Script("dateGetMonth");
+    DatePrototype, Name("getMonth"), 0, false, Script("dateGetMonth");
+    DatePrototype, Name("getUTCDate"), 0, false, Script("dateGetDate");
+    DatePrototype, Name("getDate"), 0, false, Script("dateGetDate");
+    DatePrototype, Name("getUTCDay"), 0, false, Script("dateGetDay");
+    DatePrototype, Name("getDay"), 0, false, Script("dateGetDay");
+    DatePrototype, Name("getUTCHours"), 0, false, Script("dateGetHours");
+    DatePrototype, Name("getHours"), 0, false, Script("dateGetHours");
+    DatePrototype, Name("getUTCMinutes"), 0, false, Script("dateGetMinutes");
+    DatePrototype, Name("getMinutes"), 0, false, Script("dateGetMinutes");
+    DatePrototype, Name("getUTCSeconds"), 0, false, Script("dateGetSeconds");
+    DatePrototype, Name("getSeconds"), 0, false, Script("dateGetSeconds");
+    DatePrototype, Name("getUTCMilliseconds"), 0, false, Script("dateGetMilliseconds");
+    DatePrototype, Name("getMilliseconds"), 0, false, Script("dateGetMilliseconds");
+    DatePrototype, Name("getTimezoneOffset"), 0, false, Script("dateGetTimezoneOffset");
+    Global, Name("Array"), 1, true, Script("arrayCall");
+    ArrayConstructor, Name("isArray"), 1, false, Script("arrayIsArray");
+    ArrayConstructor, Name("from"), 1, false, Script("arrayFromCall");
     ArrayConstructor, Name("fromAsync"), 1, false, Throws("Array.fromAsync is not supported");
-    ArrayConstructor, Name("of"), 0, false, BoxedBuiltin::Runtime(Runtime::ArrayOf, ConstructorRest);
-    ArrayConstructor, SymbolGetter("species"), 0, false, BoxedBuiltin::Receiver;
-    ObjectConstructor, Name("assign"), 2, false, BoxedBuiltin::Runtime(Runtime::Assign, FirstRest);
-    ObjectConstructor, Name("getOwnPropertyDescriptor"), 2, false, Op(JsonDescriptor, Two);
-    ObjectConstructor, Name("getOwnPropertyDescriptors"), 1, false, Op(JsonDescriptors, First);
-    ObjectConstructor, Name("getOwnPropertyNames"), 1, false, Op(JsonNames, First);
-    ObjectConstructor, Name("getOwnPropertySymbols"), 1, false, Op(JsonSymbols, First);
-    ObjectConstructor, Name("hasOwn"), 2, false, Op(JsonHasProperty, OwnKey);
-    ObjectConstructor, Name("is"), 2, false, BoxedBuiltin::Runtime(Runtime::Is, Two);
+    ArrayConstructor, Name("of"), 0, false, Script("arrayOfCall");
+    ArrayConstructor, SymbolGetter("species"), 0, false, Script("receiverOf");
+    ObjectConstructor, Name("assign"), 2, false, Script("objectAssign");
+    ObjectConstructor, Name("getOwnPropertyDescriptor"), 2, false, Script("objectGetOwnPropertyDescriptor");
+    ObjectConstructor, Name("getOwnPropertyDescriptors"), 1, false, Script("objectGetOwnPropertyDescriptors");
+    ObjectConstructor, Name("getOwnPropertyNames"), 1, false, Script("objectGetOwnPropertyNames");
+    ObjectConstructor, Name("getOwnPropertySymbols"), 1, false, Script("objectGetOwnPropertySymbols");
+    ObjectConstructor, Name("hasOwn"), 2, false, Script("objectHasOwn");
+    ObjectConstructor, Name("is"), 2, false, Script("is");
     ObjectConstructor, Name("preventExtensions"), 1, false, BoxedBuiltin::SetIntegrity(integrity::NON_EXTENSIBLE);
     ObjectConstructor, Name("seal"), 1, false, BoxedBuiltin::SetIntegrity(integrity::SEALED);
-    ObjectConstructor, Name("create"), 2, false, Op(JsonCreateWith, Two);
-    ObjectConstructor, Name("defineProperties"), 2, false, Op(JsonDefineProperties, Two);
-    ObjectConstructor, Name("defineProperty"), 3, false, Op(JsonDefineProperty, Three);
+    ObjectConstructor, Name("create"), 2, false, Script("objectCreate");
+    ObjectConstructor, Name("defineProperties"), 2, false, Script("objectDefineProperties");
+    ObjectConstructor, Name("defineProperty"), 3, false, Script("objectDefineProperty");
     ObjectConstructor, Name("freeze"), 1, false, BoxedBuiltin::SetIntegrity(integrity::FROZEN);
-    ObjectConstructor, Name("getPrototypeOf"), 1, false, Op(JsonGetPrototype, First);
-    ObjectConstructor, Name("setPrototypeOf"), 2, false, Op(JsonSetPrototype, Two);
-    ObjectConstructor, Name("isExtensible"), 1, false, Op(JsonIsExtensible, First);
-    ObjectConstructor, Name("isFrozen"), 1, false, Op(JsonIsFrozen, First);
-    ObjectConstructor, Name("isSealed"), 1, false, Op(JsonIsSealed, First);
-    ObjectConstructor, Name("keys"), 1, false, BoxedBuiltin::Runtime(Runtime::Keys, First);
-    ObjectConstructor, Name("entries"), 1, false, BoxedBuiltin::Runtime(Runtime::Entries, First);
-    ObjectConstructor, Name("fromEntries"), 1, false, BoxedBuiltin::Runtime(Runtime::FromEntries, First);
-    ObjectConstructor, Name("values"), 1, false, BoxedBuiltin::Runtime(Runtime::Values, First);
-    ObjectConstructor, Name("groupBy"), 2, false, BoxedBuiltin::Runtime(Runtime::GroupBy, Two);
+    ObjectConstructor, Name("getPrototypeOf"), 1, false, Script("objectGetPrototypeOf");
+    ObjectConstructor, Name("setPrototypeOf"), 2, false, Script("objectSetPrototypeOf");
+    ObjectConstructor, Name("isExtensible"), 1, false, Script("objectIsExtensible");
+    ObjectConstructor, Name("isFrozen"), 1, false, Script("objectIsFrozen");
+    ObjectConstructor, Name("isSealed"), 1, false, Script("objectIsSealed");
+    ObjectConstructor, Name("keys"), 1, false, Script("keys");
+    ObjectConstructor, Name("entries"), 1, false, Script("entries");
+    ObjectConstructor, Name("fromEntries"), 1, false, Script("fromEntries");
+    ObjectConstructor, Name("values"), 1, false, Script("values");
+    ObjectConstructor, Name("groupBy"), 2, false, Script("groupBy");
     ArrayPrototype, Name("map"), 1, false, BoxedBuiltin::MapArray;
-    ArrayPrototype, Name("push"), 1, false, Op(JsonArrayPush, ReceiverPacked);
-    ArrayPrototype, Name("join"), 1, false, Op(JsonArrayJoin, ReceiverFirst);
-    ArrayPrototype, Name("toString"), 0, false, Op(JsonArrayJoin, ReceiverUndefined), also TypedArrayPrototype;
+    ArrayPrototype, Name("push"), 1, false, Script("arrayPush");
+    ArrayPrototype, Name("join"), 1, false, Script("arrayJoin");
+    ArrayPrototype, Name("toString"), 0, false, Script("arrayToString"), also TypedArrayPrototype;
     ArrayPrototype, Name("values"), 0, false, BoxedBuiltin::ArrayIterator(0), alias Symbol("iterator");
     ArrayPrototype, Name("keys"), 0, false, BoxedBuiltin::ArrayIterator(1);
     ArrayPrototype, Name("entries"), 0, false, BoxedBuiltin::ArrayIterator(2);
-    StringPrototype, Name("charAt"), 1, false, Method(M::StringCharAt);
-    StringPrototype, Name("charCodeAt"), 1, false, Method(M::StringCharCodeAt);
-    StringPrototype, Name("codePointAt"), 1, false, Method(M::StringCodePointAt);
-    StringPrototype, Name("at"), 1, false, Method(M::StringAt);
-    StringPrototype, Name("padStart"), 1, false, Method(M::StringPadStart);
-    StringPrototype, Name("padEnd"), 1, false, Method(M::StringPadEnd);
-    StringPrototype, Name("slice"), 2, false, Method(M::StringSlice);
-    StringPrototype, Name("substring"), 2, false, Method(M::StringSubstring);
-    StringPrototype, Name("indexOf"), 1, false, Method(M::StringIndexOf);
-    StringPrototype, Name("lastIndexOf"), 1, false, Method(M::StringLastIndexOf);
-    StringPrototype, Name("includes"), 1, false, Method(M::StringIncludes);
-    StringPrototype, Name("startsWith"), 1, false, Method(M::StringStartsWith);
-    StringPrototype, Name("endsWith"), 1, false, Method(M::StringEndsWith);
-    StringPrototype, Name("trim"), 0, false, Method(M::StringTrim);
-    StringPrototype, Name("trimStart"), 0, false, Method(M::StringTrimStart), alias Name("trimLeft");
-    StringPrototype, Name("trimEnd"), 0, false, Method(M::StringTrimEnd), alias Name("trimRight");
-    StringPrototype, Name("toLowerCase"), 0, false, Method(M::StringToLowerCase);
-    StringPrototype, Name("toLocaleLowerCase"), 0, false, Method(M::StringToLowerCase);
-    StringPrototype, Name("toUpperCase"), 0, false, Method(M::StringToUpperCase);
-    StringPrototype, Name("toLocaleUpperCase"), 0, false, Method(M::StringToUpperCase);
-    StringPrototype, Name("repeat"), 1, false, Method(M::StringRepeat);
-    StringPrototype, Name("concat"), 1, false, BoxedBuiltin::Runtime(Runtime::Concat, ReceiverRest);
-    StringPrototype, Name("localeCompare"), 1, false, BoxedBuiltin::Runtime(Runtime::LocaleCompare, ReceiverFirst);
-    StringPrototype, Name("normalize"), 0, false, BoxedBuiltin::Runtime(Runtime::Normalize, ReceiverFirst);
-    StringPrototype, Name("split"), 2, false, BoxedBuiltin::Runtime(Runtime::Split, ReceiverTwo);
-    StringPrototype, Name("replace"), 2, false, BoxedBuiltin::Runtime(Runtime::Replace, ReceiverTwo);
-    StringPrototype, Name("replaceAll"), 2, false, BoxedBuiltin::Runtime(Runtime::ReplaceAll, ReceiverTwo);
+    StringPrototype, Name("charAt"), 1, false, Script("charAt");
+    StringPrototype, Name("charCodeAt"), 1, false, Script("charCodeAt");
+    StringPrototype, Name("codePointAt"), 1, false, Script("codePointAt");
+    StringPrototype, Name("at"), 1, false, Script("at");
+    StringPrototype, Name("padStart"), 1, false, Script("padStart");
+    StringPrototype, Name("padEnd"), 1, false, Script("padEnd");
+    StringPrototype, Name("slice"), 2, false, Script("stringSlice");
+    StringPrototype, Name("substring"), 2, false, Script("substring");
+    StringPrototype, Name("indexOf"), 1, false, Script("indexOf");
+    StringPrototype, Name("lastIndexOf"), 1, false, Script("lastIndexOf");
+    StringPrototype, Name("includes"), 1, false, Script("includes");
+    StringPrototype, Name("startsWith"), 1, false, Script("startsWith");
+    StringPrototype, Name("endsWith"), 1, false, Script("endsWith");
+    StringPrototype, Name("trim"), 0, false, Script("trim");
+    StringPrototype, Name("trimStart"), 0, false, Script("trimStart"), alias Name("trimLeft");
+    StringPrototype, Name("trimEnd"), 0, false, Script("trimEnd"), alias Name("trimRight");
+    StringPrototype, Name("toLowerCase"), 0, false, Script("toLowerCase");
+    StringPrototype, Name("toLocaleLowerCase"), 0, false, Script("toLowerCase");
+    StringPrototype, Name("toUpperCase"), 0, false, Script("toUpperCase");
+    StringPrototype, Name("toLocaleUpperCase"), 0, false, Script("toUpperCase");
+    StringPrototype, Name("repeat"), 1, false, Script("repeat");
+    StringPrototype, Name("concat"), 1, false, Script("concat");
+    StringPrototype, Name("localeCompare"), 1, false, Script("localeCompare");
+    StringPrototype, Name("normalize"), 0, false, Script("normalize");
+    StringPrototype, Name("split"), 2, false, Script("split");
+    StringPrototype, Name("replace"), 2, false, Script("replace");
+    StringPrototype, Name("replaceAll"), 2, false, Script("replaceAll");
     StringPrototype, Name("match"), 1, false, Throws("String.prototype.match on a dynamic string is not supported");
     StringPrototype, Name("search"), 1, false, Throws("String.prototype.search on a dynamic string is not supported");
-    StringPrototype, Name("toString"), 0, false, BoxedBuiltin::Runtime(Runtime::StringToString, ReceiverOnly);
+    StringPrototype, Name("toString"), 0, false, Script("stringToString");
     StringPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::StringIterator;
     MapPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::CollectionIterator;
     SetPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::CollectionIterator;
-    IteratorPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::Receiver;
-    ArrayIteratorPrototype, Name("next"), 0, false, BoxedBuiltin::IterNext(0);
-    StringIteratorPrototype, Name("next"), 0, false, BoxedBuiltin::IterNext(1);
-    CollectionIteratorPrototype, Name("next"), 0, false, BoxedBuiltin::IterNext(2);
+    IteratorPrototype, Symbol("iterator"), 0, false, Script("receiverOf");
+    ArrayIteratorPrototype, Name("next"), 0, false, Script("arrayIteratorNext");
+    StringIteratorPrototype, Name("next"), 0, false, Script("stringIteratorNext");
+    CollectionIteratorPrototype, Name("next"), 0, false, Script("collectionIteratorNext");
     GeneratorPrototype, Name("next"), 1, false, BoxedBuiltin::Resume(0);
     GeneratorPrototype, Name("return"), 1, false, BoxedBuiltin::Resume(1);
     GeneratorPrototype, Name("throw"), 1, false, BoxedBuiltin::Resume(2);
     FunctionPrototype, Name("call"), 1, false, BoxedBuiltin::Call;
     FunctionPrototype, Name("apply"), 2, false, BoxedBuiltin::Apply;
-    ObjectPrototype, Name("toString"), 0, false, Op(JsonObjectToString, ReceiverOnly);
-    ObjectPrototype, Name("hasOwnProperty"), 1, false, Op(JsonHasProperty, OwnProperty);
-    ObjectPrototype, Name("propertyIsEnumerable"), 1, false, Op(JsonEnumerableProperty, ReceiverFirst);
+    ObjectPrototype, Name("toString"), 0, false, Script("objectToString");
+    ObjectPrototype, Name("hasOwnProperty"), 1, false, Script("objectHasOwnProperty");
+    ObjectPrototype, Name("propertyIsEnumerable"), 1, false, Script("objectPropertyIsEnumerable");
 };

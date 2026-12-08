@@ -740,26 +740,6 @@ export function heritage(parent: unknown, constructor: unknown): unknown {
   return prototype;
 }
 
-/** Object.is. */
-export function is(a: unknown, b: unknown): boolean {
-  return Object.is(a, b);
-}
-
-/** Object.keys. */
-export function keys(object: unknown): any {
-  return Object.keys(object);
-}
-
-/** Object.entries. */
-export function entries(object: unknown): any {
-  return Object.entries(object);
-}
-
-/** Object.values. */
-export function values(object: unknown): any {
-  return Object.values(object);
-}
-
 /** Object.fromEntries: each entry of the iterable `entries` defines an own data property. */
 export function fromEntries(entries: unknown): any {
   if (entries === undefined || entries === null) {
@@ -801,30 +781,6 @@ export function groupBy(items: unknown, callback: unknown): any {
   return groups;
 }
 
-/** Number.parseFloat of `value` converted to a string. */
-export function parseFloat(value: unknown): number {
-  return Number.parseFloat(text(value, []));
-}
-
-/** Number.parseInt of `value` converted to a string, in base `radix`. */
-export function parseInt(value: unknown, radix: unknown): number {
-  const digits = text(value, []);
-  return Number.parseInt(digits, toNumber(radix));
-}
-
-/** String.fromCodePoint of `points`, each converted with ToNumber and checked. */
-export function fromCodePoint(points: unknown): string {
-  let result = "";
-  for (let i = 0; i < points.length; i++) {
-    const point = toNumber(points[i]);
-    if (!Number.isInteger(point) || point < 0 || point > 0x10ffff) {
-      throw new RangeError("Invalid code point " + point);
-    }
-    result += String.fromCodePoint(point);
-  }
-  return result;
-}
-
 /**
  * Error.captureStackTrace of `target`: an own `stack` accessor whose first read formats the
  * target as Error.prototype.toString does, the whole stack Perry records, and whose write
@@ -856,97 +812,4 @@ export function captureStackTrace(target: unknown): unknown {
     configurable: true,
   });
   return undefined;
-}
-
-/** The text a `String.prototype` method called on `receiver` works on. */
-function stringThis(receiver: unknown, name: string): string {
-  if (receiver === null || receiver === undefined) {
-    throw new TypeError("String.prototype." + name + " called on null or undefined");
-  }
-  return text(receiver, []);
-}
-
-/**
- * A pattern that a dynamic string's method takes as text: Perry builds no RegExp at run time,
- * so a RegExp, which a regex literal on a string of known type matches, is not supported here.
- */
-function stringPattern(pattern: unknown, name: string): string {
-  if (Object.prototype.toString.call(pattern) === "[object RegExp]") {
-    throw new TypeError("String.prototype." + name + " with a RegExp on a dynamic string is not supported");
-  }
-  return text(pattern, []);
-}
-
-export function concat(receiver: unknown, values: unknown): string {
-  let result = stringThis(receiver, "concat");
-  for (let i = 0; i < values.length; i++) {
-    result += text(values[i], []);
-  }
-  return result;
-}
-
-export function localeCompare(receiver: unknown, that: unknown): number {
-  return stringThis(receiver, "localeCompare").localeCompare(text(that, []));
-}
-
-export function normalize(receiver: unknown, form: unknown): string {
-  const value = stringThis(receiver, "normalize");
-  return value.normalize(form === undefined ? "NFC" : text(form, []));
-}
-
-export function split(receiver: unknown, separator: unknown, limit: unknown): unknown {
-  const value = stringThis(receiver, "split");
-  const count = limit === undefined ? 4294967295 : toNumber(limit) >>> 0;
-  const pattern = separator === undefined ? "" : stringPattern(separator, "split");
-  if (count === 0) {
-    return [];
-  }
-  if (separator === undefined) {
-    return [value];
-  }
-  const parts = value.split(pattern);
-  return parts.length > count ? parts.slice(0, count) : parts;
-}
-
-/** String.prototype.replace or replaceAll of a text pattern. */
-function replaced(receiver: unknown, search: unknown, replacement: unknown, all: boolean): string {
-  const name = all ? "replaceAll" : "replace";
-  const value = stringThis(receiver, name);
-  const pattern = stringPattern(search, name);
-  if (typeof replacement !== "function") {
-    const template = text(replacement, []);
-    return all ? value.replaceAll(pattern, template) : value.replace(pattern, template);
-  }
-  const positions: number[] = [];
-  let position = value.indexOf(pattern);
-  while (position !== -1) {
-    positions.push(position);
-    const next = position + Math.max(pattern.length, 1);
-    if (!all || next > value.length) {
-      break;
-    }
-    position = value.indexOf(pattern, next);
-  }
-  let result = "";
-  let end = 0;
-  for (const at of positions) {
-    result += value.slice(end, at) + text(replacement(pattern, at, value), []);
-    end = at + pattern.length;
-  }
-  return result + value.slice(end);
-}
-
-export function replace(receiver: unknown, search: unknown, replacement: unknown): string {
-  return replaced(receiver, search, replacement, false);
-}
-
-export function replaceAll(receiver: unknown, search: unknown, replacement: unknown): string {
-  return replaced(receiver, search, replacement, true);
-}
-
-export function stringToString(receiver: unknown): string {
-  if (typeof receiver !== "string") {
-    throw new TypeError("String.prototype.toString requires that 'this' be a String");
-  }
-  return receiver;
 }

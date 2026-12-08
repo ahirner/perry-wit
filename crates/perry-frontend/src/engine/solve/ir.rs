@@ -63,8 +63,18 @@ impl Receiver {
 pub(crate) enum Invocation {
     VariableArity,
     Boxed,
+    /// A `runtime.ts` function boxed as a built-in member, whose body runs as source code does:
+    /// it calls guest hooks, and its reflective reads are observed.
+    Builtin,
     Function,
     Lexical,
+}
+
+impl Invocation {
+    /// Whether the instance is called through the boxed dispatcher, with dynamic arguments.
+    pub(crate) fn boxed(self) -> bool {
+        matches!(self, Self::Boxed | Self::Builtin)
+    }
 }
 
 pub(crate) struct Instance {

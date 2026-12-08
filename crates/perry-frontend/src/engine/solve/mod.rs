@@ -219,15 +219,21 @@ pub(crate) fn solve<'h, 'r: 'h>(
                 TemplateKind::Function | TemplateKind::Closure(_)
             )
     }) {
+        // The program's own functions, not the runtime module's, which only generated code
+        // calls. One that reads `this` runs on any receiver.
         for (tid, view) in index.views.iter_enumerated() {
             if view.kind == TemplateKind::Function
+                && !index.in_runtime(tid)
                 && !view.is_generator
                 && view.type_params.is_empty()
                 && view.params.iter().all(|p| !matches!(p.ty, HirType::Any))
                 && view.result != Ty::OPEN
             {
                 let args = solver.declared_arguments(tid)?;
-                solver.request_instance(InstanceReq::new(tid, &args, None))?;
+                let receiver = view.uses_this && !view.captures_this;
+                let request = InstanceReq::new(tid, &args, None)
+                    .receiver(receiver.then_some(Receiver::Object(Ty::DYNAMIC)));
+                solver.request_instance(request)?;
             }
         }
         solver.run_worklist()?;

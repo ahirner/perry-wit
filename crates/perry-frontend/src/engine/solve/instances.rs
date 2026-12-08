@@ -438,9 +438,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let argc = match view.argc {
             None => Ty::VOID,
-            Some(_) if matches!(invocation, Invocation::VariableArity | Invocation::Boxed) => {
-                Ty::NUMBER
-            }
+            Some(_) if invocation == Invocation::VariableArity || invocation.boxed() => Ty::NUMBER,
             Some(_) => self.types.number_literal(args.len() as f64),
         };
         let index = self.index;
@@ -687,7 +685,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         local_slots.resize(activation_slots, Ty::BOTTOM);
 
-        let explicit_return = if invocation == Invocation::Boxed && !view.is_async {
+        let explicit_return = if invocation.boxed() && !view.is_async {
             Some(Ty::DYNAMIC)
         } else if view.explicit_return {
             let ret = self
@@ -732,7 +730,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             format!("{}_instance_{emitted_func_id}", view.raw_name())
         };
         let activation = self.facts.activation(local_slots);
-        if invocation == Invocation::Boxed {
+        if invocation.boxed() {
             for loc in activation.locations().take(view.params.len()) {
                 if self.facts[loc] == Ty::DYNAMIC {
                     self.facts.declare(loc, Ty::DYNAMIC);

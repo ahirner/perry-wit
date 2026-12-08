@@ -509,6 +509,11 @@ mod tests {
                 "destructured_param.js",
                 "function area({ w, h }) { return w * h; } function second([, b]) { return b; } console.log(area({ w: 2, h: 3 }), second([1, 2]));",
             ),
+            // No function is called, so each compiles on its own, `this` on any receiver.
+            (
+                "uncalled_this.ts",
+                "function f(this: any): number { return this.x; } console.log(2);",
+            ),
         ];
         for (name, src) in samples {
             let mut ctx = Context::new();

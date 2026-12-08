@@ -419,6 +419,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
             }
             let arg_tys = self.eval_args(s, args)?;
+            if let Some(hir_compat::RuntimeCall::Intrinsic(op, _)) =
+                hir_compat::runtime_call(callee, args)
+            {
+                return self.eval_bridged_intrinsic(s, op, args, &arg_tys);
+            }
             if let Some(hir_compat::RuntimeCall::Delegate(_, op)) =
                 hir_compat::runtime_call(callee, args)
             {
@@ -646,11 +651,20 @@ impl<'h, 'a> Solver<'h, 'a> {
             link = self.boxed[index].next;
         }
         let view = self.index.view(identity.template);
-        let receiver = view.uses_this && !view.captures_this;
-        let args = vec![Ty::DYNAMIC; view.params.len()];
+        // A built-in member that `runtime.ts` implements calls its function there.
+        let (template, invocation) = match view.kind {
+            TemplateKind::Builtin(Builtin {
+                action: BoxedBuiltin::Script(name),
+                ..
+            }) => (self.runtime_template(name)?, Invocation::Builtin),
+            _ => (identity.template, Invocation::Boxed),
+        };
+        let function = self.index.view(template);
+        let receiver = function.uses_this && !function.captures_this;
+        let args = vec![Ty::DYNAMIC; function.params.len()];
         let target = self.request_instance(InstanceReq {
-            invocation: Invocation::Boxed,
-            ..InstanceReq::new(identity.template, &args, Some(caller))
+            invocation,
+            ..InstanceReq::new(template, &args, Some(caller))
                 .owner(identity.capture_owner)
                 .receiver(receiver.then_some(Receiver::Object(Ty::DYNAMIC)))
         })?;
@@ -665,14 +679,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.facts
             .homes
             .insert(Homes::of(&[Home::FunctionPrototype]));
-        // A built-in function that tests or lists keys can be called with any key.
-        if let TemplateKind::Builtin(Builtin {
-            action: BoxedBuiltin::Intrinsic(op, _),
-            ..
-        }) = view.kind
-        {
-            self.observe_reflectively(caller, *op, None)?;
-        }
         // A constructor's prototype is its parent constructor, which holds inherited statics.
         if let TemplateKind::Builtin(builtin) = view.kind
             && let Some(name) = builtin.parent()

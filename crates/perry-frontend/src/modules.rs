@@ -128,11 +128,23 @@ const BUILTINS: [(&str, &str); 5] = [
 /// Operations that call guest functions, such as getters, `toJSON` and `valueOf` methods,
 /// implemented in TypeScript. Every program runs this module first; the compiler calls its
 /// functions where a dynamic value needs them ([crate::engine::solve::Runtime]).
-const RUNTIME: (&str, &str) = ("perry:runtime", include_str!("runtime.ts"));
+const RUNTIME: (&str, &str) = (
+    "perry:runtime",
+    concat!(include_str!("runtime.ts"), include_str!("builtins.ts")),
+);
 
 /// The name of the runtime module's function `name` in the flattened program.
 pub(crate) fn runtime_function(name: &str) -> String {
     crate::source::module_binding_name(0, name)
+}
+
+/// The intrinsic that the runtime module declares as the ambient function `name`, which
+/// takes the intrinsic's name: `runtime.ts` calls perry-std through it.
+pub(crate) fn runtime_intrinsic(name: &str) -> Option<perry_mir::Intrinsic> {
+    let name = name
+        .strip_prefix(crate::source::MODULE_PREFIX)?
+        .strip_prefix("0_")?;
+    perry_mir::Intrinsic::named(name)
 }
 
 /// Whether the flattened `name` names a function of the runtime module.

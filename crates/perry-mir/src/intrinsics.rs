@@ -102,6 +102,14 @@ macro_rules! intrinsics {
                 }
             }
 
+            /// The intrinsic named `name`.
+            pub fn named(name: &str) -> Option<Self> {
+                match name {
+                    $($name => Some(Intrinsic::$variant),)*
+                    _ => None,
+                }
+            }
+
             /// (operands, results).
             fn types(self) -> (&'static [Operand], &'static [Ty]) {
                 match self {
@@ -128,6 +136,19 @@ crate::intrinsic_catalog!(intrinsics);
 impl Intrinsic {
     pub fn takes_json(self, operand: usize) -> bool {
         matches!(self.types().0.get(operand), Some(Operand::Value(Ty::Json)))
+    }
+
+    /// The number of operands.
+    pub fn arity(self) -> usize {
+        self.types().0.len()
+    }
+
+    /// The type of value operand `operand`; `None` for an aggregate or reference one.
+    pub fn operand_type(self, ctx: &Context, operand: usize) -> Option<TypeHandle> {
+        match self.types().0.get(operand)? {
+            Operand::Value(ty) => Some(ty.canonical(ctx)),
+            Operand::Aggregate | Operand::Reference => None,
+        }
     }
 
     pub fn result_kinds(self) -> &'static [Ty] {

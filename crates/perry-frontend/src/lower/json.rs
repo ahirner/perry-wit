@@ -174,6 +174,37 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
     }
 
+    /// The intrinsic `op` that `runtime.ts` calls as an ambient function with `args`, run as
+    /// the built-in call it implements: each JSON operand boxed, each other one fitted to its
+    /// type.
+    pub(super) fn bridged_intrinsic(
+        &mut self,
+        ctx: &mut Context,
+        op: Intrinsic,
+        args: &'s [Expr],
+    ) -> Result<Option<Value>> {
+        if args.len() != op.arity() {
+            bail_internal!("{op:?} takes {} operands", op.arity());
+        }
+        let mut values = Vec::with_capacity(args.len());
+        for (index, arg) in args.iter().enumerate() {
+            let value = if op.takes_json(index) {
+                self.dynamic_operand(ctx, arg)?
+            } else {
+                let ty = (op.operand_type(ctx, index))
+                    .ok_or_else(|| internal!("{op:?} takes no value as operand {index}"))?;
+                let value = self.expression_with(ctx, arg, Some(ty))?;
+                self.fit(ctx, value, ty)?
+            };
+            values.push(value);
+        }
+        if op.result_kinds().is_empty() {
+            self.intrinsic_void(ctx, op, values);
+            return Ok(None);
+        }
+        self.guest_intrinsic(ctx, op, values).map(Some)
+    }
+
     pub(super) fn stringify_operand(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
         let mut value = self.expression(ctx, expr)?;
         if let Some(src) = self.integer64_source(ctx, value) {

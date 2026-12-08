@@ -532,7 +532,8 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 inst.emitted_name.clone().into()
             },
             is_exported: inst.is_witness,
-            in_runtime: self.index.in_runtime(inst.template),
+            in_runtime: self.index.in_runtime(inst.template)
+                && inst.invocation != Invocation::Builtin,
         })
     }
 }

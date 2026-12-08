@@ -1,7 +1,7 @@
 //! Built-in globals and methods of primitive values: `Math`, `JSON`, errors, strings,
 //! bytes, text coding and `console`.
 use super::*;
-use crate::engine::boundary::{BoxedBuiltin, Builtin, Inputs};
+use crate::engine::boundary::{BoxedBuiltin, Builtin};
 use crate::engine::solve::Runtime;
 use crate::lower::callable::Callback;
 use crate::lower::methods::Call;
@@ -446,18 +446,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             b.intrinsic(ctx, Intrinsic::JsonIterNew, vec![source, subkind, proto])
         };
         Ok(match builtin {
-            BoxedBuiltin::Receiver => receiver,
-            BoxedBuiltin::Runtime(function, recipe) => {
-                let inputs =
-                    self.builtin_inputs(ctx, row, recipe, [receiver, argc, packed, first])?;
-                self.runtime_call(ctx, function, &inputs)?
-                    .ok_or_else(|| internal!("missing runtime function {function:?}"))?
-            }
             BoxedBuiltin::Throws(message) => {
                 self.raise_error(ctx, ErrorKind::TypeError, message);
                 self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])
             }
             BoxedBuiltin::Data(_) => bail_internal!("a built-in data property is no function"),
+            BoxedBuiltin::Script(name) => bail_internal!("`{name}` of builtins.ts is a guest arm"),
             BoxedBuiltin::ArrayIterator(subkind) => {
                 let receiver = self.defined(ctx, receiver)?;
                 let obj = self.intrinsic(ctx, Intrinsic::JsonToObject, vec![receiver]);
@@ -476,30 +470,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             BoxedBuiltin::CollectionIterator => {
                 iterator(self, ctx, receiver, "%CollectionIterator%", 4)
             }
-            BoxedBuiltin::IterNext(group) => match group {
-                0 => {
-                    let source = self.intrinsic(ctx, Intrinsic::JsonIterBegin, vec![receiver]);
-                    let len = self
-                        .runtime_call(ctx, Runtime::ArrayIterLength, &[source])?
-                        .ok_or_else(|| internal!("missing arrayIterLength runtime"))?;
-                    let encoded =
-                        self.intrinsic(ctx, Intrinsic::JsonIterAdvance, vec![receiver, len]);
-                    self.runtime_call(ctx, Runtime::ArrayIterValue, &[source, encoded])?
-                        .ok_or_else(|| internal!("missing arrayIterValue runtime"))?
-                }
-                _ => {
-                    let next = match group {
-                        1 => Intrinsic::JsonIterNext,
-                        _ => Intrinsic::JsonCollectionIterNext,
-                    };
-                    let done_key = self.string(ctx, "done");
-                    let done_key = self.box_json(ctx, done_key);
-                    self.intrinsic(ctx, next, vec![receiver, done_key])
-                }
-            },
-            BoxedBuiltin::Method(method) => {
-                self.boxed_method(ctx, row, method, receiver, packed)?
-            }
             BoxedBuiltin::MapArray => {
                 let this = self.packed_argument(ctx, packed, 1.0)?;
                 self.transform_values(
@@ -508,12 +478,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Callback::Dynamic(first, Some(this)),
                     super::array_methods::Transform::Map,
                 )?
-            }
-            // A subclass instance holds its prototype, so the array is a dynamic one.
-            BoxedBuiltin::Array => {
-                let zero = self.number(ctx, 0.0);
-                let items = self.slice_between(ctx, packed, zero, argc, None)?;
-                self.intrinsic(ctx, Intrinsic::JsonArrayConstruct, vec![items])
             }
             BoxedBuiltin::Resume(mode) => {
                 let table = self.weak_table(ctx, "generator_records")?;
@@ -543,103 +507,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.set_integrity(ctx, first, level)?;
                 first
             }
-            BoxedBuiltin::Intrinsic(op, recipe) => {
-                let inputs =
-                    self.builtin_inputs(ctx, row, recipe, [receiver, argc, packed, first])?;
-                if op == Intrinsic::JsonObjectToString
-                    && let Some(tag) = self.runtime_call(ctx, Runtime::ToStringTag, &[receiver])?
-                {
-                    let absent = self.is_undefined(ctx, tag)?;
-                    let json = JsonType::get(ctx).into();
-                    self.choose(
-                        ctx,
-                        json,
-                        absent,
-                        |b, ctx| {
-                            let s = b.guest_intrinsic(ctx, op, inputs)?;
-                            Ok(b.box_json(ctx, s))
-                        },
-                        |_, _| Ok(tag),
-                    )?
-                } else {
-                    self.guest_intrinsic(ctx, op, inputs)?
-                }
-            }
-        })
-    }
-
-    /// The inputs `recipe` takes from a boxed built-in's receiver, argument count, packed
-    /// arguments and first argument.
-    fn builtin_inputs(
-        &mut self,
-        ctx: &mut Context,
-        row: &Builtin,
-        recipe: Inputs,
-        [receiver, argc, packed, first]: [Value; 4],
-    ) -> Result<Vec<Value>> {
-        let argument =
-            |b: &mut Self, ctx: &mut Context, index: f64| b.packed_argument(ctx, packed, index);
-        let rest = |b: &mut Self, ctx: &mut Context, start: f64| -> Result<Value> {
-            let start = b.number(ctx, start);
-            let items = b.slice_between(ctx, packed, start, argc, None)?;
-            Ok(b.box_json(ctx, items))
-        };
-        Ok(match recipe {
-            Inputs::BytesFirst => {
-                let bytes = self.fit(ctx, receiver, BytesType::get(ctx).into())?;
-                vec![self.box_json(ctx, bytes), first]
-            }
-            Inputs::ReceiverPacked => vec![receiver, packed],
-            Inputs::ReceiverOnly => vec![receiver],
-            Inputs::ReceiverUndefined => {
-                vec![
-                    receiver,
-                    self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
-                ]
-            }
-            Inputs::OwnProperty => vec![receiver, first, self.boolean(ctx, false)],
-            Inputs::ReceiverFirst => vec![receiver, first],
-            Inputs::Two => vec![first, argument(self, ctx, 1.0)?],
-            Inputs::OwnKey => vec![first, argument(self, ctx, 1.0)?, self.boolean(ctx, false)],
-            Inputs::Three => vec![first, argument(self, ctx, 1.0)?, argument(self, ctx, 2.0)?],
-            Inputs::ReceiverTwo => vec![receiver, first, argument(self, ctx, 1.0)?],
-            Inputs::ReceiverRest => vec![receiver, rest(self, ctx, 0.0)?],
-            Inputs::ConstructorThree => vec![
-                receiver,
-                self.intrinsic(ctx, Intrinsic::JsonIsConstructor, vec![receiver]),
-                first,
-                argument(self, ctx, 1.0)?,
-                argument(self, ctx, 2.0)?,
-            ],
-            Inputs::ConstructorRest => vec![
-                receiver,
-                self.intrinsic(ctx, Intrinsic::JsonIsConstructor, vec![receiver]),
-                rest(self, ctx, 0.0)?,
-            ],
-            Inputs::FirstRest => vec![first, rest(self, ctx, 1.0)?],
-            Inputs::Rest => vec![rest(self, ctx, 0.0)?],
-            // `new Error()` has no message of its own.
-            Inputs::ErrorOptions => vec![
-                first,
-                argument(self, ctx, 1.0)?,
-                self.string(ctx, row.key.name()),
-            ],
-            Inputs::DefaultString => {
-                let zero = self.number(ctx, 0.0);
-                let empty = self.compare(ctx, CompareKind::Eq, argc, zero);
-                let first = self.choose(
-                    ctx,
-                    JsonType::get(ctx).into(),
-                    empty,
-                    |b, ctx| {
-                        let text = b.string(ctx, "");
-                        Ok(b.box_json(ctx, text))
-                    },
-                    |_, _| Ok(first),
-                )?;
-                vec![first]
-            }
-            Inputs::First => vec![first],
         })
     }
 }

@@ -271,10 +271,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             .intersects(Homes::of(&[Home::ErrorPrototype]))
     }
 
-    /// Whether `reader` is a `runtime.ts` function, which reads computed keys and key lists only
-    /// for enumerable own properties and replacer lists (see [Self::read_key]).
+    /// Whether `reader` is a `runtime.ts` function other than a built-in member, which reads
+    /// computed keys and key lists only for enumerable own properties and replacer lists (see
+    /// [Self::read_key]).
     pub(super) fn reads_enumerable_keys(&self, reader: InstanceId) -> bool {
-        self.index.in_runtime(self.instances[reader].template)
+        let instance = &self.instances[reader];
+        self.index.in_runtime(instance.template) && instance.invocation != Invocation::Builtin
     }
 
     /// Records that `reader` writes, defines or deletes a key of type `key`, written as `index`

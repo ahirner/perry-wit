@@ -295,10 +295,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         members.sort_by_key(|&(builtin, _)| std::ptr::from_ref(builtin).addr());
         for (builtin, value) in members {
             match builtin.action {
-                BoxedBuiltin::Intrinsic(Intrinsic::JsonObjectToString, _) => {
+                BoxedBuiltin::Script("objectToString") => {
                     install_to_string_tags = true;
                 }
-                BoxedBuiltin::Intrinsic(Intrinsic::JsonBytesToStringTag, _) => {
+                BoxedBuiltin::Script("bytesToStringTag") => {
                     install_to_string_tags = true;
                     typed_array_tag_getter = Some(value);
                 }
@@ -572,6 +572,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.switch_to(block);
             if let TemplateKind::Builtin(builtin) =
                 self.shapes.specialization.templates[arm.identity.template].kind
+                && !matches!(builtin.action, BoxedBuiltin::Script(_))
             {
                 let demand = &self.shapes.specialization.instances.instance_runtime_demand;
                 self.runtime_demand_override = Some(demand[arm.target]);

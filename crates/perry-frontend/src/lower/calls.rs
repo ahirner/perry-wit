@@ -542,6 +542,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.intrinsic_void(ctx, Intrinsic::ExitCodeSet, vec![code]);
                     Ok(None)
                 }
+                RuntimeCall::Intrinsic(op, args) => self.bridged_intrinsic(ctx, op, args),
             };
         }
         if let Expr::PropertyGet {

@@ -192,6 +192,8 @@ pub(crate) enum RuntimeCall<'a> {
         index: &'a Expr,
     },
     ExitCode(&'a [Expr]),
+    /// A call of an intrinsic that the runtime module declares as an ambient function.
+    Intrinsic(perry_mir::Intrinsic, &'a [Expr]),
 }
 
 pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<RuntimeCall<'a>> {
@@ -201,6 +203,9 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
     };
     if let Some(op) = LiteralOp::of(name) {
         return Some(RuntimeCall::Literal(op, args));
+    }
+    if let Some(op) = crate::modules::runtime_intrinsic(name) {
+        return Some(RuntimeCall::Intrinsic(op, args));
     }
     Some(match (name.as_str(), args) {
         ("js_iterator_delegate_kind", [iter, kind]) => {

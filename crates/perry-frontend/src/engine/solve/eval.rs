@@ -32,38 +32,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 B::Apply => {
                     self.demand_runtime(inst_id, Runtime::ArgumentList)?;
                 }
-                B::IterNext(0) => {
-                    self.demand_runtime(inst_id, Runtime::ArrayIterLength)?;
-                    self.demand_runtime(inst_id, Runtime::ArrayIterValue)?;
-                }
-                B::Intrinsic(op, _) => {
-                    if let Some(rt) = Runtime::for_intrinsic(op) {
-                        self.demand_guest_runtime(inst_id, rt)?;
-                    }
-                    if matches!(
-                        op,
-                        perry_mir::Intrinsic::JsonString
-                            | perry_mir::Intrinsic::JsonToNumber
-                            | perry_mir::Intrinsic::JsonNumberCall
-                            | perry_mir::Intrinsic::JsonDisplay
-                            | perry_mir::Intrinsic::JsonPropertyKey
-                    ) {
-                        self.demand_guest_runtime(inst_id, Runtime::ToPrimitive)?;
-                    }
-                    if op == perry_mir::Intrinsic::JsonObjectToString {
-                        self.demand_guest_runtime(inst_id, Runtime::ToStringTag)?;
-                    }
-                }
-                B::Method(method) => {
-                    self.demand_guest_runtime(inst_id, Runtime::ToPrimitive)?;
-                    if method == crate::methods::Method::ArrayJoin {
-                        self.demand_guest_runtime(inst_id, Runtime::Join)?;
-                    }
-                }
-                B::Runtime(function, _) => {
-                    self.demand_runtime(inst_id, function)?;
-                }
-                B::StringIterator | B::Array | B::MapArray => {
+                B::StringIterator | B::MapArray => {
                     self.demand_guest_runtime(inst_id, Runtime::ToPrimitive)?;
                 }
                 _ => {}
@@ -698,7 +667,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 s.returned = self.escaping_type(s.inst, s.returned);
                 if let Some(e) = value {
                     let inst = &self.instances[s.inst];
-                    let dst = if inst.invocation == Invocation::Boxed {
+                    let dst = if inst.invocation.boxed() {
                         Ty::DYNAMIC
                     } else {
                         self.types.join(self.facts[inst.return_loc], s.returned)

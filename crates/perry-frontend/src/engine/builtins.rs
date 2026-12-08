@@ -522,6 +522,20 @@ pub(super) fn signature_result(
     }
 }
 
+/// The type of the result of intrinsic `op`.
+pub(crate) fn intrinsic_result(
+    ctx: &Context,
+    types: &mut TypeTable,
+    op: perry_mir::Intrinsic,
+) -> Ty {
+    let mut results = op.result_types(ctx);
+    match (results.next(), results.next()) {
+        (None, _) => Ty::VOID,
+        (Some(result), None) => signature_value(ctx, types, result),
+        _ => Ty::OPEN,
+    }
+}
+
 fn signature_value(ctx: &Context, types: &mut TypeTable, value: pliron::r#type::TypeHandle) -> Ty {
     let present = perry_mir::present_type(ctx, value);
     let ty = if let Some(array) = perry_mir::typed::<perry_mir::ArrayType>(ctx, present) {
