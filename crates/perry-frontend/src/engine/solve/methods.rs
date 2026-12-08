@@ -299,7 +299,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         call: SourceCall<'h>,
         callee: &'h Expr,
         object: &'h Expr,
-        name: &str,
+        name: &'h str,
     ) -> Result<Ty> {
         let SourceCall {
             site: expr,
@@ -337,7 +337,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(self.types.named(self.ctx, "WritableStream"));
             }
         }
-        let obj_ty = self.eval_expr(s, object)?;
+        let obj_ty = self.eval_object(s, object, hir_compat::MemberKey::Named(name, 0))?;
         let obj_ty = match Method::lookup(
             crate::methods::Receiver::Value(crate::methods::Kind::Array),
             name,

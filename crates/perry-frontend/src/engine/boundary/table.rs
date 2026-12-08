@@ -332,6 +332,21 @@ pub(crate) fn global_parent(parent: &perry_hir::ir::Expr) -> Option<&'static Bui
     (BUILTINS.iter()).find(|row| row.home == Home::Global && row.key == BuiltinKey::Name(name))
 }
 
+/// Whether evaluating `expr` has no effect: a read of a built-in global binding, a data
+/// property, such as a bundler leaves of a declaration it removed.
+pub(crate) fn inert(expr: &perry_hir::ir::Expr) -> bool {
+    crate::hir_compat::global_name(expr)
+        .is_some_and(|name| global_property(name) || Home::prototype(name).is_some())
+}
+
+/// Whether the global object holds a built-in function under `name`.
+pub(crate) fn global_property(name: &str) -> bool {
+    let global = Homes::of(&[Home::Global]);
+    BUILTINS
+        .iter()
+        .any(|row| row.homes().intersects(global) && row.key.named(name))
+}
+
 /// Whether a `builtins.ts` row of a prototype implements the method `name`.
 pub(crate) fn prototype_method(name: &str) -> bool {
     BUILTINS.iter().any(|row| {

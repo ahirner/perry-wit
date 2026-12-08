@@ -250,7 +250,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.eval_property_get(s, expr, object, name, offset)
                 }
                 hir_compat::MemberKey::Computed(index, offset) => {
-                    let receiver = self.eval_expr(s, object)?;
+                    let receiver = self.eval_object(s, object, key)?;
                     // Iteration that the frontend lowers to indexed reads of a temporary follows the
                     // iterator protocol of `runtime.ts` for a dynamic source.
                     if let Expr::LocalGet(id) = object
@@ -412,7 +412,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ty,
                 ty_expr,
                 ..
-            } => self.eval_instance_of(s, expr, value, ty, ty_expr.as_deref()),
+            } => {
+                let (class, binding) = hir_compat::instance_class(ty, ty_expr.as_deref());
+                self.eval_instance_of(s, expr, value, class, binding)
+            }
             Expr::LinkGeneratorPrototype { obj, .. } => {
                 if let Expr::Closure { captures, .. } = obj.as_ref() {
                     for &id in captures {

@@ -38,13 +38,27 @@ pub(crate) fn global_receiver(expr: &Expr) -> bool {
     matches!(expr, Expr::GlobalGet(0)) || global_name(expr) == Some("globalThis")
 }
 
-/// The name of a global binding that `expr` reads, a property of the global object in HIR.
+/// The name of a global binding that `expr` reads: a named property of the global object, which
+/// HIR reads from `GlobalGet(0)` for a bare name and from `globalThis` otherwise.
 pub(crate) fn global_name(expr: &Expr) -> Option<&str> {
     match expr {
         Expr::PropertyGet {
             object, property, ..
-        } if matches!(object.as_ref(), Expr::GlobalGet(0)) => Some(property),
+        } if global_receiver(object) => Some(property),
         _ => None,
+    }
+}
+
+/// The class that `instanceof` tests: a global binding by its name, or HIR's name of the class
+/// and the expression that holds its value.
+pub(crate) fn instance_class<'h>(
+    ty: &'h str,
+    binding: Option<&'h Expr>,
+) -> (&'h str, Option<&'h Expr>) {
+    match binding.map(|binding| (binding, global_name(binding))) {
+        Some((_, Some(name))) => (name, None),
+        Some((binding, None)) => (ty, Some(binding)),
+        None => (ty, None),
     }
 }
 

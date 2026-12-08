@@ -11,7 +11,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         value: &'h Expr,
     ) -> Result<Ty> {
         self.clear_site(s.inst, expr);
-        let receiver = self.eval_expr(s, object)?;
+        let receiver = self.eval_object(s, object, key)?;
         let receiver = self.types.strip_nullish(receiver).0;
         let key_type = match key {
             hir_compat::MemberKey::Named(name, _) => {
@@ -112,7 +112,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         byte_offset: u32,
     ) -> Result<Ty> {
         self.clear_site(s.inst, expr);
-        let receiver = self.eval_expr(s, object)?;
+        let key = hir_compat::MemberKey::Computed(index, byte_offset);
+        let receiver = self.eval_object(s, object, key)?;
         let present = self.types.strip_nullish(receiver).0;
         self.check_timer_member(present, byte_offset)?;
         let key = self.eval_expr(s, index)?;

@@ -608,6 +608,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Stmt::Break => return Ok(BREAK),
             Stmt::Continue => return Ok(CONTINUE),
             Stmt::LabeledBreak(_) | Stmt::LabeledContinue(_) => return Ok(LABELLED),
+            Stmt::Expr(e) if crate::engine::boundary::inert(e) => {}
             Stmt::Expr(e) => {
                 self.eval_expr(s, e)?;
             }

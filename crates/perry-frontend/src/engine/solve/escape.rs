@@ -245,6 +245,46 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    /// The object of a member access under `key`. The global object there does not escape: it
+    /// reaches the homes of the global bindings that the key names, as a read of each binding
+    /// does, and every home only under a key that may name any.
+    pub(super) fn eval_object(
+        &mut self,
+        s: &mut EvalState<'h>,
+        object: &'h Expr,
+        key: hir_compat::MemberKey<'h>,
+    ) -> Result<Ty> {
+        if hir_compat::global_name(object) != Some("globalThis") {
+            return self.eval_expr(s, object);
+        }
+        self.facts.uses_global_this = true;
+        let key = match key {
+            hir_compat::MemberKey::Named(name, _) => self.types.literal(self.ctx, name),
+            hir_compat::MemberKey::Computed(Expr::String(name), _) => {
+                self.types.literal(self.ctx, name)
+            }
+            // A local's type holds the names of a key, which reading it again keeps.
+            hir_compat::MemberKey::Computed(index @ Expr::LocalGet(_), _) => {
+                self.eval_expr(s, index)?
+            }
+            hir_compat::MemberKey::Computed(..) => Ty::DYNAMIC,
+        };
+        for alternative in self.types.alternatives(&key).to_vec() {
+            match self.types.kind(alternative) {
+                TyKind::Literal(name) => {
+                    let name = name.get(self.ctx);
+                    if crate::engine::boundary::global_property(name) {
+                        self.facts.homes.insert(Homes::of(&[Home::Global]));
+                    }
+                    self.facts.homes.insert(Homes::binding(name));
+                }
+                _ if self.is_index(alternative) => {}
+                _ => self.facts.homes.insert(Homes::ALL),
+            }
+        }
+        Ok(Ty::DYNAMIC)
+    }
+
     pub(super) fn record_operand_use(&mut self, inst_id: InstanceId, expr: &Expr, c: OperandUse) {
         if let Some(site) = self.index.expressions.index(expr) {
             self.inst_sites[inst_id]

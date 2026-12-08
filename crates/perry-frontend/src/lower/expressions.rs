@@ -544,7 +544,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 ty,
                 ty_expr,
                 ..
-            } => self.instance_of(ctx, value, ty, ty_expr.as_deref())?,
+            } => {
+                let (class, binding) = hir_compat::instance_class(ty, ty_expr.as_deref());
+                self.instance_of(ctx, value, class, binding)?
+            }
             Expr::Await(promise, _) => self.await_(ctx, promise)?,
             Expr::New {
                 class_name,

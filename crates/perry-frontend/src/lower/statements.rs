@@ -150,6 +150,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     })?;
                 }
             }
+            Stmt::Expr(expr) if crate::engine::boundary::inert(expr) => {}
             Stmt::Expr(expr) => {
                 self.effect(ctx, expr)?;
             }

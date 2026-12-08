@@ -358,16 +358,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(template) = class.identity_template() {
                 facts.dynamic.insert(template.index());
             }
-            // The class reaches the homes of the class it extends, which an expression can choose
-            // at run time.
-            let declaration = class.declaration;
-            facts
-                .homes
-                .insert(match declaration.extends_name.as_deref() {
-                    Some(name) => Homes::binding(name),
-                    None if declaration.extends_expr.is_some() => Homes::ALL,
-                    None => Homes::default(),
-                });
+            // The class reaches the homes of the built-in class it names. A parent that an
+            // expression gives is a value the solver evaluates, which reaches its homes there.
+            if let Some(name) = class.declaration.extends_name.as_deref() {
+                facts.homes.insert(Homes::binding(name));
+            }
         }
         Self {
             resources: Default::default(),

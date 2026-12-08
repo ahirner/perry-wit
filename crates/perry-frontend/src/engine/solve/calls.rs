@@ -608,8 +608,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             Some((object, hir_compat::MemberKey::Named(property, _))) => {
                 return self.eval_method_call(s, call, callee, object, property);
             }
-            Some((object, hir_compat::MemberKey::Computed(index, offset))) => {
-                let receiver = self.eval_expr(s, object)?;
+            Some((object, key @ hir_compat::MemberKey::Computed(index, offset))) => {
+                let receiver = self.eval_object(s, object, key)?;
                 if let Some(args) = call.args.plain()
                     && let TyKind::Named(name) = self.types.kind(receiver)
                     && let Some(owner) = self.decls.resource(self.ctx, name)

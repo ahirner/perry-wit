@@ -419,7 +419,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         s: &mut EvalState<'h>,
         site: &'h Expr,
         object: &'h Expr,
-        property: &str,
+        property: &'h str,
         byte_offset: u32,
     ) -> Result<Ty> {
         if matches!(object, Expr::ClassRef(_))
@@ -443,7 +443,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(s.inst, site, SiteResolution::Local(*id));
             return self.eval_expr(s, object);
         }
-        let mut obj_ty = self.eval_expr(s, object)?;
+        let key = hir_compat::MemberKey::Named(property, byte_offset);
+        let mut obj_ty = self.eval_object(s, object, key)?;
         if obj_ty == Ty::BOTTOM {
             return Ok(Ty::BOTTOM);
         }
@@ -734,7 +735,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         object: &'h Expr,
         key: &'h Expr,
     ) -> Result<Ty> {
-        let object = self.eval_expr(s, object)?;
+        let object = self.eval_object(s, object, hir_compat::MemberKey::Computed(key, 0))?;
         self.reach_homes(object);
         let key_ty = self.eval_expr(s, key)?;
         self.convert_to_primitive(s.inst, key_ty)?;
@@ -749,7 +750,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         target: &'h Expr,
     ) -> Result<Ty> {
         if let Some((object, key)) = hir_compat::member(target) {
-            let obj_ty = self.eval_expr(s, object)?;
+            let obj_ty = self.eval_object(s, object, key)?;
             // A dynamic receiver may be a frozen built-in prototype, whose delete throws only if
             // the member is present.
             if let hir_compat::MemberKey::Named(name, _) = key
@@ -792,20 +793,43 @@ impl<'h, 'a> Solver<'h, 'a> {
         op: perry_mir::Intrinsic,
         inputs: impl Iterator<Item = builtins::IntrinsicInput<'h>>,
     ) -> Result<()> {
-        if matches!(
-            op,
-            perry_mir::Intrinsic::JsonDefineProperty
-                | perry_mir::Intrinsic::JsonReflectDefineProperty
-        ) {
+        use builtins::IntrinsicInput::*;
+        use perry_mir::Intrinsic::*;
+        if matches!(op, JsonDefineProperty | JsonReflectDefineProperty) {
             let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
             self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
         }
-        use builtins::IntrinsicInput::*;
+        let inputs: Vec<_> = inputs.collect();
+        // A keyed operation accesses the member of its target that its second operand names.
+        let key = match inputs.get(1) {
+            Some(&Dynamic(Some(key)))
+                if matches!(
+                    op,
+                    JsonDescriptor
+                        | JsonHasProperty
+                        | JsonDefineProperty
+                        | JsonReflectDefineProperty
+                        | JsonReflectDelete
+                ) =>
+            {
+                Some(hir_compat::MemberKey::Computed(key, 0))
+            }
+            _ => None,
+        };
         let mut operands = Vec::new();
-        for input in inputs {
+        for (position, input) in inputs.into_iter().enumerate() {
             match input {
                 Dynamic(Some(operand)) => {
-                    operands.push((operand, self.eval_coerced(s, operand, Ty::DYNAMIC)?));
+                    let ty = match key {
+                        Some(key)
+                            if position == 0
+                                && hir_compat::global_name(operand) == Some("globalThis") =>
+                        {
+                            self.eval_object(s, operand, key)?
+                        }
+                        _ => self.eval_coerced(s, operand, Ty::DYNAMIC)?,
+                    };
+                    operands.push((operand, ty));
                 }
                 // ToNumber and ToString call an object's methods through ToPrimitive.
                 Number(e)
@@ -830,10 +854,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         s: &mut EvalState<'h>,
         expr: &'h Expr,
         object: &'h Expr,
-        property: &str,
+        property: &'h str,
         byte_offset: u32,
     ) -> Result<Ty> {
-        let ty = self.eval_expr(s, object)?;
+        let key = hir_compat::MemberKey::Named(property, byte_offset);
+        let ty = self.eval_object(s, object, key)?;
         let receiver = self.types.strip_nullish(ty).0;
         if receiver == Ty::DYNAMIC {
             self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;

@@ -141,7 +141,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let value = self.expression(ctx, value)?;
         // A class that a value holds, such as one that a block or a call makes each time it
         // runs: the value's prototype chain holds its `prototype`.
-        if let Some(binding) = binding.filter(|b| hir_compat::global_name(b).is_none()) {
+        if let Some(binding) = binding {
             let value = self.box_json(ctx, value);
             let class = self.dynamic_operand(ctx, binding)?;
             // A primitive is no object, and an object other than a function no class.

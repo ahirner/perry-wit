@@ -81,8 +81,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let value = self.eval_expr(s, value)?;
         // A class that a value holds, such as one that a block or a call makes each time it
         // runs: lowering tests the dynamic value's prototype chain for its `prototype`.
-        if let Some(binding) = binding.filter(|binding| hir_compat::global_name(binding).is_none())
-        {
+        if let Some(binding) = binding {
             let holder = self.eval_expr(s, binding)?;
             self.make_dynamic(holder);
             self.make_dynamic(value);
