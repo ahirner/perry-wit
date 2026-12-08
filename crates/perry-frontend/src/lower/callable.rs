@@ -566,6 +566,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let entry = self.block;
         let mut targets = Vec::with_capacity(arms.len());
+        // The arguments the arms read, each read once in the entry block, which precedes them.
+        let mut arguments = Vec::new();
         for &(_, arm) in arms {
             let block = self.new_block(ctx, "boxed_arm");
             targets.push(block);
@@ -639,13 +641,24 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let Some(offset) = param.position.checked_sub(prefix) else {
                     bail_internal!("a parameter at {} before the call prefix", param.position);
                 };
-                let index = (offset + usize::from(next_only)) as f64;
+                let index = offset + usize::from(next_only);
                 let value = if param.is_rest() {
                     let element = Self::rest_element_type(ctx, param.binding.carrier)?;
-                    let pos = self.number(ctx, index);
+                    let pos = self.number(ctx, index as f64);
                     self.slice_between(ctx, packed, pos, argc, Some(element))?
                 } else {
-                    let arg = self.packed_argument(ctx, packed, index)?;
+                    while arguments.len() <= index {
+                        let arm = self.block;
+                        self.switch_to(entry);
+                        arguments.push(self.packed_argument(
+                            ctx,
+                            packed,
+                            arguments.len() as f64,
+                        )?);
+                        self.switch_to(arm);
+                    }
+                    let arg = (arguments.get(index).copied())
+                        .ok_or_else(|| internal!("argument {index} of the dispatcher is unread"))?;
                     self.fit(ctx, arg, param.binding.carrier)?
                 };
                 values.push(value);
