@@ -932,17 +932,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                         .map(|(_, &argument)| argument)
                         .collect();
                     let may_hook = self.eval_children_boxing(s, expr, evaluated, &boxed)?;
-                    if Self::method_coerces_arguments(method) {
-                        let resolved = self.resolve_cell_read(s.inst, ty);
-                        let sorts = matches!(method, Method::ArraySort | Method::ArrayToSorted);
-                        if may_hook
-                            || ty == Ty::DYNAMIC
-                            || sorts
-                                && (self.iterated_element_of(s.inst, resolved)?)
-                                    .is_some_and(|e| self.may_invoke_to_primitive(e))
-                        {
-                            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
-                        }
+                    if Self::method_coerces_arguments(method) && (may_hook || ty == Ty::DYNAMIC) {
+                        self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
                     }
                     return Ok(self.method_result(
                         s.inst,

@@ -265,21 +265,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok((resolved_idx, in_bounds))
     }
 
-    /// `array.at(index?)`.
-    pub(crate) fn array_at(
-        &mut self,
-        ctx: &mut Context,
-        array: Value,
-        index: Option<&'s Expr>,
-    ) -> Result<Value> {
-        let array = self.defined(ctx, array)?;
-        let index = self.number_or(ctx, index, 0.0)?;
-        let length = self.array_length(ctx, array);
-        let position = self.resolve_relative_index(ctx, index, length)?;
-        let get = ArrayGetOp::new(ctx, array, position).to_diag(ctx)?;
-        Ok(self.emit_value(get, ctx))
-    }
-
     pub(crate) fn array_take(
         &mut self,
         ctx: &mut Context,

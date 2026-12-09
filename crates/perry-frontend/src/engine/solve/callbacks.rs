@@ -266,9 +266,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             callback = cb;
             &replacement
         } else {
-            if matches!(cb_kind, Cb::Comparator) && matches!(first_arg, Expr::Undefined) {
-                return Ok(None);
-            }
             let Some(elem) = builtins::iterated_element(self.ctx, self.types, stripped) else {
                 return Ok(None);
             };
@@ -285,9 +282,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 result_args.arg0 = Some(acc);
                 &Pair(Ty::NUMBER, elem).reducer_args(input_array, acc)
-            } else if matches!(cb_kind, Cb::Comparator) {
-                let elem = self.types.exclude_absences(elem, Absence::Undefined);
-                &[elem, elem]
             } else {
                 &Pair(Ty::NUMBER, elem).callback_args(input_array)
             }
@@ -299,7 +293,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             inputs,
             method.result_rule(),
             result_args,
-            matches!(cb_kind, Cb::Comparator | Cb::Replacement),
+            matches!(cb_kind, Cb::Replacement),
         )?;
         Ok(result)
     }

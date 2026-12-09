@@ -661,6 +661,9 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     ArrayPrototype, Name("map"), 1, false, BoxedBuiltin::MapArray;
     ArrayPrototype, Name("push"), 1, false, Script("arrayPush");
     ArrayPrototype, Name("join"), 1, false, Script("arrayJoin");
+    ArrayPrototype, Name("at"), 1, false, Script("arrayAt");
+    ArrayPrototype, Name("reverse"), 0, false, Script("arrayReverse");
+    ArrayPrototype, Name("toReversed"), 0, false, Script("arrayToReversed");
     ArrayPrototype, Name("includes"), 1, false, Script("arrayIncludes");
     ArrayPrototype, Name("indexOf"), 1, false, Script("arrayIndexOf");
     ArrayPrototype, Name("lastIndexOf"), 1, false, Script("arrayLastIndexOf");
@@ -669,6 +672,8 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     ArrayPrototype, Name("findLast"), 1, false, Script("arrayFindLast");
     ArrayPrototype, Name("findLastIndex"), 1, false, Script("arrayFindLastIndex");
     ArrayPrototype, Name("forEach"), 1, false, Script("arrayForEach");
+    ArrayPrototype, Name("sort"), 1, false, Script("arraySort");
+    ArrayPrototype, Name("toSorted"), 1, false, Script("arrayToSorted");
     ArrayPrototype, Name("some"), 1, false, Script("arraySome");
     ArrayPrototype, Name("every"), 1, false, Script("arrayEvery");
     ArrayPrototype, Name("toString"), 0, false, Script("arrayToString"), also TypedArrayPrototype;

@@ -37,8 +37,3 @@ pub(super) enum Transform {
     Filter,
     FlatMap,
 }
-#[derive(Clone, Copy)]
-pub(super) enum Mutation {
-    InPlace,
-    Copy,
-}

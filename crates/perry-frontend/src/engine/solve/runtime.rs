@@ -416,7 +416,7 @@ impl<'h> Solver<'h, '_> {
                 | SetIsSubsetOf
                 | SetIsSupersetOf
                 | SetIsDisjointFrom
-        ) && (method.callback().is_none() || matches!(method, ArraySort | ArrayToSorted))
+        ) && method.callback().is_none()
     }
 
     /// Demand `ToPrimitive` when a `Response` / `Response.json` init options bag has a dynamic

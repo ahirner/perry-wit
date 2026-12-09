@@ -221,11 +221,8 @@ pub(crate) fn apply_method_result(
                 _ => stripped,
             }
         }
-        MethodResult::Element | MethodResult::At => {
+        MethodResult::Element => {
             let (stripped, _) = types.strip_nullish(receiver);
-            if rule == MethodResult::At && stripped == Ty::STRING {
-                return types.with_absences(Ty::STRING, Absence::Undefined);
-            }
             iterated_element(ctx, types, stripped)
                 .map_or(Ty::OPEN, |e| types.with_absences(e, Absence::Undefined))
         }

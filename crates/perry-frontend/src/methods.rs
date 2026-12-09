@@ -31,7 +31,6 @@ pub(crate) enum MethodResult {
     Receiver,
     Flat,
     Element,
-    At,
     Reduced,
     Lookup,
     Iterator(crate::collections::IteratorMethod),
@@ -72,7 +71,6 @@ macro_rules! argument_type {
 pub(crate) enum Callback {
     Elements,
     Fold,
-    Comparator,
     Replacement,
     Collection,
 }
@@ -121,7 +119,6 @@ macro_rules! registry {
     (@pattern $variant:ident $arguments:tt) => { Self::$variant(..) };
     (@pattern $variant:ident [$($arg:ident),*] $kind:ident) => { Self::$variant($($arg),*) };
     (@operands $arguments:tt) => { None };
-    (@operands [$cb:ident] Comparator) => { $cb.map(|cb| (cb, None)) };
     (@operands [$cb:ident, $init:ident] Fold) => { Some(($cb, $init)) };
     (@operands [$search:ident, $cb:ident] Replacement) => { Some(($search, Some($cb))) };
     (@operands [$cb:ident] $kind:ident) => { Some(($cb, None)) };
@@ -308,21 +305,9 @@ impl<'s> Call<'s> {
                 Expr::ArraySlice { array, start, end, .. } => {
                     (array, Self::ArraySlice(Some(start), end.as_deref()))
                 }
-                Expr::ArrayToReversed { array } => (array, Self::ArrayToReversed()),
                 Expr::ArrayWith { array, index, value } => (array, Self::ArrayWith(index, value)),
-                Expr::ArrayAt { array, index } => (array, Self::ArrayAt(Some(index))),
                 Expr::ArrayReduce { array, callback, initial } => (array, Self::ArrayReduce(callback, initial.as_deref())),
                 Expr::ArrayReduceRight { array, callback, initial } => (array, Self::ArrayReduceRight(callback, initial.as_deref())),
-                Expr::ArraySort { array, comparator } => (
-                    array,
-                    Self::ArraySort((!matches!(**comparator, Expr::Undefined)).then_some(comparator)),
-                ),
-                Expr::ArrayToSorted { array, comparator } => (
-                    array,
-                    Self::ArrayToSorted(
-                        comparator.as_deref().filter(|c| !matches!(c, Expr::Undefined)),
-                    ),
-                ),
                 Expr::MapClear(source) => (source, Self::MapClear()),
                 Expr::SetClear(source) => (source, Self::SetClear()),
                 Expr::MapKeys(source) | Expr::ArrayKeys(source) => (source, Self::CollectionKeys()),

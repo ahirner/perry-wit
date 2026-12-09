@@ -111,8 +111,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             Method::ArrayPop => Some("pop"),
             Method::ArrayShift => Some("shift"),
             Method::ArraySplice => Some("splice"),
-            Method::ArraySort => Some("sort"),
-            Method::ArrayReverse => Some("reverse"),
             _ => None,
         };
         if let Some(name) = changes {
@@ -588,17 +586,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(builtin) = builtin {
             if let Builtin::Method(method) = builtin
                 && Self::method_coerces_arguments(method)
+                && (stripped == Ty::DYNAMIC
+                    || arg_tys.iter().any(|&t| self.may_invoke_to_primitive(t)))
             {
-                let resolved = self.resolve_cell_read(s.inst, stripped);
-                if arg_tys.iter().any(|&t| self.may_invoke_to_primitive(t))
-                    || stripped == Ty::DYNAMIC
-                    || (matches!(method, Method::ArraySort | Method::ArrayToSorted)
-                        && args.is_empty()
-                        && (self.iterated_element_of(s.inst, resolved)?)
-                            .is_some_and(|e| self.may_invoke_to_primitive(e)))
-                {
-                    self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
-                }
+                self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
             }
             return Ok(self.builtin_call_result(s.inst, builtin, obj_ty, args, &arg_tys));
         }

@@ -501,16 +501,16 @@ export function run() {
  erase(values);
  if(values.length!==3 || 1 in alias || alias[1]!==undefined)return 1;
  if(values.map(x=>x+1).length!==3 || 1 in values.map(x=>x+1))return 2;
- // A number[] copy cannot hold the hole as undefined.
+ const reversed=values.toReversed();
+ if(reversed.length!==3 || !(1 in reversed) || reversed[1]!==undefined)return 7;
  let typed=0;
  try{typed-=[...values].length;}catch(e){if(e instanceof TypeError)typed++;}
- try{typed-=values.toReversed().length;}catch(e){if(e instanceof TypeError)typed++;}
  const segments:number[][]=[values,values];
  delete segments[0];
  try{typed-=[1].concat(...segments).length;}catch(e){if(e instanceof TypeError)typed++;}
  for(const index of [1,9,0.5]){try{const read:number=values[index];typed-=read;}catch(e){if(e instanceof TypeError)typed++;}}
  const widened:(number|undefined)[]=[...values];
- if(typed!==6 || widened[1]!==undefined || !(1 in widened))return 7;
+ if(typed!==5 || widened[1]!==undefined || !(1 in widened))return 7;
  if('01' in values || '-0' in values || !(0 in values) || !('length' in values))return 3;
  delete values['01'];
  delete values[-1];
