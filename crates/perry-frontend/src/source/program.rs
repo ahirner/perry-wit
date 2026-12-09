@@ -49,13 +49,21 @@ impl<'s> Arguments<'s> {
 pub(crate) enum Callee<'s> {
     Value(&'s Expr),
     Static { class: &'s str, method: &'s str },
+    /// A function of `builtins.ts`: a static of a built-in constructor that the global binding
+    /// names, or a built-in that perry-hir represents as its own expression.
+    Builtin(&'static str),
 }
 
 impl<'s> Callee<'s> {
     fn of(expr: &'s Expr) -> Self {
+        use crate::hir_compat::MemberKey::Named;
         match crate::hir_compat::member(expr) {
-            Some((Expr::ClassRef(class), crate::hir_compat::MemberKey::Named(method, _))) => {
-                Self::Static { class, method }
+            Some((Expr::ClassRef(class), Named(method, _))) => Self::Static { class, method },
+            Some((object, Named(method, _)))
+                if let Some(function) = crate::hir_compat::global_name(object)
+                    .and_then(|class| crate::engine::boundary::static_function(class, method)) =>
+            {
+                Self::Builtin(function)
             }
             _ => Self::Value(expr),
         }
@@ -112,6 +120,8 @@ impl<'s> SourceCall<'s> {
                 &[][..],
                 *byte_offset,
             ),
+            Expr::DateNew(args) => (Callee::Builtin("dateNew"), Arguments::Plain(args), &[][..], 0),
+            Expr::DateUtc(args) => (Callee::Builtin("dateUTC"), Arguments::Plain(args), &[][..], 0),
             _ => return None,
         };
         Some(Self {

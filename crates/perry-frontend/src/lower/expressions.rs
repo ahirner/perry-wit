@@ -134,9 +134,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             .map(Some);
         }
-        if let Some(value) = self.date_expression(ctx, expr)? {
-            return Ok(Some(value));
-        }
         if let Some(value) = self.url_expression(ctx, expr)? {
             return Ok(Some(value));
         }

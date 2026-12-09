@@ -961,8 +961,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 | Expr::MathMinSpread(_)
                                 | Expr::MathMaxSpread(_)
                                 | Expr::ParseInt { .. }
-                                | Expr::DateNew(_)
-                                | Expr::DateUtc(_)
                                 | Expr::Uint8ArraySet { .. }
                         )
                     {

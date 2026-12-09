@@ -391,6 +391,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         } = call;
         let callee = match callee {
             crate::source::Callee::Value(callee) => callee,
+            crate::source::Callee::Builtin(function) => {
+                let arg_tys = self.call_argument_types(s, call.args)?;
+                let template = self.runtime_template(function)?;
+                return self.member_call(s.inst, call, template, None, &arg_tys);
+            }
             crate::source::Callee::Static { method, .. } => {
                 let arg_tys = self.call_argument_types(s, call.args)?;
                 if arg_tys.contains(&Ty::BOTTOM) {
@@ -432,16 +437,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         };
         use crate::shapes::Imported;
-        // A static of a built-in constructor, which the global binding names.
-        if let Some((object, hir_compat::MemberKey::Named(name, _))) = hir_compat::member(callee)
-            && let Some(class) = hir_compat::global_name(object)
-            && let Some(function) = crate::engine::boundary::static_function(class, name)
-            && let Some(args) = call.args.plain()
-        {
-            let arg_tys = self.eval_args(s, args)?;
-            let template = self.runtime_template(function)?;
-            return self.member_call(s.inst, call, template, None, &arg_tys);
-        }
         if self.index.builtin(callee).is_some() {
             let value = self.eval_expr(s, callee)?;
             let (inputs, spread) = self.call_inputs(s, call.args)?;

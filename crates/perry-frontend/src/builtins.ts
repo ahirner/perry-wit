@@ -53,6 +53,10 @@ declare function json_is_sealed(object: unknown): boolean;
 declare function json_object_to_string(value: unknown): string;
 declare function json_date(value: unknown): Date;
 declare function date_time(date: Date): number;
+declare function date_from_time(time: number): Date;
+declare function date_now(): number;
+declare function date_parse(text: string): number;
+declare function date_utc(year: number, month: number, day: number, hours: number, minutes: number, seconds: number, ms: number): number;
 declare function date_part(date: Date, part: number): number;
 declare function date_set(date: Date, part: number, count: number, a: number, b: number, c: number, d: number): number;
 declare function date_iso(date: Date): string;
@@ -346,6 +350,29 @@ function bigintThis<T>(receiver: T): bigint {
 export function bigintToString<R>(this: unknown, radix: R): string {
   const value = bigintThis(this);
   return radix === undefined ? bigint_display(value) : bigint_to_string(value, radixOf(radix));
+}
+
+/** The time value of the UTC fields of which a call passes `count`. */
+function utcTime<Y, M, D, H, N, S, L>(count: number, year: Y, month: M, day: D, hours: H, minutes: N, seconds: S, ms: L): number {
+  return date_utc(toNumber(year), count > 1 ? toNumber(month) : 0, count > 2 ? toNumber(day) : 1,
+    count > 3 ? toNumber(hours) : 0, count > 4 ? toNumber(minutes) : 0, count > 5 ? toNumber(seconds) : 0,
+    count > 6 ? toNumber(ms) : 0);
+}
+
+export function dateUTC<Y, M, D, H, N, S, L>(year: Y, month: M, day: D, hours: H, minutes: N, seconds: S, ms: L): number {
+  return utcTime(arguments.length, year, month, day, hours, minutes, seconds, ms);
+}
+
+/** `new Date(...)`: now, a Date's time, a parsed string, a time value, or fields, local time being UTC. */
+export function dateNew<Y, M, D, H, N, S, L>(year: Y, month: M, day: D, hours: H, minutes: N, seconds: S, ms: L): Date {
+  const count = arguments.length;
+  if (count === 0) { return date_from_time(date_now()); }
+  if (count > 1) { return date_from_time(utcTime(count, year, month, day, hours, minutes, seconds, ms)); }
+  if (year instanceof Date) { return date_from_time(date_time(year)); }
+  if (typeof year === "string") { return date_from_time(date_parse(year)); }
+  if (typeof year !== "object" && typeof year !== "function") { return date_from_time(toNumber(year)); }
+  const value = primitive(year, "default", []);
+  return date_from_time(typeof value === "string" ? date_parse(value) : toNumber(value));
 }
 
 function dateThis<T>(receiver: T): Date {

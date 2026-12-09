@@ -82,3 +82,8 @@ try {
 }
 const bytes = new Uint8Array(2);
 console.log("brand", fields instanceof Date, (fields as any) instanceof Uint8Array, bytes instanceof Uint8Array, bytes.buffer instanceof ArrayBuffer, dynamic instanceof Date, (5 as any) instanceof Date);
+const parsed: any = JSON.parse("[\"2021-01-01\", 1000]");
+const primitive = { valueOf() { return 5; } };
+console.log("construct", new Date(86400000).getTime(), new Date("2020-02-03T04:05:06.007Z").getTime(), new Date(fields).getTime(),
+  new Date(parsed[0]).getTime(), new Date(parsed[1]).getTime(), new Date(primitive as any).getTime(),
+  new Date(undefined as any).getTime(), Date.UTC(2020), Date.UTC(2020, 5), Date.UTC(2020, undefined as any), Date.UTC(2020, 1, 2, 3, 4, 5, 6));
