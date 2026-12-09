@@ -59,6 +59,8 @@ pub(super) struct FunctionBuilder<'s, 'm> {
     pub(super) frame: frame::Frame<'s>,
     pub(super) handler: Option<Handler>,
     pub(super) locals: bindings::Bindings<'s, LocalBinding>,
+    /// The scope that unbinds every local this function binds, in [Self::finish].
+    unbound: bindings::Scope,
     pub(super) variant_guards: crate::narrowing::Guards<'s>,
     pub(super) never_values: HashSet<Value>,
     pub(super) global_slots: HashSet<Value>,
@@ -208,7 +210,20 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             builder.emit(ReturnOp::new(ctx, values), ctx);
         }
         remove_unreachable(ctx, builder.region);
+        builder.finish();
         Ok(func)
+    }
+
+    /// Leave the binding table unbound for the next function.
+    pub(super) fn finish(self) {
+        let Self {
+            mut locals,
+            unbound,
+            shapes,
+            ..
+        } = self;
+        locals.restore(unbound);
+        shapes.bindings = Some(locals);
     }
 
     pub(super) fn new(
@@ -222,6 +237,9 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
         let entry = func.get_entry_block(ctx);
         let specialization = shapes.specialization;
         let region = func.get_operation().deref(ctx).get_region(0);
+        let mut locals = (shapes.bindings.take())
+            .unwrap_or_else(|| bindings::Bindings::new(&specialization.instances.locals));
+        let unbound = locals.scope();
         Self {
             region,
             entry,
@@ -229,7 +247,8 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             block: entry,
             frame: frame::Frame::new(BodyOwner::Initializer, None),
             handler: None,
-            locals: bindings::Bindings::new(&specialization.instances.locals),
+            locals,
+            unbound,
             variant_guards: Default::default(),
             never_values: HashSet::new(),
             global_slots: HashSet::new(),

@@ -1,7 +1,8 @@
 //! Bounded inlining, read-only argument promotion and scalar replacement.
 //!
-//! - [inline_leaves]: calls to small synchronous leaf functions take the callee's body,
-//!   bottom-up by construction. Callees with zero remaining callers are removed unless exported.
+//! - [inline_leaves]: calls to small synchronous leaf functions take the callee's body, callees
+//!   first, so a function left without calls is a leaf for its own callers in the same pass.
+//!   Callees with zero remaining callers are removed unless exported.
 //! - [DecomposeRecords]: a function-local record (accessed solely through
 //!   `perry.field_get`/`perry.field_set`) becomes one local per field, which `mem2reg` promotes
 //!   to SSA values.
@@ -131,69 +132,63 @@ fn is_leaf(ctx: &Context, function: &FuncOp) -> Option<(usize, bool)> {
     Some((ops.len(), throws))
 }
 
-/// Inline calls to small leaf functions as described in the module documentation.
+/// Inline calls to small leaf functions as described in the module documentation. Callees come
+/// before their callers, so a function whose calls all took their callee's body is a leaf by
+/// the time its callers are visited, and a chain of calls inlines in one pass.
 pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut Context) -> IRStatus {
     let functions = functions(root, ctx);
-    let mut leaves: HashMap<Identifier, (FuncOp, usize, bool)> = HashMap::new();
+    let by_name: HashMap<Identifier, FuncOp> = (functions.iter())
+        .map(|&f| (f.get_symbol_name(ctx), f))
+        .collect();
+    let mut callers: HashMap<Identifier, usize> = HashMap::new();
     for function in &functions {
-        if let Some((size, throws)) = is_leaf(ctx, function) {
-            leaves.insert(function.get_symbol_name(ctx), (*function, size, throws));
+        for callee in operations(ctx, function)
+            .into_iter()
+            .filter_map(|op| crate::calls::callee(ctx, op))
+        {
+            *callers.entry(callee).or_default() += 1;
         }
     }
-    // A caught call of a leaf that may throw enters the call's handler from the copy's throwing
-    // ops; one of a leaf that cannot throw has status 0.
-    let mut callers: HashMap<Identifier, usize> = HashMap::new();
-    let mut sites = Vec::new();
-    let mut budgets = HashMap::new();
-    for function in &functions {
+    let mut leaves: HashMap<Identifier, (FuncOp, usize, bool)> = HashMap::new();
+    let mut inlined: HashMap<Identifier, usize> = HashMap::new();
+    let mut status = IRStatus::Unchanged;
+    for function in callees_first(ctx, &functions, &by_name) {
         let name = function.get_symbol_name(ctx);
-        for op in operations(ctx, function) {
-            let Some(callee) = crate::calls::callee(ctx, op) else {
+        let specialized = (function.get_operation().deref(ctx).attributes.0)
+            .contains_key(&crate::facts::SPECIALIZATION);
+        let mut budget = 256usize;
+        // The calls are collected first: inlining one erases the throw check after it.
+        let calls: Vec<_> = (operations(ctx, &function).into_iter())
+            .filter_map(|op| Some((op, crate::calls::callee(ctx, op)?)))
+            .collect();
+        for (call, callee) in calls {
+            let Some(&(leaf, size, throws)) = leaves.get(&callee) else {
                 continue;
             };
-            *callers.entry(callee.clone()).or_default() += 1;
-            let caught = op
-                .deref(ctx)
-                .get_next()
-                .is_some_and(|next| Operation::get_op::<CaughtOp>(next, ctx).is_some());
-            let handler = caught.then(|| caught_handler(ctx, op)).flatten();
-            if Operation::get_op::<CallOp>(op, ctx).is_some()
-                && callee != name
-                && leaves
-                    .get(&callee)
-                    .is_some_and(|&(_, _, throws)| !caught || !throws || handler.is_some())
-                && !function
-                    .get_operation()
-                    .deref(ctx)
-                    .attributes
-                    .0
-                    .contains_key(&crate::facts::SPECIALIZATION)
-            {
-                sites.push((op, callee, name.clone(), handler));
+            if specialized || callee == name || Operation::get_op::<CallOp>(call, ctx).is_none() {
+                continue;
             }
+            // A caught call of a leaf that may throw enters the call's handler from the copy's
+            // throwing ops; one of a leaf that cannot throw has status 0.
+            let caught = (call.deref(ctx).get_next())
+                .is_some_and(|next| Operation::get_op::<CaughtOp>(next, ctx).is_some());
+            let handler = caught.then(|| caught_handler(ctx, call)).flatten();
+            let external =
+                is_exported(ctx, &leaf) || crate::calls::is_specialized_entry(ctx, &leaf);
+            let single = callers.get(&callee) == Some(&1) && !external;
+            if (caught && throws && handler.is_none()) || (size > SMALL && !single) || size > budget
+            {
+                continue;
+            }
+            budget -= size;
+            crate::exceptions::clear_caught(ctx, call);
+            inline_call(ctx, call, &leaf, handler);
+            *inlined.entry(callee).or_default() += 1;
+            status = IRStatus::Changed;
         }
-    }
-    let mut status = IRStatus::Unchanged;
-    let mut inlined: HashMap<Identifier, usize> = HashMap::new();
-    for (call, callee, caller, handler) in sites {
-        let Some(&(function, size, _)) = leaves.get(&callee) else {
-            continue;
-        };
-        let external =
-            is_exported(ctx, &function) || crate::calls::is_specialized_entry(ctx, &function);
-        let single = callers[&callee] == 1 && !external;
-        if size > SMALL && !single {
-            continue;
+        if let Some((size, throws)) = is_leaf(ctx, &function) {
+            leaves.insert(name, (function, size, throws));
         }
-        let budget = budgets.entry(caller).or_insert(256usize);
-        if size > *budget {
-            continue;
-        }
-        *budget -= size;
-        crate::exceptions::clear_caught(ctx, call);
-        inline_call(ctx, call, &function, handler);
-        *inlined.entry(callee).or_default() += 1;
-        status = IRStatus::Changed;
     }
     // Callees with no call left go, unless the world exports them.
     for (callee, count) in inlined {
@@ -202,11 +197,37 @@ pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut Context) -> IRStatus
         };
         let external =
             is_exported(ctx, &function) || crate::calls::is_specialized_entry(ctx, &function);
-        if count == callers[&callee] && !external {
+        if callers.get(&callee) == Some(&count) && !external {
             Operation::erase(function.get_operation(), ctx);
         }
     }
     status
+}
+
+/// `functions` in an order where each comes after the functions it calls, except along a cycle.
+fn callees_first(
+    ctx: &Context,
+    functions: &[FuncOp],
+    by_name: &HashMap<Identifier, FuncOp>,
+) -> Vec<FuncOp> {
+    let mut order = Vec::with_capacity(functions.len());
+    let mut seen = HashSet::new();
+    let mut pending: Vec<(FuncOp, bool)> = functions.iter().rev().map(|&f| (f, false)).collect();
+    while let Some((function, visited)) = pending.pop() {
+        if visited {
+            order.push(function);
+        } else if seen.insert(function) {
+            pending.push((function, true));
+            pending.extend(
+                operations(ctx, &function)
+                    .into_iter()
+                    .filter_map(|op| by_name.get(&crate::calls::callee(ctx, op)?).copied())
+                    .filter(|callee| !seen.contains(callee))
+                    .map(|callee| (callee, false)),
+            );
+        }
+    }
+    order
 }
 
 /// The handler that the throw check after the caught `call` enters: the check that

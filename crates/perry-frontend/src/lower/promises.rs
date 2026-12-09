@@ -162,6 +162,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let awaited = b.emit_value(AwaitOp::new(ctx, arg).to_diag(ctx)?, ctx);
                 let fitted = b.fit(ctx, awaited, target)?;
                 b.emit(ReturnOp::new(ctx, vec![fitted]), ctx);
+                b.finish();
             }
             self.shapes
                 .module
