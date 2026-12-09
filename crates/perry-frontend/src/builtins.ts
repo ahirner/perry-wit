@@ -169,11 +169,11 @@ export function arrayPush(this: unknown, ...items: unknown[]): number { return j
 export function arrayJoin(this: unknown, separator: unknown): string { return json_array_join(this, separator); }
 export function arrayToString(this: unknown): string { return instanceOf(this, "Uint8Array") ? bytes_join(this, ",") : json_array_join(this, undefined); }
 /** The receiver of the `Array.prototype` method `name`, which ToObject rejects when absent. */
-function objectThis<T>(receiver: T, name: string): T {
+function objectThis<T>(receiver: T, name: string) {
   if (receiver === undefined || receiver === null) {
     throw new TypeError("Array.prototype." + name + " called on null or undefined");
   }
-  return receiver;
+  return typeof receiver === "object" || typeof receiver === "function" ? receiver : json_to_object(receiver);
 }
 /** ToIntegerOrInfinity of `value`. */
 function integerOf<T>(value: T): number {
@@ -229,8 +229,9 @@ export function arrayFind<F, S>(this: unknown, predicate: F, self: S) {
 }
 export function arrayFindLast<F, S>(this: unknown, predicate: F, self: S) {
   const array = objectThis(this, "findLast");
+  const length = lengthOf(array);
   const test = callable(predicate);
-  for (let i = lengthOf(array) - 1; i >= 0; i--) {
+  for (let i = length - 1; i >= 0; i--) {
     const value = array[i];
     if (test.call(self, value, i, array)) { return value; }
   }
@@ -247,11 +248,20 @@ export function arrayFindIndex<F, S>(this: unknown, predicate: F, self: S): numb
 }
 export function arrayFindLastIndex<F, S>(this: unknown, predicate: F, self: S): number {
   const array = objectThis(this, "findLastIndex");
+  const length = lengthOf(array);
   const test = callable(predicate);
-  for (let i = lengthOf(array) - 1; i >= 0; i--) {
+  for (let i = length - 1; i >= 0; i--) {
     if (test.call(self, array[i], i, array)) { return i; }
   }
   return -1;
+}
+export function arrayForEach<F, S>(this: unknown, callback: F, self: S): void {
+  const array = objectThis(this, "forEach");
+  const length = lengthOf(array);
+  const visit = callable(callback);
+  for (let i = 0; i < length; i++) {
+    if (i in array) { visit.call(self, array[i], i, array); }
+  }
 }
 export function arraySome<F, S>(this: unknown, predicate: F, self: S): boolean {
   const array = objectThis(this, "some");
@@ -263,7 +273,12 @@ export function arraySome<F, S>(this: unknown, predicate: F, self: S): boolean {
   return false;
 }
 export function arrayEvery<F, S>(this: unknown, predicate: F, self: S): boolean {
-  const array = objectThis(this, "every");
+  return everyElement(objectThis(this, "every"), predicate, self);
+}
+export function bytesEvery<F, S>(this: unknown, predicate: F, self: S): boolean {
+  return everyElement(bytesThis(this), predicate, self);
+}
+function everyElement<A, F, S>(array: A, predicate: F, self: S): boolean {
   const length = lengthOf(array);
   const test = callable(predicate);
   for (let i = 0; i < length; i++) {

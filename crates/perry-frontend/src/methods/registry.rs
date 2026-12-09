@@ -26,7 +26,6 @@ macro_rules! method_catalog {
                 ArrayMap "map" -> Mapped Upstream Method callback(Elements) [callback] => value(array_transform(callback, Transform::Map)), "requires one static callback";
                 ArrayFilter "filter" -> Receiver Upstream Method callback(Elements) [callback] => value(array_transform(callback, Transform::Filter)), "requires one static callback";
                 ArrayFlatMap "flatMap" -> FlatMapped Upstream Method callback(Elements) [callback] => value(array_transform(callback, Transform::FlatMap)), "requires one static callback";
-                ArrayForEach "forEach" -> [] Always Method callback(Elements) [callback] => value(for_each(callback, |array| Input::Array(array, Holes::Skip))), "requires one static callback";
                 ArraySort "sort" -> Receiver Upstream Method callback(Comparator) [comparator:optional] => value(array_sort(comparator, Mutation::InPlace)), "accepts at most one comparator callback";
                 ArrayToSorted "toSorted" -> Receiver Upstream Method callback(Comparator) [comparator:optional] => value(array_sort(comparator, Mutation::Copy)), "accepts at most one comparator callback";
                 ArrayReduce "reduce" -> Reduced Always Method callback(Fold) [callback, initial:optional] => value(array_reduce(callback, initial, Direction::Forward)), "requires a callback and optional initial value";
@@ -49,7 +48,7 @@ macro_rules! method_catalog {
                 MapHas "has" -> [Bool] Upstream Method [key] => keyed(Map, key, kv_has), "requires one key argument";
                 MapDelete "delete" -> [Bool] Upstream Method [key] => keyed(Map, key, kv_delete), "requires one key argument";
                 MapClear "clear" -> [] Upstream Method [] => value(collection_clear()), "takes no arguments";
-                MapForEach "forEach" -> [] Always Method callback(Collection) [callback] => value(for_each(callback, Input::Collection)), "requires one callback argument";
+                MapForEach "forEach" -> [] Always Method callback(Collection) [callback] => value(collection_for_each(callback)), "requires one callback argument";
             }
             Receiver::Collection($crate::source::CollectionKind::Set), "Set" {
                 SetAdd "add" -> Receiver Upstream Method [value] => keyed(Set, value, set_add), "requires one value argument";
@@ -63,7 +62,7 @@ macro_rules! method_catalog {
                 SetIsSupersetOf "isSupersetOf" -> [Bool] Always Method [other] => value(set_relation(other, SetRelation::Superset)), "requires one Set argument";
                 SetIsDisjointFrom "isDisjointFrom" -> [Bool] Always Method [other] => value(set_relation(other, SetRelation::Disjoint)), "requires one Set argument";
                 SetClear "clear" -> [] Upstream Method [] => value(collection_clear()), "takes no arguments";
-                SetForEach "forEach" -> [] Always Method callback(Collection) [callback] => value(for_each(callback, Input::Collection)), "requires one callback argument";
+                SetForEach "forEach" -> [] Always Method callback(Collection) [callback] => value(collection_for_each(callback)), "requires one callback argument";
             }
             Receiver::Value(Kind::Bytes), "Bytes" {
                 BytesCryptoFillRandom "$$cryptoFillRandom" -> Receiver Upstream Method [args:rest] => intrinsic(BytesFillRandom, args, [], Value), "accepts method arguments";

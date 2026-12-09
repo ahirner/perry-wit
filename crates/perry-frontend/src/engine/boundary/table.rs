@@ -572,6 +572,7 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     TypedArrayPrototype, Name("fill"), 1, false, Script("bytesFill");
     TypedArrayPrototype, Name("subarray"), 2, false, Script("bytesSubarray");
     TypedArrayPrototype, Name("set"), 1, false, Script("bytesSet");
+    TypedArrayPrototype, Name("every"), 1, false, Script("bytesEvery");
     TypedArrayPrototype, Name("join"), 1, false, Script("bytesJoin");
     TypedArrayPrototype, Name("values"), 0, false, BoxedBuiltin::BytesIterator(0), alias Symbol("iterator");
     TypedArrayPrototype, Name("keys"), 0, false, BoxedBuiltin::BytesIterator(1);
@@ -667,8 +668,9 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     ArrayPrototype, Name("findIndex"), 1, false, Script("arrayFindIndex");
     ArrayPrototype, Name("findLast"), 1, false, Script("arrayFindLast");
     ArrayPrototype, Name("findLastIndex"), 1, false, Script("arrayFindLastIndex");
+    ArrayPrototype, Name("forEach"), 1, false, Script("arrayForEach");
     ArrayPrototype, Name("some"), 1, false, Script("arraySome");
-    ArrayPrototype, Name("every"), 1, false, Script("arrayEvery"), also TypedArrayPrototype;
+    ArrayPrototype, Name("every"), 1, false, Script("arrayEvery");
     ArrayPrototype, Name("toString"), 0, false, Script("arrayToString"), also TypedArrayPrototype;
     ArrayPrototype, Name("values"), 0, false, BoxedBuiltin::ArrayIterator(0), alias Symbol("iterator");
     ArrayPrototype, Name("keys"), 0, false, BoxedBuiltin::ArrayIterator(1);

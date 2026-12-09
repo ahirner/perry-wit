@@ -2,7 +2,7 @@
 use super::*;
 use crate::lower::array_methods::{Direction, Mutation, Transform};
 use crate::lower::collections::{IteratorMethod, SetOperation, SetRelation};
-use crate::lower::control_flow::{Holes, Input};
+use crate::lower::control_flow::Input;
 
 mod intrinsic;
 use intrinsic::{

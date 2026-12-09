@@ -139,32 +139,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         let op = ArrayAtOp::new(ctx, array, at).to_diag(ctx)?;
         Ok(self.emit_value(op, ctx))
     }
-    pub(crate) fn for_each(
-        &mut self,
-        ctx: &mut Context,
-        receiver: Value,
-        callback: &'s Expr,
-        input: fn(Value) -> Input,
-    ) -> Result<Value> {
-        let receiver = self.defined(ctx, receiver)?;
-        let input = input(receiver);
-        let indexed = matches!(input, Input::Array(..));
-        let callback = self.prepare_callback(ctx, callback)?;
-        self.iterate(ctx, input, |b, ctx, entry, index, _, _| {
-            let entry = match entry {
-                Item(value) if indexed => Pair(index, value),
-                entry => entry,
-            };
-            b.invoke_callback(
-                ctx,
-                callback,
-                &entry.callback_args(receiver),
-                Some(crate::lower::inline::InlineResult::Void),
-            )
-        })?;
-        let ty = void_type(ctx);
-        Ok(self.emit_value(UndefinedOp::with_type(ctx, ty), ctx))
-    }
     pub(crate) fn retain_array(
         &mut self,
         ctx: &mut Context,

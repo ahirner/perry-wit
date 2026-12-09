@@ -284,7 +284,7 @@ impl<'s> Call<'s> {
         }
         let (receiver, call): (&Expr, Self) = match_exprs! {
             array_cb {
-                ArrayMap, ArrayFilter, ArrayFlatMap, ArrayForEach,
+                ArrayMap, ArrayFilter, ArrayFlatMap,
             }
             map_key { MapGet, MapHas, MapDelete, }
             set_val { SetHas, SetDelete, }

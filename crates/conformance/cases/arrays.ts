@@ -76,6 +76,17 @@ console.log("reduce", reduceAndForEach(nums), backwards.reduceRight((acc, n, i, 
 }, 0));
 console.log("at", nums.at(-1), nums.at(0), nums.at(5), nums.at(NaN), nums.at(-Infinity));
 console.log("find-last", nums.findLast((x) => x < 4), nums.findLastIndex((x) => x < 4), nums.findLast((x) => x > 9), nums.findLastIndex((x) => x > 9));
+{
+  let reads = 0;
+  const source = { get length() { reads++; return 2; }, 0: 4, 1: 5 };
+  for (const name of ["findLast", "findLastIndex", "some", "every", "forEach"]) {
+    try { (Array.prototype as any)[name].call(source, 0); }
+    catch (error) { console.log("callback-validation", name, reads, (error as Error).name); }
+  }
+  console.log("string-index", Array.prototype.indexOf.call("ab", "b"));
+  try { Uint8Array.prototype.every.call([1], () => true); }
+  catch (error) { console.log("byte-brand", (error as Error).name); }
+}
 const shrink: number[] = [1, 2, 3];
 let shrinkCalls = 0;
 shrink.findLast((_v, _i, arr) => {
