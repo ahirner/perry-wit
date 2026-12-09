@@ -337,7 +337,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 home
             }
             (Environment(value), _) => self.closure_value(ctx, value, expected)?,
-            (Bytes(runtime), _) => self.bytes_from(ctx, expr, runtime)?,
             (Boxed { arm, identity, env }, _) => {
                 let module_function = matches!(expr, Expr::FuncRef(_))
                     || matches!(

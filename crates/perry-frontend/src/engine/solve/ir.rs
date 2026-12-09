@@ -338,9 +338,6 @@ pub(crate) enum SiteResolution {
     ObjectSpread(Ty),
     DynamicMember(Option<FunctionTarget>),
     TypedArray(Ty),
-    /// `new Uint8Array(source)` or `Uint8Array.from`, made natively or by the `runtime.ts`
-    /// function.
-    Bytes(Option<super::Runtime>),
     ZeroSizedFieldSet,
     Literal(&'static perry_hir::ir::Expr),
     Local(perry_hir::types::LocalId),

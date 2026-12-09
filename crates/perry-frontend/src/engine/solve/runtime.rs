@@ -39,10 +39,6 @@ runtime_functions! {
     Assign = "assign" / 2,
     /// `stringify(value, replacer)`, JSON.stringify.
     Stringify = "stringify" / 2,
-    /// `bytes(source, offset, length)`, `new Uint8Array`.
-    Bytes = "bytes" / 3,
-    /// `bytesFrom(source, map, self)`, `Uint8Array.from`.
-    BytesFrom = "bytesFrom" / 3,
     /// `argumentList(target, list)`, the callable check and CreateListFromArrayLike of
     /// `Function.prototype.apply`.
     ArgumentList = "argumentList" / 2,
@@ -89,7 +85,6 @@ impl Runtime {
             JsonDefineProperties => Some(Self::DefineProperties),
             JsonCreateWith => Some(Self::Create),
             JsonArrayJoin => Some(Self::Join),
-            JsonBytesNew => Some(Self::Bytes),
             JsonString | JsonToNumber | JsonNumberCall => Some(Self::ToPrimitive),
             JsonObjectToString => Some(Self::ToStringTag),
             JsonErrorToString => Some(Self::ErrorToString),
@@ -245,53 +240,6 @@ impl<'h> Solver<'h, '_> {
                     | TyKind::Bottom
             )
         })
-    }
-
-    /// `new Uint8Array(source)`, or `Uint8Array.from(source, map, self)` at `expr`. A source of
-    /// [Self::native_bytes] makes the view natively; another source, and every mapped one,
-    /// makes it in `runtime.ts`, which reads an object as %TypedArray%.from does. The site
-    /// records which, for lowering.
-    pub(super) fn eval_bytes(
-        &mut self,
-        s: &mut EvalState<'h>,
-        expr: &'h Expr,
-        source: &'h Expr,
-    ) -> Result<()> {
-        let (items, map, this, function) = match expr {
-            Expr::Uint8ArrayFrom(_) => {
-                let (items, map, this) = hir_compat::bytes_from(source);
-                (items, map, this, Runtime::BytesFrom)
-            }
-            _ => (source, None, None, Runtime::Bytes),
-        };
-        let ty = self.eval_expr(s, items)?;
-        for operand in map.into_iter().chain(this) {
-            self.eval_coerced(s, operand, Ty::DYNAMIC)?;
-        }
-        let native =
-            map.is_none() && this.is_none() && self.native_bytes(ty, function == Runtime::Bytes);
-        let runtime = (!native).then_some(function);
-        self.record_site(s.inst, expr, SiteResolution::Bytes(runtime));
-        if native {
-            return Ok(());
-        }
-        self.record_coercion(s.inst, items, ty, Ty::DYNAMIC);
-        self.demand_runtime(s.inst, function)
-    }
-
-    /// Whether a byte view of a source of type `ty` is made natively: of an array of numbers or
-    /// a byte view, and with `construct`, as `new Uint8Array` takes them, of a length or a buffer.
-    pub(super) fn native_bytes(&self, ty: Ty, construct: bool) -> bool {
-        let number = |ty| ty == Ty::BOTTOM || self.is_index(ty);
-        match self.types.kind(ty) {
-            TyKind::Array(element) => number(element),
-            TyKind::Named(name) => match name.get(self.ctx).as_str() {
-                "Uint8Array" => true,
-                "ArrayBuffer" => construct,
-                _ => false,
-            },
-            _ => construct && number(ty),
-        }
     }
 
     /// The intrinsic `op` that `runtime.ts` calls as an ambient function with `args`, analyzed

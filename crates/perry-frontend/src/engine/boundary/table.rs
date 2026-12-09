@@ -442,6 +442,11 @@ pub(crate) fn script_member(homes: &[Home], key: BuiltinKey) -> Option<&'static 
 /// `class` runs. The statics of the other constructors take their arguments boxed, so a typed
 /// call keeps its native lowering.
 pub(crate) fn static_function(class: &str, name: &str) -> Option<&'static str> {
+    match (class, name) {
+        ("Uint8Array", "from") => return Some("bytesFrom"),
+        ("Uint8Array", "of") => return Some("bytesOfItems"),
+        _ => {}
+    }
     matches!(
         class,
         "Uint8Array"

@@ -33,6 +33,7 @@ pub(super) fn preserve_arguments(call: &mut ast::CallExpr, classes: &HashSet<ast
         && crate::engine::boundary::static_function(&class.sym, &method.sym).is_some()
     {
         *member.obj = member.obj.take().wrap_with_paren();
+        **callee = callee.take().wrap_with_paren();
         return;
     }
     let preserve = match &**callee {

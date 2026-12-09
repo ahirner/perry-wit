@@ -178,7 +178,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             (Intrinsic::JsonCreateWith, _) => Runtime::Create,
             (Intrinsic::JsonArrayJoin, _) => Runtime::Join,
             (Intrinsic::JsonErrorToString, _) => Runtime::ErrorToString,
-            (Intrinsic::JsonBytesNew, _) => Runtime::Bytes,
             _ => return Ok(self.intrinsic(ctx, op, values)),
         };
         if values

@@ -134,6 +134,23 @@ impl<'s> SourceCall<'s> {
                 &[][..],
                 *byte_offset,
             ),
+            Expr::Uint8ArrayNew(source) => (
+                Callee::Builtin("uint8ArrayNew"),
+                Arguments::Plain(source.as_deref().map_or(&[][..], std::slice::from_ref)),
+                &[][..],
+                0,
+            ),
+            Expr::New {
+                class_name,
+                args,
+                byte_offset,
+                ..
+            } if class_name == "Uint8Array" => (
+                Callee::Builtin("uint8ArrayNew"),
+                Arguments::Plain(args),
+                &[][..],
+                *byte_offset,
+            ),
             Expr::DateNew(args) => (
                 Callee::Builtin("dateNew"),
                 Arguments::Plain(args),

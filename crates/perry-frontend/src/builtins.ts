@@ -7,7 +7,10 @@ declare function json_number_call(value: unknown): number;
 declare function json_new_error(message: unknown, options: unknown, name: string): unknown;
 declare function json_error_to_string(error: unknown): string;
 declare function json_to_object(value: unknown): unknown;
-declare function json_bytes_new(source: unknown, offset: unknown, length: unknown): unknown;
+declare function json_bytes_new(source: unknown, offset: unknown, length: unknown): Uint8Array;
+declare function bytes_new(length: number): Uint8Array;
+declare function bytes_copy(source: Uint8Array): Uint8Array;
+declare function bytes_from_buffer(source: ArrayBuffer): Uint8Array;
 declare function json_is_finite(value: unknown): boolean;
 declare function json_is_integer(value: unknown): boolean;
 declare function json_is_nan(value: unknown): boolean;
@@ -109,7 +112,24 @@ export function syntaxErrorCall(message: unknown, options: unknown): unknown { r
 export function objectCall(value: unknown): unknown { return json_to_object(value); }
 /** `Array` called with `items`; a subclass instance holds its prototype, so the array is a dynamic one. */
 export function arrayCall(...items: unknown[]): unknown { return json_array_construct(items); }
-export function uint8ArrayNew(source: unknown, offset: unknown, length: unknown): unknown { return json_bytes_new(source, offset, length); }
+export function uint8ArrayNew<T, O, L>(source: T, offset: O, length: L): Uint8Array {
+  if (typeof source !== "object" && typeof source !== "function" || source === null) {
+    return bytes_new(toNumber(source));
+  }
+  if (isUint8Array(source)) { return bytes_copy(source); }
+  if (source instanceof ArrayBuffer) {
+    if (offset === undefined && length === undefined) { return bytes_from_buffer(source); }
+    return json_bytes_new(source, toNumber(offset), length === undefined ? undefined : toNumber(length));
+  }
+  return bytesOf(source, undefined, undefined);
+}
+export function bytesOfItems(...items: unknown[]): Uint8Array {
+  return written(bytes_new(items.length), items, items.length, undefined, undefined);
+}
+export function bytesFrom<T, F, S>(source: T, map: F, self: S): Uint8Array {
+  checkFrom(map);
+  return bytesOf(source, map, self);
+}
 export function uint8ArrayCall(): never { throw new TypeError("Constructor Uint8Array requires 'new'"); }
 
 export function numberIsFinite(value: unknown): boolean { return json_is_finite(value); }

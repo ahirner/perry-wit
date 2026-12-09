@@ -230,7 +230,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(cb_ty);
         }
 
-        if let Some(call) = SourceCall::of(expr) {
+        if let Some(call) = SourceCall::of(expr)
+            && !(matches!(expr, Expr::New { .. })
+                && self
+                    .index
+                    .expressions
+                    .symbol(self.decls, expr)
+                    .and_then(|symbol| symbol.class_id())
+                    .is_some())
+        {
             return self.eval_call(s, call);
         }
         if let Expr::PropertyGet {
@@ -926,10 +934,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                         method.result_rule(),
                         MethodResultArgs::receiver_only(ty),
                     ));
-                }
-                if let Expr::Uint8ArrayNew(Some(source)) | Expr::Uint8ArrayFrom(source) = expr {
-                    self.eval_bytes(s, expr, source)?;
-                    return Ok(builtins::leaf_expr_type(self.ctx, self.types, expr));
                 }
                 if let Expr::NumberCoerce(operand) = expr {
                     let ty = self.eval_expr(s, operand)?;

@@ -413,27 +413,3 @@ pub(crate) fn tuple_position(index: &perry_hir::ir::Expr) -> Option<usize> {
         _ => None,
     }
 }
-
-/// The source, the mapping function and its `this` value of `Uint8Array.from(source, map,
-/// self)`, whose argument HIR gives as `ArrayFromMapped` when a function is passed.
-pub(crate) fn bytes_from(
-    source: &perry_hir::ir::Expr,
-) -> (
-    &perry_hir::ir::Expr,
-    Option<&perry_hir::ir::Expr>,
-    Option<&perry_hir::ir::Expr>,
-) {
-    use perry_hir::ir::Expr;
-    match source {
-        Expr::ArrayFromMapped {
-            iterable,
-            map_fn,
-            this_arg,
-        } => (
-            iterable,
-            (!matches!(map_fn.as_ref(), Expr::Undefined)).then_some(map_fn.as_ref()),
-            this_arg.as_deref(),
-        ),
-        _ => (source, None, None),
-    }
-}

@@ -251,17 +251,6 @@ export function toStringTag(value: unknown): any {
 }
 
 /**
- * `new Uint8Array(source, offset, length)`. The native constructor takes a byte view, a buffer
- * or a length; another object's values make the view as %TypedArray%.from reads them.
- */
-export function bytes(source: unknown, offset: unknown, length: unknown): Uint8Array {
-  if (!isObject(source) || asUint8Array(source) !== undefined || source instanceof ArrayBuffer) {
-    return new Uint8Array(source, offset, length);
-  }
-  return bytesOf(source, undefined, undefined);
-}
-
-/**
  * The arguments that `Reflect.apply` and `Function.prototype.apply` pass to `target`: a
  * `target` that is not callable throws before `list` is read, as the dispatcher would throw;
  * then CreateListFromArrayLike of `list`, read through the length and element getters.
@@ -692,7 +681,7 @@ function sourceValues(source: unknown): any {
 }
 
 /** `result` with `length` values of `values` written in turn, each passed through `map` on `self`. */
-function written(result: any, values: any, length: number, map: unknown, self: unknown): any {
+function written<R, V, F, S>(result: R, values: V, length: number, map: F, self: S): R {
   for (let k = 0; k < length; k++) {
     result[k] = toNumber(map === undefined ? values[k] : Reflect.apply(map, self, [values[k], k]));
   }
@@ -700,16 +689,10 @@ function written(result: any, values: any, length: number, map: unknown, self: u
 }
 
 /** The Uint8Array of the values of `source`, each passed through `map` called on `self`. */
-function bytesOf(source: unknown, map: unknown, self: unknown): Uint8Array {
+function bytesOf<T, F, S>(source: T, map: F, self: S): Uint8Array {
   const values = sourceValues(source);
   const length = lengthOf(values);
-  return written(new Uint8Array(length), values, length, map, self);
-}
-
-/** `Uint8Array.from` of `source`, each value passed through `map` called on `self`. */
-export function bytesFrom(source: unknown, map: unknown, self: unknown): Uint8Array {
-  checkFrom(map);
-  return bytesOf(source, map, self);
+  return written(bytes_new(length), values, length, map, self);
 }
 
 /**

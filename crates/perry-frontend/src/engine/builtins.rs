@@ -359,11 +359,8 @@ pub(crate) fn hir_intrinsic<'h>(
             => WeakNew();
         Expr::New { class_name, args, .. } if builtin && class_name == "ArrayBuffer"
             => BufferNew(Length(args.first()));
-        Expr::New { class_name, args, .. } if builtin && class_name == "Uint8Array"
-            => JsonBytesNew(Dynamic(args.first()), Dynamic(args.get(1)), Dynamic(args.get(2)));
         Expr::New { class_name, args, .. } if builtin && class_name == "SuppressedError"
             => SuppressedNew(Dynamic(args.first()), Dynamic(args.get(1)), ErrorMessage(args.get(2)));
-        Expr::Uint8ArrayNew(None) => BytesNew(Length(None));
         Expr::ArrayIsArray(v) => JsonIsArray(json(v));
         Expr::ObjectDefineProperty(o, k, d) => JsonDefineProperty(json(o), json(k), json(d));
         Expr::SymbolNew(v) => SymbolNew(Dynamic(v.as_deref()));

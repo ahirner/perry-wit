@@ -2,7 +2,6 @@
 //! bytes, text coding and `console`.
 use super::*;
 use crate::engine::boundary::{BoxedBuiltin, Builtin};
-use crate::engine::solve::Runtime;
 use crate::lower::methods::Call;
 
 impl<'s> FunctionBuilder<'s, '_> {
@@ -320,47 +319,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         let status = self.emit_value(RaiseOp::new(ctx, error), ctx);
         self.propagate(ctx, status);
         self.after_terminator(ctx);
-    }
-
-    /// `new Uint8Array(source)` or `Uint8Array.from(source, map, self)` at `expr`, made as the
-    /// solver's `eval_bytes` recorded: natively from a length, a buffer, a byte view or an array
-    /// of numbers, or by the `runtime.ts` function from the boxed operands.
-    pub(in crate::lower) fn bytes_from(
-        &mut self,
-        ctx: &mut Context,
-        expr: &'s Expr,
-        runtime: Option<Runtime>,
-    ) -> Result<Value> {
-        let (items, map, this) = match expr {
-            Expr::Uint8ArrayNew(Some(source)) => (source.as_ref(), None, None),
-            Expr::Uint8ArrayFrom(source) => crate::hir_compat::bytes_from(source),
-            _ => bail_internal!("a byte view of another expression"),
-        };
-        let Some(function) = runtime else {
-            let numbers = ArrayType::get(ctx, FP64Type::get(ctx).into()).into();
-            let expected = matches!(items, Expr::Array(_, _)).then_some(numbers);
-            let value = self.expression_with(ctx, items, expected)?;
-            let construct = matches!(expr, Expr::Uint8ArrayNew(_));
-            let op = match Kind::of(ctx, value.get_type(ctx)) {
-                Some(Kind::Number) if construct => Intrinsic::BytesNew,
-                Some(Kind::ByteBuffer) if construct => Intrinsic::BytesFromBuffer,
-                Some(Kind::Bytes) => Intrinsic::BytesCopy,
-                Some(Kind::Array) if value.get_type(ctx) == numbers => Intrinsic::BytesFromArray,
-                _ => bail_internal!("a native byte view of a source it cannot copy"),
-            };
-            return Ok(self.intrinsic(ctx, op, vec![value]));
-        };
-        let value = self.dynamic_operand(ctx, items)?;
-        let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
-        let mut operands = vec![value];
-        for operand in [map, this] {
-            operands.push(match operand {
-                Some(operand) => self.dynamic_operand(ctx, operand)?,
-                None => absent,
-            });
-        }
-        let bytes = self.runtime_call(ctx, function, &operands)?;
-        bytes.ok_or_else(|| internal!("a byte view without `runtime.ts` function {function:?}"))
     }
 
     /// `new TextDecoder(label?, { fatal?, ignoreBOM? })`, UTF-8 only.
