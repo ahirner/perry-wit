@@ -234,20 +234,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         right: &'h Expr,
     ) -> Result<Ty> {
         let (l, r) = (self.eval_expr(s, left)?, self.eval_expr(s, right)?);
-        if (self.may_invoke_to_primitive(l) || self.may_invoke_to_primitive(r))
-            && !matches!(op, CompareOp::Eq | CompareOp::Ne)
-        {
-            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
-        }
-        self.clear_site(s.inst, expr);
         // An ordering converts both operands with ToPrimitive, which can call their methods.
-        if matches!(
+        let [l, r] = if matches!(
             op,
             CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge
         ) {
-            self.make_dynamic(l);
-            self.make_dynamic(r);
-        }
+            self.convert_operands(s.inst, expr, [l, r], true)?
+        } else {
+            self.clear_site(s.inst, expr);
+            [l, r]
+        };
         let l = self.literal_type(left).unwrap_or(l);
         let r = self.literal_type(right).unwrap_or(r);
         // An unchecked index read may still produce `undefined`: keep those tests.

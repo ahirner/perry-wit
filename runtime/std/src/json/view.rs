@@ -849,36 +849,14 @@ pub(crate) extern "C" fn std_array_set_length(array: *mut u8, length: f64) -> f6
 #[link(wasm_import_module = "__perry_helper")]
 unsafe extern "C" {
     fn json_array_append(array: *mut u8, schema: *mut u8, value: Json) -> u32;
-    fn time_date_iso(ms: f64, out: *mut u8, capacity: u32) -> u64;
-}
-
-/// Both Date.prototype.toISOString and JSON serialization use the UTC formatter.
-#[cfg(target_arch = "wasm32")]
-fn date_text(date: *const f64) -> Option<*mut u8> {
-    let mut text = [0; 32];
-    let result = unsafe { time_date_iso(*date, text.as_mut_ptr(), text.len() as u32) };
-    (result >> 32 == 0).then(|| crate::runtime::from_bytes(&text[..result as u32 as usize]))
-}
-
-#[cfg(target_arch = "wasm32")]
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_date_json(date: *const f64) -> *mut u8 {
-    date_text(date).unwrap_or_default()
-}
-
-#[cfg(target_arch = "wasm32")]
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_date_iso(date: *const f64) -> *mut u8 {
-    date_text(date).unwrap_or_else(|| {
-        perry_rt_sys::raise_static!(crate::runtime::RANGE_ERROR, "Invalid time value");
-        null_mut()
-    })
 }
 
 pub(super) fn to_json(value: Json) -> Json {
     #[cfg(target_arch = "wasm32")]
     if native_schema(value, &[d::JSON_DATE]).is_some() {
-        return unsafe { date_text(pointer(value, 8).cast()).unwrap_or_else(|| new_node(NULL)) };
+        return unsafe {
+            crate::date::iso(pointer(value, 8).cast()).unwrap_or_else(|| new_node(NULL))
+        };
     }
     value
 }

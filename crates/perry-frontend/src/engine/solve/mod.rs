@@ -534,7 +534,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             SiteResolution::ReadMember(target)
             | SiteResolution::WriteMember(target)
             | SiteResolution::Callback { target } => instance(target),
-            SiteResolution::UpdateMember { get, set } => {
+            SiteResolution::UpdateMember { get, set } | SiteResolution::Primitive([get, set]) => {
                 get.into_iter().chain(set).for_each(instance);
             }
             SiteResolution::ClassNew(class_inst) => {

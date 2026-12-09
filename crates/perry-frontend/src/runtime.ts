@@ -49,7 +49,7 @@ function primitive(value: unknown, hint: unknown, joining: unknown[]): any {
   // Date.prototype[Symbol.toPrimitive] converts with the string hint unless asked for a number.
   const string = hint === "string" || (hint === "default" && value instanceof Date);
   for (let i = 0; i < 2; i++) {
-    const method: any = value[(i === 0) === string ? "toString" : "valueOf"];
+    const method: any = (i === 0) === string ? value.toString : value.valueOf;
     if (typeof method === "function") {
       const result: any =
         method === Array.prototype.toString

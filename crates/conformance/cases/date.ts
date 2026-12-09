@@ -87,3 +87,8 @@ const primitive = { valueOf() { return 5; } };
 console.log("construct", new Date(86400000).getTime(), new Date("2020-02-03T04:05:06.007Z").getTime(), new Date(fields).getTime(),
   new Date(parsed[0]).getTime(), new Date(parsed[1]).getTime(), new Date(primitive as any).getTime(),
   new Date(undefined as any).getTime(), Date.UTC(2020), Date.UTC(2020, 5), Date.UTC(2020, undefined as any), Date.UTC(2020, 1, 2, 3, 4, 5, 6));
+const texts: any = JSON.parse("[]");
+texts.push(new Date(Date.UTC(-1, 0)), new Date(NaN));
+try { texts[0].toUTCString.call(5); } catch (e: any) { console.log(e.name, e.message); }
+console.log("strings", new Date(Date.UTC(2024, 1, 29, 13, 5, 9)).toUTCString(), texts[0].toUTCString(), `${texts[1]}`, String(new Date(NaN)),
+  `${new Date(8.64e15 + 1)}`, +texts[0], texts[0] - 1, new Date(8.64e15).toUTCString(), Date.UTC(-0.5), Date.UTC(99.9), Date.UTC(-1));

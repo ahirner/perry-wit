@@ -48,7 +48,10 @@ impl<'s> Arguments<'s> {
 #[derive(Clone, Copy)]
 pub(crate) enum Callee<'s> {
     Value(&'s Expr),
-    Static { class: &'s str, method: &'s str },
+    Static {
+        class: &'s str,
+        method: &'s str,
+    },
     /// A function of `builtins.ts`: a static of a built-in constructor that the global binding
     /// names, or a built-in that perry-hir represents as its own expression.
     Builtin(&'static str),
@@ -120,8 +123,18 @@ impl<'s> SourceCall<'s> {
                 &[][..],
                 *byte_offset,
             ),
-            Expr::DateNew(args) => (Callee::Builtin("dateNew"), Arguments::Plain(args), &[][..], 0),
-            Expr::DateUtc(args) => (Callee::Builtin("dateUTC"), Arguments::Plain(args), &[][..], 0),
+            Expr::DateNew(args) => (
+                Callee::Builtin("dateNew"),
+                Arguments::Plain(args),
+                &[][..],
+                0,
+            ),
+            Expr::DateUtc(args) => (
+                Callee::Builtin("dateUTC"),
+                Arguments::Plain(args),
+                &[][..],
+                0,
+            ),
             _ => return None,
         };
         Some(Self {

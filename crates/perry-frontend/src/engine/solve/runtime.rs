@@ -330,6 +330,64 @@ impl<'h> Solver<'h, '_> {
         self.demand_guest_runtime(reader, Runtime::ToPrimitive)
     }
 
+    /// ToPrimitive of `operands`, the operand types of the operator `expr`, with the number
+    /// hint when `number`: their types after it. The site records the conversion of each
+    /// built-in object for lowering, and another operand converts as
+    /// [Self::convert_to_primitive] records.
+    pub(super) fn convert_operands<const N: usize>(
+        &mut self,
+        reader: InstanceId,
+        expr: &Expr,
+        mut operands: [Ty; N],
+        number: bool,
+    ) -> Result<[Ty; N]> {
+        let mut conversions = [None; 2];
+        for (operand, conversion) in operands.iter_mut().zip(&mut conversions) {
+            if let Some(target) = self.primitive_member(reader, *operand, number)? {
+                *operand = self.read_loc(self.instances[target].return_loc, reader);
+                *conversion = Some(target);
+            } else {
+                self.convert_to_primitive(reader, *operand)?;
+            }
+        }
+        if conversions.iter().any(Option::is_some) {
+            self.record_site(reader, expr, SiteResolution::Primitive(conversions));
+        } else {
+            self.clear_site(reader, expr);
+        }
+        Ok(operands)
+    }
+
+    /// The instance that converts a built-in object of type `ty` with ToPrimitive: the
+    /// `valueOf` of its prototype for the number hint where it has one, else its `toString`,
+    /// which frozen intrinsics keep. Only `Date.prototype` has a `valueOf`, and its
+    /// `Symbol.toPrimitive` takes `toString` for the default hint, as `Object.prototype.valueOf`
+    /// leads every other object to. An error keeps its native display.
+    pub(super) fn primitive_member(
+        &mut self,
+        reader: InstanceId,
+        ty: Ty,
+        number: bool,
+    ) -> Result<Option<InstanceId>> {
+        if !self.may_invoke_to_primitive(ty) || self.native_error(ty) {
+            return Ok(None);
+        }
+        let keys: &[&str] = if number {
+            &["valueOf", "toString"]
+        } else {
+            &["toString"]
+        };
+        for &key in keys {
+            if let Some(template) = self.member_function(ty, BuiltinKey::Name(key), &[])? {
+                let receiver = Receiver::Object(self.types.widened(ty));
+                let request =
+                    InstanceReq::new(template, &[], Some(reader)).receiver(Some(receiver));
+                return self.request_instance(request).map(Some);
+            }
+        }
+        Ok(None)
+    }
+
     /// Whether built-in `method` can coerce its arguments through `number_operand`, `number_or`,
     /// `display`, or `property_key`.
     pub(super) fn method_coerces_arguments(method: crate::methods::Method) -> bool {

@@ -2,7 +2,7 @@
 #![forbid(unsafe_code)]
 
 #[path = "format.rs"]
-mod format;
+pub(crate) mod format;
 #[path = "parse.rs"]
 pub(crate) mod parse;
 

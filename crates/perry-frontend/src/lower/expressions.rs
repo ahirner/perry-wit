@@ -389,10 +389,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Expr::Binary {
                 op, left, right, ..
-            } => self.binary_expression(ctx, op, left, right)?,
+            } => self.binary_expression(ctx, op, [left, right], [None; 2])?,
             Expr::Compare {
                 op, left, right, ..
-            } => self.comparison(ctx, op, left, right)?,
+            } => self.comparison(ctx, op, [left, right], [None; 2])?,
             Expr::IsUndefinedOrBareNan(value) => {
                 let value = self.expression(ctx, value)?;
                 self.is_undefined(ctx, value)?
@@ -406,7 +406,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 else_expr,
                 ..
             } => self.conditional(ctx, condition, then_expr, else_expr, expected)?,
-            Expr::Unary { op, operand } => self.unary(ctx, op, operand)?,
+            Expr::Unary { op, operand } => self.unary(ctx, op, operand, [None; 2])?,
 
             Expr::ArrayPushSpread { array_id, source } => {
                 let array = self.load_local(ctx, *array_id)?;

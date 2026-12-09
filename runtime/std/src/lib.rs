@@ -10,6 +10,8 @@
 extern crate std;
 
 use perry_bytes as bytes;
+#[cfg(target_arch = "wasm32")]
+mod date;
 mod exception;
 mod integers;
 mod json;

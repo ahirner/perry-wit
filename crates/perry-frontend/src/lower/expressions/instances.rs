@@ -571,6 +571,21 @@ impl<'s> FunctionBuilder<'s, '_> {
                     op, left, right, ..
                 },
             ) => self.function_comparison(ctx, op, [left, right], [ty, shared])?,
+            (
+                Primitive(conversions),
+                Expr::Binary {
+                    op, left, right, ..
+                },
+            ) => self.binary_expression(ctx, op, [left, right], conversions)?,
+            (
+                Primitive(conversions),
+                Expr::Compare {
+                    op, left, right, ..
+                },
+            ) => self.comparison(ctx, op, [left, right], conversions)?,
+            (Primitive(conversions), Expr::Unary { op, operand }) => {
+                self.unary(ctx, op, operand, conversions)?
+            }
 
             _ => bail_internal!("solved operation does not match its source expression"),
         };

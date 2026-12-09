@@ -10,7 +10,7 @@ use perry_rt_sys as _;
 mod time;
 pub(crate) use time::*;
 mod date;
-pub(crate) use date::{date_part, date_set, date_utc, parse_date_milliseconds};
+pub(crate) use date::{date_part, date_set, date_text, date_utc, parse_date_milliseconds};
 
 #[cfg(target_arch = "wasm32")]
 mod guest;

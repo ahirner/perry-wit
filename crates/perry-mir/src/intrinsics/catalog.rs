@@ -302,6 +302,7 @@ macro_rules! intrinsic_catalog {
                 StdBytesFromArray = "std_bytes_from_array" [BytesFromArray = "bytes_from_array" (NumberArray) -> (Bytes), Effectful, Conservative;];
                 StdBytesFromBuffer = "std_bytes_from_buffer" [BytesFromBuffer = "bytes_from_buffer" (ByteBuffer) -> (Bytes), Throws, Conservative;];
                 StdBytesGet = "std_bytes_get" [BytesGet = "bytes_get" (Bytes, Number) -> (OptNumber), Effectful, None => ByteValue;] -> F64Bits;
+                StdBytesJoin = "std_bytes_join" [BytesJoin = "bytes_join" (Bytes, String) -> (String), Throws, Conservative;];
                 StdBytesCheckedLength = "std_bytes_checked_length" [BytesCheckedLength = "bytes_checked_length" (Bytes) -> (Number), Throws, None => UnsignedCount;];
                 StdBytesLength = "std_bytes_length" [BytesLength = "bytes_length" (Bytes) -> (Number), Effectful, None => UnsignedCount;];
                 StdBytesNew = "std_bytes_new" [BytesNew = "bytes_new" (Number) -> (Bytes), Throws, Conservative;];
@@ -345,6 +346,7 @@ macro_rules! intrinsic_catalog {
                 StdJsonRecordField = "std_json_record_field" (I32, I32, I32, I32, I32);
                 StdDateIso = "std_date_iso" [DateIso = "date_iso" (Date) -> (String), Throws, Conservative;];
                 StdDateJson = "std_date_json" [DateJson = "date_json" (Date) -> (NullString), Effectful, Conservative;];
+                StdDateText = "std_date_text" [DateText = "date_text" (Date, Number, String, String) -> (String), Throws, Conservative;];
                 StdJsonDate = "std_json_date" [JsonDate = "json_date" (Json) -> (Date), Throws, Conservative;];
                 StdJsonBox = "std_json_box" (I64, I32, I32) -> I32;
                 NumberSameValue = "std_number_same_value" [NumberSameValue = "number_same_value" (Number, Number, Bool) -> (Bool), Pure, None;];

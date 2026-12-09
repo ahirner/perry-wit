@@ -19,8 +19,12 @@ for (const x of [0, 1, -0.5, 2.5, -2.5, 7, NaN]) {
   copy.set(sub, 2);
   let joined = "";
   for (let i = 0; i < copy.length; i++) joined += `${copy[i]},`;
-  console.log("bytes", joined, bytes[9] === undefined, sub.byteLength);
+  console.log("bytes", joined, bytes[9] === undefined, sub.byteLength, copy.join("-"), `${copy}`, copy + "");
 }
+const textBytes: any = JSON.parse("[]");
+textBytes.push(new Uint8Array([0, 9, 10, 99, 100, 255]));
+console.log("bytes-text", `${textBytes[0]}`, textBytes[0].join(undefined), textBytes[0].join(null),
+  Array.prototype.toString.call(textBytes[0]), Uint8Array.prototype.toString === Array.prototype.toString);
 
 function signedZero(value: number): string {
   return value === 0 && 1 / value < 0 ? "-0" : `${value}`;

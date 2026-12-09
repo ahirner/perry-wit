@@ -16,6 +16,7 @@ declare function json_is_error(value: unknown): boolean;
 declare function json_is_array(value: unknown): boolean;
 declare function json_is_constructor(value: unknown): boolean;
 declare function bytes_length(bytes: Uint8Array): number;
+declare function bytes_join(bytes: Uint8Array, separator: string): string;
 declare function bytes_offset(bytes: Uint8Array): number;
 declare function bytes_buffer(bytes: Uint8Array): ArrayBuffer;
 declare function bytes_slice(bytes: Uint8Array, start: number, end: number): Uint8Array;
@@ -61,6 +62,7 @@ declare function date_part(date: Date, part: number): number;
 declare function date_set(date: Date, part: number, count: number, a: number, b: number, c: number, d: number): number;
 declare function date_iso(date: Date): string;
 declare function date_json(date: Date): string | null;
+declare function date_text(date: Date, form: number, names: string, zone: string): string;
 declare function json_array_construct(items: unknown[]): unknown;
 declare function json_iter_begin(iterator: unknown): unknown;
 declare function json_iter_advance(iterator: unknown, length: number): number;
@@ -162,7 +164,7 @@ export function objectPropertyIsEnumerable(this: unknown, key: unknown): boolean
 export function errorPrototypeToString(this: unknown): string { return json_error_to_string(this); }
 export function arrayPush(this: unknown, ...items: unknown[]): number { return json_array_push(this, items); }
 export function arrayJoin(this: unknown, separator: unknown): string { return json_array_join(this, separator); }
-export function arrayToString(this: unknown): string { return json_array_join(this, undefined); }
+export function arrayToString(this: unknown): string { return isUint8Array(this) ? bytes_join(this, ",") : json_array_join(this, undefined); }
 export function arrayIteratorNext(this: unknown): unknown { const source = json_iter_begin(this); return arrayIterValue(source, json_iter_advance(this, arrayIterLength(source))); }
 export function stringIteratorNext(this: unknown): unknown { return json_iter_next(this, "done"); }
 export function collectionIteratorNext(this: unknown): unknown { return json_collection_iter_next(this, "done"); }
@@ -215,7 +217,7 @@ function arrayLikeBytes<T>(source: T): Uint8Array {
   }
   return bytes;
 }
-export function bytesJoin<S>(this: unknown, separator: S): string { return json_array_join(bytesThis(this, "%TypedArray%.prototype.join"), separator); }
+export function bytesJoin<S>(this: unknown, separator: S): string { return bytes_join(bytesThis(this, "%TypedArray%.prototype.join"), textOr(separator, ",")); }
 export function bytesToStringTag(this: unknown): unknown { return json_bytes_to_string_tag(this); }
 
 /** The options object of a base64 method, which only `undefined` omits. */
@@ -381,7 +383,25 @@ function dateThis<T>(receiver: T): Date {
 
 export function dateToJSON(this: unknown): string | null { return date_json(dateThis(this)); }
 export function dateGetTime(this: unknown): number { return date_time(dateThis(this)); }
-export function dateToISOString(this: unknown): string { return date_iso(dateThis(this)); }
+export function dateToISOString(this: unknown): string { return date_iso(dateNamed(this, "toISOString")); }
+
+/** The date the `Date.prototype` string method `name` is called on. */
+function dateNamed<T>(receiver: T, name: string): Date {
+  if (receiver instanceof Date) { return receiver; }
+  throw new TypeError("Method Date.prototype." + name + " called on incompatible receiver " + shown(receiver));
+}
+
+/** `date` as `Date.prototype.toString` (`form` 0) and its relatives show it, in UTC. */
+function dateText(date: Date, form: number): string {
+  const time = date_time(date);
+  const names = "SunMonTueWedThuFriSatJanFebMarAprMayJunJulAugSepOctNovDec";
+  return time === time ? date_text(date, form, names, " GMT+0000 (Coordinated Universal Time)") : "Invalid Date";
+}
+
+export function dateToString(this: unknown): string { return dateText(dateNamed(this, "toString"), 0); }
+export function dateToDateString(this: unknown): string { return dateText(dateNamed(this, "toDateString"), 1); }
+export function dateToTimeString(this: unknown): string { return dateText(dateNamed(this, "toTimeString"), 2); }
+export function dateToUTCString(this: unknown): string { return dateText(dateNamed(this, "toUTCString"), 3); }
 export function dateGetFullYear(this: unknown): number { return date_part(dateThis(this), 0); }
 export function dateGetMonth(this: unknown): number { return date_part(dateThis(this), 1); }
 export function dateGetDate(this: unknown): number { return date_part(dateThis(this), 2); }

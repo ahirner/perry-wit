@@ -72,7 +72,7 @@ pub(crate) fn date((year, month, day): (i32, u8, u8), output: &mut [u8]) -> usiz
     year_length + 6
 }
 
-fn decimal(mut number: u32, output: &mut [u8]) {
+pub(crate) fn decimal(mut number: u32, output: &mut [u8]) {
     for byte in output.iter_mut().rev() {
         *byte = b'0' + (number % 10) as u8;
         number /= 10;

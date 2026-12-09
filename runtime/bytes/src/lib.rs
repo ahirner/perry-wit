@@ -14,7 +14,7 @@ use perry_rt_sys::{
     number::{integer, relative},
 };
 
-use perry_rt_sys::Bytes;
+use perry_rt_sys::{Buffer, Bytes};
 
 /// Largest supported typed-array length.
 const MAX: u64 = 1 << 30;
@@ -307,6 +307,25 @@ pub extern "C" fn std_bytes_get(bytes: *mut u8, position: f64) -> u64 {
         Some(i) => f64::from(bytes[i]).to_bits(),
         None => crate::runtime::UNDEFINED_BITS,
     }
+}
+
+/// `bytes.join(separator)`: the decimal digits of each byte, with `separator` between them.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_bytes_join(bytes: *mut u8, separator: *mut u8) -> *mut u8 {
+    if !attached(bytes) {
+        return ptr::null_mut();
+    }
+    let separator = unsafe { string_bytes(separator) };
+    let mut text = Buffer::new();
+    for (index, &byte) in slice(bytes).iter().enumerate() {
+        if index > 0 {
+            text.extend_from_slice(separator);
+        }
+        let digits = [byte / 100, byte / 10 % 10, byte % 10].map(|digit| b'0' + digit);
+        let leading = usize::from(byte < 100) + usize::from(byte < 10);
+        text.extend_from_slice(digits.get(leading..).unwrap_or_default());
+    }
+    unsafe { text.into_string() }
 }
 
 /// Write `bytes[index] = value`, ignoring out-of-bounds indices per typed-array semantics.

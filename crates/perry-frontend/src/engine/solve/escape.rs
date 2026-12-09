@@ -151,10 +151,13 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// built-in values reach the homes of their methods.
     pub(super) fn make_dynamic(&mut self, ty: Ty) {
         let mut pending = vec![ty];
+        let mut dated = false;
         while let Some(ty) = pending.pop() {
             for &alternative in self.types.alternatives(&ty) {
                 let kind = self.types.kind(alternative);
-                self.facts.homes.insert(self.direct_homes(kind));
+                let homes = self.direct_homes(kind);
+                dated |= homes.intersects(Homes::of(&[Home::DatePrototype]));
+                self.facts.homes.insert(homes);
                 let template = match kind {
                     // A dynamic read reaches every field, index value, element, tuple item and
                     // type argument.
@@ -207,6 +210,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.facts.mark(Fact::Dynamic(template));
                 }
             }
+        }
+        // A dynamic date converts to a string only through its `builtins.ts` `toString`.
+        if dated {
+            self.mark_guest_hooks();
         }
         if self.facts.dynamic_arrays && self.dynamic_element_writes {
             self.mark_sparse_writes();

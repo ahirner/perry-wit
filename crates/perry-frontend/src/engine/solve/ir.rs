@@ -309,6 +309,9 @@ pub(crate) enum SiteResolution {
     Builtin(crate::methods::Method),
     Regex(Option<perry_mir::RegexLiteral>),
     ReadMember(InstanceId),
+    /// The `valueOf` or `toString` that converts each built-in object operand of an operator
+    /// with ToPrimitive.
+    Primitive([Option<InstanceId>; 2]),
     WriteMember(InstanceId),
     UpdateMember {
         get: Option<InstanceId>,

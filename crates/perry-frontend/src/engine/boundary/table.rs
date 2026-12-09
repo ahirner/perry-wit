@@ -501,6 +501,10 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     DatePrototype, Name("valueOf"), 0, false, Script("dateGetTime");
     DatePrototype, Name("getTime"), 0, false, Script("dateGetTime");
     DatePrototype, Name("toISOString"), 0, false, Script("dateToISOString");
+    DatePrototype, Name("toString"), 0, false, Script("dateToString");
+    DatePrototype, Name("toDateString"), 0, false, Script("dateToDateString");
+    DatePrototype, Name("toTimeString"), 0, false, Script("dateToTimeString");
+    DatePrototype, Name("toUTCString"), 0, false, Script("dateToUTCString");
     DatePrototype, Name("getUTCFullYear"), 0, false, Script("dateGetFullYear");
     DatePrototype, Name("getFullYear"), 0, false, Script("dateGetFullYear");
     DatePrototype, Name("getUTCMonth"), 0, false, Script("dateGetMonth");

@@ -480,10 +480,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::Binary {
                 op, left, right, ..
             } => {
-                let (l, r) = (self.eval_expr(s, left)?, self.eval_expr(s, right)?);
+                let operands = [self.eval_expr(s, left)?, self.eval_expr(s, right)?];
                 // Each operand converts with ToPrimitive, which can call its methods.
-                self.convert_to_primitive(s.inst, l)?;
-                self.convert_to_primitive(s.inst, r)?;
+                let number = *op != perry_hir::ir::BinaryOp::Add;
+                let [l, r] = self.convert_operands(s.inst, expr, operands, number)?;
                 Ok(builtins::binary_result(self.types, *op, l, r))
             }
             Expr::Unary { op, operand } => {
@@ -492,10 +492,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if let Some(truth) = self.types.truth(self.ctx, ty, false) {
                         return Ok(self.types.boolean_literal(!truth));
                     }
-                } else {
-                    // A numeric operator converts its operand with ToPrimitive.
-                    self.convert_to_primitive(s.inst, ty)?;
+                    return Ok(builtins::unary_result(*op, ty));
                 }
+                // A numeric operator converts its operand with ToPrimitive.
+                let [ty] = self.convert_operands(s.inst, expr, [ty], true)?;
                 Ok(builtins::unary_result(*op, ty))
             }
             // The message converts with ToString, and the cause and options are stored where
