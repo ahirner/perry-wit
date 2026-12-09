@@ -291,14 +291,15 @@ class Worker {
         return this.offset + n;
     }
 }
+function visit(worker: Worker, n: number): number {
+    try { return worker.read(n); } finally { trace = trace * 10 + 2; }
+}
 export function run(n: number): number {
     trace = 0;
     const worker = new Worker();
     try {
-        const values = [n].map(v => {
-            try { return worker.read(v); } finally { trace = trace * 10 + 2; }
-        });
-        trace = trace * 10 + values[0];
+        const value = n > 2 ? visit(worker, n - 2) : [n].map(v => visit(worker, v))[0];
+        trace = trace * 10 + value;
     } catch (error) {
         if (error.message !== "stop") return -1;
         trace = trace * 10 + 5;
@@ -306,7 +307,12 @@ export function run(n: number): number {
     return trace;
 }
 "#,
-        &[("run", &[1.0], 1236.0), ("run", &[2.0], 1256.0)],
+        &[
+            ("run", &[1.0], 1236.0),
+            ("run", &[2.0], 1256.0),
+            ("run", &[3.0], 1236.0),
+            ("run", &[4.0], 1256.0),
+        ],
     )
 }
 

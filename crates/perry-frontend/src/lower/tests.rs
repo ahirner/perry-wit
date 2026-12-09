@@ -227,8 +227,13 @@ export function recursiveLink(value:Link):Map<string,Link> { return index([value
 function unique<T>(xs:T[]) { return new Set<T>(xs); }
 function fromMap<T>(values:Map<string,T>):T|undefined { return values.get("a"); }
 function first<T>(xs:T[]):T { return xs[0]; }
+function singleton<T>(value:T) {
+    const items = [];
+    items.push(value);
+    return items;
+}
 function defaulted<T>(value:T):T {
-    const read = (fallback:T = first([value].map((item:T):T => item))):T => fallback;
+    const read = (fallback:T = first(singleton(first([value].map((item:T):T => item))))):T => fallback;
     return read();
 }
 class Catalog {
