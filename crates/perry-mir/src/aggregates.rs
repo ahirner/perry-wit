@@ -109,27 +109,34 @@ fn is_leaf(ctx: &Context, function: &FuncOp) -> Option<(usize, bool)> {
     if is_async(ctx, function) {
         return None;
     }
-    let ops = operations(ctx, function);
-    if ops.len() > LIMIT
-        || !ops
-            .iter()
-            .any(|&op| Operation::get_op::<ReturnOp>(op, ctx).is_some())
-        || ops.iter().any(|&op| {
-            matches!(
-                OperationKind::classify(ctx, op),
-                OperationKind::Call { .. }
-                    | OperationKind::Await
-                    | OperationKind::Timer
-                    | OperationKind::PromisePending
-                    | OperationKind::PromiseSettle
-                    | OperationKind::Foreign(_)
-            ) || op.deref(ctx).num_regions() != 0
-        })
-    {
-        return None;
+    let mut size = 0;
+    let mut returns = false;
+    let mut throws = false;
+    for (_, op) in block_operations(ctx, function) {
+        size += 1;
+        if size > LIMIT || op.deref(ctx).num_regions() != 0 {
+            return None;
+        }
+        match OperationKind::classify(ctx, op) {
+            OperationKind::Call { .. }
+            | OperationKind::Await
+            | OperationKind::Timer
+            | OperationKind::PromisePending
+            | OperationKind::PromiseSettle
+            | OperationKind::Foreign(_) => return None,
+            OperationKind::Return => returns = true,
+            _ => {}
+        }
+        throws |= crate::intrinsics::may_throw(ctx, op);
     }
-    let throws = ops.iter().any(|&op| crate::intrinsics::may_throw(ctx, op));
-    Some((ops.len(), throws))
+    returns.then_some((size, throws))
+}
+
+struct InlineTarget {
+    function: FuncOp,
+    calls: usize,
+    inlined: usize,
+    leaf: Option<(usize, bool)>,
 }
 
 /// Inline calls to small leaf functions as described in the module documentation. Callees come
@@ -137,68 +144,71 @@ fn is_leaf(ctx: &Context, function: &FuncOp) -> Option<(usize, bool)> {
 /// the time its callers are visited, and a chain of calls inlines in one pass.
 pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut Context) -> IRStatus {
     let functions = functions(root, ctx);
-    let by_name: HashMap<Identifier, FuncOp> = (functions.iter())
-        .map(|&f| (f.get_symbol_name(ctx), f))
+    let mut targets: HashMap<_, _> = functions
+        .iter()
+        .map(|&function| {
+            (
+                function.get_symbol_name(ctx),
+                InlineTarget {
+                    function,
+                    calls: 0,
+                    inlined: 0,
+                    leaf: None,
+                },
+            )
+        })
         .collect();
-    let mut callers: HashMap<Identifier, usize> = HashMap::new();
-    for function in &functions {
-        for callee in operations(ctx, function)
-            .into_iter()
-            .filter_map(|op| crate::calls::callee(ctx, op))
-        {
-            *callers.entry(callee).or_default() += 1;
-        }
-    }
-    let mut leaves: HashMap<Identifier, (FuncOp, usize, bool)> = HashMap::new();
-    let mut inlined: HashMap<Identifier, usize> = HashMap::new();
     let mut status = IRStatus::Unchanged;
-    for function in callees_first(ctx, &functions, &by_name) {
+    for function in callees_first(ctx, &functions, &mut targets) {
         let name = function.get_symbol_name(ctx);
         let specialized = (function.get_operation().deref(ctx).attributes.0)
             .contains_key(&crate::facts::SPECIALIZATION);
         let mut budget = 256usize;
         // The calls are collected first: inlining one erases the throw check after it.
-        let calls: Vec<_> = (operations(ctx, &function).into_iter())
-            .filter_map(|op| Some((op, crate::calls::callee(ctx, op)?)))
+        let calls: Vec<_> = block_operations(ctx, &function)
+            .filter_map(|(_, op)| Operation::get_op::<CallOp>(op, ctx))
             .collect();
-        for (call, callee) in calls {
-            let Some(&(leaf, size, throws)) = leaves.get(&callee) else {
+        for call in calls {
+            let callee = call.callee(ctx);
+            let Some(target) = targets.get_mut(&callee) else {
                 continue;
             };
-            if specialized || callee == name || Operation::get_op::<CallOp>(call, ctx).is_none() {
+            let Some((size, throws)) = target.leaf else {
+                continue;
+            };
+            if specialized || callee == name {
                 continue;
             }
+            let call = call.get_operation();
             // A caught call of a leaf that may throw enters the call's handler from the copy's
             // throwing ops; one of a leaf that cannot throw has status 0.
             let caught = (call.deref(ctx).get_next())
                 .is_some_and(|next| Operation::get_op::<CaughtOp>(next, ctx).is_some());
             let handler = caught.then(|| caught_handler(ctx, call)).flatten();
-            let external =
-                is_exported(ctx, &leaf) || crate::calls::is_specialized_entry(ctx, &leaf);
-            let single = callers.get(&callee) == Some(&1) && !external;
+            let external = is_exported(ctx, &target.function)
+                || crate::calls::is_specialized_entry(ctx, &target.function);
+            let single = target.calls == 1 && !external;
             if (caught && throws && handler.is_none()) || (size > SMALL && !single) || size > budget
             {
                 continue;
             }
             budget -= size;
             crate::exceptions::clear_caught(ctx, call);
-            inline_call(ctx, call, &leaf, handler);
-            *inlined.entry(callee).or_default() += 1;
+            inline_call(ctx, call, &target.function, handler);
+            target.inlined += 1;
             status = IRStatus::Changed;
         }
-        if let Some((size, throws)) = is_leaf(ctx, &function) {
-            leaves.insert(name, (function, size, throws));
+        if let Some(target) = targets.get_mut(&name) {
+            target.leaf = is_leaf(ctx, &function);
         }
     }
-    // Callees with no call left go, unless the world exports them.
-    for (callee, count) in inlined {
-        let Some(&(function, _, _)) = leaves.get(&callee) else {
-            continue;
-        };
-        let external =
-            is_exported(ctx, &function) || crate::calls::is_specialized_entry(ctx, &function);
-        if callers.get(&callee) == Some(&count) && !external {
-            Operation::erase(function.get_operation(), ctx);
+    for target in targets.into_values() {
+        if target.inlined != 0
+            && target.inlined == target.calls
+            && !is_exported(ctx, &target.function)
+            && !crate::calls::is_specialized_entry(ctx, &target.function)
+        {
+            Operation::erase(target.function.get_operation(), ctx);
         }
     }
     status
@@ -208,7 +218,7 @@ pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut Context) -> IRStatus
 fn callees_first(
     ctx: &Context,
     functions: &[FuncOp],
-    by_name: &HashMap<Identifier, FuncOp>,
+    targets: &mut HashMap<Identifier, InlineTarget>,
 ) -> Vec<FuncOp> {
     let mut order = Vec::with_capacity(functions.len());
     let mut seen = HashSet::new();
@@ -218,13 +228,16 @@ fn callees_first(
             order.push(function);
         } else if seen.insert(function) {
             pending.push((function, true));
-            pending.extend(
-                operations(ctx, &function)
-                    .into_iter()
-                    .filter_map(|op| by_name.get(&crate::calls::callee(ctx, op)?).copied())
-                    .filter(|callee| !seen.contains(callee))
-                    .map(|callee| (callee, false)),
-            );
+            for (_, op) in block_operations(ctx, &function) {
+                if let Some(callee) = crate::calls::callee(ctx, op)
+                    && let Some(target) = targets.get_mut(&callee)
+                {
+                    target.calls += 1;
+                    if !seen.contains(&target.function) {
+                        pending.push((target.function, false));
+                    }
+                }
+            }
         }
     }
     order
