@@ -1,6 +1,6 @@
 //! MIR lowering of the frontend method catalog.
 use super::*;
-use crate::lower::array_methods::{Direction, FindResult, Mutation, Quantifier, Search, Transform};
+use crate::lower::array_methods::{Direction, Mutation, Transform};
 use crate::lower::collections::{IteratorMethod, SetOperation, SetRelation};
 use crate::lower::control_flow::{Holes, Input};
 

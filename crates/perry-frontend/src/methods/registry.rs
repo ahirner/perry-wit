@@ -26,12 +26,6 @@ macro_rules! method_catalog {
                 ArrayMap "map" -> Mapped Upstream Method callback(Elements) [callback] => value(array_transform(callback, Transform::Map)), "requires one static callback";
                 ArrayFilter "filter" -> Receiver Upstream Method callback(Elements) [callback] => value(array_transform(callback, Transform::Filter)), "requires one static callback";
                 ArrayFlatMap "flatMap" -> FlatMapped Upstream Method callback(Elements) [callback] => value(array_transform(callback, Transform::FlatMap)), "requires one static callback";
-                ArrayFind "find" -> Element Upstream Method callback(AllIndices) [callback] => value(array_search(Search::Find(callback, FindResult::Value, Direction::Forward))), "requires one static callback";
-                ArrayFindIndex "findIndex" -> [Number] Upstream Method callback(AllIndices) [callback] => value(array_search(Search::Find(callback, FindResult::Index, Direction::Forward))), "requires one static callback";
-                ArrayFindLast "findLast" -> Element Always Method callback(AllIndices) [callback] => value(array_search(Search::Find(callback, FindResult::Value, Direction::Reverse))), "requires one static callback";
-                ArrayFindLastIndex "findLastIndex" -> [Number] Always Method callback(AllIndices) [callback] => value(array_search(Search::Find(callback, FindResult::Index, Direction::Reverse))), "requires one static callback";
-                ArraySome "some" -> [Bool] Upstream Method callback(Elements) [callback] => value(array_search(Search::Quantifier(callback, Quantifier::Some))), "requires one static callback";
-                ArrayEvery "every" -> [Bool] Upstream Method callback(Elements) [callback] => value(array_search(Search::Quantifier(callback, Quantifier::Every))), "requires one static callback";
                 ArrayForEach "forEach" -> [] Always Method callback(Elements) [callback] => value(for_each(callback, |array| Input::Array(array, Holes::Skip))), "requires one static callback";
                 ArraySort "sort" -> Receiver Upstream Method callback(Comparator) [comparator:optional] => value(array_sort(comparator, Mutation::InPlace)), "accepts at most one comparator callback";
                 ArrayToSorted "toSorted" -> Receiver Upstream Method callback(Comparator) [comparator:optional] => value(array_sort(comparator, Mutation::Copy)), "accepts at most one comparator callback";
@@ -48,9 +42,6 @@ macro_rules! method_catalog {
                 ArrayPop "pop" -> Element Always Method [] => value(array_take(false)), "takes no arguments";
                 ArrayShift "shift" -> Element Always Method [] => value(array_take(true)), "takes no arguments";
                 ArrayWith "with" -> Receiver Always Method [index, value] => value(array_with(index, value)), "requires index and value arguments";
-                ArrayIncludes "includes" -> [Bool] Upstream Method [value, from:optional] => value(array_search(Search::Includes(value, from))), "requires a value and optional starting index";
-                ArrayIndexOf "indexOf" -> [Number] Upstream Method [value, from:optional] => value(array_search(Search::Index(value, from, Direction::Forward))), "requires a value and optional starting index";
-                ArrayLastIndexOf "lastIndexOf" -> [Number] Always Method [value, from:optional] => value(array_search(Search::Index(value, from, Direction::Reverse))), "requires a value and optional starting index";
             }
             Receiver::Collection($crate::source::CollectionKind::Map), "Map" {
                 MapGet "get" -> Lookup Upstream Method [key] => value(map_get(key)), "requires one key argument";
@@ -75,7 +66,6 @@ macro_rules! method_catalog {
                 SetForEach "forEach" -> [] Always Method callback(Collection) [callback] => value(for_each(callback, Input::Collection)), "requires one callback argument";
             }
             Receiver::Value(Kind::Bytes), "Bytes" {
-                BytesEvery "every" -> [Bool] Options Method callback(AllIndices) [callback] => value(bytes_every(callback)), "requires one static callback";
                 BytesCryptoFillRandom "$$cryptoFillRandom" -> Receiver Upstream Method [args:rest] => intrinsic(BytesFillRandom, args, [], Value), "accepts method arguments";
             }
             Receiver::Value(Kind::Stats), "Stats" {

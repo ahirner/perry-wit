@@ -289,11 +289,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let elem = self.types.exclude_absences(elem, Absence::Undefined);
                 &[elem, elem]
             } else {
-                let elem = if matches!(cb_kind, Cb::AllIndices) {
-                    self.types.with_absences(elem, Absence::Undefined)
-                } else {
-                    elem
-                };
                 &Pair(Ty::NUMBER, elem).callback_args(input_array)
             }
         };

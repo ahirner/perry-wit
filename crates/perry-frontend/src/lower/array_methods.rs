@@ -1,4 +1,4 @@
-//! Dense-array methods lowered inline: callbacks of `map`/`filter`, and `indexOf`/`includes`.
+//! Dense-array methods lowered inline: callbacks of `map`/`filter`.
 use super::*;
 use crate::collections::Yield::{Item, Pair};
 use crate::lower::control_flow::{ArrayOutput, Holes, Input, Span};
@@ -7,8 +7,6 @@ use perry_mir::ArrayAtOp;
 mod callback;
 mod index;
 mod loops;
-mod search;
-pub(super) use search::Search;
 mod transform;
 #[derive(Clone, Copy)]
 pub(super) enum Direction {
@@ -34,20 +32,10 @@ impl Direction {
     }
 }
 #[derive(Clone, Copy)]
-pub(super) enum FindResult {
-    Value,
-    Index,
-}
-#[derive(Clone, Copy)]
 pub(super) enum Transform {
     Map,
     Filter,
     FlatMap,
-}
-#[derive(Clone, Copy)]
-pub(super) enum Quantifier {
-    Some,
-    Every,
 }
 #[derive(Clone, Copy)]
 pub(super) enum Mutation {

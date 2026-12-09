@@ -71,7 +71,6 @@ macro_rules! argument_type {
 #[derive(Clone, Copy)]
 pub(crate) enum Callback {
     Elements,
-    AllIndices,
     Fold,
     Comparator,
     Replacement,
@@ -285,7 +284,7 @@ impl<'s> Call<'s> {
         }
         let (receiver, call): (&Expr, Self) = match_exprs! {
             array_cb {
-                ArrayMap, ArrayFilter, ArrayFlatMap, ArrayFind, ArrayFindIndex, ArraySome, ArrayEvery, ArrayForEach,
+                ArrayMap, ArrayFilter, ArrayFlatMap, ArrayForEach,
             }
             map_key { MapGet, MapHas, MapDelete, }
             set_val { SetHas, SetDelete, }
@@ -324,12 +323,6 @@ impl<'s> Call<'s> {
                         comparator.as_deref().filter(|c| !matches!(c, Expr::Undefined)),
                     ),
                 ),
-                Expr::ArrayIncludes { array, value, from_index } => {
-                    (array, Self::ArrayIncludes(value, from_index.as_deref()))
-                }
-                Expr::ArrayIndexOf { array, value, from_index } => {
-                    (array, Self::ArrayIndexOf(value, from_index.as_deref()))
-                }
                 Expr::MapClear(source) => (source, Self::MapClear()),
                 Expr::SetClear(source) => (source, Self::SetClear()),
                 Expr::MapKeys(source) | Expr::ArrayKeys(source) => (source, Self::CollectionKeys()),

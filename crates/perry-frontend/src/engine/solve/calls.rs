@@ -107,6 +107,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 &[Home::NumberPrototype]
             }
             TyKind::BigInt => &[Home::BigIntPrototype],
+            TyKind::Array(_)
+            | TyKind::Tuple(_)
+            | TyKind::Cell {
+                kind: CellKind::Array | CellKind::LocalArray,
+                ..
+            } => &[Home::ArrayPrototype],
             kind => kind
                 .nominal()
                 .map_or(&[][..], |(name, _)| Home::prototype(name.get(self.ctx))),

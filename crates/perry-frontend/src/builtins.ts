@@ -168,6 +168,109 @@ export function errorPrototypeToString(this: unknown): string { return json_erro
 export function arrayPush(this: unknown, ...items: unknown[]): number { return json_array_push(this, items); }
 export function arrayJoin(this: unknown, separator: unknown): string { return json_array_join(this, separator); }
 export function arrayToString(this: unknown): string { return instanceOf(this, "Uint8Array") ? bytes_join(this, ",") : json_array_join(this, undefined); }
+/** The receiver of the `Array.prototype` method `name`, which ToObject rejects when absent. */
+function objectThis<T>(receiver: T, name: string): T {
+  if (receiver === undefined || receiver === null) {
+    throw new TypeError("Array.prototype." + name + " called on null or undefined");
+  }
+  return receiver;
+}
+/** ToIntegerOrInfinity of `value`. */
+function integerOf<T>(value: T): number {
+  const number = Math.trunc(toNumber(value));
+  return number === number ? number + 0 : 0;
+}
+/** Where a search from the relative index `from` starts in a list of `length` values. */
+function searchStart<F>(from: F, length: number): number {
+  const index = integerOf(from);
+  return index < 0 ? Math.max(length + index, 0) : index;
+}
+export function arrayIndexOf<V, F>(this: unknown, search: V, from: F): number {
+  const array = objectThis(this, "indexOf");
+  const length = lengthOf(array);
+  for (let i = length === 0 ? 0 : searchStart(from, length); i < length; i++) {
+    if (i in array && array[i] === search) { return i; }
+  }
+  return -1;
+}
+export function arrayLastIndexOf<V, F>(this: unknown, search: V, from: F): number {
+  const array = objectThis(this, "lastIndexOf");
+  const length = lengthOf(array);
+  if (length === 0) { return -1; }
+  const index = arguments.length > 1 ? integerOf(from) : length - 1;
+  for (let i = index < 0 ? length + index : Math.min(index, length - 1); i >= 0; i--) {
+    if (i in array && array[i] === search) { return i; }
+  }
+  return -1;
+}
+export function arrayIncludes<V, F>(this: unknown, search: V, from: F): boolean {
+  const array = objectThis(this, "includes");
+  const length = lengthOf(array);
+  for (let i = length === 0 ? 0 : searchStart(from, length); i < length; i++) {
+    const value = array[i];
+    if (value === search || (value !== value && search !== search)) { return true; }
+  }
+  return false;
+}
+/** The `callback` of an `Array.prototype` method, which must be a function. */
+function callable<F>(callback: F): F {
+  if (typeof callback !== "function") { throw notFunction(callback); }
+  return callback;
+}
+export function arrayFind<F, S>(this: unknown, predicate: F, self: S) {
+  const array = objectThis(this, "find");
+  const length = lengthOf(array);
+  const test = callable(predicate);
+  for (let i = 0; i < length; i++) {
+    const value = array[i];
+    if (test.call(self, value, i, array)) { return value; }
+  }
+  return undefined;
+}
+export function arrayFindLast<F, S>(this: unknown, predicate: F, self: S) {
+  const array = objectThis(this, "findLast");
+  const test = callable(predicate);
+  for (let i = lengthOf(array) - 1; i >= 0; i--) {
+    const value = array[i];
+    if (test.call(self, value, i, array)) { return value; }
+  }
+  return undefined;
+}
+export function arrayFindIndex<F, S>(this: unknown, predicate: F, self: S): number {
+  const array = objectThis(this, "findIndex");
+  const length = lengthOf(array);
+  const test = callable(predicate);
+  for (let i = 0; i < length; i++) {
+    if (test.call(self, array[i], i, array)) { return i; }
+  }
+  return -1;
+}
+export function arrayFindLastIndex<F, S>(this: unknown, predicate: F, self: S): number {
+  const array = objectThis(this, "findLastIndex");
+  const test = callable(predicate);
+  for (let i = lengthOf(array) - 1; i >= 0; i--) {
+    if (test.call(self, array[i], i, array)) { return i; }
+  }
+  return -1;
+}
+export function arraySome<F, S>(this: unknown, predicate: F, self: S): boolean {
+  const array = objectThis(this, "some");
+  const length = lengthOf(array);
+  const test = callable(predicate);
+  for (let i = 0; i < length; i++) {
+    if (i in array && test.call(self, array[i], i, array)) { return true; }
+  }
+  return false;
+}
+export function arrayEvery<F, S>(this: unknown, predicate: F, self: S): boolean {
+  const array = objectThis(this, "every");
+  const length = lengthOf(array);
+  const test = callable(predicate);
+  for (let i = 0; i < length; i++) {
+    if (i in array && !test.call(self, array[i], i, array)) { return false; }
+  }
+  return true;
+}
 export function arrayIteratorNext(this: unknown): unknown { const source = json_iter_begin(this); return arrayIterValue(source, json_iter_advance(this, arrayIterLength(source))); }
 export function stringIteratorNext(this: unknown): unknown { return json_iter_next(this, "done"); }
 export function collectionIteratorNext(this: unknown): unknown { return json_collection_iter_next(this, "done"); }

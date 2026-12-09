@@ -597,10 +597,15 @@ function collect(state: any, callback: unknown, self: unknown, groups: unknown):
 /** The check of Array.from and %TypedArray%.from on `map` before their source is read. */
 function checkFrom(map: unknown): void {
   if (map !== undefined && typeof map !== "function") {
-    const kind = typeof map;
-    const display = kind === "string" ? '"' + map + '"' : text(map, []);
-    throw new TypeError(kind + (isObject(map) || kind === "symbol" ? "" : " " + display) + " is not a function");
+    throw notFunction(map);
   }
+}
+
+/** Node's TypeError for a call of `value`, which is not a function. */
+function notFunction<T>(value: T): TypeError {
+  const kind = typeof value;
+  const display = kind === "string" ? '"' + value + '"' : text(value, []);
+  return new TypeError(kind + (isObject(value) || kind === "symbol" ? "" : " " + display) + " is not a function");
 }
 
 /**
