@@ -30,9 +30,9 @@ pub(crate) extern "C" fn std_bigint_to_string(value: &Integer, radix: f64) -> *m
     digits(value, radix as u32)
 }
 
-/// `value` in `radix`, inlined so that decimal display divides by a constant. Dividing the
-/// limbs needs no BigInt arithmetic, so it links none of num-bigint.
-#[inline(always)]
+/// `value` in `radix`, one copy for display and `toString(radix)`. Dividing the limbs needs no
+/// BigInt arithmetic, so it links none of num-bigint.
+#[inline(never)]
 fn digits(value: &Integer, radix: u32) -> *mut u8 {
     let negative = value.negative != 0;
     if value.extra_len == 0 {
