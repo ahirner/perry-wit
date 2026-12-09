@@ -23,7 +23,10 @@ impl<'h> ModuleIndex<'h> {
             ..TemplateView::synthetic(TemplateKind::ModuleInit, "<init>")
         });
         debug_assert_eq!(init_tid, TemplateId::INIT);
-        for builtin in BUILTINS {
+        for builtin in BUILTINS
+            .iter()
+            .filter(|row| !matches!(row.key, BuiltinKey::Field(_)))
+        {
             idx.add_template(TemplateView {
                 result: Ty::DYNAMIC,
                 constructible: builtin.constructible,

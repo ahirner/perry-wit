@@ -224,7 +224,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         let wanted = present_type(ctx, target);
         if ty != target
             && self.is_optional(ctx, value)
-            && (crate::lower::value_unions::is_value_union(ctx, ty)
+            && (present_type(ctx, ty).deref(ctx).is::<JsonType>()
+                || crate::lower::value_unions::is_value_union(ctx, ty)
                 || crate::lower::value_unions::is_value_union(ctx, target))
         {
             let Some(states) = absence(ctx, target) else {

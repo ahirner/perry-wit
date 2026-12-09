@@ -3,7 +3,7 @@ use super::calls::CallOrigin;
 use super::*;
 use crate::collections::Yield::Pair;
 use crate::engine::boundary::TemplateView;
-use crate::methods::{Callback as Cb, Method, MethodResult, ReplacementArg};
+use crate::methods::MethodResult;
 
 #[derive(Clone, Copy)]
 pub(super) enum DispatchSite<'h> {
@@ -205,69 +205,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
 
         Ok(None)
-    }
-
-    pub(super) fn eval_callback_method(
-        &mut self,
-        s: &mut EvalState<'h>,
-        expr: &'h Expr,
-        raw_obj: Ty,
-        method: Method,
-        first_arg: &'h Expr,
-        second_arg: Option<&'h Expr>,
-    ) -> Result<Option<Ty>> {
-        let Some(cb_kind) = method.callback() else {
-            return Ok(None);
-        };
-        let obj_ty = self.resolve_cell_read(s.inst, raw_obj);
-        if obj_ty == Ty::BOTTOM {
-            return Ok(Some(Ty::BOTTOM));
-        }
-        let (stripped, _) = self.types.strip_nullish(obj_ty);
-        let result_args = MethodResultArgs::receiver_only(raw_obj);
-        let replacement: Vec<_>;
-        let mut callback = first_arg;
-        let inputs: &[Ty] = if matches!(cb_kind, Cb::Replacement) {
-            let Some(cb) = second_arg else {
-                return Ok(None);
-            };
-            let search = self.eval_expr(s, first_arg)?;
-            let search = self.search_pattern(s.inst, first_arg, search);
-            if search == TyKind::Bottom {
-                self.eval_expr(s, cb)?;
-                return Ok(Some(Ty::BOTTOM));
-            }
-            let captures = match search {
-                TyKind::String | TyKind::Literal(_) => Some((0, false)),
-                TyKind::Regex(shape) => shape.captures,
-                _ => None,
-            };
-            replacement = if let Some(shape) = captures {
-                let slot = self.types.with_absences(Ty::STRING, Absence::Undefined);
-                ReplacementArg::layout(Ty::STRING, Ty::NUMBER, Ty::STRING, Some((slot, shape)))
-                    .map(|arg| match arg {
-                        ReplacementArg::Value(ty) | ReplacementArg::Capture(ty, _) => ty,
-                        ReplacementArg::Groups(ty) => self.types.object(&[], Some(ty)),
-                    })
-                    .collect()
-            } else {
-                vec![Ty::STRING]
-            };
-            callback = cb;
-            &replacement
-        } else {
-            return Ok(None);
-        };
-        let result = self.eval_method_callback(
-            s,
-            expr,
-            callback,
-            inputs,
-            method.result_rule(),
-            result_args,
-            matches!(cb_kind, Cb::Replacement),
-        )?;
-        Ok(result)
     }
 
     #[allow(clippy::too_many_arguments)]

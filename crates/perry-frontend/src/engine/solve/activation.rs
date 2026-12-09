@@ -262,7 +262,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.record_builtin_reads(reader, observed, false, Homes::ALL, |key| match key {
             BuiltinKey::Getter(name) => selected(name),
             BuiltinKey::Name(name) => name == "__proto__" && selected(name),
-            BuiltinKey::Symbol(_) | BuiltinKey::SymbolGetter(_) => false,
+            BuiltinKey::Field(_) | BuiltinKey::Symbol(_) | BuiltinKey::SymbolGetter(_) => false,
         });
     }
 

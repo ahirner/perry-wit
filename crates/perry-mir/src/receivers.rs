@@ -54,13 +54,6 @@ fn regex_violation(
     let operand =
         |index| facts.regex_origin(ctx, call.get_operation().deref(ctx).get_operand(index));
     match call.intrinsic(ctx) {
-        RegexSearch => match operand(1) {
-            RegexOrigin::Pattern(shape) if shape.global == Some(false) => None,
-            RegexOrigin::Pattern(shape) if shape.global == Some(true) => {
-                Some("Regex search supports only the u and s flags")
-            }
-            _ => Some(crate::RegexShape::UNKNOWN_FLAGS),
-        },
         RegexSplitStrings if !matches!(operand(1), RegexOrigin::Pattern(shape) if shape.split() == RegexSplitStrings) => {
             Some("string-only regex split requires a pattern without capture groups")
         }

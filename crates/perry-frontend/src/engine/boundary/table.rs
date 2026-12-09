@@ -74,6 +74,8 @@ impl Constant {
 pub(crate) enum BuiltinKey<'k> {
     Name(&'k str),
     Getter(&'k str),
+    /// A native instance field read by its TypeScript accessor on a typed receiver.
+    Field(&'k str),
     Symbol(&'k str),
     SymbolGetter(&'k str),
 }
@@ -81,7 +83,11 @@ pub(crate) enum BuiltinKey<'k> {
 impl<'k> BuiltinKey<'k> {
     pub(crate) fn name(self) -> &'k str {
         match self {
-            Self::Name(s) | Self::Getter(s) | Self::Symbol(s) | Self::SymbolGetter(s) => s,
+            Self::Name(s)
+            | Self::Getter(s)
+            | Self::Field(s)
+            | Self::Symbol(s)
+            | Self::SymbolGetter(s) => s,
         }
     }
 
@@ -105,7 +111,7 @@ impl<'k> BuiltinKey<'k> {
     /// The ECMAScript `Function.prototype.name` of this built-in key.
     pub(crate) fn js_name(self) -> std::borrow::Cow<'k, str> {
         match self {
-            Self::Name(s) => s.into(),
+            Self::Name(s) | Self::Field(s) => s.into(),
             Self::Getter(s) => format!("get {s}").into(),
             Self::Symbol(s) => format!("[Symbol.{s}]").into(),
             Self::SymbolGetter(s) => format!("get [Symbol.{s}]").into(),
@@ -130,6 +136,7 @@ pub(crate) enum Home {
     StringPrototype,
     NumberPrototype,
     BigIntPrototype,
+    RegExpPrototype,
     FunctionPrototype,
     GeneratorPrototype,
     IteratorPrototype,
@@ -161,6 +168,7 @@ impl Home {
         match name {
             "Number" => &[Self::NumberPrototype],
             "BigInt" => &[Self::BigIntPrototype],
+            "RegExp" => &[Self::RegExpPrototype],
             "Date" => &[Self::DatePrototype],
             "Map" | "ReadonlyMap" => &[Self::MapPrototype],
             "Set" | "ReadonlySet" => &[Self::SetPrototype],
@@ -231,6 +239,7 @@ impl Home {
             Self::StringPrototype => "String.prototype",
             Self::NumberPrototype => "Number.prototype",
             Self::BigIntPrototype => "BigInt.prototype",
+            Self::RegExpPrototype => "RegExp.prototype",
             Self::FunctionPrototype => "Function.prototype",
             Self::GeneratorPrototype => "Generator.prototype",
             Self::IteratorPrototype => "%Iterator%.prototype",
@@ -420,7 +429,7 @@ pub(crate) fn script_member(homes: &[Home], key: BuiltinKey) -> Option<&'static 
     homes.iter().find_map(|&home| {
         BUILTINS.iter().find_map(|row| match row.action {
             Script(function)
-                if (row.home == home || row.also.contains(&home)) && row.matches(&|k| k == key) =>
+                if (row.home == home || row.also.contains(&home)) && row.matches(&|k| k == key || matches!((k, key), (BuiltinKey::Field(field), BuiltinKey::Getter(name)) if field == name)) =>
             {
                 Some(function)
             }
@@ -466,7 +475,7 @@ const NATIVE_ERRORS: [&str; 5] = [
     "SyntaxError",
 ];
 use BoxedBuiltin::{Data, Script, Throws};
-use BuiltinKey::{Getter, Name, Symbol, SymbolGetter};
+use BuiltinKey::{Field, Getter, Name, Symbol, SymbolGetter};
 use Home::*;
 use perry_mir::integrity;
 macro_rules! builtins {
@@ -690,6 +699,14 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     ArrayPrototype, Name("values"), 0, false, BoxedBuiltin::ArrayIterator(0), alias Symbol("iterator");
     ArrayPrototype, Name("keys"), 0, false, BoxedBuiltin::ArrayIterator(1);
     ArrayPrototype, Name("entries"), 0, false, BoxedBuiltin::ArrayIterator(2);
+    RegExpPrototype, Name("test"), 1, false, Script("regexTest");
+    RegExpPrototype, Name("exec"), 1, false, Script("regexExec");
+    RegExpPrototype, Field("lastIndex"), 0, false, Script("regexLastIndex");
+    ArrayPrototype, Field("groups"), 0, false, Script("matchGroups");
+    ArrayPrototype, Field("index"), 0, false, Script("matchIndex");
+    ArrayPrototype, Field("input"), 0, false, Script("matchInput");
+    RegExpPrototype, Getter("source"), 0, false, Script("regexSource");
+    RegExpPrototype, Getter("flags"), 0, false, Script("regexFlags");
     StringPrototype, Name("charAt"), 1, false, Script("charAt");
     StringPrototype, Name("charCodeAt"), 1, false, Script("charCodeAt");
     StringPrototype, Name("codePointAt"), 1, false, Script("codePointAt");
@@ -717,8 +734,8 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     StringPrototype, Name("split"), 2, false, Script("split");
     StringPrototype, Name("replace"), 2, false, Script("replace");
     StringPrototype, Name("replaceAll"), 2, false, Script("replaceAll");
-    StringPrototype, Name("match"), 1, false, Throws("String.prototype.match on a dynamic string is not supported");
-    StringPrototype, Name("search"), 1, false, Throws("String.prototype.search on a dynamic string is not supported");
+    StringPrototype, Name("match"), 1, false, Script("stringMatch");
+    StringPrototype, Name("search"), 1, false, Script("stringSearch");
     StringPrototype, Name("toString"), 0, false, Script("stringToString");
     StringPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::StringIterator;
     MapPrototype, Name("get"), 1, false, Script("mapGet");

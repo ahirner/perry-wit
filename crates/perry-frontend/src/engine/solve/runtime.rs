@@ -379,7 +379,7 @@ impl<'h> Solver<'h, '_> {
             _ => &["toString"],
         };
         for &key in keys {
-            if let Some(template) = self.member_function(ty, BuiltinKey::Name(key), &[])? {
+            if let Some(template) = self.member_function(ty, BuiltinKey::Name(key))? {
                 let receiver = Receiver::Object(self.types.widened(ty));
                 let request =
                     InstanceReq::new(template, &[], Some(reader)).receiver(Some(receiver));
@@ -412,7 +412,7 @@ impl<'h> Solver<'h, '_> {
                 | SetIsSubsetOf
                 | SetIsSupersetOf
                 | SetIsDisjointFrom
-        ) && method.callback().is_none()
+        )
     }
 
     /// Demand `ToPrimitive` when a `Response` / `Response.json` init options bag has a dynamic

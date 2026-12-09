@@ -62,37 +62,6 @@ macro_rules! argument_type {
     ($name:ident:rest) => { &'s [Expr] };
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum Callback {
-    Replacement,
-}
-
-pub(crate) enum ReplacementArg<T> {
-    Value(T),
-    Capture(T, u8),
-    Groups(T),
-}
-
-impl<T: Copy> ReplacementArg<T> {
-    pub(crate) fn layout(
-        matched: T,
-        offset: T,
-        input: T,
-        captures: Option<(T, (u8, bool))>,
-    ) -> impl Iterator<Item = Self> {
-        let numbered = captures.into_iter().flat_map(|(source, (count, _))| {
-            (1..=count).map(move |index| Self::Capture(source, index))
-        });
-        let groups =
-            captures.and_then(|(source, (_, named))| named.then_some(Self::Groups(source)));
-        [Self::Value(matched)]
-            .into_iter()
-            .chain(numbered)
-            .chain([Self::Value(offset), Self::Value(input)])
-            .chain(groups)
-    }
-}
-
 macro_rules! registry {
     (@result value (iterator_method(IteratorMethod::$method:ident));) => {
         MethodResult::Iterator(crate::collections::IteratorMethod::$method)
@@ -106,17 +75,8 @@ macro_rules! registry {
     (@result intrinsic ($op:ident $(, $args:expr, $inputs:tt, Value)?);) => {
         MethodResult::Signature(perry_mir::Intrinsic::$op.result_kinds())
     };
-    (@accepts_callback $name:ident, $pattern:pat, $kind:ident) => { matches!($name, $pattern) };
-    (@accepts_callback $name:ident, $pattern:pat,) => { false };
-    (@pattern $variant:ident $arguments:tt) => { Self::$variant(..) };
-    (@pattern $variant:ident [$($arg:ident),*] $kind:ident) => { Self::$variant($($arg),*) };
-    (@operands $arguments:tt) => { None };
-    (@operands [$search:ident, $cb:ident] Replacement) => { Some(($search, Some($cb))) };
-    (@operands [$cb:ident] $kind:ident) => { Some(($cb, None)) };
-    (@callback $kind:ident) => { Some(Callback::$kind) };
-    (@callback) => { None };
     ($( $family:pat, $class:literal {
-            $( $variant:ident $($name:literal)|+ $(-> $result:tt)? $preserve:ident $form:ident $(callback($callback:ident))?
+            $( $variant:ident $($name:literal)|+ $(-> $result:tt)? $preserve:ident $form:ident
                 [$($argument:ident $(:$mode:ident)?),*] => $action:ident $recipe:tt, $requirement:literal;
             )*
         } )*
@@ -134,14 +94,6 @@ macro_rules! registry {
 
             pub(crate) fn intrinsic(self) -> Option<perry_mir::Intrinsic> {
                 match self { $($(Self::$variant => registry!(@intrinsic $action $recipe),)*)* }
-            }
-
-            pub(crate) fn callback(self) -> Option<Callback> {
-                match self { $($(Self::$variant => registry!(@callback $($callback)?),)*)* }
-            }
-
-            pub(crate) fn accepts_callback(name: &str) -> bool {
-                false $($(|| registry!(@accepts_callback name, $($name)|+, $($callback)?))*)*
             }
 
             pub(crate) fn is_property(self) -> bool {
@@ -171,7 +123,6 @@ macro_rules! registry {
             /// a concatenated value, a replacement, or a dynamic operand.
             pub(crate) fn boxes_argument(self, position: usize) -> bool {
                 matches!(self, Self::ArrayJoin)
-                    || matches!(self, Self::StringReplace | Self::StringReplaceAll) && position == 1
                     || match self { $($(Self::$variant => registry!(@boxes $action $recipe, position),)*)* }
             }
         }
@@ -181,13 +132,6 @@ macro_rules! registry {
         }
 
         impl<'s> Call<'s> {
-            pub(crate) fn callback_operands(&self) -> Option<(&'s Expr, Option<&'s Expr>)> {
-                match *self {
-                    $($(registry!(@pattern $variant [$($argument),*] $($callback)?) =>
-                        registry!(@operands [$($argument),*] $($callback)?),)*)*
-                }
-            }
-
             pub(crate) fn method(&self) -> Method {
                 match self { $($(Self::$variant(..) => Method::$variant,)*)* }
             }
@@ -283,7 +227,7 @@ impl<'s> Call<'s> {
                 Expr::UrlSearchParamsAppend { params, name, value } => {
                     (params, Self::SearchParamsAppend(name, value))
                 }
-                Expr::StringSplit(text, separator) => (text, Self::StringSplit(separator)),
+
                 Expr::MapClear(source) => (source, Self::MapClear()),
                 Expr::SetClear(source) => (source, Self::SetClear()),
                 Expr::MapKeys(source) | Expr::ArrayKeys(source) => (source, Self::CollectionKeys()),

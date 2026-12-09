@@ -550,7 +550,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Ok(None)
                 }
                 RuntimeCall::Intrinsic(op, args) => self.bridged_intrinsic(ctx, op, args),
-                RuntimeCall::Is(..) => bail_internal!("`instanceOf` outside a folded site"),
+                RuntimeCall::Is(..) | RuntimeCall::CaptureFree => {
+                    bail_internal!("type predicate outside a folded site")
+                }
             };
         }
         if let Expr::PropertyGet {

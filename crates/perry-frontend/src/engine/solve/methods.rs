@@ -48,20 +48,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.make_dynamic(ty);
             }
         }
-        let mut rule = builtin.result();
-        if let (
-            Builtin::Method(method @ (Method::StringSplit | Method::StringMatch)),
-            [separator],
-            [ty],
-        ) = (builtin, args, types)
-            && let TyKind::Regex(shape) = self.search_pattern(inst, separator, *ty)
-            && matches!(method, Method::StringSplit)
-        {
-            rule = MethodResult::Signature(shape.split().result_kinds());
-        }
         self.method_result(
             inst,
-            rule,
+            builtin.result(),
             MethodResultArgs::call(receiver, args, types, self.hir.sparse_arrays),
         )
     }
@@ -150,15 +139,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ty::BOTTOM;
         }
         builtins::apply_method_result(self.ctx, self.types, rule, call)
-    }
-
-    pub(super) fn search_pattern(&mut self, instance: InstanceId, expr: &Expr, ty: Ty) -> TyKind {
-        let (present, _) = self.types.strip_nullish(ty);
-        let kind = self.types.kind(present);
-        if let TyKind::Regex(shape) = kind {
-            self.record_operand_use(instance, expr, OperandUse::RegexSearch(shape));
-        }
-        kind
     }
 
     /// `f.call(receiver, ...args)` and `f.apply(receiver, args)` call the known functions `f`
@@ -418,22 +398,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return Ok(Ty::NUMBER);
         }
-        if self
-            .member_function(stripped, BuiltinKey::Name(name), &[])?
-            .is_some()
-        {
+        if let Some(template) = self.member_function(stripped, BuiltinKey::Name(name))? {
             let Some((arg_tys, spread)) = self.reachable_call_inputs(s, call)? else {
                 return Ok(Ty::NEVER);
             };
-            if let Some(template) =
-                self.member_function(stripped, BuiltinKey::Name(name), &arg_tys)?
-            {
-                if call.args.plain().is_none() {
-                    let callee = self.types.func(template.uncaptured());
-                    return self.eval_callable(s, call, callee, Some(stripped), &arg_tys, spread);
-                }
-                return self.member_call(s.inst, call, template, Some(stripped), arg_tys);
+            if call.args.plain().is_none() {
+                let callee = self.types.func(template.uncaptured());
+                return self.eval_callable(s, call, callee, Some(stripped), &arg_tys, spread);
             }
+            return self.member_call(s.inst, call, template, Some(stripped), arg_tys);
         }
         let builtin = call
             .args
@@ -447,13 +420,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         if let Some(Builtin::Method(Method::ArrayJoin | Method::ArrayToString)) = builtin {
             self.demand_guest_runtime(s.inst, Runtime::Join)?;
-        }
-        if let Some(Builtin::Method(method)) = builtin
-            && let Some((first, rest)) = call.args.plain().and_then(|args| args.split_first())
-            && let Some(result) =
-                self.eval_callback_method(s, expr, obj_ty, method, first, rest.first())?
-        {
-            return Ok(result);
         }
         let (arg_tys, spread) = self.call_inputs(s, call.args)?;
         if let Some(args) = call.args.plain() {
@@ -522,8 +488,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return Ok(self.builtin_call_result(s.inst, builtin, obj_ty, args, &arg_tys));
         }
-        let is_known_js_cb_method = Method::accepts_callback(name)
-            || matches!(name, "then" | "catch" | "finally" | "groupBy");
+        let is_known_js_cb_method = matches!(name, "then" | "catch" | "finally" | "groupBy");
         let is_collection = matches!(
             self.types.kind(stripped),
             TyKind::Array(_) | TyKind::Cell { .. }

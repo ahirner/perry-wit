@@ -142,6 +142,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Homes::of(&[Home::NumberPrototype])
             }
             TyKind::BigInt => Homes::of(&[Home::BigIntPrototype]),
+            TyKind::Regex(_) => Homes::of(&[Home::RegExpPrototype]),
             _ => Homes::default(),
         }
     }

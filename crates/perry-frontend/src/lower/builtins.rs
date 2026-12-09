@@ -4,7 +4,6 @@ use super::*;
 use crate::engine::boundary::{BoxedBuiltin, Builtin};
 use crate::engine::solve::Runtime;
 use crate::lower::methods::Call;
-mod regex;
 
 impl<'s> FunctionBuilder<'s, '_> {
     /// `object.method(args)` on built-in values.

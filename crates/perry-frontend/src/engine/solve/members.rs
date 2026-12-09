@@ -681,10 +681,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(inst, site, SiteResolution::DynamicMember(None));
             return Ok(Some(Ty::DYNAMIC));
         }
-        if let Some(template) = self.member_function(stripped, BuiltinKey::Getter(property), &[])? {
+        if let Some(template) = self.member_function(stripped, BuiltinKey::Getter(property))? {
             let target = self.request_instance(
                 InstanceReq::new(template, &[], Some(inst))
-                    .receiver(Some(Receiver::Object(self.types.widened(stripped)))),
+                    .receiver(Some(Receiver::Object(self.types.widened(stripped))))
+                    .at(site.byte_offset().unwrap_or(0)),
             )?;
             self.record_site(inst, site, SiteResolution::ReadMember(target));
             return Ok(Some(self.read_loc(self.instances[target].return_loc, inst)));

@@ -912,12 +912,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if matches!(method, Method::ArrayJoin | Method::ArrayToString) {
                         self.demand_guest_runtime(s.inst, Runtime::Join)?;
                     }
-                    if let Some((first, second)) = call.callback_operands()
-                        && let Some(result) =
-                            self.eval_callback_method(s, expr, ty, method, first, second)?
-                    {
-                        return Ok(result);
-                    }
                     let arguments = call.arguments();
                     let boxed: Vec<&Expr> = (arguments.iter().enumerate())
                         .filter(|&(position, _)| method.boxes_argument(position))

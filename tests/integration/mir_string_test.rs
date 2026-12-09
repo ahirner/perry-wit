@@ -301,6 +301,26 @@ export function sync_build(n: number) {
 
 #[test]
 fn regex_search_replacements_and_named_captures() {
+    let mut searches = Program::checked(
+        r#"
+function find(pattern: RegExp, text: string) {
+  return text.search(pattern) + (pattern.test(text) ? 1 : 0);
+}
+export function search(n: number) {
+  const chars = 'a-z';
+  const suffix = '\\d{2}';
+  const flags = 'u';
+  const expression = new RegExp(`[${chars}]+` + suffix, flags);
+  const text = '🙂x42';
+  let total = 0;
+  for (let i = 0; i < n; i++) total = total + find(expression, text);
+  return total;
+}
+"#,
+        "search.ts",
+    );
+    assert_eq!(searches.number("search", 20_000.0), 40_000.0);
+    assert_eq!(searches.counter(Counter::Allocations), 0);
     let mut program = Program::checked(
         r#"
 let calls = 0;
@@ -315,22 +335,9 @@ function probe(text: string) {
 function doubleGroup(pattern: RegExp) {
   return 'ab'.replaceAll(pattern, (_, letter, offset) => letter + letter + offset);
 }
-function find(pattern: RegExp, text: string) {
-  return text.search(pattern) + (pattern.test(text) ? 1 : 0);
-}
 function matchText(pattern: RegExp, text: string) { return text.match(pattern); }
 function splitBy(text: string, pattern: RegExp) { return text.split(pattern); }
 function matchOffset(hit: (string | undefined)[]) { return hit.index; }
-export function search(n: number) {
-  const chars = 'a-z';
-  const suffix = '\\d{2}';
-  const flags = 'u';
-  const expression = new RegExp(`[${chars}]+` + suffix, flags);
-  const text = '🙂x42';
-  let total = 0;
-  for (let i = 0; i < n; i++) total = total + find(expression, text);
-  return total;
-}
 export function replace(n: number) {
   const map: Record<string, string> = {a: 'A', b: 'B'};
   if ('caba'.replace(/[ab]/g, ch => map[ch]) !== 'cABA') return -1;
@@ -428,9 +435,6 @@ export function named(n: number) {
 "#,
         "regex.ts",
     );
-    assert_eq!(program.number("search", 20_000.0), 40_000.0);
-    assert_eq!(program.counter(Counter::Allocations), 0);
-
     program.stress_collection(true);
     assert_eq!(program.throwing("replace", 17.0), (17.0, 0));
     assert_eq!(program.throwing("replace", -1.0), (-1.0, 0));

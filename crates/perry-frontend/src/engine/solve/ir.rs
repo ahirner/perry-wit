@@ -234,7 +234,6 @@ pub(crate) enum HelperSpec {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OperandUse {
-    RegexSearch(perry_mir::RegexShape),
     Value(ValueCoercion),
     Callback(FunctionTarget),
 }

@@ -92,14 +92,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     /// The `builtins.ts` function of the member `key` of a value of type `receiver`, called
-    /// with arguments of types `inputs`: the row of the nearest built-in prototype that holds
-    /// one. A method the registry still has a row for keeps it, and so does a `String` method
-    /// with a regex or function argument.
+    /// from the nearest built-in prototype that defines it.
     pub(super) fn member_function(
         &self,
         receiver: Ty,
         key: BuiltinKey,
-        inputs: &[Ty],
     ) -> Result<Option<TemplateId>> {
         let homes = match self.types.kind(receiver) {
             TyKind::String | TyKind::Literal(_) => &[Home::StringPrototype],
@@ -107,6 +104,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 &[Home::NumberPrototype]
             }
             TyKind::BigInt => &[Home::BigIntPrototype],
+            TyKind::Regex(_) => &[Home::RegExpPrototype],
             TyKind::Array(_)
             | TyKind::Tuple(_)
             | TyKind::Cell {
@@ -117,16 +115,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .nominal()
                 .map_or(&[][..], |(name, _)| Home::prototype(name.get(self.ctx))),
         };
-        let pattern = || {
-            inputs.iter().any(|&ty| {
-                self.types.has_func(ty)
-                    || (self.types.alternatives(&ty).iter())
-                        .any(|&a| matches!(self.types.kind(a), TyKind::Regex(_)))
-            })
-        };
-        let registry = builtins::receiver_of(self.ctx, self.decls, self.types, receiver)
-            .and_then(|family| crate::methods::Method::lookup(family, key.name()));
-        if registry.is_some() && (homes != [Home::StringPrototype] || pattern()) {
+        if builtins::receiver_of(self.ctx, self.decls, self.types, receiver)
+            .and_then(|family| crate::methods::Method::lookup(family, key.name()))
+            .is_some()
+        {
             return Ok(None);
         }
         (crate::engine::boundary::script_member(homes, key))
@@ -507,6 +499,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
             }
             let arg_tys = self.eval_args(s, args)?;
+            if let Some(hir_compat::RuntimeCall::CaptureFree) =
+                hir_compat::runtime_call(callee, args)
+            {
+                let known = matches!(self.types.kind(arg_tys[0]), TyKind::Regex(shape) if matches!(shape.captures, Some((0, _))));
+                self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
+                return Ok(self.types.boolean_literal(known));
+            }
             if let Some(hir_compat::RuntimeCall::Is(class)) = hir_compat::runtime_call(callee, args)
             {
                 // Whether the instance's types prove the value an instance of the class.

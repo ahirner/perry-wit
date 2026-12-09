@@ -319,6 +319,17 @@ impl<'s> Locations<'s> {
         function: &pliron::builtin::ops::FuncOp,
         name: &str,
     ) {
+        if crate::modules::in_runtime(self.template_name(name))
+            && let Some(origin) = self.origins.get(name)
+            && let CallSite::Instantiation { offset, .. } = origin.site
+            && let Some(span) = self.member_span(offset)
+        {
+            perry_mir::set_source_span(ctx, function, &span);
+            if let Some(caller) = &origin.caller {
+                perry_mir::set_caller_origin(ctx, function, caller);
+            }
+            return;
+        }
         if let Some(span) = self.function_span(name) {
             perry_mir::set_source_span(ctx, function, &span);
         }

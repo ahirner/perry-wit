@@ -540,50 +540,6 @@ export function concat<T = string>(this: unknown, ...values: T[]): string {
   return result;
 }
 
-export function split<S, L>(this: unknown, separator: S, limit: L): string[] {
-  const value = stringThis(this, "split");
-  const count = numberOr(limit, 4294967295) >>> 0;
-  if (count === 0) {
-    return [];
-  }
-  if (separator === undefined) {
-    return [value];
-  }
-  const parts = string_split(value, stringPattern(separator, "String.prototype.split with a RegExp on a dynamic string is not supported"));
-  return parts.length > count ? parts.slice(0, count) : parts;
-}
-
-/** String.prototype.replace or replaceAll of a text pattern. */
-function replaced<T, S, R>(receiver: T, search: S, replacement: R, all: boolean): string {
-  const name = all ? "replaceAll" : "replace";
-  const value = stringThis(receiver, name);
-  const pattern = stringPattern(search, "String.prototype." + name + " with a RegExp on a dynamic string is not supported");
-  if (typeof replacement !== "function") {
-    const template = textOr(replacement, "undefined");
-    return all ? string_replace_all(value, pattern, template) : string_replace(value, pattern, template);
-  }
-  const positions: number[] = [];
-  let position = value.indexOf(pattern);
-  while (position !== -1) {
-    positions.push(position);
-    const next = position + Math.max(pattern.length, 1);
-    if (!all || next > value.length) {
-      break;
-    }
-    position = value.indexOf(pattern, next);
-  }
-  let result = "";
-  let end = 0;
-  for (const at of positions) {
-    result += value.slice(end, at) + text(replacement(pattern, at, value), []);
-    end = at + pattern.length;
-  }
-  return result + value.slice(end);
-}
-
-export function replace<S, R>(this: unknown, search: S, replacement: R): string { return replaced(this, search, replacement, false); }
-export function replaceAll<S, R>(this: unknown, search: S, replacement: R): string { return replaced(this, search, replacement, true); }
-
 export function stringToString(this: unknown): string {
   if (typeof this !== "string") {
     throw new TypeError("String.prototype.toString requires that 'this' be a String");

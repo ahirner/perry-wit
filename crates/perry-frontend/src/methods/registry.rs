@@ -18,9 +18,6 @@ macro_rules! method_catalog {
                 WeakAdd "add" Always Method [args:rest] => intrinsic(WeakSet, args, [Dynamic, Missing], Receiver), "accepts a key";
             }
             Receiver::Value(Kind::Array), "array" {
-                RegexGroups "groups" Upstream Property [] => intrinsic(RegexGroups), "takes no arguments";
-                RegexInput "input" Upstream Property [] => intrinsic(RegexInput), "takes no arguments";
-                RegexIndex "index" Upstream Property [] => intrinsic(RegexIndex), "takes no arguments";
                 ArrayPush "push" -> [Number] Always Method [args:rest] => value(push_values(args)), "accepts values";
                 ArrayJoin "join" -> [String] Always Method [separator:optional] => value(array_join(separator)), "accepts at most one separator";
                 ArrayToString "toString" -> [String] Always Method [] => value(array_join(None)), "takes no arguments";
@@ -49,20 +46,6 @@ macro_rules! method_catalog {
                 StatsSize "size" Upstream Property [] => intrinsic(StatsSize), "takes no arguments";
                 StatsIsFile "isFile" Upstream Method [args:rest] => intrinsic(StatsIsFile, args, [], Value), "accepts method arguments";
                 StatsIsDirectory "isDirectory" Upstream Method [args:rest] => intrinsic(StatsIsDirectory, args, [], Value), "accepts method arguments";
-            }
-            Receiver::Value(Kind::String), "method" {
-                StringSplit "split" -> [StringArray] Always Method [separator] => optional(string_split(separator)), "requires one string or regex separator";
-                StringReplace "replace" -> [String] Always Method callback(Replacement) [search, replacement] => value(replace_string(search, replacement, false)), "requires a search pattern and replacement string";
-                StringReplaceAll "replaceAll" -> [String] Always Method callback(Replacement) [search, replacement] => value(replace_string(search, replacement, true)), "requires a search pattern and replacement string";
-                StringMatch "match" -> [NullOptStringArray] Always Method [regex] => optional(string_match(regex)), "requires one literal regex";
-                StringSearch "search" -> [Number] Upstream Method [regex] => located(string_search(regex)), "requires one literal regex";
-            }
-            Receiver::Value(Kind::Regex), "method" {
-                RegexSource "source" Upstream Property [] => intrinsic(RegexSource), "takes no arguments";
-                RegexFlags "flags" Upstream Property [] => intrinsic(RegexFlags), "takes no arguments";
-                RegexLastIndex "lastIndex" Upstream Property [] => intrinsic(RegexLastIndex), "takes no arguments";
-                RegexTest "test" -> [Bool] Upstream Method [text] => located(regex_test_text(text)), "requires one string";
-                RegexExec "exec" -> [NullOptStringArray] Always Method [text] => optional(regex_exec(text)), "requires one string";
             }
             Receiver::Value(Kind::Encoder | Kind::Decoder), "TextCodec" {
                 CodecEncoding "encoding" -> [String] Upstream Property [] => value(utf8_encoding()), "takes no arguments";

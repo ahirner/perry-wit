@@ -221,6 +221,7 @@ pub(crate) enum RuntimeCall<'a> {
     Intrinsic(perry_mir::Intrinsic, &'a [Expr]),
     /// `instanceOf(value, "Class")` of the runtime module, which the solver folds.
     Is(&'a str),
+    CaptureFree,
 }
 
 pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<RuntimeCall<'a>> {
@@ -233,6 +234,9 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
     }
     if let Some(op) = crate::modules::runtime_intrinsic(name) {
         return Some(RuntimeCall::Intrinsic(op, args));
+    }
+    if crate::modules::runtime_native(name) == Some("captureFree") && args.len() == 1 {
+        return Some(RuntimeCall::CaptureFree);
     }
     if let (Some("instanceOf"), [_, Expr::String(class)]) =
         (crate::modules::runtime_native(name), args)
