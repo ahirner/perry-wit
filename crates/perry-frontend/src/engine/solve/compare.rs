@@ -336,8 +336,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                 }
             } else if !matches!(l, Ty::NULL | Ty::VOID) && !matches!(r, Ty::NULL | Ty::VOID) {
-                self.record_coercion(s.inst, left, l, Ty::DYNAMIC);
-                self.record_coercion(s.inst, right, r, Ty::DYNAMIC);
+                self.read_dynamic(s.inst, left, l);
+                self.read_dynamic(s.inst, right, r);
             }
         }
         Ok(Ty::BOOLEAN)

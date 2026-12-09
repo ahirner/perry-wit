@@ -474,16 +474,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return Ok(Ty::NUMBER);
         }
-        if let Some(args) = call.args.plain()
+        if call.args.plain().is_some()
             && self
                 .member_function(stripped, BuiltinKey::Name(name), &[])?
                 .is_some()
         {
-            let arg_tys = self.eval_args(s, args)?;
+            let Some((arg_tys, _)) = self.reachable_call_inputs(s, call)? else {
+                return Ok(Ty::NEVER);
+            };
             if let Some(template) =
                 self.member_function(stripped, BuiltinKey::Name(name), &arg_tys)?
             {
-                return self.member_call(s.inst, call, template, Some(stripped), &arg_tys);
+                return self.member_call(s.inst, call, template, Some(stripped), arg_tys);
             }
         }
         let builtin = call

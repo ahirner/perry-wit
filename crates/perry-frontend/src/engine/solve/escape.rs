@@ -340,6 +340,23 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    /// A mutable alias may write any element admitted by its declared type.
+    pub(super) fn constrain_array_element(&mut self, source: Ty, destination: Ty) -> Option<Ty> {
+        let TyKind::Cell { loc, kind } = self.types.kind(source) else {
+            return None;
+        };
+        if !kind.is_array() {
+            return None;
+        }
+        let element = match self.types.kind(destination) {
+            TyKind::Dynamic => Ty::DYNAMIC,
+            TyKind::Array(element) if !self.types.is_open(element) => element,
+            _ => return None,
+        };
+        self.write_cell(loc, element);
+        Some(element)
+    }
+
     pub(super) fn coerce_arguments(
         &mut self,
         inst: InstanceId,
@@ -375,23 +392,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         src_ty: Ty,
         dst_ty: Ty,
     ) {
-        if let Some(id) = self.index.expressions.index(expr)
-            && let Some(entry) = self.inst_sites[inst_id].get_mut(id)
-            && matches!(entry.operand, Some(OperandUse::Value(_)))
-        {
-            entry.operand = None;
-        }
         // An array written where a dynamic value or an array of them is wanted holds dynamic
         // values, so its functions become function objects.
-        let dynamic = dst_ty == Ty::DYNAMIC
-            || matches!(self.types.kind(dst_ty), TyKind::Array(element) if element == Ty::DYNAMIC)
-                && matches!(self.types.kind(src_ty), TyKind::Cell { kind, .. } if kind.is_array());
-        if dynamic
-            && let TyKind::Cell { loc, kind } = self.types.kind(src_ty)
-            && kind.is_array()
+        if self.constrain_array_element(src_ty, dst_ty) == Some(Ty::DYNAMIC)
+            || dst_ty == Ty::DYNAMIC
         {
-            self.write_cell(loc, Ty::DYNAMIC);
+            return self.read_dynamic(inst_id, expr, src_ty);
         }
+        self.clear_value_use(inst_id, expr);
         if let (Some(source), Some(destination)) = (
             self.types.closed_record(src_ty),
             self.types.closed_record(dst_ty),
@@ -427,15 +435,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             self.record_coercion(inst_id, value, from, to);
         }
-        if src_ty == Ty::BOTTOM || !(dynamic || matches!(self.types.kind(dst_ty), TyKind::Union(_)))
-        {
+        if src_ty == Ty::BOTTOM || !matches!(self.types.kind(dst_ty), TyKind::Union(_)) {
             return;
         }
         self.track_function_escapes(dst_ty, inst_id);
         self.track_function_escapes(src_ty, inst_id);
-        if dynamic {
-            self.make_dynamic(src_ty);
-        } else if let Some(conversion) = ValueCoercion::into_union(
+        if let Some(conversion) = ValueCoercion::into_union(
             self.types,
             src_ty,
             dst_ty,
@@ -444,6 +449,26 @@ impl<'h, 'a> Solver<'h, 'a> {
         ) && !matches!(expr, Expr::Conditional { .. } | Expr::Logical { .. })
         {
             self.record_operand_use(inst_id, expr, OperandUse::Value(conversion));
+        }
+    }
+
+    /// `expr` of type `ty`, read as a dynamic value that is not kept, as a serializer or
+    /// ToPrimitive reads it: its functions become function objects, and an array keeps its
+    /// element type.
+    pub(super) fn read_dynamic(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) {
+        self.clear_value_use(inst, expr);
+        if ty != Ty::BOTTOM {
+            self.track_function_escapes(ty, inst);
+            self.make_dynamic(ty);
+        }
+    }
+
+    fn clear_value_use(&mut self, inst: InstanceId, expr: &Expr) {
+        if let Some(id) = self.index.expressions.index(expr)
+            && let Some(entry) = self.inst_sites[inst].get_mut(id)
+            && matches!(entry.operand, Some(OperandUse::Value(_)))
+        {
+            entry.operand = None;
         }
     }
 

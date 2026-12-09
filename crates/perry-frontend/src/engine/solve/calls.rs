@@ -136,25 +136,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         call: SourceCall<'h>,
         template: TemplateId,
         receiver: Option<Ty>,
-        inputs: &[Ty],
+        mut inputs: Vec<Ty>,
     ) -> Result<Ty> {
         if inputs.contains(&Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
         }
-        // An argument that never exists is never passed, as the one a narrowing rules out.
-        if inputs.contains(&Ty::NEVER) {
-            return Ok(Ty::NEVER);
-        }
         let view = self.index.view(template);
-        // An argument the call omits is undefined.
-        let given = view.accepted_inputs(inputs);
-        let mut inputs = given.to_vec();
-        if inputs.len() < view.fixed_params() {
-            inputs.resize(view.fixed_params(), Ty::VOID);
-        }
+        let given = view.accepted_inputs(&inputs).len();
+        inputs.truncate(given);
+        inputs.resize(given.max(view.fixed_params()), Ty::VOID);
         let target = self.request_instance(
             InstanceReq::new(template, &inputs, Some(inst_id))
-                .given(given.len())
+                .given(given)
                 .receiver(receiver.map(|ty| Receiver::Object(self.types.widened(ty))))
                 .at(call.offset),
         )?;
@@ -401,9 +394,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         let callee = match callee {
             crate::source::Callee::Value(callee) => callee,
             crate::source::Callee::Builtin(function) => {
-                let arg_tys = self.call_argument_types(s, call.args)?;
+                let Some((arg_tys, _)) = self.reachable_call_inputs(s, call)? else {
+                    return Ok(Ty::NEVER);
+                };
                 let template = self.runtime_template(function)?;
-                return self.member_call(s.inst, call, template, None, &arg_tys);
+                return self.member_call(s.inst, call, template, None, arg_tys);
             }
             crate::source::Callee::Static { method, .. } => {
                 let arg_tys = self.call_argument_types(s, call.args)?;
@@ -675,7 +670,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             _ => (self.eval_expr(s, callee)?, None),
         };
-        let (arg_tys, spread) = self.call_inputs(s, call.args)?;
+        let Some((arg_tys, spread)) = self.reachable_call_inputs(s, call)? else {
+            return Ok(Ty::NEVER);
+        };
         self.eval_callable(s, call, callee_ty, receiver, &arg_tys, spread)
     }
 
@@ -909,6 +906,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.push_input(s, &mut inputs, expr, spread)?;
         }
         Ok(inputs)
+    }
+
+    pub(super) fn reachable_call_inputs(
+        &mut self,
+        s: &mut EvalState<'h>,
+        call: SourceCall<'h>,
+    ) -> Result<Option<(Vec<Ty>, Option<usize>)>> {
+        let mut inputs = (Vec::new(), None);
+        for (index, (expr, spread)) in call.args.enumerate() {
+            if self.push_input(s, &mut inputs, expr, spread)? == Ty::NEVER {
+                self.record_site(s.inst, call.site, SiteResolution::DivergingArgument(index));
+                return Ok(None);
+            }
+        }
+        Ok(Some(inputs))
     }
 
     /// Evaluate an argument into `inputs` and return its type.

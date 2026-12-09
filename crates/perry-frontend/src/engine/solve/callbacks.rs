@@ -83,8 +83,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Option<Ty>> {
         if let Expr::JsonStringify(value) | Expr::JsonStringifyFull(value, ..) = expr {
             // The serializer reads the value as a dynamic one: a function in it can be a getter
-            // or a `toJSON` method, which the runtime module calls.
-            let value_ty = self.eval_coerced(s, value, Ty::DYNAMIC)?;
+            // or a `toJSON` method, which the runtime module calls. A replacer function is given
+            // the value's objects themselves and may write into them.
+            let value_ty = self.eval_expr(s, value)?;
+            self.read_dynamic(s.inst, value, value_ty);
             // The text is undefined for undefined, a function or a symbol, which a dynamic or
             // absent value, a `toJSON` method or a replacer can give.
             let mut silent = self.types.has_func(value_ty)
@@ -102,7 +104,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let list = self.eval_coerced(s, replacer, Ty::DYNAMIC)?;
                     let function =
                         matches!(replacer.as_ref(), Expr::Closure { .. } | Expr::FuncRef(_));
-                    if !function && !self.types.has_func(list) {
+                    let callable = function || self.types.has_func(list);
+                    if callable || list == Ty::DYNAMIC {
+                        self.constrain_array_element(value_ty, Ty::DYNAMIC);
+                    }
+                    if !callable {
                         let names = builtins::iterated_element(self.ctx, self.types, list)
                             .unwrap_or(Ty::DYNAMIC);
                         self.read_listed_keys(s.inst, names);

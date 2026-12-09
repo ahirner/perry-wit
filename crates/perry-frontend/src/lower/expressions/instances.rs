@@ -373,6 +373,24 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let callee = self.dynamic_operand(ctx, callee)?;
                 self.invoke_constructor(ctx, callee, None, Arguments::Plain(args))?
             }
+            (DivergingArgument(index), expr) => {
+                let call = crate::source::SourceCall::of(expr)
+                    .ok_or_else(|| internal!("missing source call for diverging argument"))?;
+                if let crate::source::Callee::Value(callee) = call.callee {
+                    self.discard_function_operand(ctx, callee)?;
+                }
+                for (i, (arg, spread)) in call.args.enumerate() {
+                    if i == index {
+                        return self.instance_operand(ctx, arg, expected, required);
+                    }
+                    if spread {
+                        self.call_spread_input(ctx, arg, None)?;
+                    } else {
+                        self.discard_function_operand(ctx, arg)?;
+                    }
+                }
+                bail_internal!("missing diverging argument")
+            }
             (Call(target), call) => {
                 let call = crate::source::SourceCall::of(call)
                     .ok_or_else(|| internal!("solved call requires a call expression"))?;

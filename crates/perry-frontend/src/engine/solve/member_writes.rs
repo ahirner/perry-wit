@@ -19,7 +19,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if name == "length" {
                     self.note_element_write(receiver);
                 }
-                Ty::STRING
+                self.types.literal(self.ctx, name)
             }
             hir_compat::MemberKey::Computed(index, _) => {
                 self.note_element_write(receiver);
@@ -96,8 +96,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if let Some(name) = key.name() {
             self.assign_property(s, expr, receiver, name, value, ty)?;
+        } else if self.is_index(key_type) || key_type == Ty::DYNAMIC {
+            self.coerce_array_write(s.inst, receiver, std::slice::from_ref(value), &[ty]);
         }
-        self.coerce_array_write(s.inst, receiver, std::slice::from_ref(value), &[ty]);
         Ok(ty)
     }
 
@@ -280,6 +281,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.write_cell_indexed(member, idx_ty, val_ty);
                 }
             }
+            TyKind::Cell { kind, .. }
+                if kind.is_array()
+                    && matches!(self.types.kind(idx_ty), TyKind::Literal(name) if name.get(self.ctx) == "length") =>
+                {}
             TyKind::Cell { loc, kind } => {
                 if kind.accepts_index(self.types.widened(idx_ty)) {
                     self.write_cell(loc, val_ty);

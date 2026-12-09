@@ -87,7 +87,10 @@ pub(crate) struct Instance {
     pub(crate) args: Ty,
     pub(crate) return_loc: LocId,
     pub(crate) partial_record_result: Option<Ty>,
-    pub(crate) has_explicit_return: bool,
+    /// The annotated result. The return location holds it once the body completes, and
+    /// never when the body cannot, except for an export, boxed or async instance, whose
+    /// signature it is from the start.
+    pub(crate) declared_result: Option<Ty>,
     pub(crate) caller: Option<InstanceId>,
     pub(crate) call_byte_offset: u32,
     pub(crate) invocation: Invocation,
@@ -290,6 +293,8 @@ pub(crate) struct PromiseExecutor {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SiteResolution {
     Selected(usize),
+    /// Evaluation of the source call stops at this argument.
+    DivergingArgument(usize),
     Call(CallTarget),
     /// `f.call(receiver, ...)` or `f.apply(receiver, list)` calling the known functions `f`.
     Forward {

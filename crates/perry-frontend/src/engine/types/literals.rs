@@ -73,6 +73,7 @@ impl TypeTable {
             TyKind::Symbol => "symbol",
             TyKind::ClassConstructor(_) | TyKind::Func(_) => "function",
             TyKind::Void => "undefined",
+            TyKind::Cell { kind, .. } if kind.is_array() => "object",
             TyKind::Null
             | TyKind::Object { .. }
             | TyKind::Array(_)

@@ -271,7 +271,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.eval_member_assignment(s, expr, object, key, value);
         }
         match expr {
-            Expr::LocalGet(id) => self.eval_local_get(s, *id),
+            Expr::LocalGet(id) => {
+                self.clear_site(s.inst, expr);
+                self.eval_local_get(s, *id, Some(expr))
+            }
             Expr::LocalSet(id, value) => {
                 if self.index.locals.is_release(expr) {
                     return Ok(Ty::VOID);
@@ -525,6 +528,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             // The keys of an object include its methods.
             Expr::ObjectKeys(object) | Expr::ForInKeys(object) => {
                 let ty = self.eval_expr(s, object)?;
+                if matches!(ty, Ty::BOTTOM | Ty::NEVER) {
+                    return Ok(ty);
+                }
                 self.box_own_methods(ty);
                 let ty = builtins::leaf_expr_type(self.ctx, self.types, expr);
                 self.fresh_array(s.inst, expr, ty)
@@ -824,7 +830,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Ok(ty)
             }
             Expr::ArrayShift(id) => {
-                let arr = self.eval_local_get(s, *id)?;
+                let arr = self.eval_local_get(s, *id, None)?;
                 Ok(self.method_result(
                     s.inst,
                     MethodResult::Element,
@@ -891,7 +897,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             | Expr::ObjectHasOwn(object, key) => self.eval_presence(s, object, key),
             Expr::Update { id, .. } => {
-                let prev = self.eval_local_get(s, *id)?;
+                let prev = self.eval_local_get(s, *id, None)?;
                 self.convert_to_primitive(s.inst, prev)?;
                 s.guards.assign(*id);
                 if let Some(lidx) = self.index.local_idx(*id) {
@@ -906,7 +912,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             (self.eval_expr(s, e)?, Some(e))
                         }
                         crate::methods::CallReceiver::Local(id) => {
-                            (self.eval_local_get(s, id)?, None)
+                            (self.eval_local_get(s, id, None)?, None)
                         }
                     };
                     let method = call.method();

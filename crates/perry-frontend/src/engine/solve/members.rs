@@ -58,7 +58,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(target) = self.primitive_member(s.inst, ty, "string")? {
                 self.record_site(s.inst, expr, SiteResolution::ReadMember(target));
             } else if self.may_invoke_to_primitive(ty) {
-                self.record_coercion(s.inst, object, ty, Ty::DYNAMIC);
+                self.read_dynamic(s.inst, object, ty);
                 self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
             }
             return Ok(Ty::STRING);
@@ -77,7 +77,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(Ty::STRING)
     }
 
-    pub(super) fn eval_local_get(&mut self, s: &mut EvalState<'h>, id: LocalId) -> Result<Ty> {
+    pub(super) fn eval_local_get(
+        &mut self,
+        s: &mut EvalState<'h>,
+        id: LocalId,
+        read: Option<&Expr>,
+    ) -> Result<Ty> {
         let Some(lidx) = self.index.local_idx(id) else {
             return Ok(Ty::OPEN);
         };
@@ -102,12 +107,26 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::VOID);
         }
         if !local.flags.contains(LocalFlags::WRITTEN_FROM_CLOSURE) {
+            let stored = ty;
             let path = crate::narrowing::Path::local(id);
             if let Some(ex) = s.guards.excluded(&path) {
                 ty = self.types.exclude_absences(ty, ex);
             }
             let tags = s.guards.tags(&path, crate::narrowing::Discriminant::TypeOf);
             ty = self.types.typeof_narrowed(self.ctx, ty, tags);
+            if let Some(expr) = read
+                && stored != ty
+            {
+                match ty {
+                    Ty::NULL => {
+                        self.record_site(s.inst, expr, SiteResolution::Literal(&Expr::Null))
+                    }
+                    Ty::VOID => {
+                        self.record_site(s.inst, expr, SiteResolution::Literal(&Expr::Undefined))
+                    }
+                    _ => {}
+                }
+            }
         }
         Ok(ty)
     }
@@ -411,6 +430,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let result = builtins::index_type(self.ctx, self.decls, self.types, obj_ty, position)
             .unwrap_or(Ty::OPEN);
+        let result = match position {
+            Some(_) => result,
+            None => self.element_read(s.inst, receiver, result),
+        };
         if self.type_may_be_array(receiver) && self.types.has_func(result) {
             return Ok(self.types.union(&[result, Ty::VOID]));
         }
@@ -672,8 +695,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         entries: bool,
     ) -> Result<Ty> {
         let obj_ty = self.eval_expr(s, object)?;
-        if obj_ty == Ty::BOTTOM {
-            return Ok(Ty::BOTTOM);
+        if matches!(obj_ty, Ty::BOTTOM | Ty::NEVER) {
+            return Ok(obj_ty);
         }
         let obj_ty = self.resolve_cell_read(s.inst, obj_ty);
         let stripped = self.types.strip_nullish(obj_ty).0;

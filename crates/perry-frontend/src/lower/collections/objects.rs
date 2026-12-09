@@ -55,6 +55,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         for_in: bool,
     ) -> Result<Value> {
         let value = self.expression(ctx, obj_expr)?;
+        if self.never_values.contains(&value) {
+            return Ok(value);
+        }
         let ty = perry_mir::present_type(ctx, value.get_type(ctx));
         let array = ty.deref(ctx).is::<ArrayType>();
         // ToObject of `undefined` or `null` throws, and a for-in over either visits no key; the
