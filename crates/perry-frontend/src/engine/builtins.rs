@@ -216,18 +216,6 @@ pub(crate) fn apply_method_result(
         MethodResult::Iterator(method) => {
             iterator_view(ctx, types, receiver, method).unwrap_or(Ty::OPEN)
         }
-        MethodResult::Lookup => {
-            let (stripped, _) = types.strip_nullish(receiver);
-            if let TyKind::Generic { base, args } = types.kind(stripped)
-                && matches!(base.get(ctx).as_str(), "Map" | "ReadonlyMap")
-                && let [_, val] = types.ty_slice(args)
-            {
-                let v = *val;
-                types.with_absences(v, Absence::Undefined)
-            } else {
-                Ty::OPEN
-            }
-        }
     }
 }
 

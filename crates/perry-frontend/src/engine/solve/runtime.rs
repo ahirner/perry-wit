@@ -401,12 +401,9 @@ impl<'h> Solver<'h, '_> {
                 | WeakSet
                 | WeakAdd
                 | ArrayPush
-                | MapGet
                 | MapSet
-                | MapHas
                 | MapDelete
                 | SetAdd
-                | SetHas
                 | SetDelete
                 | SetDifference
                 | SetIntersection

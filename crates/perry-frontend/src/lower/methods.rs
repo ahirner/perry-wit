@@ -119,12 +119,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.finish_result(ctx, block, item))
     }
 
-    fn map_get(&mut self, ctx: &mut Context, map: Value, key: &'s Expr) -> Result<Value> {
-        let (key_type, value_type) = self.map_types(ctx, map)?;
-        let key = self.expression_with(ctx, key, Some(key_type))?;
-        self.kv_get(ctx, map, key, key_type, value_type)
-    }
-
     fn map_set(
         &mut self,
         ctx: &mut Context,

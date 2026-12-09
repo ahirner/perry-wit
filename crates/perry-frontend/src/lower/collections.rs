@@ -317,30 +317,6 @@ impl Yield<Value> {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
-    pub(super) fn collection_for_each(
-        &mut self,
-        ctx: &mut Context,
-        receiver: Value,
-        callback: &'s Expr,
-    ) -> Result<Value> {
-        let receiver = self.defined(ctx, receiver)?;
-        let callback = self.prepare_callback(ctx, callback)?;
-        self.iterate(
-            ctx,
-            Input::Collection(receiver),
-            |b, ctx, entry, _, _, _| {
-                b.invoke_callback(
-                    ctx,
-                    callback,
-                    &entry.callback_args(receiver),
-                    Some(crate::lower::inline::InlineResult::Void),
-                )
-            },
-        )?;
-        let ty = void_type(ctx);
-        Ok(self.emit_value(UndefinedOp::with_type(ctx, ty), ctx))
-    }
-
     pub(super) fn new_collection(
         &mut self,
         ctx: &mut Context,

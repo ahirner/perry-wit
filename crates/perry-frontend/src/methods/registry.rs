@@ -26,16 +26,12 @@ macro_rules! method_catalog {
                 ArrayToString "toString" -> [String] Always Method [] => value(array_join(None)), "takes no arguments";
             }
             Receiver::Collection($crate::source::CollectionKind::Map), "Map" {
-                MapGet "get" -> Lookup Upstream Method [key] => value(map_get(key)), "requires one key argument";
                 MapSet "set" -> Receiver Upstream Method [key, value] => value(map_set(key, value)), "requires key and value arguments";
-                MapHas "has" -> [Bool] Upstream Method [key] => keyed(Map, key, kv_has), "requires one key argument";
                 MapDelete "delete" -> [Bool] Upstream Method [key] => keyed(Map, key, kv_delete), "requires one key argument";
                 MapClear "clear" -> [] Upstream Method [] => value(collection_clear()), "takes no arguments";
-                MapForEach "forEach" -> [] Always Method callback(Collection) [callback] => value(collection_for_each(callback)), "requires one callback argument";
             }
             Receiver::Collection($crate::source::CollectionKind::Set), "Set" {
                 SetAdd "add" -> Receiver Upstream Method [value] => keyed(Set, value, set_add), "requires one value argument";
-                SetHas "has" -> [Bool] Upstream Method [value] => keyed(Set, value, kv_has), "requires one value argument";
                 SetDelete "delete" -> [Bool] Upstream Method [value] => keyed(Set, value, kv_delete), "requires one value argument";
                 SetDifference "difference" -> Receiver Always Method [other] => value(set_operation(other, SetOperation::Difference)), "requires one Set argument";
                 SetIntersection "intersection" -> Receiver Always Method [other] => value(set_operation(other, SetOperation::Intersection)), "requires one Set argument";
@@ -45,7 +41,6 @@ macro_rules! method_catalog {
                 SetIsSupersetOf "isSupersetOf" -> [Bool] Always Method [other] => value(set_relation(other, SetRelation::Superset)), "requires one Set argument";
                 SetIsDisjointFrom "isDisjointFrom" -> [Bool] Always Method [other] => value(set_relation(other, SetRelation::Disjoint)), "requires one Set argument";
                 SetClear "clear" -> [] Upstream Method [] => value(collection_clear()), "takes no arguments";
-                SetForEach "forEach" -> [] Always Method callback(Collection) [callback] => value(collection_for_each(callback)), "requires one callback argument";
             }
             Receiver::Value(Kind::Bytes), "Bytes" {
                 BytesCryptoFillRandom "$$cryptoFillRandom" -> Receiver Upstream Method [args:rest] => intrinsic(BytesFillRandom, args, [], Value), "accepts method arguments";

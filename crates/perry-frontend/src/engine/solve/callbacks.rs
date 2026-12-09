@@ -227,17 +227,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let result_args = MethodResultArgs::receiver_only(raw_obj);
         let replacement: Vec<_>;
         let mut callback = first_arg;
-        let inputs: &[Ty] = if matches!(cb_kind, Cb::Collection) {
-            let TyKind::Generic { base, args } = self.types.kind(stripped) else {
-                return Ok(None);
-            };
-            let Some(entry) = crate::source::CollectionKind::from_type_name(base.get(self.ctx))
-                .and_then(|kind| kind.entry(self.types.ty_slice(args)))
-            else {
-                return Ok(None);
-            };
-            &entry.callback_args(stripped)
-        } else if matches!(cb_kind, Cb::Replacement) {
+        let inputs: &[Ty] = if matches!(cb_kind, Cb::Replacement) {
             let Some(cb) = second_arg else {
                 return Ok(None);
             };

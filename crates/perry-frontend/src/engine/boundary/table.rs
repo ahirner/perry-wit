@@ -162,8 +162,8 @@ impl Home {
             "Number" => &[Self::NumberPrototype],
             "BigInt" => &[Self::BigIntPrototype],
             "Date" => &[Self::DatePrototype],
-            "Map" => &[Self::MapPrototype],
-            "Set" => &[Self::SetPrototype],
+            "Map" | "ReadonlyMap" => &[Self::MapPrototype],
+            "Set" | "ReadonlySet" => &[Self::SetPrototype],
             "Uint8Array" => &[Self::Uint8ArrayPrototype, Self::TypedArrayPrototype],
             "%TypedArray%" => &[Self::TypedArrayPrototype],
             "ArrayBuffer" => &[Self::ArrayBufferPrototype],
@@ -721,6 +721,11 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     StringPrototype, Name("search"), 1, false, Throws("String.prototype.search on a dynamic string is not supported");
     StringPrototype, Name("toString"), 0, false, Script("stringToString");
     StringPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::StringIterator;
+    MapPrototype, Name("get"), 1, false, Script("mapGet");
+    MapPrototype, Name("has"), 1, false, Script("mapHas");
+    SetPrototype, Name("has"), 1, false, Script("setHas");
+    MapPrototype, Name("forEach"), 1, false, Script("mapForEach");
+    SetPrototype, Name("forEach"), 1, false, Script("setForEach");
     MapPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::CollectionIterator;
     SetPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::CollectionIterator;
     IteratorPrototype, Symbol("iterator"), 0, false, Script("receiverOf");

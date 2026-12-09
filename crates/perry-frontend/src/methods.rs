@@ -28,7 +28,6 @@ pub(crate) enum MethodResult {
     Signature(&'static [perry_mir::SignatureType]),
     Mapped,
     Receiver,
-    Lookup,
     Iterator(crate::collections::IteratorMethod),
     StreamReader,
     IteratorNext,
@@ -66,7 +65,6 @@ macro_rules! argument_type {
 #[derive(Clone, Copy)]
 pub(crate) enum Callback {
     Replacement,
-    Collection,
 }
 
 pub(crate) enum ReplacementArg<T> {
@@ -267,8 +265,8 @@ impl<'s> Call<'s> {
             };
         }
         let (receiver, call): (&Expr, Self) = match_exprs! {
-            map_key { MapGet, MapHas, MapDelete, }
-            set_val { SetHas, SetDelete, }
+            map_key { MapDelete, }
+            set_val { SetDelete, }
             rest {
                 Expr::CryptoRandomFillSync {
                     buffer,

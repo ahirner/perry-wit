@@ -519,6 +519,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(hir_compat::RuntimeCall::Intrinsic(op, _)) =
                 hir_compat::runtime_call(callee, args)
             {
+                if op == perry_mir::Intrinsic::JsonHasBrand
+                    && let [_, Expr::String(class)] = args
+                    && let Some(known) = self.types.instance_test(self.ctx, arg_tys[0], class)
+                {
+                    self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
+                    return Ok(self.types.boolean_literal(known));
+                }
                 return self.eval_bridged_intrinsic(s, op, args, &arg_tys);
             }
             if let Some(hir_compat::RuntimeCall::Delegate(_, op)) =

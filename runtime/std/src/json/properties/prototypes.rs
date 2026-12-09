@@ -480,6 +480,11 @@ pub(crate) extern "C" fn std_json_has_prototype(value: Json, target: Json) -> bo
 }
 
 #[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn std_json_has_brand(value: Json, name: *mut u8) -> bool {
+    !value.is_null() && brand(value) == unsafe { crate::runtime::bytes(name) }
+}
+
+#[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_instanceof(value: Json, name: *mut u8) -> bool {
     let name = unsafe { crate::runtime::bytes(name) };
     if REGISTRY.load(Relaxed).is_null() {

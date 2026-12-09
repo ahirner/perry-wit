@@ -153,6 +153,17 @@ const sA = new Set(["a", "b", "c"]);
 const sB = new Set(["b", "d"]);
 console.log("set-algebra", [...sA.difference(sB)].join(","), [...sA.intersection(sB)].join(","), [...sA.union(sB)].join(","), [...sA.symmetricDifference(sB)].join(","));
 console.log("set-relations", new Set(["a", "b"]).isSubsetOf(sA), sB.isSubsetOf(sA), sA.isSupersetOf(new Set(["a"])), sA.isDisjointFrom(new Set(["z"])));
+{
+  const changing = new Map<number, string>([[1, "a"], [2, "b"]]);
+  const visited: string[] = [];
+  function visit(this: { label: string }, value: string, key: number, owner: Map<number, string>) {
+    visited.push(this.label + value + key);
+    if (key === 1) { owner.delete(2); owner.set(3, "c"); }
+  }
+  Object.defineProperty(visit, "call", { value() { throw new Error("own call"); } });
+  changing.forEach(visit, { label: "map" });
+  console.log("map-for-each", visited.join(","));
+}
 const grouped = Map.groupBy(items, (entry) => (entry.score >= 20 ? "high" : "low"));
 console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length);
 const original = { a: 1, nested: [2, 3] };

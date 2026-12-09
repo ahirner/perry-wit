@@ -133,7 +133,8 @@ const RUNTIME: (&str, &str) = (
     concat!(
         include_str!("runtime.ts"),
         include_str!("builtins.ts"),
-        include_str!("builtins/array.ts")
+        include_str!("builtins/array.ts"),
+        include_str!("builtins/collections.ts")
     ),
 );
 
