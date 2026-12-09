@@ -71,6 +71,9 @@ pub(super) struct FunctionBuilder<'s, 'm> {
     /// Whether the function belongs to the runtime module, whose dynamic operations are the
     /// native ones ([crate::engine::solve::Runtime]).
     pub(super) runtime: bool,
+    /// Whether the function is a built-in boxed for dynamic dispatch, whose service calls are
+    /// dispatched ones ([perry_mir::IntrinsicOp]).
+    pub(super) dispatched: bool,
     /// Explicit runtime-helper demand override while lowering a boxed dispatcher arm.
     pub(super) runtime_demand_override: Option<crate::engine::solve::RuntimeDemand>,
 }
@@ -96,11 +99,11 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             signatures,
             shapes,
         );
-        builder.runtime = match signature.body {
+        (builder.runtime, builder.dispatched) = match signature.body {
             super::program::Body::Source(function) | super::program::Body::Inline(function) => {
-                function.in_runtime
+                (function.in_runtime, function.dispatched)
             }
-            _ => false,
+            _ => (false, false),
         };
         let globals: Vec<_> = builder
             .shapes
@@ -237,6 +240,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             is_async,
             labels: 0,
             runtime: false,
+            dispatched: false,
             runtime_demand_override: None,
         }
     }
@@ -689,6 +693,9 @@ impl FunctionBuilder<'_, '_> {
             }
         }
         let op = self.emit(IntrinsicOp::new(ctx, intrinsic, args), ctx);
+        if self.dispatched {
+            op.set_attr_perry_dispatched(ctx, pliron::builtin::attributes::UnitAttr::new());
+        }
         if let Some(span) = span {
             perry_mir::set_source_span(ctx, &op, &span);
         }

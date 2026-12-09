@@ -125,6 +125,7 @@ pub(crate) enum Home {
     StringConstructor,
     Uint8ArrayConstructor,
     TypedArrayConstructor,
+    DateConstructor,
     ObjectPrototype,
     ArrayPrototype,
     StringPrototype,
@@ -173,6 +174,7 @@ impl Home {
             "Array" => &[Self::ArrayConstructor],
             "String" => &[Self::StringConstructor],
             "Uint8Array" => &[Self::Uint8ArrayConstructor, Self::TypedArrayConstructor],
+            "Date" => &[Self::DateConstructor],
             name if NATIVE_ERRORS.contains(&name) => &[Self::ErrorConstructor],
             _ => &[],
         }
@@ -187,7 +189,8 @@ impl Home {
             | Self::ErrorConstructor
             | Self::StringConstructor
             | Self::Uint8ArrayConstructor
-            | Self::TypedArrayConstructor => Some(self.path()),
+            | Self::TypedArrayConstructor
+            | Self::DateConstructor => Some(self.path()),
             _ => None,
         }
     }
@@ -204,6 +207,7 @@ impl Home {
             Self::StringConstructor => "String",
             Self::Uint8ArrayConstructor => TYPED_ARRAY_CHAIN[0],
             Self::TypedArrayConstructor => TYPED_ARRAY_CHAIN[1],
+            Self::DateConstructor => "Date",
             Self::ObjectPrototype => "Object.prototype",
             Self::ArrayPrototype => "Array.prototype",
             Self::StringPrototype => "String.prototype",
@@ -286,7 +290,11 @@ pub(crate) struct Builtin {
     pub(crate) alias: &'static [BuiltinKey<'static>],
     pub(crate) length: usize,
     pub(crate) constructible: bool,
+    /// What `new` runs, and for a function that is no constructor what a call runs.
     pub(crate) action: BoxedBuiltin,
+    /// The `builtins.ts` function that a call without `new` runs, for a constructor whose call
+    /// differs from `new`, as `Date()` gives a string.
+    pub(crate) call: Option<&'static str>,
 }
 
 impl Builtin {
@@ -426,8 +434,8 @@ use BuiltinKey::{Getter, Name, Symbol, SymbolGetter};
 use Home::*;
 use perry_mir::integrity;
 macro_rules! builtins {
-    ($( $home:expr, $key:expr, $length:literal, $constructible:literal, $action:expr $(, also $also:expr)? $(, alias $alias:expr)?; )*) => {
-        &[$(Builtin {home: $home, also: &[$($also)?], key: $key, alias: &[$($alias)?], length: $length, constructible: $constructible, action: $action}),*]
+    ($( $home:expr, $key:expr, $length:literal, $constructible:literal, $action:expr $(, also $also:expr)? $(, alias $alias:expr)? $(, call $call:literal)?; )*) => {
+        &[$(Builtin {home: $home, also: &[$($also)?], key: $key, alias: &[$($alias)?], length: $length, constructible: $constructible, action: $action, call: [$(Some($call),)? None][0]}),*]
     };
 }
 pub(super) const BUILTINS: &[Builtin] = builtins! {
@@ -442,7 +450,8 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     Global, Name("Object"), 1, true, Script("objectCall");
     // Not a global binding: the constructor of `%TypedArray%.prototype`.
     Global, Name(TYPED_ARRAY_CHAIN[1]), 0, true, Throws("Abstract class TypedArray not directly constructable");
-    Global, Name(TYPED_ARRAY_CHAIN[0]), 3, true, Script("uint8ArrayCall");
+    Global, Name(TYPED_ARRAY_CHAIN[0]), 3, true, Script("uint8ArrayNew"), call "uint8ArrayCall";
+    Global, Name("Date"), 7, true, Script("dateNew"), call "dateCall";
     // The statics of each constructor, in Node's order.
     NumberConstructor, Name("isFinite"), 1, false, Script("numberIsFinite");
     NumberConstructor, Name("isInteger"), 1, false, Script("numberIsInteger");
@@ -471,6 +480,9 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     TypedArrayConstructor, Name("of"), 0, false, Script("typedArrayOfCall");
     TypedArrayConstructor, Name("from"), 1, false, Script("typedArrayFromCall");
     TypedArrayConstructor, SymbolGetter("species"), 0, false, Script("receiverOf");
+    DateConstructor, Name("now"), 0, false, Script("dateNow");
+    DateConstructor, Name("parse"), 1, false, Script("dateParse");
+    DateConstructor, Name("UTC"), 7, false, Script("dateUTC");
     Uint8ArrayPrototype, Name("toBase64"), 0, false, Script("bytesToBase64");
     Uint8ArrayPrototype, Name("setFromBase64"), 1, false, Script("bytesSetFromBase64");
     TypedArrayPrototype, Getter("buffer"), 0, false, Script("bytesBuffer");

@@ -107,7 +107,8 @@ export function syntaxErrorCall(message: unknown, options: unknown): unknown { r
 export function objectCall(value: unknown): unknown { return json_to_object(value); }
 /** `Array` called with `items`; a subclass instance holds its prototype, so the array is a dynamic one. */
 export function arrayCall(...items: unknown[]): unknown { return json_array_construct(items); }
-export function uint8ArrayCall(source: unknown, offset: unknown, length: unknown): unknown { return json_bytes_new(source, offset, length); }
+export function uint8ArrayNew(source: unknown, offset: unknown, length: unknown): unknown { return json_bytes_new(source, offset, length); }
+export function uint8ArrayCall(): never { throw new TypeError("Constructor Uint8Array requires 'new'"); }
 
 export function numberIsFinite(value: unknown): boolean { return json_is_finite(value); }
 export function numberIsInteger(value: unknown): boolean { return json_is_integer(value); }
@@ -364,6 +365,11 @@ function utcTime<Y, M, D, H, N, S, L>(count: number, year: Y, month: M, day: D, 
 export function dateUTC<Y, M, D, H, N, S, L>(year: Y, month: M, day: D, hours: H, minutes: N, seconds: S, ms: L): number {
   return utcTime(arguments.length, year, month, day, hours, minutes, seconds, ms);
 }
+
+export function dateNow(): number { return date_now(); }
+export function dateParse<T>(text: T): number { return date_parse(String(text)); }
+/** `Date()`, which ignores its arguments. */
+export function dateCall(): string { return dateText(date_from_time(date_now()), 0); }
 
 /** `new Date(...)`: now, a Date's time, a parsed string, a time value, or fields, local time being UTC. */
 export function dateNew<Y, M, D, H, N, S, L>(year: Y, month: M, day: D, hours: H, minutes: N, seconds: S, ms: L): Date {

@@ -204,6 +204,19 @@ impl FunctionLowering<'_, '_> {
         self.block = next;
     }
 
+    /// Throw an error of `kind` with the static string at `message`, continuing in a block that
+    /// nothing reaches.
+    pub(crate) fn throw_error(&mut self, ctx: &mut Context, kind: ErrorKind, message: u32) {
+        let kind = self.i32_const(ctx, status_code(kind));
+        let tag = self.i32_const(ctx, TAG_STRING as i32);
+        let message = self.i64_const(ctx, u64::from(message));
+        let exception = self.runtime(ctx, Runtime::ExceptionNew, vec![kind, tag, message]);
+        let status = self.runtime(ctx, Runtime::ExceptionRaise, vec![exception]);
+        let (target, args) = self.throw_target(ctx, status);
+        self.br(ctx, target, args);
+        self.block = self.new_block(ctx, vec![]);
+    }
+
     /// Throw with `status` if `failed` is non-zero.
     pub(crate) fn throw_status_if(&mut self, ctx: &mut Context, failed: Value, status: Value) {
         let throw = self.throw_target(ctx, status);

@@ -32,6 +32,8 @@ pub(crate) struct PromiseSite {
 pub(crate) enum TemplateKind {
     ModuleInit,
     Builtin(&'static Builtin),
+    /// A call without `new` of the global constructor of a row with a `call`.
+    BuiltinCall(&'static Builtin),
     Function,
     FieldInitializers(ClassId),
     ClassConstructor(ClassId),
@@ -134,7 +136,7 @@ impl<'h> TemplateView<'h> {
             uses_class_environment: false,
             name: name.into(),
             js_name: match kind {
-                TemplateKind::Builtin(b) => b.key.js_name(),
+                TemplateKind::Builtin(b) | TemplateKind::BuiltinCall(b) => b.key.js_name(),
                 _ => "".into(),
             },
             func_id: 0,
@@ -309,6 +311,15 @@ impl<'h> ModuleIndex<'h> {
             return None;
         }
         self.global_builtin(property)
+    }
+
+    /// The template of the call without `new` of the global constructor `row`, which
+    /// [Self::build] adds after the rows.
+    pub(super) fn call_template(&self, row: &Builtin) -> Option<TemplateId> {
+        row.call?;
+        (self.views.ids().skip(TemplateId::INIT.index() + 1 + BUILTINS.len())).find(|&id| {
+            matches!(self.views[id].kind, TemplateKind::BuiltinCall(call) if call.key == row.key)
+        })
     }
 
     /// The row of the global function `name`.

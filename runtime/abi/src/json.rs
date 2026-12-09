@@ -23,6 +23,9 @@ pub mod function {
     pub const CONSTRUCTIBLE: usize = 12;
     /// The `CONSTRUCTIBLE` word of a built-in constructor, which makes its objects itself.
     pub const BUILTIN_CONSTRUCTOR: u32 = 4;
+    /// The least `CONSTRUCTIBLE` word of a built-in constructor whose call without `new` runs
+    /// another arm, the word less this one: `Date()` gives a string.
+    pub const BUILTIN_CALL: u32 = 8;
     pub const ENVIRONMENT: usize = 16;
     pub const PROPERTIES: usize = 20;
     /// The shared layout of the last instance `new` finished, which the next one follows.

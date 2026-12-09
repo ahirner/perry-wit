@@ -133,9 +133,9 @@ pub use globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp, INITIALIZER};
 pub use heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp};
 pub use integers::{BigIntConstOp, integer_type};
 pub use intrinsics::{
-    Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp, JsonStringifyOp,
+    Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp, JsonStringifyOp, MONOTONIC_CLOCK,
     PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp, PromiseSettleOp,
-    SettleKind, SettledField, SettledFieldOp, may_throw,
+    SYSTEM_CLOCK, SettleKind, SettledField, SettledFieldOp, may_throw,
 };
 pub use json_copy::{CopySlot, JsonCopyPlan};
 pub use json_schema::JsonSchema;
@@ -146,7 +146,7 @@ pub use optional::{
     UndefinedOp, UnwrapOp, WrapOp, absence, admits_undefined, field_order_may_change,
     optional_parts, optional_value, present_type,
 };
-pub use perry_abi::json::function::BUILTIN_CONSTRUCTOR;
+pub use perry_abi::json::function::{BUILTIN_CALL, BUILTIN_CONSTRUCTOR};
 pub use perry_abi::json::member as property_flags;
 /// The node flags of the integrity levels `Object.preventExtensions`, `Object.seal` and
 /// `Object.freeze` raise an object to.

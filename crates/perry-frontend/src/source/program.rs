@@ -378,6 +378,9 @@ pub(crate) struct InstanceFunction<'s> {
     pub(crate) is_exported: bool,
     /// Whether the function is one of `runtime.ts` or a closure inside one.
     pub(crate) in_runtime: bool,
+    /// Whether the function is a built-in boxed for dynamic dispatch, which passes it any
+    /// argument shape ([perry_mir::IntrinsicOp] of a dispatched call).
+    pub(crate) dispatched: bool,
 }
 
 pub(crate) struct InstanceClass<'s> {

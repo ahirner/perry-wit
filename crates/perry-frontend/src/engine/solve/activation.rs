@@ -193,7 +193,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// enumerable own properties and replacer lists. A built-in is installed non-enumerable and
     /// becomes enumerable only through a definition, which reads the key it names
     /// ([Self::observe_reflectively]), and `JSON.stringify` reads the names of its replacer list
-    /// where it is called.
+    /// where it is called ([Self::read_listed_keys]).
     pub(super) fn read_key(&mut self, reader: InstanceId, index: &Expr, key: Ty) {
         self.record_key(reader, index, key, BuiltinRead::Exact);
     }
@@ -220,13 +220,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_numeric_class_reads(reader, observed);
             return;
         }
-        let names: Option<Vec<_>> = (self.types.alternatives(&key).iter())
-            .map(|&alternative| match self.types.kind(alternative) {
-                TyKind::Literal(name) => Some(name),
-                _ => None,
-            })
-            .collect();
-        if let Some(names) = names {
+        if let Some(names) = self.literal_names(key) {
             let ctx = self.ctx;
             for &name in &names {
                 self.note_function_meta_name(name.get(ctx).as_str());
@@ -239,6 +233,37 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else if !self.reads_enumerable_keys(reader) {
             self.read_any_key(reader, observed);
         }
+    }
+
+    /// The names a key of type `key` can be, if each alternative is a string literal.
+    fn literal_names(&self, key: Ty) -> Option<Vec<shapes::TypeName>> {
+        (self.types.alternatives(&key).iter())
+            .map(|&alternative| match self.types.kind(alternative) {
+                TyKind::Literal(name) => Some(name),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Records that `reader` serializes the properties that a replacer list of names of type
+    /// `names` selects. The serializer reads no key of a function, and skips a function value as
+    /// it skips an absent key, so the list observes built-in getters and `__proto__` only.
+    pub(super) fn read_listed_keys(&mut self, reader: InstanceId, names: Ty) {
+        let ctx = self.ctx;
+        let listed = self.literal_names(names);
+        let selected = |name: &str| {
+            (listed.as_ref()).is_none_or(|names| names.iter().any(|listed| listed.get(ctx) == name))
+        };
+        let observed = if listed.is_some() {
+            BuiltinRead::Exact
+        } else {
+            BuiltinRead::Wildcard
+        };
+        self.record_builtin_reads(reader, observed, false, Homes::ALL, |key| match key {
+            BuiltinKey::Getter(name) => selected(name),
+            BuiltinKey::Name(name) => name == "__proto__" && selected(name),
+            BuiltinKey::Symbol(_) | BuiltinKey::SymbolGetter(_) => false,
+        });
     }
 
     /// Records that `reader` observes, as `observed` caps, every built-in member under a key it

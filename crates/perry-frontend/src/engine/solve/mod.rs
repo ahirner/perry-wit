@@ -495,7 +495,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 for arm in self.boxed.iter().filter(|arm| {
                     matches!(
                         self.index.view(arm.identity.template).kind,
-                        TemplateKind::Builtin(..)
+                        TemplateKind::Builtin(..) | TemplateKind::BuiltinCall(..)
                     )
                 }) {
                     instance(arm.target);

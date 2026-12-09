@@ -69,8 +69,7 @@ pub const HELPER_MODULE: &str = "__perry_helper";
 /// Starting address of static data, leaving address 0 as the null reference (`undefined`).
 const DATA_BASE: u32 = 16;
 /// The interface `setTimeout` waits on.
-const MONOTONIC_CLOCK: &str = "wasi:clocks/monotonic-clock@0.3.0";
-const SYSTEM_CLOCK: &str = "wasi:clocks/system-clock@0.3.0";
+use perry_mir::{MONOTONIC_CLOCK, SYSTEM_CLOCK};
 const TIMEZONE: &str = "wasi:clocks/timezone@0.3.0";
 
 /// How functions are exported.

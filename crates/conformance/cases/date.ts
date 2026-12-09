@@ -92,3 +92,10 @@ texts.push(new Date(Date.UTC(-1, 0)), new Date(NaN));
 try { texts[0].toUTCString.call(5); } catch (e: any) { console.log(e.name, e.message); }
 console.log("strings", new Date(Date.UTC(2024, 1, 29, 13, 5, 9)).toUTCString(), texts[0].toUTCString(), `${texts[1]}`, String(new Date(NaN)),
   `${new Date(8.64e15 + 1)}`, +texts[0], texts[0] - 1, new Date(8.64e15).toUTCString(), Date.UTC(-0.5), Date.UTC(99.9), Date.UTC(-1));
+const DateValue: any = Date;
+const called: any = Date();
+const constructed = new DateValue(0);
+console.log("constructor", typeof called, called.slice(-37), typeof DateValue, DateValue.length, DateValue.name, typeof DateValue.now(),
+  DateValue.parse("2020-01-02T00:00:00Z"), DateValue.UTC(2020, 0), constructed instanceof Date, constructed.toISOString(), typeof DateValue(0),
+  typeof DateValue.call(constructed), Date.prototype.constructor === Date, Object.getPrototypeOf(constructed) === Date.prototype,
+  Object.getOwnPropertyNames(Date).join());

@@ -30,6 +30,13 @@ impl<'h> ModuleIndex<'h> {
                 ..TemplateView::synthetic(TemplateKind::Builtin(builtin), builtin.key.name())
             });
         }
+        for builtin in BUILTINS.iter().filter(|builtin| builtin.call.is_some()) {
+            let kind = TemplateKind::BuiltinCall(builtin);
+            idx.add_template(TemplateView {
+                result: Ty::DYNAMIC,
+                ..TemplateView::synthetic(kind, builtin.key.name())
+            });
+        }
         let mut scan = ScanCtx {
             locations,
             decls,

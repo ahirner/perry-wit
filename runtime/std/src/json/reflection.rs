@@ -405,8 +405,9 @@ pub(crate) extern "C" fn std_json_set_function_name(func: Json, key: Json, prefi
 
 /// A function object of `kind`: 0 a function that is no constructor, 1 a constructor, 2 a
 /// class whose prototype is `shared`, 3 a generator function, which is no constructor and
-/// whose own properties are `shared` ([properties::std_json_generator_properties]), and
-/// [function::BUILTIN_CONSTRUCTOR].
+/// whose own properties are `shared` ([properties::std_json_generator_properties]),
+/// [function::BUILTIN_CONSTRUCTOR], and from [function::BUILTIN_CALL] on a built-in
+/// constructor with an arm of its own for a call.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_closure(index: u32, env: Json, kind: u32, shared: Json) -> Json {
     let value = new_node(FUNCTION);
@@ -524,8 +525,12 @@ pub(crate) extern "C" fn std_json_function_index(value: Json, construct: bool) -
         perry_rt_sys::raise_static!(TYPE_ERROR, "callee is not a function");
         return 0.0;
     }
-    if !construct && unsafe { word(value, function::CONSTRUCTIBLE) } == 2 {
+    let kind = unsafe { word(value, function::CONSTRUCTIBLE) };
+    if !construct && kind == 2 {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Class constructor requires new");
+    }
+    if !construct && kind >= function::BUILTIN_CALL {
+        return f64::from(kind - function::BUILTIN_CALL);
     }
     f64::from(unsafe { word(value, function::INDEX) })
 }

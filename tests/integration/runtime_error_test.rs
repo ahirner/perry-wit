@@ -102,6 +102,7 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
     let native_wit = "package test:errors; world boundary { record failure {name:string,message:string} export run:func(which:f64)->result<string,failure>; }";
     let native_source = r#"
         interface Pair { z: number; missing?: number }
+        class Later extends Date {}
         export function run(which: number) {
             const locked: Pair = { z: 7 };
             if (which === 0) new Date(NaN).toISOString();
@@ -115,6 +116,9 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
             if (which === 8) Object.defineProperty(locked, 'missing', { value: 3 });
             if (which === 9) Object.setPrototypeOf([1, 2], null);
             if (which === 10) Object.defineProperty(new Map<string, number>(), 'k', { value: 1 });
+            if (which === 11) new Later(0);
+            const Constructor: any = Date;
+            if (which === 12) new Constructor();
             return 'unexpected success';
         }
     "#;
@@ -153,6 +157,16 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
             10.0,
             "TypeError",
             "Own properties and prototype changes of this statically typed value are not supported",
+        ),
+        (
+            11.0,
+            "TypeError",
+            "Own properties and prototype changes of this statically typed value are not supported",
+        ),
+        (
+            12.0,
+            "TypeError",
+            "Date.now() needs the WIT world to import wasi:clocks/system-clock@0.3.0",
         ),
     ] {
         assert_eq!(

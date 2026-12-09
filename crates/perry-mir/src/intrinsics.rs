@@ -9,7 +9,7 @@ use crate::operation_schema::op_schema;
 use crate::signatures::{Accepts, OutputContract, ResultType, Signature, Ty, TypePattern};
 use crate::types::{ArrayType, ExceptionType, JsonType, OptionalType, StringType};
 use pliron::{
-    builtin::types::IntegerType,
+    builtin::{attributes::UnitAttr, types::IntegerType},
     common_traits::Verify,
     context::{Context, Ptr},
     derive::pliron_attr,
@@ -133,7 +133,25 @@ macro_rules! intrinsics {
 
 crate::intrinsic_catalog!(intrinsics);
 
+/// The WIT interface of the system clock that `Date.now()` reads.
+pub const SYSTEM_CLOCK: &str = "wasi:clocks/system-clock@0.3.0";
+/// The WIT interface of the monotonic clock that `performance.now()` and timers read.
+pub const MONOTONIC_CLOCK: &str = "wasi:clocks/monotonic-clock@0.3.0";
+
 impl Intrinsic {
+    /// The one WIT interface the service imports, and how a program names the service.
+    pub fn import(self) -> Option<(&'static str, &'static str)> {
+        Some(match self {
+            Self::EnvGet | Self::EnvKeys => ("wasi:cli/environment@0.3.0", "process.env"),
+            Self::PerformanceNow => (MONOTONIC_CLOCK, "performance.now()"),
+            Self::DateNow => (SYSTEM_CLOCK, "Date.now()"),
+            Self::MathRandom => ("wasi:random/insecure@0.3.0", "Math.random()"),
+            Self::RandomUuid => ("wasi:random/random@0.3.0", "crypto.randomUUID()"),
+            Self::BytesFillRandom => ("wasi:random/random@0.3.0", "crypto.getRandomValues()"),
+            _ => return None,
+        })
+    }
+
     pub fn takes_json(self, operand: usize) -> bool {
         matches!(self.types().0.get(operand), Some(Operand::Value(Ty::Json)))
     }
@@ -215,8 +233,9 @@ pub(crate) fn intrinsic_of(ctx: &Context, op: Ptr<Operation>) -> Option<Intrinsi
 
 /// Whether the operation contract permits throwing, including the selected intrinsic.
 pub fn may_throw(ctx: &Context, op: Ptr<Operation>) -> bool {
-    if let Some(intrinsic) = Operation::get_op::<IntrinsicOp>(op, ctx) {
-        return intrinsic.intrinsic(ctx).throws();
+    if let Some(op) = Operation::get_op::<IntrinsicOp>(op, ctx) {
+        let intrinsic = op.intrinsic(ctx);
+        return intrinsic.throws() || op.dispatched(ctx) && intrinsic.import().is_some();
     }
     crate::semantics::exception(ctx, op).is_some()
 }
@@ -242,11 +261,13 @@ pub(super) enum IntrinsicErr {
 }
 
 op_schema! {
-    /// A call of a host or runtime service.
+    /// A call of a host or runtime service. A dispatched one is compiled for the argument shapes
+    /// that dynamic dispatch passes to a boxed built-in, which the program may never pass: without
+    /// its [Intrinsic::import] it throws where another fails the compilation.
     pub IntrinsicOp(.._args) -> infallible;
     name = "perry.intrinsic";
-    format = "attr($perry_intrinsic, $Intrinsic) ` (` operands(CharSpace(`,`)) `) : ` types(CharSpace(`,`))";
-    attributes = (perry_intrinsic: Intrinsic);
+    format = "attr($perry_intrinsic, $Intrinsic) ` (` operands(CharSpace(`,`)) `) : ` types(CharSpace(`,`)) opt_attr($perry_dispatched, $UnitAttr, label($dispatched))";
+    attributes = (perry_intrinsic: Intrinsic, perry_dispatched: UnitAttr);
     constructors {
         pub new(intrinsic: Intrinsic, args: Vec<Value>) operands(args)
             => results(intrinsic.result_types(ctx).collect());
@@ -256,6 +277,12 @@ op_schema! {
     prepare(_this) { let intrinsic = *intrinsic; }
     result(ctx, intrinsic: Intrinsic): Intrinsic = intrinsic;
     error = IntrinsicErr::Signature(intrinsic.name().into());
+}
+
+impl IntrinsicOp {
+    pub fn dispatched(&self, ctx: &Context) -> bool {
+        self.get_attr_perry_dispatched(ctx).is_some()
+    }
 }
 
 impl OutputContract for Intrinsic {

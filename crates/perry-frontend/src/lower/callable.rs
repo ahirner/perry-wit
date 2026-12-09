@@ -155,9 +155,20 @@ impl<'s> FunctionBuilder<'s, '_> {
         env: Option<ClosureValue>,
         module_function: bool,
     ) -> Result<Value> {
-        let template = &self.shapes.specialization.templates[identity.template];
+        let spec = self.shapes.specialization;
+        let template = &spec.templates[identity.template];
         let kind = match (template.kind, template.constructible) {
-            (TemplateKind::Builtin(_), true) => u64::from(perry_mir::BUILTIN_CONSTRUCTOR),
+            (TemplateKind::Builtin(row), true) => {
+                // A function object holds the position of its call arm, as of its own arm.
+                let call = spec.instances.boxed.iter().position(|(_, arm)| {
+                    matches!(spec.templates[arm.identity.template].kind,
+                        TemplateKind::BuiltinCall(call) if call.key == row.key)
+                });
+                match call {
+                    Some(position) => u64::from(perry_mir::BUILTIN_CALL) + position as u64,
+                    None => u64::from(perry_mir::BUILTIN_CONSTRUCTOR),
+                }
+            }
             (_, constructible) => u64::from(constructible),
         };
         let create = |b: &mut Self, ctx: &mut Context| {
@@ -188,7 +199,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         for (_, arm) in arms {
             let view = &spec.templates[arm.identity.template];
             let length = match view.kind {
-                TemplateKind::Builtin(b) => b.length,
+                TemplateKind::Builtin(b) | TemplateKind::BuiltinCall(b) => b.length,
                 _ => view
                     .params
                     .iter()

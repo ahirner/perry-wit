@@ -494,7 +494,6 @@ fn unsupported_forms_have_exact_diagnostics() {
         ("export function f(s: string): number { return Temporal.PlainDate.from(s).hour; }".into(), "case.ts:1:47: error[unsupported-construct]: property hour is not supported on Temporal.PlainDate yet".into()),
         ("export function run(): number {\n  return (performance as any).mark();\n}".into(), "case.ts:2:10: error[unsupported-construct]: performance.mark is not supported yet".into()),
         ("export function run(): unknown { const m = Math; return m; }".into(), "case.ts:1:44: error[unsupported-construct]: global 'Math' is unsupported as a value".into()),
-        ("export function run(): unknown { const d = Date; return d; }".into(), "case.ts:1:44: error[unsupported-construct]: global 'Date' is unsupported as a value".into()),
         ("export function run(): unknown { return Math.floor; }".into(), "case.ts:1:41: error[unsupported-construct]: global 'Math' is unsupported as a value".into()),
         ("class N extends Number {}\nexport function run(): number { return new N(5).valueOf(); }".into(), "case.ts:1:17: error[unsupported-construct]: global 'Number' is unsupported as a class parent".into()),
         ("export function run(): number {\n  const d = new Date(0);\n  (d as any).getTime = () => 5;\n  return d.getTime();\n}".into(), "case.ts:3:3: error[unsupported-construct]: own properties of a statically typed Date are not supported".into()),

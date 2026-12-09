@@ -728,12 +728,15 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             link = self.boxed[index].next;
         }
-        let view = self.index.view(identity.template);
+        let kind = self.index.view(identity.template).kind;
         // A built-in member that `runtime.ts` implements calls its function there.
-        let (template, invocation) = match view.kind {
+        let (template, invocation) = match kind {
             TemplateKind::Builtin(Builtin {
                 action: BoxedBuiltin::Script(name),
                 ..
+            })
+            | TemplateKind::BuiltinCall(Builtin {
+                call: Some(name), ..
             }) => (self.runtime_template(name)?, Invocation::Builtin),
             _ => (identity.template, Invocation::Boxed),
         };
@@ -757,20 +760,27 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.facts
             .homes
             .insert(Homes::of(&[Home::FunctionPrototype]));
-        // A constructor's prototype is its parent constructor, which holds inherited statics.
-        if let TemplateKind::Builtin(builtin) = view.kind
-            && let Some(name) = builtin.parent()
-        {
-            let parent = (self.index.global_builtin(name))
-                .ok_or_else(|| perry_wit_diagnostics::internal!("no built-in row for `{name}`"))?;
-            self.boxed_arm(parent.uncaptured(), caller)?;
+        // A constructor's prototype is its parent constructor, which holds inherited statics,
+        // and a call without `new` may run another function than `new` does.
+        if let TemplateKind::Builtin(builtin) = kind {
+            if let Some(name) = builtin.parent() {
+                let parent = (self.index.global_builtin(name)).ok_or_else(|| {
+                    perry_wit_diagnostics::internal!("no built-in row for `{name}`")
+                })?;
+                self.boxed_arm(parent.uncaptured(), caller)?;
+            }
+            if let Some(call) = self.index.call_template(builtin) {
+                self.boxed_arm(call.uncaptured(), caller)?;
+            }
         }
         // A boxed guest function can reach dynamic values as a getter or a method. A built-in
         // one, or a getter or setter `runtime.ts` makes for a built-in prototype, which only a
         // descriptor shows, does so once the program stores dynamic values where conversions
         // look (see [Self::place]).
-        let guest = !matches!(view.kind, TemplateKind::Builtin(_))
-            && !self.index.in_runtime(identity.template);
+        let guest = !matches!(
+            kind,
+            TemplateKind::Builtin(_) | TemplateKind::BuiltinCall(_)
+        ) && !self.index.in_runtime(identity.template);
         if guest || self.places_dynamic {
             self.mark_guest_hooks();
         }

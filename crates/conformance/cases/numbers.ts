@@ -25,6 +25,8 @@ const textBytes: any = JSON.parse("[]");
 textBytes.push(new Uint8Array([0, 9, 10, 99, 100, 255]));
 console.log("bytes-text", `${textBytes[0]}`, textBytes[0].join(undefined), textBytes[0].join(null),
   Array.prototype.toString.call(textBytes[0]), Uint8Array.prototype.toString === Array.prototype.toString);
+const ByteView: any = Uint8Array;
+try { ByteView(2); } catch (e: any) { console.log(e.name, e.message, new ByteView(2).length); }
 
 function signedZero(value: number): string {
   return value === 0 && 1 / value < 0 ? "-0" : `${value}`;
