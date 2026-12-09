@@ -391,6 +391,22 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 bail_internal!("missing diverging argument")
             }
+            (
+                Call(target),
+                Expr::ReflectApply {
+                    func,
+                    this_arg,
+                    args,
+                },
+            ) if let Expr::Array(items, _) = args.as_ref() => {
+                return self.invoke_forwarded(
+                    ctx,
+                    target,
+                    func,
+                    Some(this_arg),
+                    Arguments::Plain(items),
+                );
+            }
             (Call(target), call) => {
                 let call = crate::source::SourceCall::of(call)
                     .ok_or_else(|| internal!("solved call requires a call expression"))?;

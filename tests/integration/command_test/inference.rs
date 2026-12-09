@@ -369,8 +369,12 @@ const list = { get length() { reads++; throw new RangeError("length"); } };
 let name = "";
 try { Reflect.apply(target, null, list); } catch (e) { name = (e as Error).name; }
 console.log(name, reads);
+const visit = function(this: { offset: number }, value: number) { return this.offset + value; };
+Object.defineProperty(visit, "call", { value() { throw new Error("own call"); } });
+const holder = { get visit() { reads++; return visit; } };
+console.log(Reflect.apply(holder.visit, { offset: 10 }, [4]), reads);
 "#,
-            "TypeError 0\n",
+            "TypeError 0\n14 1\n",
         ),
         ("deep_call_chain_300", chain.as_str(), "301\n"),
         ("async_dispatch", &dispatch, "600\n"),

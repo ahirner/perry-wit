@@ -676,22 +676,43 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.eval_callable(s, call, callee_ty, receiver, &arg_tys, spread)
     }
 
-    /// `Reflect.apply(func, thisArgument, args)`, a call through the boxed dispatcher. Lowering
-    /// packs the elements of an array literal `args` without building the literal.
+    /// A literal argument list calls a known function with its receiver and argument types.
+    /// A dynamic list uses CreateListFromArrayLike before dispatch.
     pub(super) fn eval_reflect_apply(
         &mut self,
         s: &mut EvalState<'h>,
         expr: &'h Expr,
         [func, this, args]: [&'h Expr; 3],
     ) -> Result<Ty> {
-        let mut operands = vec![func, this];
-        match args {
-            Expr::Array(items, _) => operands.extend(items),
-            list => {
-                operands.push(list);
-                self.demand_runtime(s.inst, Runtime::ArgumentList)?;
-            }
+        let callee = self.eval_expr(s, func)?;
+        if callee == Ty::BOTTOM {
+            return Ok(Ty::BOTTOM);
         }
+        if let Expr::Array(items, _) = args
+            && self.types.is_function_set(callee)
+        {
+            let receiver = self.eval_expr(s, this)?;
+            let inputs = self.eval_args(s, items)?;
+            let call = SourceCall {
+                site: expr,
+                callee: crate::source::Callee::Value(func),
+                args: Arguments::Plain(items),
+                type_args: &[],
+                offset: expr.byte_offset().unwrap_or_default(),
+            };
+            return self.eval_callable(s, call, callee, Some(receiver), &inputs, None);
+        }
+        self.record_coercion(s.inst, func, callee, Ty::DYNAMIC);
+        if self.eval_coerced(s, this, Ty::DYNAMIC)? == Ty::BOTTOM {
+            return Ok(Ty::BOTTOM);
+        }
+        let operands = match args {
+            Expr::Array(items, _) => items.as_slice(),
+            list => {
+                self.demand_runtime(s.inst, Runtime::ArgumentList)?;
+                std::slice::from_ref(list)
+            }
+        };
         for operand in operands {
             if self.eval_coerced(s, operand, Ty::DYNAMIC)? == Ty::BOTTOM {
                 return Ok(Ty::BOTTOM);
