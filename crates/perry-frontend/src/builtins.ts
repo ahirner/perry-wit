@@ -30,10 +30,10 @@ declare function buffer_length(buffer: ArrayBuffer): number;
 declare function data_view_buffer(view: DataView): ArrayBuffer;
 declare function data_view_offset(view: DataView): number;
 declare function data_view_length(view: DataView): number;
-declare function data_view_get_i32(view: DataView, offset: number, little: boolean): number;
-declare function data_view_get_u32(view: DataView, offset: number, little: boolean): number;
-declare function data_view_set_u32(view: DataView, offset: number, value: number, little: boolean): void;
-declare function data_view_set_f64(view: DataView, offset: number, value: number, little: boolean): void;
+declare function data_view_get_i32(view: DataView, offset: number, little: boolean, outside: string): number;
+declare function data_view_get_u32(view: DataView, offset: number, little: boolean, outside: string): number;
+declare function data_view_set_u32(view: DataView, offset: number, value: number, little: boolean, outside: string): void;
+declare function data_view_set_f64(view: DataView, offset: number, value: number, little: boolean, outside: string): void;
 declare function json_bytes_to_string_tag(value: unknown): unknown;
 declare function json_array_join(array: unknown, separator: unknown): string;
 /** Whether the types prove `value` an instance of the built-in class `name`, false for a dynamic value: a constant. */
@@ -309,19 +309,31 @@ function viewThis<T>(receiver: T, name: string): DataView {
 export function viewBuffer(this: unknown): ArrayBuffer { return data_view_buffer(viewThis(this, "get DataView.prototype.buffer")); }
 export function viewByteLength(this: unknown): number { return data_view_length(viewThis(this, "get DataView.prototype.byteLength")); }
 export function viewByteOffset(this: unknown): number { return data_view_offset(viewThis(this, "get DataView.prototype.byteOffset")); }
+/**
+ * ToNumber of a request index `offset`. ToIndex rejects one that is negative or past 2^53 - 1
+ * before `value` converts, which only an object or function can observe; for a primitive the
+ * natives check it with the view's bounds.
+ */
+function viewIndex<O, V>(offset: O, value: V): number {
+  const index = numberOr(offset, 0);
+  if ((typeof value === "object" || typeof value === "function") && (index <= -1 || index >= 9007199254740992)) {
+    throw new RangeError("Offset is outside the bounds of the DataView");
+  }
+  return index;
+}
 export function viewGetInt32<O, L>(this: unknown, offset: O, little: L): number {
-  return data_view_get_i32(viewThis(this, "DataView.prototype.getInt32"), numberOr(offset, 0), !!little);
+  return data_view_get_i32(viewThis(this, "DataView.prototype.getInt32"), numberOr(offset, 0), !!little, "Offset is outside the bounds of the DataView");
 }
 export function viewGetUint32<O, L>(this: unknown, offset: O, little: L): number {
-  return data_view_get_u32(viewThis(this, "DataView.prototype.getUint32"), numberOr(offset, 0), !!little);
+  return data_view_get_u32(viewThis(this, "DataView.prototype.getUint32"), numberOr(offset, 0), !!little, "Offset is outside the bounds of the DataView");
 }
 export function viewSetUint32<O, V, L>(this: unknown, offset: O, value: V, little: L): void {
   const view = viewThis(this, "DataView.prototype.setUint32");
-  data_view_set_u32(view, numberOr(offset, 0), toNumber(value), !!little);
+  data_view_set_u32(view, viewIndex(offset, value), toNumber(value), !!little, "Offset is outside the bounds of the DataView");
 }
 export function viewSetFloat64<O, V, L>(this: unknown, offset: O, value: V, little: L): void {
   const view = viewThis(this, "DataView.prototype.setFloat64");
-  data_view_set_f64(view, numberOr(offset, 0), toNumber(value), !!little);
+  data_view_set_f64(view, viewIndex(offset, value), toNumber(value), !!little, "Offset is outside the bounds of the DataView");
 }
 
 /** The date a `Date.prototype` method is called on. */

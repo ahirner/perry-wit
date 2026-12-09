@@ -314,10 +314,10 @@ macro_rules! intrinsic_catalog {
                 StdDataViewNew = "std_data_view_new" [DataViewNew = "data_view_new" (ByteBuffer, Number, OptNumber) -> (DataView), Throws, Conservative;];
                 StdDataViewOffset = "std_data_view_offset" [DataViewOffset = "data_view_offset" (DataView) -> (Number), Throws, None => UnsignedCount;];
                 StdDataViewLength = "std_data_view_length" [DataViewLength = "data_view_length" (DataView) -> (Number), Throws, None => UnsignedCount;];
-                StdDataViewGetU32 = "std_data_view_get_u32" [DataViewGetU32 = "data_view_get_u32" (DataView, Number, Bool) -> (Number), Throws, None;];
-                StdDataViewGetI32 = "std_data_view_get_i32" [DataViewGetI32 = "data_view_get_i32" (DataView, Number, Bool) -> (Number), Throws, None;];
-                StdDataViewSetU32 = "std_data_view_set_u32" [DataViewSetU32 = "data_view_set_u32" (DataView, Number, Number, Bool) -> (), Throws, None;];
-                StdDataViewSetF64 = "std_data_view_set_f64" [DataViewSetF64 = "data_view_set_f64" (DataView, Number, Number, Bool) -> (), Throws, None;];
+                StdDataViewGetU32 = "std_data_view_get_u32" [DataViewGetU32 = "data_view_get_u32" (DataView, Number, Bool, String) -> (Number), Throws, None;];
+                StdDataViewGetI32 = "std_data_view_get_i32" [DataViewGetI32 = "data_view_get_i32" (DataView, Number, Bool, String) -> (Number), Throws, None;];
+                StdDataViewSetU32 = "std_data_view_set_u32" [DataViewSetU32 = "data_view_set_u32" (DataView, Number, Number, Bool, String) -> (), Throws, None;];
+                StdDataViewSetF64 = "std_data_view_set_f64" [DataViewSetF64 = "data_view_set_f64" (DataView, Number, Number, Bool, String) -> (), Throws, None;];
                 StdDecoderDecode = "std_decoder_decode" [TextDecode = "text_decode" (Decoder, Bytes, Bool) -> (String), Throws, Conservative;];
                 StdDecoderValidateLabel = "std_decoder_validate_label" [DecoderValidateLabel = "decoder_validate_label" (String) -> (), Throws, Atomic;];
                 StdDecoderNew = "std_decoder_new" [DecoderNew = "decoder_new" (Bool, Bool) -> (Decoder), Effectful, Conservative;];

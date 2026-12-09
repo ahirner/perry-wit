@@ -122,6 +122,8 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
             if (which === 12) new Constructor();
             if (which === 13) Temporal.PlainDate.from('2024-01-01').add({ hours: 1 });
             if (which === 14) { const { a, b: [c], ...rest } = boom(); return `${a}${c}${rest}`; }
+            if (which === 15) new DataView(new ArrayBuffer(4)).getUint32(2);
+            if (which === 16) new Uint8Array(2).set([1, 2, 3]);
             return 'unexpected success';
         }
     "#;
@@ -177,6 +179,12 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
             "Temporal durations with time fields are not supported; use years, months, weeks, or days",
         ),
         (14.0, "RangeError", "never returns"),
+        (
+            15.0,
+            "RangeError",
+            "Offset is outside the bounds of the DataView",
+        ),
+        (16.0, "RangeError", "offset is out of bounds"),
     ] {
         assert_eq!(
             run.call(&mut store, (which,))?.0,

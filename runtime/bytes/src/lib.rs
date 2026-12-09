@@ -122,9 +122,11 @@ pub unsafe extern "C" fn std_data_view_new(
     length: f64,
 ) -> *mut u8 {
     let buffer_len = unsafe { (*buffer).len };
-    let Some(offset) = view_index(offset) else {
+    let offset = integer(offset);
+    if !(0..=9_007_199_254_740_991).contains(&offset) {
+        offset_out_of_bounds();
         return ptr::null_mut();
-    };
+    }
     if !unsafe { &*buffer }.require_attached() {
         return ptr::null_mut();
     }
@@ -141,18 +143,8 @@ pub unsafe extern "C" fn std_data_view_new(
     unsafe { perry_rt_sys::buffer_view(buffer, offset as u32, length as u32) }
 }
 
-fn view_index(number: f64) -> Option<i64> {
-    let index = integer(number);
-    if (0..=9_007_199_254_740_991).contains(&index) {
-        Some(index)
-    } else {
-        offset_out_of_bounds();
-        None
-    }
-}
-
 fn offset_out_of_bounds() {
-    perry_rt_sys::raise_static!(RANGE_ERROR, "Offset is outside the bounds of the DataView");
+    perry_rt_sys::raise_static!(RANGE_ERROR, "offset is out of bounds");
 }
 
 #[unsafe(no_mangle)]
@@ -173,23 +165,35 @@ pub(crate) extern "C" fn std_data_view_length(view: *mut u8) -> f64 {
     }
 }
 
-fn word_address<const N: usize>(view: *mut u8, offset: f64) -> Option<*mut [u8; N]> {
-    let offset = view_index(offset)?;
-    if !attached(view) {
+/// The `N` bytes at `offset` in `view`. An offset ToIndex rejects, or one past the end of the
+/// view, raises the RangeError with `message`: `builtins.ts` passes Node's text, so that only a
+/// program that reads a DataView holds it.
+fn word_address<const N: usize>(
+    view: *mut u8,
+    offset: f64,
+    message: *mut u8,
+) -> Option<*mut [u8; N]> {
+    let offset = integer(offset);
+    if offset >= 0 && !attached(view) {
         return None;
     }
     // The view's bounds are relative to its own data pointer.
     let view = unsafe { &*view.cast::<Bytes>() };
-    if offset > i64::from(view.len) - N as i64 {
-        offset_out_of_bounds();
+    if !(0..=i64::from(view.len) - N as i64).contains(&offset) {
+        runtime::raise_string(RANGE_ERROR, message);
         return None;
     }
     Some(unsafe { view.data.add(offset as usize).cast() })
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_data_view_get_u32(view: *mut u8, offset: f64, little: u32) -> f64 {
-    let Some(address) = word_address(view, offset) else {
+pub(crate) extern "C" fn std_data_view_get_u32(
+    view: *mut u8,
+    offset: f64,
+    little: u32,
+    message: *mut u8,
+) -> f64 {
+    let Some(address) = word_address(view, offset, message) else {
         return 0.0;
     };
     let bytes = unsafe { address.read() };
@@ -201,12 +205,23 @@ pub(crate) extern "C" fn std_data_view_get_u32(view: *mut u8, offset: f64, littl
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_data_view_get_i32(view: *mut u8, offset: f64, little: u32) -> f64 {
-    f64::from(std_data_view_get_u32(view, offset, little) as u32 as i32)
+pub(crate) extern "C" fn std_data_view_get_i32(
+    view: *mut u8,
+    offset: f64,
+    little: u32,
+    message: *mut u8,
+) -> f64 {
+    f64::from(std_data_view_get_u32(view, offset, little, message) as u32 as i32)
 }
 
-fn write_bytes<const N: usize>(view: *mut u8, offset: f64, little: u32, mut bytes: [u8; N]) {
-    if let Some(address) = word_address(view, offset) {
+fn write_bytes<const N: usize>(
+    view: *mut u8,
+    offset: f64,
+    little: u32,
+    message: *mut u8,
+    mut bytes: [u8; N],
+) {
+    if let Some(address) = word_address(view, offset, message) {
         if little != 0 {
             bytes.reverse();
         }
@@ -220,9 +235,10 @@ pub(crate) extern "C" fn std_data_view_set_u32(
     offset: f64,
     value: f64,
     little: u32,
+    message: *mut u8,
 ) {
     let word = (libm::trunc(value) % 4_294_967_296.0) as i64 as u32;
-    write_bytes(view, offset, little, word.to_be_bytes())
+    write_bytes(view, offset, little, message, word.to_be_bytes())
 }
 
 #[unsafe(no_mangle)]
@@ -231,8 +247,9 @@ pub(crate) extern "C" fn std_data_view_set_f64(
     offset: f64,
     value: f64,
     little: u32,
+    message: *mut u8,
 ) {
-    write_bytes(view, offset, little, value.to_be_bytes())
+    write_bytes(view, offset, little, message, value.to_be_bytes())
 }
 
 /// ECMAScript `ToUint8`.
