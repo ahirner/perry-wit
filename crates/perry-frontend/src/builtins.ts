@@ -9,6 +9,8 @@ declare function json_error_to_string(error: unknown): string;
 declare function json_to_object(value: unknown): unknown;
 declare function json_bytes_new(source: unknown, offset: unknown, length: unknown): Uint8Array;
 declare function bytes_new(length: number): Uint8Array;
+declare function representedAs<T>(value: unknown): boolean;
+declare function bytes_from_array(values: number[]): Uint8Array;
 declare function bytes_copy(source: Uint8Array): Uint8Array;
 declare function bytes_from_buffer(source: ArrayBuffer): Uint8Array;
 declare function json_is_finite(value: unknown): boolean;
@@ -117,7 +119,8 @@ export function uint8ArrayNew<T, O, L>(source: T, offset: O, length: L): Uint8Ar
     return bytes_new(toNumber(source));
   }
   if (isUint8Array(source)) { return bytes_copy(source); }
-  if (source instanceof ArrayBuffer) {
+  if (representedAs<number[]>(source)) { return bytes_from_array(source); }
+  if (instanceOf(source, "ArrayBuffer") || source instanceof ArrayBuffer) {
     if (offset === undefined && length === undefined) { return bytes_from_buffer(source); }
     return json_bytes_new(source, toNumber(offset), length === undefined ? undefined : toNumber(length));
   }
@@ -127,6 +130,7 @@ export function bytesOfItems(...items: unknown[]): Uint8Array {
   return written(bytes_new(items.length), items, items.length, undefined, undefined);
 }
 export function bytesFrom<T, F, S>(source: T, map: F, self: S): Uint8Array {
+  if (map === undefined && representedAs<number[]>(source)) { return bytes_from_array(source); }
   checkFrom(map);
   return bytesOf(source, map, self);
 }

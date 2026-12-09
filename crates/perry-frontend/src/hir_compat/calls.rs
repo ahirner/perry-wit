@@ -222,6 +222,8 @@ pub(crate) enum RuntimeCall<'a> {
     /// `instanceOf(value, "Class")` of the runtime module, which the solver folds.
     Is(&'a str),
     CaptureFree,
+    /// Whether a value already uses the representation of the supplied type argument.
+    RepresentedAs,
 }
 
 pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<RuntimeCall<'a>> {
@@ -237,6 +239,9 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
     }
     if crate::modules::runtime_native(name) == Some("captureFree") && args.len() == 1 {
         return Some(RuntimeCall::CaptureFree);
+    }
+    if crate::modules::runtime_native(name) == Some("representedAs") && args.len() == 1 {
+        return Some(RuntimeCall::RepresentedAs);
     }
     if let (Some("instanceOf"), [_, Expr::String(class)]) =
         (crate::modules::runtime_native(name), args)

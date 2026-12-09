@@ -550,7 +550,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Ok(None)
                 }
                 RuntimeCall::Intrinsic(op, args) => self.bridged_intrinsic(ctx, op, args),
-                RuntimeCall::Is(..) | RuntimeCall::CaptureFree => {
+                RuntimeCall::Is(..) | RuntimeCall::CaptureFree | RuntimeCall::RepresentedAs => {
                     bail_internal!("type predicate outside a folded site")
                 }
             };

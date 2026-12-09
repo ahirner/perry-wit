@@ -500,6 +500,23 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                 return Ok(self.types.boolean_literal(known));
             }
+            if let Some(hir_compat::RuntimeCall::RepresentedAs) =
+                hir_compat::runtime_call(callee, args)
+            {
+                let &[ty] = arg_tys.as_slice() else {
+                    return Err(Diagnostic::internal("representedAs takes one value"));
+                };
+                let actual = self.resolve_cell_read(s.inst, ty);
+                let types = self.eval_type_args(s.inst, call.type_args);
+                let &[expected] = types.as_slice() else {
+                    return Err(Diagnostic::internal(
+                        "representedAs requires a type argument",
+                    ));
+                };
+                let known = actual == expected;
+                self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
+                return Ok(self.types.boolean_literal(known));
+            }
             if let Some(hir_compat::RuntimeCall::Is(class)) = hir_compat::runtime_call(callee, args)
             {
                 // Whether the instance's types prove the value an instance of the class.
