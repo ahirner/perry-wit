@@ -1059,6 +1059,19 @@ export function run() {
 "#,
         ),
         (
+            "uint8array-set-loop-narrowed-source.ts",
+            r#"
+function exact(n) { if (n > 5) return null; const b = new Uint8Array(n); b[0] = n; return b; }
+function next(n) { const header = exact(1); if (header === null) return null; return exact(n); }
+function put(m) { const body = new Uint8Array(4); body.set(m, 1); return body[1]; }
+export function run() {
+    let total = 0;
+    for (let m = next(1); m !== null; m = next(m.length + 10)) total += put(m);
+    return total === 1 ? 1 : 0;
+}
+"#,
+        ),
+        (
             "response-status-hooks.ts",
             r#"
 export function run() {

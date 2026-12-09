@@ -141,6 +141,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         if inputs.contains(&Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
         }
+        // An argument that never exists is never passed, as the one a narrowing rules out.
+        if inputs.contains(&Ty::NEVER) {
+            return Ok(Ty::NEVER);
+        }
         let view = self.index.view(template);
         // An argument the call omits is undefined.
         let given = view.accepted_inputs(inputs);
