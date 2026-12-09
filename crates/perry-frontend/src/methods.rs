@@ -20,7 +20,6 @@ pub(crate) enum Receiver {
     Value(Kind),
     Collection(crate::source::CollectionKind),
     Weak(crate::source::CollectionKind),
-    Iterator,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -28,9 +27,7 @@ pub(crate) enum MethodResult {
     Signature(&'static [perry_mir::SignatureType]),
     Mapped,
     Receiver,
-    Iterator(crate::collections::IteratorMethod),
     StreamReader,
-    IteratorNext,
 }
 
 macro_rules! bind_arguments {
@@ -63,9 +60,6 @@ macro_rules! argument_type {
 }
 
 macro_rules! registry {
-    (@result value (iterator_method(IteratorMethod::$method:ident));) => {
-        MethodResult::Iterator(crate::collections::IteratorMethod::$method)
-    };
     (@result $action:ident $recipe:tt; [$($kind:ident)?]) => {
         MethodResult::Signature(&[$(perry_mir::SignatureType::$kind)?])
     };
@@ -230,13 +224,6 @@ impl<'s> Call<'s> {
 
                 Expr::MapClear(source) => (source, Self::MapClear()),
                 Expr::SetClear(source) => (source, Self::SetClear()),
-                Expr::MapKeys(source) | Expr::ArrayKeys(source) => (source, Self::CollectionKeys()),
-                Expr::MapValues(source) | Expr::SetValues(source) | Expr::ArrayValues(source) => {
-                    (source, Self::CollectionValues())
-                }
-                Expr::MapEntries(source) | Expr::ArrayEntries(source) => {
-                    (source, Self::CollectionEntries())
-                }
                 Expr::MapSet { map, key, value } => (map, Self::MapSet(key, value)),
                 _ => return None,
             }

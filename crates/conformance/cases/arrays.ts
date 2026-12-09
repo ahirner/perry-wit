@@ -164,6 +164,19 @@ console.log("set-relations", new Set(["a", "b"]).isSubsetOf(sA), sB.isSubsetOf(s
   changing.forEach(visit, { label: "map" });
   console.log("map-for-each", visited.join(","));
 }
+{
+  const owner = new Map<number, string>([[1, "one"], [2, "two"]]);
+  const box: any = JSON.parse("{}");
+  box.owner = owner;
+  box.set = new Set([1, 2]);
+  const cursor = box.owner.values();
+  const first = cursor.next().value;
+  owner.delete(2);
+  owner.set(3, "three");
+  console.log("collection-cursors", first, cursor.next().value, cursor.next().done,
+    box.owner.keys().next().value, box.set.entries().next().value.join(","),
+    box.owner.entries === box.owner[Symbol.iterator], box.set.keys === box.set.values);
+}
 const grouped = Map.groupBy(items, (entry) => (entry.score >= 20 ? "high" : "low"));
 console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length);
 const original = { a: 1, nested: [2, 3] };

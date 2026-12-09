@@ -80,14 +80,6 @@ macro_rules! method_catalog {
                 ExceptionStack "stack" Upstream Property [] => intrinsic(ExceptionStack), "takes no arguments";
                 ExceptionToString "toString" -> [String] Upstream Method [] => value(error_to_string()), "takes no arguments";
             }
-            Receiver::Collection(_) | Receiver::Value(Kind::Array), "method" {
-                CollectionKeys "keys" Upstream Method [] => value(iterator_method(IteratorMethod::Keys)), "takes no arguments";
-                CollectionValues "values" Upstream Method [] => value(iterator_method(IteratorMethod::Values)), "takes no arguments";
-                CollectionEntries "entries" Upstream Method [] => value(iterator_method(IteratorMethod::Entries)), "takes no arguments";
-            }
-            Receiver::Iterator, "iterator" {
-                IteratorNext "next" -> IteratorNext Upstream Method [] => value(iterator_next()), "takes no arguments";
-            }
             Receiver::Value(Kind::Headers), "Headers" {
                 HeadersAppend "append" Upstream Method [name, value] => intrinsic(HeadersAppend, [name, value], [Text("a string"), Text("a string")], Undefined), "requires 2 string arguments";
                 HeadersSet "set" Upstream Method [name, value] => intrinsic(HeadersSet, [name, value], [Text("a string"), Text("a string")], Undefined), "requires 2 string arguments";

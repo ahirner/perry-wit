@@ -327,11 +327,11 @@ pub(crate) extern "C" fn std_json_iter_advance(iter: Json, len: f64) -> f64 {
     f64::from(index) * 4.0 + f64::from(subkind)
 }
 
-/// Advance a built-in Map or Set iterator (`subkind == 4`). Linked separately from
+/// Advance a built-in Map or Set iterator (`subkind` 4 through 6). Linked separately from
 /// [std_json_iter_next] so components without Map/Set do not pull in `collection_next`.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_collection_iter_next(iter: Json, done_key: Json) -> Json {
-    if tag(iter) != ITERATOR || unsafe { word(iter, 4) } != 4 {
+    if tag(iter) != ITERATOR || !(4..=6).contains(&unsafe { word(iter, 4) }) {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
         return null_mut();
     }
@@ -340,7 +340,7 @@ pub(crate) extern "C" fn std_json_collection_iter_next(iter: Json, done_key: Jso
     let (value, done) = if source.is_null() {
         (null_mut(), true)
     } else {
-        match view::collection_next(source, f64::from(index)) {
+        match view::collection_next(source, f64::from(index), Some(unsafe { word(iter, 4) } - 4)) {
             Some((seq, item)) => {
                 unsafe { set_word(iter, 12, seq as u32 + 1) };
                 (item, false)

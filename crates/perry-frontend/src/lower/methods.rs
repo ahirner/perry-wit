@@ -1,7 +1,6 @@
 //! MIR lowering of the frontend method catalog.
 use super::*;
-use crate::lower::collections::{IteratorMethod, SetOperation, SetRelation};
-use crate::lower::control_flow::Input;
+use crate::lower::collections::{SetOperation, SetRelation};
 
 mod intrinsic;
 use intrinsic::{
@@ -18,9 +17,7 @@ impl Shapes<'_> {
             Some(layout) if TypeHandle::from(layout.boxed) == ty => {
                 Receiver::Collection(layout.view.source())
             }
-            Some(_) => Receiver::Iterator,
-            None if super::collections::array_view(ctx, ty).is_some() => Receiver::Iterator,
-            None => Receiver::Value(kind(ctx, value)?),
+            _ => Receiver::Value(kind(ctx, value)?),
         })
     }
 }
@@ -95,28 +92,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.shapes
             .boxed_collection(ctx, set.get_type(ctx), crate::source::CollectionKind::Set)
             .ok_or_else(|| diag!(codes::TYPE_MISMATCH, "method receiver must be a Set"))
-    }
-
-    fn iterator_next(&mut self, ctx: &mut Context, iterator: Value) -> Result<Value> {
-        let (block, record, ty) =
-            self.iterate(ctx, Input::Collection(iterator), |b, ctx, item, _, _, _| {
-                let value = item.into_value(b, ctx)?;
-                let value = b.optional(ctx, value);
-                let done = b.boolean(ctx, false);
-                let ty = value.get_type(ctx);
-                let record = b.shapes.mir_record(
-                    ctx,
-                    vec![("done".into(), done.get_type(ctx)), ("value".into(), ty)],
-                )?;
-                let item = b.emit_value(AllocOp::new(ctx, record, vec![done, value]), ctx);
-                let block = b.result_block(ctx, record.into());
-                b.emit(BrOp::new(ctx, block, vec![item]), ctx);
-                Ok((block, record, ty))
-            })?;
-        let done = self.boolean(ctx, true);
-        let absent = self.emit_value(UndefinedOp::with_type(ctx, ty), ctx);
-        let item = self.emit_value(AllocOp::new(ctx, record, vec![done, absent]), ctx);
-        Ok(self.finish_result(ctx, block, item))
     }
 
     fn map_set(

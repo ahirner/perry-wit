@@ -47,9 +47,6 @@ pub(crate) fn receiver_of(
                 && decls.symbol(id).is_none_or(|s| s.foreign.is_none()) =>
         {
             let name = id.get(ctx);
-            if IteratorMethod::from_array_name(name).is_some() {
-                return Some(Receiver::Iterator);
-            }
             if name == "WeakMap" {
                 return Some(Receiver::Weak(CollectionKind::Map));
             }
@@ -58,7 +55,6 @@ pub(crate) fn receiver_of(
             }
             CollectionKind::from_type_name(name)
                 .map(Receiver::Collection)
-                .or_else(|| CollectionViewKind::from_type_name(name).map(|_| Receiver::Iterator))
                 .or_else(|| Kind::builtin(name).map(Receiver::Value))
         }
         _ => None,
@@ -205,16 +201,6 @@ pub(crate) fn apply_method_result(
                 types,
                 if byob { Kind::ByobReader } else { Kind::Reader },
             )
-        }
-        MethodResult::IteratorNext => {
-            let item = iterated_element(ctx, types, receiver).unwrap_or(Ty::OPEN);
-            let item = types.with_absences(item, Absence::Undefined);
-            let done = types.property("done", Ty::BOOLEAN, false);
-            let value = types.property("value", item, false);
-            types.object(&[done, value], None)
-        }
-        MethodResult::Iterator(method) => {
-            iterator_view(ctx, types, receiver, method).unwrap_or(Ty::OPEN)
         }
     }
 }

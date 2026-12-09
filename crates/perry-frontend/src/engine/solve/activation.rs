@@ -344,7 +344,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.record_home_read(reader, BuiltinRead::Exact, home);
     }
 
-    fn record_home_read(&mut self, reader: InstanceId, observed: BuiltinRead, home: Home) {
+    pub(super) fn record_home_read(
+        &mut self,
+        reader: InstanceId,
+        observed: BuiltinRead,
+        home: Home,
+    ) {
         self.facts.homes.insert(Homes::of(&[home]));
         for (template, first) in self.index.builtins().zip(&mut self.builtin_readers) {
             if let TemplateKind::Builtin(builtin) = self.index.view(template).kind
@@ -643,13 +648,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let TemplateKind::Builtin(builtin) = self.index.view(template).kind {
                     use crate::engine::boundary::BoxedBuiltin::*;
                     let needed: &[Home] = match builtin.action {
-                        ArrayIterator(_) | BytesIterator(_) => {
-                            &[Home::ArrayIteratorPrototype, Home::IteratorPrototype]
-                        }
                         StringIterator => &[Home::StringIteratorPrototype, Home::IteratorPrototype],
-                        CollectionIterator => {
-                            &[Home::CollectionIteratorPrototype, Home::IteratorPrototype]
-                        }
                         _ if builtin.home == Home::GeneratorPrototype => &[Home::IteratorPrototype],
                         _ => &[],
                     };

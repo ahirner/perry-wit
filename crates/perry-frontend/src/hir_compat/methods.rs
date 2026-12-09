@@ -30,11 +30,16 @@ pub(super) fn preserve_arguments(call: &mut ast::CallExpr, classes: &HashSet<ast
     if let ast::Expr::Member(member) = &mut **callee
         && let (ast::Expr::Ident(class), ast::MemberProp::Ident(method)) =
             (member.obj.as_ref(), &member.prop)
-        && crate::engine::boundary::static_function(&class.sym, &method.sym).is_some()
     {
-        *member.obj = member.obj.take().wrap_with_paren();
-        **callee = callee.take().wrap_with_paren();
-        return;
+        use crate::engine::boundary::{BuiltinKey, Home, script_member, static_function};
+        if static_function(&class.sym, &method.sym).is_some() {
+            *member.obj = member.obj.take().wrap_with_paren();
+            **callee = callee.take().wrap_with_paren();
+            return;
+        }
+        if script_member(Home::statics(&class.sym), BuiltinKey::Name(&method.sym)).is_some() {
+            return;
+        }
     }
     let preserve = match &**callee {
         ast::Expr::Ident(id) => id.sym == "queueMicrotask",

@@ -5,10 +5,7 @@ pub(crate) enum BoxedBuiltin {
     Call,
     Apply,
     Resume(u8),
-    ArrayIterator(u32),
-    BytesIterator(u32),
     StringIterator,
-    CollectionIterator,
     /// `Object.preventExtensions`, `Object.seal` or `Object.freeze`, by the node flag of its
     /// integrity level.
     SetIntegrity(u32),
@@ -170,6 +167,12 @@ impl Home {
             "BigInt" => &[Self::BigIntPrototype],
             "RegExp" => &[Self::RegExpPrototype],
             "Date" => &[Self::DatePrototype],
+            name if crate::collections::IteratorMethod::from_array_name(name).is_some() => {
+                &[Self::ArrayIteratorPrototype]
+            }
+            name if crate::collections::CollectionViewKind::from_type_name(name).is_some() => {
+                &[Self::CollectionIteratorPrototype]
+            }
             "Map" | "ReadonlyMap" => &[Self::MapPrototype],
             "Set" | "ReadonlySet" => &[Self::SetPrototype],
             "Uint8Array" => &[Self::Uint8ArrayPrototype, Self::TypedArrayPrototype],
@@ -484,8 +487,8 @@ use BuiltinKey::{Field, Getter, Name, Symbol, SymbolGetter};
 use Home::*;
 use perry_mir::integrity;
 macro_rules! builtins {
-    ($( $home:expr, $key:expr, $length:literal, $constructible:literal, $action:expr $(, also $also:expr)? $(, alias $alias:expr)? $(, call $call:literal)?; )*) => {
-        &[$(Builtin {home: $home, also: &[$($also)?], key: $key, alias: &[$($alias)?], length: $length, constructible: $constructible, action: $action, call: [$(Some($call),)? None][0]}),*]
+    ($( $home:expr, $key:expr, $length:literal, $constructible:literal, $action:expr $(, also $also:expr)? $(, alias $alias:expr)* $(, call $call:literal)?; )*) => {
+        &[$(Builtin {home: $home, also: &[$($also)?], key: $key, alias: &[$($alias),*], length: $length, constructible: $constructible, action: $action, call: [$(Some($call),)? None][0]}),*]
     };
 }
 pub(super) const BUILTINS: &[Builtin] = builtins! {
@@ -587,9 +590,9 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     TypedArrayPrototype, Name("set"), 1, false, Script("bytesSet");
     TypedArrayPrototype, Name("every"), 1, false, Script("bytesEvery");
     TypedArrayPrototype, Name("join"), 1, false, Script("bytesJoin");
-    TypedArrayPrototype, Name("values"), 0, false, BoxedBuiltin::BytesIterator(0), alias Symbol("iterator");
-    TypedArrayPrototype, Name("keys"), 0, false, BoxedBuiltin::BytesIterator(1);
-    TypedArrayPrototype, Name("entries"), 0, false, BoxedBuiltin::BytesIterator(2);
+    TypedArrayPrototype, Name("values"), 0, false, Script("bytesValues"), alias Symbol("iterator");
+    TypedArrayPrototype, Name("keys"), 0, false, Script("bytesKeys");
+    TypedArrayPrototype, Name("entries"), 0, false, Script("bytesEntries");
     TypedArrayPrototype, SymbolGetter("toStringTag"), 0, false, Script("bytesToStringTag");
     ArrayBufferPrototype, Getter("byteLength"), 0, false, Script("bufferByteLength");
     DataViewPrototype, Getter("buffer"), 0, false, Script("viewBuffer");
@@ -701,15 +704,12 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     ArrayPrototype, Name("some"), 1, false, Script("arraySome");
     ArrayPrototype, Name("every"), 1, false, Script("arrayEvery");
     ArrayPrototype, Name("toString"), 0, false, Script("arrayToString"), also TypedArrayPrototype;
-    ArrayPrototype, Name("values"), 0, false, BoxedBuiltin::ArrayIterator(0), alias Symbol("iterator");
-    ArrayPrototype, Name("keys"), 0, false, BoxedBuiltin::ArrayIterator(1);
-    ArrayPrototype, Name("entries"), 0, false, BoxedBuiltin::ArrayIterator(2);
+    ArrayPrototype, Name("values"), 0, false, Script("arrayValues"), alias Symbol("iterator");
+    ArrayPrototype, Name("keys"), 0, false, Script("arrayKeys");
+    ArrayPrototype, Name("entries"), 0, false, Script("arrayEntries");
     RegExpPrototype, Name("test"), 1, false, Script("regexTest");
     RegExpPrototype, Name("exec"), 1, false, Script("regexExec");
     RegExpPrototype, Field("lastIndex"), 0, false, Script("regexLastIndex");
-    ArrayPrototype, Field("groups"), 0, false, Script("matchGroups");
-    ArrayPrototype, Field("index"), 0, false, Script("matchIndex");
-    ArrayPrototype, Field("input"), 0, false, Script("matchInput");
     RegExpPrototype, Getter("source"), 0, false, Script("regexSource");
     RegExpPrototype, Getter("flags"), 0, false, Script("regexFlags");
     StringPrototype, Name("charAt"), 1, false, Script("charAt");
@@ -748,8 +748,11 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     SetPrototype, Name("has"), 1, false, Script("setHas");
     MapPrototype, Name("forEach"), 1, false, Script("mapForEach");
     SetPrototype, Name("forEach"), 1, false, Script("setForEach");
-    MapPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::CollectionIterator;
-    SetPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::CollectionIterator;
+    MapPrototype, Name("entries"), 0, false, Script("mapEntries"), alias Symbol("iterator");
+    MapPrototype, Name("values"), 0, false, Script("mapValues");
+    MapPrototype, Name("keys"), 0, false, Script("mapKeys");
+    SetPrototype, Name("values"), 0, false, Script("setValues"), alias Symbol("iterator"), alias Name("keys");
+    SetPrototype, Name("entries"), 0, false, Script("setEntries");
     IteratorPrototype, Symbol("iterator"), 0, false, Script("receiverOf");
     ArrayIteratorPrototype, Name("next"), 0, false, Script("arrayIteratorNext");
     StringIteratorPrototype, Name("next"), 0, false, Script("stringIteratorNext");

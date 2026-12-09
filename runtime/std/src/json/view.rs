@@ -534,7 +534,11 @@ pub(crate) extern "C" fn std_json_iteration_bound(value: Json, array_like: bool)
 }
 
 /// Next live entry of a boxed `Map` or `Set` at or after insertion sequence `from`.
-pub(super) fn collection_next(value: Json, from: f64) -> Option<(f64, Json)> {
+pub(super) fn collection_next(
+    value: Json,
+    from: f64,
+    projection: Option<u32>,
+) -> Option<(f64, Json)> {
     unsafe {
         let schema = native_schema(value, &[d::JSON_MAP, d::JSON_SET])?;
         let map = word(schema, 0) == d::JSON_MAP;
@@ -563,11 +567,17 @@ pub(super) fn collection_next(value: Json, from: f64) -> Option<(f64, Json)> {
             .find(|&entry| word(node(entry as u32), live) != 0)
             .map(|entry| {
                 let key = field(node(entry as u32), schema, 0);
-                let item = if map {
-                    let val = field(node(entry as u32), schema, 1);
-                    snapshot(ARRAY, [key, val].into_iter().map(|v| (v, null_mut())))
-                } else {
-                    key
+                let value = || {
+                    if map {
+                        field(node(entry as u32), schema, 1)
+                    } else {
+                        key
+                    }
+                };
+                let item = match projection.unwrap_or(if map { 2 } else { 0 }) {
+                    0 => value(),
+                    1 => key,
+                    _ => snapshot(ARRAY, [key, value()].into_iter().map(|v| (v, null_mut()))),
                 };
                 (seq(entry), item)
             })
@@ -585,7 +595,7 @@ fn json_iterator_next(value: Json, from: f64, output: *mut u8, bound: f64, inher
         let item = if let Some(length) = length {
             (from < length).then(|| (from, json_index(value, from, inherited)))
         } else {
-            collection_next(value, from)
+            collection_next(value, from, None)
         };
         item.map_or(f64::INFINITY, |(position, value)| {
             set_word(pointer(output, array::DATA as usize), 0, address(value));

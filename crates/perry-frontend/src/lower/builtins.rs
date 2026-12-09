@@ -421,23 +421,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             BoxedBuiltin::Data(_) => bail_internal!("a built-in data property is no function"),
             BoxedBuiltin::Script(name) => bail_internal!("`{name}` of builtins.ts is a guest arm"),
-            BoxedBuiltin::ArrayIterator(subkind) => {
-                let receiver = self.defined(ctx, receiver)?;
-                let obj = self.intrinsic(ctx, Intrinsic::JsonToObject, vec![receiver]);
-                iterator(self, ctx, obj, "%ArrayIterator%", subkind)
-            }
-            BoxedBuiltin::BytesIterator(subkind) => {
-                let _ = self.fit(ctx, receiver, BytesType::get(ctx).into())?;
-                iterator(self, ctx, receiver, "%ArrayIterator%", subkind)
-            }
             BoxedBuiltin::StringIterator => {
                 let receiver = self.defined(ctx, receiver)?;
                 let text = self.display(ctx, receiver)?;
                 let text = self.box_json(ctx, text)?;
                 iterator(self, ctx, text, "%StringIterator%", 3)
-            }
-            BoxedBuiltin::CollectionIterator => {
-                iterator(self, ctx, receiver, "%CollectionIterator%", 4)
             }
             BoxedBuiltin::Resume(mode) => {
                 let table = self.weak_table(ctx, "generator_records")?;

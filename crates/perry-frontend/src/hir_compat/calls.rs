@@ -211,6 +211,7 @@ pub(crate) enum RuntimeCall<'a> {
         local: LocalId,
         value: Option<&'a Expr>,
     },
+    Iterator(&'a Expr, crate::collections::IteratorMethod, bool),
     CollectionEpoch,
     CollectionCursor {
         collection: &'a Expr,
@@ -231,6 +232,15 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
     let Expr::ExternFuncRef { name, .. } = callee else {
         return None;
     };
+    if let (Some("makeIterator"), [source, Expr::String(method), Expr::Bool(array)]) =
+        (crate::modules::runtime_native(name), args)
+    {
+        return Some(RuntimeCall::Iterator(
+            source,
+            crate::collections::IteratorMethod::named(method)?,
+            *array,
+        ));
+    }
     if let Some(op) = LiteralOp::of(name) {
         return Some(RuntimeCall::Literal(op, args));
     }

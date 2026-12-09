@@ -523,6 +523,37 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.load(ctx, self.local(local)?)?;
                     Ok(value)
                 }
+                RuntimeCall::Iterator(source, method, array) => {
+                    let source = self.defined_operand(ctx, source)?;
+                    let ty = source.get_type(ctx);
+                    if kind(ctx, source)? == Kind::Array
+                        || self.shapes.collection_box(ctx, ty).is_some()
+                    {
+                        return self.iterator_method(ctx, source, method).map(Some);
+                    }
+                    let source = self.box_json(ctx, source)?;
+                    let proto = self.string(
+                        ctx,
+                        if array {
+                            "%ArrayIterator%"
+                        } else {
+                            "%CollectionIterator%"
+                        },
+                    );
+                    let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![proto]);
+                    use crate::collections::IteratorMethod::*;
+                    let index = match method {
+                        Values => 0,
+                        Keys => 1,
+                        Entries => 2,
+                    };
+                    let index = self.i32(ctx, if array { index } else { index + 4 });
+                    Ok(Some(self.intrinsic(
+                        ctx,
+                        Intrinsic::JsonIterNew,
+                        vec![source, index, proto],
+                    )))
+                }
                 RuntimeCall::CollectionEpoch => Ok(Some(self.number(ctx, 0.0))),
                 RuntimeCall::CollectionCursor { collection, index } => {
                     let collection = self.expression(ctx, collection)?;

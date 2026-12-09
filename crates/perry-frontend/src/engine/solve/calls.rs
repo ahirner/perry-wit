@@ -517,6 +517,23 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                 return Ok(self.types.boolean_literal(known));
             }
+            if let Some(hir_compat::RuntimeCall::Iterator(_, method, array)) =
+                hir_compat::runtime_call(callee, args)
+            {
+                let source = self.resolve_cell_read(s.inst, arg_tys[0]);
+                if let Some(view) = builtins::iterator_view(self.ctx, self.types, source, method) {
+                    return Ok(view);
+                }
+                let home = if array {
+                    Home::ArrayIteratorPrototype
+                } else {
+                    Home::CollectionIteratorPrototype
+                };
+                self.record_home_read(s.inst, BuiltinRead::Exact, home);
+                self.record_home_read(s.inst, BuiltinRead::Exact, Home::IteratorPrototype);
+                self.record_coercion(s.inst, &args[0], source, Ty::DYNAMIC);
+                return Ok(Ty::DYNAMIC);
+            }
             if let Some(hir_compat::RuntimeCall::Is(class)) = hir_compat::runtime_call(callee, args)
             {
                 // Whether the instance's types prove the value an instance of the class.
@@ -651,26 +668,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Err(self.annotate_expr_error(s, Diagnostic::unsupported("computed method or element calls on WIT resources require a declared member"), offset));
                 }
                 if matches!(index, Expr::WellKnownSymbol("iterator"))
-                    && let Some(family) =
-                        builtins::receiver_of(self.ctx, self.decls, self.types, receiver)
-                    && let Some(method) = (match family {
-                        crate::methods::Receiver::Value(crate::methods::Kind::Array)
-                        | crate::methods::Receiver::Collection(
-                            crate::source::CollectionKind::Set,
-                        ) => Some(crate::methods::Method::CollectionValues),
-                        crate::methods::Receiver::Collection(
-                            crate::source::CollectionKind::Map,
-                        ) => Some(crate::methods::Method::CollectionEntries),
-                        _ => None,
-                    })
+                    && let Some(template) =
+                        self.member_function(receiver, BuiltinKey::Symbol("iterator"), &[])?
                 {
-                    self.call_argument_types(s, call.args)?;
-                    self.record_site(s.inst, expr, SiteResolution::Builtin(method));
-                    return Ok(self.method_result(
-                        s.inst,
-                        method.result_rule(),
-                        MethodResultArgs::receiver_only(receiver),
-                    ));
+                    let inputs = self.call_argument_types(s, call.args)?;
+                    return self.member_call(s.inst, call, template, Some(receiver), inputs);
                 }
                 if self.index.expressions.is_dispose_key(index)
                     && let Some(class) = self.resolve_class_inst(s.inst, receiver, offset)?
