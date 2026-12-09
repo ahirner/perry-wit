@@ -513,7 +513,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 hir_compat::StaticInit::Block(name) => {
                     let block = self.static_block(ctx, class, &name, env)?;
-                    let packed = self.packed_values(ctx, &[]);
+                    let packed = self.packed_values(ctx, &[])?;
                     self.dispatch_packed(ctx, block, Some(constructor), packed, false)?;
                 }
             }

@@ -289,18 +289,6 @@ pub(crate) fn apply_method_result(
                 Ty::OPEN
             }
         }
-        MethodResult::Duration => {
-            let props = [
-                ("blank", Ty::BOOLEAN),
-                ("days", Ty::NUMBER),
-                ("months", Ty::NUMBER),
-                ("sign", Ty::NUMBER),
-                ("weeks", Ty::NUMBER),
-                ("years", Ty::NUMBER),
-            ]
-            .map(|(name, ty)| types.property(name, ty, false));
-            types.object(&props, None)
-        }
     }
 }
 

@@ -27,7 +27,6 @@ use crate::hir_compat;
 use crate::source::Arguments;
 mod spread;
 mod statements;
-mod temporal;
 mod timers;
 mod url;
 mod value_unions;

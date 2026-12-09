@@ -355,13 +355,34 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let equality = matches!(kind, CompareKind::Eq | CompareKind::Ne);
         let types = [lhs, rhs].map(|v| present_type(ctx, v.get_type(ctx)));
-        let boxed = types.iter().any(|ty| {
-            matches!(
-                Kind::of(ctx, *ty),
-                Some(Kind::Json | Kind::Exception | Kind::ValueUnion)
-            )
-        });
+        let [left, right] = types.map(|ty| Kind::of(ctx, ty));
+        let boxed = [left, right]
+            .iter()
+            .any(|kind| matches!(kind, Some(Kind::Json | Kind::Exception | Kind::ValueUnion)));
         if boxed || types[0] != types[1] {
+            let primitive = |kind| {
+                matches!(
+                    kind,
+                    Some(Kind::Number | Kind::Boolean | Kind::BigInt | Kind::String)
+                )
+            };
+            if equality && left != right && primitive(left) && primitive(right) {
+                // Primitives of distinct kinds are equal only when both are absent alike.
+                let boolean = IntegerType::get(ctx, 1, Signedness::Signless).into();
+                let undefined = self.is_undefined(ctx, lhs)?;
+                let equal = self.choose(
+                    ctx,
+                    boolean,
+                    undefined,
+                    |b, ctx| b.is_undefined(ctx, rhs),
+                    |b, ctx| {
+                        let null = b.is_null(ctx, lhs)?;
+                        let otherwise = |b: &mut Self, ctx: &mut Context| Ok(b.boolean(ctx, false));
+                        b.choose(ctx, boolean, null, |b, ctx| b.is_null(ctx, rhs), otherwise)
+                    },
+                )?;
+                return Ok(self.equality_result(ctx, kind, equal));
+            }
             if equality {
                 for (optional, other) in [(lhs, rhs), (rhs, lhs)] {
                     if self.is_optional(ctx, optional)
@@ -477,7 +498,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         null_only: Option<bool>,
     ) -> Result<Value> {
         let json = if value.get_type(ctx).deref(ctx).is::<ExceptionType>() {
-            Some(self.box_json(ctx, value))
+            Some(self.box_json(ctx, value)?)
         } else {
             self.json_operand(ctx, value)
         };

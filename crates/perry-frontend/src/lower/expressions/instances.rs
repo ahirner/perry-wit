@@ -141,6 +141,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             let receiver = self
                 .expression(ctx, object)
                 .map_err(|e| self.shapes.annotate_member(e, key.offset()))?;
+            // A member of a value that never exists is never read.
+            if self.never_values.contains(&receiver) {
+                return Ok(Some(receiver));
+            }
             if matches!(site, Some(DynamicMember(_))) {
                 let key = self.member_key(ctx, key)?;
                 return self.dynamic_property(ctx, receiver, key, None).map(Some);

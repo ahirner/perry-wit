@@ -79,3 +79,21 @@ try {
 }
 
 console.log("date-time-object", Temporal.PlainDateTime.from({year:2024,month:2,day:29,hour:12}, {overflow:"reject"}).toString());
+
+// Inspection, string conversion and the throwing valueOf of each kind.
+console.log("inspect", instant, date, dateTime, `${date}`, String(dateTime));
+function plus<T>(value: T) {
+  try {
+    console.log("plus", value + "");
+  } catch (e) {
+    console.log("valueOf", e instanceof TypeError);
+  }
+}
+plus(instant);
+plus(date);
+plus(dateTime);
+try {
+  console.log("less", date < date);
+} catch (e) {
+  console.log("ordering", e instanceof TypeError);
+}

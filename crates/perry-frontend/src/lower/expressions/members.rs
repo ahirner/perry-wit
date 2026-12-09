@@ -125,7 +125,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let key = self.string(ctx, property);
                 let previous = self.dynamic_property(ctx, constructor, key, None)?;
                 let (old, next) = self.numeric_update(ctx, previous, op)?;
-                let boxed = self.box_json(ctx, next);
+                let boxed = self.box_json(ctx, next)?;
                 self.dynamic_property(ctx, constructor, key, Some(boxed))?;
                 return Ok(if prefix { next } else { old });
             }
@@ -137,7 +137,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let key = self.string(ctx, property);
             let previous = self.dynamic_property(ctx, object, key, None)?;
             let (old, next) = self.numeric_update(ctx, previous, op)?;
-            let boxed = self.box_json(ctx, next);
+            let boxed = self.box_json(ctx, next)?;
             self.dynamic_property(ctx, object, key, Some(boxed))?;
             return Ok(if prefix { next } else { old });
         }
@@ -176,7 +176,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let key = self.dynamic_operand(ctx, index)?;
             let previous = self.dynamic_property(ctx, receiver, key, None)?;
             let (old, next) = self.numeric_update(ctx, previous, op)?;
-            let boxed = self.box_json(ctx, next);
+            let boxed = self.box_json(ctx, next)?;
             self.dynamic_property(ctx, receiver, key, Some(boxed))?;
             (old, next)
         } else if kind(ctx, receiver)? == Kind::Array
@@ -272,11 +272,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         key: Value,
         assigned: Option<Value>,
     ) -> Result<Value> {
-        let object = self.box_json(ctx, object);
+        let object = self.box_json(ctx, object)?;
         // ToPropertyKey: a dynamic object key converts with its `toString`.
         let key = self.primitive_operand(ctx, key, "string")?;
-        let key = self.box_json(ctx, key);
-        let assigned = assigned.map(|v| self.box_json(ctx, v));
+        let key = self.box_json(ctx, key)?;
+        let assigned = assigned.map(|v| self.box_json(ctx, v)).transpose()?;
         let mut operands = vec![object, key];
         operands.extend(assigned);
         let access = if assigned.is_some() {
@@ -316,7 +316,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             JsonType::get(ctx).into(),
             present,
             |b, ctx| {
-                let args = b.packed_values(ctx, assigned.as_slice());
+                let args = b.packed_values(ctx, assigned.as_slice())?;
                 let result = b.dispatch_packed(ctx, accessor, Some(object), args, false)?;
                 Ok(assigned.unwrap_or(result))
             },

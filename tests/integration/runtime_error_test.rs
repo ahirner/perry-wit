@@ -103,6 +103,7 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
     let native_source = r#"
         interface Pair { z: number; missing?: number }
         class Later extends Date {}
+        function boom() { throw new RangeError('never returns'); return { a: 1, b: [2] }; }
         export function run(which: number) {
             const locked: Pair = { z: 7 };
             if (which === 0) new Date(NaN).toISOString();
@@ -119,6 +120,8 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
             if (which === 11) new Later(0);
             const Constructor: any = Date;
             if (which === 12) new Constructor();
+            if (which === 13) Temporal.PlainDate.from('2024-01-01').add({ hours: 1 });
+            if (which === 14) { const { a, b: [c], ...rest } = boom(); return `${a}${c}${rest}`; }
             return 'unexpected success';
         }
     "#;
@@ -168,6 +171,12 @@ fn initialization_and_native_failures_use_declared_results() -> Result<()> {
             "TypeError",
             "Date.now() needs the WIT world to import wasi:clocks/system-clock@0.3.0",
         ),
+        (
+            13.0,
+            "RangeError",
+            "Temporal durations with time fields are not supported; use years, months, weeks, or days",
+        ),
+        (14.0, "RangeError", "never returns"),
     ] {
         assert_eq!(
             run.call(&mut store, (which,))?.0,

@@ -455,7 +455,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     _ => {
                         let key = self.expression(ctx, key)?;
                         let key = self.primitive_operand(ctx, key, "string")?;
-                        self.box_json(ctx, key)
+                        self.box_json(ctx, key)?
                     }
                 };
                 let inherited = self.boolean(ctx, false);

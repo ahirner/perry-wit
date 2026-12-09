@@ -290,7 +290,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.facts.homes.insert(Homes::binding(name));
                 }
                 _ if self.is_index(alternative) => {}
-                _ => self.facts.homes.insert(Homes::ALL),
+                _ => self.facts.homes.insert(Homes::GLOBAL),
             }
         }
         Ok(Ty::DYNAMIC)

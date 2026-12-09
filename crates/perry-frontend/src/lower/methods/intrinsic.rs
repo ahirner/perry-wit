@@ -99,7 +99,7 @@ impl Argument {
         value: Value,
     ) -> Result<Value> {
         Ok(match self {
-            Argument::Dynamic | Argument::Missing => builder.box_json(ctx, value),
+            Argument::Dynamic | Argument::Missing => builder.box_json(ctx, value)?,
             Argument::Constant(constant) => builder.number(ctx, *constant),
             Argument::Text(_) => builder.display(ctx, value)?,
         })

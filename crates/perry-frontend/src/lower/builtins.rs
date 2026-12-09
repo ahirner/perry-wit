@@ -142,7 +142,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         // A class that a value holds, such as one that a block or a call makes each time it
         // runs: the value's prototype chain holds its `prototype`.
         if let Some(binding) = binding {
-            let value = self.box_json(ctx, value);
+            let value = self.box_json(ctx, value)?;
             let class = self.dynamic_operand(ctx, binding)?;
             // A primitive is no object, and an object other than a function no class.
             let kind = self.intrinsic(ctx, Intrinsic::JsonTypeOf, vec![class]);
@@ -183,7 +183,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .iter()
                 .find(|c| c.reflective && c.declaration.name == ty)
         {
-            let value = self.box_json(ctx, value);
+            let value = self.box_json(ctx, value)?;
             let class = self.class_object(ctx, class)?;
             let prototype = self.json_get(ctx, class, "prototype");
             return Ok(self.intrinsic(ctx, Intrinsic::JsonHasPrototype, vec![value, prototype]));
@@ -282,7 +282,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             // ToNumber of a BigInt throws Node's TypeError, which the dynamic conversion raises.
             Kind::BigInt => {
-                let json = self.box_json(ctx, value);
+                let json = self.box_json(ctx, value)?;
                 self.intrinsic(ctx, Intrinsic::JsonToNumber, vec![json])
             }
             Kind::String => self.intrinsic(ctx, Intrinsic::StringToNumber, vec![value]),
@@ -309,6 +309,19 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.effect(ctx, extra)?;
         }
         Ok(self.intrinsic(ctx, Intrinsic::DataViewNew, vec![buffer, offset, length]))
+    }
+
+    pub(super) fn raise_error(&mut self, ctx: &mut Context, kind: ErrorKind, msg: &str) {
+        let message = self.string(ctx, msg);
+        self.raise_message(ctx, kind, message);
+    }
+
+    /// Raise a new error of `kind` with the string `message`.
+    pub(super) fn raise_message(&mut self, ctx: &mut Context, kind: ErrorKind, message: Value) {
+        let error = self.emit_value(ErrorNewOp::new(ctx, kind, message), ctx);
+        let status = self.emit_value(RaiseOp::new(ctx, error), ctx);
+        self.propagate(ctx, status);
+        self.after_terminator(ctx);
     }
 
     /// `new Uint8Array(source)` or `Uint8Array.from(source, map, self)` at `expr`, made as the
@@ -464,7 +477,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             BoxedBuiltin::StringIterator => {
                 let receiver = self.defined(ctx, receiver)?;
                 let text = self.display(ctx, receiver)?;
-                let text = self.box_json(ctx, text);
+                let text = self.box_json(ctx, text)?;
                 iterator(self, ctx, text, "%StringIterator%", 3)
             }
             BoxedBuiltin::CollectionIterator => {
@@ -483,7 +496,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let table = self.weak_table(ctx, "generator_records")?;
                 let frame = self.intrinsic(ctx, Intrinsic::WeakGet, vec![table, receiver]);
                 let mode = self.number(ctx, f64::from(mode));
-                let args = self.packed_values(ctx, &[mode, first]);
+                let args = self.packed_values(ctx, &[mode, first])?;
                 self.dispatch_packed(ctx, frame, None, args, false)?
             }
             BoxedBuiltin::Call | BoxedBuiltin::Apply => {
@@ -497,7 +510,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         ctx,
                         array,
                         absent,
-                        |b, ctx| Ok(b.packed_values(ctx, &[])),
+                        |b, ctx| b.packed_values(ctx, &[]),
                         |b, ctx| b.argument_list(ctx, receiver, list),
                     )?
                 };

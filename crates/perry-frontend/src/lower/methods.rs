@@ -3,7 +3,6 @@ use super::*;
 use crate::lower::array_methods::{Direction, FindResult, Mutation, Quantifier, Search, Transform};
 use crate::lower::collections::{IteratorMethod, SetOperation, SetRelation};
 use crate::lower::control_flow::{Holes, Input};
-use perry_mir::DatePart;
 
 mod intrinsic;
 use intrinsic::{
@@ -150,10 +149,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.string(ctx, "utf-8"))
     }
 
-    fn iso_calendar_id(&mut self, ctx: &mut Context, _date: Value) -> Result<Value> {
-        Ok(self.string(ctx, "iso8601"))
-    }
-
     fn encode(&mut self, ctx: &mut Context, _encoder: Value, args: &'s [Expr]) -> Result<Value> {
         let mut args = args.iter();
         let text = match args.next() {
@@ -261,40 +256,6 @@ impl<'s> FunctionBuilder<'s, '_> {
     fn abort_controller(&mut self, ctx: &mut Context, controller: Value) -> Result<Option<Value>> {
         self.intrinsic_void(ctx, Intrinsic::AbortAbort, vec![controller]);
         Ok(None)
-    }
-
-    fn plain_date_equals(
-        &mut self,
-        ctx: &mut Context,
-        date: Value,
-        other: &'s Expr,
-    ) -> Result<Value> {
-        let other = self.coerce_plain_date(ctx, other, None)?;
-        let left = self.intrinsic(ctx, Intrinsic::PlainDateEpochDays, vec![date]);
-        let right = self.intrinsic(ctx, Intrinsic::PlainDateEpochDays, vec![other]);
-        Ok(self.compare(ctx, CompareKind::Eq, left, right))
-    }
-
-    fn plain_date_until(
-        &mut self,
-        ctx: &mut Context,
-        date: Value,
-        other: &'s Expr,
-        options: Option<&'s Expr>,
-    ) -> Result<Value> {
-        let other = self.coerce_plain_date(ctx, other, None)?;
-        self.temporal_until(ctx, date, other, options)
-    }
-
-    fn plain_date_since(
-        &mut self,
-        ctx: &mut Context,
-        date: Value,
-        other: &'s Expr,
-        options: Option<&'s Expr>,
-    ) -> Result<Value> {
-        let other = self.coerce_plain_date(ctx, other, None)?;
-        self.temporal_until(ctx, other, date, options)
     }
 
     fn writer_write(

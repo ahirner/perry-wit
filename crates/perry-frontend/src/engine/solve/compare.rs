@@ -34,7 +34,20 @@ impl<'h, 'a> Solver<'h, 'a> {
                 SiteResolution::FuncTypeOf(has_nullish.then_some(op_ty)),
             );
         }
-        let result = self.types.typeof_result(self.ctx, op_ty);
+        // A declared interface or alias has the `typeof` of the structure it names.
+        let structural =
+            (self.types.alternatives(&op_ty).to_vec().into_iter()).fold(Ty::BOTTOM, |all, ty| {
+                let resolved = match self.types.kind(ty) {
+                    TyKind::Named(_) => {
+                        crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                            .structure(ty)
+                            .unwrap_or(ty)
+                    }
+                    _ => ty,
+                };
+                self.types.join(all, resolved)
+            });
+        let result = self.types.typeof_result(self.ctx, structural);
         Ok(
             if s.absent_element
                 .is_some_and(|read| std::ptr::eq(read, operand))
@@ -239,21 +252,39 @@ impl<'h, 'a> Solver<'h, 'a> {
             op,
             CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge
         ) {
-            self.convert_operands(s.inst, expr, [l, r], true)?
+            self.convert_operands(s.inst, expr, [l, r], "number")?
         } else {
             self.clear_site(s.inst, expr);
             [l, r]
         };
         let l = self.literal_type(left).unwrap_or(l);
         let r = self.literal_type(right).unwrap_or(r);
-        // An unchecked index read may still produce `undefined`: keep those tests.
+        // An unchecked index read may still produce `undefined`: keep those tests, but not of a
+        // parameter, which holds its argument converted to the instance's parameter type.
         let undefined_test = matches!(
             (left, right),
-            (Expr::TypeOf(_), Expr::String(tag)) | (Expr::String(tag), Expr::TypeOf(_))
-                if tag == "undefined"
+            (Expr::TypeOf(value), Expr::String(tag)) | (Expr::String(tag), Expr::TypeOf(value))
+                if tag == "undefined" && !self.unassigned_parameter(value)
         );
         if !undefined_test && let Some(truth) = self.types.compare_literals(op, l, r) {
             return Ok(self.types.boolean_literal(truth));
+        }
+        // Such a parameter of a type without `null` or `undefined` is neither.
+        let present =
+            |value, ty| self.unassigned_parameter(value) && self.types.never_absent(self.ctx, ty);
+        let decided = match (left, right) {
+            (Expr::Null | Expr::Undefined, value) => present(value, r),
+            (value, Expr::Null | Expr::Undefined) => present(value, l),
+            _ => false,
+        };
+        if decided
+            && !matches!(
+                op,
+                CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge
+            )
+        {
+            let unequal = matches!(op, CompareOp::Ne | CompareOp::LooseNe);
+            return Ok(self.types.boolean_literal(unequal));
         }
         if matches!(
             op,
@@ -310,6 +341,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         Ok(Ty::BOOLEAN)
+    }
+
+    /// Whether `expr` reads a parameter that is never assigned: the argument, which the call
+    /// converted to the instance's parameter type.
+    fn unassigned_parameter(&self, expr: &Expr) -> bool {
+        let Expr::LocalGet(id) = expr else {
+            return false;
+        };
+        (self
+            .index
+            .local_idx(*id)
+            .and_then(|lidx| self.index.locals.rows.get(lidx)))
+        .is_some_and(|local| {
+            local.flags.contains(LocalFlags::PARAM) && !local.flags.intersects(LocalFlags::WRITTEN)
+        })
     }
 
     /// The closure templates that strict equality between the function sets `l` and `r` cannot

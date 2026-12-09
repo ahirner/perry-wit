@@ -137,7 +137,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             ctx,
             Input::Array(keys, Holes::Skip),
             |b, ctx, key, _, next| {
-                let boxed_key = b.box_json(ctx, key);
+                let boxed_key = b.box_json(ctx, key)?;
                 let still_enum = b.intrinsic(
                     ctx,
                     Intrinsic::JsonEnumerableProperty,
@@ -169,7 +169,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let tuple = perry_mir::typed::<RecordType>(ctx, entries_val.get_type(ctx))
             .is_some_and(|record| record.deref(ctx).kind() == RecordKind::Tuple);
         if tuple || kind(ctx, entries_val)? == Kind::Json {
-            let entries = self.box_json(ctx, entries_val);
+            let entries = self.box_json(ctx, entries_val)?;
             let object =
                 self.runtime_call(ctx, crate::engine::solve::Runtime::FromEntries, &[entries])?;
             return object.ok_or_else(|| internal!("Object.fromEntries without `fromEntries`"));
@@ -224,7 +224,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let mut obj = self.defined_operand(ctx, object)?;
         let mut ty = obj.get_type(ctx);
         if ty.deref(ctx).is::<ExceptionType>() {
-            obj = self.box_json(ctx, obj);
+            obj = self.box_json(ctx, obj)?;
             ty = obj.get_type(ctx);
         }
         let dictionary = dict_entry_types(ctx, ty);

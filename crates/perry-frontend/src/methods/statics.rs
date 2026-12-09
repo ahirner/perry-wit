@@ -1,7 +1,6 @@
 //! Static built-ins selected on the upstream global receiver.
 use crate::engine::types::{NameId, TypeTable};
 use crate::hir_compat::{MemberKey, member};
-use crate::methods::Kind;
 use perry_hir::ir::Expr;
 use perry_mir::Combinator;
 
@@ -11,37 +10,7 @@ pub(crate) enum StaticMethod {
     Resolve,
     Reject,
     Combine(Combinator),
-    Temporal(TemporalFactory),
     Unsupported(NameId),
-}
-
-macro_rules! temporal_factories {
-    ($( $class:literal { $( $factory:ident: $name:literal -> $kind:ident ),+ } )+) => {
-        #[derive(Clone, Copy, Debug)]
-        pub(crate) enum TemporalFactory { $($($factory,)+)+ }
-
-        impl TemporalFactory {
-            fn select(class: &str, method: &str) -> Option<Self> {
-                match (class, method) { $($(($class, $name) => Some(Self::$factory),)+)+ _ => None }
-            }
-
-            pub(crate) fn result(self) -> Kind {
-                match self { $($(Self::$factory => Kind::$kind,)+)+ }
-            }
-
-            pub(crate) fn name(self) -> &'static str {
-                match self { $($(Self::$factory => $name,)+)+ }
-            }
-        }
-    };
-}
-
-temporal_factories! {
-    "Now" { NowInstant: "instant" -> Instant, NowDate: "plainDateISO" -> PlainDate,
-            NowDateTime: "plainDateTimeISO" -> PlainDateTime, NowZone: "timeZoneId" -> String }
-    "Instant" { InstantFrom: "from" -> Instant, InstantFromMs: "fromEpochMilliseconds" -> Instant }
-    "PlainDate" { DateFrom: "from" -> PlainDate, CompareDates: "compare" -> Number }
-    "PlainDateTime" { DateTimeFrom: "from" -> PlainDateTime }
 }
 
 impl StaticMethod {
@@ -72,8 +41,10 @@ impl StaticMethod {
         let (Expr::GlobalGet(_), MemberKey::Named("Temporal", _)) = member(parent)? else {
             return None;
         };
-        if let Some(factory) = TemporalFactory::select(class, method) {
-            return Some(Self::Temporal(factory));
+        // `builtins.ts` rows hold the supported statics (`Callee::of`).
+        if crate::engine::boundary::static_function(&format!("Temporal.{class}"), method).is_some()
+        {
+            return None;
         }
         let message = format!(
             "Temporal.{class}.{method} is not supported; use Instant.from, Instant.fromEpochMilliseconds, PlainDate.from, PlainDate.compare, PlainDateTime.from or Temporal.Now"

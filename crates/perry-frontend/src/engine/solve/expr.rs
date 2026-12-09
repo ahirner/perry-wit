@@ -482,8 +482,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             } => {
                 let operands = [self.eval_expr(s, left)?, self.eval_expr(s, right)?];
                 // Each operand converts with ToPrimitive, which can call its methods.
-                let number = *op != perry_hir::ir::BinaryOp::Add;
-                let [l, r] = self.convert_operands(s.inst, expr, operands, number)?;
+                let hint = if *op == perry_hir::ir::BinaryOp::Add {
+                    "default"
+                } else {
+                    "number"
+                };
+                let [l, r] = self.convert_operands(s.inst, expr, operands, hint)?;
                 Ok(builtins::binary_result(self.types, *op, l, r))
             }
             Expr::Unary { op, operand } => {
@@ -495,7 +499,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(builtins::unary_result(*op, ty));
                 }
                 // A numeric operator converts its operand with ToPrimitive.
-                let [ty] = self.convert_operands(s.inst, expr, [ty], true)?;
+                let [ty] = self.convert_operands(s.inst, expr, [ty], "number")?;
                 Ok(builtins::unary_result(*op, ty))
             }
             // The message converts with ToString, and the cause and options are stored where
@@ -652,8 +656,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 exclude_keys,
             } => {
                 let src = self.eval_expr(s, object)?;
-                if src == Ty::BOTTOM {
-                    return Ok(Ty::BOTTOM);
+                if matches!(src, Ty::BOTTOM | Ty::NEVER) {
+                    return Ok(src);
                 }
                 let (stripped, _) = self.types.strip_nullish(src);
                 if stripped == Ty::DYNAMIC {

@@ -138,36 +138,6 @@ macro_rules! method_catalog {
             Receiver::Iterator, "iterator" {
                 IteratorNext "next" -> IteratorNext Upstream Method [] => value(iterator_next()), "takes no arguments";
             }
-            Receiver::Value(Kind::Instant), "Temporal" {
-                InstantEpochMs "epochMilliseconds" Upstream Property [] => intrinsic(InstantMs), "takes no arguments";
-                InstantToString "toString" | "toJSON" Upstream Method [] => intrinsic(InstantString), "toString options are not supported yet";
-            }
-            Receiver::Value(Kind::PlainDate), "Temporal" {
-                PlainDateToString "toString" | "toJSON" Upstream Method [] => intrinsic(PlainDateString), "toString options are not supported yet";
-            }
-            Receiver::Value(Kind::PlainDateTime), "Temporal" {
-                PlainDateTimeToString "toString" | "toJSON" Upstream Method [] => intrinsic(PlainDateTimeString), "toString options are not supported yet";
-                TemporalHour "hour" -> [Number] Upstream Property [] => value(temporal_part(DatePart::Hour)), "takes no arguments";
-                TemporalMinute "minute" -> [Number] Upstream Property [] => value(temporal_part(DatePart::Minute)), "takes no arguments";
-                TemporalSecond "second" -> [Number] Upstream Property [] => value(temporal_part(DatePart::Second)), "takes no arguments";
-                TemporalMillisecond "millisecond" -> [Number] Upstream Property [] => value(temporal_part(DatePart::Millisecond)), "takes no arguments";
-                TemporalMicrosecond "microsecond" -> [Number] Upstream Property [] => value(temporal_part(DatePart::Microsecond)), "takes no arguments";
-                TemporalNanosecond "nanosecond" -> [Number] Upstream Property [] => value(temporal_part(DatePart::Nanosecond)), "takes no arguments";
-            }
-            Receiver::Value(Kind::PlainDate), "Temporal.PlainDate" {
-                PlainDateEquals "equals" -> [Bool] Upstream Method [other] => value(plain_date_equals(other)), "takes one argument";
-                PlainDateUntil "until" -> Duration Upstream Method [other, options:optional] => value(plain_date_until(other, options)), "takes one or two arguments";
-                PlainDateSince "since" -> Duration Upstream Method [other, options:optional] => value(plain_date_since(other, options)), "takes one or two arguments";
-            }
-            Receiver::Value(Kind::PlainDate | Kind::PlainDateTime), "Temporal" {
-                TemporalCalendarId "calendarId" -> [String] Upstream Property [] => value(iso_calendar_id()), "takes no arguments";
-                TemporalYear "year" -> [Number] Upstream Property [] => value(temporal_part(DatePart::Year)), "takes no arguments";
-                TemporalMonth "month" -> [Number] Upstream Property [] => value(temporal_part(DatePart::Month)), "takes no arguments";
-                TemporalDay "day" -> [Number] Upstream Property [] => value(temporal_part(DatePart::Day)), "takes no arguments";
-                TemporalDayOfWeek "dayOfWeek" -> [Number] Upstream Property [] => value(temporal_part(DatePart::Weekday)), "takes no arguments";
-                TemporalAdd "add" -> Receiver Upstream Method [duration, options:optional] => optional(temporal_add(duration, options, false)), "takes a duration object and optional options";
-                TemporalSubtract "subtract" -> Receiver Upstream Method [duration, options:optional] => optional(temporal_add(duration, options, true)), "takes a duration object and optional options";
-            }
             Receiver::Value(Kind::Headers), "Headers" {
                 HeadersAppend "append" Upstream Method [name, value] => intrinsic(HeadersAppend, [name, value], [Text("a string"), Text("a string")], Undefined), "requires 2 string arguments";
                 HeadersSet "set" Upstream Method [name, value] => intrinsic(HeadersSet, [name, value], [Text("a string"), Text("a string")], Undefined), "requires 2 string arguments";

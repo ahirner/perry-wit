@@ -54,7 +54,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         let value = match callback {
             Callback::Dynamic(value, receiver) => {
-                let args = self.packed_values(ctx, arguments);
+                let args = self.packed_values(ctx, arguments)?;
                 Some(self.dispatch_packed(ctx, value, receiver, args, false)?)
             }
             Callback::Function(signature, prefix) => {

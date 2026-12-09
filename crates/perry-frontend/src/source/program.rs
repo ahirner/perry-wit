@@ -68,6 +68,17 @@ impl<'s> Callee<'s> {
             {
                 Self::Builtin(function)
             }
+            // A static of a constructor that a global namespace holds, as `Temporal.PlainDate`.
+            Some((object, Named(method, _)))
+                if let Some((namespace, Named(class, _))) = crate::hir_compat::member(object)
+                    && let Some(namespace) = crate::hir_compat::global_name(namespace)
+                    && let Some(function) = crate::engine::boundary::static_function(
+                        &format!("{namespace}.{class}"),
+                        method,
+                    ) =>
+            {
+                Self::Builtin(function)
+            }
             _ => Self::Value(expr),
         }
     }

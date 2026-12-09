@@ -330,8 +330,8 @@ impl<'h> Solver<'h, '_> {
         self.demand_guest_runtime(reader, Runtime::ToPrimitive)
     }
 
-    /// ToPrimitive of `operands`, the operand types of the operator `expr`, with the number
-    /// hint when `number`: their types after it. The site records the conversion of each
+    /// ToPrimitive of `operands`, the operand types of the operator `expr`, with `hint`
+    /// ("default" or "number"): their types after it. The site records the conversion of each
     /// built-in object for lowering, and another operand converts as
     /// [Self::convert_to_primitive] records.
     pub(super) fn convert_operands<const N: usize>(
@@ -339,11 +339,11 @@ impl<'h> Solver<'h, '_> {
         reader: InstanceId,
         expr: &Expr,
         mut operands: [Ty; N],
-        number: bool,
+        hint: &str,
     ) -> Result<[Ty; N]> {
         let mut conversions = [None; 2];
         for (operand, conversion) in operands.iter_mut().zip(&mut conversions) {
-            if let Some(target) = self.primitive_member(reader, *operand, number)? {
+            if let Some(target) = self.primitive_member(reader, *operand, hint)? {
                 *operand = self.read_loc(self.instances[target].return_loc, reader);
                 *conversion = Some(target);
             } else {
@@ -358,24 +358,25 @@ impl<'h> Solver<'h, '_> {
         Ok(operands)
     }
 
-    /// The instance that converts a built-in object of type `ty` with ToPrimitive: the
-    /// `valueOf` of its prototype for the number hint where it has one, else its `toString`,
-    /// which frozen intrinsics keep. Only `Date.prototype` has a `valueOf`, and its
-    /// `Symbol.toPrimitive` takes `toString` for the default hint, as `Object.prototype.valueOf`
-    /// leads every other object to. An error keeps its native display.
+    /// The instance that converts a built-in object of type `ty` with ToPrimitive and `hint`:
+    /// the `valueOf` of its prototype where it has one and the hint is not "string", else its
+    /// `toString`, which frozen intrinsics keep. `Date.prototype[Symbol.toPrimitive]` takes
+    /// `toString` for the default hint too; Temporal's `valueOf` throws. An error keeps its
+    /// native display.
     pub(super) fn primitive_member(
         &mut self,
         reader: InstanceId,
         ty: Ty,
-        number: bool,
+        hint: &str,
     ) -> Result<Option<InstanceId>> {
         if !self.may_invoke_to_primitive(ty) || self.native_error(ty) {
             return Ok(None);
         }
-        let keys: &[&str] = if number {
-            &["valueOf", "toString"]
-        } else {
-            &["toString"]
+        let date = self.types.instance_test(self.ctx, ty, "Date") == Some(true);
+        let keys: &[&str] = match hint {
+            "number" => &["valueOf", "toString"],
+            "default" if !date => &["valueOf", "toString"],
+            _ => &["toString"],
         };
         for &key in keys {
             if let Some(template) = self.member_function(ty, BuiltinKey::Name(key), &[])? {

@@ -145,6 +145,14 @@ pub(crate) enum Home {
     ArrayBufferPrototype,
     DataViewPrototype,
     ErrorPrototype,
+    // The Temporal homes come last: [Homes::GLOBAL] ends before them.
+    TemporalNow,
+    InstantConstructor,
+    PlainDateConstructor,
+    PlainDateTimeConstructor,
+    InstantPrototype,
+    PlainDatePrototype,
+    PlainDateTimePrototype,
 }
 
 impl Home {
@@ -161,6 +169,9 @@ impl Home {
             "%TypedArray%" => &[Self::TypedArrayPrototype],
             "ArrayBuffer" => &[Self::ArrayBufferPrototype],
             "DataView" => &[Self::DataViewPrototype],
+            "Temporal.Instant" => &[Self::InstantPrototype],
+            "Temporal.PlainDate" => &[Self::PlainDatePrototype],
+            "Temporal.PlainDateTime" => &[Self::PlainDateTimePrototype],
             name if NATIVE_ERRORS.contains(&name) => &[Self::ErrorPrototype],
             _ => &[],
         }
@@ -175,6 +186,10 @@ impl Home {
             "String" => &[Self::StringConstructor],
             "Uint8Array" => &[Self::Uint8ArrayConstructor, Self::TypedArrayConstructor],
             "Date" => &[Self::DateConstructor],
+            "Temporal.Now" => &[Self::TemporalNow],
+            "Temporal.Instant" => &[Self::InstantConstructor],
+            "Temporal.PlainDate" => &[Self::PlainDateConstructor],
+            "Temporal.PlainDateTime" => &[Self::PlainDateTimeConstructor],
             name if NATIVE_ERRORS.contains(&name) => &[Self::ErrorConstructor],
             _ => &[],
         }
@@ -190,7 +205,11 @@ impl Home {
             | Self::StringConstructor
             | Self::Uint8ArrayConstructor
             | Self::TypedArrayConstructor
-            | Self::DateConstructor => Some(self.path()),
+            | Self::DateConstructor
+            | Self::TemporalNow
+            | Self::InstantConstructor
+            | Self::PlainDateConstructor
+            | Self::PlainDateTimeConstructor => Some(self.path()),
             _ => None,
         }
     }
@@ -227,19 +246,29 @@ impl Home {
             Self::ArrayBufferPrototype => "ArrayBuffer.prototype",
             Self::DataViewPrototype => "DataView.prototype",
             Self::ErrorPrototype => "Error.prototype",
+            Self::TemporalNow => "Temporal.Now",
+            Self::InstantConstructor => "Temporal.Instant",
+            Self::PlainDateConstructor => "Temporal.PlainDate",
+            Self::PlainDateTimeConstructor => "Temporal.PlainDateTime",
+            Self::InstantPrototype => "Temporal.Instant.prototype",
+            Self::PlainDatePrototype => "Temporal.PlainDate.prototype",
+            Self::PlainDateTimePrototype => "Temporal.PlainDateTime.prototype",
         }
     }
 }
 
 /// A set of [Home]s.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Homes(u32);
+pub(crate) struct Homes(u64);
 
 impl Homes {
-    pub(crate) const ALL: Self = Self(u32::MAX);
+    pub(crate) const ALL: Self = Self(u64::MAX);
+    /// The homes that the global object reaches: all but Temporal's, as the namespace is no
+    /// global value. Temporal values reach the homes of their prototypes.
+    pub(crate) const GLOBAL: Self = Self((1 << Home::TemporalNow as u64) - 1);
 
     pub(crate) fn of(homes: &[Home]) -> Self {
-        Self(homes.iter().fold(0, |bits, &home| bits | 1 << home as u32))
+        Self(homes.iter().fold(0, |bits, &home| bits | 1 << home as u64))
     }
 
     pub(crate) fn insert(&mut self, other: Self) {
@@ -261,10 +290,10 @@ impl Homes {
     }
 
     /// The homes that the global binding `name` reaches: its instances', and those of
-    /// [Self::constructor]. The global object reaches every home.
+    /// [Self::constructor]. The global object reaches [Self::GLOBAL].
     pub(crate) fn binding(name: &str) -> Self {
         if name == "globalThis" {
-            return Self::ALL;
+            return Self::GLOBAL;
         }
         let mut homes = Self::instance(name);
         homes.insert(Self::constructor(name));
@@ -405,9 +434,17 @@ pub(crate) fn script_member(homes: &[Home], key: BuiltinKey) -> Option<&'static 
 /// `class` runs. The statics of the other constructors take their arguments boxed, so a typed
 /// call keeps its native lowering.
 pub(crate) fn static_function(class: &str, name: &str) -> Option<&'static str> {
-    matches!(class, "Uint8Array" | "String")
-        .then(|| script_member(Home::statics(class), Name(name)))
-        .flatten()
+    matches!(
+        class,
+        "Uint8Array"
+            | "String"
+            | "Temporal.Now"
+            | "Temporal.Instant"
+            | "Temporal.PlainDate"
+            | "Temporal.PlainDateTime"
+    )
+    .then(|| script_member(Home::statics(class), Name(name)))
+    .flatten()
 }
 
 /// Whether a `builtins.ts` row of a prototype implements the method `name`.
@@ -483,6 +520,48 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     DateConstructor, Name("now"), 0, false, Script("dateNow");
     DateConstructor, Name("parse"), 1, false, Script("dateParse");
     DateConstructor, Name("UTC"), 7, false, Script("dateUTC");
+    TemporalNow, Name("instant"), 0, false, Script("temporalNowInstant");
+    TemporalNow, Name("timeZoneId"), 0, false, Script("temporalNowTimeZoneId");
+    TemporalNow, Name("plainDateISO"), 0, false, Script("temporalNowPlainDateISO");
+    TemporalNow, Name("plainDateTimeISO"), 0, false, Script("temporalNowPlainDateTimeISO");
+    InstantConstructor, Name("from"), 1, false, Script("instantFrom");
+    InstantConstructor, Name("fromEpochMilliseconds"), 1, false, Script("instantFromEpochMilliseconds");
+    PlainDateConstructor, Name("from"), 1, false, Script("plainDateFrom");
+    PlainDateConstructor, Name("compare"), 2, false, Script("plainDateCompare");
+    PlainDateTimeConstructor, Name("from"), 1, false, Script("plainDateTimeFrom");
+    InstantPrototype, Getter("epochMilliseconds"), 0, false, Script("instantEpochMilliseconds");
+    InstantPrototype, Name("toString"), 0, false, Script("instantToString");
+    InstantPrototype, Name("toJSON"), 0, false, Script("instantToString");
+    InstantPrototype, Name("valueOf"), 0, false, Script("instantValueOf");
+    PlainDatePrototype, Getter("calendarId"), 0, false, Script("plainDateCalendarId");
+    PlainDatePrototype, Getter("year"), 0, false, Script("plainDateYear");
+    PlainDatePrototype, Getter("month"), 0, false, Script("plainDateMonth");
+    PlainDatePrototype, Getter("day"), 0, false, Script("plainDateDay");
+    PlainDatePrototype, Getter("dayOfWeek"), 0, false, Script("plainDateDayOfWeek");
+    PlainDatePrototype, Name("toString"), 0, false, Script("plainDateToString");
+    PlainDatePrototype, Name("toJSON"), 0, false, Script("plainDateToString");
+    PlainDatePrototype, Name("valueOf"), 0, false, Script("plainDateValueOf");
+    PlainDatePrototype, Name("equals"), 1, false, Script("plainDateEquals");
+    PlainDatePrototype, Name("until"), 1, false, Script("plainDateUntil");
+    PlainDatePrototype, Name("since"), 1, false, Script("plainDateSince");
+    PlainDatePrototype, Name("add"), 1, false, Script("plainDateAdd");
+    PlainDatePrototype, Name("subtract"), 1, false, Script("plainDateSubtract");
+    PlainDateTimePrototype, Getter("calendarId"), 0, false, Script("plainDateTimeCalendarId");
+    PlainDateTimePrototype, Getter("year"), 0, false, Script("plainDateTimeYear");
+    PlainDateTimePrototype, Getter("month"), 0, false, Script("plainDateTimeMonth");
+    PlainDateTimePrototype, Getter("day"), 0, false, Script("plainDateTimeDay");
+    PlainDateTimePrototype, Getter("dayOfWeek"), 0, false, Script("plainDateTimeDayOfWeek");
+    PlainDateTimePrototype, Getter("hour"), 0, false, Script("plainDateTimeHour");
+    PlainDateTimePrototype, Getter("minute"), 0, false, Script("plainDateTimeMinute");
+    PlainDateTimePrototype, Getter("second"), 0, false, Script("plainDateTimeSecond");
+    PlainDateTimePrototype, Getter("millisecond"), 0, false, Script("plainDateTimeMillisecond");
+    PlainDateTimePrototype, Getter("microsecond"), 0, false, Script("plainDateTimeMicrosecond");
+    PlainDateTimePrototype, Getter("nanosecond"), 0, false, Script("plainDateTimeNanosecond");
+    PlainDateTimePrototype, Name("toString"), 0, false, Script("plainDateTimeToString");
+    PlainDateTimePrototype, Name("toJSON"), 0, false, Script("plainDateTimeToString");
+    PlainDateTimePrototype, Name("valueOf"), 0, false, Script("plainDateTimeValueOf");
+    PlainDateTimePrototype, Name("add"), 1, false, Script("plainDateTimeAdd");
+    PlainDateTimePrototype, Name("subtract"), 1, false, Script("plainDateTimeSubtract");
     Uint8ArrayPrototype, Name("toBase64"), 0, false, Script("bytesToBase64");
     Uint8ArrayPrototype, Name("setFromBase64"), 1, false, Script("bytesSetFromBase64");
     TypedArrayPrototype, Getter("buffer"), 0, false, Script("bytesBuffer");

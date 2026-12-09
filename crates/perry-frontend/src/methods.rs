@@ -34,7 +34,6 @@ pub(crate) enum MethodResult {
     At,
     Reduced,
     Lookup,
-    Duration,
     Iterator(crate::collections::IteratorMethod),
     StreamReader,
     IteratorNext,
@@ -247,7 +246,7 @@ macro_rules! registry {
 
 mod registry;
 mod statics;
-pub(crate) use statics::{StaticMethod, TemporalFactory};
+pub(crate) use statics::StaticMethod;
 crate::method_catalog!(registry);
 impl<'s> Call<'s> {
     pub(crate) fn expression(expr: &'s Expr) -> Option<(CallReceiver<'s>, Self)> {

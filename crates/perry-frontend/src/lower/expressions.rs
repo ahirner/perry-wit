@@ -91,7 +91,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.defined(ctx, v)
                 }
                 hir_compat::RecordExpr::Length(source) => {
-                    let source = self.defined_operand(ctx, source)?;
+                    let source = self.expression(ctx, source)?;
+                    // A value that never exists has no length to read.
+                    if self.never_values.contains(&source) {
+                        return Ok(Some(source));
+                    }
+                    let source = self.defined(ctx, source)?;
                     if let Some(record) = perry_mir::typed::<RecordType>(ctx, source.get_type(ctx))
                         && record.deref(ctx).kind() == RecordKind::Tuple
                     {
@@ -183,7 +188,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                                 op = predicate;
                                 return Ok(value);
                             }
-                            Ok(self.box_json(ctx, value))
+                            Ok(self.box_json(ctx, value)?)
                         }
                         Dynamic(Some(expr)) => self.dynamic_operand(ctx, expr),
                         Dynamic(None) => Ok(self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
@@ -281,7 +286,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let target = self.dynamic_operand(ctx, target)?;
                 let sources = self.dynamic_arguments(ctx, sources)?;
                 if self.has_runtime(crate::engine::solve::Runtime::Assign) {
-                    let packed = self.packed_values(ctx, &sources);
+                    let packed = self.packed_values(ctx, &sources)?;
                     self.runtime_call(
                         ctx,
                         crate::engine::solve::Runtime::Assign,

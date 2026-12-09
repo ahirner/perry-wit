@@ -49,6 +49,18 @@ impl TypeTable {
         })
     }
 
+    /// Whether `ty` has alternatives, none of them `null`, `undefined` or of unknown `typeof`.
+    pub(crate) fn never_absent(&self, ctx: &Context, ty: Ty) -> bool {
+        let alternatives = self.alternatives(&ty);
+        !alternatives.is_empty()
+            && alternatives.iter().all(|&alternative| {
+                alternative != Ty::NULL
+                    && self
+                        .typeof_tag(ctx, alternative)
+                        .is_some_and(|tag| tag != "undefined")
+            })
+    }
+
     /// The `typeof` tag of one alternative, when its static type decides it. Every built-in
     /// value type, such as `Uint8Array` or `Date`, is an object, except `Error`, which also
     /// carries a caught value of any kind.

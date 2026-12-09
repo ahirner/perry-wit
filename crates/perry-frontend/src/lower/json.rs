@@ -55,6 +55,24 @@ fn is_fresh_plain_stringify<'a>(
     })
 }
 
+/// Fails for a value of `ty` that holds a Temporal value, which has no dynamic form: no
+/// prototype reaches its methods, and `JSON.stringify` cannot call its `toJSON`.
+pub(super) fn dynamic_form(ctx: &Context, ty: TypeHandle) -> Result<()> {
+    use crate::methods::Kind;
+    let temporal = perry_mir::nested_types(ctx, [ty]).any(|ty| {
+        matches!(
+            Kind::of(ctx, ty),
+            Some(Kind::Instant | Kind::PlainDate | Kind::PlainDateTime)
+        )
+    });
+    ensure_diag!(
+        !temporal,
+        codes::UNSUPPORTED_CONSTRUCT,
+        "a Temporal value as a dynamic value is not supported; convert it with toString()"
+    );
+    Ok(())
+}
+
 /// Accepted deviation: JSON revivers and indentation are diagnosed at compile time.
 pub(super) const JSON_CALLBACKS: &str = "JSON revivers and indentation are not supported (accepted profile): parse into a typed shape and transform it in code";
 
@@ -62,6 +80,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// `JSON.stringify(value)`.
     pub(super) fn stringify(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
         let value = self.stringify_operand(ctx, expr)?;
+        dynamic_form(ctx, value.get_type(ctx))?;
         let expressions = self.shapes.specialization.instances.expressions();
         if is_fresh_plain_stringify(ctx, &|e| expressions.literal(e), expr, value.get_type(ctx)) {
             return Ok(self.emit_value(JsonStringifyOp::new(ctx, value), ctx));
@@ -125,7 +144,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let arguments = arguments
             .iter()
             .map(|&argument| self.box_json(ctx, argument))
-            .collect();
+            .collect::<Result<_>>()?;
         let result = self.emit_signature_call(ctx, signature, arguments, None)?;
         result
             .map(Some)
@@ -379,7 +398,12 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn json_operand(&mut self, ctx: &mut Context, value: Value) -> Option<Value> {
         let ty = value.get_type(ctx);
         let json = present_type(ctx, ty).deref(ctx).is::<JsonType>();
-        json.then(|| self.box_json(ctx, value))
+        let boxed = !ty.deref(ctx).is::<JsonType>();
+        // An optional JSON value, which no Temporal value is, boxes with its absence.
+        json.then(|| match boxed {
+            true => self.emit_value(perry_mir::JsonBoxOp::new(ctx, value), ctx),
+            false => value,
+        })
     }
 
     pub(super) fn dynamic_operand(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
@@ -388,16 +412,16 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::Undefined => Ok(self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
             _ => {
                 let value = self.expression(ctx, expr)?;
-                Ok(self.box_json(ctx, value))
+                Ok(self.box_json(ctx, value)?)
             }
         }
     }
 
-    pub(super) fn box_json(&mut self, ctx: &mut Context, value: Value) -> Value {
+    pub(super) fn box_json(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         if value.get_type(ctx).deref(ctx).is::<JsonType>() {
-            value
-        } else {
-            self.emit_value(perry_mir::JsonBoxOp::new(ctx, value), ctx)
+            return Ok(value);
         }
+        dynamic_form(ctx, value.get_type(ctx))?;
+        Ok(self.emit_value(perry_mir::JsonBoxOp::new(ctx, value), ctx))
     }
 }

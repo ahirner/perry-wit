@@ -16,6 +16,7 @@ use swc_ecma_visit::{VisitMut, VisitMutWith};
 
 mod calls;
 mod classes;
+mod declarations;
 mod dispose;
 pub(crate) use calls::{
     Delegate, LiteralOp, MemberKey, RuntimeCall, call_arguments, class_receiver, global_name,
@@ -179,6 +180,7 @@ pub(crate) fn lower<'s, 'r>(
         let unresolved = SyntaxContext::empty().apply_mark(unresolved);
         locations.collect(&ast);
         timers::check_imports(&ast, &locations)?;
+        declarations::check(&ast, &locations)?;
         crate::source::constructors::bind(&mut ast, unresolved, &locations)?;
         streams::preserve_options(&mut ast, unresolved, &locations)?;
         Ok::<_, Diagnostic>((

@@ -36,8 +36,8 @@ declare function data_view_set_u32(view: DataView, offset: number, value: number
 declare function data_view_set_f64(view: DataView, offset: number, value: number, little: boolean): void;
 declare function json_bytes_to_string_tag(value: unknown): unknown;
 declare function json_array_join(array: unknown, separator: unknown): string;
-/** Whether no argument is dynamic where the call is compiled, folded to a constant. */
-declare function typed(...values: unknown[]): boolean;
+/** Whether the types prove `value` an instance of the built-in class `name`, false for a dynamic value: a constant. */
+declare function instanceOf<T>(value: T, name: string): boolean;
 declare function json_array_push(array: unknown, items: unknown[]): number;
 declare function json_descriptor(object: unknown, key: unknown): unknown;
 declare function json_descriptors(object: unknown): unknown;
@@ -167,7 +167,7 @@ export function objectPropertyIsEnumerable(this: unknown, key: unknown): boolean
 export function errorPrototypeToString(this: unknown): string { return json_error_to_string(this); }
 export function arrayPush(this: unknown, ...items: unknown[]): number { return json_array_push(this, items); }
 export function arrayJoin(this: unknown, separator: unknown): string { return json_array_join(this, separator); }
-export function arrayToString(this: unknown): string { return typed(this) && isUint8Array(this) ? bytes_join(this, ",") : json_array_join(this, undefined); }
+export function arrayToString(this: unknown): string { return instanceOf(this, "Uint8Array") ? bytes_join(this, ",") : json_array_join(this, undefined); }
 export function arrayIteratorNext(this: unknown): unknown { const source = json_iter_begin(this); return arrayIterValue(source, json_iter_advance(this, arrayIterLength(source))); }
 export function stringIteratorNext(this: unknown): unknown { return json_iter_next(this, "done"); }
 export function collectionIteratorNext(this: unknown): unknown { return json_collection_iter_next(this, "done"); }
@@ -581,4 +581,189 @@ export function stringToString(this: unknown): string {
     throw new TypeError("String.prototype.toString requires that 'this' be a String");
   }
   return this;
+}
+
+// Temporal in the ISO calendar. Parts, units and overflow are the codes of
+// `perry_abi::layout::time`: overflow reject 0 and constrain 1, units day 0 to year 3.
+declare function now_instant(): Temporal.Instant;
+declare function now_time_zone_id(): string;
+declare function now_plain_date(): Temporal.PlainDate;
+declare function now_plain_date_time(): Temporal.PlainDateTime;
+declare function now_plain_date_in_zone(zone: string): Temporal.PlainDate;
+declare function now_plain_date_time_in_zone(zone: string): Temporal.PlainDateTime;
+declare function instant_from_ms(ms: number): Temporal.Instant;
+declare function instant_from(text: string): Temporal.Instant;
+declare function instant_ms(instant: Temporal.Instant): number;
+declare function instant_string(instant: Temporal.Instant): string;
+declare function plain_date_from(text: string): Temporal.PlainDate;
+declare function plain_date_from_fields(year: number, month: number, day: number, overflow: number): Temporal.PlainDate;
+declare function plain_date_time_from(text: string): Temporal.PlainDateTime;
+declare function plain_date_time_from_fields(year: number, month: number, day: number, hour: number, minute: number, second: number,
+  millisecond: number, microsecond: number, nanosecond: number, overflow: number): Temporal.PlainDateTime;
+declare function plain_date_add_calendar(date: Temporal.PlainDate, years: number, months: number, weeks: number, days: number, overflow: number): Temporal.PlainDate;
+declare function plain_date_time_add_calendar(date: Temporal.PlainDateTime, years: number, months: number, weeks: number, days: number, overflow: number): Temporal.PlainDateTime;
+declare function plain_date_epoch_days(date: Temporal.PlainDate): number;
+declare function plain_date_until_part(start: Temporal.PlainDate, end: Temporal.PlainDate, unit: number, part: number): number;
+declare function plain_date_part(date: Temporal.PlainDate, part: number): number;
+declare function plain_date_time_part(date: Temporal.PlainDateTime, part: number): number;
+declare function plain_date_string(date: Temporal.PlainDate): string;
+declare function plain_date_time_string(date: Temporal.PlainDateTime): string;
+
+function instantThis<T>(receiver: T): Temporal.Instant {
+  if (instanceOf(receiver, "Temporal.Instant")) { return receiver; }
+  throw new TypeError("Temporal.Instant method called on an incompatible receiver");
+}
+function plainDateThis<T>(receiver: T): Temporal.PlainDate {
+  if (instanceOf(receiver, "Temporal.PlainDate")) { return receiver; }
+  throw new TypeError("Temporal.PlainDate method called on an incompatible receiver");
+}
+function plainDateTimeThis<T>(receiver: T): Temporal.PlainDateTime {
+  if (instanceOf(receiver, "Temporal.PlainDateTime")) { return receiver; }
+  throw new TypeError("Temporal.PlainDateTime method called on an incompatible receiver");
+}
+function zoneName<Z>(zone: Z): string {
+  if (typeof zone === "string") { return zone; }
+  throw new TypeError("Temporal time zone must be a string");
+}
+/** Temporal `options`, which must be an object. */
+function optionsObject<O>(options: O): O {
+  if (typeof options === "object" && options !== null) { return options; }
+  throw new TypeError("Temporal options must be an object");
+}
+/** The overflow of Temporal `options`: constrain unless they say reject. */
+function overflowOf<O>(options: O): number {
+  if (options === undefined) { return 1; }
+  const { overflow } = optionsObject(options);
+  if (overflow === undefined || overflow === "constrain") { return 1; }
+  if (overflow === "reject") { return 0; }
+  throw new RangeError("Temporal overflow must be constrain or reject");
+}
+/** A date field of a Temporal fields object, which must be present. */
+function requiredField<V>(value: V): number {
+  if (value === undefined) { throw new TypeError("Temporal fields object requires year, month, and day"); }
+  return toNumber(value);
+}
+function optionalField<V>(value: V): number { return value === undefined ? 0 : toNumber(value); }
+function fieldsObject<I>(item: I): I {
+  if (typeof item === "object" && item !== null) { return item; }
+  throw new TypeError("Temporal from expects an ISO string, a Temporal value, or { year, month, day }");
+}
+/** Years, months, weeks and days of a duration object times `sign`; time fields are unsupported. */
+function durationOf<D>(duration: D, sign: number) {
+  const { days, hours, microseconds, milliseconds, minutes, months, nanoseconds, seconds, weeks, years } = fieldsObject(duration);
+  if (hours !== undefined || microseconds !== undefined || milliseconds !== undefined || minutes !== undefined
+    || nanoseconds !== undefined || seconds !== undefined) {
+    throw new RangeError("Temporal durations with time fields are not supported; use years, months, weeks, or days");
+  }
+  if (days === undefined && months === undefined && weeks === undefined && years === undefined) {
+    throw new TypeError("Temporal durations require one of years, months, weeks, or days");
+  }
+  return { days: signed(days, sign), months: signed(months, sign), weeks: signed(weeks, sign), years: signed(years, sign) };
+}
+/** The `largestUnit` of until/since `options` as a unit code. */
+function largestUnit<P>(options: P): number {
+  if (options === undefined) { return 0; }
+  const { largestUnit } = optionsObject(options);
+  switch (largestUnit) {
+    case undefined: case "auto": case "day": case "days": return 0;
+    case "week": case "weeks": return 1;
+    case "month": case "months": return 2;
+    case "year": case "years": return 3;
+  }
+  throw new RangeError("Temporal largestUnit must be a day, week, month or year unit");
+}
+/** The duration from `start` to `end` in units up to `unit`, a code of [largestUnit]. */
+function dateDuration(start: Temporal.PlainDate, end: Temporal.PlainDate, unit: number) {
+  const days = plain_date_epoch_days(end) - plain_date_epoch_days(start);
+  const sign = days < 0 ? -1 : days > 0 ? 1 : 0;
+  const calendar = unit >= 2;
+  return {
+    blank: days === 0,
+    days: calendar ? plain_date_until_part(start, end, unit, 3) : unit === 1 ? days % 7 + 0 : days,
+    months: calendar ? plain_date_until_part(start, end, unit, 1) : 0,
+    sign,
+    weeks: calendar || unit !== 1 ? 0 : Math.trunc(days / 7) + 0,
+    years: calendar ? plain_date_until_part(start, end, unit, 0) : 0,
+  };
+}
+function signed<V>(value: V, sign: number): number { return value === undefined ? 0 : sign * toNumber(value); }
+/** The `valueOf` of a Temporal prototype, which throws so that `<` and `+` do not compare. */
+function noValueOf(name: string): number {
+  throw new TypeError(`Do not use Temporal.${name}.prototype.valueOf; use Temporal.${name}.prototype.compare for comparison.`);
+}
+
+export function temporalNowInstant(): Temporal.Instant { return now_instant(); }
+export function temporalNowTimeZoneId(): string { return now_time_zone_id(); }
+export function temporalNowPlainDateISO<Z>(zone: Z): Temporal.PlainDate {
+  return zone === undefined ? now_plain_date() : now_plain_date_in_zone(zoneName(zone));
+}
+export function temporalNowPlainDateTimeISO<Z>(zone: Z): Temporal.PlainDateTime {
+  return zone === undefined ? now_plain_date_time() : now_plain_date_time_in_zone(zoneName(zone));
+}
+export function instantFrom<T>(item: T): Temporal.Instant {
+  if (instanceOf(item, "Temporal.Instant")) { return item; }
+  if (typeof item === "string") { return instant_from(item); }
+  throw new TypeError("Temporal.Instant.from expects an ISO string");
+}
+export function instantFromEpochMilliseconds<T>(ms: T): Temporal.Instant { return instant_from_ms(toNumber(ms)); }
+export function instantEpochMilliseconds(this: unknown): number { return instant_ms(instantThis(this)); }
+export function instantToString(this: unknown): string { return instant_string(instantThis(this)); }
+export function instantValueOf(this: unknown): number { return noValueOf("Instant"); }
+
+export function plainDateFrom<I, O>(item: I, options: O): Temporal.PlainDate {
+  const overflow = overflowOf(options);
+  if (instanceOf(item, "Temporal.PlainDate")) { return item; }
+  if (typeof item === "string") { return plain_date_from(item); }
+  const { day, month, year } = fieldsObject(item);
+  return plain_date_from_fields(requiredField(year), requiredField(month), requiredField(day), overflow);
+}
+export function plainDateCompare<A, B>(one: A, two: B): number {
+  const days = plain_date_epoch_days(plainDateFrom(one, undefined)) - plain_date_epoch_days(plainDateFrom(two, undefined));
+  return days < 0 ? -1 : days > 0 ? 1 : 0;
+}
+export function plainDateCalendarId(this: unknown): string { plainDateThis(this); return "iso8601"; }
+export function plainDateYear(this: unknown): number { return plain_date_part(plainDateThis(this), 0); }
+export function plainDateMonth(this: unknown): number { return plain_date_part(plainDateThis(this), 1); }
+export function plainDateDay(this: unknown): number { return plain_date_part(plainDateThis(this), 2); }
+export function plainDateDayOfWeek(this: unknown): number { return plain_date_part(plainDateThis(this), 9); }
+export function plainDateToString(this: unknown): string { return plain_date_string(plainDateThis(this)); }
+export function plainDateValueOf(this: unknown): number { return noValueOf("PlainDate"); }
+export function plainDateEquals<O>(this: unknown, other: O): boolean {
+  return plain_date_epoch_days(plainDateThis(this)) === plain_date_epoch_days(plainDateFrom(other, undefined));
+}
+export function plainDateUntil<O, P>(this: unknown, other: O, options: P) { return dateDuration(plainDateThis(this), plainDateFrom(other, undefined), largestUnit(options)); }
+export function plainDateSince<O, P>(this: unknown, other: O, options: P) { return dateDuration(plainDateFrom(other, undefined), plainDateThis(this), largestUnit(options)); }
+export function plainDateAdd<D, O>(this: unknown, duration: D, options: O): Temporal.PlainDate { return plainDateMove(plainDateThis(this), duration, options, 1); }
+export function plainDateSubtract<D, O>(this: unknown, duration: D, options: O): Temporal.PlainDate { return plainDateMove(plainDateThis(this), duration, options, -1); }
+function plainDateMove<D, O>(date: Temporal.PlainDate, duration: D, options: O, sign: number): Temporal.PlainDate {
+  const { days, months, weeks, years } = durationOf(duration, sign);
+  return plain_date_add_calendar(date, years, months, weeks, days, overflowOf(options));
+}
+
+export function plainDateTimeFrom<I, O>(item: I, options: O): Temporal.PlainDateTime {
+  const overflow = overflowOf(options);
+  if (instanceOf(item, "Temporal.PlainDateTime")) { return item; }
+  if (typeof item === "string") { return plain_date_time_from(item); }
+  const { day, hour, microsecond, millisecond, minute, month, nanosecond, second, year } = fieldsObject(item);
+  return plain_date_time_from_fields(requiredField(year), requiredField(month), requiredField(day), optionalField(hour), optionalField(minute),
+    optionalField(second), optionalField(millisecond), optionalField(microsecond), optionalField(nanosecond), overflow);
+}
+export function plainDateTimeCalendarId(this: unknown): string { plainDateTimeThis(this); return "iso8601"; }
+export function plainDateTimeYear(this: unknown): number { return plain_date_time_part(plainDateTimeThis(this), 0); }
+export function plainDateTimeMonth(this: unknown): number { return plain_date_time_part(plainDateTimeThis(this), 1); }
+export function plainDateTimeDay(this: unknown): number { return plain_date_time_part(plainDateTimeThis(this), 2); }
+export function plainDateTimeHour(this: unknown): number { return plain_date_time_part(plainDateTimeThis(this), 3); }
+export function plainDateTimeMinute(this: unknown): number { return plain_date_time_part(plainDateTimeThis(this), 4); }
+export function plainDateTimeSecond(this: unknown): number { return plain_date_time_part(plainDateTimeThis(this), 5); }
+export function plainDateTimeMillisecond(this: unknown): number { return plain_date_time_part(plainDateTimeThis(this), 6); }
+export function plainDateTimeMicrosecond(this: unknown): number { return plain_date_time_part(plainDateTimeThis(this), 7); }
+export function plainDateTimeNanosecond(this: unknown): number { return plain_date_time_part(plainDateTimeThis(this), 8); }
+export function plainDateTimeDayOfWeek(this: unknown): number { return plain_date_time_part(plainDateTimeThis(this), 9); }
+export function plainDateTimeToString(this: unknown): string { return plain_date_time_string(plainDateTimeThis(this)); }
+export function plainDateTimeValueOf(this: unknown): number { return noValueOf("PlainDateTime"); }
+export function plainDateTimeAdd<D, O>(this: unknown, duration: D, options: O): Temporal.PlainDateTime { return plainDateTimeMove(plainDateTimeThis(this), duration, options, 1); }
+export function plainDateTimeSubtract<D, O>(this: unknown, duration: D, options: O): Temporal.PlainDateTime { return plainDateTimeMove(plainDateTimeThis(this), duration, options, -1); }
+function plainDateTimeMove<D, O>(date: Temporal.PlainDateTime, duration: D, options: O, sign: number): Temporal.PlainDateTime {
+  const { days, months, weeks, years } = durationOf(duration, sign);
+  return plain_date_time_add_calendar(date, years, months, weeks, days, overflowOf(options));
 }

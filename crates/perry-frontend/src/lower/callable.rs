@@ -295,7 +295,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let value = match builtin.data().and_then(Constant::number) {
                 Some(number) => {
                     let number = self.number(ctx, number);
-                    self.box_json(ctx, number)
+                    self.box_json(ctx, number)?
                 }
                 None => absent,
             };
@@ -381,7 +381,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             for name in ["ArrayBuffer", "DataView", "Map", "Set"] {
                 let proto_name = self.string(ctx, name);
                 let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![proto_name]);
-                let tag = self.box_json(ctx, proto_name);
+                let tag = self.box_json(ctx, proto_name)?;
                 self.intrinsic_void(
                     ctx,
                     Intrinsic::JsonDefine,
@@ -408,7 +408,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![proto, iter_proto]);
                 if let (Some(sym), Some(tag)) = (sym_tag, tag) {
                     let tag = self.string(ctx, tag);
-                    let tag = self.box_json(ctx, tag);
+                    let tag = self.box_json(ctx, tag)?;
                     self.intrinsic_void(
                         ctx,
                         Intrinsic::JsonDefine,
@@ -462,7 +462,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let receiver = self.dynamic_operand(ctx, this)?;
         let packed = if let Expr::Array(items, _) = args {
             let values = self.dynamic_arguments(ctx, items)?;
-            self.packed_values(ctx, &values)
+            self.packed_values(ctx, &values)?
         } else {
             let list = self.dynamic_operand(ctx, args)?;
             self.argument_list(ctx, callee, list)?
@@ -495,7 +495,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let index = self.number(ctx, index);
         let read = ArrayGetOp::new(ctx, packed, index).to_diag(ctx)?;
         let item = self.emit_value(read, ctx);
-        Ok(self.box_json(ctx, item))
+        self.box_json(ctx, item)
     }
 
     fn iterator_result(&mut self, ctx: &mut Context, value: Value, done: Value) -> Result<Value> {
@@ -599,7 +599,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.runtime_demand_override = Some(demand[arm.target]);
                 let value = self.boxed_builtin(ctx, builtin, this, argc, packed);
                 self.runtime_demand_override = None;
-                let result = self.box_json(ctx, value?);
+                let result = self.box_json(ctx, value?)?;
                 self.emit(ReturnOp::new(ctx, vec![result]), ctx);
                 continue;
             }
@@ -685,7 +685,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let result = self.emit_signature_call(ctx, signature, values, None)?;
             if !self.terminated(ctx) {
                 let result = match result {
-                    Some(value) => self.box_json(ctx, value),
+                    Some(value) => self.box_json(ctx, value)?,
                     None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
                 };
                 let result = if let Some([_, _, _, executing, step]) = cells {

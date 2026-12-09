@@ -687,9 +687,11 @@ impl FunctionBuilder<'_, '_> {
         } else {
             intrinsic.without_error_views()
         };
+        // Arguments reach an intrinsic boxed already, where the frontend rejects a Temporal
+        // value ([super::json::dynamic_form]); this boxes the rest.
         for (index, value) in args.iter_mut().enumerate() {
-            if intrinsic.takes_json(index) {
-                *value = self.box_json(ctx, *value);
+            if intrinsic.takes_json(index) && !value.get_type(ctx).deref(ctx).is::<JsonType>() {
+                *value = self.emit_value(perry_mir::JsonBoxOp::new(ctx, *value), ctx);
             }
         }
         let op = self.emit(IntrinsicOp::new(ctx, intrinsic, args), ctx);

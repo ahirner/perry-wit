@@ -55,7 +55,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             // A primitive converts as it is, and a built-in object through its `toString`.
             // ToString reads another object's `toString` and `valueOf` as a dynamic value's
             // properties, so its function fields are boxed for generated code to call.
-            if let Some(target) = self.primitive_member(s.inst, ty, false)? {
+            if let Some(target) = self.primitive_member(s.inst, ty, "string")? {
                 self.record_site(s.inst, expr, SiteResolution::ReadMember(target));
             } else if self.may_invoke_to_primitive(ty) {
                 self.record_coercion(s.inst, object, ty, Ty::DYNAMIC);
@@ -350,8 +350,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let obj_ty = self.resolve_cell_read(s.inst, obj_ty);
-        if obj_ty == Ty::BOTTOM {
-            return Ok(Ty::BOTTOM);
+        if matches!(obj_ty, Ty::BOTTOM | Ty::NEVER) {
+            return Ok(obj_ty);
         }
         if let Expr::String(name) = index {
             let stripped = self.types.strip_nullish(obj_ty).0;
@@ -453,8 +453,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let key = hir_compat::MemberKey::Named(property, byte_offset);
         let mut obj_ty = self.eval_object(s, object, key)?;
-        if obj_ty == Ty::BOTTOM {
-            return Ok(Ty::BOTTOM);
+        // The read of a value that is not yet known, or that never exists, is alike.
+        if matches!(obj_ty, Ty::BOTTOM | Ty::NEVER) {
+            return Ok(obj_ty);
         }
         let (stripped, _) = self.types.strip_nullish(obj_ty);
         self.check_timer_member(stripped, byte_offset)?;

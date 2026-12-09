@@ -44,7 +44,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         s: &mut EvalState<'h>,
         pairs: impl Iterator<Item = (&'b str, &'h Expr)>,
     ) -> Result<Ty> {
-        let mut props = Vec::new();
+        let mut props: Vec<crate::engine::types::ObjectProp> = Vec::new();
         for (name, expr) in pairs {
             let ty = self.eval_expr(s, expr)?;
             self.invalidate_conservative_cell(ty);
@@ -63,7 +63,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else {
                 ty
             };
-            props.push(self.types.property(name, storage, false));
+            // A repeated key keeps its first position and takes the last value.
+            let property = self.types.property(name, storage, false);
+            match props.iter_mut().find(|p| p.name == property.name) {
+                Some(previous) => *previous = property,
+                None => props.push(property),
+            }
         }
         if props.iter().any(|p| p.ty == Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
@@ -497,10 +502,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
             }
             let arg_tys = self.eval_args(s, args)?;
-            if let Some(hir_compat::RuntimeCall::Typed) = hir_compat::runtime_call(callee, args) {
-                // Whether no argument is dynamic, as the instance's types decide it.
-                let known =
-                    (arg_tys.iter()).all(|ty| !self.types.alternatives(ty).contains(&Ty::DYNAMIC));
+            if let Some(hir_compat::RuntimeCall::Is(class)) = hir_compat::runtime_call(callee, args)
+            {
+                // Whether the instance's types prove the value an instance of the class.
+                let known = arg_tys
+                    .first()
+                    .is_some_and(|&ty| self.types.instance_test(self.ctx, ty, class) == Some(true));
                 self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                 return Ok(self.types.boolean_literal(known));
             }
