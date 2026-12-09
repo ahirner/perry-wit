@@ -622,8 +622,9 @@ fn wit_integer_results_preserve_intermediate_comparisons() -> Result<()> {
     Ok(())
 }
 
-/// A JSON value is a BigInt only when the program boxes or throws one; otherwise dynamic order
-/// and arithmetic link their variants without BigInt support.
+/// A JSON value is a BigInt only when the program boxes or throws one, which converting one to a
+/// string does not; otherwise dynamic order and arithmetic link their variants without BigInt
+/// support.
 #[test]
 fn dynamic_operators_link_bigint_support_when_a_json_value_can_be_one() -> Result<()> {
     for (setup, condition, bigint) in [
@@ -650,6 +651,11 @@ fn dynamic_operators_link_bigint_support_when_a_json_value_can_be_one() -> Resul
         (
             "const d: any = JSON.parse('\"10\"');",
             "d > 9 && d * 2 > 19 && d - x < 9",
+            false,
+        ),
+        (
+            "const b: bigint = 5n; const text = String(b); const d: any = JSON.parse('3');",
+            "text.length === 1 && d > 2",
             false,
         ),
     ] {

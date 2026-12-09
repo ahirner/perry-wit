@@ -85,6 +85,11 @@ declare function string_normalize(text: string, form: string): string;
 declare function string_split(text: string, separator: string): string[];
 declare function string_replace(text: string, search: string, replacement: string): string;
 declare function string_replace_all(text: string, search: string, replacement: string): string;
+declare function number_to_string(value: number): string;
+declare function number_to_string_radix(value: number, radix: number): string;
+declare function number_to_fixed(value: number, digits: number): string;
+declare function bigint_to_string(value: bigint, radix: number): string;
+declare function bigint_display(value: bigint): string;
 
 export function numberCall(...values: unknown[]): number { return values.length === 0 ? 0 : json_number_call(values[0]); }
 export function stringCall(...values: unknown[]): string { return values.length === 0 ? "" : String(values[0]); }
@@ -311,6 +316,38 @@ export function viewSetFloat64<O, V, L>(this: unknown, offset: O, value: V, litt
 }
 
 /** The date a `Date.prototype` method is called on. */
+/** The receiver of the `Number.prototype` method `name`. */
+function numberThis<T>(receiver: T, name: string): number {
+  if (typeof receiver === "number") { return receiver; }
+  throw new TypeError("Number.prototype." + name + " requires that 'this' be a Number");
+}
+
+/** The radix of a `toString` call: an integer from 2 to 36. */
+function radixOf<R>(radix: R): number {
+  const value = Math.trunc(toNumber(radix));
+  if (value >= 2 && value <= 36) { return value; }
+  throw new RangeError("toString() radix argument must be between 2 and 36");
+}
+
+export function numberToString<R>(this: unknown, radix: R): string {
+  const value = numberThis(this, "toString");
+  return radix === undefined ? number_to_string(value) : number_to_string_radix(value, radixOf(radix));
+}
+
+export function numberToFixed<D>(this: unknown, digits: D): string {
+  return number_to_fixed(numberThis(this, "toFixed"), toNumber(digits));
+}
+
+function bigintThis<T>(receiver: T): bigint {
+  if (typeof receiver === "bigint") { return receiver; }
+  throw new TypeError("BigInt.prototype.toString requires that 'this' be a BigInt");
+}
+
+export function bigintToString<R>(this: unknown, radix: R): string {
+  const value = bigintThis(this);
+  return radix === undefined ? bigint_display(value) : bigint_to_string(value, radixOf(radix));
+}
+
 function dateThis<T>(receiver: T): Date {
   return receiver instanceof Date ? receiver : json_date(receiver);
 }

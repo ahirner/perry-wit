@@ -7,7 +7,7 @@ use perry_mir::DatePart;
 
 mod intrinsic;
 use intrinsic::{
-    Argument::{Constant, Dynamic, Missing, Number, Text},
+    Argument::{Constant, Dynamic, Missing, Text},
     IntrinsicCall, Return,
 };
 
@@ -261,32 +261,6 @@ impl<'s> FunctionBuilder<'s, '_> {
     fn abort_controller(&mut self, ctx: &mut Context, controller: Value) -> Result<Option<Value>> {
         self.intrinsic_void(ctx, Intrinsic::AbortAbort, vec![controller]);
         Ok(None)
-    }
-
-    fn number_to_string(
-        &mut self,
-        ctx: &mut Context,
-        number: Value,
-        radix: Option<&'s Expr>,
-    ) -> Result<Option<Value>> {
-        if kind(ctx, number)? == Kind::BigInt {
-            let number = self.bigint_view(ctx, number);
-            if matches!(radix, None | Some(Expr::Undefined)) {
-                return Ok(self.call_intrinsic(ctx, Intrinsic::BigIntDisplay, vec![number]));
-            }
-            let radix = self.number_or(ctx, radix, 10.0)?;
-            return Ok(self.call_intrinsic(ctx, Intrinsic::BigIntToString, vec![number, radix]));
-        }
-        let number = self.arithmetic(ctx, number)?;
-        Ok(match radix {
-            None | Some(Expr::Undefined) => {
-                self.call_intrinsic(ctx, Intrinsic::NumberToString, vec![number])
-            }
-            Some(radix) => {
-                let radix = self.number_operand(ctx, radix)?;
-                self.call_intrinsic(ctx, Intrinsic::NumberToStringRadix, vec![number, radix])
-            }
-        })
     }
 
     fn plain_date_equals(

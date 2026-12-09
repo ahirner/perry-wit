@@ -65,6 +65,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Some("string") => perry_mir::StringType::get(ctx).into(),
             Some("number") => FP64Type::get(ctx).into(),
             Some("boolean") => IntegerType::get(ctx, 1, Signedness::Signless).into(),
+            Some("bigint") => return Ok(self.intrinsic(ctx, Intrinsic::JsonBigInt, vec![value])),
             _ => return Ok(value),
         };
         self.fit(ctx, value, target)

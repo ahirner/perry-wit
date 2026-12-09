@@ -18,16 +18,29 @@ pub(crate) use arithmetic::{
     std_bigint_pow, std_bigint_rem, std_bigint_sub, std_bigint_to_number,
 };
 
-/// `value` in decimal. Display needs no BigInt arithmetic, so it links none of num-bigint.
+/// `value` in decimal.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_bigint_display(value: &Integer) -> *mut u8 {
+    digits(value, 10)
+}
+
+/// `value` in the integer `radix` from 2 to 36 that `builtins.ts` checks.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_bigint_to_string(value: &Integer, radix: f64) -> *mut u8 {
+    digits(value, radix as u32)
+}
+
+/// `value` in `radix`, inlined so that decimal display divides by a constant. Dividing the
+/// limbs needs no BigInt arithmetic, so it links none of num-bigint.
+#[inline(always)]
+fn digits(value: &Integer, radix: u32) -> *mut u8 {
     let negative = value.negative != 0;
     if value.extra_len == 0 {
         let mut digits = [0; 66];
         return runtime::from_bytes(runtime::number::format_integer(
             value.magnitude,
             negative,
-            10,
+            radix,
             &mut digits,
         ));
     }
@@ -44,10 +57,15 @@ pub(crate) extern "C" fn std_bigint_display(value: &Integer) -> *mut u8 {
         let mut remainder = 0u64;
         for limb in quotient.iter_mut().take(len).rev() {
             let dividend = (remainder << 32) | u64::from(*limb);
-            *limb = (dividend / 10) as u32;
-            remainder = dividend % 10;
+            *limb = (dividend / u64::from(radix)) as u32;
+            remainder = dividend % u64::from(radix);
         }
-        digits.push(b'0' + remainder as u8);
+        let digit = remainder as u8;
+        digits.push(if digit < 10 {
+            b'0' + digit
+        } else {
+            b'a' - 10 + digit
+        });
         len = quotient
             .iter()
             .take(len)
@@ -260,16 +278,5 @@ mod arithmetic {
             panic!("BigInt conversion to f64 saturates");
         };
         number
-    }
-
-    #[unsafe(no_mangle)]
-    pub(crate) unsafe extern "C" fn std_bigint_to_string(
-        value: *const Integer,
-        radix: f64,
-    ) -> *mut u8 {
-        let Some(radix) = crate::number::checked_radix(radix) else {
-            return ptr::null_mut();
-        };
-        runtime::from_bytes(bigint(unsafe { &*value }).to_str_radix(radix).as_bytes())
     }
 }

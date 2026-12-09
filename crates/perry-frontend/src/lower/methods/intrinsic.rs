@@ -1,9 +1,7 @@
 //! Built-in methods whose arguments feed one intrinsic in source order.
 use super::super::*;
-use Argument::Number;
 
 pub(super) enum Argument {
-    Number(f64),
     Constant(f64),
     Dynamic,
     Missing,
@@ -82,7 +80,6 @@ impl Argument {
             (Argument::Dynamic | Argument::Missing, None) => {
                 builder.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])
             }
-            (Number(default), None) => builder.number(ctx, *default),
             (Argument::Text(description), None) => {
                 bail_diag!(codes::TYPE_MISMATCH, "{description} is required")
             }
@@ -93,36 +90,18 @@ impl Argument {
         })
     }
 
-    /// The argument from `value`, converted as the method converts the parameter: `undefined`
-    /// takes the default, another value ToNumber or ToString.
+    /// The argument from `value`, converted as the method converts the parameter: ToString
+    /// for text.
     fn convert(
         &self,
         builder: &mut FunctionBuilder<'_, '_>,
         ctx: &mut Context,
         value: Value,
     ) -> Result<Value> {
-        let absent =
-            |b: &mut FunctionBuilder<'_, '_>, ctx: &mut Context| -> Result<Option<Value>> {
-                let ty = value.get_type(ctx);
-                if !admits_undefined(ctx, ty) && kind(ctx, value)? != Kind::Json {
-                    return Ok(None);
-                }
-                b.is_undefined(ctx, value).map(Some)
-            };
         Ok(match self {
             Argument::Dynamic | Argument::Missing => builder.box_json(ctx, value),
             Argument::Constant(constant) => builder.number(ctx, *constant),
             Argument::Text(_) => builder.display(ctx, value)?,
-            Number(default) => match absent(builder, ctx)? {
-                None => builder.require_number(ctx, value)?,
-                Some(absent) => builder.choose(
-                    ctx,
-                    FP64Type::get(ctx).into(),
-                    absent,
-                    |b, ctx| Ok(b.number(ctx, *default)),
-                    |b, ctx| b.require_number(ctx, value),
-                )?,
-            },
         })
     }
 }

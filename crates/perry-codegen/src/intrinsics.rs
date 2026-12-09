@@ -97,8 +97,6 @@ impl FunctionLowering<'_, '_> {
                 Runtime::StdNumberToStringRadix,
                 vec![tag, payload, radix],
             );
-            let status = self.runtime(ctx, Runtime::Status, vec![]);
-            self.throw_status_if(ctx, status, status);
             self.define(ctx, op, value);
             return Ok(());
         }

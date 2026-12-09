@@ -11,6 +11,7 @@ impl Ty {
             (Ty::DYNAMIC, Some("string")) => Ty::STRING,
             (Ty::DYNAMIC, Some("number")) => Ty::NUMBER,
             (Ty::DYNAMIC, Some("boolean")) => Ty::BOOLEAN,
+            (Ty::DYNAMIC, Some("bigint")) => Ty::BIGINT,
             _ => self,
         }
     }

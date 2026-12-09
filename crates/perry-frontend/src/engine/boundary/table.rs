@@ -128,6 +128,8 @@ pub(crate) enum Home {
     ObjectPrototype,
     ArrayPrototype,
     StringPrototype,
+    NumberPrototype,
+    BigIntPrototype,
     FunctionPrototype,
     GeneratorPrototype,
     IteratorPrototype,
@@ -149,6 +151,8 @@ impl Home {
     /// from, nearest first.
     pub(crate) fn prototype(name: &str) -> &'static [Self] {
         match name {
+            "Number" => &[Self::NumberPrototype],
+            "BigInt" => &[Self::BigIntPrototype],
             "Date" => &[Self::DatePrototype],
             "Map" => &[Self::MapPrototype],
             "Set" => &[Self::SetPrototype],
@@ -203,6 +207,8 @@ impl Home {
             Self::ObjectPrototype => "Object.prototype",
             Self::ArrayPrototype => "Array.prototype",
             Self::StringPrototype => "String.prototype",
+            Self::NumberPrototype => "Number.prototype",
+            Self::BigIntPrototype => "BigInt.prototype",
             Self::FunctionPrototype => "Function.prototype",
             Self::GeneratorPrototype => "Generator.prototype",
             Self::IteratorPrototype => "%Iterator%.prototype",
@@ -488,6 +494,9 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     DataViewPrototype, Name("getUint32"), 1, false, Script("viewGetUint32");
     DataViewPrototype, Name("setUint32"), 2, false, Script("viewSetUint32");
     DataViewPrototype, Name("setFloat64"), 2, false, Script("viewSetFloat64");
+    NumberPrototype, Name("toString"), 1, false, Script("numberToString");
+    NumberPrototype, Name("toFixed"), 1, false, Script("numberToFixed");
+    BigIntPrototype, Name("toString"), 0, false, Script("bigintToString");
     DatePrototype, Name("toJSON"), 1, false, Script("dateToJSON");
     DatePrototype, Name("valueOf"), 0, false, Script("dateGetTime");
     DatePrototype, Name("getTime"), 0, false, Script("dateGetTime");

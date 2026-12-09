@@ -12,7 +12,7 @@ macro_rules! intrinsic_catalog {
                 PrintErr = "print_err" (String) -> (), Effectful, Conservative;
                 NumberToString = "number_to_string" (Numeric) -> (String), Pure, Atomic => NumberOnly;
                 NumberInspect = "number_inspect" (Number) -> (String), Pure, Atomic => NumberOnly;
-                NumberToStringRadix = "number_to_string_radix" (Numeric, Number) -> (String), Throws, Atomic => NumberOnly;
+                NumberToStringRadix = "number_to_string_radix" (Numeric, Number) -> (String), Pure, Atomic => NumberOnly;
                 MathSign = "math_sign" (Number) -> (Number), Pure, None;
                 MathFloor = "math_floor" (Number) -> (Number), Pure, None => Round;
                 MathCeil = "math_ceil" (Number) -> (Number), Pure, None => Round;
@@ -288,7 +288,7 @@ macro_rules! intrinsic_catalog {
                 StdBigintFromNumber = "std_bigint_from_number" [BigIntFromNumber = "bigint_from_number" (Number) -> (BigInt), Throws, Atomic;];
                 StdBigintNegate = "std_bigint_negate" [BigIntNegate = "bigint_negate" (BigInt) -> (BigInt), Pure, Atomic;];
                 StdBigintToNumber = "std_bigint_to_number" [BigIntToNumber = "bigint_to_number" (BigInt) -> (Number), Pure, None;];
-                StdBigintToString = "std_bigint_to_string" [BigIntToString = "bigint_to_string" (BigInt, Number) -> (String), Throws, Atomic;];
+                StdBigintToString = "std_bigint_to_string" [BigIntToString = "bigint_to_string" (BigInt, Number) -> (String), Pure, Atomic;];
                 StdBigintDisplay = "std_bigint_display" [BigIntDisplay = "bigint_display" (BigInt) -> (String), Pure, Atomic;];
                 BufferNew = "std_buffer_new" [BufferNew = "buffer_new" (Number) -> (ByteBuffer), Throws, Conservative;];
                 StdBufferLength = "std_buffer_length" [BufferLength = "buffer_length" (ByteBuffer) -> (Number), Effectful, None => UnsignedCount;];
@@ -358,6 +358,7 @@ macro_rules! intrinsic_catalog {
                 JsonIsInteger = "std_json_is_integer" [JsonIsInteger = "json_is_integer" (Json) -> (Bool), Pure, None;];
                 JsonOrder = "std_json_order" [JsonOrder = "json_order" (Json, Json) -> (Number), Throws, Conservative;];
                 JsonToBigInt = "std_json_to_bigint" [JsonToBigInt = "json_to_bigint" (Json) -> (BigInt), Throws, Conservative;];
+                JsonBigInt = "std_json_bigint" [JsonBigInt = "json_bigint" (Json) -> (BigInt), Pure, None;];
                 StdJsonStrictEqual = "std_json_strict_equal" [JsonStrictEqual = "json_strict_equal" (Json, Json) -> (Bool), Pure, None;];
                 JsonNewError = "std_json_new_error" [JsonNewError = "json_new_error" (Json, Json, String) -> (Json), Throws, Conservative;];
                 StdJsonToException = "std_json_to_exception" [JsonToException = "json_to_exception" (Json) -> (Exception), Throws, Conservative;];

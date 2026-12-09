@@ -7,7 +7,6 @@ use swc_ecma_utils::ExprFactory;
 pub(crate) enum Preservation {
     Upstream,
     Always,
-    Arguments,
     Options,
 }
 
@@ -16,7 +15,6 @@ impl Preservation {
         match self {
             Self::Upstream => false,
             Self::Always => true,
-            Self::Arguments => count > 0,
             Self::Options => count > 1,
         }
     }

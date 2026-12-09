@@ -53,9 +53,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         let receiver = self.types.strip_nullish(ty).0;
         let Some(class) = self.resolve_class_inst(s.inst, receiver, 0)? else {
             // ToString reads an object's `toString` and `valueOf` as a dynamic value's
-            // properties, so its function fields are boxed for generated code to call.
-            self.record_coercion(s.inst, object, ty, Ty::DYNAMIC);
+            // properties, so its function fields are boxed for generated code to call; a
+            // primitive converts as it is.
             if self.may_invoke_to_primitive(ty) {
+                self.record_coercion(s.inst, object, ty, Ty::DYNAMIC);
                 self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
             }
             return Ok(Ty::STRING);

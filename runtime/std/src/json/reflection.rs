@@ -7,7 +7,7 @@ use core::ptr::null_mut;
 use perry_rt_sys::static_text;
 use perry_rt_sys::{
     json::{function, keys, kind::*},
-    layout::{array, descriptor, exception::*},
+    layout::{descriptor, exception::*},
     number::Number,
 };
 
@@ -654,6 +654,15 @@ pub(crate) extern "C" fn std_json_is_integer(value: Json) -> bool {
         let n = n.as_f64();
         n.is_finite() && libm::trunc(n) == n
     })
+}
+
+/// The BigInt that `value`, which a `typeof` guard proves to be one, holds.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_bigint(value: Json) -> *const crate::integers::Integer {
+    let Some(integer) = bigint(value) else {
+        panic!("a value of typeof bigint holds a BigInt");
+    };
+    integer
 }
 
 #[unsafe(no_mangle)]

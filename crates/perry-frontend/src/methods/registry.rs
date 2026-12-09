@@ -130,12 +130,6 @@ macro_rules! method_catalog {
                 ExceptionStack "stack" Upstream Property [] => intrinsic(ExceptionStack), "takes no arguments";
                 ExceptionToString "toString" -> [String] Upstream Method [] => value(error_to_string()), "takes no arguments";
             }
-            Receiver::Value(Kind::Number | Kind::BigInt), "method" {
-                NumberToString "toString" -> [String] Arguments Method [radix:optional] => optional(number_to_string(radix)), "accepts at most one radix";
-            }
-            Receiver::Value(Kind::Number), "number" {
-                NumberToFixed "toFixed" -> [String] Always Method [args:rest] => intrinsic(NumberToFixed, args, [Number(0.0)], Value), "accepts method arguments";
-            }
             Receiver::Collection(_) | Receiver::Value(Kind::Array), "method" {
                 CollectionKeys "keys" Upstream Method [] => value(iterator_method(IteratorMethod::Keys)), "takes no arguments";
                 CollectionValues "values" Upstream Method [] => value(iterator_method(IteratorMethod::Values)), "takes no arguments";

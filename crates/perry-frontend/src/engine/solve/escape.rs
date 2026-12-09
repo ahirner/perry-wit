@@ -138,6 +138,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             TyKind::Array(_) | TyKind::Tuple(_) => Homes::of(&[Home::ArrayPrototype]),
             TyKind::String | TyKind::Literal(_) => Homes::of(&[Home::StringPrototype]),
+            TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 | TyKind::Integer(_) => {
+                Homes::of(&[Home::NumberPrototype])
+            }
+            TyKind::BigInt => Homes::of(&[Home::BigIntPrototype]),
             _ => Homes::default(),
         }
     }

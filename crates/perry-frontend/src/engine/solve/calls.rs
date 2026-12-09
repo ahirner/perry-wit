@@ -98,6 +98,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Option<TemplateId>> {
         let homes = match self.types.kind(receiver) {
             TyKind::String | TyKind::Literal(_) => &[Home::StringPrototype],
+            TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 | TyKind::Integer(_) => {
+                &[Home::NumberPrototype]
+            }
+            TyKind::BigInt => &[Home::BigIntPrototype],
             kind => kind
                 .nominal()
                 .map_or(&[][..], |(name, _)| Home::prototype(name.get(self.ctx))),

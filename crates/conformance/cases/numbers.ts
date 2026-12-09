@@ -71,6 +71,25 @@ for (const digits of [0.9, NaN, 100, 101, -1]) {
   try { console.log("to-fixed-digits", (1 / 3).toFixed(digits).length); }
   catch (error) { console.log("to-fixed-digits", error instanceof RangeError); }
 }
+{
+  // Dynamic numbers and bigints call the methods of their prototypes.
+  const holder: any = JSON.parse('{"n":1.5}');
+  holder.big = 255n;
+  holder.wide = -(2n ** 70n + 12345n);
+  const n: any = holder.n;
+  const big: any = holder.big;
+  const wide: any = holder.wide;
+  const key: string = ["toFixed", "x"][Number(n === 0)];
+  const typed = (x: any): string => typeof x === "bigint" ? (x * 2n).toString(16) : "number";
+  console.log("dynamic-number", n.toFixed(2), n[key](1), n.toString(2), n.toString(), big.toString(16), big.toString(),
+    typed(big), typed(n), Number.prototype.toString.call(7, 36), wide.toString(36), wide.toString(2), String(wide));
+  for (const radix of [1, 37, NaN, 36.9]) {
+    try { console.log("radix-range", (35).toString(radix), big.toString(radix)); }
+    catch (error) { console.log("radix-range", (error as Error).name, (error as Error).message); }
+  }
+  try { Number.prototype.toFixed.call(holder, 1); }
+  catch (error) { console.log("number-receiver", (error as Error).name, (error as Error).message); }
+}
 
 console.log("number-boolean", Number(true), Number(false), Number(true) + Number(false) * 2);
 

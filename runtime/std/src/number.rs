@@ -154,23 +154,16 @@ fn format_float_radix(abs: f64, neg: bool, radix: u32) -> *mut u8 {
     unsafe { out.into_string() }
 }
 
+/// `Number.prototype.toString` with the integer `radix` from 2 to 36 that `builtins.ts` checks.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_number_to_string_radix(tag: i32, bits: u64, radix: f64) -> *mut u8 {
-    checked_radix(radix).map_or_else(core::ptr::null_mut, |r| match number(tag, bits) {
+    let r = radix as u32;
+    match number(tag, bits) {
         Number::Float(value) if r != 10 && value.is_finite() && value != 0.0 => {
             format_float_radix(value.abs(), value < 0.0, r)
         }
         number => format_number(number, r),
-    })
-}
-
-pub(super) fn checked_radix(radix: f64) -> Option<u32> {
-    let r = perry_rt_sys::number::integer(radix);
-    if !(2..=36).contains(&r) {
-        perry_rt_sys::raise_static!(crate::runtime::RANGE_ERROR, "Invalid radix");
-        return None;
     }
-    Some(r as u32)
 }
 
 #[unsafe(no_mangle)]
