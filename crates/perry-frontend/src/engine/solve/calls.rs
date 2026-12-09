@@ -669,7 +669,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 if matches!(index, Expr::WellKnownSymbol("iterator"))
                     && let Some(template) =
-                        self.member_function(receiver, BuiltinKey::Symbol("iterator"), &[])?
+                        self.member_function(receiver, BuiltinKey::Symbol("iterator"))?
                 {
                     let inputs = self.call_argument_types(s, call.args)?;
                     return self.member_call(s.inst, call, template, Some(receiver), inputs);
