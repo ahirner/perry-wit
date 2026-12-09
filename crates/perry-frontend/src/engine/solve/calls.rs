@@ -138,12 +138,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let view = self.index.view(template);
         // An argument the call omits is undefined.
-        let mut inputs = view.accepted_inputs(inputs).to_vec();
+        let given = view.accepted_inputs(inputs);
+        let mut inputs = given.to_vec();
         if inputs.len() < view.fixed_params() {
             inputs.resize(view.fixed_params(), Ty::VOID);
         }
         let target = self.request_instance(
             InstanceReq::new(template, &inputs, Some(inst_id))
+                .given(given.len())
                 .receiver(receiver.map(|ty| Receiver::Object(self.types.widened(ty))))
                 .at(call.offset),
         )?;

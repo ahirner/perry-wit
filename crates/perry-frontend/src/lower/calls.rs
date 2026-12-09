@@ -277,7 +277,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     param.binding
                 };
                 let value = if param.is_undefined {
-                    self.emit_value(UndefinedOp::with_type(ctx, value.get_type(ctx)), ctx)
+                    self.absent_literal(ctx, false, Some(value.get_type(ctx)))?
                 } else {
                     value
                 };

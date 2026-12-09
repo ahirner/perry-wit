@@ -391,9 +391,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             view.accepted_inputs(arg_tys)
         };
         let type_args = self.eval_type_args(s.inst, type_args);
+        let variable = source.is_some_and(|c| c.args.plain().is_none());
+        // An argument a source call omits is undefined.
+        let mut padded = call_args.to_vec();
+        if source.is_some() && !variable && !is_promise_handle {
+            padded.resize(padded.len().max(view.fixed_params()), Ty::VOID);
+        }
         let target = self.request_instance(
-            InstanceReq::new(identity.template, call_args, Some(s.inst))
-                .variable_arity(source.is_some_and(|c| c.args.plain().is_none()))
+            InstanceReq::new(identity.template, &padded, Some(s.inst))
+                .given(call_args.len())
+                .variable_arity(variable)
                 .receiver(recv)
                 .owner(identity.capture_owner)
                 .type_args(&type_args)

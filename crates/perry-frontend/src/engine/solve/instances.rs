@@ -429,6 +429,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             call_byte_offset,
             caller,
             invocation,
+            given,
         } = req;
         let view = self.index.view(template);
         let receiver = if view.captures_this {
@@ -439,7 +440,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let argc = match view.argc {
             None => Ty::VOID,
             Some(_) if invocation == Invocation::VariableArity || invocation.boxed() => Ty::NUMBER,
-            Some(_) => self.types.number_literal(args.len() as f64),
+            Some(_) => self.types.number_literal(given as f64),
         };
         let index = self.index;
         // Switch parameters keep their literal arguments; dynamic parameters take their declared

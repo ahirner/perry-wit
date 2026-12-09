@@ -307,7 +307,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 self.write_loc(loc, Ty::OPEN);
                             }
                         } else if flags.is_explicit()
-                            && !flags.contains(LocalFlags::PARAM)
+                            && (!flags.contains(LocalFlags::PARAM)
+                                || flags.contains(LocalFlags::PARAM_ANNOTATED))
                             && [Ty::OPEN, Ty::DYNAMIC]
                                 .contains(&self.index.locals.rows[lidx].declared)
                         {
