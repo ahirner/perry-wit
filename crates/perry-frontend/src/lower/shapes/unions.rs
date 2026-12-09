@@ -73,6 +73,14 @@ impl Shapes<'_, Preparing<'_>> {
                 .integer_domain(ctx, self.decls, member)
                 .is_some_and(|domain| domain.deref(ctx).width() <= 32)
         });
+        if scalar
+            && members.iter().any(|&member| {
+                matches!(types.kind(member), TyKind::Array(_))
+                    || matches!(types.kind(member), TyKind::Cell { kind, .. } if kind.is_array())
+            })
+        {
+            return Ok(perry_mir::JsonType::get(ctx).into());
+        }
         if scalar {
             let mut cases = Vec::with_capacity(members.len());
             for member in members {

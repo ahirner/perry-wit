@@ -140,15 +140,13 @@ pub(crate) fn iterator_view(
 #[derive(Clone, Copy)]
 pub(crate) struct MethodResultArgs<'a> {
     pub(crate) receiver: Ty,
-    pub(crate) arg0: Option<Ty>,
     pub(crate) arg0_expr: Option<&'a Expr>,
     pub(crate) callback_result: Option<Ty>,
     pub(crate) sparse_arrays: bool,
 }
 impl<'a> MethodResultArgs<'a> {
-    pub(super) fn call(receiver: Ty, args: &'a [Expr], types: &[Ty], sparse_arrays: bool) -> Self {
+    pub(super) fn call(receiver: Ty, args: &'a [Expr], _types: &[Ty], sparse_arrays: bool) -> Self {
         Self {
-            arg0: types.first().copied(),
             arg0_expr: args.first(),
             sparse_arrays,
             ..Self::receiver_only(receiver)
@@ -158,7 +156,6 @@ impl<'a> MethodResultArgs<'a> {
     pub(crate) fn receiver_only(receiver: Ty) -> Self {
         Self {
             receiver,
-            arg0: None,
             arg0_expr: None,
             callback_result: None,
             sparse_arrays: false,
@@ -174,7 +171,6 @@ pub(crate) fn apply_method_result(
 ) -> Ty {
     let MethodResultArgs {
         receiver,
-        arg0,
         arg0_expr,
         callback_result,
         sparse_arrays,
@@ -192,61 +188,7 @@ pub(crate) fn apply_method_result(
             }
             _ => Ty::OPEN,
         },
-        MethodResult::FlatMapped => match callback_result {
-            Some(Ty::BOTTOM) => Ty::BOTTOM,
-            Some(ret) if !types.is_open(ret) => {
-                if matches!(types.kind(ret), TyKind::Array(_)) {
-                    ret
-                } else {
-                    types.array(ret)
-                }
-            }
-            _ => Ty::OPEN,
-        },
         MethodResult::Receiver => receiver,
-        MethodResult::Flat => {
-            let zero = matches!(arg0_expr, Some(Expr::Number(n)) if *n <= 0.0)
-                || matches!(arg0_expr, Some(Expr::Integer(n)) if *n <= 0);
-            let (stripped, _) = types.strip_nullish(receiver);
-            match types.kind(stripped) {
-                TyKind::Array(inner) if !zero => {
-                    let (def, states) = types.strip_nullish(inner);
-                    let elem = match types.kind(def) {
-                        TyKind::Array(e) => e,
-                        _ => def,
-                    };
-                    let with_states = types.with_absences(elem, states);
-                    types.array(with_states)
-                }
-                _ => stripped,
-            }
-        }
-        MethodResult::Element => {
-            let (stripped, _) = types.strip_nullish(receiver);
-            iterated_element(ctx, types, stripped)
-                .map_or(Ty::OPEN, |e| types.with_absences(e, Absence::Undefined))
-        }
-        MethodResult::Reduced => {
-            if callback_result == Some(Ty::BOTTOM) {
-                return Ty::BOTTOM;
-            }
-            if let Some(ret) = callback_result
-                && !types.is_open(ret)
-                && ret != Ty::VOID
-            {
-                return ret;
-            }
-            if let Some(init) = arg0
-                && !types.is_open(init)
-            {
-                return init;
-            }
-            let stripped = types.strip_nullish(receiver).0;
-            match types.kind(stripped) {
-                TyKind::Array(elem) => elem,
-                _ => Ty::OPEN,
-            }
-        }
         MethodResult::Signature(kinds) => signature_result(ctx, types, kinds),
         MethodResult::StreamReader => {
             let byob = arg0_expr.is_some_and(|arg| match arg {

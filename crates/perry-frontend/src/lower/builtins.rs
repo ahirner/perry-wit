@@ -3,7 +3,6 @@
 use super::*;
 use crate::engine::boundary::{BoxedBuiltin, Builtin};
 use crate::engine::solve::Runtime;
-use crate::lower::callable::Callback;
 use crate::lower::methods::Call;
 mod regex;
 
@@ -482,15 +481,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             BoxedBuiltin::CollectionIterator => {
                 iterator(self, ctx, receiver, "%CollectionIterator%", 4)
-            }
-            BoxedBuiltin::MapArray => {
-                let this = self.packed_argument(ctx, packed, 1.0)?;
-                self.transform_values(
-                    ctx,
-                    receiver,
-                    Callback::Dynamic(first, Some(this)),
-                    super::array_methods::Transform::Map,
-                )?
             }
             BoxedBuiltin::Resume(mode) => {
                 let table = self.weak_table(ctx, "generator_records")?;

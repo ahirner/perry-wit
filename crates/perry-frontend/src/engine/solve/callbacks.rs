@@ -224,7 +224,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Some(Ty::BOTTOM));
         }
         let (stripped, _) = self.types.strip_nullish(obj_ty);
-        let mut result_args = MethodResultArgs::receiver_only(raw_obj);
+        let result_args = MethodResultArgs::receiver_only(raw_obj);
         let replacement: Vec<_>;
         let mut callback = first_arg;
         let inputs: &[Ty] = if matches!(cb_kind, Cb::Collection) {
@@ -266,25 +266,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             callback = cb;
             &replacement
         } else {
-            let Some(elem) = builtins::iterated_element(self.ctx, self.types, stripped) else {
-                return Ok(None);
-            };
-            let input_array = if self.arrays.contains(self.types, raw_obj) {
-                raw_obj
-            } else {
-                stripped
-            };
-            result_args.sparse_arrays = self.hir.sparse_arrays;
-            if matches!(cb_kind, Cb::Fold) {
-                let acc = match second_arg {
-                    Some(init) => self.eval_expr(s, init)?,
-                    None => elem,
-                };
-                result_args.arg0 = Some(acc);
-                &Pair(Ty::NUMBER, elem).reducer_args(input_array, acc)
-            } else {
-                &Pair(Ty::NUMBER, elem).callback_args(input_array)
-            }
+            return Ok(None);
         };
         let result = self.eval_method_callback(
             s,

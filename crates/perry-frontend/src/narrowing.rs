@@ -37,6 +37,35 @@ pub(crate) fn path(expr: &Expr) -> Option<Path<'_>> {
     }
 }
 
+/// The first read in the true arm of `key in array` has no intervening call or write.
+pub(crate) fn present_element<'s>(
+    condition: &Expr,
+    body: &'s [perry_hir::ir::Stmt],
+) -> Option<&'s Expr> {
+    use perry_hir::ir::Stmt;
+    let Expr::In { property, object } = condition else {
+        return None;
+    };
+    let value = match body.first()? {
+        Stmt::Let {
+            init: Some(value), ..
+        }
+        | Stmt::Return(Some(value), _) => value,
+        _ => return None,
+    };
+    let Expr::IndexGet {
+        object: base,
+        index,
+        ..
+    } = value
+    else {
+        return None;
+    };
+    let same_local =
+        |a: &Expr, b: &Expr| matches!((a, b), (Expr::LocalGet(a), Expr::LocalGet(b)) if a == b);
+    (same_local(object, base) && same_local(property, index)).then_some(value)
+}
+
 /// A strict comparison of an access path with `undefined`: the path is defined in the arm
 /// where the condition evaluates to `defined_when`.
 #[derive(Debug)]

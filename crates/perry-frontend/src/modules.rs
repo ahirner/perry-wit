@@ -130,7 +130,11 @@ const BUILTINS: [(&str, &str); 5] = [
 /// functions where a dynamic value needs them ([crate::engine::solve::Runtime]).
 const RUNTIME: (&str, &str) = (
     "perry:runtime",
-    concat!(include_str!("runtime.ts"), include_str!("builtins.ts")),
+    concat!(
+        include_str!("runtime.ts"),
+        include_str!("builtins.ts"),
+        include_str!("builtins/array.ts")
+    ),
 );
 
 /// The name of the runtime module's function `name` in the flattened program.

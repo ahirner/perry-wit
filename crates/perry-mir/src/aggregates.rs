@@ -323,6 +323,10 @@ fn inline_call(
                 .filter(|&op| {
                     crate::intrinsics::may_throw(ctx, op)
                         && Operation::get_op::<crate::exceptions::RaiseOp>(op, ctx).is_none()
+                        && !op
+                            .deref(ctx)
+                            .get_next()
+                            .is_some_and(|next| Operation::get_op::<CaughtOp>(next, ctx).is_some())
                 })
                 .collect();
             for op in throwing {

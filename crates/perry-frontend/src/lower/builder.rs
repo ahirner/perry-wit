@@ -552,16 +552,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
-    pub(super) fn array_receiver(&mut self, ctx: &mut Context, array: Value) -> Result<Value> {
-        let array = self.defined(ctx, array)?;
-        if array.get_type(ctx).deref(ctx).is::<JsonType>() {
-            let target = ArrayType::get(ctx, JsonType::get(ctx).into()).into();
-            return self.fit(ctx, array, target);
-        }
-        self.array_element(ctx, array)?;
-        Ok(array)
-    }
-
     pub(super) fn array_element(&self, ctx: &Context, array: Value) -> Result<TypeHandle> {
         Ok(
             TypedHandle::<ArrayType>::from_handle(array.get_type(ctx), ctx)

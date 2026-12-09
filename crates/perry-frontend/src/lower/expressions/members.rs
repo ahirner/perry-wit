@@ -258,6 +258,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 hir_compat::MemberKey::Named(name, offset) => {
                     self.property_of_value(ctx, object, value, name, offset)
                 }
+                hir_compat::MemberKey::Computed(Expr::String(name), offset)
+                    if name == "length" && kind(ctx, value)? == Kind::Array =>
+                {
+                    self.property_of_value(ctx, object, value, name, offset)
+                }
                 hir_compat::MemberKey::Computed(index, _) => self.index_get(ctx, value, index),
             }
             .map(Some)

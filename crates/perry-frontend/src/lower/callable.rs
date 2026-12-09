@@ -13,22 +13,6 @@ pub(in crate::lower) enum Callback<'s> {
     Function(&'s Signature<'s>, Option<Value>),
 }
 
-impl Callback<'_> {
-    pub(super) fn first_parameter(self) -> Option<TypeHandle> {
-        match self {
-            Self::Dynamic(..) => None,
-            Self::Function(signature, bound) => {
-                let prefix = usize::from(bound.is_some());
-                signature
-                    .params
-                    .get(prefix)
-                    .filter(|p| p.position == prefix)
-                    .map(|p| p.base.carrier)
-            }
-        }
-    }
-}
-
 impl ValueCoercion {
     pub(super) fn emit<'s, 'm>(
         self,

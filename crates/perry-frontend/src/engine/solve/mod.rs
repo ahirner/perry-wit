@@ -187,6 +187,7 @@ struct EvalState<'h> {
     /// The latest element read whose type omits the `undefined` that a read past the end
     /// yields, so an enclosing `typeof` keeps that tag possible.
     absent_element: Option<&'h Expr>,
+    present_element: Option<&'h Expr>,
 }
 
 impl EvalState<'_> {
@@ -200,6 +201,7 @@ impl EvalState<'_> {
             local_changed: false,
             current_span: None,
             absent_element: None,
+            present_element: None,
         }
     }
 }

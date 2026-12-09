@@ -4,7 +4,6 @@
 pub(crate) enum BoxedBuiltin {
     Call,
     Apply,
-    MapArray,
     Resume(u8),
     ArrayIterator(u32),
     BytesIterator(u32),
@@ -658,9 +657,20 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     ObjectConstructor, Name("fromEntries"), 1, false, Script("fromEntries");
     ObjectConstructor, Name("values"), 1, false, Script("values");
     ObjectConstructor, Name("groupBy"), 2, false, Script("groupBy");
-    ArrayPrototype, Name("map"), 1, false, BoxedBuiltin::MapArray;
+    ArrayPrototype, Name("reduce"), 1, false, Script("arrayReduce");
+    ArrayPrototype, Name("reduceRight"), 1, false, Script("arrayReduceRight");
+    ArrayPrototype, Name("flat"), 0, false, Script("arrayFlat");
+    ArrayPrototype, Name("with"), 2, false, Script("arrayWith");
+    ArrayPrototype, Name("pop"), 0, false, Script("arrayPop");
+    ArrayPrototype, Name("shift"), 0, false, Script("arrayShift");
+    ArrayPrototype, Name("splice"), 2, false, Script("arraySplice");
+    ArrayPrototype, Name("map"), 1, false, Script("arrayMap");
+    ArrayPrototype, Name("filter"), 1, false, Script("arrayFilter");
+    ArrayPrototype, Name("flatMap"), 1, false, Script("arrayFlatMap");
     ArrayPrototype, Name("push"), 1, false, Script("arrayPush");
     ArrayPrototype, Name("join"), 1, false, Script("arrayJoin");
+    ArrayPrototype, Name("concat"), 1, false, Script("arrayConcat");
+    ArrayPrototype, Name("slice"), 2, false, Script("arraySlice");
     ArrayPrototype, Name("at"), 1, false, Script("arrayAt");
     ArrayPrototype, Name("reverse"), 0, false, Script("arrayReverse");
     ArrayPrototype, Name("toReversed"), 0, false, Script("arrayToReversed");

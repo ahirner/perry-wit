@@ -822,7 +822,7 @@ impl TypeTable {
         type_params: &impl Fn(shapes::TypeName) -> Option<usize>,
         bindings: &mut [Ty],
     ) {
-        if matches!(actual, Ty::BOTTOM | Ty::OPEN | Ty::NEVER) {
+        if actual == Ty::OPEN {
             return;
         }
         let pair = (self.kind(pattern), self.kind(actual));

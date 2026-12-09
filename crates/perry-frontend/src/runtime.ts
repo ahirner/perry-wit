@@ -120,7 +120,7 @@ function toNumber<T>(value: T): number {
 /** LengthOfArrayLike of `value`: its `length` as an integer, 0 if not positive. */
 function lengthOf<T>(value: T): number {
   const length = Math.trunc(toNumber(value.length));
-  return length > 0 ? length : 0;
+  return length > 0 ? Math.min(length, 9007199254740991) : 0;
 }
 
 /** Open an iterator by calling `method` on `source` and snapshotting its `next`. */

@@ -68,11 +68,6 @@ impl<T: Copy> Yield<T> {
         let [value, key] = self.indexed_args();
         [value, key, receiver]
     }
-
-    pub(crate) fn reducer_args(self, receiver: T, accumulator: T) -> [T; 4] {
-        let [value, key, receiver] = self.callback_args(receiver);
-        [accumulator, value, key, receiver]
-    }
 }
 
 impl<T: Copy + PartialEq> Yield<T> {

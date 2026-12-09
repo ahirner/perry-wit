@@ -22,20 +22,8 @@ macro_rules! method_catalog {
                 RegexInput "input" Upstream Property [] => intrinsic(RegexInput), "takes no arguments";
                 RegexIndex "index" Upstream Property [] => intrinsic(RegexIndex), "takes no arguments";
                 ArrayPush "push" -> [Number] Always Method [args:rest] => value(push_values(args)), "accepts values";
-                ArrayConcat "concat" -> Receiver Always Method [args:rest] => value(concat_values(args)), "accepts values";
-                ArrayMap "map" -> Mapped Upstream Method callback(Elements) [callback] => value(array_transform(callback, Transform::Map)), "requires one static callback";
-                ArrayFilter "filter" -> Receiver Upstream Method callback(Elements) [callback] => value(array_transform(callback, Transform::Filter)), "requires one static callback";
-                ArrayFlatMap "flatMap" -> FlatMapped Upstream Method callback(Elements) [callback] => value(array_transform(callback, Transform::FlatMap)), "requires one static callback";
-                ArrayReduce "reduce" -> Reduced Always Method callback(Fold) [callback, initial:optional] => value(array_reduce(callback, initial, Direction::Forward)), "requires a callback and optional initial value";
-                ArrayReduceRight "reduceRight" -> Reduced Always Method callback(Fold) [callback, initial:optional] => value(array_reduce(callback, initial, Direction::Reverse)), "requires a callback and optional initial value";
                 ArrayJoin "join" -> [String] Always Method [separator:optional] => value(array_join(separator)), "accepts at most one separator";
                 ArrayToString "toString" -> [String] Always Method [] => value(array_join(None)), "takes no arguments";
-                ArraySplice "splice" -> Receiver Always Method [args:rest] => value(array_splice(args)), "accepts bounds and replacement values";
-                ArraySlice "slice" -> Receiver Always Method [start:optional, end:optional] => value(array_slice(start, end)), "accepts at most two bounds";
-                ArrayFlat "flat" -> Flat Always Method [depth:optional] => value(array_flat(depth)), "accepts at most one depth argument";
-                ArrayPop "pop" -> Element Always Method [] => value(array_take(false)), "takes no arguments";
-                ArrayShift "shift" -> Element Always Method [] => value(array_take(true)), "takes no arguments";
-                ArrayWith "with" -> Receiver Always Method [index, value] => value(array_with(index, value)), "requires index and value arguments";
             }
             Receiver::Collection($crate::source::CollectionKind::Map), "Map" {
                 MapGet "get" -> Lookup Upstream Method [key] => value(map_get(key)), "requires one key argument";

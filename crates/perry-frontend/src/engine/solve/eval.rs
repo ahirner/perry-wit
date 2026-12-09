@@ -32,7 +32,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 B::Apply => {
                     self.demand_runtime(inst_id, Runtime::ArgumentList)?;
                 }
-                B::StringIterator | B::MapArray => {
+                B::StringIterator => {
                     self.demand_guest_runtime(inst_id, Runtime::ToPrimitive)?;
                 }
                 _ => {}
@@ -690,7 +690,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 let branch = s.guards.branch();
                 s.guards.condition(condition, true);
+                let previous = s.present_element;
+                s.present_element = crate::narrowing::present_element(condition, then_branch);
                 let then_flow = self.eval_stmts(s, then_branch)?;
+                s.present_element = previous;
                 let then_arm = s.guards.other_arm(branch);
                 s.guards.condition(condition, false);
                 let else_flow = self.eval_stmts(s, otherwise)?;

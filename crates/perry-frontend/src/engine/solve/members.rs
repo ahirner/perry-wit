@@ -188,13 +188,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(ty);
         }
         let base = shapes::TypeName::new(self.ctx, constructor.kind.name().into());
-        if input == Some(Ty::BOTTOM) {
-            return Ok(Ty::BOTTOM);
-        }
         let source = input.map(|ty| {
             let present = self.types.strip_nullish(ty).0;
             self.resolve_cell_read(s.inst, present)
         });
+        if source == Some(Ty::BOTTOM) {
+            return Ok(Ty::BOTTOM);
+        }
         let mut parameters = [Ty::DYNAMIC; 2];
         if let Some(source) = source {
             if is_map {
@@ -250,7 +250,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 members.iter().any(|&m| self.boxed_members(m))
                     || members.iter().any(|&m| self.type_may_be_array(m))
                         && members.iter().any(|&m| {
-                            matches!(self.types.kind(m), TyKind::String | TyKind::Literal(_))
+                            matches!(
+                                self.types.widened(m),
+                                Ty::STRING | Ty::NUMBER | Ty::INT32 | Ty::BIGINT | Ty::BOOLEAN
+                            )
                         })
                     || members.iter().all(|&m| {
                         matches!(
@@ -358,13 +361,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         byte_offset: u32,
     ) -> Result<Ty> {
         let (obj_def, _) = self.types.strip_nullish(obj_ty);
+        if idx_ty == Ty::BOTTOM {
+            return Ok(Ty::BOTTOM);
+        }
         // A key converts with ToPropertyKey, which can call its methods.
         self.convert_to_primitive(s.inst, idx_ty)?;
         if let TyKind::Cell { loc, kind } = self.types.kind(obj_def) {
             if kind == CellKind::Dict && self.dict_reads.insert(loc.index()) {
                 self.facts.mark(Fact::Storage(loc));
             }
-            if idx_ty != Ty::BOTTOM && !kind.accepts_index(self.types.widened(idx_ty)) {
+            if !kind.is_array() && !kind.accepts_index(self.types.widened(idx_ty)) {
                 self.write_loc(loc, Ty::OPEN);
             }
         }
@@ -380,7 +386,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let receiver = self.types.strip_nullish(obj_ty).0;
-        if idx_ty == Ty::SYMBOL
+        let named_array_key = matches!(self.types.kind(receiver), TyKind::Array(_))
+            && matches!(self.types.kind(idx_ty), TyKind::Literal(_) | TyKind::String);
+        if named_array_key
+            || idx_ty == Ty::SYMBOL
             || matches!(index, Expr::WellKnownSymbol(_))
             || (receiver == self.types.named(self.ctx, "Uint8Array") && !self.is_index(idx_ty))
         {
@@ -416,6 +425,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
         }
+        if let TyKind::Array(element) = self.types.kind(receiver)
+            && self.is_index(idx_ty)
+            && s.present_element
+                .is_some_and(|read| std::ptr::eq(read, site))
+        {
+            return Ok(element);
+        }
         let position = self.index.expressions.tuple_position(index);
         if position.is_none() || !matches!(self.types.kind(receiver), TyKind::Tuple(_)) {
             s.absent_element = Some(site);
@@ -429,7 +445,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::DYNAMIC);
         }
         let result = builtins::index_type(self.ctx, self.decls, self.types, obj_ty, position)
-            .unwrap_or(Ty::OPEN);
+            .unwrap_or_else(|| {
+                if self.boxed_members(receiver) {
+                    Ty::DYNAMIC
+                } else {
+                    Ty::OPEN
+                }
+            });
         let result = match position {
             Some(_) => result,
             None => self.element_read(s.inst, receiver, result),

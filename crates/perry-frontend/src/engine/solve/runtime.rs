@@ -401,7 +401,6 @@ impl<'h> Solver<'h, '_> {
                 | WeakSet
                 | WeakAdd
                 | ArrayPush
-                | ArrayConcat
                 | MapGet
                 | MapSet
                 | MapHas

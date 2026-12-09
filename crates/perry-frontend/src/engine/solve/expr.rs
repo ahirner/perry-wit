@@ -1,6 +1,6 @@
 //! Expression, property, collection-constructor, and object-spread evaluation.
 use super::*;
-use crate::methods::{Method, MethodResult};
+use crate::methods::Method;
 use crate::source::constructors;
 
 impl<'h, 'a> Solver<'h, 'a> {
@@ -828,14 +828,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_expr(s, offset)?;
                 self.eval_expr(s, size)?;
                 Ok(ty)
-            }
-            Expr::ArrayShift(id) => {
-                let arr = self.eval_local_get(s, *id, None)?;
-                Ok(self.method_result(
-                    s.inst,
-                    MethodResult::Element,
-                    MethodResultArgs::receiver_only(arr),
-                ))
             }
             Expr::TypeOf(operand) => self.eval_typeof(s, expr, operand),
             Expr::ArrayIsArray(value) => self.eval_brand_test(s, expr, value, "Array"),

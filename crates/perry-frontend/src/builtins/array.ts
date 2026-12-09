@@ -1,0 +1,399 @@
+export function arrayPush(this: unknown, ...items: unknown[]): number { return json_array_push(this, items); }
+export function arrayJoin(this: unknown, separator: unknown): string { return json_array_join(this, separator); }
+export function arrayToString(this: unknown): string { return instanceOf(this, "Uint8Array") ? bytes_join(this, ",") : json_array_join(this, undefined); }
+/** The receiver of the `Array.prototype` method `name`, which ToObject rejects when absent. */
+function objectThis<T>(receiver: T, name: string) {
+  if (receiver === undefined || receiver === null) {
+    throw new TypeError("Array.prototype." + name + " called on null or undefined");
+  }
+  return typeof receiver === "object" || typeof receiver === "function" ? receiver : json_to_object(receiver);
+}
+/** ToIntegerOrInfinity of `value`. */
+function integerOf<T>(value: T): number {
+  const number = Math.trunc(toNumber(value));
+  return number === number ? number + 0 : 0;
+}
+/** Where a search from the relative index `from` starts in a list of `length` values. */
+function searchStart<F>(from: F, length: number): number {
+  const index = integerOf(from);
+  return index < 0 ? Math.max(length + index, 0) : index;
+}
+function sliceBound<V>(value: V, length: number): number {
+  return Math.min(searchStart(value, length), length);
+}
+export function arraySlice<S, E>(this: unknown, start: S, end: E) {
+  const array = objectThis(this, "slice");
+  const length = lengthOf(array);
+  const from = sliceBound(start, length);
+  const until = end === undefined ? length : sliceBound(end, length);
+  const result = [];
+  let count = 0;
+  for (let i = from; i < until; i++) {
+    if (i in array) {
+      const value = array[i];
+      result[count] = value;
+    }
+    count++;
+  }
+  result.length = count;
+  return result;
+}
+function concatSpread<R, A>(result: R, array: A, count: number): number {
+  const length = lengthOf(array);
+  if (count + length > 9007199254740991) { throw new TypeError("Invalid array length"); }
+  for (let i = 0; i < length; i++) {
+    if (i in array) {
+      const element = array[i];
+      result[count] = element;
+    }
+    count++;
+  }
+  return count;
+}
+function concatItem<R, V>(result: R, value: V, count: number): number {
+  if (Array.isArray(value)) {
+    const spread = value[Symbol.isConcatSpreadable];
+    if (spread === undefined || spread) { return concatSpread(result, value, count); }
+  } else if (isObject(value)) {
+    const object: unknown = value;
+    if (object[Symbol.isConcatSpreadable]) { return concatSpread(result, object, count); }
+  }
+  if (count >= 9007199254740991) { throw new TypeError("Invalid array length"); }
+  result[count] = value;
+  return count + 1;
+}
+export function arrayConcat<V>(this: unknown, ...items: V[]) {
+  const result = [];
+  let count = concatItem(result, objectThis(this, "concat"), 0);
+  for (let i = 0; i < items.length; i++) { count = concatItem(result, items[i], count); }
+  result.length = count;
+  return result;
+}
+export function arrayAt<I>(this: unknown, index: I) {
+  const array = objectThis(this, "at");
+  const length = lengthOf(array);
+  const relative = integerOf(index);
+  const position = relative < 0 ? length + relative : relative;
+  return position < 0 || position >= length ? undefined : array[position];
+}
+export function arrayReverse(this: unknown) {
+  const array = objectThis(this, "reverse");
+  const length = lengthOf(array);
+  for (let lower = 0; lower < Math.floor(length / 2); lower++) {
+    const upper = length - lower - 1;
+    const present = lower in array;
+    const left = present ? array[lower] : undefined;
+    if (upper in array) {
+      array[lower] = array[upper];
+      if (present) { array[upper] = left; } else { delete array[upper]; }
+    } else if (present) {
+      delete array[lower];
+      array[upper] = left;
+    }
+  }
+  return array;
+}
+export function arrayToReversed(this: unknown) {
+  const array = objectThis(this, "toReversed");
+  const result = [];
+  for (let i = lengthOf(array) - 1; i >= 0; i--) { result.push(array[i]); }
+  return result;
+}
+export function arrayIndexOf<V, F>(this: unknown, search: V, from: F): number {
+  const array = objectThis(this, "indexOf");
+  const length = lengthOf(array);
+  for (let i = length === 0 ? 0 : searchStart(from, length); i < length; i++) {
+    if (i in array && array[i] === search) { return i; }
+  }
+  return -1;
+}
+export function arrayLastIndexOf<V, F>(this: unknown, search: V, from: F): number {
+  const array = objectThis(this, "lastIndexOf");
+  const length = lengthOf(array);
+  if (length === 0) { return -1; }
+  const index = arguments.length > 1 ? integerOf(from) : length - 1;
+  for (let i = index < 0 ? length + index : Math.min(index, length - 1); i >= 0; i--) {
+    if (i in array && array[i] === search) { return i; }
+  }
+  return -1;
+}
+export function arrayIncludes<V, F>(this: unknown, search: V, from: F): boolean {
+  const array = objectThis(this, "includes");
+  const length = lengthOf(array);
+  for (let i = length === 0 ? 0 : searchStart(from, length); i < length; i++) {
+    const value = array[i];
+    if (value === search || (value !== value && search !== search)) { return true; }
+  }
+  return false;
+}
+/** The `callback` of an `Array.prototype` method, which must be a function. */
+function callable<F>(callback: F): F {
+  if (typeof callback !== "function") { throw notFunction(callback); }
+  return callback;
+}
+function sortedElements<A, F>(array: A, compare: F, length: number, readHoles: boolean) {
+  const values = [];
+  for (let i = 0; i < length; i++) {
+    if (readHoles || i in array) { values.push(array[i]); }
+  }
+  for (let i = 1; i < values.length; i++) {
+    const value = values[i];
+    let j = i;
+    while (j > 0) {
+      const previous = values[j - 1];
+      if (value === undefined || (previous !== undefined && !(typeof compare === "function"
+        ? toNumber(compare(previous, value)) > 0
+        : text(previous, []) > text(value, [])))) { break; }
+      values[j] = previous;
+      j--;
+    }
+    values[j] = value;
+  }
+  return values;
+}
+function sortReceiver<A, F>(receiver: A, compare: F, name: string) {
+  if (typeof compare !== "function" && compare !== undefined) {
+    throw new TypeError("The comparison function must be either a function or undefined: " + shown(compare));
+  }
+  return objectThis(receiver, name);
+}
+export function arraySort<F>(this: unknown, compare: F) {
+  const array = sortReceiver(this, compare, "sort");
+  const length = lengthOf(array);
+  const values = sortedElements(array, compare, length, false);
+  let i = 0;
+  for (; i < values.length; i++) { array[i] = values[i]; }
+  for (; i < length; i++) { delete array[i]; }
+  return array;
+}
+export function arrayToSorted<F>(this: unknown, compare: F) {
+  const array = sortReceiver(this, compare, "toSorted");
+  return sortedElements(array, compare, lengthOf(array), true);
+}
+export function arrayFind<F, S>(this: unknown, predicate: F, self: S) {
+  const array = objectThis(this, "find");
+  const length = lengthOf(array);
+  const test = callable(predicate);
+  for (let i = 0; i < length; i++) {
+    const value = array[i];
+    if (Reflect.apply(test, self, [value, i, array])) { return value; }
+  }
+  return undefined;
+}
+export function arrayFindLast<F, S>(this: unknown, predicate: F, self: S) {
+  const array = objectThis(this, "findLast");
+  const length = lengthOf(array);
+  const test = callable(predicate);
+  for (let i = length - 1; i >= 0; i--) {
+    const value = array[i];
+    if (Reflect.apply(test, self, [value, i, array])) { return value; }
+  }
+  return undefined;
+}
+export function arrayFindIndex<F, S>(this: unknown, predicate: F, self: S): number {
+  const array = objectThis(this, "findIndex");
+  const length = lengthOf(array);
+  const test = callable(predicate);
+  for (let i = 0; i < length; i++) {
+    if (Reflect.apply(test, self, [array[i], i, array])) { return i; }
+  }
+  return -1;
+}
+export function arrayFindLastIndex<F, S>(this: unknown, predicate: F, self: S): number {
+  const array = objectThis(this, "findLastIndex");
+  const length = lengthOf(array);
+  const test = callable(predicate);
+  for (let i = length - 1; i >= 0; i--) {
+    if (Reflect.apply(test, self, [array[i], i, array])) { return i; }
+  }
+  return -1;
+}
+export function arrayMap<F, S>(this: unknown, callback: F, self: S) {
+  const array = objectThis(this, "map");
+  const length = lengthOf(array);
+  const visit = callable(callback);
+  const result = [];
+  result.length = length;
+  for (let i = 0; i < length; i++) {
+    if (i in array) {
+      const value = array[i];
+      result[i] = Reflect.apply(visit, self, [value, i, array]);
+    }
+  }
+  return result;
+}
+export function arrayFilter<F, S>(this: unknown, callback: F, self: S) {
+  const array = objectThis(this, "filter");
+  const length = lengthOf(array);
+  const visit = callable(callback);
+  const result = [];
+  for (let i = 0; i < length; i++) {
+    if (i in array) {
+      const value = array[i];
+      if (Reflect.apply(visit, self, [value, i, array])) { result.push(value); }
+    }
+  }
+  return result;
+}
+export function arrayFlatMap<F, S>(this: unknown, callback: F, self: S) {
+  const array = objectThis(this, "flatMap");
+  const length = lengthOf(array);
+  const visit = callable(callback);
+  const result = [];
+  for (let i = 0; i < length; i++) {
+    if (i in array) {
+      const value = Reflect.apply(visit, self, [array[i], i, array]);
+      if (Array.isArray(value)) {
+        const count = value.length;
+        for (let j = 0; j < count; j++) {
+          if (j in value) { result.push(value[j]); }
+        }
+      } else {
+        result.push(value);
+      }
+    }
+  }
+  return result;
+}
+export function arrayForEach<F, S>(this: unknown, callback: F, self: S): void {
+  const array = objectThis(this, "forEach");
+  const length = lengthOf(array);
+  const visit = callable(callback);
+  for (let i = 0; i < length; i++) {
+    if (i in array) { Reflect.apply(visit, self, [array[i], i, array]); }
+  }
+}
+export function arraySome<F, S>(this: unknown, predicate: F, self: S): boolean {
+  const array = objectThis(this, "some");
+  const length = lengthOf(array);
+  const test = callable(predicate);
+  for (let i = 0; i < length; i++) {
+    if (i in array && Reflect.apply(test, self, [array[i], i, array])) { return true; }
+  }
+  return false;
+}
+export function arrayEvery<F, S>(this: unknown, predicate: F, self: S): boolean {
+  return everyElement(objectThis(this, "every"), predicate, self);
+}
+export function bytesEvery<F, S>(this: unknown, predicate: F, self: S): boolean {
+  return everyElement(bytesThis(this), predicate, self);
+}
+function everyElement<A, F, S>(array: A, predicate: F, self: S): boolean {
+  const length = lengthOf(array);
+  const test = callable(predicate);
+  for (let i = 0; i < length; i++) {
+    if (i in array && !Reflect.apply(test, self, [array[i], i, array])) { return false; }
+  }
+  return true;
+}
+export function arrayIteratorNext(this: unknown): unknown { const source = json_iter_begin(this); return arrayIterValue(source, json_iter_advance(this, arrayIterLength(source))); }
+
+function foldFrom<A, F, V>(array: A, visit: F, accumulator: V, index: number, step: number, length: number) {
+  for (; index >= 0 && index < length; index += step) {
+    if (index in array) {
+      const value = array[index];
+      accumulator = visit(accumulator, value, index, array);
+    }
+  }
+  return accumulator;
+}
+function foldElements<A, F, V>(array: A, callback: F, seed: V, seeded: boolean, backwards: boolean) {
+  const length = lengthOf(array);
+  const visit = callable(callback);
+  const step = backwards ? -1 : 1;
+  let index = backwards ? length - 1 : 0;
+  if (seeded) { return foldFrom(array, visit, seed, index, step, length); }
+  for (; index >= 0 && index < length; index += step) {
+    if (index in array) {
+      const first = array[index];
+      return foldFrom(array, visit, first, index + step, step, length);
+    }
+  }
+  throw new TypeError("Reduce of empty array with no initial value");
+}
+export function arrayReduce<F, V>(this: unknown, callback: F, initial: V) {
+  return foldElements(objectThis(this, "reduce"), callback, initial, arguments.length > 1, false);
+}
+export function arrayReduceRight<F, V>(this: unknown, callback: F, initial: V) {
+  return foldElements(objectThis(this, "reduceRight"), callback, initial, arguments.length > 1, true);
+}
+export function arrayWith<I, V>(this: unknown, index: I, value: V) {
+  const array = objectThis(this, "with");
+  const length = lengthOf(array);
+  const relative = integerOf(index);
+  const position = relative >= 0 ? relative : length + relative;
+  if (position < 0 || position >= length) { throw new RangeError("Invalid index : " + relative); }
+  const result = [];
+  for (let i = 0; i < length; i++) { result.push(i === position ? value : array[i]); }
+  return result;
+}
+function moveIndex<A>(array: A, from: number, to: number) {
+  if (from in array) {
+    const value = array[from];
+    array[to] = value;
+  } else { delete array[to]; }
+}
+export function arrayPop(this: unknown) {
+  const array = objectThis(this, "pop");
+  const length = lengthOf(array);
+  if (length === 0) { array.length = 0; return undefined; }
+  const last = length - 1;
+  const value = array[last];
+  delete array[last];
+  array.length = last;
+  return value;
+}
+export function arrayShift(this: unknown) {
+  const array = objectThis(this, "shift");
+  const length = lengthOf(array);
+  if (length === 0) { array.length = 0; return undefined; }
+  const first = array[0];
+  for (let i = 1; i < length; i++) { moveIndex(array, i, i - 1); }
+  delete array[length - 1];
+  array.length = length - 1;
+  return first;
+}
+export function arraySplice<S, D, V>(this: unknown, start: S, deleteCount: D, ...items: V[]) {
+  const array = objectThis(this, "splice");
+  const length = lengthOf(array);
+  const from = sliceBound(start, length);
+  const removed = arguments.length === 0 ? 0 : arguments.length === 1 ? length - from
+    : Math.min(Math.max(integerOf(deleteCount), 0), length - from);
+  const delta = items.length - removed;
+  if (length + delta > 9007199254740991) { throw new TypeError("Invalid array length"); }
+  const result = [];
+  for (let i = from; i < from + removed; i++) {
+    if (i in array) {
+      const value = array[i];
+      result[i - from] = value;
+    }
+  }
+  result.length = removed;
+  if (delta < 0) {
+    for (let i = from + removed; i < length; i++) { moveIndex(array, i, i + delta); }
+    for (let i = length - 1; i >= length + delta; i--) { delete array[i]; }
+  } else if (delta > 0) {
+    for (let i = length - 1; i >= from + removed; i--) { moveIndex(array, i, i + delta); }
+  }
+  for (let i = 0; i < items.length; i++) { array[from + i] = items[i]; }
+  array.length = length + delta;
+  return result;
+}
+function flattenInto<A, R>(array: A, length: number, result: R, depth: number): void {
+  for (let i = 0; i < length; i++) {
+    if (i in array) {
+      const value = array[i];
+      if (Array.isArray(value)) {
+        if (depth > 0) { flattenInto(value, lengthOf(value), result, depth - 1); continue; }
+      }
+      result.push(value);
+    }
+  }
+}
+export function arrayFlat<D>(this: unknown, depth: D) {
+  const array = objectThis(this, "flat");
+  const length = lengthOf(array);
+  const result = [];
+  flattenInto(array, length, result, depth === undefined ? 1 : integerOf(depth));
+  return result;
+}

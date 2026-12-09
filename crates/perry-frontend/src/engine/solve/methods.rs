@@ -108,9 +108,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let changes = match method {
             Method::ArrayPush => Some("push"),
-            Method::ArrayPop => Some("pop"),
-            Method::ArrayShift => Some("shift"),
-            Method::ArraySplice => Some("splice"),
             _ => None,
         };
         if let Some(name) = changes {
@@ -134,57 +131,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         let conversion = OperandUse::Value(ValueCoercion::Elements(array));
         self.record_operand_use(inst, expr, conversion);
         array
-    }
-
-    /// The element of `ty`, an array or a union of arrays that are no storage.
-    fn array_element(&mut self, ty: Ty) -> Option<Ty> {
-        let alternatives = self.types.alternatives(&ty).to_vec();
-        alternatives
-            .into_iter()
-            .try_fold(Ty::BOTTOM, |joined, alternative| {
-                match self.types.kind(alternative) {
-                    TyKind::Array(element) => Some(self.types.join(joined, element)),
-                    _ => None,
-                }
-            })
-    }
-
-    /// The new array that `concat` makes from `receiver`, an `array` of `element` that is no
-    /// storage, and arguments of `types`: its element joins theirs, an array argument's elements,
-    /// where `element` does not hold them. Where that differs, lowering copies the receiver into
-    /// it.
-    fn concat_result(
-        &mut self,
-        inst: InstanceId,
-        receiver: &Expr,
-        array: Ty,
-        element: Ty,
-        types: &[Ty],
-    ) -> Ty {
-        let mut joined = element;
-        for &ty in types {
-            let resolved = self.resolve_cell_read(inst, ty);
-            if resolved == Ty::BOTTOM {
-                continue;
-            }
-            let (present, absences) = self.types.strip_nullish(resolved);
-            let item = match self.types.listed(present) {
-                Some(item) => self.types.with_absences(item, absences),
-                None => resolved,
-            };
-            let item = self.types.normalize_for_storage(self.ctx, self.decls, item);
-            if self.types.accepts(element, item) || self.is_shaped_as(item, element) {
-                continue;
-            }
-            joined = self.types.join(joined, item);
-        }
-        let result = self.types.array(joined);
-        if result == array {
-            return array;
-        }
-        let conversion = OperandUse::Value(ValueCoercion::Elements(result));
-        self.record_operand_use(inst, receiver, conversion);
-        result
     }
 
     pub(super) fn method_result(
@@ -472,17 +418,20 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return Ok(Ty::NUMBER);
         }
-        if call.args.plain().is_some()
-            && self
-                .member_function(stripped, BuiltinKey::Name(name), &[])?
-                .is_some()
+        if self
+            .member_function(stripped, BuiltinKey::Name(name), &[])?
+            .is_some()
         {
-            let Some((arg_tys, _)) = self.reachable_call_inputs(s, call)? else {
+            let Some((arg_tys, spread)) = self.reachable_call_inputs(s, call)? else {
                 return Ok(Ty::NEVER);
             };
             if let Some(template) =
                 self.member_function(stripped, BuiltinKey::Name(name), &arg_tys)?
             {
+                if call.args.plain().is_none() {
+                    let callee = self.types.func(template.uncaptured());
+                    return self.eval_callable(s, call, callee, Some(stripped), &arg_tys, spread);
+                }
                 return self.member_call(s.inst, call, template, Some(stripped), arg_tys);
             }
         }
@@ -508,20 +457,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let (arg_tys, spread) = self.call_inputs(s, call.args)?;
         if let Some(args) = call.args.plain() {
-            if name == "concat"
-                && self.type_may_be_array(stripped)
-                && self.arrays.contains(self.types, stripped)
-            {
-                for (value, &ty) in args.iter().zip(&arg_tys) {
-                    self.push_argument(s.inst, stripped, value, ty, self.type_may_be_array(ty))?;
-                }
-                return Ok(stripped);
-            }
-            if name == "concat"
-                && let Some(element) = self.array_element(stripped)
-            {
-                return Ok(self.concat_result(s.inst, object, stripped, element, &arg_tys));
-            }
             if matches!(builtin, Some(Builtin::Method(Method::MapSet)))
                 && arg_tys.get(1).is_some_and(|&ty| self.types.has_func(ty))
             {
@@ -532,11 +467,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     ),
                     byte_offset,
                 ));
-            }
-            if matches!(builtin, Some(Builtin::Method(Method::ArraySplice)))
-                && let (Some(items), Some(types)) = (args.get(2..), arg_tys.get(2..))
-            {
-                self.push_values(s.inst, stripped, items, types);
             }
             if matches!(name, "push" | "unshift")
                 && self.push_values(s.inst, stripped, args, &arg_tys)
@@ -578,7 +508,6 @@ impl<'h, 'a> Solver<'h, 'a> {
 
         let Some(args) = call.args.plain() else {
             return Ok(match name {
-                "concat" | "filter" | "sort" | "toSorted" => stripped,
                 "max" | "min" => Ty::NUMBER,
                 _ => Ty::OPEN,
             });

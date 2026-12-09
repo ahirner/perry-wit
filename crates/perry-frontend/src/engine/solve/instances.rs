@@ -840,8 +840,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 {
                     continue;
                 }
-                let resolved_arg = self.types.promise_argument(arg_ty, |loc| read(loc).1);
                 let pat = self.index.locals.rows[self.index.param_local(param)?].declared;
+                let resolved_arg = match (self.types.kind(pat), self.types.kind(arg_ty)) {
+                    (TyKind::Array(_), TyKind::Cell { loc, kind }) if kind.is_array() => {
+                        self.types.array(read(loc).1)
+                    }
+                    _ => self.types.promise_argument(arg_ty, |loc| read(loc).1),
+                };
                 self.types.unify(
                     pat,
                     resolved_arg,

@@ -1,6 +1,5 @@
 //! MIR lowering of the frontend method catalog.
 use super::*;
-use crate::lower::array_methods::{Direction, Transform};
 use crate::lower::collections::{IteratorMethod, SetOperation, SetRelation};
 use crate::lower::control_flow::Input;
 
@@ -159,18 +158,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.expression(ctx, extra)?;
         }
         Ok(self.intrinsic(ctx, Intrinsic::TextEncode, vec![text]))
-    }
-
-    pub(super) fn concat_strings(
-        &mut self,
-        ctx: &mut Context,
-        text: Value,
-        args: Arguments<'s>,
-    ) -> Result<Value> {
-        self.fold_arguments(ctx, args, text, |b, ctx, previous, item| {
-            let text = b.display(ctx, item)?;
-            Ok(b.emit_value(ConcatOp::new(ctx, previous, text), ctx))
-        })
     }
 
     fn string_split(

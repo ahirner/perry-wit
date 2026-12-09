@@ -27,11 +27,7 @@ pub(crate) enum Receiver {
 pub(crate) enum MethodResult {
     Signature(&'static [perry_mir::SignatureType]),
     Mapped,
-    FlatMapped,
     Receiver,
-    Flat,
-    Element,
-    Reduced,
     Lookup,
     Iterator(crate::collections::IteratorMethod),
     StreamReader,
@@ -69,8 +65,6 @@ macro_rules! argument_type {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Callback {
-    Elements,
-    Fold,
     Replacement,
     Collection,
 }
@@ -119,7 +113,6 @@ macro_rules! registry {
     (@pattern $variant:ident $arguments:tt) => { Self::$variant(..) };
     (@pattern $variant:ident [$($arg:ident),*] $kind:ident) => { Self::$variant($($arg),*) };
     (@operands $arguments:tt) => { None };
-    (@operands [$cb:ident, $init:ident] Fold) => { Some(($cb, $init)) };
     (@operands [$search:ident, $cb:ident] Replacement) => { Some(($search, Some($cb))) };
     (@operands [$cb:ident] $kind:ident) => { Some(($cb, None)) };
     (@callback $kind:ident) => { Some(Callback::$kind) };
@@ -250,10 +243,6 @@ impl<'s> Call<'s> {
             Expr::SetAdd { set_id, value } => {
                 return Some((CallReceiver::Local(*set_id), Self::SetAdd(value)));
             }
-            Expr::ArrayShift(id) => return Some((CallReceiver::Local(*id), Self::ArrayShift())),
-            Expr::ArrayPop(array_id) => {
-                return Some((CallReceiver::Local(*array_id), Self::ArrayPop()));
-            }
             Expr::ArrayPush {
                 array_id, value, ..
             } => {
@@ -266,13 +255,11 @@ impl<'s> Call<'s> {
         }
         macro_rules! match_exprs {
             (
-                array_cb { $($acb:ident,)* }
                 map_key { $($mk:ident,)* }
                 set_val { $($sv:ident,)* }
                 rest { $($rest:tt)* }
             ) => {
                 match expr {
-                    $(Expr::$acb { array, callback } => (array, Self::$acb(callback)),)*
                     $(Expr::$mk { map, key } => (map, Self::$mk(key)),)*
                     $(Expr::$sv { set, value } => (set, Self::$sv(value)),)*
                     $($rest)*
@@ -280,9 +267,6 @@ impl<'s> Call<'s> {
             };
         }
         let (receiver, call): (&Expr, Self) = match_exprs! {
-            array_cb {
-                ArrayMap, ArrayFilter, ArrayFlatMap,
-            }
             map_key { MapGet, MapHas, MapDelete, }
             set_val { SetHas, SetDelete, }
             rest {
@@ -302,12 +286,6 @@ impl<'s> Call<'s> {
                     (params, Self::SearchParamsAppend(name, value))
                 }
                 Expr::StringSplit(text, separator) => (text, Self::StringSplit(separator)),
-                Expr::ArraySlice { array, start, end, .. } => {
-                    (array, Self::ArraySlice(Some(start), end.as_deref()))
-                }
-                Expr::ArrayWith { array, index, value } => (array, Self::ArrayWith(index, value)),
-                Expr::ArrayReduce { array, callback, initial } => (array, Self::ArrayReduce(callback, initial.as_deref())),
-                Expr::ArrayReduceRight { array, callback, initial } => (array, Self::ArrayReduceRight(callback, initial.as_deref())),
                 Expr::MapClear(source) => (source, Self::MapClear()),
                 Expr::SetClear(source) => (source, Self::SetClear()),
                 Expr::MapKeys(source) | Expr::ArrayKeys(source) => (source, Self::CollectionKeys()),

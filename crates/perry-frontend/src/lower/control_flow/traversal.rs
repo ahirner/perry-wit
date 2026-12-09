@@ -1,6 +1,5 @@
 use super::*;
 use crate::collections::Yield;
-use crate::lower::array_methods::Direction;
 use crate::lower::builder::insert_before_terminator;
 
 #[derive(Clone, Copy)]
@@ -12,7 +11,6 @@ pub(crate) enum Holes {
 pub(crate) struct Span {
     pub(crate) start: Value,
     pub(crate) limit: Value,
-    pub(crate) direction: Direction,
 }
 pub(crate) enum Input {
     Array(Value, Holes),
@@ -103,35 +101,30 @@ impl<'s> FunctionBuilder<'s, '_> {
             cursor.map(|cursor| (index, cursor)),
             |b, ctx, next, done| {
                 loop_done = Some(done);
-                let mut current = b.load(ctx, index)?;
+                let current = b.load(ctx, index)?;
                 let item = match input {
-                    Input::Array(value, holes) | Input::Slice(value, _, holes) => {
-                        if let Input::Slice(_, ref span, _) = input {
-                            current = span.direction.index(b, ctx, span.limit, current);
+                    Input::Array(value, holes) | Input::Slice(value, _, holes) => match holes {
+                        Holes::Dense => b.array_value(ctx, value, current)?,
+                        Holes::Skip | Holes::Preserve(_) => {
+                            let present = if b.shapes.specialization.sparse_arrays {
+                                b.emit_value(
+                                    perry_mir::ArrayPresentOp::new(ctx, value, current),
+                                    ctx,
+                                )
+                            } else {
+                                let length = b.array_length(ctx, value);
+                                b.compare(ctx, CompareKind::Lt, current, length)
+                            };
+                            let read = b.new_block(ctx, "array_read");
+                            let missing = match holes {
+                                Holes::Preserve(hole) => hole,
+                                _ => next,
+                            };
+                            b.branch(ctx, present, read, missing);
+                            b.switch_to(read);
+                            b.element_at(ctx, value, current)?
                         }
-                        match holes {
-                            Holes::Dense => b.array_value(ctx, value, current)?,
-                            Holes::Skip | Holes::Preserve(_) => {
-                                let present = if b.shapes.specialization.sparse_arrays {
-                                    b.emit_value(
-                                        perry_mir::ArrayPresentOp::new(ctx, value, current),
-                                        ctx,
-                                    )
-                                } else {
-                                    let length = b.array_length(ctx, value);
-                                    b.compare(ctx, CompareKind::Lt, current, length)
-                                };
-                                let read = b.new_block(ctx, "array_read");
-                                let missing = match holes {
-                                    Holes::Preserve(hole) => hole,
-                                    _ => next,
-                                };
-                                b.branch(ctx, present, read, missing);
-                                b.switch_to(read);
-                                b.element_at(ctx, value, current)?
-                            }
-                        }
-                    }
+                    },
                     Input::Bytes(value) => {
                         b.intrinsic(ctx, Intrinsic::BytesGet, vec![value, current])
                     }
