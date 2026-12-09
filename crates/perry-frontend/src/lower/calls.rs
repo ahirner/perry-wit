@@ -548,6 +548,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Ok(None)
                 }
                 RuntimeCall::Intrinsic(op, args) => self.bridged_intrinsic(ctx, op, args),
+                RuntimeCall::Typed => bail_internal!("`typed` outside a folded site"),
             };
         }
         if let Expr::PropertyGet {

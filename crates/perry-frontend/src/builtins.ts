@@ -36,6 +36,8 @@ declare function data_view_set_u32(view: DataView, offset: number, value: number
 declare function data_view_set_f64(view: DataView, offset: number, value: number, little: boolean): void;
 declare function json_bytes_to_string_tag(value: unknown): unknown;
 declare function json_array_join(array: unknown, separator: unknown): string;
+/** Whether no argument is dynamic where the call is compiled, folded to a constant. */
+declare function typed(...values: unknown[]): boolean;
 declare function json_array_push(array: unknown, items: unknown[]): number;
 declare function json_descriptor(object: unknown, key: unknown): unknown;
 declare function json_descriptors(object: unknown): unknown;
@@ -165,7 +167,7 @@ export function objectPropertyIsEnumerable(this: unknown, key: unknown): boolean
 export function errorPrototypeToString(this: unknown): string { return json_error_to_string(this); }
 export function arrayPush(this: unknown, ...items: unknown[]): number { return json_array_push(this, items); }
 export function arrayJoin(this: unknown, separator: unknown): string { return json_array_join(this, separator); }
-export function arrayToString(this: unknown): string { return isUint8Array(this) ? bytes_join(this, ",") : json_array_join(this, undefined); }
+export function arrayToString(this: unknown): string { return typed(this) && isUint8Array(this) ? bytes_join(this, ",") : json_array_join(this, undefined); }
 export function arrayIteratorNext(this: unknown): unknown { const source = json_iter_begin(this); return arrayIterValue(source, json_iter_advance(this, arrayIterLength(source))); }
 export function stringIteratorNext(this: unknown): unknown { return json_iter_next(this, "done"); }
 export function collectionIteratorNext(this: unknown): unknown { return json_collection_iter_next(this, "done"); }

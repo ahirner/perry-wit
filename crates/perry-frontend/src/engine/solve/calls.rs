@@ -497,6 +497,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
             }
             let arg_tys = self.eval_args(s, args)?;
+            if let Some(hir_compat::RuntimeCall::Typed) = hir_compat::runtime_call(callee, args) {
+                // Whether no argument is dynamic, as the instance's types decide it.
+                let known =
+                    (arg_tys.iter()).all(|ty| !self.types.alternatives(ty).contains(&Ty::DYNAMIC));
+                self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
+                return Ok(self.types.boolean_literal(known));
+            }
             if let Some(hir_compat::RuntimeCall::Intrinsic(op, _)) =
                 hir_compat::runtime_call(callee, args)
             {

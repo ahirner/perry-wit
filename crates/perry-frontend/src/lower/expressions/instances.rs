@@ -547,7 +547,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let class = self.class_object(ctx, source)?;
                 self.intrinsic(ctx, Intrinsic::JsonStrictEqual, vec![value, class])
             }
-            (FoldBool(value), Expr::NativeMethodCall { args, .. }) => {
+            (FoldBool(value), Expr::NativeMethodCall { args, .. } | Expr::Call { args, .. }) => {
                 for arg in args {
                     self.discard_function_operand(ctx, arg)?;
                 }

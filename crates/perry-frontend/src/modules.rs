@@ -141,10 +141,13 @@ pub(crate) fn runtime_function(name: &str) -> String {
 /// The intrinsic that the runtime module declares as the ambient function `name`, which
 /// takes the intrinsic's name: `runtime.ts` calls perry-std through it.
 pub(crate) fn runtime_intrinsic(name: &str) -> Option<perry_mir::Intrinsic> {
-    let name = name
-        .strip_prefix(crate::source::MODULE_PREFIX)?
-        .strip_prefix("0_")?;
-    perry_mir::Intrinsic::named(name)
+    perry_mir::Intrinsic::named(runtime_native(name)?)
+}
+
+/// The name of the ambient function of the runtime module that the flattened `name` names.
+pub(crate) fn runtime_native(name: &str) -> Option<&str> {
+    name.strip_prefix(crate::source::MODULE_PREFIX)?
+        .strip_prefix("0_")
 }
 
 /// Whether the flattened `name` names a function of the runtime module.
