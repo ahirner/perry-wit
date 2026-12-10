@@ -113,18 +113,14 @@ pub(in crate::json) fn next(
             .skip(start)
             .find(|&(_, entry)| word(node(entry as u32), live) != 0)
             .map(|(index, entry)| {
-                let key = field(node(entry as u32), schema, 0);
-                let value = || {
-                    if map {
-                        field(node(entry as u32), schema, 1)
-                    } else {
-                        key
-                    }
-                };
-                let item = match projection.unwrap_or(if map { 2 } else { 0 }) {
-                    0 => value(),
-                    1 => key,
-                    _ => snapshot(ARRAY, [key, value()].into_iter().map(|v| (v, null_mut()))),
+                let origin = node(entry as u32);
+                let projection = projection.unwrap_or(if map { 2 } else { 0 });
+                let first = field(origin, schema, u32::from(map && projection == 0));
+                let item = if projection < 2 {
+                    first
+                } else {
+                    let value = if map { field(origin, schema, 1) } else { first };
+                    snapshot(ARRAY, [first, value].into_iter().map(|v| (v, null_mut())))
                 };
                 (index, seq(entry), item)
             })
