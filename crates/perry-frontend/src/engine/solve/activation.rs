@@ -498,11 +498,17 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             self.place(Ty::DYNAMIC)?;
         }
-        if let Some(rt) = Runtime::for_intrinsic(op) {
-            self.demand_guest_runtime(reader, rt)?;
-        }
-        if op == perry_mir::Intrinsic::JsonDisplay {
-            self.demand_guest_runtime(reader, Runtime::ToPrimitive)?;
+        if let Some(function) = Runtime::for_intrinsic(op) {
+            if let Some(operands) = operands
+                && function.has_hook_parameter()
+            {
+                let hooks = operands
+                    .iter()
+                    .any(|&(expr, ty)| self.operand_may_call(reader, expr, ty));
+                self.record_runtime_call(reader, function, Some(hooks))?;
+            } else {
+                self.demand_guest_runtime(reader, function)?;
+            }
         }
         Ok(())
     }

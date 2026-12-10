@@ -46,7 +46,7 @@ use perry_hir::{
 };
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
-pub(crate) use runtime::{GeneratedCalls, Runtime};
+pub(crate) use runtime::{GeneratedCall, GeneratedCalls, Runtime};
 use std::collections::HashMap;
 pub(crate) use writes::WriteEffects;
 
@@ -619,7 +619,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         for (caller, calls) in self.generated_calls.iter_enumerated() {
-            builtin_by_reader[caller].extend(calls.values().copied());
+            builtin_by_reader[caller].extend(calls.values().map(|call| call.target));
         }
         let mut head = 0usize;
         while let Some(&caller) = queue.get(head) {

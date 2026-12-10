@@ -62,6 +62,18 @@ runtime_functions! {
 }
 
 impl Runtime {
+    pub(super) const fn has_hook_parameter(self) -> bool {
+        matches!(
+            self,
+            Self::ToPrimitive
+                | Self::Join
+                | Self::DefineProperty
+                | Self::DefineProperties
+                | Self::Create
+                | Self::ErrorToString
+        )
+    }
+
     pub(super) const fn for_intrinsic(op: perry_mir::Intrinsic) -> Option<Self> {
         use perry_mir::Intrinsic::*;
         match op {
@@ -69,7 +81,7 @@ impl Runtime {
             JsonDefineProperties => Some(Self::DefineProperties),
             JsonCreateWith => Some(Self::Create),
             JsonArrayJoin => Some(Self::Join),
-            JsonString | JsonToNumber | JsonNumberCall => Some(Self::ToPrimitive),
+            JsonString | JsonDisplay | JsonToNumber | JsonNumberCall => Some(Self::ToPrimitive),
             JsonObjectToString => Some(Self::ToStringTag),
             JsonErrorToString => Some(Self::ErrorToString),
             _ => None,
@@ -77,9 +89,16 @@ impl Runtime {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct GeneratedCall {
+    pub(crate) target: InstanceId,
+    /// The last argument of helpers that specialize their guest method lookups.
+    pub(crate) hooks: Option<bool>,
+}
+
 /// Calls generated for a source expression or directly in a synthesized body.
 pub(crate) type GeneratedCalls =
-    std::collections::BTreeMap<(Option<crate::engine::types::ExprIdx>, Runtime), InstanceId>;
+    std::collections::BTreeMap<(Option<crate::engine::types::ExprIdx>, Runtime), GeneratedCall>;
 
 impl<'h> Solver<'h, '_> {
     /// Whether `caller` runs with native operations in place of runtime calls: a function of the
@@ -90,6 +109,15 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn demand_runtime(&mut self, caller: InstanceId, function: Runtime) -> Result<()> {
+        self.record_runtime_call(caller, function, None)
+    }
+
+    pub(super) fn record_runtime_call(
+        &mut self,
+        caller: InstanceId,
+        function: Runtime,
+        hooks: Option<bool>,
+    ) -> Result<()> {
         if self.runs_natively(caller) {
             return Ok(());
         }
@@ -97,14 +125,14 @@ impl<'h> Solver<'h, '_> {
             .active_site
             .filter(|&(owner, _)| owner == caller)
             .map(|(_, site)| site);
-        let target = self.runtime_instance(function, Some(caller))?;
-        self.generated_calls[caller].insert((site, function), target);
+        let target = self.runtime_instance(function, Some(caller), hooks)?;
+        self.generated_calls[caller].insert((site, function), GeneratedCall { target, hooks });
         Ok(())
     }
 
     pub(super) fn request_init_runtime(&mut self, function: Runtime) -> Result<()> {
         if !self.init_calls.contains_key(&function) {
-            let target = self.runtime_instance(function, None)?;
+            let target = self.runtime_instance(function, None, None)?;
             self.init_calls.insert(function, target);
         }
         Ok(())
@@ -114,6 +142,7 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         function: Runtime,
         caller: Option<InstanceId>,
+        hooks: Option<bool>,
     ) -> Result<InstanceId> {
         let template = self.runtime_template(function.name())?;
         let mut args = self.declared_arguments(template)?;
@@ -121,6 +150,12 @@ impl<'h> Solver<'h, '_> {
             if *ty == Ty::OPEN {
                 *ty = Ty::DYNAMIC;
             }
+        }
+        if let Some(hooks) = hooks {
+            let flag = args
+                .last_mut()
+                .ok_or_else(|| Diagnostic::internal("guest operation without a hook parameter"))?;
+            *flag = self.types.boolean_literal(hooks);
         }
         self.request_instance(InstanceReq::new(template, &args, caller))
     }
@@ -144,7 +179,10 @@ impl<'h> Solver<'h, '_> {
             return Ok(());
         }
         self.subscriptions.read(caller, Fact::GuestHooks);
-        if self.facts.guest_hooks {
+        let hooks = self.facts.guest_hooks;
+        if function.has_hook_parameter() {
+            self.record_runtime_call(caller, function, Some(hooks))?;
+        } else if hooks {
             self.demand_runtime(caller, function)?;
         }
         Ok(())
@@ -261,9 +299,6 @@ impl<'h> Solver<'h, '_> {
             }
         }
         self.observe_reflectively(s.inst, op, Some(&operands))?;
-        if let Some(function) = Runtime::for_intrinsic(op) {
-            self.demand_guest_runtime(s.inst, function)?;
-        }
         Ok(builtins::intrinsic_result(self.ctx, self.types, op))
     }
 
@@ -276,6 +311,18 @@ impl<'h> Solver<'h, '_> {
         }
         self.make_dynamic(ty);
         self.demand_guest_runtime(reader, Runtime::ToPrimitive)
+    }
+
+    /// Request the conversion of a specific operand, whose fresh properties are known before
+    /// aliases can install conversion methods.
+    pub(super) fn primitive_operand_runtime(
+        &mut self,
+        caller: InstanceId,
+        expr: &Expr,
+        ty: Ty,
+    ) -> Result<()> {
+        let hooks = self.operand_may_call(caller, expr, ty);
+        self.record_runtime_call(caller, Runtime::ToPrimitive, Some(hooks))
     }
 
     /// ToPrimitive of `operands`, the operand types of the operator `expr`, with `hint`

@@ -399,6 +399,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             use crate::engine::solve::Runtime;
             let target = |function| {
                 self.runtime_target(function)
+                    .map(|call| call.target)
                     .ok_or_else(|| internal!("missing {function:?} for open iterator"))
             };
             return Ok(DynamicInput::Runtime(RuntimeIterator {

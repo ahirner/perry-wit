@@ -411,7 +411,7 @@ impl<'s> InstancePlans<'s> {
         arm: Option<types::InstanceId>,
         site: Option<types::ExprIdx>,
         function: solve::Runtime,
-    ) -> Option<types::InstanceId> {
+    ) -> Option<solve::GeneratedCall> {
         let id = arm.or_else(|| self.decisions.instance(owner))?;
         let calls = &self.generated_calls[id];
         calls

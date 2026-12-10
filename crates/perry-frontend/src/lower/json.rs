@@ -4,20 +4,6 @@ use crate::engine::solve::Runtime;
 use perry_hir::ir::ObjectPart;
 use perry_mir::JsonSchema;
 
-/// Whether every value of `ty` is a number, a string, a boolean or absent. Such a value has no
-/// getter, `toJSON` or conversion method. An object of a record, array or date type can gain
-/// them through a dynamic alias, which shares its storage.
-fn primitive_type(ctx: &Context, ty: TypeHandle) -> bool {
-    perry_mir::nested_types(ctx, [ty]).all(|ty| {
-        let definition = ty.deref(ctx);
-        definition
-            .downcast_ref::<pliron::builtin::types::IntegerType>()
-            .is_some_and(|integer| integer.width() < 64)
-            || definition.is::<perry_mir::OptionalType>()
-            || matches!(Kind::of(ctx, ty), Some(Kind::Number | Kind::String))
-    })
-}
-
 /// Fails for a value of `ty` that holds a Temporal value, which has no dynamic form: no
 /// prototype reaches its methods, and `JSON.stringify` cannot call its `toJSON`.
 pub(super) fn dynamic_form(ctx: &Context, ty: TypeHandle) -> Result<()> {
@@ -49,7 +35,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn runtime_target(
         &self,
         function: Runtime,
-    ) -> Option<crate::engine::types::InstanceId> {
+    ) -> Option<crate::engine::solve::GeneratedCall> {
         if self.runtime {
             return None;
         }
@@ -70,7 +56,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         let Some(target) = self.runtime_target(function) else {
             return Ok(None);
         };
-        self.call_instance(ctx, target, arguments)
+        if let Some(hooks) = target.hooks {
+            let mut values = arguments.to_vec();
+            values.push(self.boolean(ctx, hooks));
+            self.call_instance(ctx, target.target, &values)
+        } else {
+            self.call_instance(ctx, target.target, arguments)
+        }
     }
 
     /// Intrinsic `op` of `values`, or the runtime function that runs it where it can call
@@ -102,12 +94,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             (Intrinsic::JsonErrorToString, _) => Runtime::ErrorToString,
             _ => return Ok(self.intrinsic(ctx, op, values)),
         };
-        if values
-            .iter()
-            .all(|value| primitive_type(ctx, value.get_type(ctx)))
-        {
-            return Ok(self.intrinsic(ctx, op, values));
-        }
         match self.runtime_call(ctx, function, &values)? {
             Some(value) => Ok(value),
             None => Ok(self.intrinsic(ctx, op, values)),

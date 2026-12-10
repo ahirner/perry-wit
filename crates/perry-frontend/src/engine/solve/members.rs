@@ -59,7 +59,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.record_site(s.inst, expr, SiteResolution::ReadMember(target));
             } else if self.may_invoke_to_primitive(ty) {
                 self.read_dynamic(s.inst, object, ty);
-                self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                self.primitive_operand_runtime(s.inst, object, ty)?;
             }
             return Ok(Ty::STRING);
         };
