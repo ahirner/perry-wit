@@ -21,7 +21,7 @@ use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 mod globals;
 pub(crate) use globals::static_name;
 
-use globals::{GlobalRefs, REFLECT, WEB_GLOBALS, free_globals, install_global_this_stmt};
+use globals::{GlobalRefs, MATH, REFLECT, WEB_GLOBALS, free_globals, install_global_this_stmt};
 
 type Exports = BTreeMap<String, ast::Ident>;
 
@@ -187,7 +187,7 @@ fn resolve(parent: &Path, name: &str, sources: &BTreeMap<String, String>) -> Res
     // of the runtime module; source modules cannot.
     if name == WEB_GLOBALS.0 || name == RUNTIME.0 {
         let internal = if name == RUNTIME.0 {
-            parent == Path::new(REFLECT.0)
+            [REFLECT.0, MATH.0].map(Path::new).contains(&parent)
         } else {
             BUILTINS
                 .iter()
@@ -309,7 +309,7 @@ impl<'a> Graph<'a, '_> {
         }
         BUILTINS
             .iter()
-            .chain([&RUNTIME, &WEB_GLOBALS, &REFLECT])
+            .chain([&RUNTIME, &WEB_GLOBALS, &REFLECT, &MATH])
             .find(|(specifier, _)| path == Path::new(specifier))
             .map(|(_, text)| *text)
             .or_else(|| {
@@ -474,7 +474,7 @@ impl<'a> Graph<'a, '_> {
         let unresolved = Mark::new();
         module.visit_mut_with(&mut resolver(unresolved, Mark::new(), true));
         // The embedded modules that implement globals use the native ones.
-        let globals = if [RUNTIME.0, WEB_GLOBALS.0, REFLECT.0]
+        let globals = if [RUNTIME.0, WEB_GLOBALS.0, REFLECT.0, MATH.0]
             .map(Path::new)
             .contains(&path)
         {
@@ -487,13 +487,19 @@ impl<'a> Graph<'a, '_> {
         } else {
             Some(self.require(PathBuf::from(WEB_GLOBALS.0))?)
         };
-        let reflect_path = match globals.reflect {
-            Some(_) => Some(self.require(PathBuf::from(REFLECT.0))?),
-            None => None,
-        };
+        let mut members = HashMap::new();
+        let mut evaluated: Vec<PathBuf> = globals_path.iter().cloned().collect();
+        for (specifier, reads) in globals.members {
+            let path = self.require(PathBuf::from(specifier))?;
+            let exports = &self.loaded[&path];
+            for (span, name) in reads {
+                if let Some(binding) = exports.get(&name) {
+                    members.insert(span, binding.clone());
+                }
+            }
+            evaluated.push(path);
+        }
         let mut dependencies = HashMap::new();
-        let mut evaluated: Vec<PathBuf> =
-            globals_path.iter().chain(&reflect_path).cloned().collect();
         for item in &module.body {
             let ast::ModuleItem::ModuleDecl(declaration) = item else {
                 continue;
@@ -537,13 +543,7 @@ impl<'a> Graph<'a, '_> {
                 self.global_this_web.insert(name);
             }
         }
-        if let (Some(reflect), Some(path)) = (globals.reflect, reflect_path) {
-            let exports = self
-                .loaded
-                .get(&path)
-                .ok_or_else(|| internal!("the Reflect module is not loaded"))?;
-            renamer.reflect = Some((reflect, exports));
-        }
+        renamer.members = members;
         for item in module.body {
             let mut item = match item {
                 ast::ModuleItem::ModuleDecl(ast::ModuleDecl::Import(import))
@@ -740,7 +740,7 @@ fn bind_module<'a>(
         Rename {
             names,
             namespaces,
-            reflect: None,
+            members: HashMap::new(),
             error: None,
         },
         exports,
@@ -799,23 +799,17 @@ struct Namespace<'a> {
 struct Rename<'a> {
     names: HashMap<ast::Id, ast::Ident>,
     namespaces: HashMap<ast::Id, Namespace<'a>>,
-    /// The free `Reflect` and the exports of the module that implements its members.
-    reflect: Option<(ast::Id, &'a Exports)>,
+    /// Embedded function bindings selected at lexical namespace reads.
+    members: HashMap<swc_common::Span, ast::Ident>,
     error: Option<(Diagnostic, swc_common::Span)>,
 }
 impl Rename<'_> {
-    /// The export that a static member read of `member` names: one of a namespace import, or a
-    /// `Reflect` function implemented in TypeScript.
+    /// Resolve a static read from a namespace import.
     fn member_binding(&mut self, member: &ast::MemberExpr) -> Option<ast::Ident> {
         let ast::Expr::Ident(object) = member.obj.as_ref() else {
             return None;
         };
         let id = object.to_id();
-        if let Some((reflect, exports)) = &self.reflect
-            && *reflect == id
-        {
-            return exports.get(globals::static_name(&member.prop)?).cloned();
-        }
         let Namespace { specifier, exports } = self.namespaces.get(&id)?;
         let error = match globals::static_name(&member.prop) {
             Some(name) => match exports.get(name) {
@@ -895,21 +889,12 @@ impl VisitMut for Rename<'_> {
     }
     fn visit_mut_expr(&mut self, expression: &mut ast::Expr) {
         if let ast::Expr::Member(member) = expression
-            && let ast::Expr::Ident(object) = member.obj.as_ref()
-            && (self.namespaces.contains_key(&object.to_id())
-                || self
-                    .reflect
-                    .as_ref()
-                    .is_some_and(|(id, _)| *id == object.to_id()))
+            && let Some(binding) = self
+                .members
+                .remove(&member.span)
+                .or_else(|| self.member_binding(member))
         {
-            match self.member_binding(member) {
-                Some(binding) => {
-                    *expression =
-                        ast::Expr::Ident(ast::Ident::new(binding.sym, member.span, binding.ctxt));
-                }
-                // A native `Reflect` member, or one that compiling the call rejects.
-                None => member.visit_mut_children_with(self),
-            }
+            *expression = ast::Expr::Ident(ast::Ident::new(binding.sym, member.span, binding.ctxt));
             return;
         }
         expression.visit_mut_children_with(self);

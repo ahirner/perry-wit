@@ -3,6 +3,7 @@
 // does, so its conversions call guest methods, while the `runtime.ts` functions it calls run as
 // that module's do. Each ambient `json_` function is the perry-std intrinsic of that name.
 
+export declare function math_hypot(values: number[]): number;
 declare function json_number_call(value: unknown): number;
 declare function json_new_error(message: unknown, options: unknown, name: string): unknown;
 declare function json_error_to_string(error: unknown): string;
