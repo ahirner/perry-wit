@@ -176,6 +176,10 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
 
     let mut bounds = Passes::default();
     bounds.add_pass(FnPass(
+        "specialize-future-inputs",
+        crate::foreign::specialize_future_inputs,
+    ));
+    bounds.add_pass(FnPass(
         "normalize-json-copy",
         crate::json_copy::normalize_json_copy,
     ));

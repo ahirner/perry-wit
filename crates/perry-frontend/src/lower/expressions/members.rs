@@ -341,7 +341,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.dynamic_property(ctx, value, key, None)
     }
 
-    fn property_of_value(
+    pub(in crate::lower) fn property_of_value(
         &mut self,
         ctx: &mut Context,
         object: &'s Expr,

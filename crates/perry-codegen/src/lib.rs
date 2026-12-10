@@ -126,6 +126,7 @@ pub fn compile(
         .map_err(|err| err.with_internal_context("verifying the lowered wasm module"))?;
     let end = DATA_BASE as usize + data.len();
     let options = EmitOptions {
+        exports_only: true,
         memory: if memory {
             Memory::Define {
                 min_pages: end.div_ceil(65536).max(1) as u64,

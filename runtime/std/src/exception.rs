@@ -8,7 +8,9 @@ use crate::json::{
 };
 use crate::runtime::{TAG_STRING, TYPE_ERROR};
 use core::ptr::null_mut;
-use perry_rt_sys::layout::exception::{Exception, HAS_CAUSE, SUPPRESSED_ERROR, TAG_UNDEFINED};
+use perry_rt_sys::layout::exception::{
+    Exception, HAS_CAUSE, SUPPRESSED_ERROR, TAG_BIGINT, TAG_JSON, TAG_UNDEFINED, THROWN_VALUE,
+};
 use perry_rt_sys::messages::{self, Message};
 
 #[repr(C)]
@@ -127,6 +129,26 @@ pub(crate) extern "C" fn std_exception_display_plain(exception: *mut u8) -> *mut
             crate::runtime::exception_message(exception),
         ),
     }
+}
+
+/// Reachable numeric throw tags determine which decimal formatters the component needs.
+fn bigint_display<const FLOAT: bool>(exception: *mut u8) -> *mut u8 {
+    // SAFETY: an exception tagged BigInt retains the original Integer in its owner.
+    let thrown = unsafe { &*exception.cast::<Exception>() };
+    if thrown.kind == THROWN_VALUE && thrown.tag == TAG_BIGINT {
+        return crate::integers::std_bigint_display(unsafe { &*thrown.owner.cast() });
+    }
+    crate::runtime::exception_display::<FLOAT>(exception)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_exception_display_bigint(exception: *mut u8) -> *mut u8 {
+    bigint_display::<false>(exception)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_exception_display_numeric(exception: *mut u8) -> *mut u8 {
+    bigint_display::<true>(exception)
 }
 
 /// [std_exception_name] in a program that makes no dynamic view of an error.
@@ -259,10 +281,14 @@ pub(crate) extern "C" fn std_exception_cause(exception: *mut u8) -> Json {
     }
 }
 
-/// The dynamic view of `exception`, or undefined before it has one. Only an error with a view
-/// can hold a getter or an own conversion method, which generated code then calls.
+/// The original boxed payload, including a symbol, or the dynamic view of a modified error.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_exception_view(exception: *mut u8) -> Json {
+    // SAFETY: compiled code passes a live exception. TAG_JSON retains the original node in owner.
+    let thrown = unsafe { &*exception.cast::<Exception>() };
+    if thrown.kind == THROWN_VALUE && thrown.tag == TAG_JSON {
+        return thrown.owner;
+    }
     viewed(exception).unwrap_or(null_mut())
 }
 

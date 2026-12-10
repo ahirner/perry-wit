@@ -39,22 +39,28 @@ fn header_value(input: &[u8], output: &mut [u8]) -> Result<usize, ()> {
     Ok(length)
 }
 
-fn status_text(input: &[u8]) -> Result<u32, ()> {
-    let text = core::str::from_utf8(input).map_err(|_| ())?;
-    if text
-        .chars()
-        .all(|ch| ch == '\t' || (' '..='~').contains(&ch) || ('\u{80}'..='\u{ff}').contains(&ch))
-    {
-        Ok(0)
-    } else {
-        Err(())
+fn valid_status_text(text: &str) -> Result<bool, ()> {
+    let mut valid = true;
+    for ch in text.chars() {
+        let byte = u8::try_from(ch).map_err(|_| ())?;
+        valid &= byte == b'\t' || !byte.is_ascii_control();
     }
+    Ok(valid)
 }
 
 #[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn fetch_status_text(input: u32, length: u32) -> u32 {
-    borrow(input, length, 0, 0, |input, _| status_text(input))
+pub(crate) extern "C" fn fetch_status_text(input: *mut u8) -> *mut u8 {
+    // SAFETY: the MIR operand is a live string with validated UTF-8 bytes.
+    let text = unsafe { core::str::from_utf8_unchecked(perry_rt_sys::bytes(input)) };
+    match valid_status_text(text) {
+        Ok(true) => input,
+        Ok(false) => core::ptr::null_mut(),
+        Err(()) => {
+            perry_rt_sys::raise_static!(perry_rt_sys::TYPE_ERROR, "Invalid statusText");
+            core::ptr::null_mut()
+        }
+    }
 }
 
 fn method(input: &[u8]) -> Result<u32, ()> {
@@ -181,11 +187,12 @@ mod tests {
     #[test]
     fn methods_and_header_bytes_follow_fetch_validation() {
         for valid in ["", "OK", "Créé\tOK", "\u{80}"] {
-            assert_eq!(status_text(valid.as_bytes()), Ok(0));
+            assert_eq!(valid_status_text(valid), Ok(true));
         }
-        for invalid in ["bad\rtext", "bad\ntext", "\0", "\u{7f}", "Ā"] {
-            assert!(status_text(invalid.as_bytes()).is_err());
+        for invalid in ["bad\rtext", "bad\ntext", "\0", "\u{7f}"] {
+            assert_eq!(valid_status_text(invalid), Ok(false));
         }
+        assert_eq!(valid_status_text("\nĀ"), Err(()));
         assert_eq!(method(b"post"), Ok(2));
         assert_eq!(method(b"patch"), Ok(9));
         assert_eq!(method(b"PATCH"), Ok(8));

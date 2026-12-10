@@ -34,7 +34,7 @@ use pliron::{
     identifier::Identifier,
     op::Op,
     operation::Operation,
-    r#type::Typed,
+    r#type::{TypeHandle, Typed},
     value::Value,
 };
 use pliron_wasm::{
@@ -53,6 +53,8 @@ pub(crate) struct Frame {
     pub(crate) frame: Value,
     /// Frame slot offset and access of each MIR value kept in the frame.
     pub(crate) slots: HashMap<Value, Carriers<(u32, MemKind)>>,
+    /// Slots proven empty along the current path through the step function.
+    pub(crate) cleared: HashSet<Value>,
     /// Continuation block of each `await`, in state order (state = index + 1).
     pub(crate) resumes: Vec<Ptr<BasicBlock>>,
 }
@@ -177,6 +179,7 @@ pub(crate) fn lower(
         mir: *mir,
         frame,
         slots,
+        cleared: HashSet::new(),
         resumes: Vec::new(),
     };
     // Reserving the root frame can branch; dispatch continues where it ends.
@@ -267,6 +270,15 @@ impl FunctionLowering<'_, '_> {
     pub(crate) fn promise_value_bits(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         let ty = value.get_type(ctx);
         let value = self.mapped_value(ctx, value)?;
+        self.pack_promise_carriers(ctx, ty, value)
+    }
+
+    pub(crate) fn pack_promise_carriers(
+        &mut self,
+        ctx: &mut Context,
+        ty: TypeHandle,
+        value: Carriers<Value>,
+    ) -> Result<Value> {
         let slot = match value {
             Carriers::Scalar(value) => value,
             Carriers::Numeric { .. } => {
@@ -277,6 +289,20 @@ impl FunctionLowering<'_, '_> {
             }
         };
         Ok(self.slot_bits(ctx, slot))
+    }
+
+    pub(crate) fn load_promise_value(
+        &mut self,
+        ctx: &mut Context,
+        promise: Value,
+        ty: TypeHandle,
+    ) -> Result<Carriers<Value>> {
+        if values::is_numeric_type(ctx, ty) {
+            let boxed = self.load(ctx, MemKind::I32, promise, promises::VALUE);
+            self.load_slot_value(ctx, boxed, 0, ty)
+        } else {
+            self.load_slot_value(ctx, promise, promises::VALUE, ty)
+        }
     }
 
     /// `await promise` inside a step function.
@@ -291,29 +317,30 @@ impl FunctionLowering<'_, '_> {
         step.resumes.push(take);
         let state = step.resumes.len() as i32;
 
-        let suspend = self.new_block(ctx, vec![]);
-        let settled = self.load(ctx, MemKind::I32, promise, promises::STATE);
-        self.cond_br(ctx, settled, (take, vec![promise]), (suspend, vec![]));
+        let awaited = op.deref(ctx).get_operand(0);
+        if self.state.program_facts.is_fulfilled(&mir, awaited) {
+            self.br(ctx, take, vec![promise]);
+        } else {
+            let suspend = self.new_block(ctx, vec![]);
+            let settled = self.load(ctx, MemKind::I32, promise, promises::STATE);
+            self.cond_br(ctx, settled, (take, vec![promise]), (suspend, vec![]));
 
-        self.block = suspend;
-        let state = self.i32_const(ctx, state);
-        self.store(ctx, MemKind::I32, frame, STATE, state);
-        self.store(ctx, MemKind::I32, frame, AWAITED, promise);
-        let offset = self.i32_const(ctx, OBSERVER as i32);
-        let observer = self.num(ctx, NumOpcode::I32Add, vec![frame, offset]);
-        self.runtime_void(ctx, Runtime::PromiseWait, vec![promise, frame, observer]);
-        self.leave_roots(ctx);
-        self.ret(ctx, vec![]);
+            self.block = suspend;
+            let state = self.i32_const(ctx, state);
+            self.store(ctx, MemKind::I32, frame, STATE, state);
+            self.store(ctx, MemKind::I32, frame, AWAITED, promise);
+            let offset = self.i32_const(ctx, OBSERVER as i32);
+            let observer = self.num(ctx, NumOpcode::I32Add, vec![frame, offset]);
+            self.runtime_void(ctx, Runtime::PromiseWait, vec![promise, frame, observer]);
+            self.leave_roots(ctx);
+            self.ret(ctx, vec![]);
+        }
 
         self.block = take;
         let promise = take.deref(ctx).get_argument(0);
         let zero = self.i32_const(ctx, 0);
         self.store(ctx, MemKind::I32, frame, AWAITED, zero);
-        if self
-            .state
-            .program_facts
-            .may_reject(&mir, op.deref(ctx).get_operand(0))
-        {
+        if self.state.program_facts.may_reject(&mir, awaited) {
             let settled = self.load(ctx, MemKind::I32, promise, promises::STATE);
             let rejected_state = self.i32_const(ctx, promises::REJECTED as i32);
             let rejected = self.num(ctx, NumOpcode::I32Eq, vec![settled, rejected_state]);
@@ -325,12 +352,7 @@ impl FunctionLowering<'_, '_> {
             self.block = fulfilled;
         }
         let ty = op.deref(ctx).get_result(0).get_type(ctx);
-        let value = if values::is_numeric_type(ctx, ty) {
-            let boxed = self.load(ctx, MemKind::I32, promise, promises::VALUE);
-            self.load_slot_value(ctx, boxed, 0, ty)?
-        } else {
-            self.load_slot_value(ctx, promise, promises::VALUE, ty)?
-        };
+        let value = self.load_promise_value(ctx, promise, ty)?;
         self.define_value(ctx, op, value);
         Ok(())
     }

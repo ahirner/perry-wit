@@ -222,6 +222,7 @@ span_type!(
     BindingSpan,
     PromiseSpan,
     PlanSpan,
+    ExceptionSpan,
     LocalPlanSpan,
     EnvFieldSpan,
     CaptureConversionSpan,
@@ -356,7 +357,12 @@ pub(crate) enum TyKind {
         loc: LocId,
         kind: CellKind,
     },
-    Promise(Ty),
+    /// An unknown thrown value whose exception owner already holds its boxed representation.
+    BoxedReason,
+    /// An exception owner carrying a source-level thrown value.
+    Caught(Ty),
+    /// Fulfillment value and rejection reason.
+    Promise(Ty, Ty),
     Tuple(TypeListId),
     Union(TypeListId),
     Generic {
@@ -396,12 +402,17 @@ impl Ty {
     pub(crate) const STRING: Self = Self(10);
     pub(crate) const SYMBOL: Self = Self(11);
     pub(crate) const TIMER: Self = Self(12);
+    pub(crate) const BOXED_REASON: Self = Self(13);
 }
 
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct LocalFlags(u32);
 
 impl LocalFlags {
+    pub(in crate::engine) const INSPECT: Self = Self(1 << 22);
+    pub(in crate::engine) const INSPECT_TYPED: Self = Self(Self::INSPECT.0 | Self::TYPED_USE.0);
+    pub(in crate::engine) const OBSERVES_EXCEPTION: Self =
+        Self(Self::INSPECT.0 | Self::DYNAMIC_USE.0 | Self::CAPTURED.0);
     pub(crate) const INFERRED: Self = Self(1 << 0);
     pub(crate) const DEFERRED: Self = Self(1 << 1);
     pub(in crate::engine) const SWITCH_PARAMETER: Self = Self(1 << 17);

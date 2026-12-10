@@ -104,14 +104,16 @@ impl Shapes<'_, Preparing<'_>> {
             let variants = perry_mir::VariantType::get(ctx, cases).into();
             return Ok(perry_mir::ValueUnionType::get(ctx, variants).into());
         }
+        let has_catch = members.iter().any(|&ty| types.caught_reason(ty).is_some());
         if members.iter().all(|&member| {
             matches!(
                 self.types.source.kind(member),
                 TyKind::Cell { .. }
                     | TyKind::Array(_)
-                    | TyKind::Promise(_)
+                    | TyKind::Promise(..)
                     | TyKind::Generic { .. }
-            )
+                    | TyKind::Caught(_)
+            ) || has_catch && matches!(types.kind(member), TyKind::Named(_))
         }) && !members.is_empty()
         {
             let carriers = members

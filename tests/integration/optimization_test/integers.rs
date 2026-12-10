@@ -679,3 +679,54 @@ fn dynamic_operators_link_bigint_support_when_a_json_value_can_be_one() -> Resul
     }
     Ok(())
 }
+
+#[test]
+fn caught_scalars_link_their_reachable_formatters() -> Result<()> {
+    for (body, expected, decimal) in [
+        ("throw x ? null : undefined", ["undefined", "null"], false),
+        (
+            "throw x ? -9007199254740991 : 7",
+            ["7", "-9007199254740991"],
+            false,
+        ),
+        (
+            "if (x) throw 9007199254740993n; throw -7",
+            ["-7", "9007199254740993"],
+            false,
+        ),
+        ("throw x ? 1e-7 : -0", ["0", "1e-7"], true),
+        (
+            "throw x ? 9007199254740993n : null",
+            ["null", "9007199254740993"],
+            false,
+        ),
+        (
+            "if (x) throw 9007199254740993n; throw -2.25",
+            ["-2.25", "9007199254740993"],
+            true,
+        ),
+    ] {
+        let source = format!(
+            "function fail(x:boolean) {{ {body}; }} export function run(x:boolean) {{ \
+             try {{ fail(x); }} catch(e) {{ return String(e); }} return 'miss'; }}"
+        );
+        let compiled = compile(&source, "func(x:bool)->string")?;
+        let names = crate::world::function_names(&compiled.core)?;
+        assert_eq!(names.contains(&"number_format"), decimal, "{body}");
+        assert!(
+            !names
+                .iter()
+                .any(|name| name.starts_with("std_json_display")),
+            "{body}"
+        );
+        let (mut store, instance) = crate::world::instantiate(
+            &wasmtime::Engine::default(),
+            &compiled.component.unwrap().stripped,
+        )?;
+        let run = instance.get_typed_func::<(bool,), (String,)>(&mut store, "run")?;
+        for (x, expected) in [false, true].into_iter().zip(expected) {
+            assert_eq!(run.call(&mut store, (x,))?.0, expected, "{body}");
+        }
+    }
+    Ok(())
+}

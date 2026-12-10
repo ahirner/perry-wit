@@ -562,10 +562,22 @@ fn compile_time() -> Result<Row> {
     })
 }
 
-/// Stripped sizes of the example components.
+/// Stripped sizes of the example components and fixtures.
 fn examples() -> Result<Vec<Row>> {
     let mut rows = Vec::new();
     for (workload, source, wit, world) in [
+        (
+            "example: HTTP handler",
+            "docs/examples/handler.ts",
+            "wit/http-handler",
+            "handler",
+        ),
+        (
+            "HTTP handler with error paths",
+            "tests/fixtures/http_handler_paths.ts",
+            "wit/http-handler",
+            "handler",
+        ),
         (
             "example: merge_docs",
             "examples/merge_docs/index.ts",

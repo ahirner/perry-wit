@@ -3,14 +3,14 @@
 use crate::{
     function::FunctionLowering,
     repr::{Repr, i32_type, repr},
-    runtime::Runtime,
+    runtime::{Runtime, ThrownNumber},
 };
 use perry_abi::layout::exception::{
     KIND, TAG_BIGINT, TAG_BOOLEAN, TAG_NUMBER, TAG_STRING, TAG_UNDEFINED,
 };
 use perry_mir::{
-    BigIntType, CatchOp, ErrorKind, ErrorNewOp, ExceptionIsOp, ExceptionType, ExitOp, RaiseOp,
-    RethrowOp, StringType,
+    BigIntType, CatchOp, ErrorKind, ErrorNewOp, ExceptionIsOp, ExceptionReceiverOp, ExceptionType,
+    ExitOp, RaiseOp, RethrowOp, StringType, TypedExceptionOp,
 };
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::bail_unsupported;
@@ -51,6 +51,41 @@ impl FunctionLowering<'_, '_> {
             }
             let message = self.num(ctx, NumOpcode::I64ExtendI32U, vec![message]);
             let value = self.runtime(ctx, Runtime::ExceptionNew, vec![kind, tag, message]);
+            self.define(ctx, op, value);
+            return Ok(true);
+        }
+        if let Some(make) = Operation::get_op::<TypedExceptionOp>(op, ctx) {
+            let ty = op.deref(ctx).get_operand(0).get_type(ctx);
+            let tag = self.state.exception_tag(make.site(ctx).0, ty);
+            let tag = self.i32_const(ctx, tag as i32);
+            let kind = self.i32_const(ctx, status_code(ErrorKind::Value));
+            let receiver = self.operand(ctx, op, 0)?;
+            let bits = self.num(ctx, NumOpcode::I64ExtendI32U, vec![receiver]);
+            let exception = self.runtime(ctx, Runtime::ExceptionNew, vec![kind, tag, bits]);
+            self.define(ctx, op, exception);
+            return Ok(true);
+        }
+        if let Some(read) = Operation::get_op::<ExceptionReceiverOp>(op, ctx) {
+            let ty = op.deref(ctx).get_result(0).get_type(ctx);
+            let layout = perry_mir::optional_value(ctx, ty).expect("verified native payload type");
+            let tag = self.state.exception_tag(read.site(ctx).0, layout);
+            let expected = self.i32_const(ctx, tag as i32);
+            let exception = self.operand(ctx, op, 0)?;
+            let tag = self.load(
+                ctx,
+                MemKind::I32,
+                exception,
+                perry_abi::layout::exception::TAG,
+            );
+            let matches = self.num(ctx, NumOpcode::I32Eq, vec![tag, expected]);
+            let receiver = self.load(
+                ctx,
+                MemKind::I32,
+                exception,
+                perry_abi::layout::exception::VALUE,
+            );
+            let null = self.i32_const(ctx, perry_abi::layout::descriptor::NULL_REF);
+            let value = self.select(ctx, matches, receiver, null);
             self.define(ctx, op, value);
             return Ok(true);
         }
@@ -109,7 +144,8 @@ impl FunctionLowering<'_, '_> {
         operand_index: usize,
     ) -> Result<Value> {
         let value = self.operand(ctx, op, operand_index)?;
-        let ty = op.deref(ctx).get_operand(operand_index).get_type(ctx);
+        let source = op.deref(ctx).get_operand(operand_index);
+        let ty = source.get_type(ctx);
         if ty.deref(ctx).is::<ExceptionType>() {
             return Ok(value);
         }
@@ -125,6 +161,17 @@ impl FunctionLowering<'_, '_> {
             _ => bail_unsupported!("this value cannot be thrown yet"),
         };
         self.state.bigint_values |= tag == TAG_BIGINT;
+        if !self.state.program_facts.definitely_absent(ctx, source) {
+            if tag == TAG_NUMBER {
+                let number = if self.state.program_facts.exact_integer(ctx, source) {
+                    ThrownNumber::Integer
+                } else {
+                    ThrownNumber::Any
+                };
+                self.state.thrown_numbers = self.state.thrown_numbers.max(number);
+            }
+            self.state.thrown_bigints |= tag == TAG_BIGINT;
+        }
         let kind = self.i32_const(ctx, status_code(ErrorKind::Value));
         let mut tag = self.i32_const(ctx, tag as i32);
         if inner != ty {

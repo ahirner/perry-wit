@@ -10,7 +10,10 @@ use crate::{
     },
     control::ReturnOp,
     effects::{Allocation, Mutation},
-    exceptions::{CatchOp, CaughtOp, ErrorNewOp, ExceptionIsOp, ExitOp, RaiseOp, RethrowOp},
+    exceptions::{
+        CatchOp, CaughtOp, ErrorNewOp, ExceptionIsOp, ExceptionReceiverOp, ExitOp, RaiseOp,
+        RethrowOp, TypedExceptionOp,
+    },
     foreign::{ForeignOp, Phase},
     globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp},
     heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp},
@@ -18,7 +21,7 @@ use crate::{
     intrinsics::{
         Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp, JsonStringifyOp,
         PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp,
-        PromiseSettleOp, SettledFieldOp,
+        PromiseSettleOp, PromiseValueOp, SettledFieldOp,
     },
     locals::{LoadOp, StoreOp, UndefOp},
     optional::{
@@ -47,6 +50,7 @@ pub(crate) enum OperationKind {
     Intrinsic(Intrinsic),
     Call { asynchronous: bool },
     Await,
+    PromiseValue,
     Timer,
     Foreign(Phase),
     Mutate(Mutation),
@@ -176,6 +180,7 @@ primitive_semantics! { _ctx, _this;
         CatchOp => OperationKind::Unknown;
     }
     (Allocation::None, None, false) {
+        PromiseValueOp => OperationKind::PromiseValue;
         WrapOp, AggregateViewOp => OperationKind::Alias;
         ToNumberOp => OperationKind::ToNumber;
         FieldGetOp => field_slot(_ctx, _this.get_operation().deref(_ctx).get_operand(0), _this.get_attr_perry_get_field(_ctx).as_deref())
@@ -183,7 +188,7 @@ primitive_semantics! { _ctx, _this;
         ArrayGetOp, ArrayAtOp => OperationKind::Read { slot: 0 };
         ArrayLenOp, StringLenOp => OperationKind::Length;
         UndefinedOp, OmittedOp, NullOp, FieldPresentOp, ArrayPresentOp, ArrayIsDenseOp, IsNullOp, IsUndefinedOp => OperationKind::None;
-        BigIntConstOp, CompareOp, ExceptionIsOp, GlobalInitializedOp, GlobalOp,
+        BigIntConstOp, CompareOp, ExceptionIsOp, ExceptionReceiverOp, GlobalInitializedOp, GlobalOp,
         LoadOp, RegexConstOp, SettledFieldOp, StringConstOp, ToStringOp, UndefOp,
         VariantTagOp => OperationKind::Unknown;
     }
@@ -231,7 +236,7 @@ primitive_semantics! { _ctx, _this;
         InstallCallableMetaOp => OperationKind::Unknown;
     }
     (Allocation::Conservative, None, false) {
-        ErrorNewOp => OperationKind::Unknown;
+        ErrorNewOp, TypedExceptionOp => OperationKind::Unknown;
     }
 }
 
@@ -257,7 +262,7 @@ impl OperationKind {
     /// The operand whose storage result 0 refers to.
     pub(crate) fn aliased_operand(self) -> Option<usize> {
         match self {
-            Self::Alias | Self::Await => Some(0),
+            Self::Alias | Self::Await | Self::PromiseValue => Some(0),
             _ => self.promise_payload(),
         }
     }

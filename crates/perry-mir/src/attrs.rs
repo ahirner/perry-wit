@@ -140,6 +140,11 @@ pub enum ErrorKind {
     Exit,
 }
 
+/// Logical source type of a thrown aggregate, including callable identities erased by its layout.
+#[pliron_attr(name = "perry.exception_site", format = "$0", verifier = "succ")]
+#[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
+pub struct ExceptionSite(pub u32);
+
 /// The exception statuses an `instanceof` test accepts, as bits.
 #[pliron_attr(name = "perry.error_statuses", format = "$0", verifier = "succ")]
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]

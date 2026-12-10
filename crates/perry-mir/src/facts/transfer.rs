@@ -178,9 +178,9 @@ impl Solver {
                     .failure
                     .escapes()
                 {
-                    Outcomes::Either
+                    Outcomes::ANY
                 } else {
-                    Outcomes::Fulfilled
+                    Outcomes::PENDING.join(Outcomes::FULFILLED)
                 }
             } else {
                 facts.outcome
@@ -545,7 +545,7 @@ impl Solver {
         } else {
             None
         };
-        if kind != OperationKind::Await && branch.is_none() {
+        if !matches!(kind, OperationKind::Await | OperationKind::PromiseValue) && branch.is_none() {
             for value in operation.operands() {
                 if value.get_type(ctx).deref(ctx).is::<PromiseType>() {
                     self.require(id, value, Demand::Original);
@@ -565,6 +565,7 @@ impl Solver {
                 | OperationKind::Call { .. }
                 | OperationKind::NumericCast
                 | OperationKind::Await
+                | OperationKind::PromiseValue
         ) && arithmetic.is_none()
             && kind.promise_payload().is_none()
             && !matches!(kind, OperationKind::Intrinsic(intrinsic) if intrinsic.int32_operands())
@@ -779,28 +780,27 @@ impl Solver {
         arithmetic: Option<BinaryKind>,
     ) -> ValueFacts {
         let operation = op.deref(ctx);
+        let projection = matches!(kind, OperationKind::Await | OperationKind::PromiseValue);
         let input_index = match kind {
-            OperationKind::Await => Some(0),
+            OperationKind::Await | OperationKind::PromiseValue => Some(0),
             other => other.promise_payload(),
         };
         if let Some(index) = input_index {
             let input = operation.get_operand(index);
-            let promise = if kind == OperationKind::Await {
-                input
-            } else {
-                result
-            };
+            let promise = if projection { input } else { result };
             let mut facts = self.analysis.states[id].value(input);
             facts.outcome = match kind {
-                OperationKind::Await => Outcomes::unknown(ctx, result.get_type(ctx)),
-                OperationKind::Resolved => Outcomes::Fulfilled,
-                _ => Outcomes::Either,
+                OperationKind::Await | OperationKind::PromiseValue => {
+                    Outcomes::unknown(ctx, result.get_type(ctx))
+                }
+                OperationKind::Resolved => Outcomes::FULFILLED,
+                _ => Outcomes::ANY,
             };
-            if kind == OperationKind::Await && facts.domain == Fact::Original {
+            if projection && facts.domain == Fact::Original {
                 self.require(id, promise, Demand::Original);
             }
             if self.analysis.states[id].preserves_original(promise) {
-                if kind != OperationKind::Await {
+                if !projection {
                     facts.domain = Fact::Original;
                 }
             } else {
@@ -907,14 +907,16 @@ impl Solver {
                 );
             }
         }
-        let outcome = if kind == OperationKind::Rejected {
-            Outcomes::Rejected
-        } else if let Some(facts) = heap_facts {
-            facts.outcome
-        } else if matches!(kind, OperationKind::Combine(_)) {
-            Outcomes::Bottom
-        } else {
-            Outcomes::unknown(ctx, result.get_type(ctx))
+        let outcome = match kind {
+            OperationKind::Rejected => Outcomes::REJECTED,
+            OperationKind::Combine(_) => heap_facts
+                .unwrap_or_default()
+                .outcome
+                .join(Outcomes::PENDING),
+            _ => heap_facts.map_or_else(
+                || Outcomes::unknown(ctx, result.get_type(ctx)),
+                |facts| facts.outcome,
+            ),
         };
         let const_interval = constant_range(ctx, op);
         let fact = if literal(ctx, op).is_some() {

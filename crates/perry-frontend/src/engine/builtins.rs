@@ -306,7 +306,6 @@ pub(super) fn signature_result(
     match kinds {
         [] => Ty::VOID,
         [SignatureType::PromiseVoid] => types.promise(Ty::VOID),
-        [SignatureType::Incoming] => types.named(ctx, "__PerryIncoming"),
         [kind] => signature_value(ctx, types, kind.canonical(ctx)),
         _ => Ty::OPEN,
     }

@@ -61,6 +61,7 @@ pub enum Contract<'a, T> {
     Resource { id: TypeId, owned: bool },
     Bytes,
     ByteStream,
+    Future(Option<T>),
     List(T),
     Option(T),
     Result { ok: Option<T>, err: Option<T> },
@@ -140,6 +141,7 @@ pub fn project<T>(
         TypeDefKind::Flags(flags) => Contract::Flags(flags),
         TypeDefKind::Enum(e) => Contract::Enum(e),
         TypeDefKind::Stream(Some(Type::U8)) => Contract::ByteStream,
+        TypeDefKind::Future(inner) => Contract::Future(inner.as_ref().map(child)),
         other => Contract::Unsupported(other.as_str()),
     }
 }

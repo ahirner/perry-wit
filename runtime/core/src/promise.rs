@@ -9,7 +9,9 @@
 use crate::{host, region::current};
 use core::ptr;
 
-pub(crate) use crate::layout::promise::{COMBINATOR_KIND, FULFILLED, REJECTED, STATUS, VALUE};
+pub(crate) use crate::layout::promise::{
+    COMBINATOR_KIND, FULFILLED, FUTURE_WRITER_KIND, REJECTED, STATUS, VALUE,
+};
 
 pub(crate) const PENDING: u32 = 0;
 
@@ -82,10 +84,28 @@ unsafe fn pending(promise: *mut Promise, references: u32) -> *mut u8 {
     promise.cast()
 }
 
+/// A pending promise whose internal completion signal is already queued for the next turn.
+#[unsafe(no_mangle)]
+pub extern "C" fn perry_promise_yield() -> *mut u8 {
+    let promise = perry_promise_new_typed(0);
+    // SAFETY: `promise` is a fresh pending promise with a dormant signal.
+    unsafe {
+        let p = promise as *mut Promise;
+        (*p).signal.arm();
+        (*p).signal.fire();
+    }
+    promise
+}
+
 /// Whether a fulfilled `promise` holds a traced reference value.
 pub(crate) unsafe fn has_reference_value(promise: *mut u8) -> bool {
     // SAFETY: caller supplies a live promise.
     unsafe { (*(promise as *const Promise)).references }
+}
+
+/// Whether `promise` currently has any registered observers waiting on it.
+pub(crate) unsafe fn has_waiters(promise: *mut u8) -> bool {
+    !promise.is_null() && unsafe { !(*(promise as *const Promise)).waiters.is_null() }
 }
 
 /// `promise` made pending again if it settled and nothing waits on it, otherwise a new
@@ -139,9 +159,13 @@ fn settle(promise: *mut u8, state: u32, status: i32, value: u64) {
         while !observer.is_null() {
             let next = (*observer).promise_next;
             let frame = (*observer).frame;
-            if *frame.cast::<u32>() == COMBINATOR_KIND {
+            let kind = *frame.cast::<u32>();
+            if kind == COMBINATOR_KIND {
                 unlink(observer);
                 accept_completion(&mut *frame.cast::<Combinator>(), promise);
+            } else if kind == FUTURE_WRITER_KIND {
+                unlink_external(observer);
+                crate::future::wake_writer(frame);
             }
             observer = next;
         }
@@ -195,7 +219,8 @@ pub(crate) extern "C" fn perry_promise_rethrow(promise: *mut u8) -> i32 {
 /// Pending registrations belong to both their promise and their owning task. Generated
 /// frames embed one at `layout::async_frame::OBSERVER`, combinators after their header.
 #[repr(C)]
-struct Observer {
+#[derive(Default)]
+pub(crate) struct Observer {
     frame: *mut u8,
     promise: *mut Promise,
     promise_next: *mut Observer,
@@ -445,15 +470,25 @@ unsafe fn unlink(observer: *mut Observer) {
             promise_next,
             tail = (*promise).waiters_tail
         );
-        current().observers.remove(observer);
+        if *(*observer).frame.cast::<u32>() != FUTURE_WRITER_KIND {
+            current().observers.remove(observer);
+        }
     }
 }
 
-/// Register a pending `await` in its frame, sharing a single P3 completion across observers of the same promise.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_promise_wait(promise: *mut u8, frame: *mut u8, storage: *mut u8) {
+/// Detach an external (non-task-list) observer such as a [FutureWrite] from its promise.
+pub(crate) unsafe fn unlink_external(observer: *mut Observer) {
+    unsafe {
+        if !(*observer).promise.is_null() {
+            unlink(observer);
+            (*observer).promise = ptr::null_mut();
+        }
+    }
+}
+
+/// Attach an observer to the promise. The caller owns its task registration and wakeup.
+pub(crate) unsafe fn attach_observer(promise: *mut u8, frame: *mut u8, observer: *mut Observer) {
     let promise = promise.cast::<Promise>();
-    let observer = storage.cast::<Observer>();
     // SAFETY: storage belongs to a suspended frame and has no active registration.
     unsafe {
         // Compiled code and combinators only wait on pending promises.
@@ -476,13 +511,20 @@ pub(crate) extern "C" fn perry_promise_wait(promise: *mut u8, frame: *mut u8, st
             (*(*promise).waiters_tail).promise_next = observer;
         }
         (*promise).waiters_tail = observer;
+    }
+}
+
+/// Register a suspended guest frame, sharing one P3 completion across a promise's awaiters.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn perry_promise_wait(promise: *mut u8, frame: *mut u8, storage: *mut u8) {
+    let observer = storage.cast::<Observer>();
+    // SAFETY: the generated frame owns inactive observer storage and awaits a pending promise.
+    unsafe {
+        attach_observer(promise, frame, observer);
         current().observers.insert(observer);
-        // Combinators count settlements synchronously; generated frames share the signal,
-        // which the first waiter arms.
-        if *frame.cast::<u32>() != COMBINATOR_KIND
-            && (*promise).signal.state == SignalState::Dormant
-        {
-            (*promise).signal.arm();
+        let signal = &mut (*promise.cast::<Promise>()).signal;
+        if signal.state == SignalState::Dormant {
+            signal.arm();
         }
     }
 }
@@ -514,6 +556,9 @@ pub(crate) extern "C" fn perry_promise_next(completion: *mut u8) -> *mut u8 {
         match signal.kind {
             SignalKind::Promise => {
                 let promise = signal.owner.cast::<Promise>();
+                if (*promise).state == PENDING {
+                    (*promise).state = FULFILLED;
+                }
                 let observer = (*promise).waiters;
                 if !observer.is_null() {
                     let frame = (*observer).frame;
@@ -548,7 +593,8 @@ pub(crate) fn prepare_cancellation() {
             let mut changed = false;
             current().observers.visit(|observer| {
                 let frame = (*observer).frame;
-                if *frame.cast::<u32>() != COMBINATOR_KIND {
+                let kind = *frame.cast::<u32>();
+                if kind != COMBINATOR_KIND {
                     // The generated frame's result promise is the third Wasm32 word.
                     #[cfg(target_arch = "wasm32")]
                     let result = *frame
@@ -792,11 +838,9 @@ pub(crate) extern "C" fn perry_combinator_step(frame: *mut u8) {
                 let promise = input(combinator.inputs, index);
                 if (*promise).state == PENDING {
                     let observers = frame.add(1).cast::<Observer>();
-                    perry_promise_wait(
-                        promise.cast(),
-                        frame.cast(),
-                        observers.add(combinator.remaining as usize).cast(),
-                    );
+                    let observer = observers.add(combinator.remaining as usize);
+                    attach_observer(promise.cast(), frame.cast(), observer);
+                    current().observers.insert(observer);
                     combinator.remaining += 1;
                 } else {
                     note_completion(combinator, promise);
@@ -842,6 +886,36 @@ pub(crate) extern "C" fn perry_combinator_step(frame: *mut u8) {
 mod tests {
     use super::*;
     use crate::{RuntimeInstance, region};
+
+    #[test]
+    fn closing_a_settled_writer_preserves_other_awaiters() {
+        RuntimeInstance::default().enter(|| {
+            use crate::future::{
+                perry_future_write_new, perry_future_write_release, perry_future_write_take,
+                perry_future_write_wait,
+            };
+            region::perry_task_enter();
+            let promise = perry_promise_new();
+            let mut frame = 0u32;
+            let mut observer = Observer::default();
+            let frame = (&raw mut frame).cast();
+            perry_promise_wait(promise, frame, (&raw mut observer).cast());
+            let writer = perry_future_write_new(0, 100, 101, promise);
+            unsafe { perry_future_write_wait(writer) };
+            perry_promise_resolve(promise, 7);
+
+            // The downstream close arrives before the writer's private settlement event.
+            assert_eq!(perry_future_write_take(101), writer);
+            unsafe { crate::future::perry_future_write_unobserve(writer) };
+            perry_future_write_release(writer);
+            let handle = unsafe { (*promise.cast::<Promise>()).signal.readable };
+            let completion = perry_promise_event(host::EVENT_FUTURE_READ, handle);
+            assert!(!completion.is_null());
+            assert_eq!(perry_promise_next(completion), frame);
+            assert!(perry_promise_next(completion).is_null());
+            region::perry_task_free();
+        });
+    }
 
     #[test]
     fn shared_completions_allocate_no_per_observer_storage() {

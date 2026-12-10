@@ -3,6 +3,7 @@ use super::*;
 use perry_mir::{absence, optional_value, present_type};
 
 type AbiCase = (String, Option<AbiField>);
+type IndexedCase<'a> = (usize, (&'a str, Option<&'a AbiField>));
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SumLayout {
@@ -12,7 +13,21 @@ pub enum SumLayout {
     Variant(wit_parser::Int, Box<[AbiCase]>),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SumRead {
+    Lift(TypeHandle),
+    Discard { release_buffers: bool },
+}
+
 impl SumLayout {
+    pub(super) fn case_count(&self) -> usize {
+        match self {
+            Self::Option(_) | Self::Result(_) => 2,
+            Self::Enum(_, names) => names.len(),
+            Self::Variant(_, cases) => cases.len(),
+        }
+    }
+
     pub(super) fn cases(&self) -> impl Iterator<Item = (&str, Option<&AbiField>)> {
         (0..).map_while(move |index| match (self, index) {
             (Self::Option(_), 0) => Some(("none", None)),
@@ -25,6 +40,12 @@ impl SumLayout {
             }
             _ => None,
         })
+    }
+
+    pub(super) fn named_case(&self, name: &str) -> Option<IndexedCase<'_>> {
+        self.cases()
+            .enumerate()
+            .find(|(_, (case, _))| *case == name)
     }
 
     pub(super) fn discriminant(&self) -> Result<MemKind> {
@@ -79,20 +100,30 @@ impl AbiType {
             })
         })
     }
-    fn payload_slots(&self) -> Result<&[WasmType]> {
+    pub(super) fn payload_slots(&self) -> Result<&[WasmType]> {
         self.direct()?
             .get(1..)
             .ok_or_else(|| internal!("sum layout has no discriminant"))
     }
 }
 
+type CompletionPayload = Option<(TypeHandle, Carriers<Value>)>;
+
 #[derive(Clone, Copy)]
 pub(super) enum BoundaryValue<T = TypeHandle> {
     Native(T, Carriers<Value>),
-    Case(
-        &'static [&'static str],
-        Option<(TypeHandle, Carriers<Value>)>,
-    ),
+    Returned(CompletionPayload),
+    Thrown(CompletionPayload),
+}
+
+impl BoundaryValue {
+    pub(super) fn returned(completion: bool, payload: CompletionPayload) -> Option<Self> {
+        if completion {
+            Some(Self::Returned(payload))
+        } else {
+            payload.map(|(mir, value)| Self::Native(mir, value))
+        }
+    }
 }
 
 struct NativePayload {
@@ -240,12 +271,12 @@ impl<'e> FunctionLowering<'_, 'e> {
         &mut self,
         ctx: &mut Context,
         tag: Value,
-        cases: impl Iterator<Item = T>,
+        cases: impl Iterator<Item = (usize, T)>,
         results: Vec<TypeHandle>,
         mut case: impl FnMut(&mut Self, &mut Context, usize, T) -> Result<Vec<Value>>,
     ) -> Result<Vec<Value>> {
         let join = self.new_block(ctx, results);
-        for (index, payload) in cases.enumerate() {
+        for (index, payload) in cases {
             let discriminant = self.i32_const(ctx, index as i32);
             let matches = self.num(ctx, NumOpcode::I32Eq, vec![tag, discriminant]);
             let next = self.enter_if(ctx, matches);
@@ -299,6 +330,21 @@ impl<'e> FunctionLowering<'_, 'e> {
         })
     }
 
+    pub(super) fn tag_slot(&mut self, ctx: &mut Context, wit: &SumLayout, tag: Value) -> Value {
+        let texts: Vec<_> = wit
+            .cases()
+            .map(|(name, _)| self.state.data.string(name))
+            .collect();
+        let count = self.i32_const(ctx, texts.len() as i32);
+        let valid = self.num(ctx, NumOpcode::I32LtU, vec![tag, count]);
+        self.trap_unless(ctx, valid, false);
+        let table = self.state.data.words(texts);
+        let table = self.i32_const(ctx, table as i32);
+        let two = self.i32_const(ctx, 2);
+        let index = self.num(ctx, NumOpcode::I32Shl, vec![tag, two]);
+        self.num(ctx, NumOpcode::I32Add, vec![table, index])
+    }
+
     fn lift_case(
         &mut self,
         ctx: &mut Context,
@@ -308,10 +354,7 @@ impl<'e> FunctionLowering<'_, 'e> {
     ) -> Result<Value> {
         match sum {
             NativeSum::Variant(_) => self.variant_new(ctx, name, payload),
-            NativeSum::Enum => {
-                let text = self.state.data.string(name);
-                Ok(self.i32_const(ctx, text as i32))
-            }
+            NativeSum::Enum => unreachable!("enums lift directly from the tag table"),
             NativeSum::Optional { mir, .. } => {
                 let mir = *mir;
                 match payload {
@@ -353,7 +396,7 @@ impl<'e> FunctionLowering<'_, 'e> {
         }
     }
 
-    fn coerce_slots(
+    pub(super) fn coerce_slots(
         &mut self,
         ctx: &mut Context,
         values: &mut [Value],
@@ -372,49 +415,107 @@ impl<'e> FunctionLowering<'_, 'e> {
         ty: &AbiType,
         wit: &SumLayout,
         mir: TypeHandle,
+        source: Canonical<&mut &[Value]>,
+    ) -> Result<Value> {
+        if let Some(call) = self.shared_sum_read(ctx, ty, wit, &source, SumRead::Lift(mir))? {
+            return Ok(self.result(ctx, call.get_operation()));
+        }
+        self.lift_sum_inline(ctx, ty, wit, mir, source)
+    }
+
+    pub(super) fn shared_sum_read(
+        &mut self,
+        ctx: &mut Context,
+        abi: &AbiType,
+        sum: &SumLayout,
+        source: &Canonical<&mut &[Value]>,
+        read: SumRead,
+    ) -> Result<Option<CallOp>> {
+        let Canonical::Memory(base, offset) = *source else {
+            return Ok(None);
+        };
+        if sum.case_count() <= 4 {
+            return Ok(None);
+        }
+        let (action, result) = match read {
+            SumRead::Lift(mir) => ("lift", vec![wasm_type(ctx, mir)?]),
+            SumRead::Discard { .. } => ("discard", vec![]),
+        };
+        let readers = &mut self.state.sum_readers;
+        let existing = readers
+            .iter()
+            .position(|(ty, use_)| ty == abi && *use_ == read);
+        let id = existing.unwrap_or(readers.len());
+        let name = identifier(&format!("perry_{action}_sum_{id}"));
+        if existing.is_none() {
+            readers.push((abi.clone(), read));
+            let ty = FunctionType::get(ctx, vec![i32_type(ctx)], result.clone());
+            let function = FuncOp::new(ctx, name.clone(), ty);
+            let addr = function.get_entry_block(ctx).deref(ctx).get_argument(0);
+            let mut sub = FunctionLowering::glue(self.state, ctx, &function);
+            let source = Canonical::Memory(addr, 0);
+            let output = match read {
+                SumRead::Lift(mir) => vec![sub.lift_sum_inline(ctx, abi, sum, mir, source)?],
+                SumRead::Discard { release_buffers } => {
+                    sub.discard_inline(ctx, abi, source, release_buffers)?;
+                    vec![]
+                }
+            };
+            sub.ret(ctx, output);
+            sub.state
+                .wasm
+                .append_operation(ctx, function.get_operation(), 0);
+        }
+        let addr = if offset == 0 {
+            base
+        } else {
+            let off = self.i32_const(ctx, offset as i32);
+            self.num(ctx, NumOpcode::I32Add, vec![base, off])
+        };
+        Ok(Some(CallOp::new(ctx, name, vec![addr], result)))
+    }
+
+    fn lift_sum_inline(
+        &mut self,
+        ctx: &mut Context,
+        ty: &AbiType,
+        wit: &SumLayout,
+        mir: TypeHandle,
         mut source: Canonical<&mut &[Value]>,
     ) -> Result<Value> {
         let sum = self.native_sum(ctx, wit, mir)?;
         let tag = source.read(self, ctx, wit.discriminant()?, 0)?;
-        let flat = match &mut source {
-            Canonical::Flat(values) => {
-                let layout = ty.payload_slots()?;
-                let values = values
-                    .split_off(..layout.len())
-                    .ok_or_else(|| internal!("too few joined flat values"))?;
-                Some(values)
-            }
-            Canonical::Memory(..) => None,
-        };
+        if matches!(sum, NativeSum::Enum) {
+            let slot = self.tag_slot(ctx, wit, tag);
+            return Ok(self.load(ctx, MemKind::I32, slot, 0));
+        }
+        let source = source.sum_payload(ty)?;
         let mut slots = Vec::new();
         let result = wasm_type(ctx, mir)?;
         Ok(self.sum_switch(
             ctx,
             tag,
-            wit.cases(),
+            wit.cases().enumerate(),
             vec![result],
             |b, ctx, case, (name, abi)| {
                 let payload = if let Some(abi) = abi {
                     let payload_mir = sum.payload(ctx, case, name, &abi.ty)?.mir;
                     let lift_mir = scalar_mir_type(ctx, payload_mir);
-                    let value = match flat {
-                        Some(values) => {
-                            let layout = abi.ty.direct()?;
-                            slots.clear();
-                            slots.extend_from_slice(
-                                values
-                                    .get(..layout.len())
-                                    .ok_or_else(|| internal!("too few joined flat values"))?,
-                            );
-                            b.coerce_slots(ctx, &mut slots, layout)?;
-                            b.lift_abi(
-                                ctx,
-                                &abi.ty,
-                                lift_mir,
-                                Canonical::Flat(&mut slots.as_slice()),
-                            )?
-                        }
-                        None => b.lift_abi(ctx, &abi.ty, lift_mir, source.at(abi.offset))?,
+                    let dead_result_payload = matches!(sum, NativeSum::Result(_))
+                        && !b.state.opaque_records.contains(&mir)
+                        && !abi.ty.has_handles()
+                        && perry_mir::RESULT_PAYLOADS.get(case).is_some_and(|field| {
+                            !b.state
+                                .read_record_fields
+                                .contains(&(mir, (*field).to_owned()))
+                        });
+                    let mut payload = source.case(b, ctx, abi, &mut slots)?;
+                    let payload_source = payload.cursor();
+                    let value = if dead_result_payload {
+                        b.discard_imported(ctx, &abi.ty, payload_source)?;
+                        b.zero(ctx, wasm_type(ctx, lift_mir)?)
+                    } else {
+                        b.lift_abi(ctx, &abi.ty, lift_mir, payload_source)?
                     };
                     Some((payload_mir, value))
                 } else {
@@ -432,7 +533,6 @@ impl<'e> FunctionLowering<'_, 'e> {
         sum: &NativeSum<'_>,
         value: Carriers<Value>,
     ) -> Result<Value> {
-        let names = wit.cases().map(|(name, _)| name);
         Ok(match sum {
             NativeSum::Optional { mir, .. } => {
                 let absent = self.is_absent(ctx, value, *mir)?;
@@ -443,11 +543,23 @@ impl<'e> FunctionLowering<'_, 'e> {
                 let ok = self.load(ctx, MemKind::I32, value.scalar()?, field.offset);
                 self.num(ctx, NumOpcode::I32Eqz, vec![ok])
             }
-            NativeSum::Variant(_) => {
+            NativeSum::Variant(variant) => {
                 let tag = self.load(ctx, MemKind::I32, value.scalar()?, 0);
-                self.string_tag(ctx, names, tag)
+                let live: Vec<(usize, &str)> = wit
+                    .cases()
+                    .enumerate()
+                    .filter(|(_, (name, _))| variant.deref(ctx).case(name).is_some())
+                    .map(|(index, (name, _))| (index, name))
+                    .collect();
+                self.string_tag(ctx, live.into_iter(), tag)
             }
-            NativeSum::Enum => self.string_tag(ctx, names, value.scalar()?),
+            NativeSum::Enum => {
+                let names = wit
+                    .cases()
+                    .enumerate()
+                    .map(|(index, (name, _))| (index, name));
+                self.string_tag(ctx, names, value.scalar()?)
+            }
         })
     }
 
@@ -455,11 +567,11 @@ impl<'e> FunctionLowering<'_, 'e> {
     fn string_tag<'n>(
         &mut self,
         ctx: &mut Context,
-        names: impl Iterator<Item = &'n str>,
+        names: impl Iterator<Item = (usize, &'n str)>,
         value: Value,
     ) -> Value {
         let mut tag = self.i32_const(ctx, -1);
-        for (index, name) in names.enumerate() {
+        for (index, name) in names {
             let text = self.state.data.string(name);
             let text = self.i32_const(ctx, text as i32);
             let comparison = self.runtime(ctx, Runtime::StringCompare, vec![value, text]);
@@ -504,7 +616,8 @@ impl<'e> FunctionLowering<'_, 'e> {
             BoundaryValue::Native(mir, value) => {
                 BoundaryValue::Native(self.native_sum(ctx, wit, mir)?, value)
             }
-            BoundaryValue::Case(path, payload) => BoundaryValue::Case(path, payload),
+            BoundaryValue::Returned(payload) => BoundaryValue::Returned(payload),
+            BoundaryValue::Thrown(payload) => BoundaryValue::Thrown(payload),
         };
         let write_case = |b: &mut Self,
                           ctx: &mut Context,
@@ -518,25 +631,23 @@ impl<'e> FunctionLowering<'_, 'e> {
             let tag = b.i32_const(ctx, case as i32);
             destination.write(b, ctx, wit.discriminant()?, 0, tag);
             if let Some(payload_abi) = payload_abi {
-                let payload = match source {
-                    BoundaryValue::Case([_, next @ ..], payload) if !next.is_empty() => {
-                        BoundaryValue::Case(next, payload)
-                    }
-                    BoundaryValue::Case(_, Some((mir, value))) => BoundaryValue::Native(mir, value),
-                    BoundaryValue::Case(_, None) => bail_diag!(
-                        codes::CONTRACT_MISMATCH,
-                        "WIT result payload requires a return value"
-                    ),
+                let (mir, value) = match source {
+                    BoundaryValue::Returned(payload) | BoundaryValue::Thrown(payload) => payload
+                        .ok_or_else(|| {
+                            diag!(
+                                codes::CONTRACT_MISMATCH,
+                                "WIT result payload requires a return value"
+                            )
+                        })?,
                     BoundaryValue::Native(ref sum, value) => {
                         let payload = sum.payload(ctx, case, name, &payload_abi.ty)?;
-                        let (mir, value) = b.read_native_payload(ctx, payload, value)?;
-                        BoundaryValue::Native(mir, value)
+                        b.read_native_payload(ctx, payload, value)?
                     }
                 };
                 b.lower_abi(
                     ctx,
                     &payload_abi.ty,
-                    payload,
+                    BoundaryValue::Native(mir, value),
                     destination.at(payload_abi.offset),
                 )?;
                 if let Canonical::Flat(values) = destination {
@@ -551,23 +662,34 @@ impl<'e> FunctionLowering<'_, 'e> {
             }
             Ok(out)
         };
-        let out = match source {
-            BoundaryValue::Case(path, _) => {
-                let (case, item) = wit
+        let out = match (&source, wit) {
+            (BoundaryValue::Returned(_), SumLayout::Result([ok, _])) => {
+                write_case(self, ctx, 0, ("ok", ok.as_ref()))?
+            }
+            (BoundaryValue::Thrown(_), SumLayout::Result([_, err])) => {
+                write_case(self, ctx, 1, ("err", err.as_ref()))?
+            }
+            (BoundaryValue::Returned(_) | BoundaryValue::Thrown(_), _) => {
+                bail_internal!("completion requires a WIT result")
+            }
+            (BoundaryValue::Native(sum, value), _) => {
+                let tag = self.sum_tag(ctx, wit, sum, *value)?;
+                let results = layout.iter().map(|ty| flat_type(ctx, *ty)).collect();
+                let live_cases: Vec<IndexedCase> = wit
                     .cases()
                     .enumerate()
-                    .find(|(_, (name, _))| Some(name) == path.first())
-                    .ok_or_else(|| internal!("missing WIT completion case {path:?}"))?;
-                ensure_internal!(
-                    path.len() == 1 || item.1.is_some(),
-                    "WIT case {path:?} continues past an empty case"
-                );
-                write_case(self, ctx, case, item)?
-            }
-            BoundaryValue::Native(ref sum, value) => {
-                let tag = self.sum_tag(ctx, wit, sum, value)?;
-                let results = layout.iter().map(|ty| flat_type(ctx, *ty)).collect();
-                self.sum_switch(ctx, tag, wit.cases(), results, write_case)?
+                    .filter(|(index, (name, abi))| match sum {
+                        NativeSum::Variant(variant) => variant.deref(ctx).case(name).is_some(),
+                        NativeSum::Result(tagged) => {
+                            abi.is_none()
+                                || perry_mir::RESULT_PAYLOADS
+                                    .get(*index)
+                                    .is_some_and(|key| tagged.layout.fields.contains_key(*key))
+                        }
+                        NativeSum::Optional { .. } | NativeSum::Enum => true,
+                    })
+                    .collect();
+                self.sum_switch(ctx, tag, live_cases.into_iter(), results, write_case)?
             }
         };
         if let Canonical::Flat(values) = target {

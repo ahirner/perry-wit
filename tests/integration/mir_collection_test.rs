@@ -515,8 +515,9 @@ fn non_error_messages_remain_collectible() {
         r#"
 export function run(n: number) {
   let sum = 0;
-  try { throw 0; } catch (error) {
-    for (let i = 0; i < n; i++) sum += error.message.length;
+  for (let i = 0; i < n; i++) {
+    try { throw i; }
+    catch (error) { sum += String(error).length; }
   }
   return sum;
 }
@@ -524,9 +525,9 @@ export function run(n: number) {
         "non-error-message.ts",
     );
     program.stress_collection(true);
-    assert_eq!(program.throwing("run", 1000.0), (0.0, 0));
+    assert_eq!(program.throwing("run", 1000.0), (2_890.0, 0));
     program.stress_collection(false);
-    assert_eq!(program.throwing("run", 200_000.0), (0.0, 0));
+    assert_eq!(program.throwing("run", 200_000.0), (1_088_890.0, 0));
     assert!(program.memory_bytes() <= 512 * 1024);
     for counter in [Counter::LiveBytes, Counter::Roots] {
         assert_eq!(program.counter(counter), 0, "retained {counter:?}");

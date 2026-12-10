@@ -11,9 +11,10 @@ export function arrayPush<F = never, V = never>(this: unknown, first: F, ...item
   return json_array_push(this, [first, ...items]);
 }
 function joinArray<A, S>(array: A, separator: S): string {
-  if (representedAs<string[]>(array)) {
-    if (separator === undefined) { return string_array_join(array, ","); }
-    if (typeof separator === "string") { return string_array_join(array, separator); }
+  if (separator === undefined || typeof separator === "string") {
+    const between = separator === undefined ? "," : separator;
+    if (representedAs<string[]>(array)) { return string_array_join(array, between); }
+    if (matchingArrayLayouts(array)) { return joinElements(array, array.length, between, []); }
   }
   return join(array, separator);
 }

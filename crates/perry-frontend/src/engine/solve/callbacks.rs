@@ -134,7 +134,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         self.check_callback_params(s.inst, view, arg_tys, byte_offset)?;
         let recv = recv_ty
-            .filter(|_| view.uses_this && !view.captures_this)
+            .filter(|_| view.takes_receiver())
             .map(Receiver::Object);
         let call_args = if is_promise_handle {
             arg_tys.get(..1).unwrap_or(&[])

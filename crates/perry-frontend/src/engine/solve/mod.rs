@@ -9,6 +9,9 @@ mod classes;
 mod compare;
 mod escape;
 mod eval;
+mod exception;
+pub(crate) use exception::ExceptionDisplays;
+use exception::PayloadUse;
 mod expr;
 mod facts;
 mod instances;
@@ -211,8 +214,7 @@ pub(crate) fn solve<'h, 'r: 'h>(
         Vec<hir_compat::SourceWitness<'r>>,
         hir_compat::ResourceClasses<ClassId>,
     ),
-    index: &ModuleIndex<'h>,
-    location_types: IdxVec<LocId, Ty>,
+    (index, location_types): (&ModuleIndex<'h>, IdxVec<LocId, Ty>),
     decls: &Declarations,
     types: &mut TypeTable,
 ) -> Result<(Solved, hir_compat::Witnesses<'r, ExportRoot>)> {
@@ -238,7 +240,7 @@ pub(crate) fn solve<'h, 'r: 'h>(
                 && view.result != Ty::OPEN
             {
                 let args = solver.declared_arguments(tid)?;
-                let receiver = view.uses_this && !view.captures_this;
+                let receiver = view.takes_receiver();
                 let request = InstanceReq::new(tid, &args, None)
                     .receiver(receiver.then_some(Receiver::Object(Ty::DYNAMIC)));
                 solver.request_instance(request)?;
@@ -256,6 +258,8 @@ pub(crate) fn solve<'h, 'r: 'h>(
 }
 
 struct Solver<'h, 'a> {
+    exception_displays: ExceptionDisplays,
+    payload_uses: HashMap<Ty, PayloadUse>,
     resources: hir_compat::ResourceClasses<ClassInstId>,
     ctx: &'a Context,
     hir: &'h SourceModule<'h>,
@@ -295,6 +299,8 @@ struct Solver<'h, 'a> {
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
     type_bindings: IdxVec<InstanceId, Box<[TypeScope]>>,
     result_contracts: std::collections::BTreeSet<ResultContract<'h>>,
+    /// Promise fulfillment cells shared through aliases have corresponding rejection storage.
+    promise_rejections: HashMap<LocId, LocId>,
     next_func_id: u32,
     sparse_writes: bool,
     /// Whether a write through a dynamic value can add an element or set a length, which leaves
@@ -305,6 +311,7 @@ struct Solver<'h, 'a> {
     active_site: Option<(InstanceId, super::types::ExprIdx)>,
     /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
     places_dynamic: bool,
+    raised: Ty,
 }
 
 pub(crate) fn attach_inst_chain(
@@ -380,6 +387,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             types,
             facts,
             arrays: Default::default(),
+            exception_displays: Default::default(),
+            payload_uses: Default::default(),
             subscriptions: Subscriptions::default(),
             worklist: Vec::new(),
             queued: BitSet::default(),
@@ -407,6 +416,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             class_index: HashMap::with_capacity(16),
             type_bindings: IdxVec::default(),
             result_contracts: Default::default(),
+            promise_rejections: Default::default(),
             next_func_id: index.max_func_id.saturating_add(1),
             sparse_writes: false,
             dynamic_element_writes: false,
@@ -414,6 +424,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             init_calls: Default::default(),
             active_site: None,
             places_dynamic: false,
+            raised: Ty::BOTTOM,
         }
     }
 
@@ -514,9 +525,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(resolution) = entry.resolution else {
             return;
         };
+        resolution.immediate_calls().for_each(&mut callback);
         match resolution {
-            SiteResolution::Call(target) | SiteResolution::Forward { target, .. } => {
-                callback(target)
+            SiteResolution::DisplayException { cases, .. } => {
+                for case in &self.exception_displays[cases] {
+                    if let Some(target) = case.method {
+                        callback(target);
+                    }
+                }
             }
             SiteResolution::Boxed { arm, .. } => instance(self.boxed[arm].target),
             SiteResolution::ClassValue(class, member) => {
@@ -527,30 +543,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                     instance(self.boxed[arm].target);
                 }
             }
-            SiteResolution::DynamicMember(Some(target)) => function(target),
-            SiteResolution::RuntimeCall { target, .. }
-            | SiteResolution::ReadMember(target)
-            | SiteResolution::WriteMember(target) => instance(target),
-            SiteResolution::UpdateMember { get, set } | SiteResolution::Primitive([get, set]) => {
-                get.into_iter().chain(set).for_each(instance);
-            }
             SiteResolution::ClassNew(class_inst) => {
-                let class = &self.class_insts[class_inst];
-                if let Some(target) = class.prototype {
-                    function(target);
-                }
-                class
-                    .initializer
-                    .into_iter()
-                    .chain(class.ctor_inst)
-                    .for_each(instance);
+                self.class_insts[class_inst]
+                    .constructor_calls()
+                    .for_each(function);
             }
-            SiteResolution::PromiseNew {
-                executor: Some(executor),
+            SiteResolution::Promise {
+                plan: PromisePlan::Invoke(executor),
                 ..
-            } => {
-                callback(executor.call);
-            }
+            } => callback(executor.call),
             SiteResolution::PromiseReaction { helper: id, .. } => {
                 if let HelperSpec::PromiseReaction(reaction) = self.helpers[id].spec {
                     for (call, _) in reaction.arguments().into_iter().flatten() {

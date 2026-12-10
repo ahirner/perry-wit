@@ -29,6 +29,7 @@ pub const EVENT_SUBTASK: u32 = 1;
 pub const EVENT_STREAM_READ: u32 = 2;
 pub const EVENT_STREAM_WRITE: u32 = 3;
 pub const EVENT_FUTURE_READ: u32 = 4;
+pub const EVENT_FUTURE_WRITE: u32 = 5;
 pub const SUBTASK_RETURNED: u32 = 2;
 pub const BLOCKED: u32 = 0xffff_ffff;
 pub const COMPLETED: u32 = 0;

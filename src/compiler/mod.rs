@@ -2,7 +2,6 @@
 
 mod abi;
 mod bind;
-mod http;
 mod imports;
 mod resources;
 
@@ -109,25 +108,90 @@ fn compile_world(
     options: WorldOptions,
 ) -> Result<Compiled> {
     let modules = perry_frontend::source_files::load(source, file_name)?;
-    compile_sources(source, file_name, &modules, resolve, world, options)
+    compile_sources(source, file_name, modules, resolve, world, options)
+}
+
+const HTTP_HANDLER_WORLD: &str = "package perry:compiler-http;
+world handler {
+  include wasi:cli/imports@0.3.0;
+  import wasi:http/types@0.3.0;
+  export wasi:http/handler@0.3.0;
+}";
+
+const HTTP_HANDLER_ADAPTER: &str = include_str!("http_handler.ts");
+
+fn is_http_handler_world(resolve: &wit_parser::Resolve, world: wit_parser::WorldId) -> bool {
+    let world = &resolve.worlds[world];
+    world.name == "handler"
+        && world.package.is_some_and(|package| {
+            let name = &resolve.packages[package].name;
+            name.namespace == "perry" && name.name == "http-handler"
+        })
 }
 
 pub(crate) fn compile_sources(
     source: &str,
     identity: &str,
-    modules: &BTreeMap<String, String>,
+    mut modules: BTreeMap<String, String>,
     resolve: &wit_parser::Resolve,
     world: wit_parser::WorldId,
     options: WorldOptions,
 ) -> Result<Compiled> {
     audit::audit_no_llvm(include_str!("../../Cargo.lock"))
         .map_err(|err| err.with_internal_context("LLVM audit verification failed"))?;
-    if http::is_handler_world(resolve, world) {
-        return http::compile(source, identity, modules, resolve, world, options);
+    if is_http_handler_world(resolve, world) {
+        let (native_resolve, package) =
+            component::wit::resolve_embedded_source("perry-http-handler.wit", HTTP_HANDLER_WORLD)?;
+        let native_world = native_resolve
+            .select_world(&[package], Some("handler"))
+            .map_err(|err| {
+                crate::Diagnostic::internal_from("selecting embedded handler world", err.as_ref())
+            })?;
+        let user_path = perry_frontend::source_files::normalize(Path::new(identity));
+        let user_identity = user_path.to_string_lossy().into_owned();
+        let file_name = user_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("handler.ts");
+        modules.insert(user_identity, source.to_owned());
+        let mut adapter_path = user_path.with_file_name("__perry_http_handler.ts");
+        for index in 1.. {
+            if !modules.contains_key(adapter_path.to_string_lossy().as_ref()) {
+                break;
+            }
+            adapter_path.set_file_name(format!("__perry_http_handler_{index}.ts"));
+        }
+        let specifier = serde_json::Value::String(format!("./{file_name}"));
+        let adapter =
+            HTTP_HANDLER_ADAPTER.replace(r#""__PERRY_HTTP_ENTRY__""#, &specifier.to_string());
+        return compile_resolved(
+            &adapter,
+            &adapter_path.to_string_lossy(),
+            &modules,
+            &native_resolve,
+            native_world,
+            Some((resolve, world)),
+            options,
+        );
     }
+    compile_resolved(source, identity, &modules, resolve, world, None, options)
+}
+
+fn compile_resolved(
+    source: &str,
+    identity: &str,
+    modules: &BTreeMap<String, String>,
+    resolve: &wit_parser::Resolve,
+    world: wit_parser::WorldId,
+    extra_types: Option<(&wit_parser::Resolve, wit_parser::WorldId)>,
+    options: WorldOptions,
+) -> Result<Compiled> {
     let ctx = &mut Context::new();
-    let mut layouts = abi::Layouts::new(resolve)?;
+    let mut layouts = abi::Layouts::for_world(resolve, world)?;
     let (mut foreign, mut bindings) = imports::bindings(&mut layouts, world);
+    if let Some((types_resolve, types_world)) = extra_types {
+        foreign.merge_types_from(types_resolve, types_world);
+    }
     let resources = resources::definitions(resolve, world, &mut foreign, &mut bindings)?;
     let perry_frontend::LoweredProgram {
         module: mir,
@@ -143,52 +207,28 @@ pub(crate) fn compile_sources(
     let mut exports = bind::exports(&mut layouts, ctx, targets)?;
     let mut analyses = optimize(ctx, &mir, options.limits)?;
     bind::finalize_exports(ctx, &mir, &mut exports)?;
-    emit_component(
-        ctx,
-        &mir,
-        &mut analyses,
-        resolve,
-        world,
-        options.memory_checks,
-        options.componentize,
-        exports,
-        bindings,
-        resources,
-        true,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn emit_component(
-    ctx: &mut Context,
-    mir: &pliron::builtin::ops::ModuleOp,
-    analyses: &mut AnalysisManager,
-    resolve: &wit_parser::Resolve,
-    world: wit_parser::WorldId,
-    memory_checks: bool,
-    componentize: bool,
-    exports: Vec<perry_codegen::boundary::Export>,
-    bindings: Vec<perry_codegen::boundary::Import>,
-    resources: Vec<perry_codegen::boundary::ResourceDefinition>,
-    strip_unused_stdio: bool,
-) -> Result<Compiled> {
     let imports = bind::imports(resolve, world);
-    let streams = bind::stream_anchor(resolve, world);
-    let stdout = !strip_unused_stdio || uses_stdout(ctx, mir);
-    let stderr = !strip_unused_stdio || imports.iter().any(|name| name == "wasi:cli/stderr@0.3.0");
+    let stdout = uses_stdout(ctx, &mir);
+    let stderr = imports.iter().any(|name| name == "wasi:cli/stderr@0.3.0");
     let error_views = perry_mir::error_views(ctx, mir.get_operation());
     let exports = Exports::Canonical {
-        memory_checks,
+        memory_checks: options.memory_checks,
         exports,
         imports,
         bindings,
         resources,
     };
     let mut allocation_report = String::new();
-    let core = perry_codegen::compile(ctx, mir, &exports, analyses, Some(&mut allocation_report))?;
+    let core = perry_codegen::compile(
+        ctx,
+        &mir,
+        &exports,
+        &mut analyses,
+        Some(&mut allocation_report),
+    )?;
     let (core, helpers) = finish(
         core,
-        streams.as_ref(),
+        layouts.byte_stream.as_ref(),
         &link::canonical::Requirements::for_world(resolve, world),
         |module, name| match module {
             "wasi:cli/stdout@0.3.0" => !stdout,
@@ -199,7 +239,8 @@ pub(super) fn emit_component(
     )?;
     use std::fmt::Write as _;
     let _ = writeln!(allocation_report, "Linked helper functions: {helpers}");
-    let component = componentize
+    let component = options
+        .componentize
         .then(|| ComponentOutput::encode(&core, resolve, world))
         .transpose()?;
     Ok(Compiled {
@@ -283,7 +324,7 @@ fn optimize(
 
 fn finish(
     core: Vec<u8>,
-    streams: Option<&link::StreamAnchor>,
+    streams: Option<&perry_codegen::boundary::CanonicalAnchor>,
     canonical: &link::canonical::Requirements,
     stub_runtime_import: impl Fn(&str, &str) -> bool,
 ) -> Result<(Vec<u8>, u32)> {

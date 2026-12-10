@@ -19,7 +19,7 @@ pub(in crate::engine) trait TypeContext {
         }
         match &mut kind {
             TyKind::Array(inner)
-            | TyKind::Promise(inner)
+            | TyKind::Promise(inner, _)
             | TyKind::Signature { result: inner, .. } => *inner = map(self, *inner)?,
             TyKind::Object {
                 index: Some(index), ..

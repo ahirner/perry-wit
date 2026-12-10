@@ -93,6 +93,24 @@ impl Solver {
         {
             return Ok(None);
         }
+        if let Some(hold) = Operation::get_op::<crate::TypedExceptionOp>(op, ctx) {
+            let value = operation.get_operand(0);
+            let from = self
+                .heap_value(ctx, id, value)
+                .expect("verified native aggregate");
+            let to = self.exception_receiver(hold.site(ctx).0, value.get_type(ctx));
+            self.copy_aliases(ctx, from, to, reader)?;
+            return Ok(None);
+        }
+        if let Some(read) = Operation::get_op::<crate::ExceptionReceiverOp>(op, ctx) {
+            let value = operation.get_result(0);
+            let from = self.exception_receiver(read.site(ctx).0, payload(ctx, value.get_type(ctx)));
+            let to = self
+                .heap_value(ctx, id, value)
+                .expect("verified optional native aggregate");
+            self.copy_aliases(ctx, from, to, reader)?;
+            return Ok(None);
+        }
         if Operation::is_op::<crate::GlobalLoadOp>(op, ctx)
             && global(ctx, operation.get_operand(0)).is_some()
         {
@@ -292,7 +310,7 @@ impl Solver {
                 };
                 let mut facts = ValueFacts::default();
                 if kind != Combinator::Race {
-                    facts.outcome = Outcomes::Fulfilled;
+                    facts.outcome = Outcomes::FULFILLED;
                 }
                 let mut previous = None;
                 while let Some(object) = self.next_object(input, previous) {

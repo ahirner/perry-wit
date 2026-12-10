@@ -19,6 +19,7 @@ const MAX_TYPE_DEPTH: u8 = 16;
 #[derive(Clone, Copy, Default)]
 struct TyMeta {
     open: bool,
+    may_store_promise: bool,
     depth: u8,
 }
 
@@ -67,6 +68,7 @@ impl TypeTable {
             TyKind::String,
             TyKind::Symbol,
             TyKind::Timer,
+            TyKind::BoxedReason,
         ] {
             table.intern_kind(kind);
         }
@@ -75,11 +77,16 @@ impl TypeTable {
 
     fn push_kind(&mut self, kind: TyKind) -> Ty {
         let mut open = matches!(kind, TyKind::Bottom | TyKind::Open | TyKind::TypeVar(_));
+        let mut may_store_promise = matches!(
+            kind,
+            TyKind::Promise(..) | TyKind::Named(_) | TyKind::Generic { .. }
+        );
         let mut depth: u8 = 0;
         if !matches!(kind, TyKind::Signature { .. }) {
             for child in self.children(kind) {
                 let meta = self.meta[child];
-                open |= meta.open;
+                open |= meta.open && !matches!(kind, TyKind::Caught(_));
+                may_store_promise |= meta.may_store_promise;
                 depth = depth.max(meta.depth);
             }
         }
@@ -87,7 +94,11 @@ impl TypeTable {
             depth = depth.saturating_add(1);
         }
         let ty = self.kinds.push(kind);
-        let meta_ty = self.meta.push(TyMeta { open, depth });
+        let meta_ty = self.meta.push(TyMeta {
+            open,
+            depth,
+            may_store_promise,
+        });
         debug_assert_eq!(ty, meta_ty);
         ty
     }
@@ -152,6 +163,17 @@ impl TypeTable {
     pub(crate) fn named(&mut self, ctx: &Context, name: &str) -> Ty {
         self.intern_kind(TyKind::Named(shapes::TypeName::new(ctx, name.into())))
     }
+    pub(crate) fn caught_value(&mut self, reason: Ty) -> Ty {
+        self.intern_kind(TyKind::Caught(reason))
+    }
+
+    pub(crate) fn caught_reason(&self, ty: Ty) -> Option<Ty> {
+        match self.kind(ty) {
+            TyKind::Caught(reason) => Some(reason),
+            _ => None,
+        }
+    }
+
     pub(crate) fn regex(&mut self, shape: perry_mir::RegexShape) -> Ty {
         self.intern_kind(TyKind::Regex(shape))
     }
@@ -165,7 +187,15 @@ impl TypeTable {
         self.intern_kind(TyKind::Cell { loc, kind })
     }
     pub(crate) fn promise(&mut self, inner: Ty) -> Ty {
-        self.intern_kind(TyKind::Promise(inner))
+        self.promise_rejecting(inner, Ty::BOXED_REASON)
+    }
+    pub(in crate::engine) fn promise_rejecting(&mut self, inner: Ty, reason: Ty) -> Ty {
+        let reason = if reason == Ty::DYNAMIC {
+            Ty::BOXED_REASON
+        } else {
+            reason
+        };
+        self.intern_kind(TyKind::Promise(inner, reason))
     }
     pub(crate) fn func(&mut self, identity: FuncIdentity) -> Ty {
         self.intern_kind(TyKind::Func(identity))
@@ -305,30 +335,49 @@ impl TypeTable {
             Ty::OPEN
         } else if a == Ty::DYNAMIC || b == Ty::DYNAMIC {
             Ty::DYNAMIC
-        } else if let (Some(left), Some(right)) = (self.closed_record(a), self.closed_record(b))
-            && self.same_shape(a, b)
+        } else if matches!(self.kind(a), TyKind::Union(_))
+            || matches!(self.kind(b), TyKind::Union(_))
         {
-            // Which function a field holds does not distinguish shapes: the field joins the
-            // identities, and a call through it dispatches over them. A field of a record of
-            // the same shape joins as the record does.
-            let pairs = (self.object_slice(left).iter().copied())
-                .zip(self.object_slice(right).iter().copied())
-                .collect::<Vec<_>>();
-            let props = pairs
-                .into_iter()
-                .map(|(l, r)| match (l.ty, r.ty) {
-                    (Ty::DYNAMIC, _) => l,
-                    (_, Ty::DYNAMIC) => r,
-                    (left, right) if self.closed_record(left).is_some() => ObjectProp {
-                        ty: self.join(left, right),
-                        ..l
-                    },
-                    (left, right) => ObjectProp {
-                        ty: self.union(&[left, right]),
-                        ..l
-                    },
-                })
-                .collect::<Vec<_>>();
+            let mut members = std::mem::take(&mut self.scratch);
+            members.clear();
+            members.extend_from_slice(self.alternatives(&a));
+            for index in 0..self.alternatives(&b).len() {
+                let other = self.alternatives(&b)[index];
+                if let Some(member) = members
+                    .iter_mut()
+                    .find(|ty| self.same_shape(**ty, other, false))
+                {
+                    *member = self.join(*member, other);
+                } else {
+                    members.push(other);
+                }
+            }
+            let joined = self.finish_union(&mut members);
+            self.scratch = members;
+            joined
+        } else if let (Some(left), Some(right)) = (self.caught_reason(a), self.caught_reason(b)) {
+            let reason = self.join_reasons(left, right);
+            self.caught_value(reason)
+        } else if let (TyKind::Promise(value, left), TyKind::Promise(other, right)) =
+            (self.kind(a), self.kind(b))
+            && self.same_shape(value, other, false)
+        {
+            let value = self.join(value, other);
+            let reason = self.join_reasons(left, right);
+            self.promise_rejecting(value, reason)
+        } else if let (TyKind::Array(left), TyKind::Array(right)) = (self.kind(a), self.kind(b))
+            && left != right
+            && self.same_shape(left, right, false)
+        {
+            let element = self.join(left, right);
+            self.array(element)
+        } else if let (Some(left), Some(right)) = (self.closed_record(a), self.closed_record(b))
+            && self.same_shape(a, b, true)
+        {
+            let mut props = self.object_slice(left).to_vec();
+            for (index, field) in props.iter_mut().enumerate() {
+                field.ty = self.join(field.ty, self.object_slice(right)[index].ty);
+            }
             self.object(&props, None)
         } else if let (Some(left), Some(right)) = (self.listed(a), self.listed(b))
             && matches!(
@@ -354,9 +403,32 @@ impl TypeTable {
         }
     }
 
-    /// Whether the closed records `a` and `b` have the same keys, and fields that hold the same
-    /// type, a dynamic value, functions, or records of the same shape.
-    fn same_shape(&self, a: Ty, b: Ty) -> bool {
+    /// Rejection and catch summaries share storage. A record field can also widen to a
+    /// dynamic value or a set of callable identities; mutable array elements keep that distinction.
+    fn same_shape(&self, a: Ty, b: Ty, widen_fields: bool) -> bool {
+        if a == b
+            || widen_fields
+                && (a == Ty::DYNAMIC
+                    || b == Ty::DYNAMIC
+                    || self.is_function_set(a) && self.is_function_set(b))
+        {
+            return true;
+        }
+        match (self.kind(a), self.kind(b)) {
+            (TyKind::Caught(_), TyKind::Caught(_)) => return true,
+            (TyKind::Union(l), TyKind::Union(r)) => {
+                return [(l, r), (r, l)].into_iter().all(|(from, to)| {
+                    self.ty_slice(from).iter().all(|&value| {
+                        self.ty_slice(to)
+                            .iter()
+                            .any(|&other| self.same_shape(value, other, false))
+                    })
+                });
+            }
+            (TyKind::Promise(l, _), TyKind::Promise(r, _)) => return self.same_shape(l, r, false),
+            (TyKind::Array(l), TyKind::Array(r)) => return l != r && self.same_shape(l, r, false),
+            _ => {}
+        }
         let (Some(left), Some(right)) = (self.closed_record(a), self.closed_record(b)) else {
             return false;
         };
@@ -366,11 +438,7 @@ impl TypeTable {
                 l.name == r.name
                     && l.optional == r.optional
                     && l.readonly == r.readonly
-                    && (l.ty == r.ty
-                        || l.ty == Ty::DYNAMIC
-                        || r.ty == Ty::DYNAMIC
-                        || self.is_function_set(l.ty) && self.is_function_set(r.ty)
-                        || self.same_shape(l.ty, r.ty))
+                    && self.same_shape(l.ty, r.ty, widen_fields)
             })
     }
 
@@ -381,11 +449,31 @@ impl TypeTable {
                 | TyKind::Object { .. }
                 | TyKind::Tuple(_)
                 | TyKind::Generic { .. }
-                | TyKind::Promise(_)
+                | TyKind::Promise(..)
+                | TyKind::Caught(_)
         )
     }
 
     pub(crate) fn join_bounded(&mut self, old: Ty, value: Ty) -> (Ty, bool) {
+        self.bounded(old, value, Self::join)
+    }
+
+    /// Keep each thrown representation distinct: the catch receives the actual payload.
+    pub(crate) fn join_reasons(&mut self, old: Ty, value: Ty) -> Ty {
+        let boxed = |ty| {
+            if ty == Ty::DYNAMIC {
+                Ty::BOXED_REASON
+            } else {
+                ty
+            }
+        };
+        self.bounded(boxed(old), boxed(value), |types, old, value| {
+            types.union(&[old, value])
+        })
+        .0
+    }
+
+    fn bounded(&mut self, old: Ty, value: Ty, combine: fn(&mut Self, Ty, Ty) -> Ty) -> (Ty, bool) {
         if old == value || value == Ty::BOTTOM || (value == Ty::NEVER && old != Ty::BOTTOM) {
             return (old, false);
         }
@@ -395,7 +483,7 @@ impl TypeTable {
         if self_nested {
             return (Ty::OPEN, true);
         }
-        let joined = self.join(old, value);
+        let joined = combine(self, old, value);
         if joined != value && self.meta[joined].depth > MAX_TYPE_DEPTH {
             (Ty::OPEN, false)
         } else {
@@ -516,7 +604,9 @@ impl TypeTable {
 
     pub(crate) fn children(&self, kind: TyKind) -> impl Iterator<Item = Ty> {
         let (items, properties, last) = match kind {
-            TyKind::Array(inner) | TyKind::Promise(inner) => (&[][..], &[][..], Some(inner)),
+            TyKind::Array(inner) | TyKind::Caught(inner) | TyKind::Promise(inner, _) => {
+                (&[][..], &[][..], Some(inner))
+            }
             TyKind::Tuple(s) | TyKind::Union(s) | TyKind::Generic { args: s, .. } => {
                 (self.ty_slice(s), &[][..], None)
             }
@@ -540,7 +630,14 @@ impl TypeTable {
 
     pub(super) fn any_child(&self, ty: Ty, f: &mut impl FnMut(Ty) -> bool) -> bool {
         let kind = self.kind(ty);
-        !matches!(kind, TyKind::Signature { .. } | TyKind::Variant(_)) && self.children(kind).any(f)
+        !matches!(
+            kind,
+            TyKind::Signature { .. } | TyKind::Variant(_) | TyKind::Caught(_)
+        ) && self.children(kind).any(f)
+    }
+
+    pub(super) fn may_store_promise(&self, ty: Ty) -> bool {
+        self.meta[ty].may_store_promise
     }
 
     pub(crate) fn is_open(&self, ty: Ty) -> bool {
@@ -645,22 +742,9 @@ impl TypeTable {
         )
     }
 
-    pub(super) fn promise_argument(&mut self, ty: Ty, mut read: impl FnMut(LocId) -> Ty) -> Ty {
-        if let TyKind::Cell {
-            loc,
-            kind: CellKind::Promise,
-        } = self.kind(ty)
-        {
-            let inner = read(loc);
-            self.promise(if inner == Ty::BOTTOM { Ty::VOID } else { inner })
-        } else {
-            ty
-        }
-    }
-
     pub(crate) fn is_promise_ty(&self, ty: Ty) -> bool {
         match self.kind(ty) {
-            TyKind::Promise(_)
+            TyKind::Promise(..)
             | TyKind::Cell {
                 kind: CellKind::Promise,
                 ..
@@ -870,7 +954,7 @@ impl TypeTable {
             (TyKind::Generic { base: left, .. }, TyKind::Generic { base: right, .. })
                 if left != right => {}
             (TyKind::Array(_), TyKind::Array(_))
-            | (TyKind::Promise(_), TyKind::Promise(_))
+            | (TyKind::Promise(..), TyKind::Promise(..))
             | (TyKind::Tuple(_), TyKind::Tuple(_))
             | (TyKind::Generic { .. }, TyKind::Generic { .. }) => {
                 for (pattern, actual) in self.children(pair.0).zip(self.children(pair.1)) {

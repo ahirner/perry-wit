@@ -33,7 +33,6 @@ pub(crate) mod helper {
             cap: u32,
         ) -> u32;
         pub(crate) fn fetch_method(input: *const u8, len: u32) -> u32;
-        pub(crate) fn fetch_status_text(input: *const u8, len: u32) -> u32;
         pub(crate) fn fetch_url(input: *const u8, len: u32, output: *mut u8, cap: u32) -> u32;
         pub(crate) fn fetch_url_value(input: *const u8, len: u32, output: *mut u8, cap: u32)
         -> u32;
@@ -104,7 +103,6 @@ mod fetch;
 mod headers;
 mod http_exchange;
 mod readable;
-mod serve;
 mod writable;
 
 /// # Safety

@@ -1325,6 +1325,7 @@ source = "git+https://github.com/PerryTS/perry?rev=1b63a1b5b4d13b219fab16119872c
 name = "perry-codegen"
 version = "0.1.0"
 dependencies = [
+ "bitflags",
  "indexmap",
  "perry-abi 0.1.0",
  "perry-contract",

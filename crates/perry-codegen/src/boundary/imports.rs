@@ -1,5 +1,9 @@
 //! Canonical lowering of statically bound host calls.
-use super::*;
+use super::{
+    futures::FutureBuiltin,
+    resources::{Handles, LoweringEffects},
+    *,
+};
 use perry_abi::layout::foreign as transfer;
 use pliron::{context::Ptr, operation::Operation, r#type::Typed, utils::vec_exns::VecExtns};
 
@@ -7,9 +11,11 @@ impl FunctionLowering<'_, '_> {
     pub(crate) fn foreign_call(
         &mut self,
         ctx: &mut Context,
-        op: Ptr<Operation>,
-        binding: &str,
+        call: &perry_mir::ForeignOp,
     ) -> Result<()> {
+        let op = call.get_operation();
+        let name = call.binding(ctx);
+        let binding = name.as_str();
         let import = self.state.bindings.get(binding).copied().ok_or_else(|| {
             diag!(
                 codes::CONTRACT_MISMATCH,
@@ -34,7 +40,9 @@ impl FunctionLowering<'_, '_> {
             .collect::<Result<Vec<_>>>()?;
         let mut references = Vec::new();
         for (mir, value) in operands.iter().zip(&values) {
-            if repr(ctx, mir.get_type(ctx))? == Repr::Ref {
+            // A pending host call outlives the activation and captures its own roots.
+            let rooted = self.root_frame.slot(mir).is_some() || self.frame_or_static(ctx, mir);
+            if (import.asynchronous || !rooted) && repr(ctx, mir.get_type(ctx))? == Repr::Ref {
                 references.push(value.scalar()?);
             }
         }
@@ -43,28 +51,68 @@ impl FunctionLowering<'_, '_> {
         } else {
             self.publish_roots(ctx, &references)?
         };
-        self.begin_resources(
-            ctx,
-            import.params.iter().any(|field| field.ty.has_resources()),
-            Some(mark),
-        )?;
+        let effects = import
+            .params
+            .iter()
+            .map(|p| p.ty.lowering_effects())
+            .fold(LoweringEffects::default(), LoweringEffects::then);
+        let single_resource = import.params.split_first().and_then(|(first, rest)| {
+            if let AbiKind::Resource { owned, .. } = first.ty.kind
+                && rest.iter().all(|field| {
+                    !field
+                        .ty
+                        .lowering_effects()
+                        .handles
+                        .contains(Handles::RESOURCE)
+                })
+            {
+                Some(owned)
+            } else {
+                None
+            }
+        });
+        let single_borrow = single_resource == Some(false)
+            && !import.asynchronous
+            && !effects
+                .handles
+                .intersects(Handles::STREAM | Handles::FUTURE);
+        let single_move =
+            single_resource == Some(true) && effects.tracked.contains(Handles::RESOURCE);
+        let mut tracked = effects.tracked;
+        if single_borrow || single_move {
+            tracked.remove(Handles::RESOURCE);
+        }
+        self.begin_boundary(ctx, tracked, Some(mark))?;
         self.canonical_borrows = true;
         let mut args = Vec::new();
         let param_area = import.indirect_size.map(|size| {
             let bytes = self.i32_const(ctx, size as i32);
             self.alloc(ctx, bytes)
         });
-        for ((abi, mir), value) in import.params.iter().zip(&operands).zip(&values) {
+        for (index, ((abi, mir), value)) in
+            import.params.iter().zip(&operands).zip(&values).enumerate()
+        {
             let target = match param_area {
                 Some(area) => Canonical::Memory(area, abi.offset),
                 None => Canonical::Flat(&mut args),
             };
-            self.lower_abi(
-                ctx,
-                &abi.ty,
-                BoundaryValue::Native(mir.get_type(ctx), *value),
-                target,
-            )?;
+            if let AbiKind::Future { payload, anchor } = &abi.ty.kind
+                && call.carries_fulfilled(ctx, index)
+            {
+                let handle = self.lower_fulfilled_future(ctx, payload, anchor, *mir, *value);
+                let mut target = target;
+                target.write(self, ctx, MemKind::I32, 0, handle);
+            } else {
+                self.lower_abi(
+                    ctx,
+                    &abi.ty,
+                    BoundaryValue::Native(mir.get_type(ctx), *value),
+                    target,
+                )?;
+            }
+            if index == 0 && single_move {
+                self.boundary_tx.moved_owner = Some(value.scalar()?);
+            }
         }
         if let Some(area) = param_area {
             args.push(area);
@@ -100,8 +148,8 @@ impl FunctionLowering<'_, '_> {
             self.store(ctx, MemKind::I32, transfer, transfer::OWNERS, owners);
             self.store(ctx, MemKind::I32, transfer, transfer::KIND, kind);
             let scope = self
-                .resource_scope
-                .map(|(scope, _)| scope)
+                .boundary_tx
+                .scope
                 .unwrap_or_else(|| self.i32_const(ctx, 0));
             self.store(ctx, MemKind::I32, transfer, transfer::SCOPE, scope);
             self.publish_root(ctx, transfer);
@@ -126,7 +174,7 @@ impl FunctionLowering<'_, '_> {
                 b.host(ctx, ValueHost::Foreign(foreign, WasmType::I32), args)
             });
             self.canonical_borrows = false;
-            self.resource_scope = None;
+            self.boundary_tx = crate::function::BoundaryRollback::default();
             let ty = perry_mir::TransferType::get(ctx).into();
             let promise = self.new_promise(ctx, ty)?;
             let mask = self.i32_const(ctx, 15);
@@ -161,20 +209,60 @@ impl FunctionLowering<'_, '_> {
             });
             self.canonical_borrows = false;
             if let Some(abi) = &import.result {
-                let mir = op.deref(ctx).get_result(0).get_type(ctx);
-                let value = match area {
-                    Some(area) => self.lift_abi(ctx, abi, mir, Canonical::Memory(area, 0))?,
-                    None => {
-                        self.lift_abi(ctx, abi, mir, Canonical::Flat(&mut result.as_slice()))?
-                    }
+                let mut slots = result.as_slice();
+                let source = match area {
+                    Some(area) => Canonical::Memory(area, 0),
+                    None => Canonical::Flat(&mut slots),
                 };
-                self.define(ctx, op, value);
+                self.lift_foreign_result(ctx, op, abi, source)?;
             }
+        }
+        if single_borrow {
+            let owner = values[0].scalar()?;
+            self.runtime_void(ctx, Runtime::ResourceBorrowLeave, vec![owner]);
         }
         self.finish_resources(ctx);
         self.reset_roots(ctx, mark);
         Ok(())
     }
+    fn lift_foreign_result(
+        &mut self,
+        ctx: &mut Context,
+        op: Ptr<Operation>,
+        abi: &AbiType,
+        source: Canonical<&mut &[Value]>,
+    ) -> Result<()> {
+        let result = op.deref(ctx).get_result(0);
+        let ty = result.get_type(ctx);
+        let value = if result.num_uses(ctx) == 0 && !abi.has_handles() {
+            self.discard_imported(ctx, abi, source)?;
+            self.zero(ctx, wasm_type(ctx, ty)?)
+        } else if let Canonical::Memory(area, offset) = source
+            && let AbiKind::Sum(sum @ SumLayout::Variant(..)) = &abi.kind
+            && !abi.has_handles()
+            && result.uses(ctx).iter().all(|use_| {
+                Operation::get_op::<perry_mir::VariantTagOp>(use_.user_op(), ctx).is_some()
+            })
+            && let Some(variant) = perry_mir::typed::<perry_mir::VariantType>(ctx, ty)
+            && sum.cases().all(|(name, payload)| {
+                variant
+                    .deref(ctx)
+                    .case(name)
+                    .is_some_and(|mir| mir.is_some() == payload.is_some())
+            })
+        {
+            // Each table slot has the same initial tag field as a full variant object.
+            const { assert!(perry_abi::layout::variant::TAG == 0) };
+            self.discard_imported(ctx, abi, Canonical::Memory(area, offset))?;
+            let tag = self.load(ctx, sum.discriminant()?, area, offset);
+            self.tag_slot(ctx, sum, tag)
+        } else {
+            self.lift_abi(ctx, abi, ty, source)?
+        };
+        self.define(ctx, op, value);
+        Ok(())
+    }
+
     fn finish_transfer_scope(&mut self, ctx: &mut Context, transfer: Value) {
         let scope = self.load(ctx, MemKind::I32, transfer, transfer::SCOPE);
         let done = self.enter_if(ctx, scope);
@@ -199,17 +287,17 @@ impl FunctionLowering<'_, '_> {
         })?;
         let transfer = self.operand(ctx, op, 0)?;
         let mir = op.deref(ctx).get_result(0).get_type(ctx);
-        let value = if let Some(abi) = &import.result {
+        if let Some(abi) = &import.result {
             let area = self.load(ctx, MemKind::I32, transfer, transfer::AREA);
-            self.lift_abi(ctx, abi, mir, Canonical::Memory(area, 0))?
+            self.lift_foreign_result(ctx, op, abi, Canonical::Memory(area, 0))?;
         } else {
-            self.undefined(ctx, mir)?
-        };
+            let value = self.undefined(ctx, mir)?;
+            self.define(ctx, op, value);
+        }
         let zero = self.i32_const(ctx, 0);
         self.store(ctx, MemKind::I32, transfer, transfer::AREA, zero);
         self.store(ctx, MemKind::I32, transfer, transfer::OWNERS, zero);
         self.finish_transfer_scope(ctx, transfer);
-        self.define(ctx, op, value);
         Ok(())
     }
 
@@ -237,7 +325,7 @@ impl FunctionLowering<'_, '_> {
             let matches = self.num(ctx, NumOpcode::I32Eq, vec![kind, index]);
             let other = self.enter_if(ctx, matches);
             if let Some(abi) = &import.result {
-                self.discard_canonical(ctx, abi, area, 0)?;
+                self.discard_imported(ctx, abi, Canonical::Memory(area, 0))?;
             }
             self.br(ctx, clear, vec![]);
             self.block = other;
@@ -253,45 +341,117 @@ impl FunctionLowering<'_, '_> {
         Ok(())
     }
 
-    fn discard_canonical(
+    pub(super) fn discard_imported(
         &mut self,
         ctx: &mut Context,
         abi: &AbiType,
-        area: Value,
-        offset: u32,
+        source: Canonical<&mut &[Value]>,
+    ) -> Result<()> {
+        self.discard_canonical(ctx, abi, source, self.state.collectible)
+    }
+
+    pub(super) fn discard_canonical(
+        &mut self,
+        ctx: &mut Context,
+        abi: &AbiType,
+        source: Canonical<&mut &[Value]>,
+        release_buffers: bool,
+    ) -> Result<()> {
+        if !abi.needs_discard(release_buffers) {
+            if let Canonical::Flat(values) = source {
+                let n = abi.direct()?.len();
+                values
+                    .split_off(..n)
+                    .ok_or_else(|| internal!("too few flat values"))?;
+            }
+            return Ok(());
+        }
+        if let AbiKind::Sum(sum) = &abi.kind
+            && let Some(call) =
+                self.shared_sum_read(ctx, abi, sum, &source, SumRead::Discard { release_buffers })?
+        {
+            self.insert(ctx, call.get_operation());
+            return Ok(());
+        }
+        self.discard_inline(ctx, abi, source, release_buffers)
+    }
+
+    pub(super) fn discard_inline(
+        &mut self,
+        ctx: &mut Context,
+        abi: &AbiType,
+        mut source: Canonical<&mut &[Value]>,
+        release_buffers: bool,
     ) -> Result<()> {
         match &abi.kind {
             AbiKind::String | AbiKind::List(_) => {
-                let data = self.load(ctx, MemKind::I32, area, offset);
-                if let AbiKind::List(element) = &abi.kind {
-                    let len = self.load(ctx, MemKind::I32, area, offset + 4);
-                    self.list_elements(ctx, element, data, len, |b, ctx, _, element_area| {
-                        b.discard_canonical(ctx, element, element_area, 0)
-                    })?;
+                let data = source.read(self, ctx, MemKind::I32, 0)?;
+                match (&abi.kind, &mut source) {
+                    (AbiKind::List(element), _) if element.needs_discard(release_buffers) => {
+                        let len = source.read(self, ctx, MemKind::I32, 4)?;
+                        self.list_elements(ctx, element, data, len, |b, ctx, _, element_area| {
+                            b.discard_canonical(
+                                ctx,
+                                element,
+                                Canonical::Memory(element_area, 0),
+                                release_buffers,
+                            )
+                        })?;
+                    }
+                    (_, Canonical::Flat(_)) => {
+                        let _ = source.read(self, ctx, MemKind::I32, 4)?;
+                    }
+                    _ => {}
                 }
-                self.runtime_void(ctx, Runtime::CabiRelease, vec![data]);
+                if release_buffers {
+                    self.runtime_void(ctx, Runtime::CabiRelease, vec![data]);
+                }
             }
             AbiKind::Record(record) => {
                 for (_, field) in &record.fields {
-                    let at = field.offset;
-                    self.discard_canonical(ctx, &field.ty, area, offset + at)?;
+                    self.discard_canonical(
+                        ctx,
+                        &field.ty,
+                        source.at(field.offset),
+                        release_buffers,
+                    )?;
                 }
             }
             AbiKind::Sum(sum) => {
-                let tag = self.load(ctx, sum.discriminant()?, area, offset);
-                self.sum_switch(ctx, tag, sum.cases(), vec![], |b, ctx, _, (_, payload)| {
-                    if let Some(payload) = payload {
-                        b.discard_canonical(ctx, &payload.ty, area, offset + payload.offset)?;
+                let tag = source.read(self, ctx, sum.discriminant()?, 0)?;
+                let source = source.sum_payload(abi)?;
+                let mut slots = Vec::new();
+                let done = self.new_block(ctx, vec![]);
+                for (case, (_, payload)) in sum.cases().enumerate() {
+                    let Some(payload) = payload else {
+                        continue;
+                    };
+                    if !payload.ty.needs_discard(release_buffers) {
+                        continue;
                     }
-                    Ok(vec![])
-                })?;
+                    let expected = self.i32_const(ctx, case as i32);
+                    let matches = self.num(ctx, NumOpcode::I32Eq, vec![tag, expected]);
+                    let next = self.enter_if(ctx, matches);
+                    let mut source = source.case(self, ctx, payload, &mut slots)?;
+                    self.discard_canonical(ctx, &payload.ty, source.cursor(), release_buffers)?;
+                    self.br(ctx, done, vec![]);
+                    self.block = next;
+                }
+                self.br(ctx, done, vec![]);
+                self.block = done;
             }
             AbiKind::Resource { key, owned: true } => {
-                let handle = self.load(ctx, MemKind::I32, area, offset);
+                let handle = source.read(self, ctx, MemKind::I32, 0)?;
                 self.discard_resource(ctx, *key, handle);
             }
             AbiKind::ByteStream => {
-                bail_unsupported!("resource-bearing async imports need an ownership binding")
+                let handle = source.read(self, ctx, MemKind::I32, 0)?;
+                self.runtime_void(ctx, Runtime::WebReadableDrop, vec![handle]);
+            }
+            AbiKind::Future { anchor, .. } => {
+                let handle = source.read(self, ctx, MemKind::I32, 0)?;
+                let drop = EffectHost::Foreign(anchor.future(FutureBuiltin::DropReadable));
+                self.preserving_task(ctx, |b, ctx| b.host_void(ctx, drop, vec![handle]));
             }
             _ => {}
         }

@@ -929,13 +929,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         let promise = self.expression(ctx, promise)?;
         let present = present_type(ctx, promise.get_type(ctx));
         ensure_unsupported!(
-            present.deref(ctx).is::<PromiseType>()
-                || matches!(
-                    Kind::of(ctx, present),
-                    Some(Kind::Number | Kind::Boolean | Kind::String | Kind::BigInt)
-                ),
-            "await supports promises and primitive values"
+            !present.deref(ctx).is::<JsonType>(),
+            "await does not support dynamic values yet"
         );
+        if !present.deref(ctx).is::<PromiseType>() {
+            return Ok(promise);
+        }
         let promise = self.as_promise_value(ctx, promise)?;
         let op = AwaitOp::new(ctx, promise).to_diag(ctx)?;
         Ok(self.emit_value(op, ctx))

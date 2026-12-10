@@ -529,6 +529,10 @@ builtin.module @outcomes { ^module():
             ("perry.call write (holder, failed) : ;", true),
             ("perry.call write (holder, unknown) : ;", true),
             (
+                "later = perry.promise_pending : perry.promise <builtin.fp64>; perry.call write (holder, later) : ;",
+                true,
+            ),
+            (
                 "extra = perry.array_new Unassigned (failed) : perry.array <perry.promise <builtin.fp64>>; perry.array_extend jobs, extra;",
                 true,
             ),
@@ -567,6 +571,7 @@ builtin.module @outcomes { ^module():
             };
             for facts in [&*cached, &fresh] {
                 assert_eq!(facts.may_reject(&run, pending), rejects, "{mutation}");
+                assert_eq!(facts.is_fulfilled(&run, pending), !rejects, "{mutation}");
                 let failure = facts
                     .effects(&pliron::ident!("run"))
                     .unwrap()
@@ -575,6 +580,93 @@ builtin.module @outcomes { ^module():
                 assert_eq!(failure, expected, "{mutation}");
             }
         }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_joined_fulfilled_promise_passes_its_payload_to_a_foreign_call() -> Result<()> {
+    let ctx = &mut Context::new();
+    let root = parse(
+        ctx,
+        r#"builtin.module @transfer { ^module():
+      builtin.func @run: builtin.function <(builtin.integer i1, perry.promise <builtin.fp64>) -> ()> {
+        ^entry(flag: builtin.integer i1, external: perry.promise <builtin.fp64>):
+          perry.cond_br if flag ^left() else ^right()
+        ^left():
+          one = builtin.constant <builtin.double 1.0> : builtin.fp64;
+          a = perry.promise_resolved one : perry.promise <builtin.fp64>;
+          perry.br ^send(a)
+        ^right():
+          two = builtin.constant <builtin.double 2.0> : builtin.fp64;
+          b = perry.promise_resolved two : perry.promise <builtin.fp64>;
+          perry.br ^send(b)
+        ^send(chosen: perry.promise <builtin.fp64>):
+          perry.foreign Call "test#send" (chosen, external, chosen) fulfilled : [2] : ;
+          perry.return
+      }
+    }"#,
+    );
+    let run = function(ctx, root, "run");
+    set_exported(ctx, &run);
+    for _ in 0..2 {
+        crate::canonicalize(root, ctx)?;
+        let op = first::<crate::ForeignOp>(ctx, &run);
+        let call = Operation::get_op::<crate::ForeignOp>(op, ctx).unwrap();
+        assert_eq!(call.get_attr_perry_fulfilled_inputs(ctx).unwrap().0, [0, 2]);
+        let payload = op.deref(ctx).get_operand(0);
+        assert!(
+            payload
+                .get_type(ctx)
+                .deref(ctx)
+                .is::<pliron::builtin::types::FP64Type>()
+        );
+        let nested = op.deref(ctx).get_operand(2);
+        assert!(nested.get_type(ctx).deref(ctx).is::<crate::PromiseType>());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_fulfillment_only_async_call_can_still_be_pending() -> Result<()> {
+    let ctx = &mut Context::new();
+    let root = parse(
+        ctx,
+        r#"builtin.module @waiting { ^module():
+      builtin.func @wait: builtin.function <(perry.promise <builtin.fp64>) -> (builtin.fp64)> {
+        ^entry(input: perry.promise <builtin.fp64>):
+          jobs = perry.array_new Unassigned (input) : perry.array <perry.promise <builtin.fp64>>;
+          all = perry.promise_combinator AllSettled jobs : perry.promise <perry.array <perry.settled <builtin.fp64>>>;
+          values = perry.await all : perry.array <perry.settled <builtin.fp64>>;
+          one = builtin.constant <builtin.double 1.0> : builtin.fp64;
+          perry.return one
+      };
+      builtin.func @run: builtin.function <(perry.promise <builtin.fp64>, builtin.integer i1) -> (perry.promise <builtin.fp64>)> {
+        ^entry(input: perry.promise <builtin.fp64>, choose: builtin.integer i1):
+          one = builtin.constant <builtin.double 1.0> : builtin.fp64;
+          immediate = perry.promise_resolved one : perry.promise <builtin.fp64>;
+          later = perry.async_call wait (input) : perry.promise <builtin.fp64>;
+          perry.cond_br if choose ^done(immediate) else ^done(later)
+        ^done(result: perry.promise <builtin.fp64>):
+          perry.return result
+      }
+    }"#,
+    );
+    let wait = function(ctx, root, "wait");
+    set_async(ctx, &wait);
+    let run = function(ctx, root, "run");
+    set_exported(ctx, &run);
+    verify_operation(root, ctx)?;
+    let facts = facts(ctx, root)?;
+    let all = first::<PromiseCombinatorOp>(ctx, &wait)
+        .deref(ctx)
+        .get_result(0);
+    let later = first::<crate::AsyncCallOp>(ctx, &run)
+        .deref(ctx)
+        .get_result(0);
+    for (func, value) in [(&wait, all), (&run, later), (&run, returned(ctx, &run, 0))] {
+        assert!(!facts.may_reject(func, value));
+        assert!(!facts.is_fulfilled(func, value));
     }
     Ok(())
 }
@@ -851,5 +943,76 @@ builtin.module @lossless_check { ^module():
     assert!(
         matches!(result, Err(error) if error.to_string().contains("already exists with different fields"))
     );
+    Ok(())
+}
+
+#[test]
+fn thrown_aggregates_and_their_recovered_receivers_share_numeric_storage() -> Result<()> {
+    for (receiver, allocation, read) in [
+        (
+            "perry.record <Receiver>",
+            "perry.alloc Unassigned (n) : perry.record <Receiver { value: builtin.fp64 }>",
+            r#"value = perry.field_get restored."value" : builtin.fp64;"#,
+        ),
+        (
+            "perry.array <builtin.fp64>",
+            "perry.array_new Unassigned (n) : perry.array <builtin.fp64>",
+            "zero = builtin.constant <builtin.double 0.0> : builtin.fp64;
+             slot = perry.array_get restored[zero] : perry.optional <builtin.fp64,Undefined>;
+             value = perry.unwrap slot : builtin.fp64;",
+        ),
+    ] {
+        let ctx = &mut Context::new();
+        let module = parse(
+            ctx,
+            &format!(
+                "builtin.module @transport {{
+              ^module():
+                builtin.func @run: builtin.function <(builtin.fp64) -> (builtin.fp64)> {{
+                  ^entry(n: builtin.fp64):
+                    r = {allocation};
+                    held = perry.typed_exception 4 r : perry.exception;
+                    projected = perry.exception_receiver 4 held : perry.optional <{receiver},Null>;
+                    restored = perry.unwrap projected : {receiver};
+                    {read}
+                    perry.return value
+                }}
+            }}"
+            ),
+        );
+        let run = function(ctx, module, "run");
+        let wide: TypeHandle = IntegerType::get(ctx, 64, Signedness::Unsigned).into();
+        constrain_signature(ctx, &run, vec![wide], vec![wide]);
+        set_exported(ctx, &run);
+        canonicalize(module, ctx)?;
+        let run = function(ctx, module, specialized_implementation(ctx, &run).as_ref());
+        let producer = first::<crate::TypedExceptionOp>(ctx, &run)
+            .deref(ctx)
+            .get_operand(0)
+            .get_type(ctx);
+        let consumer = first::<crate::ExceptionReceiverOp>(ctx, &run)
+            .deref(ctx)
+            .get_result(0)
+            .get_type(ctx);
+        let element = if let Some(record) = crate::typed::<RecordType>(ctx, producer) {
+            record.deref(ctx).field("value").expect("value field").1
+        } else {
+            crate::typed::<crate::ArrayType>(ctx, producer)
+                .expect("array")
+                .deref(ctx)
+                .element()
+        };
+        assert!(
+            element.deref(ctx).is::<crate::NumericType>(),
+            "{}",
+            print(ctx, module)
+        );
+        assert_eq!(
+            crate::optional_value(ctx, consumer),
+            Some(producer),
+            "{}",
+            print(ctx, module)
+        );
+    }
     Ok(())
 }

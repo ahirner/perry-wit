@@ -17,8 +17,7 @@ use perry_abi::layout::{array as layout, string as strings};
 use perry_contract::types::{Integer, Scalar};
 use perry_mir::{ArrayType, RecordType};
 use perry_wit_diagnostics::{
-    Result, bail_diag, bail_internal, bail_unsupported, codes, diag, ensure_diag, ensure_internal,
-    internal,
+    Result, bail_diag, bail_internal, codes, diag, ensure_diag, ensure_internal, internal,
 };
 use pliron::{
     builtin::{
@@ -42,24 +41,46 @@ use wit_parser::abi::{WasmSignature, WasmType};
 mod canonical;
 mod exports;
 mod flags;
+mod futures;
 mod imports;
 mod integers;
 mod parameters;
 mod resources;
 mod scopes;
 mod sums;
+pub(crate) use sums::SumRead;
 
 use canonical::Canonical;
 pub(super) use exports::export;
 pub use flags::AbiFlags;
+pub(crate) use futures::{FutureSource, FutureSpec};
+pub(super) use futures::{
+    READ_CLOSE, READ_EVENT, WRITE_CLOSE, WRITE_EVENT, WRITE_ROLLBACK, emit_futures,
+};
 pub(super) use resources::emit_drain;
 pub(super) use scopes::Scope;
 use sums::BoundaryValue;
 pub use sums::SumLayout;
 
+/// WIT function and position supplying a future or stream's canonical intrinsics.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CanonicalAnchor {
+    pub module: String,
+    pub function: String,
+    pub index: u32,
+}
+
+impl CanonicalAnchor {
+    pub fn builtin_name(&self, operation: &str, async_lower: bool) -> String {
+        let prefix = if async_lower { "[async-lower]" } else { "" };
+        format!("{prefix}[{operation}-{}]{}", self.index, self.function)
+    }
+}
+
 /// A WIT value type as the canonical ABI sees it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AbiType {
+    pub align: usize,
     pub kind: AbiKind,
     pub flat: Option<Box<[WasmType]>>,
     pub size: u32,
@@ -82,6 +103,11 @@ pub enum AbiKind {
     Sum(SumLayout),
     /// `stream<u8>`: the readable end's handle, a `ReadableStream<Uint8Array>` in TypeScript.
     ByteStream,
+    /// `future<T>`: the readable end's handle, a `Promise<T>` in TypeScript.
+    Future {
+        payload: Option<Arc<AbiType>>,
+        anchor: CanonicalAnchor,
+    },
     Resource {
         key: u32,
         owned: bool,
@@ -202,8 +228,6 @@ pub enum ExportKind {
 pub enum AsyncCompletion {
     Function,
     Command,
-    /// A rejected task supplies its diagnostic text to this nested WIT case.
-    RejectionText(&'static [&'static str]),
 }
 
 /// One component export bound to a TypeScript function.
@@ -236,13 +260,7 @@ impl Export {
 
     pub(crate) fn exception_result(&self) -> Option<&AbiType> {
         let result = self.result.as_deref()?;
-        match self.kind {
-            ExportKind::Async {
-                completion: AsyncCompletion::RejectionText(_),
-                ..
-            } => Some(result),
-            _ => result.accepts_exception().then_some(result),
-        }
+        result.accepts_exception().then_some(result)
     }
 
     pub fn is_command(&self) -> bool {
@@ -349,13 +367,41 @@ fn scalar_memory(scalar: Scalar) -> MemKind {
     }
 }
 
+impl AbiType {
+    pub(crate) fn has_stream(&self) -> bool {
+        match &self.kind {
+            AbiKind::ByteStream => true,
+            AbiKind::List(value) => value.has_stream(),
+            AbiKind::Record(record) => record.fields.iter().any(|(_, ty)| ty.ty.has_stream()),
+            AbiKind::Sum(sum) => sum
+                .cases()
+                .any(|(_, ty)| ty.is_some_and(|field| field.ty.has_stream())),
+            AbiKind::Future { payload, .. } => payload.as_deref().is_some_and(Self::has_stream),
+            _ => false,
+        }
+    }
+
+    pub(crate) fn has_future(&self) -> bool {
+        self.lowering_effects()
+            .handles
+            .contains(resources::Handles::FUTURE)
+    }
+}
+
 impl FunctionLowering<'_, '_> {
-    pub(super) fn close_web_handles(&mut self, ctx: &mut Context, include_serve: bool) {
+    pub(super) fn close_web_handles(&mut self, ctx: &mut Context, cancel_outbound: bool) {
+        if self.state.uses_future_readers {
+            let call = CallOp::new(ctx, READ_CLOSE, vec![], vec![]).get_operation();
+            self.insert(ctx, call);
+        }
+        if cancel_outbound && self.state.uses_future_writers {
+            let call = CallOp::new(ctx, WRITE_CLOSE, vec![], vec![]).get_operation();
+            self.insert(ctx, call);
+        }
+        if cancel_outbound && self.state.uses_outbound_streams {
+            self.runtime_void(ctx, Runtime::WebStreamWriteClose, vec![]);
+        }
         for (used, function) in [
-            (
-                include_serve && self.state.uses_http_server,
-                Runtime::WebServeClose,
-            ),
             (self.state.uses_fetch, Runtime::WebFetchClose),
             (self.state.uses_streams, Runtime::WebStreamsClose),
         ] {
@@ -467,6 +513,10 @@ impl FunctionLowering<'_, '_> {
             AbiKind::ByteStream => {
                 let handle = source.read(self, ctx, MemKind::I32, 0)?;
                 self.lift_stream(ctx, mir_ty, handle)
+            }
+            AbiKind::Future { payload, anchor } => {
+                let handle = source.read(self, ctx, MemKind::I32, 0)?;
+                self.lift_future(ctx, payload, anchor, mir_ty, handle)
             }
             AbiKind::Record(record) => {
                 let layout = self.state.record_layouts.boundary_record(ctx, mir_ty)?;
@@ -702,7 +752,37 @@ impl FunctionLowering<'_, '_> {
         };
         match &ty.kind {
             AbiKind::ByteStream => {
-                bail_unsupported!("returning a stream<u8> is not supported yet")
+                ensure_diag!(
+                    mir_ty.deref(ctx).is::<perry_mir::ReadableType>(),
+                    codes::CONTRACT_MISMATCH,
+                    "WIT stream<u8> needs a TypeScript ReadableStream<Uint8Array>"
+                );
+                self.state.uses_streams = true;
+                self.state.uses_outbound_streams = true;
+                let value = value.scalar()?;
+                let tracked =
+                    self.i32_const(ctx, i32::from(self.boundary_tx.stream_mark.is_some()));
+                let handle = self.runtime(ctx, Runtime::WebReadableLower, vec![value, tracked]);
+                self.resource_status(ctx);
+                target.write(self, ctx, MemKind::I32, 0, handle);
+            }
+            AbiKind::Future { payload, anchor } => {
+                let promise =
+                    perry_mir::typed::<perry_mir::PromiseType>(ctx, mir_ty).ok_or_else(|| {
+                        diag!(
+                            codes::CONTRACT_MISMATCH,
+                            "WIT future requires a TypeScript Promise"
+                        )
+                    })?;
+                let mir_payload = promise.deref(ctx).value();
+                let handle = self.lower_future(
+                    ctx,
+                    payload,
+                    anchor,
+                    FutureSource::Promise(mir_payload),
+                    value,
+                );
+                target.write(self, ctx, MemKind::I32, 0, handle);
             }
             AbiKind::String | AbiKind::List(_) => {
                 let value = value.scalar()?;

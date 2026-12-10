@@ -61,6 +61,7 @@ pub(super) struct HeapFacts {
     objects: Vec<Object>,
     summaries: HashMap<TypeHandle, usize>,
     globals: HashMap<Identifier, usize>,
+    exception_receivers: HashMap<(u32, TypeHandle), usize>,
 }
 
 /// Whether the aggregate layout of `ty` reaches a recursive layout through its children: one
@@ -207,6 +208,18 @@ impl Solver {
         }
         let cell = self.heap_cell(ty, None);
         self.analysis.heap.globals.insert(name, cell);
+        cell
+    }
+
+    fn exception_receiver(&mut self, site: u32, ty: TypeHandle) -> usize {
+        if let Some(&cell) = self.analysis.heap.exception_receivers.get(&(site, ty)) {
+            return cell;
+        }
+        let cell = self.heap_cell(ty, None);
+        self.analysis
+            .heap
+            .exception_receivers
+            .insert((site, ty), cell);
         cell
     }
 

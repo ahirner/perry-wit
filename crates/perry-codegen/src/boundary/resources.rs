@@ -1,17 +1,100 @@
 //! Opaque resource lowering and acknowledgement-scoped canonical ownership changes.
 use super::*;
-use perry_wit_diagnostics::Diagnostic;
 use pliron::{context::Ptr, operation::Operation, r#type::Typed};
 
+bitflags::bitflags! {
+    #[derive(Clone, Copy, Default)]
+    pub(super) struct Handles: u8 {
+        const RESOURCE = 1;
+        const STREAM = 2;
+        const FUTURE = 4;
+    }
+}
+
+/// Future payloads are prepared in a separate transaction when their promise settles.
+#[derive(Clone, Copy, Default)]
+pub(super) struct LoweringEffects {
+    pub(super) handles: Handles,
+    pub(super) tracked: Handles,
+}
+
+impl LoweringEffects {
+    fn either(self, other: Self) -> Self {
+        Self {
+            handles: self.handles.union(other.handles),
+            tracked: self.tracked.union(other.tracked),
+        }
+    }
+
+    pub(super) fn with_later_failure(mut self, can_fail: bool) -> Self {
+        if can_fail {
+            self.tracked = self.tracked.union(self.handles);
+        }
+        self
+    }
+
+    pub(super) fn then(self, next: Self) -> Self {
+        self.with_later_failure(next.handles.intersects(Handles::RESOURCE | Handles::STREAM))
+            .either(next)
+    }
+}
+
 impl AbiType {
-    pub(super) fn has_resources(&self) -> bool {
+    pub(super) fn has_handles(&self) -> bool {
+        !self.lowering_effects().handles.is_empty()
+    }
+
+    pub(super) fn lowering_effects(&self) -> LoweringEffects {
+        use LoweringEffects as Effects;
         match &self.kind {
-            AbiKind::Resource { .. } => true,
-            AbiKind::List(value) => value.has_resources(),
-            AbiKind::Record(record) => record.fields.iter().any(|(_, ty)| ty.ty.has_resources()),
+            AbiKind::Resource { owned, .. } => Effects {
+                handles: Handles::RESOURCE,
+                tracked: if *owned {
+                    Handles::empty()
+                } else {
+                    Handles::RESOURCE
+                },
+            },
+            AbiKind::ByteStream => Effects {
+                handles: Handles::STREAM,
+                ..Effects::default()
+            },
+            AbiKind::Future { .. } => Effects {
+                handles: Handles::FUTURE,
+                ..Effects::default()
+            },
+            AbiKind::Record(record) => record
+                .fields
+                .iter()
+                .map(|(_, f)| f.ty.lowering_effects())
+                .fold(Effects::default(), Effects::then),
             AbiKind::Sum(sum) => sum
                 .cases()
-                .any(|(_, ty)| ty.is_some_and(|field| field.ty.has_resources())),
+                .filter_map(|(_, f)| f)
+                .map(|f| f.ty.lowering_effects())
+                .fold(Effects::default(), Effects::either),
+            AbiKind::List(element) => {
+                let item = element.lowering_effects();
+                item.then(item)
+            }
+            _ => Effects::default(),
+        }
+    }
+
+    pub(super) fn needs_discard(&self, release_buffers: bool) -> bool {
+        match &self.kind {
+            AbiKind::String => release_buffers,
+            AbiKind::List(element) => release_buffers || element.needs_discard(release_buffers),
+            AbiKind::Resource { owned: true, .. }
+            | AbiKind::ByteStream
+            | AbiKind::Future { .. } => true,
+            AbiKind::Record(record) => record
+                .fields
+                .iter()
+                .any(|(_, field)| field.ty.needs_discard(release_buffers)),
+            AbiKind::Sum(sum) => sum
+                .cases()
+                .any(|(_, field)| field.is_some_and(|f| f.ty.needs_discard(release_buffers))),
             _ => false,
         }
     }
@@ -54,9 +137,27 @@ pub(crate) fn emit_drain(ctx: &mut Context, state: &mut ModuleState) {
     b.state
         .wasm
         .append_operation(ctx, function.get_operation(), 0);
+    if state.uses_gc_poll {
+        let poll = FuncOp::new(ctx, pliron::ident!("perry_gc_poll"), ty);
+        let mut b = FunctionLowering::glue(state, ctx, &poll);
+        b.runtime_void(ctx, Runtime::GcCheck, vec![]);
+        b.drain_resources(ctx);
+        b.ret(ctx, vec![]);
+        b.state.wasm.append_operation(ctx, poll.get_operation(), 0);
+    }
 }
 
 impl FunctionLowering<'_, '_> {
+    /// Expire incoming call borrows at `task.return` without asserting that post-return async
+    /// import transfer scopes have finished.
+    pub(super) fn expire_call_borrows(&mut self, ctx: &mut Context) {
+        if self.state.resources.is_empty() {
+            return;
+        }
+        self.runtime_void(ctx, Runtime::ResourceTaskExpireBorrows, vec![]);
+        self.drain_resources(ctx);
+    }
+
     pub(super) fn return_resources(&mut self, ctx: &mut Context) {
         if self.state.resources.is_empty() {
             return;
@@ -108,45 +209,78 @@ impl FunctionLowering<'_, '_> {
         }
     }
 
-    /// Open a non-nesting resource scope for one canonical call when `needed`, recording the
-    /// root mark `roots` for rollback if lowering fails.
-    pub(super) fn begin_resources(
+    /// Open a non-nesting canonical lowering transaction recording rollback state for resources,
+    /// GC root marks, and newly lowered outbound streams/futures.
+    pub(super) fn begin_boundary(
         &mut self,
         ctx: &mut Context,
-        needed: bool,
+        tracked: Handles,
         roots: Option<Value>,
     ) -> Result<()> {
         ensure_internal!(
-            self.resource_scope.is_none(),
-            "resource scopes are not nested; the previous one must end first"
+            self.boundary_tx.scope.is_none()
+                && self.boundary_tx.stream_mark.is_none()
+                && self.boundary_tx.future_mark.is_none(),
+            "boundary transactions are not nested; the previous one must end first"
         );
-        if needed {
-            let scope = self.runtime(ctx, Runtime::ResourceScopeNew, vec![]);
-            self.resource_scope = Some((scope, roots));
-        }
+        self.boundary_tx = crate::function::BoundaryRollback {
+            scope: tracked
+                .contains(Handles::RESOURCE)
+                .then(|| self.runtime(ctx, Runtime::ResourceScopeNew, vec![])),
+            roots,
+            moved_owner: None,
+            stream_mark: tracked
+                .contains(Handles::STREAM)
+                .then(|| self.runtime(ctx, Runtime::WebStreamLowerMark, vec![])),
+            future_mark: tracked
+                .contains(Handles::FUTURE)
+                .then(|| self.runtime(ctx, Runtime::FutureWriteMark, vec![])),
+        };
         Ok(())
     }
     pub(super) fn commit_resources(&mut self, ctx: &mut Context) {
-        if let Some((scope, _)) = self.resource_scope {
+        if let Some(scope) = self.boundary_tx.scope {
             self.runtime_void(ctx, Runtime::ResourceScopeCommit, vec![scope]);
         }
+        if let Some(mark) = self.boundary_tx.stream_mark.take() {
+            self.runtime_void(ctx, Runtime::WebStreamLowerCommit, vec![mark]);
+        }
+        self.boundary_tx.future_mark = None;
+        self.boundary_tx.moved_owner = None;
     }
     pub(super) fn finish_resources(&mut self, ctx: &mut Context) {
-        if let Some((scope, _)) = self.resource_scope.take() {
+        if let Some(scope) = self.boundary_tx.scope.take() {
             self.runtime_void(ctx, Runtime::ResourceScopeFinish, vec![scope]);
             self.drain_resources(ctx);
         }
+        self.boundary_tx = crate::function::BoundaryRollback::default();
     }
-    fn resource_status(&mut self, ctx: &mut Context) {
+    pub(super) fn rollback_boundary(&mut self, ctx: &mut Context) {
+        if let Some(owner) = self.boundary_tx.moved_owner {
+            self.runtime_void(ctx, Runtime::ResourceRestore, vec![owner]);
+        }
+        let had_scope = self.boundary_tx.scope.is_some();
+        if let Some(scope) = self.boundary_tx.scope {
+            self.runtime_void(ctx, Runtime::ResourceScopeFinish, vec![scope]);
+        }
+        if let Some(mark) = self.boundary_tx.stream_mark {
+            self.runtime_void(ctx, Runtime::WebStreamLowerRollback, vec![mark]);
+        }
+        if let Some(mark) = self.boundary_tx.future_mark {
+            let call = CallOp::new(ctx, WRITE_ROLLBACK, vec![mark], vec![]).get_operation();
+            self.insert(ctx, call);
+        }
+        if let Some(roots) = self.boundary_tx.roots {
+            self.reset_roots(ctx, roots);
+        }
+        if had_scope {
+            self.drain_resources(ctx);
+        }
+    }
+    pub(super) fn resource_status(&mut self, ctx: &mut Context) {
         let status = self.runtime(ctx, Runtime::Status, vec![]);
         let normal = self.enter_if(ctx, status);
-        if let Some((scope, roots)) = self.resource_scope {
-            self.runtime_void(ctx, Runtime::ResourceScopeFinish, vec![scope]);
-            if let Some(roots) = roots {
-                self.reset_roots(ctx, roots);
-            }
-        }
-        self.drain_resources(ctx);
+        self.rollback_boundary(ctx);
         if self.throws {
             let (target, args) = self.throw_target(ctx, status);
             self.br(ctx, target, args);
@@ -198,11 +332,14 @@ impl FunctionLowering<'_, '_> {
         value: Value,
     ) -> Result<Value> {
         self.check_resource_type(ctx, ty, key)?;
-        let (scope, _) = self.resource_scope.ok_or_else(|| {
-            Diagnostic::internal("resource lowered outside a canonical resource scope")
-        })?;
-        let own = self.i32_const(ctx, i32::from(owned));
-        let handle = self.runtime(ctx, Runtime::ResourceLower, vec![scope, value, own]);
+        let handle = if let Some(scope) = self.boundary_tx.scope {
+            let own = self.i32_const(ctx, i32::from(owned));
+            self.runtime(ctx, Runtime::ResourceLower, vec![scope, value, own])
+        } else if !owned {
+            self.runtime(ctx, Runtime::ResourceBorrowEnter, vec![value])
+        } else {
+            self.runtime(ctx, Runtime::ResourceTake, vec![value])
+        };
         self.resource_status(ctx);
         Ok(handle)
     }

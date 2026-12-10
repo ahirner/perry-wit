@@ -45,7 +45,11 @@ impl AbsentKind {
         let (float, boolean, reference) = match self {
             Self::Undefined => (UNDEFINED_BITS, UNDEFINED_BOOL, 0),
             Self::Omitted => (OMITTED_BITS, OMITTED_BOOL, OMITTED_REF),
-            Self::Null => (0x7ff0_0000_0000_0002, 3, 1),
+            Self::Null => (
+                0x7ff0_0000_0000_0002,
+                3,
+                perry_abi::layout::descriptor::NULL_REF,
+            ),
         };
         Ok(match repr {
             Repr::F64 => Sentinel::FloatBits(float),

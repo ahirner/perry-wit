@@ -418,6 +418,14 @@ impl FunctionLowering<'_, '_> {
         area
     }
 
+    pub(super) fn frame_or_static(&self, ctx: &Context, value: &Value) -> bool {
+        perry_mir::is_constant(ctx, value)
+            || self
+                .frame
+                .as_ref()
+                .is_some_and(|frame| frame.slots.contains_key(value))
+    }
+
     /// Reserve the activation's root frame, giving each reference live at a safe point a slot
     /// it is stored in where it is defined (see [RootFrame]). Every exit restores the frame's
     /// mark; `restore` keeps the entry mark for exits even when no value needs a slot.
@@ -437,12 +445,7 @@ impl FunctionLowering<'_, '_> {
             mir,
             |op| self.collection(shared, op) != Collection::None,
             |value| {
-                let resident = self
-                    .frame
-                    .as_ref()
-                    .is_some_and(|frame| frame.slots.contains_key(&value));
-                Ok(!resident
-                    && !perry_mir::is_constant(shared, &value)
+                Ok(!self.frame_or_static(shared, &value)
                     && repr(shared, value.get_type(shared))? == Repr::Ref)
             },
         )?;
@@ -536,8 +539,19 @@ impl FunctionLowering<'_, '_> {
         self.clear_dead_frame_slots(ctx, self.state.live.before(op));
         self.zero_stale_roots(ctx);
         if collection == Collection::Check {
-            self.runtime_void(ctx, Runtime::GcCheck, vec![]);
-            self.drain_resources(ctx);
+            if self.state.resources.is_empty() {
+                self.runtime_void(ctx, Runtime::GcCheck, vec![]);
+            } else {
+                self.state.uses_gc_poll = true;
+                let call = pliron_wasm::ops::CallOp::new(
+                    ctx,
+                    pliron::ident!("perry_gc_poll"),
+                    vec![],
+                    vec![],
+                )
+                .get_operation();
+                self.insert(ctx, call);
+            }
         }
     }
 
@@ -549,7 +563,7 @@ impl FunctionLowering<'_, '_> {
         if !self.state.collectible {
             return;
         }
-        let Some(frame) = &self.frame else {
+        let Some(frame) = &mut self.frame else {
             return;
         };
         let pointer = frame.frame;
@@ -558,7 +572,8 @@ impl FunctionLowering<'_, '_> {
             .iter()
             .filter_map(|(value, slot)| {
                 (!live.contains(value)
-                    && repr(ctx, value.get_type(ctx)).is_ok_and(|kind| kind == Repr::Ref))
+                    && repr(ctx, value.get_type(ctx)).is_ok_and(|kind| kind == Repr::Ref)
+                    && frame.cleared.insert(*value))
                 .then(|| slot.scalar().ok().map(|(offset, _)| offset))
                 .flatten()
             })

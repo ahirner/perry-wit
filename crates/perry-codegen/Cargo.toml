@@ -6,6 +6,7 @@ publish = false
 description = "Lowers perry MIR to the pliron `wasm` dialect and core Wasm"
 
 [dependencies]
+bitflags = "2"
 indexmap = "2"
 wit-parser.workspace = true
 perry-abi.workspace = true

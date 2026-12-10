@@ -85,6 +85,7 @@ pub struct Task {
     /// compiled code with `perry_status`.
     pub(crate) status: u32,
     pub(crate) observers: crate::promise::Observers,
+    pub(crate) futures: crate::future::Futures,
 }
 
 impl Task {
@@ -197,6 +198,7 @@ fn new_task() -> *mut Task {
         end: 0,
         class: 0,
         observers: crate::promise::Observers::new(),
+        futures: crate::future::Futures::new(),
         signals: crate::promise::Signals::new(),
         rejections: None,
         spare_subtasks: ptr::null_mut(),

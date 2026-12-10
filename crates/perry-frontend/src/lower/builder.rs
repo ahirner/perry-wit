@@ -180,7 +180,10 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
                     NativeBody::Helper(HelperSpec::TimerRunner {
                         schedule, cb_call, ..
                     }) => builder.timer_body(ctx, *schedule, *cb_call, &args)?,
-                    NativeBody::Settle(kind) => builder.settle_body(ctx, *kind, &args)?,
+                    NativeBody::Settle {
+                        kind,
+                        reject_payload,
+                    } => builder.settle_body(ctx, *kind, *reject_payload, &args)?,
                 }
                 remove_unreachable(ctx, builder.region);
                 return Ok(func);

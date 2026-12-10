@@ -13,6 +13,24 @@ export function isObject(value: unknown): boolean {
   return (typeof value === "object" && value !== null) || typeof value === "function";
 }
 
+declare function promise_yield(): Promise<void>;
+
+export async function assimilateThenable(value: any): Promise<unknown> {
+  while (isObject(value)) {
+    const receiver = value;
+    const then = receiver.then;
+    if (typeof then !== "function") break;
+    await promise_yield();
+    value = await new Promise<unknown>((resolve, reject) => {
+      Reflect.apply(then, receiver, [
+        (next: unknown) => resolve(next),
+        (error: unknown) => reject(error),
+      ]);
+    });
+  }
+  return value;
+}
+
 /** Whether `object` has an own enumerable property `key`, as [[GetOwnProperty]] reports it now. */
 function enumerable(object: unknown, key: unknown): boolean {
   return Object.prototype.propertyIsEnumerable.call(object, key);
@@ -94,18 +112,24 @@ function joined(array: unknown, separator: unknown, joining: unknown[]): string 
   }
   const length = lengthOf(array);
   const between = separator === undefined ? "," : text(separator, joining);
-  joining.push(array);
+  return joinElements(array, length, between, joining);
+}
+
+function joinElements<A>(array: A, length: number, between: string, joining: unknown[]): string {
   let result = "";
   for (let i = 0; i < length; i++) {
-    if (i > 0) {
-      result += between;
-    }
-    const element: any = array[i];
-    if (element !== undefined && element !== null) {
+    if (i > 0) { result += between; }
+    if (matchingArrayLayouts(array) && !(i in array)) { continue; }
+    const element = array[i];
+    if (element === undefined || element === null) { continue; }
+    if (typeof element === "object" || typeof element === "function") {
+      joining.push(array);
       result += text(element, joining);
+      joining.pop();
+    } else {
+      result += "" + element;
     }
   }
-  joining.pop();
   return result;
 }
 

@@ -236,8 +236,12 @@ async function recover(prefix: string) {
   return await Promise.reject(new Error("x")).then(undefined, rejected, tick(3));
 }
 console.log(await recover("caught:"));
+interface Work { pending: Promise<number> }
+const work: Work = {pending: Promise.resolve(0)};
+work.pending = Promise.reject([3,5]);
+try { await work.pending; } catch (reason) { console.log(String(reason)); }
 "#,
-            "true\ngo\nnull 7\n1\n2\ncaught 1\n3\ncaught:x\n",
+            "true\ngo\nnull 7\n1\n2\ncaught 1\n3\ncaught:x\n3,5\n",
         ),
         (
             "capture_owners_and_mutual_recursion",

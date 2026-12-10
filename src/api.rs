@@ -169,7 +169,7 @@ pub fn compile(
     crate::compiler::compile_sources(
         source,
         identity,
-        &modules,
+        modules,
         &resolve,
         world,
         crate::compiler::WorldOptions {

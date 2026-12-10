@@ -1,6 +1,6 @@
 //! Lower a solved operation at its lexical expression.
 use super::*;
-use crate::engine::solve::{SiteEntry, SiteResolution, ValueCoercion};
+use crate::engine::solve::{Runtime, SiteEntry, SiteResolution, ValueCoercion};
 use crate::engine::types::Ty;
 use crate::lower::classes::Heritage;
 use crate::source::constructors;
@@ -108,7 +108,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Some(ReadMember(id)) => (Some(id), None),
             Some(WriteMember(id)) => (None, Some(id)),
             Some(UpdateMember { get, set }) => (get, set),
-            None | Some(Cell(_) | DynamicMember(_)) => (None, None),
+            None | Some(Cell(_) | DynamicMember(_) | DisplayException { .. }) => (None, None),
             Some(site) => {
                 return self
                     .solved_value(ctx, expr, expected, site, required)
@@ -473,13 +473,34 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return self.invoke_forwarded(ctx, target, function, receiver, args);
             }
             (
-                PromiseNew {
+                Promise {
                     value_loc,
-                    executor: Some(executor),
+                    plan: crate::engine::solve::PromisePlan::Invoke(executor),
                     ..
                 },
                 Expr::New { args, .. },
             ) => self.new_promise(ctx, value_loc, executor, args)?,
+            (
+                Promise {
+                    value_loc,
+                    plan: crate::engine::solve::PromisePlan::Invoke(executor),
+                    ..
+                },
+                Expr::Await(operand, byte_offset),
+            ) => self.await_thenable(ctx, value_loc, executor, operand, *byte_offset)?,
+            (
+                Promise {
+                    plan: crate::engine::solve::PromisePlan::DynamicAwait,
+                    ..
+                },
+                Expr::Await(operand, _),
+            ) => {
+                let value = self.expression(ctx, operand)?;
+                let promise = self
+                    .runtime_call(ctx, Runtime::AssimilateThenable, &[value])?
+                    .ok_or_else(|| internal!("missing thenable assimilation function"))?;
+                self.emit_value(AwaitOp::new(ctx, promise).to_diag(ctx)?, ctx)
+            }
             (ReadFile { text }, Expr::Call { args, .. }) => self.read_file(ctx, args, text)?,
             (CollectionNew(ty), _) => {
                 // A `Map` or `Set` constructed without type arguments or entries takes the layout

@@ -27,10 +27,13 @@ pub(super) enum Fact {
     SparseWrites,
     /// A boxed callable dispatcher (`BoxedDispatcher`) has been requested.
     HasBoxedCall,
+    Exception(Ty),
+    /// A `"then"` property or prototype may have been added dynamically to a guest object.
+    MutatesThen,
 }
 
 /// The number of [Fact] kinds.
-const KINDS: usize = 9;
+const KINDS: usize = 11;
 
 impl Fact {
     fn key(self) -> (usize, usize) {
@@ -44,6 +47,8 @@ impl Fact {
             Self::DynamicSource(source) => (6, source as usize),
             Self::SparseWrites => (7, 0),
             Self::HasBoxedCall => (8, 0),
+            Self::MutatesThen => (9, 0),
+            Self::Exception(ty) => (10, ty.index()),
         }
     }
 }
@@ -69,6 +74,7 @@ pub(super) struct Facts {
     pub(super) dynamic_arrays: bool,
     /// Whether any reachable read can observe `Function.prototype.name`.
     pub(super) reads_function_name: bool,
+    pub(super) throws_symbol: bool,
     /// Whether any reachable read can observe `Function.prototype.length`.
     pub(super) reads_function_length: bool,
     /// Whether any reachable dynamic read can observe `.constructor` on an instance.
@@ -91,6 +97,8 @@ pub(super) struct Facts {
     pub(super) dynamic_sources: BitSet,
     /// Whether a boxed callable dispatcher has been requested.
     pub(super) has_boxed_call: bool,
+    /// Whether a `"then"` property or prototype may have been written dynamically.
+    pub(super) mutates_then: bool,
 }
 
 pub(super) struct ResolvedFacts {
@@ -106,6 +114,8 @@ pub(super) struct ResolvedFacts {
 pub(crate) struct ProgramFlags {
     pub(crate) homes: Homes,
     pub(crate) reads_function_name: bool,
+    /// An unknown thrown value or rejection can carry a symbol where its source boxes one.
+    pub(crate) throws_symbol: bool,
     pub(crate) reads_function_length: bool,
     pub(crate) uses_global_this: bool,
     /// Whether code can hold a built-in prototype ([Facts::reads_prototype]).
@@ -224,7 +234,7 @@ impl Facts {
         self.declared.insert(root.index());
     }
 
-    fn set(&mut self, loc: LocId, value: Ty) {
+    pub(super) fn set(&mut self, loc: LocId, value: Ty) {
         if self.values[loc] != value {
             self.values[loc] = value;
             self.mark(Fact::Storage(loc));
@@ -264,6 +274,7 @@ impl Facts {
             flags: ProgramFlags {
                 homes: self.homes,
                 reads_function_name: self.reads_function_name,
+                throws_symbol: self.throws_symbol,
                 reads_function_length: self.reads_function_length,
                 uses_global_this: self.uses_global_this,
                 reads_prototype: self.reads_prototype,

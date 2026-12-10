@@ -235,7 +235,7 @@ pub(crate) fn adopt_fields(list: *mut u8, count: u32) -> *mut u8 {
 }
 
 /// Native pointer-map storage over the canonical header payloads.
-pub(crate) fn adopt_field_buffer(list: *mut u8, count: u32) -> Buffer {
+fn adopt_field_buffer(list: *mut u8, count: u32) -> Buffer {
     let mut fields = field_buffer();
     // SAFETY: `count` 16-byte fields at `list`.
     fields.extend_from_slice(unsafe { slice(list as u32, count * 16) });

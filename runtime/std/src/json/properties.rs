@@ -12,7 +12,7 @@ use perry_rt_sys::json::{
     object::{self, Member},
 };
 pub(super) use prototypes::{
-    ancestors, brand, error_kind, has_null_prototype, inherited_element, object_to_string,
+    ancestors, error_kind, has_null_prototype, inherited_element, object_to_string,
 };
 use prototypes::{builtin_prototype, prototype, prototype_value};
 use view::ArrayValue;

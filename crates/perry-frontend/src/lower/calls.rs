@@ -673,20 +673,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Some(Imported::Writable) => {
                     bail_unsupported!("Writable is a class; only Writable.toWeb is supported")
                 }
-                Some(Imported::Service(intrinsic)) => {
-                    let mut operands = Vec::with_capacity(args.len());
-                    for arg in args {
-                        let value = self.expression(ctx, arg)?;
-                        operands.push(self.defined(ctx, value)?);
-                    }
-                    return Ok(Some(match self.call_intrinsic(ctx, intrinsic, operands) {
-                        Some(value) => value,
-                        None => {
-                            let number = FP64Type::get(ctx).into();
-                            self.emit_value(UndefinedOp::new(ctx, number), ctx)
-                        }
-                    }));
-                }
                 Some(Imported::WriteFile) => return self.write_file(ctx, args).map(Some),
                 Some(Imported::Path(op, label)) => {
                     let path = self.fs_path(ctx, args)?;
@@ -814,6 +800,57 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(val)
     }
 
+    fn narrow_result_expected(
+        &mut self,
+        ctx: &mut Context,
+        expr: &'s Expr,
+        expected: TypeHandle,
+    ) -> Result<Option<TypeHandle>> {
+        let Some(record) = perry_mir::typed::<RecordType>(ctx, expected) else {
+            return Ok(None);
+        };
+        let fields = {
+            let binding = record.deref(ctx);
+            let Ok(fields) = binding.fields() else {
+                return Ok(None);
+            };
+            fields.to_vec()
+        };
+        let has_ok = fields.iter().any(|(name, ty)| {
+            name == perry_mir::RESULT_TAG
+                && ty
+                    .deref(ctx)
+                    .downcast_ref::<IntegerType>()
+                    .is_some_and(|int| int.width() == 1)
+        });
+        if !has_ok
+            || !fields.iter().all(|(name, _)| {
+                name == perry_mir::RESULT_TAG || perry_mir::RESULT_PAYLOADS.contains(&name.as_str())
+            })
+        {
+            return Ok(None);
+        }
+        let Some(pairs) = self.object_literal_pairs(expr) else {
+            return Ok(None);
+        };
+        let present: Vec<&str> = pairs.map(|(k, _)| k).collect();
+        if present.len() >= fields.len() {
+            return Ok(None);
+        }
+        let mut narrowed = Vec::with_capacity(present.len());
+        for (name, ty) in fields {
+            if present.contains(&name.as_str()) {
+                narrowed.push((name, ty));
+            } else if !absence(ctx, ty).is_some_and(|abs| abs.admits_undefined()) {
+                return Ok(None);
+            }
+        }
+        if narrowed.len() != present.len() {
+            return Ok(None);
+        }
+        Ok(Some(self.shapes.mir_record(ctx, narrowed)?.into()))
+    }
+
     pub(super) fn static_call(
         &mut self,
         ctx: &mut Context,
@@ -822,6 +859,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
         use crate::source::StaticMethod::*;
+        let expected_settled = expected.and_then(|ty| {
+            perry_mir::typed::<PromiseType>(ctx, present_type(ctx, ty))
+                .map(|p| p.deref(ctx).value())
+        });
         match method {
             PerformanceNow => {
                 for arg in args {
@@ -830,7 +871,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Ok(self.intrinsic(ctx, Intrinsic::PerformanceNow, vec![]))
             }
             Resolve if args.is_empty() => {
-                let undef = self.emit_value(UndefinedOp::new(ctx, FP64Type::get(ctx).into()), ctx);
+                let undef = self.absent_literal(ctx, false, expected_settled)?;
                 Ok(self.emit_value(PromiseResolvedOp::new(ctx, undef), ctx))
             }
             Resolve | Reject => {
@@ -842,22 +883,32 @@ impl<'s> FunctionBuilder<'s, '_> {
                     };
                     bail_unsupported!("Promise.{name} is not supported yet")
                 };
-                let value = self.expression(ctx, value)?;
-                // A value resolved where a `Promise<U>` is wanted settles as a `U`.
-                let settled = expected
-                    .and_then(|ty| perry_mir::typed::<PromiseType>(ctx, present_type(ctx, ty)))
-                    .map(|promise| promise.deref(ctx).value())
-                    .filter(|_| {
-                        !(present_type(ctx, value.get_type(ctx)).deref(ctx)).is::<PromiseType>()
-                    });
-                if let (Resolve, Some(settled)) = (method, settled) {
-                    let value = self.fit(ctx, value, settled)?;
-                    Ok(self.emit_value(PromiseResolvedOp::new(ctx, value), ctx))
-                } else if matches!(method, Resolve) {
+                if matches!(method, Resolve) {
+                    let narrowed = match expected_settled {
+                        Some(target) => self.narrow_result_expected(ctx, value, target)?,
+                        None => None,
+                    };
+                    let value = self.expression_with(ctx, value, narrowed.or(expected_settled))?;
+                    let value = match expected_settled {
+                        Some(target)
+                            if !present_type(ctx, value.get_type(ctx))
+                                .deref(ctx)
+                                .is::<PromiseType>()
+                                && !perry_mir::accepts_import_input(
+                                    ctx,
+                                    value.get_type(ctx),
+                                    target,
+                                ) =>
+                        {
+                            self.fit(ctx, value, target)?
+                        }
+                        _ => value,
+                    };
                     self.as_promise_value(ctx, value)
                 } else {
-                    let settled = void_type(ctx);
-                    Ok(self.emit_value(PromiseRejectedOp::new(ctx, value, settled), ctx))
+                    let reason = self.throw_operand(ctx, value)?;
+                    let settled = expected_settled.unwrap_or_else(|| void_type(ctx));
+                    Ok(self.emit_value(PromiseRejectedOp::new(ctx, reason, settled), ctx))
                 }
             }
             Combine(combinator) => {
@@ -915,7 +966,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 ))
             ) && let Some(([reason], _)) = hir_compat::call_arguments(item)
             {
-                inputs.push(CombinatorInput::Reject(self.expression(ctx, reason)?));
+                inputs.push(CombinatorInput::Reject(self.throw_operand(ctx, reason)?));
             } else {
                 let value = self.expression(ctx, item)?;
                 let ty = value.get_type(ctx);

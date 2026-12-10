@@ -62,6 +62,17 @@ op_schema! {
 }
 
 op_schema! {
+    /// Project the immutable payload of a promise proven fulfilled at this program point.
+    pub PromiseValueOp(promise) -> optional;
+    name = "perry.promise_value";
+    format = "$0 ` : ` type($0)";
+    constructors { pub new(promise: Value) => infer(promise); }
+    result(ctx, promise: Value): TypeHandle =
+        Some(crate::typed::<PromiseType>(ctx, promise.get_type(ctx))?.deref(ctx).value());
+    error = IntrinsicErr::PromiseResult("perry.promise_value");
+}
+
+op_schema! {
     /// A promise rejected with its operand (`Promise.reject(e)`), of `perry.promise<T>` for the
     /// settled type `T` its context expects.
     pub PromiseRejectedOp(_reason) -> infallible;

@@ -25,6 +25,17 @@ use pliron::{
 };
 use std::collections::HashMap;
 
+/// Rollback state for one canonical boundary lowering transaction (resources, root mark,
+/// and newly lowered outbound stream/future handles).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct BoundaryRollback {
+    pub(crate) scope: Option<Value>,
+    pub(crate) moved_owner: Option<Value>,
+    pub(crate) roots: Option<Value>,
+    pub(crate) stream_mark: Option<Value>,
+    pub(crate) future_mark: Option<Value>,
+}
+
 /// Builds the Wasm body of one function (or of generated glue) into the module state.
 /// Lowering methods are organized across the topical modules, and instruction builders live in `builder`.
 pub(crate) struct FunctionLowering<'s, 'e> {
@@ -64,8 +75,8 @@ pub(crate) struct FunctionLowering<'s, 'e> {
     pub(crate) frame_slots: HashMap<Ptr<Operation>, u32>,
     /// While lowering canonical arguments: allocations are roots until the call returns.
     pub(crate) canonical_borrows: bool,
-    /// The canonical resource scope and the root mark to restore when it fails.
-    pub(crate) resource_scope: Option<(Value, Option<Value>)>,
+    /// Rollback state for the active canonical lowering transaction.
+    pub(crate) boundary_tx: BoundaryRollback,
 }
 
 impl<'s, 'e> FunctionLowering<'s, 'e> {
@@ -93,7 +104,7 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
             local_frame: None,
             frame_slots: HashMap::new(),
             canonical_borrows: false,
-            resource_scope: None,
+            boundary_tx: BoundaryRollback::default(),
         }
     }
 
@@ -176,12 +187,25 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
             self.block = self.blocks[&mir_block];
             let args: Vec<_> = mir_block.deref(ctx).arguments().collect();
             self.root_frame.enter(ctx, live, mir_block);
+            if let Some(frame) = &mut self.frame {
+                // Predecessors clear dead slots at their terminators. Only their live
+                // inputs can still occupy a slot as this block starts.
+                frame.cleared.clear();
+                frame.cleared.extend(frame.slots.keys().copied());
+                for predecessor in mir_block.preds(ctx) {
+                    if let Some(end) = predecessor.deref(ctx).get_tail() {
+                        for value in live.before(end).values() {
+                            frame.cleared.remove(&value);
+                        }
+                    }
+                }
+            }
             self.spill(ctx, &args)?;
             let mut index = 0;
             let mut next = mir_block.deref(ctx).get_head();
             while let Some(op) = next {
                 next = op.deref(ctx).get_next();
-                if Operation::get_op::<perry_mir::AwaitOp>(op, ctx).is_some() {
+                if next.is_none() || Operation::is_op::<perry_mir::AwaitOp>(op, ctx) {
                     self.clear_dead_frame_slots(ctx, live.before(op));
                 }
                 self.safe_point(ctx, op);
@@ -249,7 +273,10 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
     /// Store the frame-resident values among `values`, just defined, into their frame slots
     /// and the rooted ones into their root slots.
     pub(crate) fn spill(&mut self, ctx: &mut Context, values: &[Value]) -> Result<()> {
-        if let Some(frame) = &self.frame {
+        if let Some(frame) = &mut self.frame {
+            for value in values {
+                frame.cleared.remove(value);
+            }
             let frame_value = frame.frame;
             let stores: Vec<_> = values
                 .iter()

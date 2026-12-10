@@ -13,8 +13,14 @@ fn error_classes_causes_rethrows_primitives_and_rejections_preserve_values() {
     let source = r#"
 interface Detail { code:string }
 interface Nested { pair:[Detail,string]; table:Record<string,Detail> }
+const atModule=[3,4]; let preserved=false;
+try { try { throw atModule; } catch (reason) { throw reason; } }
+catch (reason) { preserved=Array.isArray(reason) && reason===atModule; }
 async function fail() {const values:number[]=[];return values[0];}
+async function rejectLater<T>(value:T) {await Promise.resolve(0);throw value;}
+function forward<T>(p: Promise<T>): Promise<T> { return p; }
 export async function run() {
+ if(!preserved)return 33;
  const original=new ReferenceError('original');
  const detail:Detail={code:'E_TEST'};
  const error=new SyntaxError('outer',{cause:original});
@@ -37,11 +43,16 @@ export async function run() {
  try{throw undefined;}catch(e){if(e!==undefined)return 7;}
  let first=new Error('placeholder');
  try{throw 42;}catch(e){first=e;if(e!==42)return 11;}
- try{throw 42;}catch(e){if(e!==first)return 12;}
- try{throw false;}catch(e){if(e!==false)return 13;}
+ try{throw 42;}catch(e){if(e!==first || typeof e!=="number")return 12;}
+ try{throw false;}catch(e){if(e!==false || typeof e!=="boolean" || e instanceof Error)return 13;}
  try{throw 'value';}catch(e){if(e!=='value')return 14;}
  try{throw 9007199254740993n;}catch(e){first=e;if(e!==9007199254740993n || 1n===e)return 15;}
  try{throw 9007199254740993n;}catch(e){if(e!==first)return 16;}
+ try { throw 0; } catch (reason) {
+   if (reason.message !== undefined) return 34;
+   try { return reason.message.length > 0 ? 35 : 36; }
+   catch (error) { if (!(error instanceof TypeError)) return 37; }
+ }
  const a=new Error('same');const b=new Error('same');if(a===b)return 17;
  const nanPending=Promise.reject(NaN);
  try{await nanPending;}catch(e){first=e;}
@@ -54,6 +65,25 @@ export async function run() {
  if(rows[0][1]!==2)return 22;
  try{const missing=rows[2][0];return 23;}
  catch(e){if(e===error || !(e instanceof TypeError))return 24;}
+ const symbol=Symbol("caught");
+ try{await Promise.reject(symbol);}catch(e){if(String(e)!=="Symbol(caught)")return 25;}
+ const numbers = []; numbers.push(2, 4); const alias = numbers;
+ const forwarded: Promise<never> = forward(Promise.reject(alias)).catch(reason => { throw reason; });
+ try { await forwarded; } catch (reason) {
+   numbers[0] = 9;
+   if (reason !== alias || String(reason) !== "9,4") return 32;
+ }
+ const thrown={text:"before",toString(){return this.text;}};
+ try{await rejectLater(thrown);}catch(e){thrown.text="after";if(e!==thrown || String(e)!=="after")return 26;}
+ try{await Promise.all([Promise.reject(thrown)]);}catch(e){if(String(e)!=="after")return 29;}
+ try{await new Promise<void>((ok,reject)=>reject(thrown));}catch(e){if(e!==thrown)return 30;}
+ let reads=0;
+ const accessor={};
+ Object.defineProperty(accessor,"toString",{get(){reads++;return ()=>String(reads);}});
+ try{await Promise.reject(accessor);}catch(e){if(reads!==0 || String(e)!=="1" || reads!==1)return 31;}
+ try{throw {toString(){return symbol;}};}catch(e){
+  try{String(e);return 27;}catch(conversion){if(!(conversion instanceof TypeError))return 28;}
+ }
  try{try{throw error;}finally{return 0;}}catch(e){return 8;}
 }
 export function json() {
@@ -71,6 +101,125 @@ export function json() {
     program.stress_collection(true);
     assert_eq!(program.outcome("run", &[]), (0.0, 0));
     assert_eq!(program.outcome("json", &[]), (0.0, 0));
+}
+
+#[test]
+fn string_conversion_observes_an_own_tag_on_records_and_rejections() {
+    let source = r#"
+async function reject(value) { throw { ...value, id: 1 }; }
+export async function run() {
+  const key = Symbol.toStringTag;
+  const tagged = { [key]: "Tagged" };
+  if (String(tagged) !== "[object Tagged]") return 1;
+  try { await reject(tagged); }
+  catch (reason) { return String(reason) === "[object Tagged]" ? 0 : 2; }
+  return 3;
+}
+"#;
+    assert_eq!(
+        Program::checked(source, "record-tag.ts").outcome("run", &[]),
+        (0.0, 0)
+    );
+}
+
+#[test]
+fn string_describes_a_rejected_symbol_without_guest_conversion_methods() {
+    let source = r#"
+function throwSymbol() { throw Symbol("nested"); }
+function capture() {
+  try { throwSymbol(); }
+  catch (reason) { return { reason, inner: [{ reason }] }; }
+}
+export async function run() {
+  const captured = capture();
+  if (typeof captured.reason !== "symbol" || String(captured.inner[0].reason) !== "Symbol(nested)") return 5;
+  try {
+    await Promise.reject(Symbol("reason"));
+  } catch (e) {
+    if (String(e) !== "Symbol(reason)") return 1;
+    try { return `${e}`.length + 3; }
+    catch (error) { return error instanceof TypeError ? 0 : 4; }
+  }
+  return 2;
+}
+"#;
+    assert_eq!(
+        Program::checked(source, "symbol.ts").outcome("run", &[]),
+        (0.0, 0)
+    );
+}
+
+#[test]
+fn caught_record_converts_its_original_receiver_and_environment_after_rejection() {
+    let source = r#"
+function throwLabel(first: boolean) {
+  if (first) throw { toString() { return "first"; } };
+  throw { toString() { return "second"; } };
+}
+function stringify(reason) { return String(reason); }
+function label(first: boolean) {
+  try { throwLabel(first); } catch (reason) { return stringify(reason); }
+}
+async function fail(suffix: string[]) {
+  await Promise.resolve(0);
+  const reason = {
+    prefix: "before",
+    toString() { return this.prefix + suffix[0]; }
+  };
+  try { throw reason; } finally { reason.prefix = "caught"; }
+}
+export async function run() {
+  if (label(true) !== "first" || label(false) !== "second") return 6;
+  const values = [1, 2];
+  const alias = values;
+  const caught = [];
+  try {
+    try { throw alias; } finally { values[0] = 4; }
+  } catch (reason) {
+    if (String(reason) !== "4,2") return 4;
+    caught.push(reason);
+  }
+  values.push(6);
+  if (String(caught[0]) !== "4,2,6") return 5;
+  const suffix = ["old"];
+  let valueOfCalls = 0;
+  try { throw { valueOf() { valueOfCalls++; return 7; } }; }
+  catch (reason) {
+    if (String(reason) !== "[object Object]" || valueOfCalls !== 0) return 3;
+  }
+  try {
+    try { await fail(suffix); } catch (reason) { throw reason; }
+  } catch (reason) {
+    suffix[0] = "-first";
+    const first = String(reason);
+    suffix[0] = "-again";
+    return first === "caught-first" && String(reason) === "caught-again" ? 0 : 1;
+  }
+  return 2;
+}
+"#;
+    let mut program = Program::checked(source, "deferred-throw.ts");
+    program.stress_collection(true);
+    assert_eq!(program.outcome("run", &[]), (0.0, 0));
+}
+
+#[test]
+fn caught_record_preserves_its_method_property_read_failure() {
+    let source = r#"
+export function run() {
+  const receiver = { value: 1, toString() { return this.value[0].length; } };
+  let failures = 0;
+  try { receiver.toString(); } catch (e) { if (e instanceof TypeError) failures++; }
+  try {
+    try { throw receiver; } catch (reason) { String(reason); }
+  } catch (e) { if (e instanceof TypeError) failures++; }
+  return failures === 2 ? 0 : 1;
+}
+"#;
+    assert_eq!(
+        Program::checked(source, "dynamic-throw.ts").outcome("run", &[]),
+        (0.0, 0)
+    );
 }
 
 #[derive(ComponentType, Lift, Debug, PartialEq, Eq)]

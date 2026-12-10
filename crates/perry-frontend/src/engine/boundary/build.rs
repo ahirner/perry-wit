@@ -326,6 +326,7 @@ impl<'h> ModuleIndex<'h> {
                 let mut settle = |kind, name| idx.add_template(TemplateView::synthetic(kind, name));
                 (
                     site.index,
+                    site.kind,
                     settle(TemplateKind::PromiseResolve(site), "resolve"),
                     settle(TemplateKind::PromiseReject(site), "reject"),
                 )

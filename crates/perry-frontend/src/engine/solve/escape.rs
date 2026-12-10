@@ -99,6 +99,19 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.facts.identified.contains(template.index())
     }
 
+    pub(super) fn escape_thrown(&mut self, thrown: Ty) {
+        for i in 0..self.types.alternatives(&thrown).len() {
+            let alternative = self.types.alternatives(&thrown)[i];
+            self.facts.throws_symbol |= matches!(
+                self.types.kind(alternative),
+                TyKind::Symbol | TyKind::Dynamic | TyKind::Open | TyKind::TypeVar(_)
+            );
+            if !self.native_error(alternative) {
+                self.make_dynamic(alternative);
+            }
+        }
+    }
+
     /// Give each evaluation of the closure `template` an environment that identifies it.
     pub(super) fn identify(&mut self, template: TemplateId) {
         if self.facts.identified.insert(template.index()) {
@@ -133,6 +146,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// The prototype homes that a value of `kind` directly reaches.
     pub(super) fn direct_homes(&self, kind: TyKind) -> Homes {
         match kind {
+            TyKind::Caught(_) => Homes::of(&[Home::ErrorPrototype]),
             TyKind::Named(name) | TyKind::Generic { base: name, .. }
                 if self.decls.unshadowed(name) =>
             {
@@ -156,7 +170,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut pending = vec![ty];
         let mut dated = false;
         while let Some(ty) = pending.pop() {
-            for &alternative in self.types.alternatives(&ty) {
+            for i in 0..self.types.alternatives(&ty).len() {
+                let alternative = self.types.alternatives(&ty)[i];
                 let kind = self.types.kind(alternative);
                 let homes = self.direct_homes(kind);
                 dated |= homes.intersects(Homes::of(&[Home::DatePrototype]));
@@ -164,18 +179,34 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let template = match kind {
                     // A dynamic read reaches every field, index value, element, tuple item and
                     // type argument.
+                    TyKind::Caught(reason) => {
+                        self.observe_exception(reason);
+                        continue;
+                    }
+                    TyKind::Promise(value, reason) => {
+                        self.observe_exception(reason);
+                        pending.push(value);
+                        continue;
+                    }
                     TyKind::Object { .. }
                     | TyKind::Array(_)
                     | TyKind::Tuple(_)
-                    | TyKind::Promise(_)
                     | TyKind::Generic { .. } => {
+                        if matches!(kind, TyKind::Object { .. }) {
+                            self.mark_exception_observed(alternative);
+                        }
                         self.facts.dynamic_arrays |= matches!(kind, TyKind::Array(_));
                         pending.extend(self.types.children(kind));
                         continue;
                     }
-                    TyKind::Cell { loc, .. } => {
+                    TyKind::Cell { loc, kind } => {
                         let (root, stored) = self.facts.resolve(loc);
                         if self.facts.escaped.insert(root.index()) {
+                            if kind.is_promise()
+                                && let Some(&rejected) = self.promise_rejections.get(&loc)
+                            {
+                                self.observe_exception(self.facts[rejected]);
+                            }
                             pending.push(stored);
                         }
                         continue;
@@ -423,6 +454,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         src_ty: Ty,
         dst_ty: Ty,
     ) {
+        self.observe_erased_rejections(inst_id, src_ty, dst_ty);
         // An array written where a dynamic value or an array of them is wanted holds dynamic
         // values, so its functions become function objects.
         if self.constrain_array_element(src_ty, dst_ty) == Some(Ty::DYNAMIC)
@@ -453,7 +485,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         // `Promise.resolve(value)` written where another settled type is wanted settles with the
         // value converted to it.
-        if let (TyKind::Promise(from), TyKind::Promise(to)) =
+        if let (TyKind::Promise(from, _), TyKind::Promise(to, _)) =
             (self.types.kind(src_ty), self.types.kind(dst_ty))
             && from != to
             && let Some(SiteResolution::Static(crate::source::StaticMethod::Resolve)) =

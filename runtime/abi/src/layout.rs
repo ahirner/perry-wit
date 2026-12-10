@@ -181,6 +181,7 @@ pub mod promise {
     pub const FULFILLED: u32 = 1;
     pub const REJECTED: u32 = 2;
     pub const COMBINATOR_KIND: u32 = u32::MAX;
+    pub const FUTURE_WRITER_KIND: u32 = u32::MAX - 1;
 }
 
 pub mod exception {
@@ -216,6 +217,8 @@ pub mod exception {
     pub const TAG_UNDEFINED: u32 = 5;
     pub const TAG_NULL: u32 = 6;
     pub const TAG_JSON: u32 = 7;
+    /// Native payloads get a tag for each logical type and specialized storage layout.
+    pub const FIRST_TYPED_RECEIVER: u32 = TAG_JSON + 1;
     pub const THROWN_VALUE: u32 = 4;
     pub const TAG_NUMBER: u32 = 1;
     pub const TAG_BOOLEAN: u32 = 2;
@@ -319,6 +322,26 @@ pub mod foreign {
     pub const SIZE: u32 = 20;
 }
 
+pub mod future_read {
+    pub const HANDLE: u32 = 0;
+    pub const KIND: u32 = 4;
+    pub const PROMISE: u32 = 8;
+    pub const AREA: u32 = 12;
+}
+
+pub mod future_write {
+    pub const KIND_TAG: u32 = 0;
+    pub const WRITER_ID: u32 = 4;
+    pub const STATE: u32 = 8;
+    pub const WRITABLE: u32 = 12;
+    pub const READABLE: u32 = 16;
+    pub const SOURCE: u32 = 20;
+    pub const AREA: u32 = 24;
+    pub const OWNERS: u32 = 28;
+    pub const WAITING_PROMISE: u32 = 0;
+    pub const WRITING: u32 = 1;
+}
+
 pub mod roots {
     pub const TOP: u32 = 0;
     pub const BOTTOM: u32 = 4;
@@ -368,6 +391,7 @@ pub mod descriptor {
     pub const OMITTED_BITS: u64 = 0x7ff0_0000_0000_0003;
     pub const UNDEFINED_BOOL: i32 = 2;
     pub const OMITTED_BOOL: i32 = 4;
+    pub const NULL_REF: i32 = 1;
     pub const OMITTED_REF: i32 = 2;
     pub const COPY_UNDEFINED: i32 = -1;
     pub const COPY_ABSENT: i32 = -2;

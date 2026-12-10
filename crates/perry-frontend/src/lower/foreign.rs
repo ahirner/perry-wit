@@ -30,7 +30,11 @@ pub(super) fn wrapper<'h>(
         }
         index += 1;
     };
-    let ty = FunctionType::get(ctx, params, vec![result]);
+    let (returned, assimilate) = match perry_mir::typed::<PromiseType>(ctx, result) {
+        Some(promise) => (promise.deref(ctx).value(), true),
+        None => (result, false),
+    };
+    let ty = FunctionType::get(ctx, params, vec![returned]);
     let function = FuncOp::new(ctx, name.clone(), ty);
     set_async(ctx, &function);
     let block = function.get_entry_block(ctx);
@@ -51,7 +55,12 @@ pub(super) fn wrapper<'h>(
         vec![result],
     );
     inserter.append_op(ctx, &finish);
-    let value = finish.get_operation().deref(ctx).get_result(0);
+    let mut value = finish.get_operation().deref(ctx).get_result(0);
+    if assimilate {
+        let awaited = AwaitOp::new(ctx, value).to_diag(ctx)?;
+        inserter.append_op(ctx, &awaited);
+        value = awaited.get_result(ctx);
+    }
     let ret = ReturnOp::new(ctx, vec![value]);
     inserter.append_op(ctx, &ret);
     shapes
@@ -190,9 +199,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .transpose()?,
         };
         if signature.is_async {
-            let payload = result.unwrap_or_else(|| void_type(ctx));
+            let finished = result.unwrap_or_else(|| void_type(ctx));
+            let payload = match perry_mir::typed::<PromiseType>(ctx, finished) {
+                Some(promise) => promise.deref(ctx).value(),
+                None => finished,
+            };
             let params = values.iter().map(|v| v.get_type(ctx)).collect();
-            let wrapper = foreign::wrapper(ctx, self.shapes, binding, params, payload)?;
+            let wrapper = foreign::wrapper(ctx, self.shapes, binding, params, finished)?;
             let op = AsyncCallOp::new(ctx, wrapper, values, payload);
             return Ok(Some(self.emit_value(op, ctx)));
         }
@@ -267,7 +280,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             } else {
                 error
             };
-            self.throw_value(ctx, error)?;
+            let reason = self.rejection_reason(ctx, error, None)?;
+            self.raise_reason(ctx, reason);
         } else {
             self.raise_error(ctx, ErrorKind::Any, "");
         }

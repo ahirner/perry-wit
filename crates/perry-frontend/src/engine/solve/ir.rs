@@ -91,6 +91,9 @@ pub(crate) struct Instance {
     pub(crate) capture_owner: CaptureOwner,
     pub(crate) args: Ty,
     pub(crate) return_loc: LocId,
+    /// Native payload retained by a specialized promise reject handle.
+    pub(crate) reject_payload: Option<Ty>,
+    pub(crate) throw_loc: LocId,
     pub(crate) partial_record_result: Option<Ty>,
     /// The annotated result. The return location holds it once the body completes, and
     /// never when the body cannot, except for an export, boxed or async instance, whose
@@ -125,6 +128,18 @@ pub(crate) struct ClassInst {
     pub(crate) emitted_name: String,
 }
 
+impl ClassInst {
+    pub(super) fn constructor_calls(&self) -> impl Iterator<Item = FunctionTarget> + use<> {
+        [
+            self.prototype,
+            self.initializer.map(FunctionTarget::Direct),
+            self.ctor_inst.map(FunctionTarget::Direct),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum ReactionKind {
     Then,
@@ -132,7 +147,7 @@ pub(crate) enum ReactionKind {
     Finally,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) enum FunctionTarget {
     Direct(InstanceId),
     Closure(InstanceId),
@@ -150,7 +165,7 @@ impl FunctionTarget {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) enum CallTarget {
     Function(FunctionTarget),
     Method(FunctionTarget),
@@ -296,6 +311,14 @@ pub(crate) struct PromiseExecutor {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(crate) enum PromisePlan {
+    PendingExecutor,
+    AwaitValue,
+    Invoke(PromiseExecutor),
+    DynamicAwait,
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum SiteResolution {
     Unsupported(&'static str),
     Selected(usize),
@@ -324,6 +347,10 @@ pub(crate) enum SiteResolution {
     Static(crate::source::StaticMethod),
     Regex(Option<perry_mir::RegexLiteral>),
     ReadMember(InstanceId),
+    DisplayException {
+        cases: super::super::types::ExceptionSpan,
+        symbol: bool,
+    },
     /// The `valueOf` or `toString` that converts each built-in object operand of an operator
     /// with ToPrimitive.
     Primitive([Option<InstanceId>; 2]),
@@ -361,11 +388,10 @@ pub(crate) enum SiteResolution {
     PrivateSlot,
     /// A static private name test: whether the receiver is the class.
     IsClass(ClassInstId),
-    PromiseNew {
+    Promise {
         value_loc: LocId,
-        resolve_tid: TemplateId,
-        reject_tid: TemplateId,
-        executor: Option<PromiseExecutor>,
+        settlers: [TemplateId; 2],
+        plan: PromisePlan,
     },
     PromiseReaction {
         result: LocId,
@@ -379,8 +405,28 @@ pub(crate) enum SiteResolution {
     },
 }
 
+impl SiteResolution {
+    /// Calls made while evaluating this expression, excluding class construction and async callbacks.
+    pub(super) fn immediate_calls(self) -> impl Iterator<Item = CallTarget> {
+        let direct = |id| CallTarget::Function(FunctionTarget::Direct(id));
+        let calls = match self {
+            Self::Call(call) | Self::Forward { target: call, .. } => [Some(call), None],
+            Self::RuntimeCall { target, .. }
+            | Self::ReadMember(target)
+            | Self::WriteMember(target) => [Some(direct(target)), None],
+            Self::UpdateMember { get, set } | Self::Primitive([get, set]) => {
+                [get, set].map(|id| id.map(direct))
+            }
+            Self::DynamicMember(target) => [target.map(CallTarget::Method), None],
+            _ => [None, None],
+        };
+        calls.into_iter().flatten()
+    }
+}
+
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct SiteEntry {
+    pub(crate) throw_payload: Option<Ty>,
     pub(crate) erased: bool,
     pub(crate) resolution: Option<SiteResolution>,
     pub(crate) conversion: Option<ValueCoercion>,
@@ -403,7 +449,7 @@ impl SiteEntry {
     ) -> Result<LocId> {
         let entry = owner.instance().and_then(|inst| sites[inst].get(site));
         match entry.and_then(|e| e.resolution.as_ref()) {
-            Some(SiteResolution::PromiseNew { value_loc, .. }) => Ok(*value_loc),
+            Some(SiteResolution::Promise { value_loc, .. }) => Ok(*value_loc),
             _ => Err(Diagnostic::internal(
                 "missing promise constructor for settlement handle",
             )),
@@ -431,7 +477,14 @@ pub(crate) enum ExportRoot {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) struct ExceptionDisplay {
+    pub(crate) receiver: Ty,
+    pub(crate) method: Option<CallTarget>,
+}
+
 pub(crate) struct Solved {
+    pub(crate) exception_displays: super::ExceptionDisplays,
     pub(crate) writes: super::WriteEffects,
     pub(crate) resources: crate::hir_compat::ResourceClasses<ClassInstId>,
     pub(crate) init_inst: InstanceId,

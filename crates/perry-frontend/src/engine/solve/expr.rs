@@ -216,6 +216,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 SiteResolution::Static(method) => return self.eval_static_call(s, method, args),
                 SiteResolution::ResourceCall(id) => {
                     let types = self.eval_args(s, args)?;
+                    self.observe_promise_rejections(s.inst, &types);
                     return Ok(
                         if types.contains(&Ty::BOTTOM)
                             && matches!(expr, Expr::StaticMethodCall { .. })
@@ -280,6 +281,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.eval_member_assignment(s, expr, object, key, value);
         }
         match expr {
+            Expr::WellKnownSymbol("toStringTag") => {
+                self.facts.reads_to_string_tag = true;
+                Ok(Ty::SYMBOL)
+            }
             Expr::LocalGet(id) => {
                 self.clear_site(s.inst, expr);
                 self.eval_local_get(s, *id, Some(expr))
@@ -301,6 +306,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                             let joined = self.types.join(existing, val_ty);
                             let joined = self.escaping_type(s.inst, joined);
                             self.write_local_value(s, lidx, joined)?;
+                        } else if let Some(promise) =
+                            self.contextual_promise(s.inst, existing, val_ty)
+                        {
+                            self.write_local_value(s, lidx, promise)?;
                         } else if let TyKind::Cell { loc, kind } = self.types.kind(existing) {
                             if kind.is_array() {
                                 let (def, _) = self.types.strip_nullish(val_ty);
@@ -635,11 +644,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 self.eval_expr(s, body)
             }
-            Expr::Await(promise, _) => {
-                let ty = self.eval_expr(s, promise)?;
-                let ty = self.resolve_cell_read(s.inst, ty);
-                Ok(self.awaited_type(s.inst, ty))
-            }
+            Expr::Await(promise, byte_offset) => self.eval_await(s, expr, promise, *byte_offset),
             Expr::QueueMicrotask(_) | Expr::ProcessNextTick { .. } => {
                 let api = if matches!(expr, Expr::QueueMicrotask(_)) {
                     "queueMicrotask"
@@ -858,8 +863,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 // The target is dynamic where the sources' keys are written.
                 self.note_element_write(Ty::DYNAMIC);
                 let mut arguments = Vec::with_capacity(sources.len() + 1);
-                for expr in std::iter::once(target.as_ref()).chain(sources) {
-                    arguments.push((expr, self.eval_coerced(s, expr, Ty::DYNAMIC)?));
+                arguments.push((target.as_ref(), self.eval_coerced(s, target, Ty::DYNAMIC)?));
+                for expr in sources {
+                    let ty = self.eval_coerced(s, expr, Ty::DYNAMIC)?;
+                    if !self.reads_enumerable_keys(s.inst) && self.source_may_write_then(expr, ty) {
+                        self.mark_mutates_then();
+                    }
+                    arguments.push((expr, ty));
                 }
                 self.reflective_call(s.inst, Runtime::Assign, Some(&arguments))?;
                 Ok(Ty::DYNAMIC)

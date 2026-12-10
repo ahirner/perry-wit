@@ -84,6 +84,8 @@ pub enum Memory {
 #[derive(Clone, Debug, Default)]
 pub struct EmitOptions {
     pub memory: Memory,
+    /// Keep only functions and imports reachable from a function export.
+    pub exports_only: bool,
     /// Active data segments of memory 0.
     pub data: Vec<DataSegment>,
     /// Emit a `name` section with function and local names.
@@ -126,6 +128,17 @@ pub fn emit_module(ctx: &Context, module: &ModuleOp, options: &EmitOptions) -> E
         } else if let Some(function) = Operation::get_op::<FuncOp>(op, ctx) {
             functions.push(function);
         }
+    }
+
+    if options.exports_only {
+        let roots = functions
+            .iter()
+            .filter(|f| !export_names(ctx, f).is_empty())
+            .map(|f| f.get_symbol_name(ctx))
+            .collect();
+        let live = pliron_control::reachable_symbols(ctx, &functions, roots);
+        imports.retain(|f| live.contains(&f.get_symbol_name(ctx)));
+        functions.retain(|f| live.contains(&f.get_symbol_name(ctx)));
     }
 
     let mut types = TypeSection::new();

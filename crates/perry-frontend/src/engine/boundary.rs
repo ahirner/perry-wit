@@ -23,9 +23,16 @@ mod table;
 pub(crate) use table::*;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum PromiseSiteKind {
+    New,
+    Await,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct PromiseSite {
     pub(crate) index: ExprIdx,
     pub(crate) offset: u32,
+    pub(crate) kind: PromiseSiteKind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -76,7 +83,7 @@ pub(crate) struct TemplateView<'h> {
     pub(crate) constructible: bool,
     pub(crate) captures_this: bool,
     pub(crate) argc: Option<LocalId>,
-    pub(crate) uses_this: bool,
+    pub(super) uses_this: bool,
     pub(crate) generator_controls: Option<[LocalId; 5]>,
     /// Whether the body makes generator objects: a generator function.
     pub(crate) makes_generators: bool,
@@ -84,6 +91,10 @@ pub(crate) struct TemplateView<'h> {
 }
 
 impl<'h> TemplateView<'h> {
+    pub(super) fn takes_receiver(&self) -> bool {
+        !self.captures_this && self.uses_this
+    }
+
     /// Whether each evaluation of this generator function expression makes its own function
     /// properties, which its environment holds ([crate::engine::EnvironmentField]); another
     /// generator function has one set, in a global.
@@ -285,7 +296,7 @@ pub(crate) struct ModuleIndex<'h> {
     pub(super) functions: Vec<Option<TemplateId>>,
     layouts: IdxVec<TemplateId, TemplateLayout>,
     pub(super) events: Vec<((TemplateId, ExprIdx), &'h Expr)>,
-    promises: Pool<super::types::PromiseSpan, (ExprIdx, TemplateId, TemplateId)>,
+    promises: Pool<super::types::PromiseSpan, (ExprIdx, PromiseSiteKind, TemplateId, TemplateId)>,
     bindings: Pool<BindingSpan, SourceLocal<'h>>,
     capture_pool: Pool<CaptureSpan, LocalId>,
     pub(crate) classes: indexmap::IndexMap<ClassId, ClassInfo<'h>>,
@@ -391,7 +402,10 @@ impl<'h> ModuleIndex<'h> {
         ParameterUse::Typed
     }
 
-    pub(super) fn promises(&self, template: TemplateId) -> &[(ExprIdx, TemplateId, TemplateId)] {
+    pub(super) fn promises(
+        &self,
+        template: TemplateId,
+    ) -> &[(ExprIdx, PromiseSiteKind, TemplateId, TemplateId)] {
         &self.promises[self.layouts[template].promises]
     }
     pub(super) fn bindings(&self, template: TemplateId) -> &[SourceLocal<'h>] {

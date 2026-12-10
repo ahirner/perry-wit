@@ -21,6 +21,17 @@ impl CallOrigin<'_> {
 }
 
 impl<'h, 'a> Solver<'h, 'a> {
+    pub(super) fn resource_owner(&self, ty: Ty) -> Option<u32> {
+        match self.types.kind(ty) {
+            TyKind::Named(id) => self.decls.resource(self.ctx, id),
+            TyKind::WitCarrier(handle) => {
+                perry_mir::typed::<perry_mir::ResourceType>(self.ctx, handle)
+                    .map(|r| r.deref(self.ctx).key())
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn eval_args(&mut self, s: &mut EvalState<'h>, args: &'h [Expr]) -> Result<Vec<Ty>> {
         args.iter().map(|a| self.eval_expr(s, a)).collect()
     }
@@ -144,18 +155,27 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn resource_result(&mut self, member: crate::wit::MemberId) -> Ty {
-        member
-            .signature(self.decls.world)
+        let sig = member.signature(self.decls.world);
+        let ret = sig
             .result
             .and_then(|value| {
                 Some(crate::wit::WitValue {
-                    ty: value.result().map_or(Some(value.ty), |r| r.ok)?,
+                    ty: if sig.is_async {
+                        value.ty
+                    } else {
+                        value.result().map_or(Some(value.ty), |r| r.ok)?
+                    },
                     ..value
                 })
             })
             .map_or(Ty::VOID, |value| {
                 self.types.wit_type(self.ctx, value, WitView::Reference)
-            })
+            });
+        if sig.is_async && !matches!(self.types.kind(ret), TyKind::Promise(..)) {
+            self.types.promise(ret)
+        } else {
+            ret
+        }
     }
 
     pub(super) fn eval_call(&mut self, s: &mut EvalState<'h>, call: SourceCall<'h>) -> Result<Ty> {
@@ -406,11 +426,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(op) = hir_compat::LiteralOp::of(name) {
                 use hir_compat::LiteralOp::*;
                 self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
-                if op == Key
-                    && arg_tys
-                        .first()
-                        .is_some_and(|&ty| self.may_invoke_to_primitive(ty))
-                {
+                if op == Key && arg_tys.first().is_some_and(|&ty| self.may_be_object(ty)) {
                     self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
                 }
                 if matches!(op, Data | Accessor | Prototype) {
@@ -453,7 +469,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.types.promise(value)
                     });
                 }
-                Some(Imported::Path(op, _) | Imported::Service(op)) => {
+                Some(Imported::Path(op, _)) => {
                     return Ok(builtins::signature_result(
                         self.ctx,
                         self.types,
@@ -462,12 +478,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 Some(Imported::WriteFile) => return Ok(self.types.promise(Ty::VOID)),
                 Some(Imported::Foreign(id)) => {
+                    self.observe_promise_rejections(s.inst, &arg_tys);
                     let sig = id.signature(self.decls.world);
                     let ret = sig.result.map_or(Ty::VOID, |ty| {
                         self.types.wit_type(self.ctx, ty, WitView::Reference)
                     });
                     return Ok(
-                        if sig.is_async && !matches!(self.types.kind(ret), TyKind::Promise(_)) {
+                        if sig.is_async && !matches!(self.types.kind(ret), TyKind::Promise(..)) {
                             self.types.promise(ret)
                         } else {
                             ret
@@ -487,9 +504,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             Some((object, key @ hir_compat::MemberKey::Computed(index, offset))) => {
                 let receiver = self.eval_object(s, object, key)?;
+                let (stripped, _) = self.types.strip_nullish(receiver);
                 if let Some(args) = call.args.plain()
-                    && let TyKind::Named(name) = self.types.kind(receiver)
-                    && let Some(owner) = self.decls.resource(self.ctx, name)
+                    && let Some(owner) = self.resource_owner(stripped)
                     && let Some(member) = self
                         .index
                         .expressions
@@ -500,9 +517,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.record_site(s.inst, expr, SiteResolution::ResourceCall(member));
                     return Ok(Ty::VOID);
                 }
-                if let TyKind::Named(id) = self.types.kind(receiver)
-                    && self.decls.resource(self.ctx, id).is_some()
-                {
+                if self.resource_owner(stripped).is_some() {
                     return Err(self.annotate_expr_error(s, Diagnostic::unsupported("computed method or element calls on WIT resources require a declared member"), offset));
                 }
                 if matches!(index, Expr::WellKnownSymbol("iterator"))
@@ -640,8 +655,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             _ => (identity.template, Invocation::Boxed),
         };
         let function = self.index.view(template);
-        let receiver = function.uses_this && !function.captures_this;
-        let args = vec![Ty::DYNAMIC; function.params.len()];
+        let receiver = function.takes_receiver();
+        let arity = if matches!(
+            function.kind,
+            TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_)
+        ) {
+            1
+        } else {
+            function.params.len()
+        };
+        let args = vec![Ty::DYNAMIC; arity];
         let target = self.request_instance(InstanceReq {
             invocation,
             ..InstanceReq::new(template, &args, Some(caller))

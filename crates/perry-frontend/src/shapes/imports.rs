@@ -10,7 +10,6 @@ pub(crate) enum Imported<'s> {
     WriteFile,
     Path(Intrinsic, &'static str),
     Writable,
-    Service(Intrinsic),
     Foreign(crate::wit::MemberId),
     Other,
 }
@@ -21,7 +20,6 @@ pub(super) enum Module {
     PromiseTimers,
     Fs,
     Stream,
-    Http,
     Other,
 }
 
@@ -32,7 +30,6 @@ impl Module {
             "timers/promises" | "node:timers/promises" => Self::PromiseTimers,
             "fs/promises" | "node:fs/promises" => Self::Fs,
             "stream" | "node:stream" => Self::Stream,
-            "perry:http-server" => Self::Http,
             "fs" | "node:fs" => bail_unsupported!(
                 "Unsupported filesystem import {source}: synchronous and callback APIs are not supported; use node:fs/promises"
             ),
@@ -63,20 +60,6 @@ impl Module {
             (Self::Fs, "unlink") => Path(Intrinsic::FsUnlink, "Unlink"),
             (Self::Fs, "rmdir") => Path(Intrinsic::FsRmdir, "Rmdir"),
             (Self::Stream, "Writable") => Writable,
-            (Self::Http, "request") => Service(Intrinsic::ServeRequest),
-            (Self::Http, "body") => Service(Intrinsic::ServeBody),
-            (Self::Http, "method") => Service(Intrinsic::ServeMethod),
-            (Self::Http, "methodOther") => Service(Intrinsic::ServeMethodOther),
-            (Self::Http, "hasScheme") => Service(Intrinsic::ServeHasScheme),
-            (Self::Http, "scheme") => Service(Intrinsic::ServeScheme),
-            (Self::Http, "schemeOther") => Service(Intrinsic::ServeSchemeOther),
-            (Self::Http, "authority") => Service(Intrinsic::ServeAuthority),
-            (Self::Http, "path") => Service(Intrinsic::ServePath),
-            (Self::Http, "headerCount") => Service(Intrinsic::ServeHeaderCount),
-            (Self::Http, "headerName") => Service(Intrinsic::ServeHeaderName),
-            (Self::Http, "headerValue") => Service(Intrinsic::ServeHeaderValue),
-            (Self::Http, "addHeader") => Service(Intrinsic::ServeAddHeader),
-            (Self::Http, "respond") => Service(Intrinsic::ServeRespond),
             _ => bail_unsupported!("{name} from {source} is not supported yet"),
         })
     }

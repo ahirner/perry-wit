@@ -150,14 +150,14 @@ impl TypeTable {
         }
         match (self.kind(expected), self.kind(actual)) {
             (TyKind::Array(wanted), TyKind::Array(element))
-            | (TyKind::Promise(wanted), TyKind::Promise(element)) => {
+            | (TyKind::Promise(wanted, _), TyKind::Promise(element, _)) => {
                 self.accepts_with_storage(wanted, element, read)
             }
             (TyKind::Array(wanted), TyKind::Cell { loc, kind }) if kind.is_array() => {
                 read(loc).is_some_and(|element| self.accepts_with_storage(wanted, element, read))
             }
             (
-                TyKind::Promise(wanted),
+                TyKind::Promise(wanted, _),
                 TyKind::Cell {
                     loc,
                     kind: CellKind::Promise,

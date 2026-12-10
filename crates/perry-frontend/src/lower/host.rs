@@ -3,6 +3,7 @@ use super::*;
 
 enum ResponseBody {
     Body { bytes: Value, text: bool },
+    Stream(Value),
     Json(Value),
 }
 
@@ -77,8 +78,20 @@ impl<'s> FunctionBuilder<'s, '_> {
         );
         let fields = self.init_fields(init)?;
         if class == "Response" {
-            let (body, text) = self.body_init(ctx, first)?;
-            return self.response_init(ctx, ResponseBody::Body { bytes: body, text }, &fields);
+            let body =
+                if let Some(expr) = first.filter(|e| !matches!(e, Expr::Null | Expr::Undefined)) {
+                    let value = self.defined_operand(ctx, expr)?;
+                    if kind(ctx, value)? == Kind::Readable {
+                        ResponseBody::Stream(value)
+                    } else {
+                        let (bytes, text) = self.byte_body(ctx, value)?;
+                        ResponseBody::Body { bytes, text }
+                    }
+                } else {
+                    let (bytes, text) = self.body_init(ctx, None)?;
+                    ResponseBody::Body { bytes, text }
+                };
+            return self.response_init(ctx, body, &fields);
         }
         for (name, _) in &fields {
             ensure_unsupported!(
@@ -134,9 +147,22 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let headers = headers.unwrap_or_else(|| self.intrinsic(ctx, Intrinsic::HeadersNew, vec![]));
         let status = status.unwrap_or_else(|| self.number(ctx, 200.0));
-        let status_text = status_text.unwrap_or_else(|| self.string(ctx, ""));
+        let status_text = match status_text {
+            Some(text) => self.intrinsic(ctx, Intrinsic::FetchStatusText, vec![text]),
+            None => {
+                let empty = self.string(ctx, "");
+                self.optional(ctx, empty)
+            }
+        };
         let (body, text) = match body {
             ResponseBody::Body { bytes, text } => (bytes, text),
+            ResponseBody::Stream(stream) => {
+                return Ok(self.intrinsic(
+                    ctx,
+                    Intrinsic::ResponseNewStream,
+                    vec![stream, status, status_text, headers],
+                ));
+            }
             ResponseBody::Json(data) => {
                 let json = self.emit_value(JsonStringifyOp::new(ctx, data), ctx);
                 let json = self.defined(ctx, json)?;
@@ -249,6 +275,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok((self.emit_value(UndefinedOp::new(ctx, bytes), ctx), false));
         };
         let value = self.defined_operand(ctx, body)?;
+        self.byte_body(ctx, value)
+    }
+
+    fn byte_body(&mut self, ctx: &mut Context, value: Value) -> Result<(Value, bool)> {
         let (value, text) = match kind(ctx, value)? {
             Kind::Bytes => (value, false),
             Kind::String => {
