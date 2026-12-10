@@ -295,6 +295,11 @@ pub(crate) enum SiteResolution {
     /// Evaluation of the source call stops at this argument.
     DivergingArgument(usize),
     Call(CallTarget),
+    /// An implicit source call with the constant indicating whether its operands can call guest code.
+    RuntimeCall {
+        target: InstanceId,
+        hooks: bool,
+    },
     /// `f.call(receiver, ...)` or `f.apply(receiver, list)` calling the known functions `f`.
     Forward {
         target: CallTarget,

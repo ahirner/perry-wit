@@ -18,43 +18,6 @@ fn primitive_type(ctx: &Context, ty: TypeHandle) -> bool {
     })
 }
 
-/// Whether `expr` (lowered with MIR type `ty`) is a primitive value or a freshly allocated plain
-/// object literal whose every field recursively satisfies the same property (no spreads, computed
-/// keys, getters, `toJSON`, or pre-existing objects that could carry own `toJSON` or getters).
-fn is_fresh_plain_stringify<'a>(
-    ctx: &Context,
-    literal_of: &impl Fn(&'a Expr) -> Option<&'a [perry_hir::ir::ClassField]>,
-    expr: &'a Expr,
-    ty: TypeHandle,
-) -> bool {
-    if primitive_type(ctx, ty) {
-        return true;
-    }
-    let definition = ty.deref(ctx);
-    let Some(record) = definition.downcast_ref::<perry_mir::RecordType>() else {
-        return false;
-    };
-    if record.kind() != perry_mir::RecordKind::Object {
-        return false;
-    }
-    let Ok(record_fields) = record.fields() else {
-        return false;
-    };
-    let Some(mut fields) = crate::hir_compat::object_literal_pairs(expr, literal_of(expr)) else {
-        return false;
-    };
-    fields.all(|(name, value)| {
-        name != "toJSON"
-            && !matches!(value, Expr::FuncRef(_) | Expr::Closure { .. })
-            && record_fields
-                .iter()
-                .find(|(field_name, _)| field_name == name)
-                .is_some_and(|(_, field_ty)| {
-                    is_fresh_plain_stringify(ctx, literal_of, value, *field_ty)
-                })
-    })
-}
-
 /// Fails for a value of `ty` that holds a Temporal value, which has no dynamic form: no
 /// prototype reaches its methods, and `JSON.stringify` cannot call its `toJSON`.
 pub(super) fn dynamic_form(ctx: &Context, ty: TypeHandle) -> Result<()> {
@@ -78,30 +41,9 @@ pub(super) const JSON_CALLBACKS: &str = "JSON revivers and indentation are not s
 
 impl<'s> FunctionBuilder<'s, '_> {
     /// `JSON.stringify(value)`.
-    pub(super) fn stringify(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
-        let value = self.stringify_operand(ctx, expr)?;
+    pub(super) fn stringify(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         dynamic_form(ctx, value.get_type(ctx))?;
-        let expressions = self.shapes.specialization.instances.expressions();
-        if is_fresh_plain_stringify(ctx, &|e| expressions.literal(e), expr, value.get_type(ctx)) {
-            return Ok(self.emit_value(JsonStringifyOp::new(ctx, value), ctx));
-        }
-        self.json_text(ctx, value)
-    }
-
-    /// The JSON text of `value`. Once the program has function values, an object can have
-    /// getters and `toJSON` methods, so the runtime module serializes it.
-    pub(super) fn json_text(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        let text = if primitive_type(ctx, value.get_type(ctx)) {
-            None
-        } else {
-            let undefined = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
-            self.runtime_call(ctx, Runtime::Stringify, &[value, undefined])?
-        };
-        let Some(text) = text else {
-            return Ok(self.emit_value(JsonStringifyOp::new(ctx, value), ctx));
-        };
-        let ty = perry_mir::SignatureType::OptString.canonical(ctx);
-        self.fit(ctx, text, ty)
+        Ok(self.emit_value(JsonStringifyOp::new(ctx, value), ctx))
     }
 
     /// Whether the code being lowered calls runtime `function`, which its body demands; never in
@@ -235,25 +177,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             value = self.emit_value(NumericCastOp::new(ctx, value, int_handle), ctx);
         }
         Ok(value)
-    }
-
-    /// `JSON.stringify(value, replacer)`, which the runtime module serializes.
-    pub(super) fn stringify_replaced(
-        &mut self,
-        ctx: &mut Context,
-        expr: &'s Expr,
-        replacer: &'s Expr,
-    ) -> Result<Value> {
-        if matches!(replacer, Expr::Null | Expr::Undefined) {
-            return self.stringify(ctx, expr);
-        }
-        let value = self.stringify_operand(ctx, expr)?;
-        let replacer = self.dynamic_operand(ctx, replacer)?;
-        let text = self
-            .runtime_call(ctx, Runtime::Stringify, &[value, replacer])?
-            .ok_or_else(|| internal!("a JSON.stringify replacer needs the runtime module"))?;
-        let ty = perry_mir::SignatureType::OptString.canonical(ctx);
-        self.fit(ctx, text, ty)
     }
 
     pub(super) fn decode_json(

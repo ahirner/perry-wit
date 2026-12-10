@@ -459,7 +459,10 @@ export function assign(target: unknown, sources: unknown): any {
  * the getters, `toJSON` methods and the replacer in Node's order and writes objects and arrays;
  * the native serializer writes primitives.
  */
-export function stringify(value: unknown, replacer: unknown): string | undefined {
+export function stringify(value, replacer, hooks) {
+  switch (hooks) {
+    case false: return JSON.stringify(value);
+  }
   const holder: unknown = {};
   holder[""] = value;
   const keys: any = typeof replacer === "function" ? undefined : propertyList(replacer);

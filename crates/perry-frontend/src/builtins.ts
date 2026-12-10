@@ -115,6 +115,7 @@ export function objectCall(value: unknown): unknown { return json_to_object(valu
 /** `Array` called with `items`; a subclass instance holds its prototype, so the array is a dynamic one. */
 export function arrayCall(...items: unknown[]): unknown { return json_array_construct(items); }
 export function uint8ArrayNew<T, O, L>(source: T, offset: O, length: L): Uint8Array {
+  if (representedAs<number>(source)) { return bytes_new(source); }
   if (typeof source !== "object" && typeof source !== "function" || source === null) {
     return bytes_new(toNumber(source));
   }

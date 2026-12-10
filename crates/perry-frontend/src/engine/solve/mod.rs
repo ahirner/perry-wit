@@ -533,7 +533,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             SiteResolution::DynamicMember(Some(target)) => function(target),
-            SiteResolution::ReadMember(target)
+            SiteResolution::RuntimeCall { target, .. }
+            | SiteResolution::ReadMember(target)
             | SiteResolution::WriteMember(target)
             | SiteResolution::Callback { target } => instance(target),
             SiteResolution::UpdateMember { get, set } | SiteResolution::Primitive([get, set]) => {

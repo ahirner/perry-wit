@@ -37,8 +37,6 @@ runtime_functions! {
     Create = "create" / 2,
     /// `assign(target, sources)`, Object.assign with its sources in an array.
     Assign = "assign" / 2,
-    /// `stringify(value, replacer)`, JSON.stringify.
-    Stringify = "stringify" / 2,
     /// `argumentList(target, list)`, the callable check and CreateListFromArrayLike of
     /// `Function.prototype.apply`.
     ArgumentList = "argumentList" / 2,
@@ -116,7 +114,7 @@ impl<T: Copy> Runtimes<T> {
 impl<'h> Solver<'h, '_> {
     /// Whether `caller` runs with native operations in place of runtime calls: a function of the
     /// runtime module other than a built-in member, which runs as source code does.
-    fn runs_natively(&self, caller: InstanceId) -> bool {
+    pub(super) fn runs_natively(&self, caller: InstanceId) -> bool {
         let instance = &self.instances[caller];
         self.index.in_runtime(instance.template) && instance.invocation != Invocation::Builtin
     }
@@ -240,6 +238,30 @@ impl<'h> Solver<'h, '_> {
                     | TyKind::Bottom
             )
         })
+    }
+
+    /// Whether a reflective read of `expr` or one of its members can reach guest code.
+    /// An object literal has only the property values evaluated here. Other references can
+    /// already have accessors installed through an alias.
+    pub(super) fn operand_may_call(&mut self, caller: InstanceId, expr: &Expr, ty: Ty) -> bool {
+        if !self.may_invoke_to_primitive(ty) {
+            return false;
+        }
+        if let TyKind::Object { props, index: None } = self.types.kind(ty)
+            && let Some(mut fields) =
+                hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
+        {
+            return fields.any(|(name, value)| {
+                self.types
+                    .object_slice(props)
+                    .iter()
+                    .find(|p| self.types.name_str(p.name) == name)
+                    .map(|p| p.ty)
+                    .is_none_or(|ty| self.operand_may_call(caller, value, ty))
+            });
+        }
+        self.subscriptions.read(caller, Fact::GuestHooks);
+        self.facts.guest_hooks
     }
 
     /// The intrinsic `op` that `runtime.ts` calls as an ambient function with `args`, analyzed

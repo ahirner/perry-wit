@@ -32,50 +32,6 @@ impl TemplateView<'_> {
 }
 
 impl<'h, 'a> Solver<'h, 'a> {
-    fn is_primitive_stringify_ty(&self, ty: Ty) -> bool {
-        match self.types.kind(ty) {
-            TyKind::Number
-            | TyKind::NumberLiteral(_)
-            | TyKind::Int32
-            | TyKind::Integer(_)
-            | TyKind::String
-            | TyKind::Literal(_)
-            | TyKind::Boolean
-            | TyKind::BooleanLiteral(_)
-            | TyKind::Null
-            | TyKind::Void => true,
-            TyKind::Union(span) => self
-                .types
-                .ty_slice(span)
-                .iter()
-                .all(|&m| self.is_primitive_stringify_ty(m)),
-            _ => false,
-        }
-    }
-
-    fn is_fresh_plain_stringify(&self, expr: &Expr, ty: Ty) -> bool {
-        if self.is_primitive_stringify_ty(ty) {
-            return true;
-        }
-        let TyKind::Object { props, index: None } = self.types.kind(ty) else {
-            return false;
-        };
-        let Some(mut fields) =
-            hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
-        else {
-            return false;
-        };
-        let props = self.types.object_slice(props);
-        fields.all(|(name, value)| {
-            name != "toJSON"
-                && !matches!(value, Expr::FuncRef(_) | Expr::Closure { .. })
-                && props
-                    .iter()
-                    .find(|p| self.types.name_str(p.name) == name)
-                    .is_some_and(|p| self.is_fresh_plain_stringify(value, p.ty))
-        })
-    }
-
     pub(super) fn try_eval_callback_intrinsic(
         &mut self,
         s: &mut EvalState<'h>,
@@ -95,16 +51,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .alternatives(&value_ty)
                     .iter()
                     .any(|&alternative| matches!(alternative, Ty::DYNAMIC | Ty::VOID | Ty::SYMBOL));
+            let mut list = Ty::VOID;
             if let Expr::JsonStringifyFull(_, replacer, space) = expr {
                 self.eval_expr(s, space)?;
                 if !matches!(replacer.as_ref(), Expr::Null | Expr::Undefined) {
-                    // The runtime module applies the replacer, a dynamic value to it. A replacer
-                    // list names the properties the serializer reads, inherited getters too; a
-                    // function expression, which boxing leaves dynamic, is no list.
-                    let list = self.eval_coerced(s, replacer, Ty::DYNAMIC)?;
-                    let function =
-                        matches!(replacer.as_ref(), Expr::Closure { .. } | Expr::FuncRef(_));
-                    let callable = function || self.types.has_func(list);
+                    list = self.eval_coerced(s, replacer, Ty::DYNAMIC)?;
+                    let callable =
+                        matches!(replacer.as_ref(), Expr::Closure { .. } | Expr::FuncRef(_))
+                            || self.types.has_func(list);
                     if callable || list == Ty::DYNAMIC {
                         self.constrain_array_element(value_ty, Ty::DYNAMIC);
                     }
@@ -113,13 +67,21 @@ impl<'h, 'a> Solver<'h, 'a> {
                             .unwrap_or(Ty::DYNAMIC);
                         self.read_listed_keys(s.inst, names);
                     }
-                    self.demand_runtime(s.inst, Runtime::Stringify)?;
                     silent = true;
-                } else {
-                    self.demand_guest_runtime(s.inst, Runtime::Stringify)?;
                 }
-            } else if !self.is_fresh_plain_stringify(value, value_ty) {
-                self.demand_guest_runtime(s.inst, Runtime::Stringify)?;
+            }
+            if !self.runs_natively(s.inst) && value_ty != Ty::BOTTOM && list != Ty::BOTTOM {
+                let hooks = list != Ty::VOID || self.operand_may_call(s.inst, value, value_ty);
+                let boxed = if hooks || matches!(self.types.kind(value_ty), TyKind::Union(_)) {
+                    Ty::DYNAMIC
+                } else {
+                    value_ty
+                };
+                let args = [boxed, list, self.types.boolean_literal(hooks)];
+                let template = self.runtime_template("stringify")?;
+                let target =
+                    self.request_instance(InstanceReq::new(template, &args, Some(s.inst)))?;
+                self.record_site(s.inst, expr, SiteResolution::RuntimeCall { target, hooks });
             }
             let text = builtins::leaf_expr_type(self.ctx, self.types, expr);
             return Ok(Some(if silent {
