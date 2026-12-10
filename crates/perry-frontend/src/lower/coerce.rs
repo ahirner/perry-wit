@@ -40,7 +40,7 @@ pub(super) fn result_carrier(
     }
 }
 
-pub(super) use crate::methods::Kind;
+pub(super) use perry_mir::ValueKind as Kind;
 
 pub(super) fn kind(ctx: &Context, value: Value) -> Result<Kind> {
     Kind::of(ctx, value.get_type(ctx))

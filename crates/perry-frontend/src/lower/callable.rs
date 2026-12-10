@@ -362,7 +362,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         {
             let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
             let read_only = self.i32(ctx, u64::from(perry_mir::property_flags::READ_ONLY));
-            for name in ["ArrayBuffer", "DataView", "Map", "Set", "WeakMap", "WeakSet"] {
+            for name in [
+                "ArrayBuffer",
+                "DataView",
+                "Map",
+                "Set",
+                "WeakMap",
+                "WeakSet",
+            ] {
                 let proto_name = self.string(ctx, name);
                 let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![proto_name]);
                 let tag = self.box_json(ctx, proto_name)?;

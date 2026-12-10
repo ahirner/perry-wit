@@ -3,7 +3,6 @@ use super::calls::CallOrigin;
 use super::*;
 use crate::collections::Yield::Pair;
 use crate::engine::boundary::TemplateView;
-use crate::methods::MethodResult;
 
 #[derive(Clone, Copy)]
 pub(super) enum DispatchSite<'h> {
@@ -151,48 +150,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else {
                 self.iterated_element_of(s.inst, src)?.unwrap_or(Ty::OPEN)
             };
-            return self.eval_method_callback(
-                s,
-                expr,
-                map_fn,
-                &Pair(Ty::NUMBER, elem).indexed_args(),
-                MethodResult::Mapped,
-                MethodResultArgs::receiver_only(src),
-                false,
-            );
+            if elem == Ty::BOTTOM {
+                return Ok(Some(Ty::BOTTOM));
+            }
+            let result =
+                self.contextual_callback(s, expr, map_fn, &Pair(Ty::NUMBER, elem).indexed_args())?;
+            return Ok(result.map(|ty| match ty {
+                Ty::BOTTOM => Ty::BOTTOM,
+                ty if self.types.is_open(ty) => Ty::OPEN,
+                ty => self.types.array(ty),
+            }));
         }
-
         Ok(None)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn eval_method_callback(
-        &mut self,
-        s: &mut EvalState<'h>,
-        expr: &'h Expr,
-        callback: &'h Expr,
-        inputs: &[Ty],
-        rule: MethodResult,
-        call: MethodResultArgs,
-        coerces_result: bool,
-    ) -> Result<Option<Ty>> {
-        if inputs.contains(&Ty::BOTTOM) {
-            return Ok(Some(Ty::BOTTOM));
-        }
-        let Some(result) = self.contextual_callback(s, expr, callback, inputs)? else {
-            return Ok(None);
-        };
-        if coerces_result && self.may_invoke_to_primitive(result) {
-            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
-        }
-        Ok(Some(self.method_result(
-            s.inst,
-            rule,
-            MethodResultArgs {
-                callback_result: Some(result),
-                ..call
-            },
-        )))
     }
 
     pub(super) fn select_call_arm(

@@ -39,7 +39,6 @@ pub(crate) use iteration::{Availability, Binding, Locals, RecordExpr};
 mod streams;
 mod timers;
 mod witnesses;
-pub(crate) use methods::Preservation;
 pub(crate) use streams::is_writable_to_web;
 pub(crate) use timers::is_timer_module;
 pub(crate) use witnesses::{

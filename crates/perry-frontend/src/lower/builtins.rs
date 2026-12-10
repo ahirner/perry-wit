@@ -2,7 +2,6 @@
 //! bytes, text coding and `console`.
 use super::*;
 use crate::engine::boundary::{BoxedBuiltin, Builtin};
-use crate::lower::methods::Call;
 
 impl<'s> FunctionBuilder<'s, '_> {
     /// `object.method(args)` on built-in values.
@@ -12,7 +11,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         object: &'s Expr,
         method: Option<&str>,
         args: &'s [Expr],
-        byte_offset: Option<u32>,
     ) -> Result<Option<Value>> {
         if let Some(method) = method
             && let Expr::ClassRef(class_name) = object
@@ -37,38 +35,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         let method = method.ok_or_else(|| {
             unsupported!("computed method or element calls are not supported yet")
         })?;
-        if method == "push" {
-            ensure_unsupported!(
-                kind(ctx, receiver)? == Kind::Array,
-                "push requires a dense array receiver"
-            );
-        }
-        if let Some(call) = Call::member(
-            self.shapes.method_receiver(ctx, receiver)?,
-            method,
-            Some(args),
-        )? {
-            return call.lower(self, ctx, receiver, byte_offset);
-        }
         bail_unsupported!(
             "method {method} is not supported on {} yet",
             kind(ctx, receiver)?.label()
         )
-    }
-
-    pub(super) fn builtin_call(
-        &mut self,
-        ctx: &mut Context,
-        object: &'s Expr,
-        method: crate::methods::Method,
-        name: Option<&str>,
-        args: &'s [Expr],
-        byte_offset: Option<u32>,
-    ) -> Result<Option<Value>> {
-        let receiver = self.defined_operand(ctx, object)?;
-        method
-            .bind(name, args)?
-            .lower(self, ctx, receiver, byte_offset)
     }
 
     /// Construct an Error with a supported scalar or reference cause.

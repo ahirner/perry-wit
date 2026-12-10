@@ -265,7 +265,9 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
     }
     if let [first, rest @ ..] = args {
         match crate::modules::runtime_native(name) {
-            Some("appendArraySlot") if let [value] = rest => return Some(RuntimeCall::AppendArraySlot(first, value)),
+            Some("appendArraySlot") if let [value] = rest => {
+                return Some(RuntimeCall::AppendArraySlot(first, value));
+            }
             Some("matchingArrayLayouts") => return Some(RuntimeCall::MatchingArrays),
             Some("copyArraySlots") => return Some(RuntimeCall::CopyArraySlots(first, rest)),
             _ => {}

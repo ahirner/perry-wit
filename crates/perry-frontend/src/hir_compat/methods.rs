@@ -4,11 +4,6 @@ use std::collections::HashSet;
 use swc_common::util::take::Take;
 use swc_ecma_utils::ExprFactory;
 
-pub(crate) enum Preservation {
-    Upstream,
-    Always,
-}
-
 pub(super) fn preserve_arguments(
     call: &mut ast::CallExpr,
     unresolved: swc_common::SyntaxContext,
@@ -45,7 +40,6 @@ pub(super) fn preserve_arguments(
                 && !call.args.is_empty()
                 || call.type_args.is_some()
                     && matches!(member.obj.as_ref(), ast::Expr::Ident(id) if classes.contains(&id.to_id()))
-                || crate::methods::Method::preserve_arguments(method.sym.as_ref())
                 // A method that `builtins.ts` implements stays a call of the member.
                 || crate::engine::boundary::prototype_method(method.sym.as_ref())
         }

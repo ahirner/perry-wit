@@ -154,8 +154,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             )?;
             return result.map_or_else(|| self.absent_literal(ctx, false, None), Ok);
         }
-        let Expr::PropertyGet { property, .. } = callee
-        else {
+        let Expr::PropertyGet { property, .. } = callee else {
             bail_unsupported!("unsupported spread call")
         };
         match property.as_str() {

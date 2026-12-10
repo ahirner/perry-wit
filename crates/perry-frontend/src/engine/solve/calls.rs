@@ -196,12 +196,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .filter(|(name, _)| self.decls.unshadowed(*name))
                 .map_or(&[][..], |(name, _)| Home::prototype(name.get(self.ctx))),
         };
-        if builtins::receiver_of(self.ctx, self.decls, self.types, receiver)
-            .and_then(|family| crate::methods::Method::lookup(family, key.name()))
-            .is_some()
-        {
-            return Ok(None);
-        }
         (crate::engine::boundary::script_member(homes, key))
             .map(|function| self.runtime_template(function))
             .transpose()

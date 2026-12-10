@@ -1,89 +1,6 @@
 //! Method call resolution on classes, resources, function properties, and built-ins.
 use super::*;
-use crate::methods::{Method, MethodResult};
-
-#[derive(Clone, Copy)]
-pub(super) enum Builtin {
-    Method(Method),
-    Inferred(MethodResult),
-}
-
-impl Builtin {
-    fn takes_json(self, position: usize) -> bool {
-        match self {
-            Self::Method(method) => method
-                .intrinsic()
-                .is_some_and(|op| op.takes_json(position + 1)),
-            Self::Inferred(_) => false,
-        }
-    }
-
-    /// Whether the call converts the argument at `position` with ToString or passes it to
-    /// dynamic code.
-    fn boxes(self, position: usize) -> bool {
-        matches!(self, Self::Method(method) if method.boxes_argument(position))
-    }
-
-    pub(super) fn result(self) -> MethodResult {
-        match self {
-            Self::Method(m) => m.result_rule(),
-            Self::Inferred(rule) => rule,
-        }
-    }
-}
-
 impl<'h, 'a> Solver<'h, 'a> {
-    pub(super) fn builtin_call_result(
-        &mut self,
-        inst: InstanceId,
-        builtin: Builtin,
-        receiver: Ty,
-        args: &'h [Expr],
-        types: &[Ty],
-    ) -> Ty {
-        for (i, (arg, &ty)) in args.iter().zip(types).enumerate() {
-            if builtin.takes_json(i) {
-                self.record_coercion(inst, arg, ty, Ty::DYNAMIC);
-            } else if builtin.boxes(i) {
-                self.make_dynamic(ty);
-            }
-        }
-        self.method_result(
-            inst,
-            builtin.result(),
-            MethodResultArgs {
-                sparse_arrays: self.hir.sparse_arrays,
-                ..MethodResultArgs::receiver_only(receiver)
-            },
-        )
-    }
-
-    pub(super) fn resolve_builtin(
-        &mut self,
-        s: &EvalState<'h>,
-        expr: &'h Expr,
-        receiver: Ty,
-        name: &str,
-        allow_property: bool,
-    ) -> Option<Builtin> {
-        let Some(family) = builtins::receiver_of(self.ctx, self.decls, self.types, receiver) else {
-            return match self.types.kind(receiver) {
-                TyKind::ClassInst(_) | TyKind::Dynamic => None,
-                TyKind::Tuple(_) => Method::lookup(
-                    crate::methods::Receiver::Value(crate::methods::Kind::Array),
-                    name,
-                )
-                .filter(|m| !m.is_property() || allow_property)
-                .map(Method::result_rule),
-                _ => Method::unique_result_rule(name),
-            }
-            .map(Builtin::Inferred);
-        };
-        let method = Method::lookup(family, name).filter(|m| !m.is_property() || allow_property)?;
-        self.record_site(s.inst, expr, SiteResolution::Builtin(method));
-        Some(Builtin::Method(method))
-    }
-
     /// The array of the elements of the tuple `expr` of type `ty`, which lowering copies the
     /// tuple into where code reads it as one; another value reads as it is.
     pub(super) fn tuple_elements(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) -> Ty {
@@ -97,25 +14,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         let conversion = OperandUse::Value(ValueCoercion::Elements(array));
         self.record_operand_use(inst, expr, conversion);
         array
-    }
-
-    pub(super) fn method_result(
-        &mut self,
-        inst: InstanceId,
-        rule: MethodResult,
-        mut call: MethodResultArgs,
-    ) -> Ty {
-        if rule == MethodResult::Receiver && self.arrays.contains(self.types, call.receiver) {
-            return call.receiver;
-        }
-        use perry_mir::SignatureType::{Bool, Number, String};
-        if !matches!(rule, MethodResult::Signature([] | [Number | Bool | String])) {
-            call.receiver = self.resolve_cell_read(inst, call.receiver);
-        }
-        if call.receiver == Ty::BOTTOM {
-            return Ty::BOTTOM;
-        }
-        builtins::apply_method_result(self.ctx, self.types, rule, call)
     }
 
     /// `f.call(receiver, ...args)` and `f.apply(receiver, args)` call the known functions `f`
@@ -238,7 +136,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         let obj_ty = self.eval_object(s, object, hir_compat::MemberKey::Named(name, 0))?;
         let present = self.types.strip_nullish(obj_ty).0;
         let obj_ty = if matches!(self.types.kind(present), TyKind::Tuple(_))
-            && crate::engine::boundary::script_member(&[Home::ArrayPrototype], BuiltinKey::Name(name)).is_some()
+            && crate::engine::boundary::script_member(
+                &[Home::ArrayPrototype],
+                BuiltinKey::Name(name),
+            )
+            .is_some()
         {
             if name == "push" {
                 return Err(self.annotate_expr_error(s, Diagnostic::unsupported(
@@ -397,23 +299,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return self.member_call(s.inst, call.site, template, Some(stripped), arg_tys);
         }
-        let builtin = call
-            .args
-            .plain()
-            .and_then(|_| self.resolve_builtin(s, expr, stripped, name, false));
-        // A dictionary's own function, which the call reads as a member expression does.
-        let stripped = if builtin.is_none() {
-            self.read_dict(s.inst, stripped)
-        } else {
-            stripped
-        };
+        let stripped = self.read_dict(s.inst, stripped);
         let (arg_tys, spread) = self.call_inputs(s, call.args)?;
-        if let Some(args) = call.args.plain() {
-            if matches!(name, "push" | "unshift")
-                && self.push_values(s.inst, stripped, args, &arg_tys)
-            {
-                return Ok(Ty::NUMBER);
-            }
+        if let Some(args) = call.args.plain()
+            && matches!(name, "push" | "unshift")
+            && self.push_values(s.inst, stripped, args, &arg_tys)
+        {
+            return Ok(Ty::NUMBER);
         }
         if matches!(object, Expr::GlobalGet(0))
             && matches!(name, "addEventListener" | "removeEventListener")
@@ -432,36 +324,23 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
 
         if let Some(ty) = self.member_type(s.inst, callee, stripped, name, class)?
-            && ((ty == Ty::DYNAMIC && !matches!(builtin, Some(Builtin::Method(_))))
-                || self.types.has_func(ty))
+            && (ty == Ty::DYNAMIC || self.types.has_func(ty))
         {
             return self.eval_callable(s, call, ty, Some(stripped), &arg_tys, spread);
         }
 
-        if (builtin.is_none()
-            || self.boxed_members(stripped) && matches!(builtin, Some(Builtin::Inferred(_))))
-            && (matches!(stripped, Ty::DYNAMIC | Ty::OPEN)
-                || self.types.closed_record(stripped).is_some()
-                || matches!(self.types.kind(stripped), TyKind::Union(_)))
+        if matches!(stripped, Ty::DYNAMIC | Ty::OPEN)
+            || self.types.closed_record(stripped).is_some()
+            || matches!(self.types.kind(stripped), TyKind::Union(_))
         {
             return self.eval_callable(s, call, Ty::DYNAMIC, Some(stripped), &arg_tys, None);
         }
 
-        let Some(args) = call.args.plain() else {
+        if call.args.plain().is_none() {
             return Ok(match name {
                 "max" | "min" => Ty::NUMBER,
                 _ => Ty::OPEN,
             });
-        };
-        if let Some(builtin) = builtin {
-            if let Builtin::Method(method) = builtin
-                && Self::method_coerces_arguments(method)
-                && (stripped == Ty::DYNAMIC
-                    || arg_tys.iter().any(|&t| self.may_invoke_to_primitive(t)))
-            {
-                self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
-            }
-            return Ok(self.builtin_call_result(s.inst, builtin, obj_ty, args, &arg_tys));
         }
         let is_known_js_cb_method = matches!(name, "then" | "catch" | "finally" | "groupBy");
         let is_collection = matches!(

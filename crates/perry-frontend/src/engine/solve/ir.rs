@@ -314,8 +314,7 @@ pub(crate) enum SiteResolution {
         shared: Ty,
     },
     ResourceCall(crate::wit::MemberId),
-    Static(crate::methods::StaticMethod),
-    Builtin(crate::methods::Method),
+    Static(crate::source::StaticMethod),
     Regex(Option<perry_mir::RegexLiteral>),
     ReadMember(InstanceId),
     /// The `valueOf` or `toString` that converts each built-in object operand of an operator

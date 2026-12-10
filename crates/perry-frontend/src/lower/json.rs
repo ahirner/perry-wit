@@ -7,7 +7,7 @@ use perry_mir::JsonSchema;
 /// Fails for a value of `ty` that holds a Temporal value, which has no dynamic form: no
 /// prototype reaches its methods, and `JSON.stringify` cannot call its `toJSON`.
 pub(super) fn dynamic_form(ctx: &Context, ty: TypeHandle) -> Result<()> {
-    use crate::methods::Kind;
+    use perry_mir::ValueKind as Kind;
     let temporal = perry_mir::nested_types(ctx, [ty]).any(|ty| {
         matches!(
             Kind::of(ctx, ty),

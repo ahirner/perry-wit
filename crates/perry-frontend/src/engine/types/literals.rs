@@ -81,8 +81,8 @@ impl TypeTable {
             | TyKind::ClassInst(_)
             | TyKind::Regex(_) => "object",
             TyKind::Named(name)
-                if crate::methods::Kind::builtin(name.get(ctx))
-                    .is_some_and(|kind| kind != crate::methods::Kind::Exception) =>
+                if perry_mir::ValueKind::builtin(name.get(ctx))
+                    .is_some_and(|kind| kind != perry_mir::ValueKind::Exception) =>
             {
                 "object"
             }
@@ -225,6 +225,6 @@ impl TypeTable {
 /// Whether `name` is a built-in class whose instances have a type of their own.
 fn builtin_class(name: &str) -> bool {
     matches!(name, "Array" | "Map" | "Set" | "RegExp")
-        || crate::methods::Kind::builtin(name)
-            .is_some_and(|kind| kind != crate::methods::Kind::Exception)
+        || perry_mir::ValueKind::builtin(name)
+            .is_some_and(|kind| kind != perry_mir::ValueKind::Exception)
 }

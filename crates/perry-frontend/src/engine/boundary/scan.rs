@@ -348,7 +348,7 @@ impl<'h> ModuleIndex<'h> {
             Expr::NativeMethodCall { .. } => self.locals.index_iterator_value(expr),
             _ => {}
         }
-        if let Some(method) = crate::methods::StaticMethod::select(expr, scan.types) {
+        if let Some(method) = crate::source::StaticMethod::select(expr, scan.types) {
             self.expressions
                 .declare(site, SiteResolution::Static(method));
         }

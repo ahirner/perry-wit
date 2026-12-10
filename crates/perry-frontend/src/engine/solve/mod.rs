@@ -24,7 +24,7 @@ use super::boundary::{
     Builtin, BuiltinKey, GenericOwner, Home, Homes, LocalFlags, ModuleIndex, TemplateKind,
     global_parent,
 };
-use super::builtins::{self, MethodResultArgs};
+use super::builtins;
 use super::types::{
     ActivationSpan, BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatchArmSpan,
     FieldLocSpan, FuncIdentity, HelperId, Idx, IdxVec, InstanceId, LocId, LocalIdx, ObjectProp,

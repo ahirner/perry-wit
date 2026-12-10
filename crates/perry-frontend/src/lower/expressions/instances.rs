@@ -520,35 +520,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 self.absent_literal(ctx, false, expected)?
             }
-            (
-                Builtin(method),
-                Expr::Call {
-                    callee,
-                    args,
-                    byte_offset,
-                    ..
-                },
-            ) if let Some((receiver, key)) = hir_compat::member(callee) => {
-                return self.builtin_call(
-                    ctx,
-                    receiver,
-                    method,
-                    key.name(),
-                    args,
-                    Some(*byte_offset),
-                );
-            }
-            (
-                Builtin(selected),
-                Expr::NativeMethodCall {
-                    object: Some(receiver),
-                    method,
-                    args,
-                    ..
-                },
-            ) => {
-                return self.builtin_call(ctx, receiver, selected, Some(method), args, None);
-            }
             (Static(method), Expr::Call { args, .. }) => {
                 self.static_call(ctx, method, args, expected)?
             }

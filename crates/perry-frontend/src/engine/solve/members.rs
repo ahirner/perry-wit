@@ -256,13 +256,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                             )
                         })
                     || members.iter().all(|&m| {
-                        matches!(
-                            builtins::receiver_of(self.ctx, self.decls, self.types, m),
-                            Some(
-                                crate::methods::Receiver::Value(crate::methods::Kind::Array)
-                                    | crate::methods::Receiver::Collection(_)
-                            )
-                        )
+                        self.types.instance_test(self.ctx, m, "Array") == Some(true)
+                            || self.types.kind(m).nominal().is_some_and(|(name, _)| {
+                                self.decls.unshadowed(name)
+                                    && crate::source::CollectionKind::from_type_name(
+                                        name.get(self.ctx),
+                                    )
+                                    .is_some()
+                            })
                     })
             }
             _ => false,

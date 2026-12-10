@@ -1,7 +1,6 @@
 //! Expressions: the dispatch over HIR expressions, and locals, literals and member reads.
 use super::*;
 use crate::lower::json::JSON_CALLBACKS;
-use crate::lower::methods::Call;
 
 mod instances;
 mod members;
@@ -141,30 +140,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self
                 .narrow_value(ctx, || crate::narrowing::path(expr), value)
                 .map(Some);
-        }
-        if let Some((receiver, call)) = Call::expression(expr) {
-            let receiver = match receiver {
-                crate::lower::methods::CallReceiver::Expression(expr) => {
-                    self.expression(ctx, expr)?
-                }
-                crate::lower::methods::CallReceiver::Local(id) => {
-                    let value = self
-                        .load_local(ctx, id)
-                        .map_err(|error| self.shapes.annotate_local(error, id))?;
-                    self.narrow_value(ctx, || Some(crate::narrowing::Path::local(id)), value)?
-                }
-            };
-            let receiver = self.defined(ctx, receiver)?;
-            return match call.lower(self, ctx, receiver, None)? {
-                Some(value) => self
-                    .narrow_value(ctx, || crate::narrowing::path(expr), value)
-                    .map(Some),
-                None if required => Err(diag!(
-                    codes::TYPE_MISMATCH,
-                    "method expression produces no value"
-                )),
-                None => Ok(None),
-            };
         }
         let value = match expr {
             expr if let Some((op, inputs)) =
@@ -411,7 +386,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             } => self.conditional(ctx, condition, then_expr, else_expr, expected)?,
             Expr::Unary { op, operand } => self.unary(ctx, op, operand, [None; 2])?,
 
-            Expr::ArrayPush { array_id, value, .. } => {
+            Expr::ArrayPush {
+                array_id, value, ..
+            } => {
                 let array = self.load_local(ctx, *array_id)?;
                 let array = self.defined(ctx, array)?;
                 self.append_slot(ctx, array, value)?;

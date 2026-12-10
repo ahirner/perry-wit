@@ -432,7 +432,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let (TyKind::Promise(from), TyKind::Promise(to)) =
             (self.types.kind(src_ty), self.types.kind(dst_ty))
             && from != to
-            && let Some(SiteResolution::Static(crate::methods::StaticMethod::Resolve)) =
+            && let Some(SiteResolution::Static(crate::source::StaticMethod::Resolve)) =
                 self.index.expressions.declared(expr)
             && let Some(([value], _)) = hir_compat::call_arguments(expr)
         {

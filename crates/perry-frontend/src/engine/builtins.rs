@@ -4,53 +4,19 @@ use crate::engine::types::WitView;
 use crate::{
     Absence,
     collections::{CollectionViewKind, IteratorMethod},
-    methods::{Kind, Method, MethodResult, Receiver},
     shapes::{self, Declarations},
     source::CollectionKind,
 };
 use perry_hir::ir::{BinaryOp, Expr, LogicalOp, UnaryOp};
+use perry_mir::ValueKind as Kind;
 use pliron::context::Context;
 
+pub(crate) const URL_STRING_FIELDS: &[&str] = &[
+    "href", "protocol", "pathname", "username", "password", "hash", "search", "host", "hostname",
+    "port", "origin",
+];
+
 pub(crate) const SETTLED: &str = "PromiseSettledResult";
-
-fn dense_array(types: &TypeTable, ty: Ty) -> bool {
-    matches!(types.kind(ty), TyKind::Array(_))
-        || matches!(types.kind(ty), TyKind::Cell { kind, .. } if kind.is_array())
-}
-
-pub(crate) fn receiver_of(
-    ctx: &Context,
-    decls: &Declarations,
-    types: &TypeTable,
-    ty: Ty,
-) -> Option<Receiver> {
-    match types.kind(types.widened(ty)) {
-        _ if dense_array(types, ty) => Some(Receiver::Value(Kind::Array)),
-        TyKind::Union(span)
-            if !types.ty_slice(span).is_empty()
-                && types.ty_slice(span).iter().all(|&m| dense_array(types, m)) =>
-        {
-            Some(Receiver::Value(Kind::Array))
-        }
-        TyKind::Regex(_) => Some(Receiver::Value(Kind::Regex)),
-        TyKind::String => Some(Receiver::Value(Kind::String)),
-        TyKind::Number | TyKind::Int32 => Some(Receiver::Value(Kind::Number)),
-        TyKind::Integer(domain) => Some(Receiver::Value(if domain.deref(ctx).width() == 64 {
-            Kind::BigInt
-        } else {
-            Kind::Number
-        })),
-        TyKind::Boolean => Some(Receiver::Value(Kind::Boolean)),
-        TyKind::BigInt => Some(Receiver::Value(Kind::BigInt)),
-        TyKind::Named(id) | TyKind::Generic { base: id, .. } if decls.unshadowed(id) => {
-            let name = id.get(ctx);
-            CollectionKind::from_type_name(name)
-                .map(Receiver::Collection)
-                .or_else(|| Kind::builtin(name).map(Receiver::Value))
-        }
-        _ => None,
-    }
-}
 
 pub(crate) fn iterated_element(ctx: &Context, types: &mut TypeTable, ty: Ty) -> Option<Ty> {
     let (ty, _) = types.strip_nullish(ty);
@@ -121,51 +87,6 @@ pub(crate) fn iterator_view(
             }
         }
         _ => None,
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct MethodResultArgs {
-    pub(crate) receiver: Ty,
-    pub(crate) callback_result: Option<Ty>,
-    pub(crate) sparse_arrays: bool,
-}
-impl MethodResultArgs {
-    pub(crate) fn receiver_only(receiver: Ty) -> Self {
-        Self {
-            receiver,
-            callback_result: None,
-            sparse_arrays: false,
-        }
-    }
-}
-
-pub(crate) fn apply_method_result(
-    ctx: &Context,
-    types: &mut TypeTable,
-    rule: MethodResult,
-    call: MethodResultArgs,
-) -> Ty {
-    let MethodResultArgs {
-        receiver,
-        callback_result,
-        sparse_arrays,
-    } = call;
-    match rule {
-        MethodResult::Mapped => match callback_result {
-            Some(Ty::BOTTOM) => Ty::BOTTOM,
-            Some(ret) if !types.is_open(ret) => {
-                let elem = if sparse_arrays {
-                    types.with_absences(ret, Absence::Undefined)
-                } else {
-                    ret
-                };
-                types.array(elem)
-            }
-            _ => Ty::OPEN,
-        },
-        MethodResult::Receiver => receiver,
-        MethodResult::Signature(kinds) => signature_result(ctx, types, kinds),
     }
 }
 
@@ -487,7 +408,8 @@ pub(crate) fn property_type(
         }
         TyKind::String | TyKind::Literal(_) if property == "length" => Some(Ty::NUMBER),
         kind if property == "length"
-            && (dense_array(types, stripped) || matches!(kind, TyKind::Tuple(_))) =>
+            && (matches!(kind, TyKind::Array(_) | TyKind::Tuple(_))
+                || matches!(kind, TyKind::Cell { kind, .. } if kind.is_array())) =>
         {
             Some(Ty::NUMBER)
         }
@@ -537,19 +459,6 @@ pub(crate) fn property_type(
                     };
                 }
             }
-            // A property the runtime reads as a dynamic value, such as an error's `stack`, holds
-            // whatever was stored, whatever its declaration says.
-            if let Some(receiver) = receiver_of(ctx, decls, types, stripped)
-                && let Some(method) = Method::lookup(receiver, property).filter(|m| m.is_property())
-                && apply_method_result(
-                    ctx,
-                    types,
-                    method.result_rule(),
-                    MethodResultArgs::receiver_only(stripped),
-                ) == Ty::DYNAMIC
-            {
-                return Some(Ty::DYNAMIC);
-            }
             if let Some((ty, optional)) = crate::shapes::generics::Resolver::new(ctx, decls, types)
                 .property(stripped, property)
             {
@@ -591,28 +500,15 @@ pub(crate) fn property_type(
         _ => None,
     }
     .or_else(|| {
-        let receiver = match types.kind(stripped) {
-            TyKind::Tuple(_) => Receiver::Value(Kind::Array),
-            _ => receiver_of(ctx, decls, types, stripped)?,
-        };
-        if receiver == Receiver::Value(Kind::Url) {
-            if property == "searchParams" {
-                return Some(native_ty(ctx, types, Kind::SearchParams));
-            }
-            if crate::methods::URL_STRING_FIELDS.contains(&property) {
-                return Some(Ty::STRING);
-            }
+        let (name, _) = types.kind(stripped).nominal()?;
+        if !decls.unshadowed(name) || name.get(ctx) != "URL" {
+            return None;
         }
-        Method::lookup(receiver, property)
-            .filter(|m| m.is_property())
-            .map(|m| {
-                apply_method_result(
-                    ctx,
-                    types,
-                    m.result_rule(),
-                    MethodResultArgs::receiver_only(stripped),
-                )
-            })
+        match property {
+            "searchParams" => Some(native_ty(ctx, types, Kind::SearchParams)),
+            field if URL_STRING_FIELDS.contains(&field) => Some(Ty::STRING),
+            _ => None,
+        }
     })
 }
 

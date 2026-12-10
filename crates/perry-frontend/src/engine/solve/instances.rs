@@ -372,10 +372,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn regex_annotation(&self, ty: Ty) -> bool {
-        matches!(
-            builtins::receiver_of(self.ctx, self.decls, self.types, ty),
-            Some(crate::methods::Receiver::Value(crate::methods::Kind::Regex))
-        )
+        matches!(self.types.kind(ty), TyKind::Regex(_))
+            || self.types.kind(ty).nominal().is_some_and(|(name, _)| {
+                self.decls.unshadowed(name) && name.get(self.ctx) == "RegExp"
+            })
     }
 
     fn specialized_argument(&self, ty: Ty, declared: Option<Ty>) -> bool {

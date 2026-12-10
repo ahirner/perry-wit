@@ -649,7 +649,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .receiver(object)
                     .is_some())
         {
-            return self.method(ctx, object, property.name(), args, Some(byte_offset));
+            return self.method(ctx, object, property.name(), args);
         }
         if hir_compat::is_import_initializer(callee) {
             // Module initialization of a named built-in import (`Writable`): nothing to run.
@@ -805,11 +805,11 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn static_call(
         &mut self,
         ctx: &mut Context,
-        method: crate::methods::StaticMethod,
+        method: crate::source::StaticMethod,
         args: &'s [Expr],
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
-        use crate::methods::StaticMethod::*;
+        use crate::source::StaticMethod::*;
         match method {
             PerformanceNow => {
                 for arg in args {
@@ -899,7 +899,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             if matches!(
                 self.site(item)?.resolution,
                 Some(crate::engine::solve::SiteResolution::Static(
-                    crate::methods::StaticMethod::Reject
+                    crate::source::StaticMethod::Reject
                 ))
             ) && let Some(([reason], _)) = hir_compat::call_arguments(item)
             {

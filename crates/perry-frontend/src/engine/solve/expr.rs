@@ -830,11 +830,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     {
                         return Ok(Ty::NUMBER);
                     }
-                    if let Some(rule) =
-                        self.resolve_builtin(s, expr, stripped, method, args.is_empty())
-                    {
-                        return Ok(self.builtin_call_result(s.inst, rule, obj_ty, args, &arg_tys));
-                    }
                 }
                 self.check_host_arguments(s, method, &arg_tys, 0)?;
                 Ok(Ty::OPEN)
@@ -918,31 +913,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Ok(self.updated(prev))
             }
             _ => {
-                if let Some((receiver, call)) = crate::methods::Call::expression(expr) {
-                    let (ty, evaluated) = match receiver {
-                        crate::methods::CallReceiver::Expression(e) => {
-                            (self.eval_expr(s, e)?, Some(e))
-                        }
-                        crate::methods::CallReceiver::Local(id) => {
-                            (self.eval_local_get(s, id, None)?, None)
-                        }
-                    };
-                    let method = call.method();
-                    let arguments = call.arguments();
-                    let boxed: Vec<&Expr> = (arguments.iter().enumerate())
-                        .filter(|&(position, _)| method.boxes_argument(position))
-                        .map(|(_, &argument)| argument)
-                        .collect();
-                    let may_hook = self.eval_children_boxing(s, expr, evaluated, &boxed)?;
-                    if Self::method_coerces_arguments(method) && (may_hook || ty == Ty::DYNAMIC) {
-                        self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
-                    }
-                    return Ok(self.method_result(
-                        s.inst,
-                        method.result_rule(),
-                        MethodResultArgs::receiver_only(ty),
-                    ));
-                }
                 if let Expr::NumberCoerce(operand) = expr {
                     let ty = self.eval_expr(s, operand)?;
                     self.convert_to_primitive(s.inst, ty)?;

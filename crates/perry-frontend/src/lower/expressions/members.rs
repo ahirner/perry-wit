@@ -398,48 +398,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 Err(error) => return Err(error),
             },
-            (Kind::Exception, field)
-                if self.shapes.specialization.instances.dispatcher.is_some()
-                    && let Some(call) = crate::lower::methods::Call::member(
-                        crate::lower::methods::Receiver::Value(Kind::Exception),
-                        field,
-                        None,
-                    )? =>
-            {
-                // Only an error with a dynamic view can hold a getter for a property the
-                // runtime reads natively, so such an error reads it as a dynamic value does.
-                let view = self.intrinsic(ctx, Intrinsic::ExceptionView, vec![value]);
-                let plain = self.is_undefined(ctx, view)?;
-                self.choose_with(
-                    ctx,
-                    plain,
-                    |b, ctx| {
-                        call.lower(b, ctx, value, Some(byte_offset))?
-                            .ok_or_else(|| {
-                                Diagnostic::new(codes::TYPE_MISMATCH, "properties produce a value")
-                            })
-                    },
-                    |b, ctx| b.named_property(ctx, view, field),
-                    |ctx, [native, _]| native.get_type(ctx),
-                )?
-            }
-            (receiver_kind, property) => {
-                if let Some(call) = crate::lower::methods::Call::member(
-                    crate::lower::methods::Receiver::Value(receiver_kind),
-                    property,
-                    None,
-                )? {
-                    call.lower(self, ctx, value, Some(byte_offset))?
-                        .ok_or_else(|| {
-                            Diagnostic::new(codes::TYPE_MISMATCH, "properties produce a value")
-                        })?
-                } else {
-                    bail_unsupported!(
-                        "property {property} is not supported on {} yet",
-                        receiver_kind.label()
-                    )
-                }
-            }
+            (receiver_kind, property) => bail_unsupported!(
+                "property {property} is not supported on {} yet",
+                receiver_kind.label()
+            ),
         })
     }
 
