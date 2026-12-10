@@ -1,7 +1,7 @@
-//! Array and string spread and `concat` lowering.
+//! Spreading arrays, strings and iterables into literals and calls.
 use super::*;
 use crate::lower::control_flow::{ArrayOutput, Holes};
-use perry_mir::{ArrayExtendOp, StringType};
+use perry_mir::StringType;
 
 impl<'s> FunctionBuilder<'s, '_> {
     /// `[...text]` and `Array.from(text)`: one string per Unicode scalar value.
@@ -137,9 +137,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         })
     }
 
-    /// `array.push(…)` with spread arguments: all values are collected before the receiver
-    /// grows, so spreading the receiver into itself appends its original elements.
-    pub(super) fn array_push_spread(
+    pub(super) fn call_spread(
         &mut self,
         ctx: &mut Context,
         callee: &'s Expr,
@@ -156,33 +154,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             )?;
             return result.map_or_else(|| self.absent_literal(ctx, false, None), Ok);
         }
-        let Expr::PropertyGet {
-            object, property, ..
-        } = callee
+        let Expr::PropertyGet { property, .. } = callee
         else {
-            bail_unsupported!("spread calls require a dense array push receiver")
+            bail_unsupported!("unsupported spread call")
         };
-        let method_name = property.as_str();
-        if matches!(method_name, "max" | "min") {
-            return self.math_extremum(ctx, method_name == "max", Arguments::Spread(args));
+        match property.as_str() {
+            "max" | "min" => self.math_extremum(ctx, property == "max", Arguments::Spread(args)),
+            _ => bail_unsupported!("unsupported spread call to {property}"),
         }
-        ensure_unsupported!(
-            method_name == "push",
-            "spread calls are supported for dense array push"
-        );
-        let receiver = self.defined_operand(ctx, object)?;
-        ensure_unsupported!(
-            kind(ctx, receiver)? == Kind::Array,
-            "push requires a dense array receiver"
-        );
-        let element = self.array_element(ctx, receiver)?;
-        let values = self.emit_value(ArrayNewOp::new(ctx, element, vec![]), ctx);
-        for arg in Arguments::Spread(args) {
-            self.array_argument(ctx, element, arg)?
-                .append_to(self, ctx, values);
-        }
-        self.emit(ArrayExtendOp::new(ctx, receiver, values), ctx);
-        Ok(self.array_length(ctx, receiver))
     }
 
     pub(super) fn math_extremum(

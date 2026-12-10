@@ -229,6 +229,7 @@ pub(crate) enum RuntimeCall<'a> {
     /// Whether a value already uses the representation of the supplied type argument.
     RepresentedAs,
     MatchingArrays,
+    AppendArraySlot(&'a Expr, &'a Expr),
     CopyArraySlots(&'a Expr, &'a [Expr]),
 }
 
@@ -264,6 +265,7 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
     }
     if let [first, rest @ ..] = args {
         match crate::modules::runtime_native(name) {
+            Some("appendArraySlot") if let [value] = rest => return Some(RuntimeCall::AppendArraySlot(first, value)),
             Some("matchingArrayLayouts") => return Some(RuntimeCall::MatchingArrays),
             Some("copyArraySlots") => return Some(RuntimeCall::CopyArraySlots(first, rest)),
             _ => {}

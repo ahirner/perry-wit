@@ -575,6 +575,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             let arg_tys = self.eval_args(s, args)?;
             match hir_compat::runtime_call(callee, args) {
+                Some(hir_compat::RuntimeCall::AppendArraySlot(_, value)) => {
+                    self.push_argument(s.inst, arg_tys[0], value, arg_tys[1], false)?;
+                    return Ok(Ty::VOID);
+                }
                 Some(hir_compat::RuntimeCall::MatchingArrays) => {
                     let Some(matches) = self.matching_array_layouts(s.inst, &arg_tys) else {
                         return Ok(Ty::BOTTOM);

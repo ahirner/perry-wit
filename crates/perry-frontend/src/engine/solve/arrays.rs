@@ -8,6 +8,11 @@ impl<'h> Solver<'h, '_> {
         reader: InstanceId,
         sources: &[Ty],
     ) -> Option<bool> {
+        if let [source] = sources
+            && matches!(self.types.kind(*source), TyKind::Cell { kind, .. } if kind.is_array())
+        {
+            return Some(true);
+        }
         let mut element = None;
         for &source in sources {
             let source = self.resolve_cell_read(reader, source);

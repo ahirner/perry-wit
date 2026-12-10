@@ -417,7 +417,6 @@ impl<'h> Solver<'h, '_> {
                 | WeakGet
                 | WeakSet
                 | WeakAdd
-                | ArrayPush
         )
     }
 

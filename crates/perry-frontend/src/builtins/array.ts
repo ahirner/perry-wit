@@ -1,4 +1,15 @@
-export function arrayPush(this: unknown, ...items: unknown[]): number { return json_array_push(this, items); }
+export function arrayPush<F = never, V = never>(this: unknown, first: F, ...items: V[]): number {
+  if (matchingArrayLayouts(this)) {
+    if (arguments.length === 0) { return this.length; }
+    appendArraySlot(this, first);
+    if (arguments.length > 1) {
+      for (let i = 0; i < items.length; i++) { appendArraySlot(this, items[i]); }
+    }
+    return this.length;
+  }
+  if (arguments.length === 0) { return json_array_push(this, []); }
+  return json_array_push(this, [first, ...items]);
+}
 function joinArray<A, S>(array: A, separator: S): string {
   if (representedAs<string[]>(array)) {
     if (separator === undefined) { return string_array_join(array, ","); }

@@ -17,9 +17,6 @@ macro_rules! method_catalog {
             Receiver::Weak($crate::source::CollectionKind::Set), "WeakSet" {
                 WeakAdd "add" Always Method [args:rest] => intrinsic(WeakSet, args, [Dynamic, Missing], Receiver), "accepts a key";
             }
-            Receiver::Value(Kind::Array), "array" {
-                ArrayPush "push" -> [Number] Always Method [args:rest] => value(push_values(args)), "accepts values";
-            }
             Receiver::Value(Kind::Bytes), "Bytes" {
                 BytesCryptoFillRandom "$$cryptoFillRandom" -> Receiver Upstream Method [args:rest] => intrinsic(BytesFillRandom, args, [], Value), "accepts method arguments";
             }

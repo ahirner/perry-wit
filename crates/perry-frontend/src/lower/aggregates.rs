@@ -371,23 +371,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.emit_value(ArrayNewOp::new(ctx, element, values), ctx))
     }
 
-    /// Lower `array.push(…values)`, evaluating and coercing every argument to the element type
-    /// before the first push and returning the new length.
-    pub(super) fn push_values(
+    pub(super) fn append_slot(
         &mut self,
         ctx: &mut Context,
         array: Value,
-        values: &'s [Expr],
-    ) -> Result<Value> {
+        value: &'s Expr,
+    ) -> Result<()> {
         let element = self.array_element(ctx, array)?;
-        let values = values
-            .iter()
-            .map(|value| self.coerced_operand(ctx, value, element))
-            .collect::<Result<Vec<_>>>()?;
-        for value in values {
-            self.emit(ArrayPushOp::new(ctx, array, value), ctx);
-        }
-        Ok(self.array_length(ctx, array))
+        let value = self.coerced_operand(ctx, value, element)?;
+        self.emit(ArrayPushOp::new(ctx, array, value), ctx);
+        Ok(())
     }
 
     /// `array.length = value`, as ArraySetLength runs it once a frozen array's read-only

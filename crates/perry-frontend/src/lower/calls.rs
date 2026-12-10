@@ -526,6 +526,11 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         if let Some(call) = hir_compat::runtime_call(callee, args) {
             return match call {
+                RuntimeCall::AppendArraySlot(array, value) => {
+                    let array = self.defined_operand(ctx, array)?;
+                    self.append_slot(ctx, array, value)?;
+                    Ok(None)
+                }
                 RuntimeCall::CopyArraySlots(first, rest) => {
                     let first = self.defined_operand(ctx, first)?;
                     let element = self.array_element(ctx, first)?;

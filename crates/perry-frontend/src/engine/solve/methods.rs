@@ -84,32 +84,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         Some(Builtin::Method(method))
     }
 
-    /// The type the method `method` reads its receiver `receiver` of type `ty` as: an array
-    /// method reads a tuple as the array of its elements, which lowering copies the tuple into,
-    /// so a method that changes its receiver would change only the copy.
-    pub(super) fn tuple_receiver(
-        &mut self,
-        inst: InstanceId,
-        receiver: Option<&Expr>,
-        ty: Ty,
-        method: Method,
-    ) -> Result<Ty> {
-        let present = self.types.strip_nullish(ty).0;
-        let (TyKind::Tuple(_), Some(receiver)) = (self.types.kind(present), receiver) else {
-            return Ok(ty);
-        };
-        let changes = match method {
-            Method::ArrayPush => Some("push"),
-            _ => None,
-        };
-        if let Some(name) = changes {
-            return Err(Diagnostic::unsupported(format!(
-                "Array.prototype.{name}, which changes its receiver, is not supported on a tuple yet"
-            )));
-        }
-        Ok(self.tuple_elements(inst, receiver, ty))
-    }
-
     /// The array of the elements of the tuple `expr` of type `ty`, which lowering copies the
     /// tuple into where code reads it as one; another value reads as it is.
     pub(super) fn tuple_elements(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) -> Ty {
@@ -262,14 +236,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let obj_ty = self.eval_object(s, object, hir_compat::MemberKey::Named(name, 0))?;
-        let obj_ty = match Method::lookup(
-            crate::methods::Receiver::Value(crate::methods::Kind::Array),
-            name,
-        ) {
-            Some(method) if !method.is_property() => self
-                .tuple_receiver(s.inst, Some(object), obj_ty, method)
-                .map_err(|error| self.annotate_expr_error(s, error, byte_offset))?,
-            _ => obj_ty,
+        let present = self.types.strip_nullish(obj_ty).0;
+        let obj_ty = if matches!(self.types.kind(present), TyKind::Tuple(_))
+            && crate::engine::boundary::script_member(&[Home::ArrayPrototype], BuiltinKey::Name(name)).is_some()
+        {
+            if name == "push" {
+                return Err(self.annotate_expr_error(s, Diagnostic::unsupported(
+                    "Array.prototype.push, which changes its receiver, is not supported on a tuple yet",
+                ), byte_offset));
+            }
+            self.tuple_elements(s.inst, object, obj_ty)
+        } else {
+            obj_ty
         };
         let (present, abs) = self.types.strip_nullish(obj_ty);
         let obj_ty = if self.types.kind(present).nominal().is_some()
@@ -394,13 +372,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.eval_promise_reaction(s, expr, stripped, name, args, byte_offset);
         }
 
-        if call.args.plain().is_none() && name == "push" && self.type_may_be_array(stripped) {
-            for (value, spread) in call.args {
-                let ty = self.eval_expr(s, value)?;
-                self.push_argument(s.inst, stripped, value, ty, spread)?;
-            }
-            return Ok(Ty::NUMBER);
-        }
         if let Some(template) = self.member_function(stripped, BuiltinKey::Name(name))? {
             if self.native_error(stripped) {
                 return self.eval_dynamic_method(s, call, object, stripped, name);

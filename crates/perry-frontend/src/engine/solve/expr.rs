@@ -928,7 +928,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                     };
                     let method = call.method();
-                    let ty = self.tuple_receiver(s.inst, evaluated, ty, method)?;
                     let arguments = call.arguments();
                     let boxed: Vec<&Expr> = (arguments.iter().enumerate())
                         .filter(|&(position, _)| method.boxes_argument(position))

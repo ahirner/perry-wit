@@ -128,7 +128,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 hir_compat::RecordExpr::RestAppend(array, item) => {
                     let array = self.expression(ctx, array)?;
-                    self.push_values(ctx, array, std::slice::from_ref(item))?;
+                    self.append_slot(ctx, array, item)?;
                     Ok(array)
                 }
             }
@@ -411,6 +411,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             } => self.conditional(ctx, condition, then_expr, else_expr, expected)?,
             Expr::Unary { op, operand } => self.unary(ctx, op, operand, [None; 2])?,
 
+            Expr::ArrayPush { array_id, value, .. } => {
+                let array = self.load_local(ctx, *array_id)?;
+                let array = self.defined(ctx, array)?;
+                self.append_slot(ctx, array, value)?;
+                self.array_length(ctx, array)
+            }
             Expr::ArrayPushSpread { array_id, source } => {
                 let array = self.load_local(ctx, *array_id)?;
                 let array = self.defined(ctx, array)?;
@@ -419,7 +425,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .append_to(self, ctx, array);
                 self.array_length(ctx, array)
             }
-            Expr::CallSpread { callee, args, .. } => self.array_push_spread(ctx, callee, args)?,
+            Expr::CallSpread { callee, args, .. } => self.call_spread(ctx, callee, args)?,
             Expr::MathHypot(values) => self.math_hypot(ctx, values)?,
             Expr::MathMin(values) => self.math_extremum(ctx, false, Arguments::Plain(values))?,
             Expr::MathMax(values) => self.math_extremum(ctx, true, Arguments::Plain(values))?,

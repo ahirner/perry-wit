@@ -173,17 +173,6 @@ pub(crate) use statics::StaticMethod;
 crate::method_catalog!(registry);
 impl<'s> Call<'s> {
     pub(crate) fn expression(expr: &'s Expr) -> Option<(CallReceiver<'s>, Self)> {
-        match expr {
-            Expr::ArrayPush {
-                array_id, value, ..
-            } => {
-                return Some((
-                    CallReceiver::Local(*array_id),
-                    Self::ArrayPush(std::slice::from_ref(value.as_ref())),
-                ));
-            }
-            _ => {}
-        }
         let (receiver, call): (&Expr, Self) = match expr {
             Expr::CryptoRandomFillSync {
                 buffer,
