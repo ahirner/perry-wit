@@ -388,6 +388,7 @@ macro_rules! intrinsic_catalog {
                 JsonBytesToStringTag = "std_json_bytes_to_string_tag" [JsonBytesToStringTag = "json_bytes_to_string_tag" (Json) -> (Json), Pure, None;];
                 JsonEnumerableProperty = "std_json_enumerable_property" [JsonEnumerableProperty = "json_enumerable_property" (Json, Json) -> (Bool), Throws, Conservative;];
                 JsonHasPrototype = "std_json_has_prototype" [JsonHasPrototype = "json_has_prototype" (Json, Json) -> (Bool), Pure, Conservative;];
+                CollectionSlot = "std_collection_slot" [CollectionSlot = "collection_slot" (Json, Number) -> (Json), Effectful, Conservative;];
                 JsonHasBrand = "std_json_has_brand" [JsonHasBrand = "json_has_brand" (Json, String) -> (Bool), Pure, None;];
                 JsonInstanceOf = "std_json_instanceof" [JsonInstanceOf = "json_instanceof" (Json, String) -> (Bool), Pure, Conservative;];
                 JsonInstallBuiltin = "std_json_install_builtin" [JsonInstallBuiltin = "json_install_builtin" (Json, String, Json, Json, Index) -> (), Effectful, Conservative;];

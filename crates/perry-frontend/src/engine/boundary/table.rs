@@ -746,8 +746,17 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     StringPrototype, Name("search"), 1, false, Script("stringSearch");
     StringPrototype, Name("toString"), 0, false, Script("stringToString");
     StringPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::StringIterator;
+    MapPrototype, Getter("size"), 0, false, Script("mapSize");
+    SetPrototype, Getter("size"), 0, false, Script("setSize");
     MapPrototype, Name("get"), 1, false, Script("mapGet");
     MapPrototype, Name("has"), 1, false, Script("mapHas");
+    SetPrototype, Name("difference"), 1, false, Script("setDifference");
+    SetPrototype, Name("intersection"), 1, false, Script("setIntersection");
+    SetPrototype, Name("union"), 1, false, Script("setUnion");
+    SetPrototype, Name("symmetricDifference"), 1, false, Script("setSymmetricDifference");
+    SetPrototype, Name("isSubsetOf"), 1, false, Script("setIsSubsetOf");
+    SetPrototype, Name("isSupersetOf"), 1, false, Script("setIsSupersetOf");
+    SetPrototype, Name("isDisjointFrom"), 1, false, Script("setIsDisjointFrom");
     SetPrototype, Name("has"), 1, false, Script("setHas");
     MapPrototype, Name("forEach"), 1, false, Script("mapForEach");
     SetPrototype, Name("forEach"), 1, false, Script("setForEach");

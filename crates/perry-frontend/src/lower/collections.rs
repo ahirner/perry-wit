@@ -12,7 +12,6 @@ use crate::source::constructors;
 use perry_mir::RecordKind;
 
 mod keyed;
-pub(super) use keyed::{SetOperation, SetRelation};
 mod objects;
 mod storage;
 pub(super) use storage::LiveCursor;

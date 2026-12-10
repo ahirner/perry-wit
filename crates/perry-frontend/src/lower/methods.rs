@@ -1,6 +1,5 @@
 //! MIR lowering of the frontend method catalog.
 use super::*;
-use crate::lower::collections::{SetOperation, SetRelation};
 
 mod intrinsic;
 use intrinsic::{

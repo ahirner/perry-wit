@@ -20,6 +20,12 @@ pub(in crate::json) fn brand(value: Json) -> &'static [u8] {
                 descriptor::JSON_DATA_VIEW => b"DataView",
                 descriptor::JSON_DATE => b"Date",
                 descriptor::JSON_REGEX => b"RegExp",
+                descriptor::JSON_ARRAY_VALUES..=descriptor::JSON_ARRAY_ENTRIES => {
+                    b"%ArrayIterator%"
+                }
+                descriptor::JSON_COLLECTION_VALUES..=descriptor::JSON_COLLECTION_ENTRIES => {
+                    b"%CollectionIterator%"
+                }
                 descriptor::JSON_MAP => b"Map",
                 descriptor::JSON_SET => b"Set",
                 descriptor::ARRAY | descriptor::JSON_TUPLE => b"Array",

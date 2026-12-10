@@ -31,13 +31,6 @@ macro_rules! method_catalog {
             Receiver::Collection($crate::source::CollectionKind::Set), "Set" {
                 SetAdd "add" -> Receiver Upstream Method [value] => keyed(Set, value, set_add), "requires one value argument";
                 SetDelete "delete" -> [Bool] Upstream Method [value] => keyed(Set, value, kv_delete), "requires one value argument";
-                SetDifference "difference" -> Receiver Always Method [other] => value(set_operation(other, SetOperation::Difference)), "requires one Set argument";
-                SetIntersection "intersection" -> Receiver Always Method [other] => value(set_operation(other, SetOperation::Intersection)), "requires one Set argument";
-                SetUnion "union" -> Receiver Always Method [other] => value(set_operation(other, SetOperation::Union)), "requires one Set argument";
-                SetSymmetricDifference "symmetricDifference" -> Receiver Always Method [other] => value(set_operation(other, SetOperation::SymmetricDifference)), "requires one Set argument";
-                SetIsSubsetOf "isSubsetOf" -> [Bool] Always Method [other] => value(set_relation(other, SetRelation::Subset)), "requires one Set argument";
-                SetIsSupersetOf "isSupersetOf" -> [Bool] Always Method [other] => value(set_relation(other, SetRelation::Superset)), "requires one Set argument";
-                SetIsDisjointFrom "isDisjointFrom" -> [Bool] Always Method [other] => value(set_relation(other, SetRelation::Disjoint)), "requires one Set argument";
                 SetClear "clear" -> [] Upstream Method [] => value(collection_clear()), "takes no arguments";
             }
             Receiver::Value(Kind::Bytes), "Bytes" {

@@ -353,13 +353,6 @@ impl<'h> Solver<'h, '_> {
                 | MapDelete
                 | SetAdd
                 | SetDelete
-                | SetDifference
-                | SetIntersection
-                | SetUnion
-                | SetSymmetricDifference
-                | SetIsSubsetOf
-                | SetIsSupersetOf
-                | SetIsDisjointFrom
         )
     }
 

@@ -533,12 +533,27 @@ pub(crate) extern "C" fn std_json_iteration_bound(value: Json, array_like: bool)
     0.0
 }
 
+/// A storage slot of the native collection box, independent of its public properties.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_collection_slot(value: Json, index: f64) -> Json {
+    let Some(schema) = native_schema(value, &[d::JSON_MAP, d::JSON_SET]) else {
+        return null_mut();
+    };
+    unsafe {
+        let index = index as u32;
+        if index >= word(schema, 4) {
+            return null_mut();
+        }
+        field(pointer(value, 8), schema, index)
+    }
+}
+
 /// Next live entry of a boxed `Map` or `Set` at or after insertion sequence `from`.
 pub(super) fn collection_next(
     value: Json,
     from: f64,
     projection: Option<u32>,
-) -> Option<(f64, Json)> {
+) -> Option<(usize, f64, Json)> {
     unsafe {
         let schema = native_schema(value, &[d::JSON_MAP, d::JSON_SET])?;
         let map = word(schema, 0) == d::JSON_MAP;
@@ -562,10 +577,11 @@ pub(super) fn collection_next(
         let start = entries.partition_point(|&entry| seq(entry) < from);
         entries
             .iter()
-            .skip(start)
             .copied()
-            .find(|&entry| word(node(entry as u32), live) != 0)
-            .map(|entry| {
+            .enumerate()
+            .skip(start)
+            .find(|&(_, entry)| word(node(entry as u32), live) != 0)
+            .map(|(index, entry)| {
                 let key = field(node(entry as u32), schema, 0);
                 let value = || {
                     if map {
@@ -579,8 +595,96 @@ pub(super) fn collection_next(
                     1 => key,
                     _ => snapshot(ARRAY, [key, value()].into_iter().map(|v| (v, null_mut()))),
                 };
-                (seq(entry), item)
+                (index, seq(entry), item)
             })
+    }
+}
+
+/// A live, native array cursor that escaped through a boxed reference.
+pub(super) struct ArrayCursor {
+    origin: *mut u8,
+    schema: *mut u8,
+    index: *mut f64,
+}
+
+unsafe fn slot_address(origin: *mut u8, schema: *mut u8, index: u32) -> *mut u8 {
+    unsafe { origin.add(word(field_descriptor(schema, index), d::FIELD_OFFSET as usize) as usize) }
+}
+
+impl ArrayCursor {
+    pub(super) fn of(view: Json) -> Option<Self> {
+        let schema = native_schema(
+            view,
+            &[
+                d::JSON_ARRAY_KEYS,
+                d::JSON_ARRAY_VALUES,
+                d::JSON_ARRAY_ENTRIES,
+            ],
+        )?;
+        unsafe {
+            let origin = pointer(view, 8);
+            Some(Self {
+                origin,
+                schema,
+                index: slot_address(origin, schema, 0).cast(),
+            })
+        }
+    }
+
+    pub(super) fn source(&self) -> Json {
+        if unsafe { self.index.read() }.is_infinite() {
+            return null_mut();
+        }
+        field(self.origin, self.schema, 1)
+    }
+
+    pub(super) fn advance(&self, len: f64) -> f64 {
+        unsafe {
+            let index = self.index.read();
+            if index >= len {
+                self.index.write(f64::INFINITY);
+                return -1.0;
+            }
+            self.index.write(index + 1.0);
+            index * 4.0 + f64::from(word(self.schema, 0) - d::JSON_ARRAY_VALUES)
+        }
+    }
+}
+
+/// A boxed reference to a native collection cursor shares its position and exhaustion.
+pub(super) fn advance_collection_cursor(view: Json) -> Option<Option<Json>> {
+    let schema = native_schema(
+        view,
+        &[
+            d::JSON_COLLECTION_KEYS,
+            d::JSON_COLLECTION_VALUES,
+            d::JSON_COLLECTION_ENTRIES,
+        ],
+    )?;
+    unsafe {
+        let origin = pointer(view, 8);
+        let source = field(origin, schema, 0);
+        let cursor = field(origin, schema, 1);
+        let cursor_origin = pointer(cursor, 8);
+        let cursor_schema = pointer(cursor, 12);
+        let position = |slot| slot_address(cursor_origin, cursor_schema, slot).cast::<f64>();
+        let seq = position(1).read();
+        let kind = word(schema, 0) - d::JSON_COLLECTION_VALUES;
+        let item = collection_next(source, seq, Some(kind));
+        if let Some((index, seq, item)) = item {
+            position(0).write(index as f64 + 1.0);
+            position(1).write(seq + 1.0);
+            position(2).write(
+                slot_address(pointer(source, 8), pointer(source, 12), 3)
+                    .cast::<f64>()
+                    .read(),
+            );
+            Some(Some(item))
+        } else {
+            position(0).write(f64::INFINITY);
+            position(1).write(f64::INFINITY);
+            Some(None)
+        }
     }
 }
 
@@ -595,7 +699,7 @@ fn json_iterator_next(value: Json, from: f64, output: *mut u8, bound: f64, inher
         let item = if let Some(length) = length {
             (from < length).then(|| (from, json_index(value, from, inherited)))
         } else {
-            collection_next(value, from, None)
+            collection_next(value, from, None).map(|(_, seq, item)| (seq, item))
         };
         item.map_or(f64::INFINITY, |(position, value)| {
             set_word(pointer(output, array::DATA as usize), 0, address(value));

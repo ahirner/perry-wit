@@ -154,6 +154,15 @@ const sB = new Set(["b", "d"]);
 console.log("set-algebra", [...sA.difference(sB)].join(","), [...sA.intersection(sB)].join(","), [...sA.union(sB)].join(","), [...sA.symmetricDifference(sB)].join(","));
 console.log("set-relations", new Set(["a", "b"]).isSubsetOf(sA), sB.isSubsetOf(sA), sA.isSupersetOf(new Set(["a"])), sA.isDisjointFrom(new Set(["z"])));
 {
+  const log: string[] = [];
+  const other = {
+    get size() { log.push("size"); return 2; },
+    get has() { log.push("has"); return (key: string) => key === "b"; },
+    get keys() { log.push("keys"); return () => ["d", "b"].values(); },
+  };
+  console.log("set-like-operand", [...sA.intersection(other)].join(","), [...sA.union(other)].join(","), log.join(","));
+}
+{
   const changing = new Map<number, string>([[1, "a"], [2, "b"]]);
   const visited: string[] = [];
   function visit(this: { label: string }, value: string, key: number, owner: Map<number, string>) {
@@ -173,6 +182,9 @@ console.log("set-relations", new Set(["a", "b"]).isSubsetOf(sA), sB.isSubsetOf(s
   const first = cursor.next().value;
   owner.delete(2);
   owner.set(3, "three");
+  const typed = owner.entries();
+  box.cursor = typed;
+  console.log("shared-map-cursor", box.cursor.next().value.join(","), typed.next().value!.join(","), box.cursor.next().done);
   console.log("collection-cursors", first, cursor.next().value, cursor.next().done,
     box.owner.keys().next().value, box.set.entries().next().value.join(","),
     box.owner.entries === box.owner[Symbol.iterator], box.set.keys === box.set.values);

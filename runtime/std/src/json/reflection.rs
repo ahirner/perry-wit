@@ -302,6 +302,9 @@ pub(crate) extern "C" fn std_json_iter_next(iter: Json, done_key: Json) -> Json 
 /// Validate an array/typed-array iterator and return its source (or null once exhausted).
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_iter_begin(iter: Json) -> Json {
+    if let Some(cursor) = view::ArrayCursor::of(iter) {
+        return cursor.source();
+    }
     if tag(iter) != ITERATOR || unsafe { word(iter, 4) } > 2 {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
         return null_mut();
@@ -313,6 +316,9 @@ pub(crate) extern "C" fn std_json_iter_begin(iter: Json) -> Json {
 /// once exhausted (clearing the iterator's source).
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_iter_advance(iter: Json, len: f64) -> f64 {
+    if let Some(cursor) = view::ArrayCursor::of(iter) {
+        return cursor.advance(len);
+    }
     if tag(iter) != ITERATOR {
         return -1.0;
     }
@@ -331,6 +337,9 @@ pub(crate) extern "C" fn std_json_iter_advance(iter: Json, len: f64) -> f64 {
 /// [std_json_iter_next] so components without Map/Set do not pull in `collection_next`.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_collection_iter_next(iter: Json, done_key: Json) -> Json {
+    if let Some(item) = view::advance_collection_cursor(iter) {
+        return iter_result(item.unwrap_or(null_mut()), item.is_none(), done_key);
+    }
     if tag(iter) != ITERATOR || !(4..=6).contains(&unsafe { word(iter, 4) }) {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
         return null_mut();
@@ -341,7 +350,7 @@ pub(crate) extern "C" fn std_json_collection_iter_next(iter: Json, done_key: Jso
         (null_mut(), true)
     } else {
         match view::collection_next(source, f64::from(index), Some(unsafe { word(iter, 4) } - 4)) {
-            Some((seq, item)) => {
+            Some((_, seq, item)) => {
                 unsafe { set_word(iter, 12, seq as u32 + 1) };
                 (item, false)
             }
@@ -927,7 +936,7 @@ pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
             | descriptor::ARRAY
             | descriptor::JSON_DICTIONARY
             | descriptor::JSON_VARIANT
-            | descriptor::JSON_MAP..=descriptor::JSON_OPAQUE
+            | descriptor::JSON_MAP..=descriptor::JSON_COLLECTION_ENTRIES
             | descriptor::JSON_DATE => {
                 let value = scalar_node(VIEW, bits as u32);
                 set_word(value, 12, address(desc));

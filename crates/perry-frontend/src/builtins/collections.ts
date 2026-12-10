@@ -24,7 +24,11 @@ export function mapHas<K>(this: unknown, key: K): boolean {
 }
 export function setHas<K>(this: unknown, key: K): boolean {
   if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.has"); }
-  const cursor = makeIterator(this, "values", false);
+  return setContains(this, key);
+}
+
+function setContains<S, K>(set: S, key: K): boolean {
+  const cursor = makeIterator(set, "values", false);
   for (let step = cursor.next(); !step.done; step = cursor.next()) {
     const candidate = step.value;
     if (candidate === key || (candidate !== candidate && key !== key)) { return true; }
@@ -111,4 +115,123 @@ export function bytesValues(this: unknown) {
 export function bytesEntries(this: unknown) {
   bytesThis(this, "%TypedArray%.prototype.entries");
   return makeIterator(this, "entries", true);
+}
+
+declare function collection_slot(receiver: unknown, index: number): any;
+
+export function mapSize(this: unknown): number {
+  if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "get Map.prototype.size"); }
+  return +collection_slot(this, 1);
+}
+export function setSize(this: unknown): number {
+  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "get Set.prototype.size"); }
+  return +collection_slot(this, 1);
+}
+
+function setRecord<O>(other: O, method: string) {
+  if (!isObject(other)) { throw new TypeError("Set.prototype." + method + " argument must be an object"); }
+  const number = toNumber(other.size);
+  if (number !== number) { throw new TypeError("The .size property is NaN"); }
+  const size = Math.trunc(number);
+  if (size < 0) { throw new RangeError("'" + size + "' is an invalid size"); }
+  const has = other.has;
+  if (typeof has !== "function") { throw new TypeError('string "has" is not a function'); }
+  const keys = other.keys;
+  if (typeof keys !== "function") { throw new TypeError('string "keys" is not a function'); }
+  return { size, has, keys };
+}
+
+function copySet<S>(source: S) {
+  return new Set(makeIterator(source, "values", false));
+}
+
+export function setUnion<O>(this: unknown, other: O) {
+  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.union"); }
+  const record = setRecord(other, "union");
+  const result = copySet(this);
+  const state = openWithMethod(other, record.keys);
+  while (stepIterator(state, 0) !== Infinity) { result.add(iteratorValue(state)); }
+  return result;
+}
+
+export function setIntersection<O>(this: unknown, other: O) {
+  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.intersection"); }
+  const record = setRecord(other, "intersection");
+  const result = new Set<unknown>();
+  if (this.size <= record.size) {
+    for (const value of makeIterator(this, "values", false)) {
+      if (Reflect.apply(record.has, other, [value])) { result.add(value); }
+    }
+  } else {
+    const state = openWithMethod(other, record.keys);
+    while (stepIterator(state, 0) !== Infinity) {
+      const value = iteratorValue(state);
+      if (setContains(this, value)) { result.add(value); }
+    }
+  }
+  return result;
+}
+
+export function setDifference<O>(this: unknown, other: O) {
+  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.difference"); }
+  const record = setRecord(other, "difference");
+  const result = copySet(this);
+  if (this.size <= record.size) {
+    for (const value of result) {
+      if (Reflect.apply(record.has, other, [value])) { result.delete(value); }
+    }
+  } else {
+    const state = openWithMethod(other, record.keys);
+    while (stepIterator(state, 0) !== Infinity) { result.delete(iteratorValue(state)); }
+  }
+  return result;
+}
+
+export function setSymmetricDifference<O>(this: unknown, other: O) {
+  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.symmetricDifference"); }
+  const record = setRecord(other, "symmetricDifference");
+  const result = copySet(this);
+  const state = openWithMethod(other, record.keys);
+  while (stepIterator(state, 0) !== Infinity) {
+    const value = iteratorValue(state);
+    if (setContains(this, value)) { result.delete(value); } else { result.add(value); }
+  }
+  return result;
+}
+
+export function setIsSubsetOf<O>(this: unknown, other: O): boolean {
+  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.isSubsetOf"); }
+  const record = setRecord(other, "isSubsetOf");
+  if (this.size > record.size) { return false; }
+  for (const value of makeIterator(this, "values", false)) {
+    if (!Reflect.apply(record.has, other, [value])) { return false; }
+  }
+  return true;
+}
+
+export function setIsSupersetOf<O>(this: unknown, other: O): boolean {
+  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.isSupersetOf"); }
+  const record = setRecord(other, "isSupersetOf");
+  if (this.size < record.size) { return false; }
+  const state = openWithMethod(other, record.keys);
+  while (stepIterator(state, 0) !== Infinity) {
+    if (!setContains(this, iteratorValue(state))) { closeIterator(state, false); return false; }
+  }
+  return true;
+}
+
+export function setIsDisjointFrom<O>(this: unknown, other: O): boolean {
+  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.isDisjointFrom"); }
+  const record = setRecord(other, "isDisjointFrom");
+  if (this.size <= record.size) {
+    for (const value of makeIterator(this, "values", false)) {
+      if (Reflect.apply(record.has, other, [value])) { return false; }
+    }
+  } else {
+    const state = openWithMethod(other, record.keys);
+    while (stepIterator(state, 0) !== Infinity) {
+      if (setContains(this, iteratorValue(state))) { closeIterator(state, false); return false; }
+    }
+  }
+  return true;
 }
