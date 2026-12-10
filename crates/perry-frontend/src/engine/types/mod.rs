@@ -376,7 +376,18 @@ impl TypeTable {
         {
             let mut props = self.object_slice(left).to_vec();
             for (index, field) in props.iter_mut().enumerate() {
-                field.ty = self.join(field.ty, self.object_slice(right)[index].ty);
+                let other = self.object_slice(right)[index].ty;
+                let (left_ty, left_abs) = self.strip_nullish(field.ty);
+                let (right_ty, right_abs) = self.strip_nullish(other);
+                field.ty = if (left_abs.is_some() || right_abs.is_some())
+                    && self.closed_record(left_ty).is_some()
+                    && self.closed_record(right_ty).is_some()
+                {
+                    let joined = self.join(left_ty, right_ty);
+                    self.with_absences(joined, Absence::join_optional(left_abs, right_abs))
+                } else {
+                    self.join(field.ty, other)
+                };
             }
             self.object(&props, None)
         } else if let (Some(left), Some(right)) = (self.listed(a), self.listed(b))
@@ -413,6 +424,35 @@ impl TypeTable {
                     || self.is_function_set(a) && self.is_function_set(b))
         {
             return true;
+        }
+        if widen_fields
+            && (self
+                .alternatives(&a)
+                .iter()
+                .chain(self.alternatives(&b))
+                .any(|t| matches!(*t, Ty::NULL | Ty::VOID)))
+        {
+            let present = |ty: Ty| !matches!(ty, Ty::NULL | Ty::VOID);
+            let mut left = self
+                .alternatives(&a)
+                .iter()
+                .copied()
+                .filter(|&t| present(t));
+            let mut right = self
+                .alternatives(&b)
+                .iter()
+                .copied()
+                .filter(|&t| present(t));
+            match (left.next(), right.next()) {
+                (None, _) | (_, None) => return true,
+                (Some(l), Some(r))
+                    if left.clone().next().is_none() && right.clone().next().is_none() =>
+                {
+                    return self.same_shape(l, r, true);
+                }
+                (Some(l), Some(r)) if l == r && left.eq(right) => return true,
+                _ => {}
+            }
         }
         match (self.kind(a), self.kind(b)) {
             (TyKind::Caught(_), TyKind::Caught(_)) => return true,
@@ -540,6 +580,15 @@ impl TypeTable {
         let res = self.intern_sorted_union(&flat);
         self.scratch = flat;
         res
+    }
+
+    pub(crate) fn is_nullish_only(&self, ty: Ty) -> bool {
+        matches!(ty, Ty::VOID | Ty::NULL)
+            || matches!(
+                self.kind(ty),
+                TyKind::Union(span)
+                    if self.ty_slice(span).iter().all(|&m| matches!(m, Ty::VOID | Ty::NULL))
+            )
     }
 
     pub(crate) fn may_be_undefined(&self, ty: Ty) -> bool {

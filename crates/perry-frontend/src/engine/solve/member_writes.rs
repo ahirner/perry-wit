@@ -164,21 +164,32 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<()> {
         let val_ty = self.escaping_type(s.inst, val_ty);
         let field_ty = match self.types.kind(obj_def) {
-            TyKind::Object { .. } => {
+            TyKind::Object { props, index } => {
                 let declared =
                     builtins::property_type(self.ctx, self.decls, self.types, obj_def, property);
-                let touches_func =
-                    self.types.has_func(val_ty) || declared.is_some_and(|p| self.types.has_func(p));
-                if touches_func
+                if index.is_none()
+                    && let Some(d) = declared
                     && val_ty != Ty::BOTTOM
-                    && !declared.is_some_and(|p| self.types.accepts(p, val_ty))
+                    && self.types.is_nullish_only(d)
+                    && !self.types.accepts(d, val_ty)
                 {
-                    let err = Diagnostic::unsupported(format!(
-                        "reassigning function property '{property}' on an object literal is not supported yet"
-                    ));
-                    return Err(self.annotate_expr_error(s, err, 0));
+                    let name = self.types.intern_name(property);
+                    self.facts.widen_field(props, name);
+                    Ty::DYNAMIC
+                } else {
+                    let touches_func = self.types.has_func(val_ty)
+                        || declared.is_some_and(|p| self.types.has_func(p));
+                    if touches_func
+                        && val_ty != Ty::BOTTOM
+                        && !declared.is_some_and(|p| self.types.accepts(p, val_ty))
+                    {
+                        let err = Diagnostic::unsupported(format!(
+                            "reassigning function property '{property}' on an object literal is not supported yet"
+                        ));
+                        return Err(self.annotate_expr_error(s, err, 0));
+                    }
+                    declared.unwrap_or(val_ty)
                 }
-                declared.unwrap_or(val_ty)
             }
             TyKind::ClassInst(class) => {
                 if let Some(loc) = self.class_field_loc(class, property) {

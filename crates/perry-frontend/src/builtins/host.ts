@@ -133,10 +133,20 @@ export function writerReleaseLock(this: unknown) { writer_release_lock(this); }
 
 export function readableLocked(this: unknown) { return readable_locked(this); }
 export function readableGetReader<O>(this: unknown, options: O) {
-  return options === undefined ? readable_get_reader(this) : byobReader(this, options);
+  return options === undefined || options === null
+    ? readable_get_reader(this)
+    : readerWithOptions(this, options);
 }
-function byobReader<S, O>(stream: S, options: O) {
-  if (options.mode !== "byob") { throw new TypeError("Invalid reader mode"); }
+function readerWithOptions<S, O>(stream: S, options: O) {
+  if (!isObject(options)) {
+    throw new TypeError("Failed to execute 'getReader' on 'ReadableStream': parameter 1 is not of type 'object'");
+  }
+  const { mode } = options;
+  return readerForMode(stream, mode);
+}
+function readerForMode<S, M>(stream: S, mode: M) {
+  if (mode === undefined) { return readable_get_reader(stream); }
+  if (mode !== "byob") { throw new TypeError("Invalid reader mode"); }
   return readable_get_byob_reader(stream);
 }
 export function readableCancel(this: unknown) { return readable_cancel(this); }

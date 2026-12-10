@@ -251,10 +251,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             let hint = expected
                 .and_then(|r| r.deref(ctx).field(name))
                 .map(|(_, ty)| ty);
-            let hint = hint.or_else(|| {
-                matches!(expr, Expr::Undefined | Expr::Void(_) | Expr::Null)
-                    .then(|| JsonType::get(ctx).into())
-            });
             let value = self.expression_with(ctx, expr, hint)?;
             if let Some((_, previous)) = values.iter_mut().find(|(key, _)| *key == name) {
                 *previous = value;

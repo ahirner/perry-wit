@@ -244,15 +244,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         conversion: Intrinsic,
     ) -> Result<Value> {
         let value = self.expression(ctx, expr)?;
-        let value = match self.json_operand(ctx, value) {
-            Some(json) => self.guest_intrinsic(ctx, conversion, vec![json])?,
-            None => self.arithmetic(ctx, value)?,
+        let value = if let Some(json) = self.json_operand(ctx, value) {
+            self.guest_intrinsic(ctx, conversion, vec![json])?
+        } else if crate::lower::value_unions::is_value_union(
+            ctx,
+            present_type(ctx, value.get_type(ctx)),
+        ) {
+            let json = self.box_json(ctx, value)?;
+            self.guest_intrinsic(ctx, conversion, vec![json])?
+        } else {
+            self.arithmetic(ctx, value)?
         };
         let value = self.boolean_number(ctx, value)?;
-        ensure_unsupported!(
-            kind(ctx, value)? != Kind::ValueUnion,
-            "narrow the value union before numeric conversion"
-        );
         Ok(match kind(ctx, value)? {
             Kind::BigInt if conversion == Intrinsic::JsonNumberCall => {
                 self.intrinsic(ctx, Intrinsic::BigIntToNumber, vec![value])

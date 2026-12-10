@@ -81,7 +81,7 @@ async fn pending_reads_acknowledge_cancellation_before_dropping_stream() -> Resu
         "detached.ts",
         r#"
 export async function run(input:ReadableStream<Uint8Array>, mode:number) {
-  if(mode>=4){
+  if(mode===4||mode===5){
     const reader=input.getReader({mode:"byob"});
     const first=reader.read(new Uint8Array(4));
     const second=reader.read(new Uint8Array(4));
@@ -89,6 +89,27 @@ export async function run(input:ReadableStream<Uint8Array>, mode:number) {
       if(mode===4) await Promise.all([first,second,Promise.reject(new Error('stop'))]);
       else await Promise.all([first,Promise.reject(new Error('stop'))]);
     }catch{}
+    return 7;
+  }
+  if(mode===6){
+    const r1:ReadableStreamDefaultReader=input.getReader({});
+    r1.releaseLock();
+    const r2:ReadableStreamDefaultReader=input.getReader(null);
+    r2.releaseLock();
+    const r3:ReadableStreamDefaultReader=input.getReader({mode:undefined});
+    r3.releaseLock();
+    const opts={mode:undefined};
+    const r4:ReadableStreamDefaultReader=input.getReader(opts);
+    r4.releaseLock();
+    let invalid=false;
+    try{input.getReader({mode:"other"});}catch(e){invalid=e instanceof TypeError;}
+    if(!invalid)throw 1;
+    const r5:ReadableStreamDefaultReader=input.getReader(undefined);
+    const pending=r5.read();
+    await r5.cancel();
+    const result=await pending;
+    if(!result.done)throw 1;
+    r5.releaseLock();
     return 7;
   }
   const reader=input.getReader();const pending=reader.read();
@@ -101,7 +122,7 @@ export async function run(input:ReadableStream<Uint8Array>, mode:number) {
     )?;
     let engine = async_engine()?;
     let component = wasmtime::component::Component::new(&engine, bytes)?;
-    for mode in [0, 1, 2, 3, 4, 5] {
+    for mode in [0, 1, 2, 3, 4, 5, 6] {
         let mut store = Store::new(&engine, ());
         let instance = Linker::new(&engine)
             .instantiate_async(&mut store, &component)

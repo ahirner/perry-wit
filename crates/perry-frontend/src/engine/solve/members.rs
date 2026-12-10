@@ -1007,7 +1007,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else if is_dynamic {
             Ok(Ty::DYNAMIC)
         } else {
-            Ok(self.types.object(&props, None))
+            Ok(self.closed_object(s.inst, props))
         }
     }
 }

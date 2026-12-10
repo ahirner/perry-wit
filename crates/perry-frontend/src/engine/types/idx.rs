@@ -151,6 +151,12 @@ pub(crate) type VariantCase = (shapes::TypeName, Option<Ty>);
 
 interned_ids!(NameId => str, TypeListId => [Ty], PropertiesId => [ObjectProp], CasesId => [VariantCase]);
 
+impl PropertiesId {
+    pub(crate) fn index(self) -> usize {
+        self.0
+    }
+}
+
 impl TemplateId {
     pub(crate) const INIT: Self = Self(0);
     #[cfg(test)]

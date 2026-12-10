@@ -1,4 +1,5 @@
 use super::*;
+use crate::engine::types::{NameId, PropertiesId};
 use std::ops::Index;
 
 /// Dynamic values and writes that can change the protocol used by reflective reads.
@@ -30,10 +31,12 @@ pub(super) enum Fact {
     Exception(Ty),
     /// A `"then"` property or prototype may have been added dynamically to a guest object.
     MutatesThen,
+    /// A nullish-initialized field of this closed record was assigned a non-nullish value.
+    WidenedRecord(PropertiesId),
 }
 
 /// The number of [Fact] kinds.
-const KINDS: usize = 11;
+const KINDS: usize = 12;
 
 impl Fact {
     fn key(self) -> (usize, usize) {
@@ -49,6 +52,7 @@ impl Fact {
             Self::HasBoxedCall => (8, 0),
             Self::MutatesThen => (9, 0),
             Self::Exception(ty) => (10, ty.index()),
+            Self::WidenedRecord(id) => (11, id.index()),
         }
     }
 }
@@ -99,6 +103,8 @@ pub(super) struct Facts {
     pub(super) has_boxed_call: bool,
     /// Whether a `"then"` property or prototype may have been written dynamically.
     pub(super) mutates_then: bool,
+    /// Fields initialized with `undefined` or `null` that received a non-nullish write.
+    pub(super) widened_fields: HashMap<PropertiesId, Vec<NameId>>,
 }
 
 pub(super) struct ResolvedFacts {
@@ -152,6 +158,14 @@ impl Facts {
     pub(super) fn observe_dynamic_source(&mut self, source: DynamicSource) {
         if self.dynamic_sources.insert(source as usize) {
             self.mark(Fact::DynamicSource(source));
+        }
+    }
+
+    pub(super) fn widen_field(&mut self, props: PropertiesId, name: NameId) {
+        let fields = self.widened_fields.entry(props).or_default();
+        if !fields.contains(&name) {
+            fields.push(name);
+            self.mark(Fact::WidenedRecord(props));
         }
     }
 

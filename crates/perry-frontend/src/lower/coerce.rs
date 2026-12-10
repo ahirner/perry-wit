@@ -229,12 +229,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         if target.deref(ctx).is::<JsonType>() {
             return self.box_json(ctx, value);
         }
+        let source = present_type(ctx, ty);
         let wanted = present_type(ctx, target);
         if ty != target
             && self.is_optional(ctx, value)
-            && (present_type(ctx, ty).deref(ctx).is::<JsonType>()
+            && (source.deref(ctx).is::<JsonType>()
                 || crate::lower::value_unions::is_value_union(ctx, ty)
-                || crate::lower::value_unions::is_value_union(ctx, target))
+                || crate::lower::value_unions::is_value_union(ctx, target)
+                || perry_mir::typed::<RecordType>(ctx, source)
+                    .is_some_and(|r| r.deref(ctx).is_tuple())
+                    && wanted.deref(ctx).is::<ArrayType>())
         {
             let Some(states) = absence(ctx, target) else {
                 let value = self.defined(ctx, value)?;

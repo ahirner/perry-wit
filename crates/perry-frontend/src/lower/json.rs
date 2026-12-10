@@ -292,7 +292,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let object = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
         let json = object.get_type(ctx);
-        for part in parts {
+        for (index, part) in parts.iter().enumerate() {
             match part {
                 ObjectPart::Computed { key, value } => {
                     let key = self.dynamic_operand(ctx, key)?;
@@ -312,9 +312,17 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 ObjectPart::Define(name, expr) => {
                     let key = self.string(ctx, name);
-                    let hint = target
-                        .and_then(|r| r.deref(ctx).field(name))
-                        .map_or(json, |(_, ty)| ty);
+                    let overwritten = parts[index + 1..].iter().any(|later| match later {
+                        ObjectPart::Spread(_) | ObjectPart::Computed { .. } => true,
+                        ObjectPart::Define(other, _) => other == name,
+                    });
+                    let hint = if overwritten {
+                        json
+                    } else {
+                        target
+                            .and_then(|r| r.deref(ctx).field(name))
+                            .map_or(json, |(_, ty)| ty)
+                    };
                     let value = self.expression_with(ctx, expr, Some(hint))?;
                     self.intrinsic_void(ctx, Intrinsic::JsonSet, vec![object, key, value]);
                 }
