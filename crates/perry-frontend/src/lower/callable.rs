@@ -402,7 +402,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
         }
         // A global slot keeps the pair alive; the runtime holds the same pointer.
-        if let Some(pair) = self.call_runtime(ctx, Runtime::StackAccessors, &[])? {
+        if let Some(&target) = spec.instances.init_calls.get(&Runtime::StackAccessors)
+            && let Some(pair) = self.call_instance(ctx, target, &[])?
+        {
             let slot =
                 self.named_global_slot(ctx, "error_stack_accessors".into(), pair.get_type(ctx))?;
             self.store(ctx, slot, pair);
@@ -415,11 +417,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         if !spec.freezes_intrinsics() {
             return Ok(());
         }
-        let runtime = &spec.instances.runtime;
-        let overrides = match runtime.get(Runtime::Overrides) {
-            Some(_) => {
+        let overrides = match spec.instances.init_calls.get(&Runtime::Overrides) {
+            Some(&target) => {
                 let members = self.intrinsic(ctx, Intrinsic::JsonOverrideMembers, vec![]);
-                self.call_runtime(ctx, Runtime::Overrides, &[members])?
+                self.call_instance(ctx, target, &[members])?
             }
             None => None,
         };
@@ -579,15 +580,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.shapes.specialization.templates[arm.identity.template].kind
                 && !matches!(builtin.action, BoxedBuiltin::Script(_))
             {
-                let demand = &self.shapes.specialization.instances.instance_runtime_demand;
-                self.runtime_demand_override = Some(demand[arm.target]);
+                self.runtime_arm = Some(arm.target);
                 let value = self.boxed_builtin(ctx, builtin, this, argc, packed);
-                self.runtime_demand_override = None;
+                self.runtime_arm = None;
                 let result = self.box_json(ctx, value?)?;
                 self.emit(ReturnOp::new(ctx, vec![result]), ctx);
                 continue;
             }
-            self.runtime_demand_override = Some(crate::engine::solve::RuntimeDemand::MAX);
+            self.runtime_arm = Some(arm.target);
             let mut values = Vec::new();
             if !arm.identity.capture_owner.is_none() {
                 let ty = self.shapes.environment(arm.identity)?.record.into();
@@ -696,7 +696,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.emit(ReturnOp::new(ctx, vec![result]), ctx);
             }
         }
-        self.runtime_demand_override = None;
+        self.runtime_arm = None;
         let default = self.new_block(ctx, "invalid_callee");
         self.switch_to(entry);
         self.emit(perry_mir::BrTableOp::new(ctx, index, targets, default), ctx);

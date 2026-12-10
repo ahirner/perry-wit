@@ -464,6 +464,6 @@ pub(crate) struct Solved {
     /// The class methods installed without their values, as [Self::present_builtins] are.
     pub(crate) present_methods: BitSet,
     /// Per instance, the [super::Runtime] functions its code calls, a bit each.
-    pub(crate) runtime_demand: IdxVec<InstanceId, super::RuntimeDemand>,
-    pub(crate) runtime: super::Runtimes<InstanceId>,
+    pub(crate) generated_calls: IdxVec<InstanceId, super::GeneratedCalls>,
+    pub(crate) init_calls: std::collections::BTreeMap<super::Runtime, InstanceId>,
 }

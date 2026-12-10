@@ -46,51 +46,31 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.emit_value(JsonStringifyOp::new(ctx, value), ctx))
     }
 
-    /// Whether the code being lowered calls runtime `function`, which its body demands; never in
-    /// the runtime module itself, whose operations are the native ones.
-    pub(super) fn has_runtime(&self, function: Runtime) -> bool {
-        let instances = &self.shapes.specialization.instances;
-        let demanded = match self.runtime_demand_override {
-            Some(mask) => mask & function.bit() != 0,
-            None => instances.demands_runtime(self.frame.owner, function),
-        };
-        !self.runtime && demanded && instances.runtime.get(function).is_some()
+    pub(super) fn runtime_target(
+        &self,
+        function: Runtime,
+    ) -> Option<crate::engine::types::InstanceId> {
+        if self.runtime {
+            return None;
+        }
+        self.shapes.specialization.instances.runtime_target(
+            self.frame.owner,
+            self.runtime_arm,
+            self.runtime_site,
+            function,
+        )
     }
 
-    /// The result of runtime `function` with `arguments` as dynamic values: `None` in the
-    /// runtime module itself and where no dynamic value reaches guest code.
     pub(super) fn runtime_call(
         &mut self,
         ctx: &mut Context,
         function: Runtime,
         arguments: &[Value],
     ) -> Result<Option<Value>> {
-        if !self.has_runtime(function) {
-            return Ok(None);
-        }
-        self.call_runtime(ctx, function, arguments)
-    }
-
-    /// [Self::runtime_call] without the caller's demand: the initializer calls the functions
-    /// the solver instantiates for it (`Solver::request_init_runtime`).
-    pub(super) fn call_runtime(
-        &mut self,
-        ctx: &mut Context,
-        function: Runtime,
-        arguments: &[Value],
-    ) -> Result<Option<Value>> {
-        let Some(target) = self.shapes.specialization.instances.runtime.get(function) else {
+        let Some(target) = self.runtime_target(function) else {
             return Ok(None);
         };
-        let signature = self.signatures.solved.callee(target)?;
-        let arguments = arguments
-            .iter()
-            .map(|&argument| self.box_json(ctx, argument))
-            .collect::<Result<_>>()?;
-        let result = self.emit_signature_call(ctx, signature, arguments, None)?;
-        result
-            .map(Some)
-            .ok_or_else(|| internal!("runtime function {function:?} returns no value"))
+        self.call_instance(ctx, target, arguments)
     }
 
     /// Intrinsic `op` of `values`, or the runtime function that runs it where it can call

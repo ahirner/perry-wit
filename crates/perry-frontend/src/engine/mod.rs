@@ -157,10 +157,8 @@ impl<T: Copy> CallTargets<T> {
 #[derive(Default)]
 pub(crate) struct InstancePlans<'s> {
     pub(crate) dispatcher: Option<solve::FunctionTarget>,
-    /// The instances of the runtime module's functions that generated code calls.
-    pub(crate) runtime: solve::Runtimes<solve::FunctionTarget>,
-    /// Per-instance runtime helper demand bitmask, indexed by `InstanceId`.
-    pub(crate) instance_runtime_demand: types::IdxVec<types::InstanceId, solve::RuntimeDemand>,
+    pub(crate) generated_calls: types::IdxVec<types::InstanceId, solve::GeneratedCalls>,
+    pub(crate) init_calls: std::collections::BTreeMap<solve::Runtime, types::InstanceId>,
     pub(crate) boxed: Vec<(types::BoxedId, solve::DispatchArm)>,
     pub(crate) dispatch_arms: types::Pool<types::DispatchArmSpan, solve::DispatchArm>,
     decisions: plans::Decisions<'s>,
@@ -224,9 +222,10 @@ impl<'s> Specialization<'s> {
             || self.flags.uses_global_this
             || self.flags.error_views
             || self.flags.reads_to_string_tag
-            || (self.instances.runtime)
-                .get(solve::Runtime::StackAccessors)
-                .is_some()
+            || self
+                .instances
+                .init_calls
+                .contains_key(&solve::Runtime::StackAccessors)
     }
 
     /// The live boxed arms that call builtins.
@@ -335,13 +334,8 @@ pub(crate) fn lower_module<'r>(
             && instances.targets.helper(id).is_ok())
         .then_some(solve::FunctionTarget::Boxed(id))
     });
-    instances.runtime = solved.runtime.and_then(|id| {
-        solved
-            .live_instances
-            .contains(id.index())
-            .then_some(solve::FunctionTarget::Direct(id))
-    });
-    instances.instance_runtime_demand = solved.runtime_demand;
+    instances.generated_calls = solved.generated_calls;
+    instances.init_calls = solved.init_calls;
     instances.boxed = solved
         .boxed
         .iter_enumerated()
@@ -411,8 +405,19 @@ impl<'s> InstancePlans<'s> {
         }
     }
 
-    pub(crate) fn demands_runtime(&self, owner: BodyOwner, function: solve::Runtime) -> bool {
-        self.decisions.runtime_demand(owner) & function.bit() != 0
+    pub(crate) fn runtime_target(
+        &self,
+        owner: BodyOwner,
+        arm: Option<types::InstanceId>,
+        site: Option<types::ExprIdx>,
+        function: solve::Runtime,
+    ) -> Option<types::InstanceId> {
+        let id = arm.or_else(|| self.decisions.instance(owner))?;
+        let calls = &self.generated_calls[id];
+        calls
+            .get(&(site, function))
+            .or_else(|| calls.get(&(None, function)))
+            .copied()
     }
 
     pub(crate) fn site(

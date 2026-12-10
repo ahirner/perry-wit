@@ -46,7 +46,7 @@ use perry_hir::{
 };
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
-pub(crate) use runtime::{Runtime, RuntimeDemand, Runtimes};
+pub(crate) use runtime::{GeneratedCalls, Runtime};
 use std::collections::HashMap;
 pub(crate) use writes::WriteEffects;
 
@@ -302,10 +302,9 @@ struct Solver<'h, 'a> {
     /// Whether a write through a dynamic value can add an element or set a length, which leaves
     /// holes in a compiled array that dynamic code reaches ([Facts::dynamic_arrays]).
     dynamic_element_writes: bool,
-    /// The runtime functions' instances, once requested.
-    runtime: Runtimes<InstanceId>,
-    /// Per-instance bitmask of demanded `Runtime` functions (bit `1 << func as u8`).
-    runtime_demand: IdxVec<InstanceId, RuntimeDemand>,
+    generated_calls: IdxVec<InstanceId, GeneratedCalls>,
+    init_calls: std::collections::BTreeMap<Runtime, InstanceId>,
+    active_site: Option<(InstanceId, super::types::ExprIdx)>,
     /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
     places_dynamic: bool,
 }
@@ -413,8 +412,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             next_func_id: index.max_func_id.saturating_add(1),
             sparse_writes: false,
             dynamic_element_writes: false,
-            runtime: Runtimes::default(),
-            runtime_demand: IdxVec::default(),
+            generated_calls: IdxVec::default(),
+            init_calls: Default::default(),
+            active_site: None,
             places_dynamic: false,
         }
     }
@@ -618,17 +618,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 builtin_by_reader[arm.target].push(self.boxed[parent].target);
             }
         }
-        for (caller, &mask) in self.runtime_demand.iter_enumerated() {
-            if mask == 0 {
-                continue;
-            }
-            for func in Runtime::ALL {
-                if mask & func.bit() != 0
-                    && let Some(target) = self.runtime.get(func)
-                {
-                    builtin_by_reader[caller].push(target);
-                }
-            }
+        for (caller, calls) in self.generated_calls.iter_enumerated() {
+            builtin_by_reader[caller].extend(calls.values().copied());
         }
         let mut head = 0usize;
         while let Some(&caller) = queue.get(head) {

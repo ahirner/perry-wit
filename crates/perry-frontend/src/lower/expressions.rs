@@ -285,7 +285,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::ObjectAssign { target, sources } => {
                 let target = self.dynamic_operand(ctx, target)?;
                 let sources = self.dynamic_arguments(ctx, sources)?;
-                if self.has_runtime(crate::engine::solve::Runtime::Assign) {
+                if self
+                    .runtime_target(crate::engine::solve::Runtime::Assign)
+                    .is_some()
+                {
                     let packed = self.packed_values(ctx, &sources)?;
                     self.runtime_call(
                         ctx,

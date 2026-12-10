@@ -93,12 +93,20 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn eval_expr(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
+        let previous_site = std::mem::replace(
+            &mut self.active_site,
+            self.index
+                .expressions
+                .index(expr)
+                .map(|site| (s.inst, site)),
+        );
         let previous = s.current_span;
         s.current_span = self.hir.locations.expression_span(expr).or(previous);
         let result = self
             .eval_value(s, expr)
             .map(|ty| ty.guarded(s.guards.primitive(expr)));
         s.current_span = previous;
+        self.active_site = previous_site;
         self.invalidate_call(s, expr);
         result
     }

@@ -25,6 +25,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         required: bool,
     ) -> Result<Option<Value>> {
         let site = self.site(expr)?;
+        let previous = std::mem::replace(
+            &mut self.runtime_site,
+            self.shapes
+                .specialization
+                .instances
+                .expressions()
+                .index(expr),
+        );
         let result = if let Some(conversion) = site.conversion() {
             if !conversion.reads_operand() {
                 self.discard_function_operand(ctx, expr)?;
@@ -47,6 +55,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let specialization = &self.shapes.specialization;
             specialization.call_written(self.frame.owner, expr, |local| guards.assign(local));
         }
+        self.runtime_site = previous;
         result.map_err(|e| self.shapes.locations.annotate_expression(e, expr))
     }
 
@@ -261,16 +270,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.absent_literal(ctx, false, None)?
                 };
                 let hooks = self.boolean(ctx, hooks);
-                return crate::engine::solve::CallTarget::Function(
-                    crate::engine::solve::FunctionTarget::Direct(target),
-                )
-                .invoke(
-                    self,
-                    ctx,
-                    None,
-                    None,
-                    crate::lower::calls::CallArguments::Values(&[value, replacer, hooks]),
-                );
+                return self.call_instance(ctx, target, &[value, replacer, hooks]);
             }
             (Literal(value), _) => return self.source_operand(ctx, value, expected, required),
             (Regex(literal), _) => {

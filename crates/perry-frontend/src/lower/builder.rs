@@ -77,7 +77,8 @@ pub(super) struct FunctionBuilder<'s, 'm> {
     /// dispatched ones ([perry_mir::IntrinsicOp]).
     pub(super) dispatched: bool,
     /// Explicit runtime-helper demand override while lowering a boxed dispatcher arm.
-    pub(super) runtime_demand_override: Option<crate::engine::solve::RuntimeDemand>,
+    pub(super) runtime_arm: Option<crate::engine::types::InstanceId>,
+    pub(super) runtime_site: Option<crate::engine::types::ExprIdx>,
 }
 
 impl<'s, 'm> FunctionBuilder<'s, 'm> {
@@ -260,7 +261,8 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             labels: 0,
             runtime: false,
             dispatched: false,
-            runtime_demand_override: None,
+            runtime_arm: None,
+            runtime_site: None,
         }
     }
 }

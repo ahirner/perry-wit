@@ -6,13 +6,13 @@ use super::*;
 /// Declares [Runtime], each function with its name in `runtime.ts` and its parameter count.
 macro_rules! runtime_functions {
     ($($(#[doc = $doc:literal])* $function:ident = $name:literal / $arity:literal,)*) => {
-        #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
         pub(crate) enum Runtime {
             $($(#[doc = $doc])* $function,)*
         }
 
         impl Runtime {
-            pub(super) const ALL: [Self; [$($name),*].len()] = [$(Self::$function),*];
+
 
             /// The function's name in `runtime.ts` and its parameter count.
             fn signature(self) -> (&'static str, usize) {
@@ -68,14 +68,7 @@ runtime_functions! {
     Heritage = "heritage" / 2,
 }
 
-/// The [Runtime] functions an instance calls, one bit each.
-pub(crate) type RuntimeDemand = u64;
-
 impl Runtime {
-    pub(crate) const fn bit(self) -> RuntimeDemand {
-        1 << (self as u8)
-    }
-
     pub(super) const fn for_intrinsic(op: perry_mir::Intrinsic) -> Option<Self> {
         use perry_mir::Intrinsic::*;
         match op {
@@ -91,25 +84,9 @@ impl Runtime {
     }
 }
 
-/// A value for each [Runtime] function.
-#[derive(Clone, Copy)]
-pub(crate) struct Runtimes<T>([Option<T>; Runtime::ALL.len()]);
-
-impl<T: Copy> Default for Runtimes<T> {
-    fn default() -> Self {
-        Self([None; Runtime::ALL.len()])
-    }
-}
-
-impl<T: Copy> Runtimes<T> {
-    pub(crate) fn get(&self, function: Runtime) -> Option<T> {
-        self.0.get(function as usize).copied().flatten()
-    }
-
-    pub(crate) fn and_then<U: Copy>(self, mut f: impl FnMut(T) -> Option<U>) -> Runtimes<U> {
-        Runtimes(self.0.map(|value| value.and_then(&mut f)))
-    }
-}
+/// Calls generated for a source expression or directly in a synthesized body.
+pub(crate) type GeneratedCalls =
+    std::collections::BTreeMap<(Option<crate::engine::types::ExprIdx>, Runtime), InstanceId>;
 
 impl<'h> Solver<'h, '_> {
     /// Whether `caller` runs with native operations in place of runtime calls: a function of the
@@ -119,26 +96,42 @@ impl<'h> Solver<'h, '_> {
         self.index.in_runtime(instance.template) && instance.invocation != Invocation::Builtin
     }
 
-    /// Instantiate one `runtime.ts` function with dynamic arguments, parented to `caller`.
-    pub(super) fn demand_runtime(&mut self, caller: InstanceId, function: Runtime) -> Result<()> {
+    /// Record the call target at the operation that invokes it. Synthetic operations without a
+    /// source expression, including a boxed built-in's dispatcher arm, belong to their body.
+    pub(super) fn request_runtime(
+        &mut self,
+        caller: InstanceId,
+        function: Runtime,
+        args: &[Ty],
+    ) -> Result<()> {
         if self.runs_natively(caller) {
             return Ok(());
         }
-        let bit = function.bit();
-        if self.runtime_demand[caller] & bit != 0 {
-            return Ok(());
-        }
-        self.runtime_demand[caller] |= bit;
-        if self.runtime.get(function).is_none() {
-            self.instantiate_runtime(function, Some(caller))?;
-        }
+        let site = self
+            .active_site
+            .filter(|&(owner, _)| owner == caller)
+            .map(|(_, site)| site);
+        let template = self.runtime_template(function.signature().0)?;
+        let target = self.request_instance(InstanceReq::new(template, args, Some(caller)))?;
+        self.generated_calls[caller].insert((site, function), target);
         Ok(())
     }
 
-    /// Instantiate `function`, which the initializer calls, without a caller, so it stays live.
+    pub(super) fn demand_runtime(&mut self, caller: InstanceId, function: Runtime) -> Result<()> {
+        let (_, arity) = function.signature();
+        self.request_runtime(caller, function, &[Ty::DYNAMIC; 3][..arity])
+    }
+
     pub(super) fn request_init_runtime(&mut self, function: Runtime) -> Result<()> {
-        if self.runtime.get(function).is_none() {
-            self.instantiate_runtime(function, None)?;
+        if !self.init_calls.contains_key(&function) {
+            let (name, arity) = function.signature();
+            let template = self.runtime_template(name)?;
+            let target = self.request_instance(InstanceReq::new(
+                template,
+                &[Ty::DYNAMIC; 3][..arity],
+                None,
+            ))?;
+            self.init_calls.insert(function, target);
         }
         Ok(())
     }
@@ -150,18 +143,6 @@ impl<'h> Solver<'h, '_> {
             .find(|(_, view)| view.kind == TemplateKind::Function && view.name == binding)
             .map(|(id, _)| id)
             .ok_or_else(|| Diagnostic::internal(format!("runtime.ts has no {name}")))
-    }
-
-    fn instantiate_runtime(&mut self, function: Runtime, caller: Option<InstanceId>) -> Result<()> {
-        let (name, arity) = function.signature();
-        let template = self.runtime_template(name)?;
-        let args = vec![Ty::DYNAMIC; arity];
-        let instance = self.request_instance(InstanceReq::new(template, &args, caller))?;
-        let slot = (self.runtime.0)
-            .get_mut(function as usize)
-            .ok_or_else(|| Diagnostic::internal("runtime function out of range"))?;
-        *slot = Some(instance);
-        Ok(())
     }
 
     /// Demand `function` for `caller` once guest hooks are reachable.

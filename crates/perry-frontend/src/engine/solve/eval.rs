@@ -882,8 +882,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             flags: facts.flags,
             present_builtins,
             present_methods,
-            runtime_demand: self.runtime_demand,
-            runtime: self.runtime,
+            generated_calls: self.generated_calls,
+            init_calls: self.init_calls,
         }
     }
 

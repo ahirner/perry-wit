@@ -83,6 +83,21 @@ impl FunctionTarget {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
+    pub(super) fn call_instance(
+        &mut self,
+        ctx: &mut Context,
+        target: crate::engine::types::InstanceId,
+        values: &[Value],
+    ) -> Result<Option<Value>> {
+        CallTarget::Function(FunctionTarget::Direct(target)).invoke(
+            self,
+            ctx,
+            None,
+            None,
+            CallArguments::Values(values),
+        )
+    }
+
     pub(super) fn packed_values(&mut self, ctx: &mut Context, args: &[Value]) -> Result<Value> {
         let items = (args.iter())
             .map(|&arg| self.box_json(ctx, arg))
