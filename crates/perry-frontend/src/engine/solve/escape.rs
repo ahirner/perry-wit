@@ -133,7 +133,9 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// The prototype homes that a value of `kind` directly reaches.
     pub(super) fn direct_homes(&self, kind: TyKind) -> Homes {
         match kind {
-            TyKind::Named(name) | TyKind::Generic { base: name, .. } => {
+            TyKind::Named(name) | TyKind::Generic { base: name, .. }
+                if self.decls.unshadowed(name) =>
+            {
                 Homes::instance(name.get(self.ctx))
             }
             TyKind::Array(_) | TyKind::Tuple(_) => Homes::of(&[Home::ArrayPrototype]),

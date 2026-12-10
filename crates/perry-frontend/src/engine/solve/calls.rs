@@ -179,6 +179,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             } => &[Home::ArrayPrototype],
             kind => kind
                 .nominal()
+                .filter(|(name, _)| self.decls.unshadowed(*name))
                 .map_or(&[][..], |(name, _)| Home::prototype(name.get(self.ctx))),
         };
         if builtins::receiver_of(self.ctx, self.decls, self.types, receiver)

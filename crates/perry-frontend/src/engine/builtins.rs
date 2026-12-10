@@ -42,10 +42,7 @@ pub(crate) fn receiver_of(
         })),
         TyKind::Boolean => Some(Receiver::Value(Kind::Boolean)),
         TyKind::BigInt => Some(Receiver::Value(Kind::BigInt)),
-        TyKind::Named(id) | TyKind::Generic { base: id, .. }
-            if decls.declaration(id).is_none()
-                && decls.symbol(id).is_none_or(|s| s.foreign.is_none()) =>
-        {
+        TyKind::Named(id) | TyKind::Generic { base: id, .. } if decls.unshadowed(id) => {
             let name = id.get(ctx);
             if name == "WeakMap" {
                 return Some(Receiver::Weak(CollectionKind::Map));
