@@ -19,7 +19,9 @@ use pliron::{
     basic_block::BasicBlock,
     builtin::{
         attributes::TypeAttr,
-        op_interfaces::{OneRegionInterface, OneResultInterface, SymbolOpInterface},
+        op_interfaces::{
+            BranchOpInterface, OneRegionInterface, OneResultInterface, SymbolOpInterface,
+        },
         ops::FuncOp,
         type_interfaces::FunctionTypeInterface,
         types::FunctionType,
@@ -184,14 +186,20 @@ pub(crate) fn inline_leaves(root: Ptr<Operation>, ctx: &mut Context) -> IRStatus
             // throwing ops; one of a leaf that cannot throw has status 0.
             let caught = (call.deref(ctx).get_next())
                 .is_some_and(|next| Operation::get_op::<CaughtOp>(next, ctx).is_some());
-            let handler = caught.then(|| caught_handler(ctx, call)).flatten();
             let external = is_exported(ctx, &target.function)
                 || crate::calls::is_specialized_entry(ctx, &target.function);
             let single = target.calls == 1 && !external;
-            if (caught && throws && handler.is_none()) || (size > SMALL && !single) || size > budget
-            {
+            if (size > SMALL && !single) || size > budget {
                 continue;
             }
+            let handler = if caught && throws {
+                let Some(handler) = inline_handler(ctx, call) else {
+                    continue;
+                };
+                Some(handler)
+            } else {
+                None
+            };
             budget -= size;
             crate::exceptions::clear_caught(ctx, call);
             inline_call(ctx, call, &target.function, handler);
@@ -243,10 +251,9 @@ fn callees_first(
     order
 }
 
-/// The handler that the throw check after the caught `call` enters: the check that
-/// [crate::exceptions::branch_on_throw] ends the call's block with, where only the check reads
-/// the status.
-fn caught_handler(ctx: &Context, call: Ptr<Operation>) -> Option<Ptr<BasicBlock>> {
+/// Build the exceptional edge for an inlined call. Promoted caller locals travel with
+/// the status to the original handler, including when the handler discards the status.
+fn inline_handler(ctx: &mut Context, call: Ptr<Operation>) -> Option<Ptr<BasicBlock>> {
     let caught = Operation::get_op::<CaughtOp>(call.deref(ctx).get_next()?, ctx)?;
     let block = call.deref(ctx).get_parent_block()?;
     let check = block.deref(ctx).get_terminator(ctx)?;
@@ -258,9 +265,38 @@ fn caught_handler(ctx: &Context, call: Ptr<Operation>) -> Option<Ptr<BasicBlock>
         .deref(ctx)
         .get_next()?;
     let read = |user: Ptr<Operation>| user == compare || user == branch.get_operation();
-    (caught.get_result(ctx).uses(ctx).iter())
-        .all(|use_| read(use_.user_op()))
-        .then(|| check.deref(ctx).get_successor(0))
+    let status = caught.get_result(ctx);
+    if check.deref(ctx).get_operand(0).defining_op() != Some(compare)
+        || !status.uses(ctx).iter().all(|use_| read(use_.user_op()))
+    {
+        return None;
+    }
+    let target = check.deref(ctx).get_successor(0);
+    let mut operands = branch.successor_operands(ctx, 0);
+    if operands == [status] {
+        return Some(target);
+    }
+    // A copy can forward caller values available before the call or the status of its
+    // own throwing operation. A value computed after the call still needs the original check.
+    if std::iter::successors(Some(call), |op| op.deref(ctx).get_next()).any(|op| {
+        op.deref(ctx)
+            .results()
+            .any(|v| v != status && operands.contains(&v))
+    }) {
+        return None;
+    }
+    let entry = BasicBlock::new(ctx, None, vec![status.get_type(ctx)]);
+    entry.insert_before(ctx, target);
+    let incoming = entry.deref(ctx).get_argument(0);
+    for value in &mut operands {
+        if *value == status {
+            *value = incoming;
+        }
+    }
+    BrOp::new(ctx, target, operands)
+        .get_operation()
+        .insert_at_back(entry, ctx);
+    Some(entry)
 }
 
 /// Replace `call` with a copy of `callee`'s body: the caller's block is split after the
