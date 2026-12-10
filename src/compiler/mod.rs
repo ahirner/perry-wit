@@ -254,6 +254,7 @@ fn compile_resolved(
         Some((resolve, world)),
     )?;
     let mut exports = bind::exports(&mut layouts, ctx, targets)?;
+    bind::future_inputs(ctx, &mir, &bindings);
     let mut analyses = optimize(ctx, &mir, options.limits)?;
     bind::finalize_exports(ctx, &mir, &mut exports)?;
     emit_component(

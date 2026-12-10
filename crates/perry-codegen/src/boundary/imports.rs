@@ -10,9 +10,11 @@ impl FunctionLowering<'_, '_> {
     pub(crate) fn foreign_call(
         &mut self,
         ctx: &mut Context,
-        op: Ptr<Operation>,
-        binding: &str,
+        call: &perry_mir::ForeignOp,
     ) -> Result<()> {
+        let op = call.get_operation();
+        let name = call.binding(ctx);
+        let binding = name.as_str();
         let import = self.state.bindings.get(binding).copied().ok_or_else(|| {
             diag!(
                 codes::CONTRACT_MISMATCH,
@@ -93,12 +95,20 @@ impl FunctionLowering<'_, '_> {
                 Some(area) => Canonical::Memory(area, abi.offset),
                 None => Canonical::Flat(&mut args),
             };
-            self.lower_abi(
-                ctx,
-                &abi.ty,
-                BoundaryValue::Native(mir.get_type(ctx), *value),
-                target,
-            )?;
+            if let AbiKind::Future { payload, anchor } = &abi.ty.kind
+                && call.carries_fulfilled(ctx, index)
+            {
+                let handle = self.lower_fulfilled_future(ctx, payload, anchor, *mir, *value);
+                let mut target = target;
+                target.write(self, ctx, MemKind::I32, 0, handle);
+            } else {
+                self.lower_abi(
+                    ctx,
+                    &abi.ty,
+                    BoundaryValue::Native(mir.get_type(ctx), *value),
+                    target,
+                )?;
+            }
             if index == 0 && single_move {
                 self.boundary_tx.moved_owner = Some(value.scalar()?);
             }
@@ -344,7 +354,7 @@ impl FunctionLowering<'_, '_> {
         &mut self,
         ctx: &mut Context,
         abi: &AbiType,
-        mut source: Canonical<&mut &[Value]>,
+        source: Canonical<&mut &[Value]>,
     ) -> Result<()> {
         let collectible = self.state.collectible;
         if !abi.needs_discard(collectible) {
@@ -356,6 +366,22 @@ impl FunctionLowering<'_, '_> {
             }
             return Ok(());
         }
+        if let AbiKind::Sum(sum) = &abi.kind
+            && let Some(call) = self.shared_sum_read(ctx, abi, sum, &source, SumRead::Discard)?
+        {
+            self.insert(ctx, call.get_operation());
+            return Ok(());
+        }
+        self.discard_inline(ctx, abi, source)
+    }
+
+    pub(super) fn discard_inline(
+        &mut self,
+        ctx: &mut Context,
+        abi: &AbiType,
+        mut source: Canonical<&mut &[Value]>,
+    ) -> Result<()> {
+        let collectible = self.state.collectible;
         match &abi.kind {
             AbiKind::String | AbiKind::List(_) => {
                 let data = source.read(self, ctx, MemKind::I32, 0)?;

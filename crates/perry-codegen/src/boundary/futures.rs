@@ -77,11 +77,35 @@ impl FutureAnchor {
     }
 }
 
-#[derive(Clone)]
-pub(crate) struct FutureSpec {
+#[derive(Clone, PartialEq)]
+pub(crate) struct FutureSpec<S = TypeHandle> {
     pub(crate) anchor: FutureAnchor,
     pub(crate) payload: Option<Arc<AbiType>>,
-    pub(crate) mir_payload: TypeHandle,
+    source: S,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum FutureSource {
+    Promise(TypeHandle),
+    Fulfilled(TypeHandle),
+    Canonical,
+}
+
+impl FutureSource {
+    fn observes_promise(self) -> bool {
+        matches!(self, Self::Promise(_))
+    }
+}
+
+impl<S: PartialEq> FutureSpec<S> {
+    fn intern(self, specs: &mut Vec<Self>) -> usize {
+        if let Some(id) = specs.iter().position(|spec| *spec == self) {
+            return id;
+        }
+        let id = specs.len();
+        specs.push(self);
+        id
+    }
 }
 
 pub(crate) const READ_EVENT: Identifier = ident!("perry_future_read_event");
@@ -128,67 +152,62 @@ impl FunctionLowering<'_, '_> {
         };
         let mir_payload = promise_ty.deref(ctx).value();
         self.state.uses_future_readers = true;
-        let id = self
-            .state
-            .future_readers
-            .iter()
-            .position(|spec| {
-                spec.anchor == *anchor
-                    && spec.mir_payload == mir_payload
-                    && spec.payload == *payload
-            })
-            .unwrap_or_else(|| {
-                let id = self.state.future_readers.len();
-                self.state.future_readers.push(FutureSpec {
-                    anchor: anchor.clone(),
-                    payload: payload.clone(),
-                    mir_payload,
-                });
-                id
-            });
+        let id = FutureSpec {
+            anchor: anchor.clone(),
+            payload: payload.clone(),
+            source: mir_payload,
+        }
+        .intern(&mut self.state.future_readers);
         let i32 = i32_type(ctx);
         let call = CallOp::new(ctx, lift_name(id), vec![handle], vec![i32]);
         Ok(self.result(ctx, call.get_operation()))
     }
 
-    /// Lower a guest `Promise<T>` into a readable `future<T>` handle.
+    pub(super) fn lower_fulfilled_future(
+        &mut self,
+        ctx: &mut Context,
+        payload: &Option<Arc<AbiType>>,
+        anchor: &FutureAnchor,
+        mir: Value,
+        value: Carriers<Value>,
+    ) -> Value {
+        use pliron::r#type::Typed;
+        let constant = match payload {
+            None => Some(0),
+            Some(abi) => abi
+                .constant_memory(ctx, mir)
+                .map(|bytes| self.state.data.constant(abi.align, bytes)),
+        };
+        let (source, value) = match constant {
+            Some(address) => (
+                FutureSource::Canonical,
+                Carriers::Scalar(self.i32_const(ctx, address as i32)),
+            ),
+            None => (FutureSource::Fulfilled(mir.get_type(ctx)), value),
+        };
+        self.lower_future(ctx, payload, anchor, source, value)
+    }
+
+    /// Transfer the specified source as a readable WIT future.
     pub(super) fn lower_future(
         &mut self,
         ctx: &mut Context,
         payload: &Option<Arc<AbiType>>,
         anchor: &FutureAnchor,
-        mir_ty: TypeHandle,
-        value: Value,
-    ) -> Result<Value> {
-        let Some(promise_ty) = perry_mir::typed::<perry_mir::PromiseType>(ctx, mir_ty) else {
-            bail_diag!(
-                codes::CONTRACT_MISMATCH,
-                "WIT future requires a TypeScript Promise"
-            );
-        };
-        let mir_payload = promise_ty.deref(ctx).value();
+        source: FutureSource,
+        value: Carriers<Value>,
+    ) -> Value {
         self.state.uses_future_writers = true;
-        let id = self
-            .state
-            .future_writers
-            .iter()
-            .position(|spec| {
-                spec.anchor == *anchor
-                    && spec.mir_payload == mir_payload
-                    && spec.payload == *payload
-            })
-            .unwrap_or_else(|| {
-                let id = self.state.future_writers.len();
-                self.state.future_writers.push(FutureSpec {
-                    anchor: anchor.clone(),
-                    payload: payload.clone(),
-                    mir_payload,
-                });
-                id
-            });
+        let id = FutureSpec {
+            anchor: anchor.clone(),
+            payload: payload.clone(),
+            source,
+        }
+        .intern(&mut self.state.future_writers);
         let i32 = i32_type(ctx);
-        let call = CallOp::new(ctx, lower_name(id), vec![value], vec![i32]);
-        Ok(self.result(ctx, call.get_operation()))
+        let args = value.iter().collect();
+        let call = CallOp::new(ctx, lower_name(id), args, vec![i32]);
+        self.result(ctx, call.get_operation())
     }
 
     fn pack_promise_carriers(
@@ -304,7 +323,7 @@ pub(crate) fn emit_futures(ctx: &mut Context, state: &mut ModuleState) -> Result
             let spec = state.future_writers[writer_id].clone();
             emit_write_done(ctx, state, writer_id, &spec)?;
             emit_write_start(ctx, state, writer_id, &spec)?;
-            emit_lower(ctx, state, writer_id, &spec);
+            emit_lower(ctx, state, writer_id, &spec)?;
             writer_id += 1;
         }
     }
@@ -356,14 +375,14 @@ fn emit_read_complete(
 
     b.block = fulfilled;
     let carriers = if let Some(abi) = &spec.payload {
-        let lift_mir = scalar_mir_type(ctx, spec.mir_payload);
+        let lift_mir = scalar_mir_type(ctx, spec.source);
         let value = b.lift_abi(ctx, abi, lift_mir, Canonical::Memory(area, 0))?;
-        b.cast_value(ctx, Carriers::Scalar(value), lift_mir, spec.mir_payload)?
+        b.cast_value(ctx, Carriers::Scalar(value), lift_mir, spec.source)?
     } else {
-        let value = b.undefined(ctx, spec.mir_payload)?;
+        let value = b.undefined(ctx, spec.source)?;
         Carriers::Scalar(value)
     };
-    let bits = b.pack_promise_carriers(ctx, spec.mir_payload, carriers)?;
+    let bits = b.pack_promise_carriers(ctx, spec.source, carriers)?;
     b.runtime_void(ctx, Runtime::PromiseResolve, vec![promise, bits]);
     b.br(ctx, done, vec![]);
 
@@ -391,7 +410,7 @@ fn emit_lift(
     let function = FuncOp::new(ctx, lift_name(id), ty);
     let handle = function.get_entry_block(ctx).deref(ctx).get_argument(0);
     let mut b = FunctionLowering::glue(state, ctx, &function);
-    let promise = b.new_promise(ctx, spec.mir_payload)?;
+    let promise = b.new_promise(ctx, spec.source)?;
     let size = spec.payload.as_ref().map_or(0, |abi| abi.size);
     let area = if size > 0 {
         let bytes = b.i32_const(ctx, size as i32);
@@ -519,7 +538,7 @@ fn emit_write_done(
     ctx: &mut Context,
     state: &mut ModuleState,
     id: usize,
-    spec: &FutureSpec,
+    spec: &FutureSpec<FutureSource>,
 ) -> Result<()> {
     let i32 = i32_type(ctx);
     let ty = FunctionType::get(ctx, vec![i32, i32], vec![]);
@@ -536,6 +555,7 @@ fn emit_write_done(
     let mask = b.i32_const(ctx, 0xF);
     let status = b.num(ctx, NumOpcode::I32And, vec![code, mask]);
     if let Some(abi) = &spec.payload
+        && spec.source != FutureSource::Canonical
         && abi.has_handles()
     {
         let completed = b.i32_const(ctx, COPY_COMPLETED);
@@ -564,89 +584,108 @@ fn emit_write_start(
     ctx: &mut Context,
     state: &mut ModuleState,
     id: usize,
-    spec: &FutureSpec,
+    spec: &FutureSpec<FutureSource>,
 ) -> Result<()> {
     let i32 = i32_type(ctx);
-    let ty = FunctionType::get(ctx, vec![i32], vec![]);
+    let mut params = vec![i32];
+    match spec.source {
+        FutureSource::Promise(_) => {}
+        FutureSource::Fulfilled(mir) => params.extend(crate::values::carriers(ctx, mir)?.iter()),
+        FutureSource::Canonical => params.push(i32),
+    }
+    let ty = FunctionType::get(ctx, params, vec![]);
     let function = FuncOp::new(ctx, write_start_name(id), ty);
-    let frame = function.get_entry_block(ctx).deref(ctx).get_argument(0);
+    let entry = function.get_entry_block(ctx);
+    let frame = entry.deref(ctx).get_argument(0);
     let mut b = FunctionLowering::glue(state, ctx, &function);
     let writable = b.load(ctx, MemKind::I32, frame, future_write::WRITABLE);
-    let promise = b.load(ctx, MemKind::I32, frame, future_write::PROMISE);
-    let settled = b.load(ctx, MemKind::I32, promise, promises::STATE);
-    let fulfilled_state = b.i32_const(ctx, promises::FULFILLED as i32);
-    let is_fulfilled = b.num(ctx, NumOpcode::I32Eq, vec![settled, fulfilled_state]);
-    let send = b.new_block(ctx, vec![]);
-    let rejected = b.new_block(ctx, vec![]);
-    b.cond_br(ctx, is_fulfilled, (send, vec![]), (rejected, vec![]));
-
-    b.block = rejected;
-    b.runtime_void(ctx, Runtime::FutureWriteUnlink, vec![frame]);
-    let drop = EffectHost::Foreign(spec.anchor.drop_writable_builtin());
-    b.preserving_task(ctx, |b, ctx| b.host_void(ctx, drop, vec![writable]));
-    b.runtime_void(ctx, Runtime::FutureWriteRelease, vec![frame]);
-    b.ret(ctx, vec![]);
-
-    b.block = send;
-    let mark = b.root_mark(ctx);
-    let effects = spec
-        .payload
-        .as_deref()
-        .map(AbiType::lowering_effects)
-        .unwrap_or_default();
-    b.begin_boundary(ctx, effects.tracked, Some(mark))?;
-    b.canonical_borrows = true;
-    let area = if let Some(abi) = &spec.payload {
-        let value = if crate::values::is_numeric_type(ctx, spec.mir_payload) {
-            let boxed = b.load(ctx, MemKind::I32, promise, promises::VALUE);
-            b.load_slot_value(ctx, boxed, 0, spec.mir_payload)?
-        } else {
-            b.load_slot_value(ctx, promise, promises::VALUE, spec.mir_payload)?
-        };
-        let area = if abi.size > 0 {
-            let size = b.i32_const(ctx, abi.size as i32);
-            b.alloc(ctx, size)
+    let promise = if spec.source.observes_promise() {
+        let promise = b.load(ctx, MemKind::I32, frame, future_write::SOURCE);
+        let state = b.load(ctx, MemKind::I32, promise, promises::STATE);
+        let fulfilled = b.i32_const(ctx, promises::FULFILLED as i32);
+        let rejected = b.num(ctx, NumOpcode::I32Ne, vec![state, fulfilled]);
+        let send = b.enter_if(ctx, rejected);
+        b.runtime_void(ctx, Runtime::FutureWriteUnlink, vec![frame]);
+        let drop = EffectHost::Foreign(spec.anchor.drop_writable_builtin());
+        b.preserving_task(ctx, |b, ctx| b.host_void(ctx, drop, vec![writable]));
+        b.runtime_void(ctx, Runtime::FutureWriteRelease, vec![frame]);
+        b.ret(ctx, vec![]);
+        b.block = send;
+        Some(promise)
+    } else {
+        None
+    };
+    let (area, mark) = if let FutureSource::Promise(mir_payload)
+    | FutureSource::Fulfilled(mir_payload) = spec.source
+    {
+        let mark = b.root_mark(ctx);
+        let effects = spec
+            .payload
+            .as_deref()
+            .map(AbiType::lowering_effects)
+            .unwrap_or_default();
+        b.begin_boundary(ctx, effects.tracked, Some(mark))?;
+        b.canonical_borrows = true;
+        let area = if let Some(abi) = &spec.payload {
+            let value = if let Some(promise) = promise {
+                if crate::values::is_numeric_type(ctx, mir_payload) {
+                    let boxed = b.load(ctx, MemKind::I32, promise, promises::VALUE);
+                    b.load_slot_value(ctx, boxed, 0, mir_payload)?
+                } else {
+                    b.load_slot_value(ctx, promise, promises::VALUE, mir_payload)?
+                }
+            } else {
+                let block = entry.deref(ctx);
+                let mut fields = block.arguments().skip(1);
+                crate::values::carriers(ctx, mir_payload)?.map(|_| fields.next().unwrap())
+            };
+            let area = if abi.size > 0 {
+                let size = b.i32_const(ctx, abi.size as i32);
+                b.alloc(ctx, size)
+            } else {
+                b.i32_const(ctx, 0)
+            };
+            b.lower_abi(
+                ctx,
+                abi,
+                BoundaryValue::Native(mir_payload, value),
+                Canonical::Memory(area, 0),
+            )?;
+            area
         } else {
             b.i32_const(ctx, 0)
         };
-        b.lower_abi(
+        let owners = if b.state.collectible {
+            b.runtime(ctx, Runtime::RootsCapture, vec![mark])
+        } else {
+            b.i32_const(ctx, 0)
+        };
+        // Publish `area` and `owners` into the pinned `FutureWrite` BEFORE `finish_resources` can
+        // run resource destructors or `future.write` can reenter.
+        b.runtime_void(
             ctx,
-            abi,
-            BoundaryValue::Native(spec.mir_payload, value),
-            Canonical::Memory(area, 0),
-        )?;
-        area
+            Runtime::FutureWriteSetPrepared,
+            vec![frame, area, owners],
+        );
+        b.commit_resources(ctx);
+        b.finish_resources(ctx);
+        b.canonical_borrows = false;
+        (area, Some(mark))
     } else {
-        b.i32_const(ctx, 0)
+        (entry.deref(ctx).get_argument(1), None)
     };
-    let owners = if b.state.collectible {
-        b.runtime(ctx, Runtime::RootsCapture, vec![mark])
-    } else {
-        b.i32_const(ctx, 0)
-    };
-    // Publish `area` and `owners` into the pinned `FutureWrite` BEFORE `finish_resources` can
-    // run resource destructors or `future.write` can reenter.
-    b.runtime_void(
-        ctx,
-        Runtime::FutureWriteSetPrepared,
-        vec![frame, area, owners],
-    );
-    b.commit_resources(ctx);
-    b.finish_resources(ctx);
-    b.canonical_borrows = false;
     let write = ValueHost::Foreign(spec.anchor.write_builtin(), WasmType::I32);
     let code = b.preserving_task(ctx, |b, ctx| b.host(ctx, write, vec![writable, area]));
-    b.reset_roots(ctx, mark);
+    if let Some(mark) = mark {
+        b.reset_roots(ctx, mark);
+    }
     let blocked = b.i32_const(ctx, BLOCKED);
     let is_blocked = b.num(ctx, NumOpcode::I32Eq, vec![code, blocked]);
-    let wait = b.new_block(ctx, vec![]);
-    let done = b.new_block(ctx, vec![]);
-    b.cond_br(ctx, is_blocked, (wait, vec![]), (done, vec![]));
-
-    b.block = wait;
-    b.runtime_void(ctx, Runtime::FutureWriteSetWriting, vec![frame]);
+    let done = b.enter_if(ctx, is_blocked);
+    if spec.source.observes_promise() {
+        b.runtime_void(ctx, Runtime::FutureWriteSetWriting, vec![frame]);
+    }
     b.ret(ctx, vec![]);
-
     b.block = done;
     b.runtime_void(ctx, Runtime::FutureWriteUnlink, vec![frame]);
     let call = CallOp::new(ctx, write_done_name(id), vec![frame, code], vec![]);
@@ -658,11 +697,24 @@ fn emit_write_start(
     Ok(())
 }
 
-fn emit_lower(ctx: &mut Context, state: &mut ModuleState, id: usize, spec: &FutureSpec) {
+fn emit_lower(
+    ctx: &mut Context,
+    state: &mut ModuleState,
+    id: usize,
+    spec: &FutureSpec<FutureSource>,
+) -> Result<()> {
     let i32 = i32_type(ctx);
-    let ty = FunctionType::get(ctx, vec![i32], vec![i32]);
+    let params = match spec.source {
+        FutureSource::Promise(_) | FutureSource::Canonical => vec![i32],
+        FutureSource::Fulfilled(mir) => crate::values::carriers(ctx, mir)?.iter().collect(),
+    };
+    let ty = FunctionType::get(ctx, params, vec![i32]);
     let function = FuncOp::new(ctx, lower_name(id), ty);
-    let promise = function.get_entry_block(ctx).deref(ctx).get_argument(0);
+    let args: Vec<_> = function
+        .get_entry_block(ctx)
+        .deref(ctx)
+        .arguments()
+        .collect();
     let mut b = FunctionLowering::glue(state, ctx, &function);
     let new = ValueHost::Foreign(spec.anchor.new_builtin(), WasmType::I64);
     let ends = b.preserving_task(ctx, |b, ctx| b.host(ctx, new, vec![]));
@@ -671,34 +723,42 @@ fn emit_lower(ctx: &mut Context, state: &mut ModuleState, id: usize, spec: &Futu
     let high = b.num(ctx, NumOpcode::I64ShrU, vec![ends, shift]);
     let writable = b.num(ctx, NumOpcode::I32WrapI64, vec![high]);
     let writer_id = b.i32_const(ctx, id as i32);
+    let owner = match spec.source {
+        FutureSource::Promise(_) => args[0],
+        FutureSource::Fulfilled(mir) if repr(ctx, mir)? == Repr::Ref => args[0],
+        _ => b.i32_const(ctx, 0),
+    };
     let frame = b.runtime(
         ctx,
         Runtime::FutureWriteNew,
-        vec![writer_id, readable, writable, promise],
+        vec![writer_id, readable, writable, owner],
     );
-    let settled = b.load(ctx, MemKind::I32, promise, promises::STATE);
-    let ready = b.new_block(ctx, vec![]);
-    let pending = b.new_block(ctx, vec![]);
-    let done = b.new_block(ctx, vec![]);
-    b.cond_br(ctx, settled, (ready, vec![]), (pending, vec![]));
-
-    b.block = ready;
-    let call = CallOp::new(ctx, write_start_name(id), vec![frame], vec![]);
+    if spec.source.observes_promise() {
+        let state = b.load(ctx, MemKind::I32, owner, promises::STATE);
+        let pending = b.num(ctx, NumOpcode::I32Eqz, vec![state]);
+        let ready = b.enter_if(ctx, pending);
+        b.runtime_void(ctx, Runtime::FutureWriteWait, vec![frame]);
+        b.ret(ctx, vec![readable]);
+        b.block = ready;
+    }
+    let mut start = vec![frame];
+    if !spec.source.observes_promise() {
+        start.extend(args);
+    }
+    let call = CallOp::new(ctx, write_start_name(id), start, vec![]);
     b.insert(ctx, call.get_operation());
-    b.br(ctx, done, vec![]);
-
-    b.block = pending;
-    b.runtime_void(ctx, Runtime::FutureWriteWait, vec![frame]);
-    b.br(ctx, done, vec![]);
-
-    b.block = done;
     b.ret(ctx, vec![readable]);
     b.state
         .wasm
         .append_operation(ctx, function.get_operation(), 0);
+    Ok(())
 }
 
-fn emit_write_event(ctx: &mut Context, state: &mut ModuleState, writers: &[FutureSpec]) {
+fn emit_write_event(
+    ctx: &mut Context,
+    state: &mut ModuleState,
+    writers: &[FutureSpec<FutureSource>],
+) {
     let i32 = i32_type(ctx);
     let ty = FunctionType::get(ctx, vec![i32; 3], vec![i32]);
     let function = FuncOp::new(ctx, WRITE_EVENT, ty);
@@ -709,7 +769,21 @@ fn emit_write_event(ctx: &mut Context, state: &mut ModuleState, writers: &[Futur
         .collect();
     let (event, handle, code) = (args[0], args[1], args[2]);
     let mut b = FunctionLowering::glue(state, ctx, &function);
-    let frame = b.runtime(ctx, Runtime::FutureWriteTake, vec![event, handle]);
+    let frame = if writers.iter().any(|spec| spec.source.observes_promise()) {
+        let join = b.new_block(ctx, vec![i32]);
+        let read = b.i32_const(ctx, perry_abi::EVENT_FUTURE_READ as i32);
+        let is_read = b.num(ctx, NumOpcode::I32Eq, vec![event, read]);
+        let write = b.enter_if(ctx, is_read);
+        let wake = b.runtime(ctx, Runtime::FutureWriteTakeWake, vec![handle]);
+        b.br(ctx, join, vec![wake]);
+        b.block = write;
+        let frame = b.runtime(ctx, Runtime::FutureWriteTake, vec![event, handle]);
+        b.br(ctx, join, vec![frame]);
+        b.block = join;
+        join.deref(ctx).get_argument(0)
+    } else {
+        b.runtime(ctx, Runtime::FutureWriteTake, vec![event, handle])
+    };
     let handled = b.new_block(ctx, vec![]);
     let miss = b.new_block(ctx, vec![]);
     b.cond_br(ctx, frame, (handled, vec![]), (miss, vec![]));
@@ -727,36 +801,24 @@ fn emit_write_event(ctx: &mut Context, state: &mut ModuleState, writers: &[Futur
         let expected = b.i32_const(ctx, id as i32);
         let matches = b.num(ctx, NumOpcode::I32Eq, vec![writer_id, expected]);
         let next = b.enter_if(ctx, matches);
-        let waiting = b.i32_const(ctx, future_write::WAITING_PROMISE as i32);
-        let is_wake = b.num(ctx, NumOpcode::I32Eq, vec![state_val, waiting]);
-        let wake_block = b.new_block(ctx, vec![]);
-        let not_wake = b.new_block(ctx, vec![]);
-        b.cond_br(ctx, is_wake, (wake_block, vec![]), (not_wake, vec![]));
-
-        b.block = wake_block;
-        let call = CallOp::new(ctx, write_start_name(id), vec![frame], vec![]);
-        b.insert(ctx, call.get_operation());
-        b.br(ctx, done, vec![]);
-
-        b.block = not_wake;
-        let dropped_state = b.i32_const(ctx, future_write::DROPPED as i32);
-        let is_dropped = b.num(ctx, NumOpcode::I32Eq, vec![state_val, dropped_state]);
-        let dropped_block = b.new_block(ctx, vec![]);
-        let finish_block = b.new_block(ctx, vec![]);
-        b.cond_br(
-            ctx,
-            is_dropped,
-            (dropped_block, vec![]),
-            (finish_block, vec![]),
-        );
-
-        b.block = dropped_block;
-        let drop = EffectHost::Foreign(spec.anchor.drop_writable_builtin());
-        b.preserving_task(ctx, |b, ctx| b.host_void(ctx, drop, vec![writable]));
-        b.runtime_void(ctx, Runtime::FutureWriteRelease, vec![frame]);
-        b.br(ctx, done, vec![]);
-
-        b.block = finish_block;
+        if spec.source.observes_promise() {
+            let waiting = b.i32_const(ctx, future_write::WAITING_PROMISE as i32);
+            let is_pending = b.num(ctx, NumOpcode::I32Eq, vec![state_val, waiting]);
+            let transfer = b.enter_if(ctx, is_pending);
+            let read = b.i32_const(ctx, perry_abi::EVENT_FUTURE_READ as i32);
+            let woke = b.num(ctx, NumOpcode::I32Eq, vec![event, read]);
+            let dropped = b.enter_if(ctx, woke);
+            let call = CallOp::new(ctx, write_start_name(id), vec![frame], vec![]);
+            b.insert(ctx, call.get_operation());
+            b.br(ctx, done, vec![]);
+            b.block = dropped;
+            b.runtime_void(ctx, Runtime::FutureWriteUnobserve, vec![frame]);
+            let drop = EffectHost::Foreign(spec.anchor.drop_writable_builtin());
+            b.preserving_task(ctx, |b, ctx| b.host_void(ctx, drop, vec![writable]));
+            b.runtime_void(ctx, Runtime::FutureWriteRelease, vec![frame]);
+            b.br(ctx, done, vec![]);
+            b.block = transfer;
+        }
         let call = CallOp::new(ctx, write_done_name(id), vec![frame, code], vec![]);
         b.insert(ctx, call.get_operation());
         b.br(ctx, done, vec![]);
@@ -781,7 +843,7 @@ enum WriteCleanup {
 fn emit_write_cleanup(
     ctx: &mut Context,
     state: &mut ModuleState,
-    writers: &[FutureSpec],
+    writers: &[FutureSpec<FutureSource>],
     cleanup: WriteCleanup,
 ) {
     let (name, params) = match cleanup {
@@ -815,25 +877,24 @@ fn emit_write_cleanup(
             let drop = EffectHost::Foreign(spec.anchor.drop_readable_builtin());
             b.preserving_task(ctx, |b, ctx| b.host_void(ctx, drop, vec![readable]));
         }
-        let writing_state = b.i32_const(ctx, future_write::WRITING as i32);
-        let is_writing = b.num(ctx, NumOpcode::I32Eq, vec![state_val, writing_state]);
-        let cancel_block = b.new_block(ctx, vec![]);
-        let drop_only = b.new_block(ctx, vec![]);
-        b.cond_br(ctx, is_writing, (cancel_block, vec![]), (drop_only, vec![]));
+        if spec.source.observes_promise() {
+            let waiting = b.i32_const(ctx, future_write::WAITING_PROMISE as i32);
+            let is_pending = b.num(ctx, NumOpcode::I32Eq, vec![state_val, waiting]);
+            let writing = b.enter_if(ctx, is_pending);
+            b.runtime_void(ctx, Runtime::FutureWriteUnobserve, vec![frame]);
+            if mark.is_some() {
+                let drop = EffectHost::Foreign(spec.anchor.drop_writable_builtin());
+                b.preserving_task(ctx, |b, ctx| b.host_void(ctx, drop, vec![writable]));
+            }
+            b.runtime_void(ctx, Runtime::FutureWriteRelease, vec![frame]);
+            b.br(ctx, next, vec![]);
 
-        b.block = cancel_block;
+            b.block = writing;
+        }
         let cancel = ValueHost::Foreign(spec.anchor.cancel_write_builtin(), WasmType::I32);
         let code = b.preserving_task(ctx, |b, ctx| b.host(ctx, cancel, vec![writable]));
         let call = CallOp::new(ctx, write_done_name(id), vec![frame, code], vec![]);
         b.insert(ctx, call.get_operation());
-        b.br(ctx, next, vec![]);
-
-        b.block = drop_only;
-        if mark.is_some() {
-            let drop = EffectHost::Foreign(spec.anchor.drop_writable_builtin());
-            b.preserving_task(ctx, |b, ctx| b.host_void(ctx, drop, vec![writable]));
-        }
-        b.runtime_void(ctx, Runtime::FutureWriteRelease, vec![frame]);
         b.br(ctx, next, vec![]);
 
         b.block = other;

@@ -342,7 +342,7 @@ impl FunctionLowering<'_, '_> {
         if let Some(call) = Operation::get_op::<perry_mir::ForeignOp>(op, ctx) {
             match call.phase(ctx) {
                 perry_mir::Phase::Call | perry_mir::Phase::Start => {
-                    self.foreign_call(ctx, op, &call.binding(ctx))?
+                    self.foreign_call(ctx, &call)?
                 }
                 perry_mir::Phase::Finish => self.foreign_finish(ctx, op, &call.binding(ctx))?,
             }

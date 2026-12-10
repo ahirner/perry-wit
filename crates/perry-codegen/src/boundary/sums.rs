@@ -3,6 +3,7 @@ use super::*;
 use perry_mir::{absence, optional_value, present_type};
 
 type AbiCase = (String, Option<AbiField>);
+type IndexedCase<'a> = (usize, (&'a str, Option<&'a AbiField>));
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SumLayout {
@@ -10,6 +11,12 @@ pub enum SumLayout {
     Result([Option<AbiField>; 2]),
     Enum(wit_parser::Int, Box<[String]>),
     Variant(wit_parser::Int, Box<[AbiCase]>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SumRead {
+    Lift(TypeHandle),
+    Discard,
 }
 
 impl SumLayout {
@@ -33,6 +40,12 @@ impl SumLayout {
             }
             _ => None,
         })
+    }
+
+    pub(super) fn named_case(&self, name: &str) -> Option<IndexedCase<'_>> {
+        self.cases()
+            .enumerate()
+            .find(|(_, (case, _))| *case == name)
     }
 
     pub(super) fn discriminant(&self) -> Result<MemKind> {
@@ -394,42 +407,62 @@ impl<'e> FunctionLowering<'_, 'e> {
         mir: TypeHandle,
         source: Canonical<&mut &[Value]>,
     ) -> Result<Value> {
-        if wit.case_count() > 4
-            && let Canonical::Memory(base, offset) = source
-        {
-            let result = wasm_type(ctx, mir)?;
-            let helper_name = if let Some((_, _, name)) = self
-                .state
-                .sum_lifters
-                .iter()
-                .find(|(abi, m, _)| abi == ty && *m == mir)
-            {
-                name.clone()
-            } else {
-                let id = self.state.sum_lifters.len();
-                let name = identifier(&format!("perry_lift_sum_{id}"));
-                self.state.sum_lifters.push((ty.clone(), mir, name.clone()));
-                let helper_ty = FunctionType::get(ctx, vec![i32_type(ctx)], vec![result]);
-                let helper = FuncOp::new(ctx, name.clone(), helper_ty);
-                let addr = helper.get_entry_block(ctx).deref(ctx).get_argument(0);
-                let mut sub = FunctionLowering::glue(self.state, ctx, &helper);
-                let value = sub.lift_sum_inline(ctx, ty, wit, mir, Canonical::Memory(addr, 0))?;
-                sub.ret(ctx, vec![value]);
-                sub.state
-                    .wasm
-                    .append_operation(ctx, helper.get_operation(), 0);
-                name
-            };
-            let ptr = if offset == 0 {
-                base
-            } else {
-                let off = self.i32_const(ctx, offset as i32);
-                self.num(ctx, NumOpcode::I32Add, vec![base, off])
-            };
-            let call = CallOp::new(ctx, helper_name, vec![ptr], vec![result]);
+        if let Some(call) = self.shared_sum_read(ctx, ty, wit, &source, SumRead::Lift(mir))? {
             return Ok(self.result(ctx, call.get_operation()));
         }
         self.lift_sum_inline(ctx, ty, wit, mir, source)
+    }
+
+    pub(super) fn shared_sum_read(
+        &mut self,
+        ctx: &mut Context,
+        abi: &AbiType,
+        sum: &SumLayout,
+        source: &Canonical<&mut &[Value]>,
+        read: SumRead,
+    ) -> Result<Option<CallOp>> {
+        let Canonical::Memory(base, offset) = *source else {
+            return Ok(None);
+        };
+        if sum.case_count() <= 4 {
+            return Ok(None);
+        }
+        let (action, result) = match read {
+            SumRead::Lift(mir) => ("lift", vec![wasm_type(ctx, mir)?]),
+            SumRead::Discard => ("discard", vec![]),
+        };
+        let readers = &mut self.state.sum_readers;
+        let existing = readers
+            .iter()
+            .position(|(ty, use_)| ty == abi && *use_ == read);
+        let id = existing.unwrap_or(readers.len());
+        let name = identifier(&format!("perry_{action}_sum_{id}"));
+        if existing.is_none() {
+            readers.push((abi.clone(), read));
+            let ty = FunctionType::get(ctx, vec![i32_type(ctx)], result.clone());
+            let function = FuncOp::new(ctx, name.clone(), ty);
+            let addr = function.get_entry_block(ctx).deref(ctx).get_argument(0);
+            let mut sub = FunctionLowering::glue(self.state, ctx, &function);
+            let source = Canonical::Memory(addr, 0);
+            let output = match read {
+                SumRead::Lift(mir) => vec![sub.lift_sum_inline(ctx, abi, sum, mir, source)?],
+                SumRead::Discard => {
+                    sub.discard_inline(ctx, abi, source)?;
+                    vec![]
+                }
+            };
+            sub.ret(ctx, output);
+            sub.state
+                .wasm
+                .append_operation(ctx, function.get_operation(), 0);
+        }
+        let addr = if offset == 0 {
+            base
+        } else {
+            let off = self.i32_const(ctx, offset as i32);
+            self.num(ctx, NumOpcode::I32Add, vec![base, off])
+        };
+        Ok(Some(CallOp::new(ctx, name, vec![addr], result)))
     }
 
     fn lift_sum_inline(
@@ -648,10 +681,9 @@ impl<'e> FunctionLowering<'_, 'e> {
         };
         let out = match source {
             BoundaryValue::Case(path, _) => {
-                let (case, item) = wit
-                    .cases()
-                    .enumerate()
-                    .find(|(_, (name, _))| Some(name) == path.first())
+                let (case, item) = path
+                    .first()
+                    .and_then(|name| wit.named_case(name))
                     .ok_or_else(|| internal!("missing WIT completion case {path:?}"))?;
                 ensure_internal!(
                     path.len() == 1 || item.1.is_some(),
@@ -662,7 +694,7 @@ impl<'e> FunctionLowering<'_, 'e> {
             BoundaryValue::Native(ref sum, value) => {
                 let tag = self.sum_tag(ctx, wit, sum, value)?;
                 let results = layout.iter().map(|ty| flat_type(ctx, *ty)).collect();
-                let live_cases: Vec<(usize, (&str, Option<&AbiField>))> = wit
+                let live_cases: Vec<IndexedCase> = wit
                     .cases()
                     .enumerate()
                     .filter(|(index, (name, abi))| match sum {

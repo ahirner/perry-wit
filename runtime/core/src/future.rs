@@ -29,7 +29,8 @@ pub(crate) struct FutureWrite {
     pub(crate) state: u32,
     pub(crate) writable: u32,
     pub(crate) readable: u32,
-    pub(crate) promise: *mut u8,
+    /// The observed promise or the already fulfilled reference payload retained through acknowledgement.
+    pub(crate) source: *mut u8,
     pub(crate) area: *mut u8,
     pub(crate) owners: *mut u8,
     pub(crate) pin: u32,
@@ -51,7 +52,7 @@ const _: () = {
     assert!(core::mem::offset_of!(FutureWrite, state) as u32 == future_write::STATE);
     assert!(core::mem::offset_of!(FutureWrite, writable) as u32 == future_write::WRITABLE);
     assert!(core::mem::offset_of!(FutureWrite, readable) as u32 == future_write::READABLE);
-    assert!(core::mem::offset_of!(FutureWrite, promise) as u32 == future_write::PROMISE);
+    assert!(core::mem::offset_of!(FutureWrite, source) as u32 == future_write::SOURCE);
     assert!(core::mem::offset_of!(FutureWrite, area) as u32 == future_write::AREA);
     assert!(core::mem::offset_of!(FutureWrite, owners) as u32 == future_write::OWNERS);
 };
@@ -120,7 +121,7 @@ fn alloc_write() -> *mut FutureWrite {
         static SHAPE: [u32; 5] = [
             0,
             3,
-            core::mem::offset_of!(FutureWrite, promise) as u32,
+            core::mem::offset_of!(FutureWrite, source) as u32,
             core::mem::offset_of!(FutureWrite, area) as u32,
             core::mem::offset_of!(FutureWrite, owners) as u32,
         ];
@@ -325,7 +326,7 @@ pub(crate) extern "C" fn perry_future_write_new(
     writer_id: u32,
     readable: u32,
     writable: u32,
-    promise: *mut u8,
+    source: *mut u8,
 ) -> *mut u8 {
     let entry = alloc_write();
     // SAFETY: freshly allocated entry.
@@ -336,7 +337,7 @@ pub(crate) extern "C" fn perry_future_write_new(
             state: future_write::WAITING_PROMISE,
             writable,
             readable,
-            promise,
+            source,
             area: ptr::null_mut(),
             owners: ptr::null_mut(),
             pin: 0,
@@ -371,10 +372,21 @@ pub(crate) unsafe extern "C" fn perry_future_write_wait(frame: *mut u8) {
         debug_assert!(read == host::BLOCKED);
         crate::io::perry_task_join(readable);
         crate::promise::perry_promise_wait(
-            (*entry).promise,
+            (*entry).source,
             frame,
             (&raw mut (*entry).observer).cast(),
         );
+    }
+}
+
+/// Detach the guest settlement observer after a pending writer is cancelled or its reader drops.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn perry_future_write_unobserve(frame: *mut u8) {
+    let entry = frame.cast::<FutureWrite>();
+    // SAFETY: the owner has taken the waiting frame from its task list.
+    unsafe {
+        crate::promise::unlink_external(&raw mut (*entry).observer);
+        close_wake(entry);
     }
 }
 
@@ -439,7 +451,7 @@ pub(crate) extern "C" fn perry_future_write_release(frame: *mut u8) {
     unsafe {
         let pin = (*entry).pin;
         (*entry).pin = 0;
-        (*entry).promise = ptr::null_mut();
+        (*entry).source = ptr::null_mut();
         (*entry).area = ptr::null_mut();
         (*entry).owners = ptr::null_mut();
         perry_operation_unpin(pin);
@@ -452,33 +464,32 @@ pub(crate) extern "C" fn perry_future_write_release(frame: *mut u8) {
     }
 }
 
-/// Match either a wakeup `EVENT_FUTURE_READ` (promise settled, returning the frame in
-/// `WAITING_PROMISE` state) or an `EVENT_FUTURE_WRITE` (blocked write finished in `WRITING` state,
-/// or downstream reader dropped early transitioning to `DROPPED` state).
+/// Acknowledge a private promise wake in its owning export and resume the waiting writer.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_future_write_take(event: u32, handle: u32) -> *mut u8 {
+pub(crate) extern "C" fn perry_future_write_take_wake(handle: u32) -> *mut u8 {
     if handle == 0 {
         return ptr::null_mut();
     }
-    if event == EVENT_FUTURE_READ {
-        let mut entry = futures().writes;
-        // SAFETY: listed entries remain live until released.
-        unsafe {
-            while !entry.is_null() {
-                if (*entry).state == future_write::WAITING_PROMISE
-                    && (*entry).wake_readable == handle
-                {
-                    (*entry).wake_readable = 0;
-                    host::waitable_join(handle, 0);
-                    host::reaction_drop_readable(handle);
-                    return entry.cast();
-                }
-                entry = (*entry).next;
+    let mut entry = futures().writes;
+    // SAFETY: waiting writers remain pinned until the transfer is acknowledged or cancelled.
+    unsafe {
+        while !entry.is_null() {
+            if (*entry).wake_readable == handle {
+                (*entry).wake_readable = 0;
+                host::waitable_join(handle, 0);
+                host::reaction_drop_readable(handle);
+                return entry.cast();
             }
+            entry = (*entry).next;
         }
-        return ptr::null_mut();
     }
-    if event != EVENT_FUTURE_WRITE {
+    ptr::null_mut()
+}
+
+/// Take the canonical writer on downstream close or write acknowledgement.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn perry_future_write_take(event: u32, handle: u32) -> *mut u8 {
+    if event != EVENT_FUTURE_WRITE || handle == 0 {
         return ptr::null_mut();
     }
     let mut link: *mut *mut FutureWrite = &mut futures().writes;
@@ -490,11 +501,6 @@ pub(crate) extern "C" fn perry_future_write_take(event: u32, handle: u32) -> *mu
                 *link = (*entry).next;
                 (*entry).next = ptr::null_mut();
                 host::waitable_join(handle, 0);
-                if (*entry).state == future_write::WAITING_PROMISE {
-                    crate::promise::unlink_external(&raw mut (*entry).observer);
-                    close_wake(entry);
-                    (*entry).state = future_write::DROPPED;
-                }
                 return entry.cast();
             }
             link = &mut (*entry).next;
@@ -510,8 +516,7 @@ pub(crate) extern "C" fn perry_future_write_mark() -> *mut u8 {
     futures().writes.cast()
 }
 
-/// Pop the next outbound `future.write` created since `mark`, unjoining its handles and detaching
-/// any promise observer while keeping it pinned until released.
+/// Pop the next outbound writer created since `mark`, keeping it pinned through cleanup.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn perry_future_write_pop_until(mark: *mut u8) -> *mut u8 {
     let state = futures();
@@ -524,10 +529,6 @@ pub(crate) extern "C" fn perry_future_write_pop_until(mark: *mut u8) -> *mut u8 
         state.writes = (*entry).next;
         (*entry).next = ptr::null_mut();
         host::waitable_join((*entry).writable, 0);
-        if (*entry).state == future_write::WAITING_PROMISE {
-            crate::promise::unlink_external(&raw mut (*entry).observer);
-            close_wake(entry);
-        }
     }
     entry.cast()
 }

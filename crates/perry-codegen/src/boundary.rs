@@ -48,12 +48,13 @@ mod parameters;
 mod resources;
 mod scopes;
 mod sums;
+pub(crate) use sums::SumRead;
 
 use canonical::Canonical;
 pub(super) use exports::export;
 pub use flags::AbiFlags;
 pub use futures::FutureAnchor;
-pub(crate) use futures::FutureSpec;
+pub(crate) use futures::{FutureSource, FutureSpec};
 pub(super) use futures::{
     READ_CLOSE, READ_EVENT, WRITE_CLOSE, WRITE_EVENT, WRITE_ROLLBACK, emit_futures,
 };
@@ -65,6 +66,7 @@ pub use sums::SumLayout;
 /// A WIT value type as the canonical ABI sees it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AbiType {
+    pub align: usize,
     pub kind: AbiKind,
     pub flat: Option<Box<[WasmType]>>,
     pub size: u32,
@@ -751,7 +753,21 @@ impl FunctionLowering<'_, '_> {
                 target.write(self, ctx, MemKind::I32, 0, handle);
             }
             AbiKind::Future { payload, anchor } => {
-                let handle = self.lower_future(ctx, payload, anchor, mir_ty, value.scalar()?)?;
+                let promise =
+                    perry_mir::typed::<perry_mir::PromiseType>(ctx, mir_ty).ok_or_else(|| {
+                        diag!(
+                            codes::CONTRACT_MISMATCH,
+                            "WIT future requires a TypeScript Promise"
+                        )
+                    })?;
+                let mir_payload = promise.deref(ctx).value();
+                let handle = self.lower_future(
+                    ctx,
+                    payload,
+                    anchor,
+                    FutureSource::Promise(mir_payload),
+                    value,
+                );
                 target.write(self, ctx, MemKind::I32, 0, handle);
             }
             AbiKind::String | AbiKind::List(_) => {

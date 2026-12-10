@@ -222,6 +222,44 @@ pub(super) fn exports(
     Ok(bound.into_iter().map(|(_, export)| export).collect())
 }
 
+pub(super) fn future_inputs(
+    ctx: &mut Context,
+    mir: &ModuleOp,
+    imports: &[perry_codegen::boundary::Import],
+) {
+    let futures: HashMap<_, _> = imports
+        .iter()
+        .filter(|import| {
+            import
+                .params
+                .iter()
+                .any(|p| matches!(p.ty.kind, AbiKind::Future { .. }))
+        })
+        .map(|import| (import.binding.as_str(), &import.params))
+        .collect();
+    if futures.is_empty() {
+        return;
+    }
+    for function in perry_mir::functions(mir.get_operation(), ctx) {
+        let calls: Vec<_> = perry_mir::block_operations(ctx, &function)
+            .filter_map(|(_, op)| {
+                pliron::operation::Operation::get_op::<perry_mir::ForeignOp>(op, ctx)
+            })
+            .collect();
+        for call in calls {
+            if call.phase(ctx) != perry_mir::Phase::Finish
+                && let Some(params) = futures.get(call.binding(ctx).as_str())
+            {
+                call.bind_fulfilled_inputs(ctx, |i| {
+                    params
+                        .get(i)
+                        .is_some_and(|p| matches!(p.ty.kind, AbiKind::Future { .. }))
+                });
+            }
+        }
+    }
+}
+
 fn module_functions(ctx: &Context, mir: &ModuleOp) -> HashMap<String, FuncOp> {
     perry_mir::functions(mir.get_operation(), ctx)
         .into_iter()

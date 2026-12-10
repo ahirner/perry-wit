@@ -197,6 +197,7 @@ impl<'r> Layouts<'r> {
             .push_flat(&ty, &mut slots)
             .then(|| slots.to_vec().into_boxed_slice());
         Ok(Arc::new(AbiType {
+            align: self.sizes.align(&ty).align_wasm32(),
             kind,
             flat,
             size: self.sizes.size(&ty).size_wasm32() as u32,

@@ -166,7 +166,7 @@ pub(crate) struct ModuleState<'e> {
     /// Whether the module lowers guest `Promise<T>` values into outbound `future<T>` handles.
     pub(crate) uses_future_writers: bool,
     pub(crate) future_readers: Vec<boundary::FutureSpec>,
-    pub(crate) future_writers: Vec<boundary::FutureSpec>,
+    pub(crate) future_writers: Vec<boundary::FutureSpec<boundary::FutureSource>>,
     /// Whether the module calls `fetch`, routing callback events and closing handles with the task.
     pub(crate) uses_fetch: bool,
     /// `json()` of a body: events also settle the bodies read to their end.
@@ -180,8 +180,8 @@ pub(crate) struct ModuleState<'e> {
     pub(crate) thrown_bigints: bool,
     /// Whether any safe point called the combined `perry_gc_poll` helper (`GcCheck` + `drain`).
     pub(crate) uses_gc_poll: bool,
-    /// Outlined memory-based sum lifters deduplicated by `(AbiType, mir_ty)`.
-    pub(crate) sum_lifters: Vec<(boundary::AbiType, TypeHandle, Identifier)>,
+    /// Shared canonical readers keyed by WIT layout and the consumer's representation.
+    pub(crate) sum_readers: Vec<(boundary::AbiType, boundary::SumRead)>,
     /// Record fields read by `FieldGetOp` across reachable functions.
     pub(crate) read_record_fields: HashSet<(TypeHandle, String)>,
     /// Record types whose fields may be inspected without `FieldGetOp` (exports, imports, JSON,
@@ -190,6 +190,7 @@ pub(crate) struct ModuleState<'e> {
     /// Operations whose previous results are dead whenever they run again (`lease`).
     pub(crate) leased: HashSet<Ptr<Operation>>,
     pub(crate) layout_descriptors: HashMap<TypeHandle, u32>,
+    exception_sites: HashMap<(u32, TypeHandle), u32>,
     pub(crate) record_layouts: &'e RecordLayouts,
     pub(crate) wit_slots: crate::boundary::WitSlots,
     pub(crate) json_copy_plans: HashMap<(TypeHandle, TypeHandle), u32>,
@@ -211,6 +212,17 @@ pub(crate) struct ModuleState<'e> {
 }
 
 impl ModuleState<'_> {
+    pub(crate) fn exception_tag(&mut self, site: u32, record: TypeHandle) -> u32 {
+        let count = self.exception_sites.len();
+        *self
+            .exception_sites
+            .entry((site, record))
+            .or_insert_with(|| {
+                u32::try_from(count + perry_abi::layout::exception::FIRST_TYPED_RECEIVER as usize)
+                    .expect("too many typed exception origins")
+            })
+    }
+
     pub(super) fn static_table(&mut self, ctx: &Context, table: StaticTable) -> Result<u32> {
         if let Some(&address) = self.data.tables.get(&table) {
             return Ok(address);
@@ -355,10 +367,11 @@ pub(crate) fn lower(
         thrown_numbers: ThrownNumber::None,
         thrown_bigints: false,
         uses_gc_poll: false,
-        sum_lifters: Vec::new(),
+        sum_readers: Vec::new(),
         read_record_fields: HashSet::new(),
         opaque_records: HashSet::new(),
         layout_descriptors: HashMap::new(),
+        exception_sites: HashMap::new(),
         json_copy_plans: HashMap::new(),
         json_result: None,
         retains_json: functions.iter().any(|function| {

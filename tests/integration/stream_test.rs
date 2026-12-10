@@ -658,6 +658,7 @@ export async function echoStream(
 package test:sdk-futures;
 interface host {
   send-bytes: func(p: future<list<u8>>);
+  send-outcome: func(p: future<result<option<bool>, string>>);
 }
 world shapes {
   import host;
@@ -687,10 +688,18 @@ world shapes {
         "shapes",
         "shapes.ts",
         r#"
-import { sendBytes } from "test:sdk-futures/host";
+import { sendBytes, sendOutcome } from "test:sdk-futures/host";
 export async function bare(): Promise<number> {
   try {
     sendBytes(Promise.resolve("ok"));
+    sendOutcome(Promise.resolve({ok:true,value:null}));
+    sendOutcome(Promise.resolve({ok:true,value:true}));
+    const row: { ok: boolean, value?: boolean | null, error?: string } = {ok:true,value:null,error:"changed"};
+    const shared = Promise.resolve(row);
+    row.ok = false;
+    sendOutcome(Promise.resolve(row));
+    sendOutcome(shared);
+    if ((await shared).ok) return 0;
   } catch {}
   return 42;
 }
@@ -714,6 +723,17 @@ export async function passBody(b: ReadableStream<Uint8Array>): Promise<ReadableS
             Ok(())
         },
     )?;
+    let outcomes = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let output = outcomes.clone();
+    shapes_linker.instance("test:sdk-futures/host")?.func_wrap(
+        "send-outcome",
+        move |mut store, (future,): (FutureReader<std::result::Result<Option<bool>, String>>,)| {
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            future.pipe(&mut store, TakeFuture(Some(tx)))?;
+            output.lock().unwrap().push(rx);
+            Ok(())
+        },
+    )?;
     let mut shapes_store = Store::new(&engine, ());
     let shapes_inst = shapes_linker
         .instantiate_async(&mut shapes_store, &shapes_component)
@@ -731,7 +751,24 @@ export async function passBody(b: ReadableStream<Uint8Array>): Promise<ReadableS
                 .take()
                 .expect("send-bytes called");
             let bytes = bytes_rx.await?;
-            tokio::task::yield_now().await;
+            let mut rows = std::mem::take(&mut *outcomes.lock().unwrap()).into_iter();
+            assert_eq!(rows.next().unwrap().await?, Some(Ok(None)));
+            assert_eq!(rows.next().unwrap().await?, Some(Ok(Some(true))));
+            for _ in 0..2 {
+                assert_eq!(rows.next().unwrap().await?, Some(Err("changed".to_owned())));
+            }
+            assert!(rows.next().is_none());
+            // The pipe reports its payload before Wasmtime dispatches the write acknowledgements.
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                use wasmtime::AsContextMut;
+                while accessor
+                    .with(|mut store| store.as_context_mut().concurrent_state_table_size())
+                    != 0
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
             Ok((val, bytes))
         })
         .await??;

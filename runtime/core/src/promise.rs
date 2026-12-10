@@ -911,6 +911,7 @@ mod tests {
                 perry_future_write_take(host::EVENT_FUTURE_WRITE, 101),
                 writer
             );
+            unsafe { crate::future::perry_future_write_unobserve(writer) };
             perry_future_write_release(writer);
             let handle = unsafe { (*promise.cast::<Promise>()).signal.readable };
             let completion = perry_promise_event(host::EVENT_FUTURE_READ, handle);
