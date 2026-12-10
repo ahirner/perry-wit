@@ -104,6 +104,9 @@ const encoder = new TextEncoder();
 export function handle(request: Request): Response {
   const path = request.pathWithQuery ?? "/";
   if (path === "/fail") throw new Error("handler failed");
+  if (path === "/throw-object") {
+    throw { message: "user object", toString() { return this.message; } };
+  }
   if (path === "/bad-status") {
     return { status: 678, headers: [], body: new Uint8Array(0) };
   }
@@ -129,6 +132,7 @@ export function handle(request: Request): Response {
             request("GET", "/hello?x=1", b"")?,
             request("POST", "/submit", b"body")?,
             request("GET", "/fail", b"")?,
+            request("GET", "/throw-object", b"")?,
             request("GET", "/bad-status", b"")?,
             request("GET", "/bad-header", b"")?,
             request("GET", "http://example.test/absolute", b"")?,
@@ -147,6 +151,10 @@ export function handle(request: Request): Response {
             (
                 500,
                 r#"ErrorCode::InternalError(Some("Error: handler failed"))"#.to_owned(),
+            ),
+            (
+                500,
+                r#"ErrorCode::InternalError(Some("user object"))"#.to_owned()
             ),
             (
                 500,

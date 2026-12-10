@@ -259,11 +259,13 @@ pub(crate) extern "C" fn std_exception_cause(exception: *mut u8) -> Json {
     }
 }
 
-/// The dynamic view of `exception`, or undefined before it has one. Only an error with a view
-/// can hold a getter or an own conversion method, which generated code then calls.
+/// The caught value on which generated string conversion can observe guest hooks: the thrown
+/// value itself, or a native error that has acquired a dynamic view.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_exception_view(exception: *mut u8) -> Json {
-    viewed(exception).unwrap_or(null_mut())
+    reflection::thrown_value(exception)
+        .or_else(|| viewed(exception))
+        .unwrap_or(null_mut())
 }
 
 /// `error.stack`, which a typed read reads from the error's dynamic view.
