@@ -100,10 +100,11 @@ impl<'s> DefinedGuard<'s> {
     }
 }
 
-/// What a narrowing guard compares with a string literal.
+/// The class or tag a narrowing guard tests.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Discriminant {
     TypeOf,
+    InstanceOf,
     Tag,
 }
 
@@ -158,54 +159,24 @@ fn absence_test<'a>(
 /// The `undefined` a destructuring default's test, [Expr::IsUndefinedOrBareNan], compares with.
 static UNDEFINED: Expr = Expr::Undefined;
 
-fn comparisons<'s>(
-    condition: &'s Expr,
-    truth: bool,
-    visit: &mut impl FnMut(CompareOp, &'s Expr, &'s Expr, bool),
-) {
+fn implied_tests<'s>(condition: &'s Expr, truth: bool, visit: &mut impl FnMut(&'s Expr, bool)) {
     match condition {
         Expr::Sequence(parts) => {
             if let Some(last) = parts.last() {
-                comparisons(last, truth, visit);
+                implied_tests(last, truth, visit);
             }
         }
         Expr::Unary {
             op: UnaryOp::Not,
             operand,
-        } => comparisons(operand, !truth, visit),
+        } => implied_tests(operand, !truth, visit),
         Expr::Logical {
             op, left, right, ..
         } if matches!((op, truth), (LogicalOp::And, true) | (LogicalOp::Or, false)) => {
-            comparisons(left, truth, visit);
-            comparisons(right, truth, visit);
+            implied_tests(left, truth, visit);
+            implied_tests(right, truth, visit);
         }
-        Expr::Compare {
-            op, left, right, ..
-        } => visit(*op, left, right, truth),
-        Expr::IsUndefinedOrBareNan(value) => visit(CompareOp::Eq, value, &UNDEFINED, truth),
-        _ => {}
-    }
-}
-
-fn truthy_locals(condition: &Expr, truth: bool, visit: &mut impl FnMut(LocalId)) {
-    match condition {
-        Expr::Sequence(parts) => {
-            if let Some(last) = parts.last() {
-                truthy_locals(last, truth, visit);
-            }
-        }
-        Expr::LocalGet(local) if truth => visit(*local),
-        Expr::Unary {
-            op: UnaryOp::Not,
-            operand,
-        } => truthy_locals(operand, !truth, visit),
-        Expr::Logical {
-            op, left, right, ..
-        } if matches!((op, truth), (LogicalOp::And, true) | (LogicalOp::Or, false)) => {
-            truthy_locals(left, truth, visit);
-            truthy_locals(right, truth, visit);
-        }
-        _ => {}
+        _ => visit(condition, truth),
     }
 }
 
@@ -294,7 +265,33 @@ impl<'s> Guards<'s> {
     /// Record the tag guards and absence exclusions `condition` establishes where it evaluates
     /// to `truth`.
     pub(crate) fn condition(&mut self, condition: &'s Expr, truth: bool) {
-        comparisons(condition, truth, &mut |op, left, right, truth| {
+        implied_tests(condition, truth, &mut |test, truth| {
+            let (op, left, right) = match test {
+                Expr::Compare {
+                    op, left, right, ..
+                } => (*op, left.as_ref(), right.as_ref()),
+                Expr::IsUndefinedOrBareNan(value) => (CompareOp::Eq, value.as_ref(), &UNDEFINED),
+                Expr::InstanceOf {
+                    expr, ty, ty_expr, ..
+                } => {
+                    let (class, binding) =
+                        crate::hir_compat::instance_class(ty, ty_expr.as_deref());
+                    if let Expr::LocalGet(local) = expr.as_ref()
+                        && binding.is_none()
+                    {
+                        self.push(
+                            Path::local(*local),
+                            Fact::Tag(Discriminant::InstanceOf, class, truth),
+                        );
+                    }
+                    return;
+                }
+                Expr::LocalGet(local) if truth => {
+                    self.push(Path::local(*local), Fact::Excludes(Absence::Both));
+                    return;
+                }
+                _ => return,
+            };
             match op {
                 CompareOp::Eq => self.equality(left, right, truth),
                 CompareOp::Ne => self.equality(left, right, !truth),
@@ -306,9 +303,6 @@ impl<'s> Guards<'s> {
             {
                 self.push(Path::local(*local), Fact::Excludes(absence));
             }
-        });
-        truthy_locals(condition, truth, &mut |local| {
-            self.push(Path::local(local), Fact::Excludes(Absence::Both));
         });
     }
 

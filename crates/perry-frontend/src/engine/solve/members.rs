@@ -1,6 +1,6 @@
 //! Property access, class fields, object spreads, collections, and function comparisons.
 use super::*;
-use crate::engine::types::LocalStorage;
+use crate::{engine::types::LocalStorage, narrowing::Discriminant};
 
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_children(
@@ -112,8 +112,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(ex) = s.guards.excluded(&path) {
                 ty = self.types.exclude_absences(ty, ex);
             }
-            let tags = s.guards.tags(&path, crate::narrowing::Discriminant::TypeOf);
+            let tags = s.guards.tags(&path, Discriminant::TypeOf);
             ty = self.types.typeof_narrowed(self.ctx, ty, tags);
+            let classes = s.guards.tags(&path, Discriminant::InstanceOf);
+            ty = self.narrow_instance_test(s.inst, ty, classes);
             if let Some(expr) = read
                 && stored != ty
             {
@@ -587,7 +589,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         path: &crate::narrowing::Path<'h>,
         receiver: Ty,
     ) -> Option<Ty> {
-        let guards = s.guards.tags(path, crate::narrowing::Discriminant::Tag);
+        let guards = s.guards.tags(path, Discriminant::Tag);
         guards.clone().next()?;
         let shape = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
             .structure(receiver)?;
@@ -620,14 +622,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         property: &str,
         class: Option<ClassInstId>,
     ) -> Result<Option<Ty>> {
-        let reflective_class = class.is_some_and(|id| {
-            self.class_insts[id].prototype.is_some()
-                || self
-                    .index
-                    .class(self.class_insts[id].class)
-                    .identity_template()
-                    .is_some_and(|tid| self.is_dynamic(tid, inst))
-        });
+        let reflective_class = class.is_some_and(|id| self.reflective_instance(inst, id));
         if stripped == Ty::OPEN || self.boxed_members(stripped) || reflective_class {
             self.record_site(inst, site, SiteResolution::DynamicMember(None));
         }

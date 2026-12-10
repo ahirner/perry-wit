@@ -140,6 +140,23 @@ impl<'s> FunctionBuilder<'s, '_> {
             let prototype = self.json_get(ctx, class, "prototype");
             return Ok(self.intrinsic(ctx, Intrinsic::JsonHasPrototype, vec![value, prototype]));
         }
+        if self.is_optional(ctx, value) {
+            let absent = self.is_nullish(ctx, value)?;
+            return self.choose(
+                ctx,
+                absent.get_type(ctx),
+                absent,
+                |b, ctx| Ok(b.boolean(ctx, false)),
+                |b, ctx| {
+                    let value = b.defined(ctx, value)?;
+                    b.instance_of_class(ctx, value, ty)
+                },
+            );
+        }
+        self.instance_of_class(ctx, value, ty)
+    }
+
+    fn instance_of_class(&mut self, ctx: &mut Context, value: Value, ty: &str) -> Result<Value> {
         let classes = &self.shapes.specialization.bodies.classes;
         // A caught value holds what was thrown, such as an instance of a subclass of `Error`,
         // which its dynamic value shows.
@@ -198,15 +215,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             bail_unsupported!("instanceof {ty} is not supported yet");
         };
-        // A primitive, `null` or `undefined` is an instance of no error class.
-        if self.is_optional(ctx, value)
-            && matches!(
-                Kind::of(ctx, present_type(ctx, value.get_type(ctx))),
-                Some(Kind::Number | Kind::String | Kind::Boolean | Kind::BigInt)
-            )
-        {
-            return Ok(self.boolean(ctx, false));
-        }
         Ok(match kind(ctx, value)? {
             Kind::Json => {
                 let bits = self.i32(ctx, statuses.0.into());

@@ -210,6 +210,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(())
     }
 
+    pub(super) fn reflective_instance(&mut self, reader: InstanceId, id: ClassInstId) -> bool {
+        self.class_insts[id].prototype.is_some()
+            || self
+                .index
+                .class(self.class_insts[id].class)
+                .identity_template()
+                .is_some_and(|tid| self.is_dynamic(tid, reader))
+    }
+
     pub(super) fn instance_type(&mut self, reader: InstanceId, class: ClassInstId) -> Ty {
         if self
             .index

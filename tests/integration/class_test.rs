@@ -51,6 +51,45 @@ export function run(): number {
 }
 
 #[test]
+fn optional_instance_checks_preserve_values_and_exceptions() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+class Box { value = 7; }
+class Other { value = 13; }
+function read(value) {
+    if (value instanceof Box) return value.value;
+    if (value instanceof Other) return value.value + 10;
+    return value === null ? -2 : value === undefined ? -1 : -3;
+}
+function classify(values, index: number) { return read(values[index]); }
+export function boxes(index: number) { return classify([new Box(), null, undefined], index); }
+export function others(index: number) { return classify([new Other()], index); }
+export function record(index: number) { return classify([{ value: 19 }], index); }
+function testError(value) { return value instanceof TypeError ? 2 : value instanceof Error ? 1 : 0; }
+export function errors(index: number) { return testError([new RangeError("range")][index]); }
+function fail(): Box { throw new RangeError("operand"); }
+export function throwing() {
+    try { return fail() instanceof Other ? 1 : 0; }
+    catch (error) { return error instanceof RangeError ? 2 : -1; }
+}
+"#,
+        &[
+            ("boxes", &[0.0], 7.0),
+            ("boxes", &[1.0], -2.0),
+            ("boxes", &[2.0], -1.0),
+            ("boxes", &[3.0], -1.0),
+            ("others", &[0.0], 23.0),
+            ("others", &[1.0], -1.0),
+            ("record", &[0.0], -3.0),
+            ("record", &[1.0], -1.0),
+            ("errors", &[0.0], 1.0),
+            ("errors", &[1.0], 0.0),
+            ("throwing", &[], 2.0),
+        ],
+    )
+}
+
+#[test]
 fn constructor_assignment_types_private_fields() -> anyhow::Result<()> {
     assert_numbers(
         "class Counter { #value; constructor(n) { this.#value=n; } next() { this.#value+=1; return this.#value; } }
