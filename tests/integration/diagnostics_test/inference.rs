@@ -142,6 +142,18 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
         async_mixed.rfind("f()").unwrap(),
         "{err}"
     );
+    let array_callback = "function first(f:(n:number)=>number[][]) {return f(3)[0][0];}";
+    let source = format!(
+        "{array_callback} export function run() {{return first(n => [n].map(x => [x].map(y => y + 3)));}}"
+    );
+    let mut program = crate::core_program::Program::new(&source);
+    assert_eq!(program.call("run", &[]).0[0].unwrap_f64(), 6.0);
+    let source = format!(
+        "{array_callback} export function run() {{return first(n => n > 0 ? [[n]] : [n].map(x => [String(x)]));}}"
+    );
+    let err = perry_wit::compile_core(&source, "wrong-result.ts").unwrap_err();
+    assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
+    assert!(err.primary().message().contains("callback result"), "{err}");
     let source = "function use(f:(n:number)=>number):number {return 1;} export function run():number {return use(2);}";
     let err = perry_wit::compile_core(source, "wrong.ts").unwrap_err();
     assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");

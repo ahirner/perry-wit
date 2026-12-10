@@ -2,6 +2,25 @@
 use crate::node_oracle::assert_numbers;
 
 #[test]
+fn typed_record_fields_constrain_empty_arrays_through_aliases() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+interface Field { value: number; }
+interface Row { data: { fields: Field[] }; }
+function set(row: Row, value: number) { row.data.fields.push({value}); }
+export function run(value: number) {
+    const row = {data: {fields: []}};
+    const rows: Row[] = [];
+    rows.push(row);
+    set(rows[0], value);
+    return row.data.fields[0].value;
+}
+"#,
+        &[("run", &[19.0], 19.0)],
+    )
+}
+
+#[test]
 fn iterator_prototypes_preserve_their_receiver_brand() -> anyhow::Result<()> {
     assert_numbers(
         r#"

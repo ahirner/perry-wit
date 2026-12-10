@@ -792,14 +792,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         id
     }
 
-    fn verify_contracts(&mut self) -> Result<()> {
+    fn verify_contracts(&self) -> Result<()> {
         for contract in &self.result_contracts {
             let inst = &self.instances[contract.inst];
-            let raw_actual = self.facts[inst.return_loc];
-            let actual = self
+            let actual = self.facts[inst.return_loc];
+            if !self
                 .types
-                .promise_argument(raw_actual, |loc| self.facts[loc]);
-            if !self.types.accepts(contract.expected, actual) {
+                .accepts_with_storage(contract.expected, actual, |loc| {
+                    Some(self.facts.resolve(loc).1)
+                })
+            {
                 return Err(self.hir.locations.annotate_call(
                     diag!(
                         codes::TYPE_MISMATCH,

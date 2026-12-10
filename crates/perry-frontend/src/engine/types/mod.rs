@@ -889,22 +889,6 @@ impl TypeTable {
         }
     }
 
-    pub(crate) fn accepts(&self, expected: Ty, actual: Ty) -> bool {
-        if expected == actual || actual == Ty::NEVER || expected == Ty::DYNAMIC {
-            return true;
-        }
-        if let TyKind::Union(s) = self.kind(actual) {
-            return self.ty_slice(s).iter().all(|&m| self.accepts(expected, m));
-        }
-        if let TyKind::Union(s) = self.kind(expected) {
-            return self.ty_slice(s).iter().any(|&m| self.accepts(m, actual));
-        }
-        matches!(
-            (self.kind(expected), self.kind(actual)),
-            (TyKind::Number, TyKind::Int32) | (TyKind::String, TyKind::Literal(_))
-        )
-    }
-
     fn has_nested_unresolved_walk(&self, ty: Ty, nested: bool, seen: &mut [BitSet; 2]) -> bool {
         if !seen[usize::from(nested)].insert(ty.index()) {
             return false;

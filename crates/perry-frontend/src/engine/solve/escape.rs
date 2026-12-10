@@ -348,8 +348,40 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// A mutable alias may write any element admitted by its declared type.
+    /// A mutable alias may write any element admitted by its declared type, including through
+    /// the fields of a record.
     pub(super) fn constrain_array_element(&mut self, source: Ty, destination: Ty) -> Option<Ty> {
+        if source != destination
+            && let Some(fields) = self.types.closed_record(source)
+        {
+            let target = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                .record(destination, 0)?;
+            if fields != target {
+                let constraints: Vec<_> = self
+                    .types
+                    .object_slice(fields)
+                    .iter()
+                    .filter_map(|field| {
+                        if !matches!(
+                            self.types.kind(field.ty),
+                            TyKind::Cell { .. } | TyKind::Object { .. }
+                        ) {
+                            return None;
+                        }
+                        let to = self
+                            .types
+                            .object_slice(target)
+                            .iter()
+                            .find(|to| field.name == to.name)?;
+                        Some((field.ty, to.ty))
+                    })
+                    .collect();
+                for (from, to) in constraints {
+                    self.constrain_array_element(from, to);
+                }
+            }
+            return None;
+        }
         let TyKind::Cell { loc, kind } = self.types.kind(source) else {
             return None;
         };
