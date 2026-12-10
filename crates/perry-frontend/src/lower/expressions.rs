@@ -670,12 +670,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Expr::Array(items, _) => self.array_literal(ctx, items, expected)?,
             Expr::ArraySpread(items) => self.array_spread(ctx, items, expected)?,
-            Expr::ArrayFrom(iterable, _) => self.array_from(ctx, iterable, None, None, expected)?,
-            Expr::ArrayFromMapped {
-                iterable,
-                map_fn,
-                this_arg,
-            } => self.array_from(ctx, iterable, Some(map_fn), this_arg.as_deref(), expected)?,
             Expr::Object(fields) => {
                 let pairs: Vec<(&str, &'s Expr)> =
                     fields.iter().map(|(k, v)| (k.as_str(), v)).collect();

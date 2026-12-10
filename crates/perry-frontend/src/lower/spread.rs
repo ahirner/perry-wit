@@ -1,6 +1,6 @@
 //! Spreading arrays, strings and iterables into literals and calls.
 use super::*;
-use crate::lower::control_flow::{ArrayOutput, Holes};
+use crate::lower::control_flow::ArrayOutput;
 use perry_mir::StringType;
 
 impl<'s> FunctionBuilder<'s, '_> {
@@ -64,7 +64,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             });
         }
         let val = self.admit_holes(ctx, val, element)?;
-        self.without_holes(ctx, val, Holes::Dense, false)
+        self.dense_spread(ctx, val)
     }
 
     /// `value` as an array of `element`: an array whose element cannot widen to it is copied,

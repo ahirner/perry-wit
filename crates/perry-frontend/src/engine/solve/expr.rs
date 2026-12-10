@@ -657,7 +657,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::StructuredClone { value, .. } => self.eval_expr(s, value),
             Expr::Array(elements, _) => self.eval_array_literal(s, expr, elements),
             Expr::ArraySpread(items) => self.eval_array_spread(s, expr, items),
-            Expr::ArrayFrom(source, _) => self.eval_array_from(s, expr, source),
             Expr::Object(fields) => {
                 self.eval_object_fields(s, fields.iter().map(|(n, v)| (n.as_str(), v)))
             }

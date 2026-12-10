@@ -1,33 +1,28 @@
 use super::*;
 
 impl<'s> FunctionBuilder<'s, '_> {
-    /// `array` without holes, of the same type: [Holes::Skip] drops them and [Holes::Dense]
-    /// reads them through [Self::hole_as_element]. A dense `array` is returned itself unless
-    /// `copy` is set.
-    pub(crate) fn without_holes(
-        &mut self,
-        ctx: &mut Context,
-        array: Value,
-        holes: Holes,
-        copy: bool,
-    ) -> Result<Value> {
-        let dense = |b: &mut Self, ctx: &mut Context| {
-            Ok(if copy {
-                b.emit_value(ConcatOp::from_sources(ctx, vec![array]), ctx)
-            } else {
-                array
-            })
-        };
+    /// Materialize holes as `undefined` when spreading a sparse array.
+    pub(crate) fn dense_spread(&mut self, ctx: &mut Context, array: Value) -> Result<Value> {
         if !self.shapes.specialization.sparse_arrays {
-            return dense(self, ctx);
+            return Ok(array);
         }
         let element = self.array_element(ctx, array)?;
         let is_dense = self.emit_value(perry_mir::ArrayIsDenseOp::new(ctx, array), ctx);
-        self.choose(ctx, array.get_type(ctx), is_dense, dense, |b, ctx| {
-            b.collect_items(ctx, Input::Array(array, holes), |b, ctx, item, _, _| {
-                Ok(ArrayOutput::Item(b.hole_as_element(ctx, item, element)?))
-            })
-        })
+        self.choose(
+            ctx,
+            array.get_type(ctx),
+            is_dense,
+            |_, _| Ok(array),
+            |b, ctx| {
+                b.collect_items(
+                    ctx,
+                    Input::Array(array, Holes::Dense),
+                    |b, ctx, item, _, _| {
+                        Ok(ArrayOutput::Item(b.hole_as_element(ctx, item, element)?))
+                    },
+                )
+            },
+        )
     }
 
     /// View `array` with `undefined` elements when the `expected` element admits them, so its

@@ -10,6 +10,7 @@ use perry_wit_diagnostics::Result;
 pub(crate) enum Arguments<'s> {
     Plain(&'s [Expr]),
     Pair(&'s Expr, &'s Expr),
+    Triple(&'s Expr, &'s Expr, &'s Expr),
     Spread(&'s [perry_hir::CallArg]),
     OneSpread(&'s Expr),
 }
@@ -32,7 +33,9 @@ impl<'s> Arguments<'s> {
                 (Some(receiver), Self::Spread(rest))
             }
             Self::Plain([]) | Self::Spread([]) => (None, Self::Plain(&[])),
-            Self::Pair(_, _) | Self::Spread(_) | Self::OneSpread(_) => return None,
+            Self::Pair(..) | Self::Triple(..) | Self::Spread(_) | Self::OneSpread(_) => {
+                return None;
+            }
         };
         Some((
             receiver,
@@ -152,6 +155,25 @@ impl<'s> SourceCall<'s> {
                 &[][..],
                 *byte_offset,
             ),
+            Expr::ArrayFrom(items, _) => (
+                Callee::Builtin("arrayFromItems"),
+                Arguments::Plain(std::slice::from_ref(items)),
+                &[][..],
+                0,
+            ),
+            Expr::ArrayFromMapped {
+                iterable,
+                map_fn,
+                this_arg,
+            } => (
+                Callee::Builtin("arrayFromItems"),
+                match this_arg.as_deref() {
+                    Some(receiver) => Arguments::Triple(iterable, map_fn, receiver),
+                    None => Arguments::Pair(iterable, map_fn),
+                },
+                &[][..],
+                0,
+            ),
             Expr::ObjectKeys(object) if !matches!(&**object, Expr::ProcessEnv) => (
                 Callee::Builtin("keys"),
                 Arguments::Plain(std::slice::from_ref(object)),
@@ -210,6 +232,11 @@ impl<'s> Iterator for Arguments<'s> {
                 perry_hir::CallArg::Expr(expr) => (expr, false),
                 perry_hir::CallArg::Spread(expr) => (expr, true),
             }),
+            Self::Triple(first, second, third) => {
+                let item = *first;
+                *self = Self::Pair(second, third);
+                Some((item, false))
+            }
             Self::Pair(first, second) => {
                 let item = *first;
                 *self = Self::Plain(std::slice::from_ref(*second));

@@ -497,6 +497,7 @@ pub(crate) fn script_member(homes: &[Home], key: BuiltinKey) -> Option<&'static 
 /// call keeps its native lowering.
 pub(crate) fn static_function(class: &str, name: &str) -> Option<&'static str> {
     match (class, name) {
+        ("Array", "from") => return Some("arrayFromItems"),
         ("Uint8Array", "from") => return Some("bytesFrom"),
         ("Uint8Array", "of") => return Some("bytesOfItems"),
         ("Object", "groupBy") => return script_member(Home::statics(class), Name(name)),

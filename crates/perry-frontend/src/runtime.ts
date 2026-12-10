@@ -638,16 +638,31 @@ function defined(result: any, state: any, map: unknown, self: unknown): unknown 
   return result;
 }
 
+/** Array.from with the ordinary Array constructor. Native iterables keep their element type. */
+export function arrayFromItems(items, map, self) {
+  checkFrom(map);
+  if (instanceOf(items, "Array") || typeof items === "string" || instanceOf(items, "Uint8Array") ||
+      instanceOf(items, "Set") || instanceOf(items, "Map") || instanceOf(items, "NativeCursor")) {
+    if (typeof map === "undefined") { return [...items]; }
+    const result = [];
+    for (const value of items) {
+      result.push(Reflect.apply(map, self, [value, result.length]));
+    }
+    return result;
+  }
+  return collect(openIterator(items, true), map, self, undefined);
+}
+
 /**
  * Array.from of `items` on `receiver`, which `constructor` tells is a constructor. Another
  * constructor than Array makes the result before the values are read: with no argument for an
  * iterable, with the length for an array-like.
  */
 export function arrayFrom(receiver: unknown, constructor: unknown, items: unknown, map: unknown, self: unknown): unknown {
-  checkFrom(map);
   if (!constructor || receiver === Array) {
-    return collect(openIterator(items, true), map, self, undefined);
+    return arrayFromItems(items, map, self);
   }
+  checkFrom(map);
   const method: any = items[Symbol.iterator];
   if (method === undefined || method === null) {
     const state = arrayLikeState(items);

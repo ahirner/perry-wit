@@ -6,4 +6,3 @@ use perry_mir::ArrayAtOp;
 mod callback;
 mod index;
 mod loops;
-mod transform;

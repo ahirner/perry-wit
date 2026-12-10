@@ -112,56 +112,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Some(map));
         }
 
-        if let Expr::ArrayFromMapped {
-            iterable,
-            map_fn,
-            this_arg,
-        } = expr
-        {
-            let src = self.eval_expr(s, iterable)?;
-            if src == Ty::BOTTOM {
-                return Ok(Some(Ty::BOTTOM));
-            }
-            if let Some(this) = this_arg {
-                self.eval_expr(s, this)?;
-            }
-            let len_name = self.types.intern_name("length");
-            let src_def = self.types.strip_nullish(src).0;
-            let is_array_like = match self.types.kind(src_def) {
-                TyKind::Object { props, .. } => self
-                    .types
-                    .object_slice(props)
-                    .iter()
-                    .any(|p| p.name == len_name),
-                _ => {
-                    matches!(iterable.as_ref(), Expr::Object(p) if p.iter().any(|(k, _)| k == "length"))
-                }
-            };
-            let elem = if is_array_like {
-                let needs_hook = self.object_props_of(src).is_none_or(|props| {
-                    props
-                        .iter()
-                        .find(|p| self.types.name_str(p.name) == "length")
-                        .is_none_or(|p| self.may_invoke_to_primitive(p.ty))
-                });
-                if needs_hook {
-                    self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
-                }
-                Ty::VOID
-            } else {
-                self.iterated_element_of(s.inst, src)?.unwrap_or(Ty::OPEN)
-            };
-            if elem == Ty::BOTTOM {
-                return Ok(Some(Ty::BOTTOM));
-            }
-            let result =
-                self.contextual_callback(s, expr, map_fn, &Pair(Ty::NUMBER, elem).indexed_args())?;
-            return Ok(result.map(|ty| match ty {
-                Ty::BOTTOM => Ty::BOTTOM,
-                ty if self.types.is_open(ty) => Ty::OPEN,
-                ty => self.types.array(ty),
-            }));
-        }
         Ok(None)
     }
 

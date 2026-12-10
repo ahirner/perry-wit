@@ -145,44 +145,4 @@ impl<'h> Solver<'h, '_> {
         self.record_site(s.inst, expr, SiteResolution::TypedArray(array));
         Ok(array)
     }
-
-    pub(super) fn eval_array_from(
-        &mut self,
-        s: &mut EvalState<'h>,
-        expr: &'h Expr,
-        source: &'h Expr,
-    ) -> Result<Ty> {
-        let input = self.eval_expr(s, source)?;
-        let src = self.resolve_cell_read(s.inst, input);
-        if src == Ty::BOTTOM {
-            return Ok(Ty::BOTTOM);
-        }
-        let src_def = self.types.strip_nullish(src).0;
-        let is_array_like = self.object_props_of(src_def).is_some_and(|props| {
-            props
-                .iter()
-                .any(|p| self.types.name_str(p.name) == "length")
-        }) || matches!(source, Expr::Object(p) if p.iter().any(|(k, _)| k == "length"));
-        if is_array_like {
-            let needs_hook = self.object_props_of(src_def).is_none_or(|props| {
-                props
-                    .iter()
-                    .find(|p| self.types.name_str(p.name) == "length")
-                    .is_none_or(|p| self.may_invoke_to_primitive(p.ty))
-            });
-            if needs_hook {
-                self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
-            }
-            return Ok(self.types.array(Ty::OPEN));
-        }
-        Ok(match self.iterated_element_of(s.inst, src)? {
-            Some(element) if self.types.has_func(element) => {
-                let array = self.array_storage(s.inst, expr, element)?;
-                self.share_element_layouts(&[array, input]);
-                array
-            }
-            Some(element) => self.types.array(element),
-            None => Ty::OPEN,
-        })
-    }
 }
