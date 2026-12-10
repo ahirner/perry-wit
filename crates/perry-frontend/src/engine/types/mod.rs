@@ -992,6 +992,11 @@ impl TypeTable {
             {
                 *slot = actual;
             }
+            (pattern, TyKind::Dynamic) => {
+                for child in self.children(pattern) {
+                    self.unify(child, Ty::DYNAMIC, type_params, bindings);
+                }
+            }
             (TyKind::Union(members), _) => {
                 // TypeScript infers the one type parameter of a union pattern from the
                 // alternatives its other members leave, as `T` from `number` in `T | undefined`.
