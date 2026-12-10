@@ -95,16 +95,13 @@ impl Shapes<'_, Preparing<'_>> {
                     codes::UNSUPPORTED_TYPE,
                     "finite value unions require plain record alternatives"
                 );
-                let tag = perry_mir::value_tag(ctx, ty).ok_or_else(|| Diagnostic::new(
-                    codes::UNSUPPORTED_TYPE,
-                    "finite value unions support numbers, bigints, strings, booleans, and one object alternative (a plain record or Uint8Array)",
-                ))?;
+                let Some(tag) = perry_mir::value_tag(ctx, ty) else {
+                    return Ok(perry_mir::JsonType::get(ctx).into());
+                };
                 if let Some((_, payload)) = cases.iter().find(|(name, _)| name == tag) {
-                    ensure_diag!(
-                        *payload == Some(ty),
-                        codes::UNSUPPORTED_TYPE,
-                        "finite value unions require one shape per JavaScript type"
-                    );
+                    if *payload != Some(ty) {
+                        return Ok(perry_mir::JsonType::get(ctx).into());
+                    }
                 } else {
                     cases.push((tag.to_owned(), Some(ty)));
                 }
