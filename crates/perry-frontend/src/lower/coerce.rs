@@ -98,18 +98,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             _ if value.get_type(ctx).deref(ctx).is::<JsonType>() => value,
             _ => return Ok(value),
         };
-        if self
-            .runtime_target(crate::engine::solve::Runtime::ToPrimitive)
-            .is_none()
-        {
+        let Some(target) = self.runtime_target(crate::engine::solve::Runtime::ToPrimitive) else {
             return Ok(value);
-        }
+        };
         let hint = self.string(ctx, hint);
-        let primitive = self.runtime_call(
-            ctx,
-            crate::engine::solve::Runtime::ToPrimitive,
-            &[value, hint],
-        )?;
+        let primitive = self.invoke_runtime(ctx, target, (&[value, hint]).into())?;
         Ok(primitive.unwrap_or(value))
     }
 

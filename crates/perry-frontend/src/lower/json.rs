@@ -1,8 +1,9 @@
 //! Explicit, checked JSON schema conversion into ordinary native aggregates.
 use super::*;
-use crate::engine::solve::Runtime;
+use crate::engine::solve::{GeneratedCall, Runtime};
 use perry_hir::ir::ObjectPart;
 use perry_mir::JsonSchema;
+use std::borrow::Cow;
 
 /// Fails for a value of `ty` that holds a Temporal value, which has no dynamic form: no
 /// prototype reaches its methods, and `JSON.stringify` cannot call its `toJSON`.
@@ -32,10 +33,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.emit_value(JsonStringifyOp::new(ctx, value), ctx))
     }
 
-    pub(super) fn runtime_target(
-        &self,
-        function: Runtime,
-    ) -> Option<crate::engine::solve::GeneratedCall> {
+    pub(super) fn runtime_target(&self, function: Runtime) -> Option<GeneratedCall> {
         if self.runtime {
             return None;
         }
@@ -47,22 +45,28 @@ impl<'s> FunctionBuilder<'s, '_> {
         )
     }
 
-    pub(super) fn runtime_call(
+    pub(super) fn runtime_call<'a>(
         &mut self,
         ctx: &mut Context,
         function: Runtime,
-        arguments: &[Value],
+        arguments: impl Into<Cow<'a, [Value]>>,
     ) -> Result<Option<Value>> {
         let Some(target) = self.runtime_target(function) else {
             return Ok(None);
         };
+        self.invoke_runtime(ctx, target, arguments.into())
+    }
+
+    pub(super) fn invoke_runtime(
+        &mut self,
+        ctx: &mut Context,
+        target: GeneratedCall,
+        mut arguments: Cow<'_, [Value]>,
+    ) -> Result<Option<Value>> {
         if let Some(hooks) = target.hooks {
-            let mut values = arguments.to_vec();
-            values.push(self.boolean(ctx, hooks));
-            self.call_instance(ctx, target.target, &values)
-        } else {
-            self.call_instance(ctx, target.target, arguments)
+            arguments.to_mut().push(self.boolean(ctx, hooks));
         }
+        self.call_instance(ctx, target.target, &arguments)
     }
 
     /// Intrinsic `op` of `values`, or the runtime function that runs it where it can call
@@ -93,7 +97,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         if self.runtime {
             return Ok(self.intrinsic(ctx, op, values));
         }
-        self.runtime_call(ctx, function, &values)?
+        self.runtime_call(ctx, function, values)?
             .ok_or_else(|| internal!("missing runtime target for {op:?}"))
     }
 
@@ -176,14 +180,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.intrinsic_void(ctx, op, vec![receiver, index, value]);
             return Ok(None);
         }
-        if let Some(function) = Runtime::implementation(op)
-            && self.runtime_target(function).is_some()
-        {
-            let values = args
-                .iter()
-                .map(|arg| self.expression(ctx, arg))
-                .collect::<Result<Vec<_>>>()?;
-            return self.runtime_call(ctx, function, &values);
+        if let Some(target) = Runtime::implementation(op).and_then(|f| self.runtime_target(f)) {
+            let mut values = Vec::with_capacity(args.len() + usize::from(target.hooks.is_some()));
+            for arg in args {
+                values.push(self.expression(ctx, arg)?);
+            }
+            return self.invoke_runtime(ctx, target, values.into());
         }
         let mut values = Vec::with_capacity(args.len());
         for (index, arg) in args.iter().enumerate() {
