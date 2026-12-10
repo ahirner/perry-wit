@@ -355,6 +355,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.value_union_member(ctx, value, property);
         }
         Ok(match (kind(ctx, value)?, property) {
+            (Kind::Json, field) => self.named_property(ctx, value, field)?,
             (Kind::Url, field) => self.url_field(ctx, value, field)?,
             (Kind::String, "length") => self.string_length(ctx, value),
             (Kind::Array, field) if let Some((k_ty, v_ty, _)) = dict_entry_types(ctx, ty) => {

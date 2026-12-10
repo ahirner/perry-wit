@@ -1,6 +1,24 @@
 use crate::node_oracle::assert_numbers;
 
 #[test]
+fn structural_union_keeps_discriminant_and_payload() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+type Token = { kind: 'word', text: string } | { kind: 'end', offset: number };
+function scan(n: number): Token {
+    if (n === 0) return { kind: 'word', text: 'a' };
+    return { kind: 'end', offset: n };
+}
+export function run(n: number) {
+    const token = scan(n);
+    return token.kind === 'word' ? token.text.length : token.offset;
+}
+"#,
+        &[("run", &[0.0], 1.0), ("run", &[5.0], 5.0)],
+    )
+}
+
+#[test]
 fn same_value_evaluates_once_and_preserves_optional_numbers() -> anyhow::Result<()> {
     let source = r#"
 let calls = 0;

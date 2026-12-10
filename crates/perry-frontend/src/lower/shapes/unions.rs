@@ -148,93 +148,60 @@ impl Shapes<'_, Preparing<'_>> {
                     })
             })
             .collect::<Result<Vec<_>>>()?;
-        if !records.is_empty()
-            && records.iter().all(|&props| {
-                self.runtime_properties(props)
-                    .any(|(name, ty)| name == perry_mir::RESULT_TAG && ty == Ty::BOOLEAN)
-            })
-        {
-            return self.result(ctx, &records, visiting);
+        if let Some(payloads) = self.result_payloads(&records) {
+            let record = self.types.source.result_record(payloads);
+            return Ok(self.project_type(ctx, record, visiting)?.carrier);
         }
         let mut cases = indexmap::IndexMap::with_capacity(records.len());
         for props in records {
-            let (tag, payload) = self.variant_case(props)?;
-            ensure_diag!(
-                cases.insert(tag, payload).is_none(),
-                codes::TYPE_MISMATCH,
-                "variant tags must be distinct"
-            );
+            let Some((tag, payload)) = self.variant_case(props) else {
+                return Ok(perry_mir::JsonType::get(ctx).into());
+            };
+            if cases.insert(tag, payload).is_some() {
+                return Ok(perry_mir::JsonType::get(ctx).into());
+            }
         }
         self.variant_layout(ctx, cases, visiting)
     }
 
-    /// Build the record representation for an SDK `Result`, keeping disjoint payload slots that admit `undefined` when inactive.
-    fn result(
-        &mut self,
-        ctx: &Context,
-        alternatives: &[PropertiesId],
-        visiting: &mut Vec<LocId>,
-    ) -> Result<TypeHandle> {
-        ensure_diag!(
-            alternatives.len() == 2
-                || matches!(alternatives, [props] if self.runtime_properties(*props).count() == 1),
-            codes::UNSUPPORTED_TYPE,
-            "a tagged result needs exactly two alternatives"
-        );
+    fn result_payloads(&self, alternatives: &[PropertiesId]) -> Option<[Option<Ty>; 2]> {
         use perry_mir::{RESULT_PAYLOADS, RESULT_TAG};
+        if alternatives.len() != 2
+            && !matches!(alternatives, [props] if self.runtime_properties(*props).count() == 1)
+        {
+            return None;
+        }
         let mut payloads = [None; 2];
         for &props in alternatives {
+            let mut tagged = false;
             for (name, ty) in self.runtime_properties(props) {
-                if name == RESULT_TAG {
-                    continue;
-                }
-                let index = RESULT_PAYLOADS
-                    .iter()
-                    .position(|&field| field == name)
-                    .ok_or_else(|| {
-                        diag!(
-                            codes::UNSUPPORTED_TYPE,
-                            "result alternatives only contain ok, value and error"
-                        )
-                    })?;
-                ensure_diag!(
-                    payloads[index].replace(ty).is_none(),
-                    codes::UNSUPPORTED_TYPE,
-                    "result payload {name} appears in both alternatives"
-                );
-            }
-        }
-        let record = self.types.source.result_record(payloads);
-        Ok(self.project_type(ctx, record, visiting)?.carrier)
-    }
-
-    fn variant_case(&self, props: PropertiesId) -> Result<VariantCase> {
-        let mut tag = None;
-        let mut payload = None;
-        let mut extra = false;
-        for (name, ty) in self.runtime_properties(props) {
-            match name {
-                "tag" => {
-                    if let TyKind::Literal(name) = self.types.source.kind(ty) {
-                        tag = Some(name);
+                if name == RESULT_TAG && ty == Ty::BOOLEAN {
+                    tagged = true;
+                } else {
+                    let slot = RESULT_PAYLOADS.iter().position(|&field| field == name)?;
+                    if payloads[slot].replace(ty).is_some() {
+                        return None;
                     }
                 }
-                "val" => payload = Some(ty),
-                _ => extra = true,
+            }
+            if !tagged {
+                return None;
             }
         }
-        let tag = tag.ok_or_else(|| {
-            diag!(
-                codes::UNSUPPORTED_TYPE,
-                "union members need a literal `tag`"
-            )
-        })?;
-        ensure_diag!(
-            !extra,
-            codes::UNSUPPORTED_TYPE,
-            "union members have `tag` and `val` only"
-        );
-        Ok((tag, payload))
+        Some(payloads)
+    }
+
+    fn variant_case(&self, props: PropertiesId) -> Option<VariantCase> {
+        let mut tag = None;
+        let mut payload = None;
+        for (name, ty) in self.runtime_properties(props) {
+            match (name, self.types.source.kind(ty)) {
+                ("tag", TyKind::Literal(name)) => tag = Some(name),
+                ("val", _) => payload = Some(ty),
+                _ => return None,
+            }
+        }
+        Some((tag?, payload))
     }
 
     pub(super) fn variant_layout(
