@@ -477,3 +477,46 @@ fn map_iteration_materializes_only_observable_pairs() -> perry_wit_diagnostics::
     }
     Ok(())
 }
+
+#[test]
+fn disjoint_catches_project_their_own_thrown_payloads() -> perry_wit_diagnostics::Result<()> {
+    use pliron::{builtin::op_interfaces::SymbolOpInterface, operation::Operation};
+    let ctx = &mut Context::new();
+    let source = "
+        export function left() {
+            try { throw { toString() { return 'left'; } }; }
+            catch (reason) { return String(reason); }
+        }
+        export function right() {
+            try { throw { toString() { return 'right'; } }; }
+            catch (reason) { return String(reason); }
+        }";
+    let module = lower_without_foreign(ctx, source, "disjoint-catches.ts")?;
+    let mut origins = std::collections::BTreeSet::new();
+    let functions = perry_mir::functions(module.get_operation(), ctx);
+    for name in ["left", "right"] {
+        let function = functions
+            .iter()
+            .find(|f| f.get_symbol_name(ctx).as_ref() == name)
+            .unwrap();
+        let ops = perry_mir::operations(ctx, function);
+        let producer = ops
+            .iter()
+            .find_map(|&op| Operation::get_op::<perry_mir::TypedExceptionOp>(op, ctx))
+            .unwrap_or_else(|| panic!("{name} needs a typed thrown payload"));
+        let origin = producer.site(ctx).0;
+        let projections: Vec<_> = ops
+            .iter()
+            .filter_map(|&op| Operation::get_op::<perry_mir::ExceptionReceiverOp>(op, ctx))
+            .map(|op| op.site(ctx).0)
+            .collect();
+        assert_eq!(projections, [origin], "{name}");
+        origins.insert(origin);
+    }
+    assert_eq!(
+        origins.len(),
+        2,
+        "independent toString hooks need separate identities"
+    );
+    Ok(())
+}

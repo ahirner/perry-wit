@@ -69,7 +69,10 @@ pub(crate) enum NativeBody {
     Property(perry_mir::Intrinsic),
     /// An export adapter: converts resource handles and the WIT result around a call.
     Export(crate::hir_compat::Target<types::InstanceId>),
-    Settle(perry_mir::SettleKind),
+    Settle {
+        kind: perry_mir::SettleKind,
+        reject_payload: Option<types::Ty>,
+    },
     Helper(solve::HelperSpec),
 }
 
@@ -175,7 +178,7 @@ pub(crate) struct InstancePlans<'s> {
 }
 
 pub(crate) struct Specialization<'s> {
-    pub(crate) deferred_throws: Vec<solve::DeferredThrow>,
+    pub(crate) exception_displays: solve::ExceptionDisplays,
     pub(crate) templates: types::IdxVec<types::TemplateId, boundary::TemplateView<'s>>,
     function_templates: Vec<Option<types::TemplateId>>,
     regions: boundary::Regions,
@@ -196,6 +199,19 @@ pub(crate) struct Specialization<'s> {
 }
 
 impl<'s> Specialization<'s> {
+    pub(crate) fn exception_displays(
+        &self,
+        owner: BodyOwner,
+        site: Option<types::ExprIdx>,
+    ) -> (&[solve::ExceptionDisplay], bool) {
+        match site.and_then(|site| self.instances.decisions.site_at(owner, site).resolution) {
+            Some(solve::SiteResolution::DisplayException { cases, symbol }) => {
+                (&self.exception_displays[cases], symbol)
+            }
+            _ => (&[], true),
+        }
+    }
+
     /// Whether the initializer installs the `length` and `name` of the function objects, for
     /// code that reads them.
     pub(crate) fn installs_function_meta(&self) -> bool {
@@ -292,7 +308,6 @@ pub(crate) fn lower_module<'r>(
     mut source: SourceModule<'_>,
     exports: Vec<crate::hir_compat::SourceWitness<'r>>,
     world: &crate::wit::WorldTypes<'_>,
-    speculation: Option<&std::cell::Cell<bool>>,
 ) -> Result<crate::LoweredProgram<'r>> {
     let mut types = TypeTable::new();
     let decls = crate::shapes::Declarations::new(
@@ -321,7 +336,6 @@ pub(crate) fn lower_module<'r>(
         (&index, location_types),
         &decls,
         &mut types,
-        speculation,
     )?;
     let mut records = perry_mir::RecordLayouts::default();
     let (bodies, mut instances, exports) = instances::build(
@@ -349,7 +363,7 @@ pub(crate) fn lower_module<'r>(
     instances.dispatch_arms = solved.dispatch_arms;
     let capture_free = index.capture_free_templates;
     let specialization = Specialization {
-        deferred_throws: solved.deferred_throws,
+        exception_displays: solved.exception_displays,
         resources: solved.resources,
         freezes_objects: solved.instances.iter_enumerated().any(|(id, inst)| {
             solved.live_instances.contains(id.index()) && index.views[inst.template].freezes_objects

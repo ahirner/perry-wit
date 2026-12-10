@@ -29,7 +29,7 @@ impl TypeTable {
     pub(crate) fn wit_input(&mut self, ctx: &Context, ty: Ty) -> Ty {
         let (present, absent) = self.strip_nullish(ty);
         match self.kind(present) {
-            TyKind::Promise(inner) => {
+            TyKind::Promise(inner, _) => {
                 let inner = self.wit_input(ctx, inner);
                 let promise = self.promise(inner);
                 self.with_absences(promise, absent)
@@ -136,7 +136,16 @@ impl TypeTable {
                     &[bytes],
                 )
             }
-            Contract::Future(item) => self.promise(item.unwrap_or(Ty::VOID)),
+            Contract::Future(item) => {
+                let value = item.unwrap_or(Ty::VOID);
+                if matches!(view, WitView::Reference | WitView::Definition) {
+                    // Lifting a closed Canonical ABI future rejects it with a native Error.
+                    let reason = self.named(ctx, "Error");
+                    self.promise_rejecting(value, reason)
+                } else {
+                    self.promise(value)
+                }
+            }
             Contract::List(item) => self.array(item),
             Contract::Option(item) => self.with_absences(item, crate::Absence::Null),
             Contract::Tuple(items) => self.tuple(&items),

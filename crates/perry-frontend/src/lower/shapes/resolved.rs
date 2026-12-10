@@ -67,7 +67,7 @@ impl Shapes<'_> {
                 .transpose();
         }
         let inner = match self.types.source.kind(ty) {
-            TyKind::Promise(inner) => inner,
+            TyKind::Promise(inner, _) => inner,
             TyKind::Cell {
                 loc,
                 kind: CellKind::Promise,
@@ -132,6 +132,11 @@ impl Shapes<'_, Preparing<'_>> {
             TyKind::Boolean | TyKind::BooleanLiteral(_) => {
                 IntegerType::get(ctx, 1, Signedness::Signless).into()
             }
+            TyKind::BoxedReason => {
+                return Err(perry_wit_diagnostics::Diagnostic::internal(
+                    "an exception reason summary reached a value layout",
+                ));
+            }
             TyKind::ClassConstructor(_) | TyKind::Dynamic => perry_mir::JsonType::get(ctx).into(),
             TyKind::Timer => {
                 if let Some(timer) = self.types.timer {
@@ -188,7 +193,7 @@ impl Shapes<'_, Preparing<'_>> {
                 TypeName::new(ctx, facts.bodies.classes[id].name.to_owned()),
             )?,
             TyKind::Array(elem) => ArrayType::get(ctx, slot(self, elem, visiting)?.carrier).into(),
-            TyKind::Promise(inner) => promise(self, inner, visiting)?,
+            TyKind::Promise(inner, _) => promise(self, inner, visiting)?,
             TyKind::Tuple(span) => {
                 let elements = self.types.source.ty_slice(span).to_vec();
                 let fields = elements
@@ -258,6 +263,7 @@ impl Shapes<'_, Preparing<'_>> {
             {
                 callable
             }
+            TyKind::Caught(_) => perry_mir::ExceptionType::get(ctx).into(),
             TyKind::Generic { base, args } => {
                 let name = base.get(ctx);
                 let declaration = self.decls.declaration(base);

@@ -408,8 +408,8 @@
     "helper_functions": 142,
     "optimization": {
       "cleanup_rounds": 7,
-      "constraint_visits": 1949,
-      "numeric_contexts": 29,
+      "constraint_visits": 1945,
+      "numeric_contexts": 28,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
       "range_widenings": 2,
@@ -426,8 +426,8 @@
     "helper_functions": 159,
     "optimization": {
       "cleanup_rounds": 5,
-      "constraint_visits": 2496,
-      "numeric_contexts": 33,
+      "constraint_visits": 2492,
+      "numeric_contexts": 32,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
       "range_widenings": 2,

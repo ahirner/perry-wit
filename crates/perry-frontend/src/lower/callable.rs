@@ -573,7 +573,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         let two = self.number(ctx, 2.0);
         let throws = self.compare(ctx, CompareKind::Eq, mode, two);
         let returns = self.enter_case(ctx, throws);
-        self.throw_value(ctx, arg)?;
+        let reason = self.rejection_reason(ctx, arg, None)?;
+        self.raise_reason(ctx, reason);
         self.switch_to(returns);
         self.write_resume_cell(ctx, step, one)?;
         let value = self.choose(

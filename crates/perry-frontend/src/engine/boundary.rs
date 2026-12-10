@@ -83,8 +83,7 @@ pub(crate) struct TemplateView<'h> {
     pub(crate) constructible: bool,
     pub(crate) captures_this: bool,
     pub(crate) argc: Option<LocalId>,
-    /// Named fields read from `this`, or `None` if code uses the receiver itself.
-    pub(super) receiver_fields: Option<Vec<&'h str>>,
+    pub(super) uses_this: bool,
     pub(crate) generator_controls: Option<[LocalId; 5]>,
     /// Whether the body makes generator objects: a generator function.
     pub(crate) makes_generators: bool,
@@ -92,14 +91,8 @@ pub(crate) struct TemplateView<'h> {
 }
 
 impl<'h> TemplateView<'h> {
-    pub(super) fn uses_this(&self) -> bool {
-        self.receiver_fields
-            .as_ref()
-            .is_none_or(|fields| !fields.is_empty())
-    }
-
     pub(super) fn takes_receiver(&self) -> bool {
-        !self.captures_this && self.uses_this()
+        !self.captures_this && self.uses_this
     }
 
     /// Whether each evaluation of this generator function expression makes its own function
@@ -174,7 +167,7 @@ impl<'h> TemplateView<'h> {
             constructible: false,
             captures_this: false,
             argc: None,
-            receiver_fields: Some(Vec::new()),
+            uses_this: false,
             generator_controls: None,
             makes_generators: false,
             explicit_return: !matches!(kind, TemplateKind::ModuleInit),
@@ -296,7 +289,6 @@ pub(crate) struct ModuleIndex<'h> {
     pub(super) source_regions: IdxVec<RegionId, SourceRegion>,
     pub(super) type_slots: HashMap<(GenericOwner, crate::shapes::TypeName), usize>,
     external_uses: Vec<(TemplateId, LocalId)>,
-    local_records: HashMap<LocalId, &'h Expr>,
     pub(super) expressions: super::plans::Expressions<'h>,
     pub(crate) views: IdxVec<TemplateId, TemplateView<'h>>,
     builtin_templates_end: usize,
@@ -398,8 +390,6 @@ impl<'h> ModuleIndex<'h> {
             let flags = self.locals.rows[local].flags;
             if flags.implicit_parameter(param)
                 && !flags.contains(LocalFlags::TYPED_USE)
-                && !flags.contains(LocalFlags::CONVERT)
-                && !flags.contains(LocalFlags::RETHROW)
                 && !flags.contains(LocalFlags::CAPTURED)
             {
                 return if flags.contains(LocalFlags::DYNAMIC_USE) {
@@ -427,20 +417,6 @@ impl<'h> ModuleIndex<'h> {
     pub(crate) fn class(&self, id: ClassId) -> &ClassInfo<'h> {
         &self.classes[&id]
     }
-    pub(super) fn private_record_literal(&self, expr: &'h Expr) -> Option<&'h Expr> {
-        match expr {
-            Expr::LocalGet(id) => {
-                let flags = self.locals.rows[self.local_idx(*id)?].flags;
-                self.local_records
-                    .get(id)
-                    .copied()
-                    .filter(|_| !flags.intersects(LocalFlags::OBSERVES_RECORD))
-            }
-            Expr::Object(_) => Some(expr),
-            _ => self.expressions.literal(expr).map(|_| expr),
-        }
-    }
-
     pub(crate) fn is_empty_object_expr(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Object(fields) => fields.is_empty(),

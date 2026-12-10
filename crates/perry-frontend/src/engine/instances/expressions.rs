@@ -74,7 +74,11 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     },
                     _ => {}
                 }
-                if site.erased || site.conversion.is_some() || site.resolution.is_some() {
+                if site.erased
+                    || site.conversion.is_some()
+                    || site.resolution.is_some()
+                    || site.throw_payload.is_some()
+                {
                     rows.push((index, site));
                 }
             }

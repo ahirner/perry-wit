@@ -947,49 +947,72 @@ builtin.module @lossless_check { ^module():
 }
 
 #[test]
-fn thrown_record_and_its_recovered_receiver_share_numeric_storage() -> Result<()> {
-    let ctx = &mut Context::new();
-    let module = parse(
-        ctx,
-        r#"builtin.module @transport {
-      ^module():
-        builtin.func @run: builtin.function <(builtin.fp64) -> (builtin.fp64)> {
-          ^entry(n: builtin.fp64):
-            r = perry.alloc Unassigned (n) : perry.record <Receiver { value: builtin.fp64 }>;
-            held = perry.typed_exception 4 r : perry.exception;
-            projected = perry.exception_receiver 4 held : perry.optional <perry.record <Receiver>,Null>;
-            restored = perry.unwrap projected : perry.record <Receiver>;
-            value = perry.field_get restored."value" : builtin.fp64;
-            perry.return value
-        }
-    }"#,
-    );
-    let run = function(ctx, module, "run");
-    let wide: TypeHandle = IntegerType::get(ctx, 64, Signedness::Unsigned).into();
-    constrain_signature(ctx, &run, vec![wide], vec![wide]);
-    set_exported(ctx, &run);
-    canonicalize(module, ctx)?;
-    let run = function(ctx, module, specialized_implementation(ctx, &run).as_ref());
-    let producer = first::<crate::TypedExceptionOp>(ctx, &run)
-        .deref(ctx)
-        .get_operand(0)
-        .get_type(ctx);
-    let consumer = first::<crate::ExceptionReceiverOp>(ctx, &run)
-        .deref(ctx)
-        .get_result(0)
-        .get_type(ctx);
-    let record = crate::typed::<RecordType>(ctx, producer).expect("record");
-    let (_, field) = record.deref(ctx).field("value").expect("value field");
-    assert!(
-        field.deref(ctx).is::<crate::NumericType>(),
-        "{}",
-        print(ctx, module)
-    );
-    assert_eq!(
-        crate::optional_value(ctx, consumer),
-        Some(producer),
-        "{}",
-        print(ctx, module)
-    );
+fn thrown_aggregates_and_their_recovered_receivers_share_numeric_storage() -> Result<()> {
+    for (receiver, allocation, read) in [
+        (
+            "perry.record <Receiver>",
+            "perry.alloc Unassigned (n) : perry.record <Receiver { value: builtin.fp64 }>",
+            r#"value = perry.field_get restored."value" : builtin.fp64;"#,
+        ),
+        (
+            "perry.array <builtin.fp64>",
+            "perry.array_new Unassigned (n) : perry.array <builtin.fp64>",
+            "zero = builtin.constant <builtin.double 0.0> : builtin.fp64;
+             slot = perry.array_get restored[zero] : perry.optional <builtin.fp64,Undefined>;
+             value = perry.unwrap slot : builtin.fp64;",
+        ),
+    ] {
+        let ctx = &mut Context::new();
+        let module = parse(
+            ctx,
+            &format!(
+                "builtin.module @transport {{
+              ^module():
+                builtin.func @run: builtin.function <(builtin.fp64) -> (builtin.fp64)> {{
+                  ^entry(n: builtin.fp64):
+                    r = {allocation};
+                    held = perry.typed_exception 4 r : perry.exception;
+                    projected = perry.exception_receiver 4 held : perry.optional <{receiver},Null>;
+                    restored = perry.unwrap projected : {receiver};
+                    {read}
+                    perry.return value
+                }}
+            }}"
+            ),
+        );
+        let run = function(ctx, module, "run");
+        let wide: TypeHandle = IntegerType::get(ctx, 64, Signedness::Unsigned).into();
+        constrain_signature(ctx, &run, vec![wide], vec![wide]);
+        set_exported(ctx, &run);
+        canonicalize(module, ctx)?;
+        let run = function(ctx, module, specialized_implementation(ctx, &run).as_ref());
+        let producer = first::<crate::TypedExceptionOp>(ctx, &run)
+            .deref(ctx)
+            .get_operand(0)
+            .get_type(ctx);
+        let consumer = first::<crate::ExceptionReceiverOp>(ctx, &run)
+            .deref(ctx)
+            .get_result(0)
+            .get_type(ctx);
+        let element = if let Some(record) = crate::typed::<RecordType>(ctx, producer) {
+            record.deref(ctx).field("value").expect("value field").1
+        } else {
+            crate::typed::<crate::ArrayType>(ctx, producer)
+                .expect("array")
+                .deref(ctx)
+                .element()
+        };
+        assert!(
+            element.deref(ctx).is::<crate::NumericType>(),
+            "{}",
+            print(ctx, module)
+        );
+        assert_eq!(
+            crate::optional_value(ctx, consumer),
+            Some(producer),
+            "{}",
+            print(ctx, module)
+        );
+    }
     Ok(())
 }

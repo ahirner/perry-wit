@@ -906,9 +906,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                     };
                     self.as_promise_value(ctx, value)
                 } else {
-                    let value = self.expression(ctx, value)?;
+                    let reason = self.throw_operand(ctx, value)?;
                     let settled = expected_settled.unwrap_or_else(|| void_type(ctx));
-                    let reason = self.rejection_reason(ctx, value)?;
                     Ok(self.emit_value(PromiseRejectedOp::new(ctx, reason, settled), ctx))
                 }
             }
@@ -967,7 +966,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 ))
             ) && let Some(([reason], _)) = hir_compat::call_arguments(item)
             {
-                inputs.push(CombinatorInput::Reject(self.expression(ctx, reason)?));
+                inputs.push(CombinatorInput::Reject(self.throw_operand(ctx, reason)?));
             } else {
                 let value = self.expression(ctx, item)?;
                 let ty = value.get_type(ctx);
@@ -1014,7 +1013,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             let value = match input {
                 CombinatorInput::Lowered(value) => value,
                 CombinatorInput::Reject(reason) => {
-                    let reason = self.rejection_reason(ctx, reason)?;
                     self.emit_value(PromiseRejectedOp::new(ctx, reason, settled), ctx)
                 }
             };

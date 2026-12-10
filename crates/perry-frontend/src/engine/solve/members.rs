@@ -50,6 +50,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         object: &'h Expr,
     ) -> Result<Ty> {
         let ty = self.eval_expr(s, object)?;
+        if let Some(reason) = self.caught_reason(ty) {
+            self.plan_exception_display(s, expr, reason)?;
+            // The reflective fallback consumes the exception's boxed view. A typed
+            // projection invokes its own method directly.
+            if self.operand_may_call(s.inst, object, reason, true) {
+                self.reflective_call(s.inst, Runtime::ToPrimitive, Some(&[(object, Ty::DYNAMIC)]))?;
+            }
+            return Ok(Ty::STRING);
+        }
         let receiver = self.types.strip_nullish(ty).0;
         let Some(class) = self.resolve_class_inst(s.inst, receiver, 0)? else {
             // A primitive converts as it is, and a built-in object through its `toString`.
@@ -394,6 +403,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let receiver = self.types.strip_nullish(obj_ty).0;
+        let position = self.index.expressions.tuple_position(index);
+        let indexed = builtins::index_type(self.ctx, self.decls, self.types, obj_ty, position);
         let named_array_key = matches!(self.types.kind(receiver), TyKind::Array(_))
             && self
                 .types
@@ -401,6 +412,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .iter()
                 .any(|&item| self.types.widened(item) == Ty::STRING);
         if named_array_key
+            || indexed.is_none() && !self.may_be_object(receiver)
             || idx_ty == Ty::SYMBOL
             || matches!(index, Expr::WellKnownSymbol(_))
             || receiver == self.types.named(self.ctx, "DataView")
@@ -445,7 +457,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(element);
         }
-        let position = self.index.expressions.tuple_position(index);
         if position.is_none() || !matches!(self.types.kind(receiver), TyKind::Tuple(_)) {
             s.absent_element = Some(site);
         }
@@ -457,14 +468,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.make_dynamic(obj_def);
             return Ok(Ty::DYNAMIC);
         }
-        let result = builtins::index_type(self.ctx, self.decls, self.types, obj_ty, position)
-            .unwrap_or_else(|| {
-                if self.boxed_members(receiver) {
-                    Ty::DYNAMIC
-                } else {
-                    Ty::OPEN
-                }
-            });
+        let result = indexed.unwrap_or_else(|| {
+            if self.boxed_members(receiver) {
+                Ty::DYNAMIC
+            } else {
+                Ty::OPEN
+            }
+        });
         let result = match position {
             Some(_) => result,
             None => self.element_read(s.inst, receiver, result),
@@ -517,7 +527,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let (stripped, _) = self.types.strip_nullish(obj_ty);
         self.check_timer_member(stripped, byte_offset)?;
-        if matches!(property, "payload" | "val") && stripped == self.types.named(self.ctx, "Error")
+        if matches!(property, "payload" | "val")
+            && (self.types.caught_reason(stripped).is_some()
+                || stripped == self.types.named(self.ctx, "Error"))
         {
             return Err(Diagnostic::unsupported(format!(
                 "property {property} is not supported on Error yet"

@@ -3,7 +3,87 @@ use super::*;
 use crate::completion::FALLTHROUGH;
 
 impl<'h, 'a> Solver<'h, 'a> {
+    pub(super) fn callee_throws(&mut self, reader: InstanceId, target: InstanceId) -> Ty {
+        self.read_loc(self.instances[target].throw_loc, reader)
+    }
+
+    fn sync_throws(&mut self, reader: InstanceId, target: InstanceId) -> Ty {
+        if self.index.view(self.instances[target].template).is_async {
+            Ty::BOTTOM
+        } else {
+            self.callee_throws(reader, target)
+        }
+    }
+
+    pub(super) fn call_throws(&mut self, reader: InstanceId, call: CallTarget) -> Ty {
+        match call.callee() {
+            None => self.types.named(self.ctx, "Error"),
+            Some(FunctionTarget::Direct(target) | FunctionTarget::Closure(target)) => {
+                self.sync_throws(reader, target)
+            }
+            Some(FunctionTarget::Boxed(_)) => Ty::BOXED_REASON,
+            Some(FunctionTarget::Dispatcher(helper)) => {
+                let HelperSpec::Dispatcher { arms, .. } = self.helpers[helper].spec else {
+                    unreachable!()
+                };
+                let mut reason = Ty::BOTTOM;
+                for i in 0..self.dispatch_arms[arms].len() {
+                    let target = self.dispatch_arms[arms][i].target;
+                    let arm = self.sync_throws(reader, target);
+                    reason = self.types.join_reasons(reason, arm);
+                }
+                reason
+            }
+        }
+    }
+
+    pub(super) fn caught_reason(&mut self, value: Ty) -> Option<Ty> {
+        if let TyKind::Union(members) = self.types.kind(value) {
+            let mut found = false;
+            let mut joined = Ty::BOTTOM;
+            for i in 0..self.types.ty_slice(members).len() {
+                let ty = self.types.ty_slice(members)[i];
+                let reason = self.types.caught_reason(ty);
+                found |= reason.is_some();
+                joined = self.types.join_reasons(joined, reason.unwrap_or(ty));
+            }
+            return found.then_some(joined);
+        }
+        self.types.caught_reason(value)
+    }
+
+    pub(super) fn write_reason(&mut self, loc: LocId, reason: Ty) {
+        let (root, old) = self.facts.resolve(loc);
+        let reason = self.types.join_reasons(old, reason);
+        if reason == Ty::OPEN {
+            self.observe_exception(reason);
+        }
+        self.facts.set(root, reason);
+    }
+
+    pub(super) fn raise_type(&mut self, reason: Ty) {
+        self.raised = self.types.join_reasons(self.raised, reason);
+        if self.raised == Ty::OPEN {
+            self.observe_exception(self.raised);
+        }
+    }
+
     pub(super) fn evaluate_instance(&mut self, inst_id: InstanceId) -> Result<()> {
+        debug_assert_eq!(self.raised, Ty::BOTTOM);
+        self.evaluate_body(inst_id)?;
+        let reason = std::mem::replace(&mut self.raised, Ty::BOTTOM);
+        self.write_reason(self.instances[inst_id].throw_loc, reason);
+        if self.instances[inst_id].is_witness
+            || self.instances[inst_id].invocation.boxed()
+            || self.instances[inst_id].template == TemplateId::INIT
+        {
+            let escaping = self.facts[self.instances[inst_id].throw_loc];
+            self.observe_exception(escaping);
+        }
+        Ok(())
+    }
+
+    fn evaluate_body(&mut self, inst_id: InstanceId) -> Result<()> {
         self.subscriptions.forget(inst_id);
         let inst = &self.instances[inst_id];
         let is_witness = inst.is_witness;
@@ -16,20 +96,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             inst.args,
         );
         let view = self.index.view(template);
-        if matches!(view.kind, TemplateKind::PromiseReject(_)) {
+        if let TemplateKind::PromiseReject(site) = view.kind {
             let reason = self
                 .types
                 .tuple_slice(args_ty)
                 .first()
                 .copied()
                 .unwrap_or(Ty::VOID);
-            self.escape_thrown(reason);
+            let payload = self.reject_handle(inst_id, inst.identity(), site.index, reason)?;
+            self.instances[inst_id].reject_payload = payload;
             return Ok(());
         }
         if matches!(view.kind, TemplateKind::PromiseResolve(_)) {
             return Ok(());
         }
-        // Generator.throw forwards its boxed argument to the suspended generator.
+        // A generator resumes at its yield with the argument to Generator.throw.
         self.facts.throws_symbol |= view.generator_controls.is_some();
         if let TemplateKind::Builtin(builtin) = view.kind {
             self.subscriptions.read(inst_id, Fact::HasBoxedCall);
@@ -51,6 +132,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut s = EvalState::new(inst_id, receiver);
 
         for (p_idx, param) in view.params.iter().enumerate() {
+            if let Some(local) = self.index.local_idx(param.id)
+                && self.index.locals.rows[local]
+                    .flags
+                    .intersects(LocalFlags::OBSERVES_EXCEPTION)
+                && let Some(&ty) = self.types.tuple_slice(args_ty).get(p_idx)
+                && let Some(reason) = self.caught_reason(ty)
+            {
+                self.observe_exception(reason);
+            }
             if let Some(default_expr) = &param.default {
                 let incoming = self
                     .types
@@ -123,7 +213,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(());
         }
         if let Some(declared) = declared_result {
-            let result = if !s.has_return_value && !falls_through {
+            let result = if let TyKind::Promise(value, _) = self.types.kind(declared)
+                && (view.is_async || s.has_return_value)
+            {
+                let reason = if view.is_async {
+                    self.callee_throws(inst_id, inst_id)
+                } else {
+                    self.promise_reason(inst_id, s.returned)
+                };
+                self.types.promise_rejecting(value, reason)
+            } else if !s.has_return_value && !falls_through {
                 Ty::NEVER
             } else if matches!(self.types.kind(declared), TyKind::Array(_))
                 && matches!(self.types.kind(s.returned), TyKind::Cell { kind, .. } if kind.is_array())
@@ -153,9 +252,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if result_ty != Ty::BOTTOM {
                         self.write_loc(inner_loc, result_ty);
                     }
+                    let reason = self.callee_throws(inst_id, inst_id);
+                    self.reject_cell(inner_loc, reason);
                     return Ok(());
                 }
-                result_ty = self.types.promise(result_ty);
+                let reason = self.callee_throws(inst_id, inst_id);
+                result_ty = self.types.promise_rejecting(result_ty, reason);
             }
             if !self.types.is_open(result_ty) {
                 self.write_loc(return_loc, result_ty);
@@ -319,7 +421,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if elem == Ty::BOTTOM {
                         return Ty::BOTTOM;
                     }
-                    let p = self.types.promise(elem);
+                    let reason = self.promise_reason(inst_id, stripped);
+                    let p = self.types.promise_rejecting(elem, reason);
                     return self.types.with_absences(p, abs);
                 }
                 if self
@@ -402,6 +505,45 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn record_site(&mut self, inst: InstanceId, expr: &Expr, res: SiteResolution) {
+        match res {
+            SiteResolution::Call(call) | SiteResolution::Forward { target: call, .. } => {
+                let reason = self.call_throws(inst, call);
+                self.raise_type(reason);
+            }
+            SiteResolution::ReadMember(target)
+            | SiteResolution::WriteMember(target)
+            | SiteResolution::RuntimeCall { target, .. } => {
+                let reason = self.sync_throws(inst, target);
+                self.raise_type(reason);
+            }
+            SiteResolution::UpdateMember { get, set } | SiteResolution::Primitive([get, set]) => {
+                for target in get.into_iter().chain(set) {
+                    let reason = self.sync_throws(inst, target);
+                    self.raise_type(reason);
+                }
+            }
+            SiteResolution::ClassNew(mut id) => loop {
+                let class = &self.class_insts[id];
+                let (initializer, constructor, prototype, parent) = (
+                    class.initializer,
+                    class.ctor_inst,
+                    class.prototype,
+                    class.parent,
+                );
+                if let Some(target) = prototype {
+                    let reason = self.call_throws(inst, target.call(true));
+                    self.raise_type(reason);
+                }
+                for target in initializer.into_iter().chain(constructor) {
+                    let reason = self.sync_throws(inst, target);
+                    self.raise_type(reason);
+                }
+                let Some(next) = parent else { break };
+                id = next;
+            },
+            SiteResolution::DynamicMember(_) => self.raise_type(Ty::BOXED_REASON),
+            _ => {}
+        }
         let Some(site) = self.index.expressions.index(expr) else {
             panic!("a resolved expression outside the lexical site index");
         };
@@ -563,7 +705,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         init_ty
                     };
                     if !is_inferred
-                        && let TyKind::Promise(expected_inner) = self.types.kind(declared)
+                        && let TyKind::Promise(expected_inner, _) = self.types.kind(declared)
                         && let TyKind::Cell {
                             loc,
                             kind: CellKind::Promise,
@@ -578,6 +720,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                         || self.is_tagged_func_union_in(init_ty, s.inst)
                     {
                         self.write_local_value(s, lidx, init_ty)?;
+                    } else if !is_inferred
+                        && let Some(promise) = self.contextual_promise(s.inst, declared, init_ty)
+                    {
+                        self.write_local_value(s, lidx, promise)?;
                     } else if !is_i64_cast && needs_context {
                         let is_kind = |t, k| matches!(self.types.kind(t), TyKind::Named(id) if perry_mir::ValueKind::builtin(id.get(self.ctx)) == Some(k));
                         let keep_declared = (init_ty == Ty::DYNAMIC
@@ -608,20 +754,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             Stmt::Throw(e) => {
-                // A caught value is dynamic. A catch binding, a rejection handler and a settled
-                // `reason` receive a native error as an `Error`, which becomes dynamic only where
-                // a coercion makes it so.
-                let thrown = self.eval_expr(s, e)?;
-                if self.defer_throw(s, e, thrown)? {
-                    return Ok(0);
-                }
-                if let Some(site) = self.index.expressions.index(e)
-                    && let Some(entry) = self.inst_sites[s.inst].get_mut(site)
-                    && matches!(entry.resolution, Some(SiteResolution::DeferredThrow(_)))
-                {
-                    entry.resolution = None;
-                }
-                self.escape_thrown(thrown);
+                let value = self.eval_expr(s, e)?;
+                let reason = self.caught_reason(value).unwrap_or(value);
+                self.raise_type(reason);
+                self.record_throw(s, e, value)?;
                 return Ok(0);
             }
             Stmt::Break => return Ok(BREAK),
@@ -645,7 +781,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let inst = &self.instances[s.inst];
                 let annotation = inst.declared_result;
                 let declared = match annotation.map(|ty| self.types.kind(ty)) {
-                    Some(TyKind::Promise(result)) if self.index.view(inst.template).is_async => {
+                    Some(TyKind::Promise(result, _)) if self.index.view(inst.template).is_async => {
                         Some(result)
                     }
                     _ => annotation,
@@ -664,7 +800,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     ty = self.types.object(&[], None);
                 }
                 if let Some(declared) = annotation
-                    && let TyKind::Promise(expected_inner) = self.types.kind(declared)
+                    && let TyKind::Promise(expected_inner, _) = self.types.kind(declared)
                     && let TyKind::Cell {
                         loc,
                         kind: CellKind::Promise,
@@ -672,7 +808,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 {
                     self.constrain_promise_loc(loc, expected_inner);
                 }
+                if self.instances[s.inst].is_witness {
+                    self.observe_promise_rejections(s.inst, std::slice::from_ref(&ty));
+                }
                 if self.index.view(self.instances[s.inst].template).is_async {
+                    // A returned Promise settles the outer Promise after the return leaves its try block.
+                    let reason = self.promise_reason(s.inst, ty);
+                    self.write_reason(self.instances[s.inst].throw_loc, reason);
                     ty = self.awaited_type(s.inst, ty);
                 }
                 let norm = self.types.normalize_for_storage(self.ctx, self.decls, ty);
@@ -683,7 +825,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let inst = &self.instances[s.inst];
                     let dst = match declared {
                         _ if inst.invocation.boxed() => Ty::DYNAMIC,
-                        Some(declared) => declared,
+                        Some(declared) => self
+                            .contextual_promise(s.inst, declared, norm)
+                            .unwrap_or(declared),
                         None => self.types.join(self.facts[inst.return_loc], s.returned),
                     };
                     self.record_coercion(s.inst, e, norm, dst);
@@ -771,19 +915,25 @@ impl<'h, 'a> Solver<'h, 'a> {
                 // An exception can leave the body or the handler anywhere, so the guards they
                 // establish end with them.
                 let depth = s.guards.depth();
+                let before = std::mem::replace(&mut self.raised, Ty::BOTTOM);
                 let mut exits = self.eval_stmts(s, body)?;
                 s.guards.truncate(depth);
                 if let Some(catch) = catch {
+                    let thrown = std::mem::replace(&mut self.raised, Ty::BOTTOM);
+                    // Native operations can throw without an explicit HIR call.
+                    let native = self.types.named(self.ctx, "Error");
+                    let reason = self.types.join_reasons(thrown, native);
                     if let Some((id, _)) = &catch.param {
                         s.guards.assign(*id);
                         if let Some(lidx) = self.index.local_idx(*id) {
-                            let flags = self.index.locals.rows[lidx].flags;
-                            self.displays_catch |= flags.contains(LocalFlags::CONVERT);
-                            self.observes_rejections |= flags.contains(LocalFlags::TYPED_USE)
-                                || flags.contains(LocalFlags::DYNAMIC_USE)
-                                || flags.contains(LocalFlags::CAPTURED);
-                            let err_ty = self.types.named(self.ctx, "Error");
-                            self.write_local_value(s, lidx, err_ty)?;
+                            if self.index.locals.rows[lidx]
+                                .flags
+                                .intersects(LocalFlags::OBSERVES_EXCEPTION)
+                            {
+                                self.observe_exception(reason);
+                            }
+                            let value = self.types.caught_value(reason);
+                            self.write_local_value(s, lidx, value)?;
                         }
                     }
                     let caught = self.eval_stmts(s, &catch.body)?;
@@ -794,10 +944,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                         exits |= caught;
                     }
                 }
+                let protected = std::mem::replace(&mut self.raised, Ty::BOTTOM);
                 let cleanup = match finally {
                     Some(finally) => self.eval_stmts(s, finally)?,
                     None => FALLTHROUGH,
                 };
+                self.raise_type(before);
+                if cleanup & FALLTHROUGH != 0 {
+                    self.raise_type(protected);
+                }
                 s.guards.truncate(depth);
                 return Ok(sequence(cleanup, exits));
             }
@@ -868,73 +1023,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(FALLTHROUGH)
     }
 
-    fn defer_throw(&mut self, s: &mut EvalState<'h>, expr: &'h Expr, receiver: Ty) -> Result<bool> {
-        let Some(attempted) = self.speculation else {
-            return Ok(false);
-        };
-        if self.observes_thrown_objects() {
-            return Ok(false);
-        }
-        if self.index.private_record_literal(expr).is_none() {
-            return Ok(false);
-        }
-        let TyKind::Object { props, index: None } = self.types.kind(receiver) else {
-            return Ok(false);
-        };
-        let fields = self.types.object_slice(props);
-        if fields
-            .iter()
-            .any(|f| self.types.name_str(f.name) == "__proto__")
-        {
-            return Ok(false);
-        }
-        let hook = fields
-            .iter()
-            .find(|f| self.types.name_str(f.name) == "toString")
-            .map(|f| f.ty);
-        if !self.displays_catch {
-            self.pending_throws.insert(s.inst);
-            return Ok(true);
-        }
-        let own_to_string = if let Some(callee) = hook {
-            let TyKind::Func(identity) = self.types.kind(callee) else {
-                return Ok(false);
-            };
-            let view = self.index.view(identity.template);
-            if !view.captures_this
-                && !view.receiver_fields.as_ref().is_some_and(|reads| {
-                    reads.iter().all(|&read| {
-                        fields.iter().any(|field| {
-                            self.types.name_str(field.name) == read && !self.may_be_object(field.ty)
-                        })
-                    })
-                })
-            {
-                return Ok(false);
-            }
-            let origin =
-                super::calls::CallOrigin::Callback(expr.byte_offset().unwrap_or_default(), &[]);
-            attempted.set(true);
-            let (result, call) = self.resolve_invocation(s, callee, Some(receiver), &[], origin)?;
-            let Some(call) = call.filter(|_| !self.may_be_object(result)) else {
-                return Ok(false);
-            };
-            Some(call)
-        } else {
-            None
-        };
-        self.deferred_throwers.insert(s.inst);
-        self.record_site(
-            s.inst,
-            expr,
-            SiteResolution::DeferredThrow(DeferredThrow {
-                receiver,
-                own_to_string,
-            }),
-        );
-        Ok(true)
-    }
-
     pub(super) fn finish(self, init_inst: InstanceId) -> Solved {
         let mut live_helpers = BitSet::default();
         let live_instances = self.live_instances(|id| {
@@ -943,26 +1031,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         let writes = self.write_effects(init_inst, &live_instances);
         let present_builtins = self.present_builtins(&live_instances);
         let present_methods = self.present_methods();
-        let deferred_throws = self
-            .deferred_throwers
-            .iter()
-            .copied()
-            .filter(|id| live_instances.contains(id.index()))
-            .flat_map(|id| {
-                self.inst_sites[id]
-                    .0
-                    .iter()
-                    .filter_map(|(_, s)| match s.resolution {
-                        Some(SiteResolution::DeferredThrow(plan)) => Some(plan),
-                        _ => None,
-                    })
-            })
-            .collect::<std::collections::BTreeSet<_>>()
-            .into_iter()
-            .collect();
         let facts = self.facts.finish();
         Solved {
-            deferred_throws,
+            exception_displays: self.exception_displays,
             writes,
             resources: self.resources,
             init_inst,

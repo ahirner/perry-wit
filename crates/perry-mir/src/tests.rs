@@ -656,6 +656,13 @@ fn verifier_rejects_malformed_operation_contracts() {
     let output = format!("perry.optional <{record},Null>");
     let roundtrip = format!("{input} {typed} p = perry.exception_receiver 4 e : {output};");
     verify_text(&single_block(&roundtrip)).expect("typed exception round trip");
+    let array = roundtrip
+        .replace(
+            "perry.alloc Unassigned (v)",
+            "perry.array_new Unassigned (v)",
+        )
+        .replace(record, "perry.array <builtin.fp64>");
+    verify_text(&single_block(&array)).expect("typed exception with an array payload");
     for invalid in [
         roundtrip.replace("4 r :", "4 v :"),
         roundtrip.replace("4 e :", "4 r :"),

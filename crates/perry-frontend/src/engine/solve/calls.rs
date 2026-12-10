@@ -171,7 +171,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .map_or(Ty::VOID, |value| {
                 self.types.wit_type(self.ctx, value, WitView::Reference)
             });
-        if sig.is_async && !matches!(self.types.kind(ret), TyKind::Promise(_)) {
+        if sig.is_async && !matches!(self.types.kind(ret), TyKind::Promise(..)) {
             self.types.promise(ret)
         } else {
             ret
@@ -209,7 +209,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     // A static that no class of the heritage defines is the inherited member of
                     // a built-in constructor, which the constructor's dynamic value calls.
                     if self.is_constructor_escaped(cid, s.inst)
-                        || tid.is_some_and(|tid| self.index.view(tid).uses_this())
+                        || tid.is_some_and(|tid| self.index.view(tid).uses_this)
                         || (tid.is_none() && self.extends_builtin(cid))
                     {
                         self.facts.escape_constructor(self.index, cid);
@@ -478,12 +478,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 Some(Imported::WriteFile) => return Ok(self.types.promise(Ty::VOID)),
                 Some(Imported::Foreign(id)) => {
+                    self.observe_promise_rejections(s.inst, &arg_tys);
                     let sig = id.signature(self.decls.world);
                     let ret = sig.result.map_or(Ty::VOID, |ty| {
                         self.types.wit_type(self.ctx, ty, WitView::Reference)
                     });
                     return Ok(
-                        if sig.is_async && !matches!(self.types.kind(ret), TyKind::Promise(_)) {
+                        if sig.is_async && !matches!(self.types.kind(ret), TyKind::Promise(..)) {
                             self.types.promise(ret)
                         } else {
                             ret

@@ -356,28 +356,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             }
             Stmt::Throw(value) => {
-                let site = self
-                    .shapes
-                    .specialization
-                    .instances
-                    .site(self.frame.owner, value)?;
-                let value = if let Some(crate::engine::solve::SiteResolution::DeferredThrow(plan)) =
-                    site.resolution
-                {
-                    let ty = self.shapes.resolved_binding(plan.receiver)?.carrier;
-                    let receiver = self.expression_with(ctx, value, Some(ty))?;
-                    self.emit_value(
-                        perry_mir::TypedExceptionOp::new(
-                            ctx,
-                            receiver,
-                            plan.tag(&self.shapes.specialization.deferred_throws)?,
-                        ),
-                        ctx,
-                    )
-                } else {
-                    self.expression(ctx, value)?
-                };
-                self.throw_value(ctx, value)?;
+                let value = self.throw_operand(ctx, value)?;
+                self.raise_reason(ctx, value);
             }
             Stmt::Try {
                 body,
@@ -391,21 +371,42 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(())
     }
 
-    pub(super) fn rejection_reason(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+    pub(super) fn throw_operand(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
+        let reason = self.site(expr)?.throw_payload;
+        let expected = reason
+            .map(|ty| {
+                self.shapes
+                    .resolved_binding(ty)
+                    .map(|binding| binding.carrier)
+            })
+            .transpose()?;
+        let value = self.expression_with(ctx, expr, expected)?;
+        self.rejection_reason(ctx, value, reason)
+    }
+
+    pub(super) fn rejection_reason(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        source: Option<crate::engine::types::Ty>,
+    ) -> Result<Value> {
+        use crate::engine::types::Idx;
         let ty = value.get_type(ctx);
-        match Kind::of(ctx, present_type(ctx, ty)) {
-            Some(Kind::Number | Kind::Boolean | Kind::String | Kind::BigInt) => Ok(value),
-            Some(Kind::Exception | Kind::Json) if absence(ctx, ty).is_none() => Ok(value),
+        match (Kind::of(ctx, present_type(ctx, ty)), source) {
+            (Some(Kind::Number | Kind::Boolean | Kind::String | Kind::BigInt), _) => Ok(value),
+            (Some(Kind::Exception | Kind::Json), _) if absence(ctx, ty).is_none() => Ok(value),
+            (Some(Kind::Array | Kind::Record), Some(source)) if absence(ctx, ty).is_none() => {
+                let tag = source.index() as u32;
+                Ok(self.emit_value(perry_mir::TypedExceptionOp::new(ctx, value, tag), ctx))
+            }
             _ => self.box_json(ctx, value),
         }
     }
 
-    pub(super) fn throw_value(&mut self, ctx: &mut Context, value: Value) -> Result<()> {
-        let value = self.rejection_reason(ctx, value)?;
+    pub(super) fn raise_reason(&mut self, ctx: &mut Context, value: Value) {
         let status = self.emit_value(RaiseOp::new(ctx, value), ctx);
         self.propagate(ctx, status);
         self.after_terminator(ctx);
-        Ok(())
     }
 
     fn per_iteration(&self, id: LocalId) -> bool {

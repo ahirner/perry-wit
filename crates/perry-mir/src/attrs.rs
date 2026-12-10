@@ -140,7 +140,7 @@ pub enum ErrorKind {
     Exit,
 }
 
-/// Identity of a closed thrown-record source used for conditional projection.
+/// Logical source type of a thrown aggregate, including callable identities erased by its layout.
 #[pliron_attr(name = "perry.exception_site", format = "$0", verifier = "succ")]
 #[derive(PartialEq, Eq, Clone, Copy, Debug, Hash)]
 pub struct ExceptionSite(pub u32);

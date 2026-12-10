@@ -27,12 +27,13 @@ pub(super) enum Fact {
     SparseWrites,
     /// A boxed callable dispatcher (`BoxedDispatcher`) has been requested.
     HasBoxedCall,
+    Exception(Ty),
     /// A `"then"` property or prototype may have been added dynamically to a guest object.
     MutatesThen,
 }
 
 /// The number of [Fact] kinds.
-const KINDS: usize = 10;
+const KINDS: usize = 11;
 
 impl Fact {
     fn key(self) -> (usize, usize) {
@@ -47,6 +48,7 @@ impl Fact {
             Self::SparseWrites => (7, 0),
             Self::HasBoxedCall => (8, 0),
             Self::MutatesThen => (9, 0),
+            Self::Exception(ty) => (10, ty.index()),
         }
     }
 }
@@ -112,7 +114,7 @@ pub(super) struct ResolvedFacts {
 pub(crate) struct ProgramFlags {
     pub(crate) homes: Homes,
     pub(crate) reads_function_name: bool,
-    /// A thrown value or rejection can be a symbol; String must describe the original node.
+    /// An unknown thrown value or rejection can carry a symbol where its source boxes one.
     pub(crate) throws_symbol: bool,
     pub(crate) reads_function_length: bool,
     pub(crate) uses_global_this: bool,
@@ -232,7 +234,7 @@ impl Facts {
         self.declared.insert(root.index());
     }
 
-    fn set(&mut self, loc: LocId, value: Ty) {
+    pub(super) fn set(&mut self, loc: LocId, value: Ty) {
         if self.values[loc] != value {
             self.values[loc] = value;
             self.mark(Fact::Storage(loc));

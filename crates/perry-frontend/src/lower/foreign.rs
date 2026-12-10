@@ -280,7 +280,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             } else {
                 error
             };
-            self.throw_value(ctx, error)?;
+            let reason = self.rejection_reason(ctx, error, None)?;
+            self.raise_reason(ctx, reason);
         } else {
             self.raise_error(ctx, ErrorKind::Any, "");
         }

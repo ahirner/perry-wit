@@ -217,7 +217,7 @@ pub mod exception {
     pub const TAG_UNDEFINED: u32 = 5;
     pub const TAG_NULL: u32 = 6;
     pub const TAG_JSON: u32 = 7;
-    /// Object tags start at TAG_JSON; each compiled (source, record layout) gets a subsequent tag.
+    /// Native payloads get a tag for each logical type and specialized storage layout.
     pub const FIRST_TYPED_RECEIVER: u32 = TAG_JSON + 1;
     pub const THROWN_VALUE: u32 = 4;
     pub const TAG_NUMBER: u32 = 1;

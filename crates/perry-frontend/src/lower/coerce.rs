@@ -712,16 +712,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 |b, ctx, defined| b.display_as(ctx, defined, mode),
             );
         }
-        if kind(ctx, value)? == Kind::Exception
-            && !matches!(mode, DisplayMode::Console)
-            && !self.shapes.specialization.deferred_throws.is_empty()
-        {
-            return self.display_exception(
-                ctx,
-                value,
-                mode,
-                &self.shapes.specialization.deferred_throws,
-            );
+        if kind(ctx, value)? == Kind::Exception && !matches!(mode, DisplayMode::Console) {
+            let (cases, symbol) = self
+                .shapes
+                .specialization
+                .exception_displays(self.frame.owner, self.runtime_site);
+            return self.display_exception(ctx, value, mode, cases, symbol);
         }
         self.display_uncached(ctx, value, mode)
     }
@@ -731,19 +727,30 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         value: Value,
         mode: DisplayMode,
-        cases: &[crate::engine::solve::DeferredThrow],
+        cases: &[crate::engine::solve::ExceptionDisplay],
+        symbol: bool,
     ) -> Result<Value> {
+        use crate::engine::types::Idx;
         let Some((case, rest)) = cases.split_first() else {
-            return self.display_uncached(ctx, value, mode);
+            if self.shapes.specialization.instances.dispatcher.is_none()
+                && !(symbol && self.shapes.specialization.flags.throws_symbol)
+            {
+                return Ok(self.intrinsic(ctx, Intrinsic::ExceptionDisplay, vec![value]));
+            }
+            // A boxed symbol or a guest conversion method needs the original value here.
+            let view = self.intrinsic(ctx, Intrinsic::ExceptionView, vec![value]);
+            let plain = self.is_undefined(ctx, view)?;
+            return self.choose(
+                ctx,
+                StringType::get(ctx).into(),
+                plain,
+                |b, ctx| Ok(b.intrinsic(ctx, Intrinsic::ExceptionDisplay, vec![value])),
+                |b, ctx| b.display_as(ctx, view, mode),
+            );
         };
         let ty = self.shapes.resolved_binding(case.receiver)?.carrier;
         let receiver = self.emit_value(
-            perry_mir::ExceptionReceiverOp::new(
-                ctx,
-                value,
-                case.tag(&self.shapes.specialization.deferred_throws)?,
-                ty,
-            ),
+            perry_mir::ExceptionReceiverOp::new(ctx, value, case.receiver.index() as u32, ty),
             ctx,
         );
         let absent = self.is_null(ctx, receiver)?;
@@ -751,9 +758,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             ctx,
             StringType::get(ctx).into(),
             absent,
-            |b, ctx| b.display_exception(ctx, value, mode, rest),
+            |b, ctx| b.display_exception(ctx, value, mode, rest, symbol),
             |b, ctx| {
-                let Some(call) = case.own_to_string else {
+                let Some(call) = case.method else {
                     return Ok(b.string(ctx, "[object Object]"));
                 };
                 let owner = b.defined(ctx, receiver)?;
@@ -788,22 +795,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.intrinsic(ctx, Intrinsic::BigIntDisplay, vec![value])
             }
             Kind::String => value,
-            // ToString of an error with a dynamic view calls its own `toString` or getters.
-            Kind::Exception
-                if !matches!(mode, DisplayMode::Console)
-                    && (self.shapes.specialization.instances.dispatcher.is_some()
-                        || self.shapes.specialization.flags.throws_symbol) =>
-            {
-                let view = self.intrinsic(ctx, Intrinsic::ExceptionView, vec![value]);
-                let plain = self.is_undefined(ctx, view)?;
-                self.choose(
-                    ctx,
-                    StringType::get(ctx).into(),
-                    plain,
-                    |b, ctx| Ok(b.intrinsic(ctx, Intrinsic::ExceptionDisplay, vec![value])),
-                    |b, ctx| b.display_as(ctx, view, mode),
-                )?
-            }
             Kind::Exception => self.intrinsic(ctx, Intrinsic::ExceptionDisplay, vec![value]),
             Kind::Number => self.intrinsic(
                 ctx,
@@ -867,7 +858,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             Kind::Number => "number",
             Kind::String => "string",
             Kind::Boolean => "boolean",
-            Kind::Json => {
+            Kind::Json | Kind::Exception => {
+                let value = self.box_json(ctx, value)?;
                 return Ok(self.intrinsic(ctx, Intrinsic::JsonTypeOf, vec![value]));
             }
             Kind::Record

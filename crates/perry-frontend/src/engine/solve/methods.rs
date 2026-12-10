@@ -294,7 +294,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some(args) = call.args.plain()
             && let Some(owner) = self.resource_owner(stripped)
         {
-            self.eval_args(s, args)?;
+            let inputs = self.eval_args(s, args)?;
+            self.observe_promise_rejections(s.inst, &inputs);
             if let Some(member) = self
                 .index
                 .expressions
@@ -334,7 +335,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             && matches!(name, "then" | "catch" | "finally")
             && matches!(
                 self.types.kind(stripped),
-                TyKind::Promise(_)
+                TyKind::Promise(..)
                     | TyKind::Cell {
                         kind: CellKind::Promise,
                         ..

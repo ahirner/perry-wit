@@ -212,11 +212,11 @@ pub(crate) struct ModuleState<'e> {
 }
 
 impl ModuleState<'_> {
-    pub(crate) fn exception_tag(&mut self, site: u32, record: TypeHandle) -> u32 {
+    pub(crate) fn exception_tag(&mut self, site: u32, layout: TypeHandle) -> u32 {
         let count = self.exception_sites.len();
         *self
             .exception_sites
-            .entry((site, record))
+            .entry((site, layout))
             .or_insert_with(|| {
                 u32::try_from(count + perry_abi::layout::exception::FIRST_TYPED_RECEIVER as usize)
                     .expect("too many typed exception origins")

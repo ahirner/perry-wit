@@ -221,9 +221,8 @@ impl Decisions<'_> {
                 ..*entry
             },
             None => SiteEntry {
-                erased: false,
-                conversion: None,
                 resolution: source,
+                ..SiteEntry::default()
             },
         }
     }

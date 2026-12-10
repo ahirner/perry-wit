@@ -13,6 +13,115 @@ enum ThenLookup {
 }
 
 impl<'h, 'a> Solver<'h, 'a> {
+    pub(super) fn rejection_location(&mut self, value: LocId) -> LocId {
+        *self
+            .promise_rejections
+            .entry(value)
+            .or_insert_with(|| self.facts.alloc(Ty::BOTTOM))
+    }
+
+    pub(super) fn reject_cell(&mut self, value: LocId, reason: Ty) {
+        if self.facts.escaped.contains(value.index()) {
+            self.observe_exception(reason);
+        }
+        let rejected = self.rejection_location(value);
+        self.write_reason(rejected, reason);
+    }
+
+    pub(super) fn contextual_promise(
+        &mut self,
+        reader: InstanceId,
+        declared: Ty,
+        value: Ty,
+    ) -> Option<Ty> {
+        let TyKind::Promise(fulfilled, _) = self.types.kind(declared) else {
+            return None;
+        };
+        if self.types.is_open(fulfilled) || !self.types.is_promise_ty(value) {
+            return None;
+        }
+        let reason = self.promise_reason(reader, value);
+        Some(self.types.promise_rejecting(fulfilled, reason))
+    }
+
+    pub(super) fn promise_reason(&mut self, reader: InstanceId, ty: Ty) -> Ty {
+        match self.types.kind(ty) {
+            TyKind::Promise(_, reason) => reason,
+            TyKind::Cell {
+                loc,
+                kind: CellKind::Promise,
+            } => {
+                let rejected = self.rejection_location(loc);
+                self.read_loc(rejected, reader)
+            }
+            TyKind::Union(_) => {
+                let mut reason = Ty::BOTTOM;
+                for alt in self.types.alternatives(&ty).to_vec() {
+                    let next = self.promise_reason(reader, alt);
+                    reason = self.types.join_reasons(reason, next);
+                }
+                reason
+            }
+            TyKind::Dynamic => Ty::BOXED_REASON,
+            TyKind::Open | TyKind::TypeVar(_) => Ty::OPEN,
+            _ => Ty::BOTTOM,
+        }
+    }
+
+    /// A fixed storage layout can discard the source's rejection type, including in an aggregate.
+    pub(super) fn observe_erased_rejections(&mut self, reader: InstanceId, source: Ty, target: Ty) {
+        if source == target || !self.types.may_store_promise(target) {
+            return;
+        }
+        if let TyKind::Promise(value, allowed) = self.types.kind(target)
+            && self.types.is_promise_ty(source)
+        {
+            let reason = self.promise_reason(reader, source);
+            if self.types.join_reasons(allowed, reason) != allowed {
+                self.observe_exception(reason);
+            }
+            let inner = self.awaited_type(reader, source);
+            if inner != value && self.types.may_store_promise(value) {
+                self.observe_promise_rejections(reader, &[inner]);
+            }
+        } else {
+            self.observe_promise_rejections(reader, &[source]);
+        }
+    }
+
+    /// These promises expose their original rejection, including through nested containers.
+    pub(super) fn observe_promise_rejections(&mut self, reader: InstanceId, values: &[Ty]) {
+        let mut pending = values.to_vec();
+        let mut seen = BitSet::default();
+        while let Some(ty) = pending.pop() {
+            if !seen.insert(ty.index()) {
+                continue;
+            }
+            match self.types.kind(ty) {
+                TyKind::Cell { loc, kind } => {
+                    if kind.is_promise() {
+                        let reason = self.promise_reason(reader, ty);
+                        self.observe_exception(reason);
+                    }
+                    pending.push(self.read_loc(loc, reader));
+                }
+                TyKind::Promise(value, reason) => {
+                    self.observe_exception(reason);
+                    pending.push(value);
+                }
+                kind @ (TyKind::Object { .. }
+                | TyKind::Tuple(_)
+                | TyKind::Union(_)
+                | TyKind::Variant(_)
+                | TyKind::Array(_)
+                | TyKind::Generic { .. }) => {
+                    pending.extend(self.types.children(kind));
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub(super) fn eval_static_call(
         &mut self,
         s: &mut EvalState<'h>,
@@ -22,14 +131,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         use crate::source::StaticMethod::*;
         let args_ty = self.eval_args(s, args)?;
         let first = args_ty.first().copied().unwrap_or(Ty::VOID);
-        let settled = match method {
-            Resolve => self.awaited_type(s.inst, first),
+        let (settled, reason) = match method {
+            Resolve => (
+                self.awaited_type(s.inst, first),
+                self.promise_reason(s.inst, first),
+            ),
             Reject => {
-                self.escape_thrown(first);
-                Ty::NEVER
+                if let Some(value) = args.first() {
+                    self.record_throw(s, value, first)?;
+                }
+                (Ty::NEVER, self.caught_reason(first).unwrap_or(first))
             }
             Combine(combinator) => {
-                self.observes_rejections |= matches!(combinator, perry_mir::Combinator::AllSettled);
                 let source = self.resolve_cell_read(s.inst, first);
                 let element = match args {
                     [Expr::Array(items, _)] if items.is_empty() => Ty::VOID,
@@ -44,22 +157,31 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(value);
                 }
                 let value = if value == Ty::NEVER { Ty::VOID } else { value };
+                let reason = self.promise_reason(s.inst, element);
                 match combinator {
-                    perry_mir::Combinator::All => self.types.array(value),
+                    perry_mir::Combinator::All => (self.types.array(value), reason),
                     perry_mir::Combinator::AllSettled => {
                         let settled = self.types.generic(
                             crate::shapes::TypeName::new(self.ctx, builtins::SETTLED.to_owned()),
                             &[value],
                         );
-                        self.types.array(settled)
+                        self.observe_exception(reason);
+                        let rejects = if source == Ty::DYNAMIC {
+                            Ty::BOXED_REASON
+                        } else if self.types.is_open(source) {
+                            Ty::OPEN
+                        } else {
+                            Ty::BOTTOM
+                        };
+                        (self.types.array(settled), rejects)
                     }
-                    perry_mir::Combinator::Race => value,
+                    perry_mir::Combinator::Race => (value, reason),
                 }
             }
             PerformanceNow => return Ok(Ty::NUMBER),
             Unsupported(_) => return Ok(Ty::OPEN),
         };
-        Ok(self.types.promise(settled))
+        Ok(self.types.promise_rejecting(settled, reason))
     }
 
     pub(super) fn apply_promise_handle_call(
@@ -98,12 +220,27 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 Ok(true)
             }
-            TemplateKind::PromiseReject(_) => {
-                self.escape_thrown(arg_tys.first().copied().unwrap_or(Ty::VOID));
+            TemplateKind::PromiseReject(site) => {
+                let reason = arg_tys.first().copied().unwrap_or(Ty::VOID);
+                self.reject_handle(s.inst, ident, site.index, reason)?;
                 Ok(true)
             }
             _ => Ok(false),
         }
+    }
+
+    pub(super) fn reject_handle(
+        &mut self,
+        reader: InstanceId,
+        handle: FuncIdentity,
+        site: crate::engine::types::ExprIdx,
+        reason: Ty,
+    ) -> Result<Option<Ty>> {
+        let payload = self.exception_payload(reader, reason);
+        let reason = self.caught_reason(reason).unwrap_or(reason);
+        let value = SiteEntry::promise(&self.inst_sites, handle.capture_owner, site)?;
+        self.reject_cell(value, reason);
+        Ok(payload)
     }
 
     fn resolve_callback_call(
@@ -161,6 +298,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some((executor, _)) =
             self.resolve_callback_call(s, exec_ty, None, &handles, byte_offset)?
         {
+            let reason = self.call_throws(s.inst, executor);
+            self.reject_cell(value_loc, reason);
             self.record_executor(s.inst, expr, executor, settlers)?;
         }
         Ok(promise_cell)
@@ -340,6 +479,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         raw: Ty,
         ty: Ty,
     ) -> Result<Ty> {
+        self.raise_type(Ty::BOXED_REASON);
         self.make_dynamic(ty);
         self.record_coercion(s.inst, operand, raw, Ty::DYNAMIC);
         self.demand_runtime(s.inst, Runtime::AssimilateThenable)?;
@@ -355,6 +495,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         byte_offset: u32,
     ) -> Result<Ty> {
         let raw = self.eval_expr(s, operand)?;
+        let reason = self.promise_reason(s.inst, raw);
+        self.raise_type(reason);
         let ty = self.resolve_cell_read(s.inst, raw);
         if ty == Ty::BOTTOM {
             return Ok(Ty::BOTTOM);
@@ -399,9 +541,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.eval_dynamic_await_thenable(s, expr, operand, raw, ty);
         }
         if let Some(call) = call {
+            let reason = self.call_throws(s.inst, call);
+            self.reject_cell(value_loc, reason);
             self.record_executor(s.inst, expr, call, settlers)?;
         }
         let promise_cell = self.types.cell(value_loc, CellKind::Promise);
+        let reason = self.promise_reason(s.inst, promise_cell);
+        self.raise_type(reason);
         Ok(self.awaited_type(s.inst, promise_cell))
     }
 
@@ -420,6 +566,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             _ => ReactionKind::Finally,
         };
         let inner_raw = self.awaited_type(s.inst, promise_ty);
+        let incoming_reason = self.promise_reason(s.inst, promise_ty);
         let (fulfilled_expr, rejected_expr) = match kind {
             ReactionKind::Then => (args.first(), args.get(1)),
             ReactionKind::Catch => (None, args.first()),
@@ -446,58 +593,58 @@ impl<'h, 'a> Solver<'h, 'a> {
         let is_handler = |ty: Ty| self.types.has_func(ty) || self.types.is_open(ty);
         let f_present = f_ty.filter(|&t| is_handler(t));
         let g_present = g_ty.filter(|&t| is_handler(t));
+        if g_ty.is_some_and(|ty| self.types.is_open(ty) || ty == Ty::DYNAMIC) {
+            self.observe_exception(incoming_reason);
+        }
 
-        let mut on_fulfilled: Option<(CallTarget, Ty)> = None;
-        let mut f_ret = Ty::BOTTOM;
-        if let Some(ft) = f_present {
-            self.mark_escaping_env(ft);
-            match kind {
-                ReactionKind::Finally => {
-                    if let Some((cb_call, _)) =
-                        self.resolve_callback_call(s, ft, None, &[], byte_offset)?
-                    {
-                        on_fulfilled = Some((cb_call, ft));
-                    }
-                }
-                ReactionKind::Then => {
-                    let takes_zero = self.types.func_members(&ft).all(|id| {
-                        let v = self.index.view(id.template);
-                        v.params.is_empty()
+        let mut reason = if g_present.is_some_and(|ty| {
+            self.types
+                .alternatives(&ty)
+                .iter()
+                .all(|&member| matches!(self.types.kind(member), TyKind::Func(_)))
+        }) {
+            Ty::BOTTOM
+        } else {
+            incoming_reason
+        };
+        // A callback that ignores its parameter can be resolved before the promise settles.
+        let fulfilled_args = if kind == ReactionKind::Finally {
+            Some(&[][..])
+        } else if inner_raw != Ty::BOTTOM {
+            Some(std::slice::from_ref(&inner_raw))
+        } else {
+            f_present
+                .filter(|ty| {
+                    self.types.func_members(ty).all(|id| {
+                        let view = self.index.view(id.template);
+                        view.params.is_empty()
                             && !matches!(
-                                v.kind,
+                                view.kind,
                                 TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_)
                             )
-                    });
-                    if inner_raw != Ty::BOTTOM || takes_zero {
-                        let cb_args: &[Ty] = if inner_raw == Ty::BOTTOM {
-                            &[]
-                        } else {
-                            std::slice::from_ref(&inner_raw)
-                        };
-                        if let Some((cb_call, r)) =
-                            self.resolve_callback_call(s, ft, None, cb_args, byte_offset)?
-                        {
-                            f_ret = self.awaited_type(s.inst, r);
-                            on_fulfilled = Some((cb_call, ft));
-                        }
-                    }
+                    })
+                })
+                .map(|_| &[][..])
+        };
+        let caught = g_present.map(|_| self.types.caught_value(incoming_reason));
+        let mut handler = |callback: Option<Ty>, inputs: Option<&[Ty]>| -> Result<_> {
+            if let Some(ty) = callback {
+                self.mark_escaping_env(ty);
+                if let Some(args) = inputs
+                    && let Some((call, result)) =
+                        self.resolve_callback_call(s, ty, None, args, byte_offset)?
+                {
+                    let thrown = self.call_throws(s.inst, call);
+                    let adopted = self.promise_reason(s.inst, result);
+                    reason = self.types.join_reasons(reason, thrown);
+                    reason = self.types.join_reasons(reason, adopted);
+                    return Ok((Some((call, ty)), self.awaited_type(s.inst, result)));
                 }
-                ReactionKind::Catch => {}
             }
-        }
-
-        let mut on_rejected: Option<(CallTarget, Ty)> = None;
-        let mut g_ret = Ty::BOTTOM;
-        if let Some(gt) = g_present {
-            self.mark_escaping_env(gt);
-            let err_ty = self.types.named(self.ctx, "Error");
-            if let Some((cb_call, r)) =
-                self.resolve_callback_call(s, gt, None, &[err_ty], byte_offset)?
-            {
-                g_ret = self.awaited_type(s.inst, r);
-                on_rejected = Some((cb_call, gt));
-            }
-        }
+            Ok((None, Ty::BOTTOM))
+        };
+        let (on_fulfilled, f_ret) = handler(f_present, fulfilled_args)?;
+        let (on_rejected, g_ret) = handler(g_present, Some(caught.as_slice()))?;
 
         let ret_settled = match kind {
             ReactionKind::Then => {
@@ -537,7 +684,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         );
         let (site, result, cell) = self.storage_site(s.inst, expr, CellKind::Promise)?;
         site.resolution = Some(SiteResolution::PromiseReaction { result, helper });
-        self.observes_rejections |= on_rejected.is_some();
+        self.reject_cell(result, reason);
         self.write_loc(result, ret_settled);
         Ok(cell)
     }
@@ -610,7 +757,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn awaited_type(&mut self, inst: InstanceId, ty: Ty) -> Ty {
         match self.types.kind(ty) {
-            TyKind::Promise(value) => self.awaited_type(inst, value),
+            TyKind::Promise(value, _) => self.awaited_type(inst, value),
             TyKind::Cell {
                 loc,
                 kind: CellKind::Promise,

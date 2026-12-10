@@ -91,6 +91,9 @@ pub(crate) struct Instance {
     pub(crate) capture_owner: CaptureOwner,
     pub(crate) args: Ty,
     pub(crate) return_loc: LocId,
+    /// Native payload retained by a specialized promise reject handle.
+    pub(crate) reject_payload: Option<Ty>,
+    pub(crate) throw_loc: LocId,
     pub(crate) partial_record_result: Option<Ty>,
     /// The annotated result. The return location holds it once the body completes, and
     /// never when the body cannot, except for an export, boxed or async instance, whose
@@ -332,7 +335,10 @@ pub(crate) enum SiteResolution {
     Static(crate::source::StaticMethod),
     Regex(Option<perry_mir::RegexLiteral>),
     ReadMember(InstanceId),
-    DeferredThrow(DeferredThrow),
+    DisplayException {
+        cases: super::super::types::ExceptionSpan,
+        symbol: bool,
+    },
     /// The `valueOf` or `toString` that converts each built-in object operand of an operator
     /// with ToPrimitive.
     Primitive([Option<InstanceId>; 2]),
@@ -389,6 +395,7 @@ pub(crate) enum SiteResolution {
 
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct SiteEntry {
+    pub(crate) throw_payload: Option<Ty>,
     pub(crate) erased: bool,
     pub(crate) resolution: Option<SiteResolution>,
     pub(crate) conversion: Option<ValueCoercion>,
@@ -440,23 +447,13 @@ pub(crate) enum ExportRoot {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub(crate) struct DeferredThrow {
+pub(crate) struct ExceptionDisplay {
     pub(crate) receiver: Ty,
-    pub(crate) own_to_string: Option<CallTarget>,
-}
-
-impl DeferredThrow {
-    pub(crate) fn tag(self, cases: &[Self]) -> Result<u32> {
-        let index = cases
-            .binary_search(&self)
-            .map_err(|_| perry_wit_diagnostics::internal!("missing deferred exception target"))?;
-        u32::try_from(index)
-            .map_err(|_| perry_wit_diagnostics::internal!("too many deferred exception targets"))
-    }
+    pub(crate) method: Option<CallTarget>,
 }
 
 pub(crate) struct Solved {
-    pub(crate) deferred_throws: Vec<DeferredThrow>,
+    pub(crate) exception_displays: super::ExceptionDisplays,
     pub(crate) writes: super::WriteEffects,
     pub(crate) resources: crate::hir_compat::ResourceClasses<ClassInstId>,
     pub(crate) init_inst: InstanceId,

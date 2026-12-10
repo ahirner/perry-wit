@@ -93,18 +93,11 @@ impl<'h> ModuleIndex<'h> {
                             scan.strings.bind(local, init);
                         }
                         self.scan_expr(scan, init, owner);
-                        if !mutable
-                            && owner != TemplateId::INIT
-                            && (matches!(init, Expr::Object(_))
-                                || self.expressions.literal(init).is_some())
-                        {
-                            self.local_records.insert(*id, init);
-                        }
                     }
                     scan.defined_locals.insert(*id as usize);
                 }
                 Stmt::Throw(value @ Expr::LocalGet(_)) => {
-                    self.scan_operand(scan, value, owner, LocalFlags::RETHROW);
+                    self.scan_operand(scan, value, owner, LocalFlags::TYPED_USE);
                 }
                 Stmt::Return(Some(val), _) => {
                     if matches!(val, Expr::Array(items, _) if items.is_empty()) {
@@ -230,7 +223,7 @@ impl<'h> ModuleIndex<'h> {
         expr: &'h Expr,
         owner: TemplateId,
     ) {
-        self.scan_operand(scan, expr, owner, LocalFlags::TYPED_USE);
+        self.scan_operand(scan, expr, owner, LocalFlags::INSPECT_TYPED);
     }
 
     fn scan_operand(
@@ -282,24 +275,24 @@ impl<'h> ModuleIndex<'h> {
         {
             view.argc = None;
         }
-        if owner != TemplateId::INIT
-            && let Expr::LocalGet(id)
-            | Expr::LocalSet(id, _)
-            | Expr::Update { id, .. }
-            | Expr::ArrayPush { array_id: id, .. }
-            | Expr::ArrayPushSpread { array_id: id, .. }
-            | Expr::ArrayUnshift { array_id: id, .. }
-            | Expr::ArraySplice { array_id: id, .. }
-            | Expr::ArrayCopyWithin { array_id: id, .. }
-            | Expr::ArrayPop(id)
-            | Expr::ArrayShift(id)
-            | Expr::SetAdd { set_id: id, .. } = expr
+        if let Expr::LocalGet(id)
+        | Expr::LocalSet(id, _)
+        | Expr::Update { id, .. }
+        | Expr::ArrayPush { array_id: id, .. }
+        | Expr::ArrayPushSpread { array_id: id, .. }
+        | Expr::ArrayUnshift { array_id: id, .. }
+        | Expr::ArraySplice { array_id: id, .. }
+        | Expr::ArrayCopyWithin { array_id: id, .. }
+        | Expr::ArrayPop(id)
+        | Expr::ArrayShift(id)
+        | Expr::SetAdd { set_id: id, .. } = expr
         {
             match self.local_idx(*id) {
                 Some(local) if self.locals.rows[local].owner == owner => {
                     self.locals.rows[local].flags.insert(use_kind);
                 }
-                _ => self.external_uses.push((owner, *id)),
+                _ if owner != TemplateId::INIT => self.external_uses.push((owner, *id)),
+                _ => {}
             }
         }
         let site = self.expressions.register(expr);
@@ -434,7 +427,7 @@ impl<'h> ModuleIndex<'h> {
                 self.scan_expr(scan, else_expr, owner);
                 return;
             }
-            Expr::This | Expr::SuperMethodCall { .. } => self.views[owner].receiver_fields = None,
+            Expr::This | Expr::SuperMethodCall { .. } => self.views[owner].uses_this = true,
             Expr::LocalGet(id) => self.record_local_use(*id, owner, false),
             Expr::LocalSet(id, _) => {
                 self.record_local_use(*id, owner, true);
@@ -509,10 +502,10 @@ impl<'h> ModuleIndex<'h> {
                 }
                 self.scan_params(scan, params, tid);
                 self.scan_stmts(scan, body, tid);
-                let lexical_this = *captures_this || (*is_arrow && self.views[tid].uses_this());
+                let lexical_this = *captures_this || (*is_arrow && self.views[tid].uses_this);
                 self.views[tid].captures_this = lexical_this;
                 if lexical_this {
-                    self.views[owner].receiver_fields = None;
+                    self.views[owner].uses_this = true;
                 }
                 return;
             }
@@ -541,39 +534,16 @@ impl<'h> ModuleIndex<'h> {
                     owner,
                     if dynamic {
                         LocalFlags::DYNAMIC_USE
+                    } else if params.get(position).is_none_or(|param| {
+                        param.is_rest
+                            || hir_compat::declaration_flags(scan.declarations, param.id)
+                                .contains(LocalFlags::PARAM_ANNOTATED)
+                    }) {
+                        LocalFlags::INSPECT_TYPED
                     } else {
                         LocalFlags::TYPED_USE
                     },
                 );
-            }
-        } else if let Some((Expr::LocalGet(id), hir_compat::MemberKey::Named(key, _), value)) =
-            hir_compat::member_assignment(expr)
-            && !matches!(expr, Expr::PutValueSet {receiver, ..} if !matches!(receiver.as_ref(), Expr::LocalGet(other) if other == id))
-            && !matches!(key, "__proto__" | "toString" | "valueOf")
-            && let Some(&literal) = self.local_records.get(id)
-            && hir_compat::object_literal_pairs(literal, self.expressions.literal(literal))
-                .is_some_and(|mut fields| fields.any(|(name, _)| name == key))
-        {
-            // Updating existing own data leaves the record's identity and conversion hooks intact.
-            walk_expr_children(expr, &mut |child| {
-                if matches!(child, Expr::LocalGet(other) if other == id)
-                    && !std::ptr::eq(child, value)
-                {
-                    self.scan_operand(scan, child, owner, LocalFlags::default());
-                } else {
-                    self.scan_expr(scan, child, owner);
-                }
-            });
-        } else if let Expr::PropertyGet {
-            object, property, ..
-        } = expr
-            && matches!(object.as_ref(), Expr::This)
-        {
-            self.expressions.register(object);
-            if let Some(fields) = &mut self.views[owner].receiver_fields
-                && !fields.contains(&property.as_str())
-            {
-                fields.push(property);
             }
         } else if let Expr::IndexGet { object, index, .. } = expr
             && self.expressions.is_dispose_key(index)
@@ -582,7 +552,7 @@ impl<'h> ModuleIndex<'h> {
         } else if let Expr::StringCoerce(value) | Expr::TemplateStringCoerce(value) = expr
             && matches!(value.as_ref(), Expr::LocalGet(_))
         {
-            self.scan_operand(scan, value, owner, LocalFlags::CONVERT);
+            self.scan_operand(scan, value, owner, LocalFlags::TYPED_USE);
         } else {
             walk_expr_children(expr, &mut |child| self.scan_expr(scan, child, owner));
         }

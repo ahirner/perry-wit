@@ -30,7 +30,10 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 params,
                 result: Ty::VOID,
                 is_async: false,
-                body: NativeBody::Settle(settle),
+                body: NativeBody::Settle {
+                    kind: settle,
+                    reject_payload: inst.reject_payload,
+                },
             },
         ));
         Ok(())

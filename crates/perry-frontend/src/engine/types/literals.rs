@@ -133,6 +133,13 @@ impl TypeTable {
     /// type is an instance of its own class only, and a primitive, a function or a plain object
     /// of none. An instance of a source class may extend `class`, which leaves the test open.
     pub(crate) fn instance_test(&self, ctx: &Context, ty: Ty, class: &str) -> Option<bool> {
+        if self
+            .alternatives(&ty)
+            .iter()
+            .any(|&alternative| self.caught_reason(alternative).is_some())
+        {
+            return None;
+        }
         if matches!(
             class,
             "NativeCursor" | "Array Iterator" | "Map Iterator" | "Set Iterator"

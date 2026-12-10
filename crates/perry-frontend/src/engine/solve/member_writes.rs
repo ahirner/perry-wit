@@ -99,6 +99,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if let Some(name) = key.name() {
             self.assign_property(s, expr, receiver, name, value, ty)?;
+        } else if let Some((_, entry)) =
+            crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                .dictionary(receiver)
+        {
+            self.record_coercion(s.inst, value, ty, entry);
         } else if self.is_index(key_type) || key_type == Ty::DYNAMIC {
             self.coerce_array_write(s.inst, receiver, std::slice::from_ref(value), &[ty]);
         }
@@ -190,11 +195,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(());
                 }
             }
-            // Another receiver, such as a built-in value, has no field whose type names the
-            // function, so lowering stores the value or rejects the write.
             _ => {
+                let target =
+                    builtins::property_type(self.ctx, self.decls, self.types, obj_def, property)
+                        .unwrap_or(val_ty);
                 self.clear_site(s.inst, site);
-                self.record_coercion(s.inst, value, val_ty, val_ty);
+                self.record_coercion(s.inst, value, val_ty, target);
                 return Ok(());
             }
         };
@@ -311,6 +317,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(());
         }
         self.note_symbol_key(reader, None, key);
+        if !matches!(self.types.kind(key), TyKind::Literal(name) if !matches!(name.get(self.ctx).as_str(), "__proto__" | "toString" | "valueOf"))
+            && matches!(self.types.kind(receiver), TyKind::Object { .. })
+        {
+            self.observe_exception(receiver);
+        }
         self.place(value)
     }
 }

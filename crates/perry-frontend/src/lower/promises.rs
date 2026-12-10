@@ -11,6 +11,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         kind: perry_mir::SettleKind,
+        reject_payload: Option<Ty>,
         args: &[Value],
     ) -> Result<()> {
         let (&env, values) = args
@@ -29,7 +30,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let value = match expected {
             Some(ty) => self.fit(ctx, value, ty)?,
-            None => self.rejection_reason(ctx, value)?,
+            None => self.rejection_reason(ctx, value, reject_payload)?,
         };
         self.emit(PromiseSettleOp::new(ctx, kind, promise, value), ctx);
         self.emit(ReturnOp::new(ctx, Vec::new()), ctx);

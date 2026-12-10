@@ -13,9 +13,14 @@ fn error_classes_causes_rethrows_primitives_and_rejections_preserve_values() {
     let source = r#"
 interface Detail { code:string }
 interface Nested { pair:[Detail,string]; table:Record<string,Detail> }
+const atModule=[3,4]; let preserved=false;
+try { try { throw atModule; } catch (reason) { throw reason; } }
+catch (reason) { preserved=Array.isArray(reason) && reason===atModule; }
 async function fail() {const values:number[]=[];return values[0];}
 async function rejectLater<T>(value:T) {await Promise.resolve(0);throw value;}
+function forward<T>(p: Promise<T>): Promise<T> { return p; }
 export async function run() {
+ if(!preserved)return 33;
  const original=new ReferenceError('original');
  const detail:Detail={code:'E_TEST'};
  const error=new SyntaxError('outer',{cause:original});
@@ -38,8 +43,8 @@ export async function run() {
  try{throw undefined;}catch(e){if(e!==undefined)return 7;}
  let first=new Error('placeholder');
  try{throw 42;}catch(e){first=e;if(e!==42)return 11;}
- try{throw 42;}catch(e){if(e!==first)return 12;}
- try{throw false;}catch(e){if(e!==false)return 13;}
+ try{throw 42;}catch(e){if(e!==first || typeof e!=="number")return 12;}
+ try{throw false;}catch(e){if(e!==false || typeof e!=="boolean" || e instanceof Error)return 13;}
  try{throw 'value';}catch(e){if(e!=='value')return 14;}
  try{throw 9007199254740993n;}catch(e){first=e;if(e!==9007199254740993n || 1n===e)return 15;}
  try{throw 9007199254740993n;}catch(e){if(e!==first)return 16;}
@@ -57,6 +62,12 @@ export async function run() {
  catch(e){if(e===error || !(e instanceof TypeError))return 24;}
  const symbol=Symbol("caught");
  try{await Promise.reject(symbol);}catch(e){if(String(e)!=="Symbol(caught)")return 25;}
+ const numbers = []; numbers.push(2, 4); const alias = numbers;
+ const forwarded: Promise<never> = forward(Promise.reject(alias)).catch(reason => { throw reason; });
+ try { await forwarded; } catch (reason) {
+   numbers[0] = 9;
+   if (reason !== alias || String(reason) !== "9,4") return 32;
+ }
  const thrown={text:"before",toString(){return this.text;}};
  try{await rejectLater(thrown);}catch(e){thrown.text="after";if(e!==thrown || String(e)!=="after")return 26;}
  try{await Promise.all([Promise.reject(thrown)]);}catch(e){if(String(e)!=="after")return 29;}
@@ -113,7 +124,9 @@ export async function run() {
   try {
     await Promise.reject(Symbol("reason"));
   } catch (e) {
-    return String(e) === "Symbol(reason)" ? 0 : 1;
+    if (String(e) !== "Symbol(reason)") return 1;
+    try { return `${e}`.length + 3; }
+    catch (error) { return error instanceof TypeError ? 0 : 4; }
   }
   return 2;
 }
@@ -127,6 +140,14 @@ export async function run() {
 #[test]
 fn caught_record_converts_its_original_receiver_and_environment_after_rejection() {
     let source = r#"
+function throwLabel(first: boolean) {
+  if (first) throw { toString() { return "first"; } };
+  throw { toString() { return "second"; } };
+}
+function stringify(reason) { return String(reason); }
+function label(first: boolean) {
+  try { throwLabel(first); } catch (reason) { return stringify(reason); }
+}
 async function fail(suffix: string[]) {
   await Promise.resolve(0);
   const reason = {
@@ -136,6 +157,18 @@ async function fail(suffix: string[]) {
   try { throw reason; } finally { reason.prefix = "caught"; }
 }
 export async function run() {
+  if (label(true) !== "first" || label(false) !== "second") return 6;
+  const values = [1, 2];
+  const alias = values;
+  const caught = [];
+  try {
+    try { throw alias; } finally { values[0] = 4; }
+  } catch (reason) {
+    if (String(reason) !== "4,2") return 4;
+    caught.push(reason);
+  }
+  values.push(6);
+  if (String(caught[0]) !== "4,2,6") return 5;
   const suffix = ["old"];
   let valueOfCalls = 0;
   try { throw { valueOf() { valueOfCalls++; return 7; } }; }
@@ -159,14 +192,16 @@ export async function run() {
 }
 
 #[test]
-fn caught_record_uses_boxed_conversion_when_its_method_needs_dynamic_reads() {
+fn caught_record_preserves_its_method_property_read_failure() {
     let source = r#"
 export function run() {
+  const receiver = { value: 1, toString() { return this.value[0].length; } };
+  let failures = 0;
+  try { receiver.toString(); } catch (e) { if (e instanceof TypeError) failures++; }
   try {
-    try { throw { value: 1, toString() { return this.value[0].length; } }; }
-    catch (reason) { String(reason); }
-  } catch { return 0; }
-  return 1;
+    try { throw receiver; } catch (reason) { String(reason); }
+  } catch (e) { if (e instanceof TypeError) failures++; }
+  return failures === 2 ? 0 : 1;
 }
 "#;
     assert_eq!(

@@ -97,7 +97,7 @@ impl Solver {
             let value = operation.get_operand(0);
             let from = self
                 .heap_value(ctx, id, value)
-                .expect("verified record receiver");
+                .expect("verified native aggregate");
             let to = self.exception_receiver(hold.site(ctx).0, value.get_type(ctx));
             self.copy_aliases(ctx, from, to, reader)?;
             return Ok(None);
@@ -107,7 +107,7 @@ impl Solver {
             let from = self.exception_receiver(read.site(ctx).0, payload(ctx, value.get_type(ctx)));
             let to = self
                 .heap_value(ctx, id, value)
-                .expect("verified optional record receiver");
+                .expect("verified optional native aggregate");
             self.copy_aliases(ctx, from, to, reader)?;
             return Ok(None);
         }

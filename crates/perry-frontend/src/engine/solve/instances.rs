@@ -350,7 +350,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Ty> {
         let kind = self.types.kind(ty);
         let resolved = match kind {
-            TyKind::Array(_) | TyKind::Promise(_) | TyKind::Union(_) | TyKind::Generic { .. } => {
+            TyKind::Array(_) | TyKind::Promise(..) | TyKind::Union(_) | TyKind::Generic { .. } => {
                 self.try_map_children(ty, |s, child| {
                     s.instantiate_annotated_class(child, byte_offset, caller)
                 })?
@@ -381,6 +381,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn specialized_argument(&self, ty: Ty, declared: Option<Ty>) -> bool {
         match self.types.kind(ty) {
             TyKind::ClassConstructor(_) | TyKind::Func(_) => true,
+            TyKind::Promise(_, reason) if reason != Ty::BOXED_REASON => true,
             TyKind::Array(actual)
                 if declared.is_some_and(|annotation| matches!(self.types.kind(annotation),
                     TyKind::Array(expected) if actual != expected && self.types.accepts(actual, expected)
@@ -403,6 +404,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         caller: Option<InstanceId>,
     ) -> Option<Ty> {
         let element = self.constrain_array_element(value, declared);
+        if let Some(reader) = caller {
+            if let Some(promise) = self.contextual_promise(reader, declared, value) {
+                return Some(promise);
+            }
+            if !self.types.is_open(declared) && !self.types.annotates_function(declared) {
+                self.observe_erased_rejections(reader, value, declared);
+            }
+        }
         match self.types.kind(declared) {
             TyKind::Dynamic => {
                 if value != Ty::BOTTOM {
@@ -769,8 +778,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             let signature =
                 view.body.is_empty() || view.is_async || witness.is_some() || invocation.boxed();
-            self.facts
-                .alloc(explicit_return.filter(|_| signature).unwrap_or(Ty::BOTTOM))
+            let initial = explicit_return.filter(|_| signature).unwrap_or(Ty::BOTTOM);
+            let initial = if let TyKind::Promise(value, _) = self.types.kind(initial) {
+                self.types.promise_rejecting(value, Ty::BOTTOM)
+            } else {
+                initial
+            };
+            self.facts.alloc(initial)
         };
 
         let keep_original = first_instance && (witness.is_some() || is_monomorphic_plain);
@@ -813,6 +827,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             capture_owner,
             args: inputs,
             return_loc,
+            reject_payload: None,
+            throw_loc: self.facts.alloc(Ty::BOTTOM),
             partial_record_result: None,
             declared_result: explicit_return,
             caller,
@@ -857,13 +873,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         bindings: &mut [Ty],
         reader: Option<InstanceId>,
     ) -> Result<()> {
-        let mut read = |loc| {
-            let (root, value) = self.facts.resolve(loc);
-            if let Some(reader) = reader {
-                self.subscriptions.read(reader, Fact::Storage(root));
-            }
-            (root, value)
-        };
         for skip_open in [true, false] {
             for (index, param) in params.iter().enumerate() {
                 // A rest parameter holds the array of the arguments from its position on.
@@ -878,6 +887,20 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Some([arg_ty, ..]) => *arg_ty,
                     _ => continue,
                 };
+                let cell_rejection = match self.types.kind(arg_ty) {
+                    TyKind::Cell {
+                        loc,
+                        kind: CellKind::Promise,
+                    } => Some(self.rejection_location(loc)),
+                    _ => None,
+                };
+                let mut read = |loc| {
+                    let (root, value) = self.facts.resolve(loc);
+                    if let Some(reader) = reader {
+                        self.subscriptions.read(reader, Fact::Storage(root));
+                    }
+                    (root, value)
+                };
                 // An array that holds nothing is TypeScript's `never[]`, which any other
                 // argument outranks.
                 let holds_nothing = match self.types.kind(arg_ty) {
@@ -891,11 +914,23 @@ impl<'h, 'a> Solver<'h, 'a> {
                     continue;
                 }
                 let pat = self.index.locals.rows[self.index.param_local(param)?].declared;
-                let resolved_arg = match (self.types.kind(pat), self.types.kind(arg_ty)) {
-                    (TyKind::Array(_), TyKind::Cell { loc, kind }) if kind.is_array() => {
+                let resolved_arg = match (
+                    self.types.kind(pat),
+                    self.types.kind(arg_ty),
+                    cell_rejection,
+                ) {
+                    (TyKind::Array(_), TyKind::Cell { loc, kind }, _) if kind.is_array() => {
                         self.types.array(read(loc).1)
                     }
-                    _ => self.types.promise_argument(arg_ty, |loc| read(loc).1),
+                    (_, TyKind::Cell { loc, .. }, Some(rejected)) => {
+                        let value = read(loc).1;
+                        let reason = read(rejected).1;
+                        self.types.promise_rejecting(
+                            if value == Ty::BOTTOM { Ty::VOID } else { value },
+                            reason,
+                        )
+                    }
+                    _ => arg_ty,
                 };
                 self.types.unify(
                     pat,

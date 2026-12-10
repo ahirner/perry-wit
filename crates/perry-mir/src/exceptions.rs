@@ -49,7 +49,7 @@ enum ExceptionErr {
     Caught,
     #[error("perry.error_new takes a perry.string message or an optional one")]
     Message,
-    #[error("perry.typed_exception expects a record receiver")]
+    #[error("perry.typed_exception expects a native aggregate")]
     Receiver,
     #[error("{0} has a wrong result type")]
     Result(&'static str),
@@ -72,8 +72,13 @@ op_schema! {
     } => ExceptionErr::Message;
 }
 
+fn native_aggregate(ctx: &Context, ty: TypeHandle) -> bool {
+    let ty = ty.deref(ctx);
+    ty.is::<crate::ArrayType>() || ty.is::<crate::RecordType>()
+}
+
 op_schema! {
-    /// Retain the original thrown record across propagation through a catch or rejected promise.
+    /// Retain the original native aggregate across a throw or promise rejection.
     pub TypedExceptionOp(receiver) -> infallible;
     name = "perry.typed_exception";
     format = "attr($perry_exception_site, $ExceptionSite) ` ` $0 ` : ` type($0)";
@@ -82,11 +87,11 @@ op_schema! {
     attribute(site: ExceptionSite, get_attr_perry_exception_site, set_attr_perry_exception_site) = ExceptionSite(site);
     result(ctx): Ty = Ty::Exception;
     error = ExceptionErr::Result("perry.typed_exception");
-    check_before receiver.get_type(ctx).deref(ctx).is::<crate::RecordType>() => ExceptionErr::Receiver;
+    check_before native_aggregate(ctx, receiver.get_type(ctx)) => ExceptionErr::Receiver;
 }
 
 op_schema! {
-    /// Recover the original record only for this source and layout. All other exceptions yield null.
+    /// Recover a native payload of this logical type and storage layout. Other exceptions yield null.
     pub ExceptionReceiverOp(exception) -> infallible;
     name = "perry.exception_receiver";
     format = "attr($perry_receiver_site, $ExceptionSite) ` ` $0 ` : ` type($0)";
@@ -96,7 +101,7 @@ op_schema! {
     attribute(site: ExceptionSite, get_attr_perry_receiver_site, set_attr_perry_receiver_site) = ExceptionSite(site);
     result(ctx): impl OutputContract = Accepts(|ctx: &Context, ty| {
         crate::optional_parts(ctx, ty).is_some_and(|(inner, absence)| {
-            absence == Absence::Null && inner.deref(ctx).is::<crate::RecordType>()
+            absence == Absence::Null && native_aggregate(ctx, inner)
         })
     });
     error = ExceptionErr::Result("perry.exception_receiver");

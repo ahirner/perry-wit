@@ -126,6 +126,8 @@ impl<'h> Solver<'h, '_> {
             .filter(|&(owner, _)| owner == caller)
             .map(|(_, site)| site);
         let target = self.runtime_instance(function, Some(caller), operands, hooks)?;
+        let reason = self.callee_throws(caller, target);
+        self.raise_type(reason);
         self.generated_calls[caller].insert((site, function), GeneratedCall { target, hooks });
         Ok(())
     }

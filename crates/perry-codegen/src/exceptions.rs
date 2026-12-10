@@ -67,8 +67,8 @@ impl FunctionLowering<'_, '_> {
         }
         if let Some(read) = Operation::get_op::<ExceptionReceiverOp>(op, ctx) {
             let ty = op.deref(ctx).get_result(0).get_type(ctx);
-            let record = perry_mir::optional_value(ctx, ty).expect("verified receiver layout");
-            let tag = self.state.exception_tag(read.site(ctx).0, record);
+            let layout = perry_mir::optional_value(ctx, ty).expect("verified native payload type");
+            let tag = self.state.exception_tag(read.site(ctx).0, layout);
             let expected = self.i32_const(ctx, tag as i32);
             let exception = self.operand(ctx, op, 0)?;
             let tag = self.load(
