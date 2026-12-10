@@ -171,9 +171,24 @@ fn compacts_imports_calls_blocks_and_indirect_function_types() -> anyhow::Result
                 i32.const 0 i32.const 1
                 (block (type $duplicate-pair))
                 drop drop
-                (call_indirect (type $b) (local.get 0) (i32.const 0))))"#,
+                local.get 0 i32.const 0 i32.add
+                i32.const 2147483647 i32.const 1 i32.add i32.const -2147483648 i32.add
+                call_indirect (type $b)))"#,
     )?;
     let compact = super::link_helpers(core)?;
+    let parsed = ParsedModule::parse(&compact)?;
+    let operations = parsed.bodies[0]
+        .get_operators_reader()?
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(
+        operations
+            .iter()
+            .filter(|op| matches!(op, wasmparser::Operator::I32Add))
+            .count(),
+        1,
+        "the table index folds with wrapping arithmetic; the dynamic argument still adds"
+    );
     let mut unique = std::collections::HashSet::new();
     for payload in wasmparser::Parser::new(0).parse_all(&compact) {
         if let wasmparser::Payload::TypeSection(s) = payload? {

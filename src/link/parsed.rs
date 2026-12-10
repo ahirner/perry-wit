@@ -1,7 +1,7 @@
 //! Borrowed Wasm sections and the function index space shared by linker inputs.
 use super::wasm_err;
 use perry_wit_diagnostics::{Diagnostic, Result, ensure_internal};
-use wasm_encoder::{CodeSection, FunctionSection, reencode::Reencode};
+use wasm_encoder::{CodeSection, FunctionSection, Instruction, reencode::Reencode};
 use wasmparser::*;
 
 #[derive(Default)]
@@ -99,6 +99,7 @@ impl<'a> ParsedModule<'a> {
         selected: impl IntoIterator<Item = usize>,
         relocation: &mut impl Reencode<Error = String>,
     ) -> Result<()> {
+        let mut constants = Vec::<i32>::new();
         for local in selected {
             let ty = *self
                 .function_types
@@ -109,9 +110,30 @@ impl<'a> ParsedModule<'a> {
                 .get(local)
                 .ok_or_else(|| Diagnostic::internal("function body out of range"))?;
             functions.function(relocation.type_index(ty).map_err(wasm_err)?);
-            relocation
-                .parse_function_body(code, body.clone())
+            let mut function = relocation
+                .new_function_with_parsed_locals(body)
                 .map_err(wasm_err)?;
+            let mut reader = body.get_operators_reader().map_err(wasm_err)?;
+            while !reader.eof() {
+                let instruction = relocation
+                    .parse_instruction(&mut reader)
+                    .map_err(wasm_err)?;
+                match (instruction, constants.as_mut_slice()) {
+                    (Instruction::I32Const(value), _) => constants.push(value),
+                    (Instruction::I32Add, [.., left, right]) => {
+                        *left = left.wrapping_add(*right);
+                        constants.pop();
+                    }
+                    (other, _) => {
+                        for value in constants.drain(..) {
+                            function.instruction(&Instruction::I32Const(value));
+                        }
+                        function.instruction(&other);
+                    }
+                }
+            }
+            reader.finish().map_err(wasm_err)?;
+            code.function(&function);
         }
         Ok(())
     }
