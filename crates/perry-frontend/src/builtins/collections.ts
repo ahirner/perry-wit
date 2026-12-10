@@ -160,6 +160,32 @@ function findEntry<R, K>(entries: R, key: K): number {
   }
   return -1;
 }
+declare function new_collection_entry(collection: unknown, key: unknown, value: unknown, sequence: number): any;
+
+function appendEntry<C, R, K, V>(collection: C, entries: R, key: K, value: V): void {
+  const sequence = +collection_slot(collection, 2);
+  const canonical = typeof key === "number" && key === 0 ? 0 : key;
+  entries[entries.length] = new_collection_entry(collection, canonical, value, sequence);
+  set_collection_slot(collection, 2, sequence + 1);
+  set_collection_slot(collection, 1, +collection_slot(collection, 1) + 1);
+}
+
+export function mapSet<K, V>(this: unknown, key: K, value: V) {
+  if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.set"); }
+  const entries = collection_slot(this, 0);
+  const index = findEntry(entries, key);
+  if (index >= 0) { set_collection_slot(entries[index], 1, value); }
+  else { appendEntry(this, entries, key, value); }
+  return this;
+}
+
+export function setAdd<K>(this: unknown, key: K) {
+  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.add"); }
+  const entries = collection_slot(this, 0);
+  if (findEntry(entries, key) < 0) { appendEntry(this, entries, key, undefined); }
+  return this;
+}
+
 function deleteKey<C, K>(collection: C, key: K): boolean {
   const entries = collection_slot(collection, 0);
   const index = findEntry(entries, key);

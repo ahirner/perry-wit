@@ -748,6 +748,8 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     StringPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::StringIterator;
     MapPrototype, Getter("size"), 0, false, Script("mapSize");
     SetPrototype, Getter("size"), 0, false, Script("setSize");
+    MapPrototype, Name("set"), 2, false, Script("mapSet");
+    SetPrototype, Name("add"), 1, false, Script("setAdd");
     MapPrototype, Name("delete"), 1, false, Script("mapDelete");
     SetPrototype, Name("delete"), 1, false, Script("setDelete");
     MapPrototype, Name("clear"), 0, false, Script("mapClear");

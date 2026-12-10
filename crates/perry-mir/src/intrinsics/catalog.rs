@@ -389,6 +389,7 @@ macro_rules! intrinsic_catalog {
                 JsonEnumerableProperty = "std_json_enumerable_property" [JsonEnumerableProperty = "json_enumerable_property" (Json, Json) -> (Bool), Throws, Conservative;];
                 JsonHasPrototype = "std_json_has_prototype" [JsonHasPrototype = "json_has_prototype" (Json, Json) -> (Bool), Pure, Conservative;];
                 CollectionSlot = "std_collection_slot" [CollectionSlot = "collection_slot" (Json, Number) -> (Json), Effectful, Conservative;];
+                NewCollectionEntry = "std_new_collection_entry" [NewCollectionEntry = "new_collection_entry" (Json, Json, Json, Number) -> (Json), Throws, Conservative;];
                 RetireCollectionEntry = "std_retire_collection_entry" [RetireCollectionEntry = "retire_collection_entry" (Json) -> (), Effectful, None;];
                 SetCollectionSlot = "std_set_collection_slot" [SetCollectionSlot = "set_collection_slot" (Json, Number, Json) -> (), Throws, None;];
                 JsonHasBrand = "std_json_has_brand" [JsonHasBrand = "json_has_brand" (Json, String) -> (Bool), Pure, None;];

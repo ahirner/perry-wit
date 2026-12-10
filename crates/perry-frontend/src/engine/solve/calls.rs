@@ -25,6 +25,72 @@ impl<'h, 'a> Solver<'h, 'a> {
         args.iter().map(|a| self.eval_expr(s, a)).collect()
     }
 
+    /// The fields of private native collection storage retain their declared types.
+    fn collection_intrinsic(
+        &mut self,
+        inst: InstanceId,
+        op: perry_mir::Intrinsic,
+        args: &'h [Expr],
+        types: &[Ty],
+    ) -> Option<Ty> {
+        use crate::collections::Yield;
+        use perry_mir::Intrinsic::{
+            CollectionSlot, NewCollectionEntry, RetireCollectionEntry, SetCollectionSlot,
+        };
+        if !matches!(
+            op,
+            CollectionSlot | SetCollectionSlot | NewCollectionEntry | RetireCollectionEntry
+        ) {
+            return None;
+        }
+        let receiver = self.types.strip_nullish(types[0]).0;
+        let slot = hir_compat::collection_slot(op, args);
+        match self.types.kind(receiver) {
+            TyKind::Tuple(_) if op == RetireCollectionEntry => Some(Ty::VOID),
+            TyKind::Tuple(fields) => {
+                let field = *self.types.ty_slice(fields).get(slot?)?;
+                if op == SetCollectionSlot {
+                    self.record_coercion(inst, &args[2], types[2], field);
+                    Some(Ty::VOID)
+                } else {
+                    Some(field)
+                }
+            }
+            TyKind::Generic {
+                base,
+                args: parameters,
+            } => {
+                let kind = crate::source::CollectionKind::from_type_name(base.get(self.ctx))?;
+                let entry = kind.entry(self.types.ty_slice(parameters))?;
+                if op == SetCollectionSlot {
+                    return Some(Ty::VOID);
+                }
+                if op == CollectionSlot && slot? != 0 {
+                    return Some(Ty::NUMBER);
+                }
+                let row = match entry {
+                    Yield::Item(key) => self.types.tuple(&[key, Ty::BOOLEAN, Ty::NUMBER]),
+                    Yield::Pair(key, value) => {
+                        self.types.tuple(&[key, value, Ty::BOOLEAN, Ty::NUMBER])
+                    }
+                };
+                if op == NewCollectionEntry {
+                    let [key, _] = entry.key_value();
+                    self.record_coercion(inst, &args[1], types[1], key);
+                    if let Yield::Pair(_, value) = entry {
+                        self.record_coercion(inst, &args[2], types[2], value);
+                    }
+                    Some(row)
+                } else if op == CollectionSlot {
+                    Some(self.types.array(row))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn eval_type_args(&mut self, inst_id: InstanceId, type_args: &[HirType]) -> Vec<Ty> {
         if type_args.is_empty() {
             return Vec::new();
@@ -546,36 +612,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(hir_compat::RuntimeCall::Intrinsic(op, _)) =
                 hir_compat::runtime_call(callee, args)
             {
-                if op == perry_mir::Intrinsic::RetireCollectionEntry && {
-                    let (entry, _) = self.types.strip_nullish(arg_tys[0]);
-                    matches!(self.types.kind(entry), TyKind::Tuple(_))
-                } {
-                    return Ok(Ty::VOID);
-                }
-                if let Some(slot) = hir_compat::collection_slot(op, args)
-                    && let TyKind::Generic {
-                        base,
-                        args: parameters,
-                    } = self.types.kind(arg_tys[0])
-                    && let Some(kind) =
-                        crate::source::CollectionKind::from_type_name(base.get(self.ctx))
-                    && let Some(entry) = kind.entry(self.types.ty_slice(parameters))
-                {
-                    if op == perry_mir::Intrinsic::SetCollectionSlot {
-                        return Ok(Ty::VOID);
-                    }
-                    if slot != 0 {
-                        return Ok(Ty::NUMBER);
-                    }
-                    let row = match entry {
-                        crate::collections::Yield::Item(key) => {
-                            self.types.tuple(&[key, Ty::BOOLEAN, Ty::NUMBER])
-                        }
-                        crate::collections::Yield::Pair(key, value) => {
-                            self.types.tuple(&[key, value, Ty::BOOLEAN, Ty::NUMBER])
-                        }
-                    };
-                    return Ok(self.types.array(row));
+                if let Some(result) = self.collection_intrinsic(s.inst, op, args, &arg_tys) {
+                    return Ok(result);
                 }
                 if op == perry_mir::Intrinsic::JsonHasBrand
                     && let [_, Expr::String(class)] = args

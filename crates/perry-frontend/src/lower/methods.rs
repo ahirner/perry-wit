@@ -41,16 +41,9 @@ macro_rules! lower_calls {
     (@invoke ($b:ident, $ctx:ident, $receiver:ident, $offset:ident) value ($method:ident($($arg:expr),*))) => {
         $b.$method($ctx, $receiver $(, $arg)*).map(Some)
     };
-    (@invoke ($b:ident, $ctx:ident, $receiver:ident, $offset:ident) keyed ($family:ident, $key:ident, $method:ident)) => {{
-        let ty = lower_calls!(@key_type $family, $b, $ctx, $receiver);
-        let key = $b.expression_with($ctx, $key, Some(ty))?;
-        $b.$method($ctx, $receiver, key, ty).map(Some)
-    }};
     (@invoke ($b:ident, $ctx:ident, $receiver:ident, $offset:ident) located ($method:ident($arg:expr))) => {
         $b.$method($ctx, $receiver, $arg, $offset).map(Some)
     };
-    (@key_type Map, $b:ident, $ctx:ident, $receiver:ident) => { $b.map_types($ctx, $receiver)?.0 };
-    (@key_type Set, $b:ident, $ctx:ident, $receiver:ident) => { $b.set_layout($ctx, $receiver)?.fields[0] };
     (@invoke ($b:ident, $ctx:ident, $receiver:ident, $offset:ident) optional ($method:ident($($arg:expr),*))) => {
         $b.$method($ctx, $receiver $(, $arg)*)
     };
@@ -77,35 +70,6 @@ macro_rules! lower_calls {
 crate::method_catalog!(lower_calls);
 
 impl<'s> FunctionBuilder<'s, '_> {
-    fn map_types(&self, ctx: &Context, map: Value) -> Result<(TypeHandle, TypeHandle)> {
-        self.shapes
-            .key_value_types(ctx, map.get_type(ctx))
-            .ok_or_else(|| diag!(codes::TYPE_MISMATCH, "method receiver must be a Map"))
-    }
-
-    pub(super) fn set_layout(
-        &self,
-        ctx: &Context,
-        set: Value,
-    ) -> Result<super::collections::CollectionLayout> {
-        self.shapes
-            .boxed_collection(ctx, set.get_type(ctx), crate::source::CollectionKind::Set)
-            .ok_or_else(|| diag!(codes::TYPE_MISMATCH, "method receiver must be a Set"))
-    }
-
-    fn map_set(
-        &mut self,
-        ctx: &mut Context,
-        map: Value,
-        key: &'s Expr,
-        value: &'s Expr,
-    ) -> Result<Value> {
-        let (key_type, value_type) = self.map_types(ctx, map)?;
-        let key = self.expression_with(ctx, key, Some(key_type))?;
-        let value = self.expression_with(ctx, value, Some(value_type))?;
-        self.kv_set(ctx, map, key, value)
-    }
-
     /// `error.toString()`, which ToString of the error matches unless an own `toString` returns
     /// an object.
     fn error_to_string(&mut self, ctx: &mut Context, error: Value) -> Result<Value> {

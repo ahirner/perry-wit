@@ -176,9 +176,6 @@ crate::method_catalog!(registry);
 impl<'s> Call<'s> {
     pub(crate) fn expression(expr: &'s Expr) -> Option<(CallReceiver<'s>, Self)> {
         match expr {
-            Expr::SetAdd { set_id, value } => {
-                return Some((CallReceiver::Local(*set_id), Self::SetAdd(value)));
-            }
             Expr::ArrayPush {
                 array_id, value, ..
             } => {
@@ -205,7 +202,6 @@ impl<'s> Call<'s> {
             Expr::UrlSearchParamsAppend { params, name, value } => {
                 (params, Self::SearchParamsAppend(name, value))
             }
-            Expr::MapSet { map, key, value } => (map, Self::MapSet(key, value)),
             _ => return None,
         };
         Some((CallReceiver::Expression(receiver), call))

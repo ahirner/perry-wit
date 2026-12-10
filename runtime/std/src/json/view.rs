@@ -120,6 +120,7 @@ fn slot_bits(desc: u32, value: Json) -> Option<SlotBits> {
             d::BOOLEAN => (tag == BOOLEAN).then(|| u64::from(std_json_truthy(value))),
             d::STRING => (tag == STRING).then(|| u64::from(address(value))),
             d::JSON_VALUE => Some(u64::from(address(value))),
+            d::JSON_VALUE_UNION => union_slot(schema, value),
             // SAFETY: a BigInt node holds its value's address.
             d::JSON_BIGINT => (tag == BIGINT).then(|| u64::from(unsafe { word(value, 8) })),
             // SAFETY: a view holds its origin and schema.
@@ -130,6 +131,45 @@ fn slot_bits(desc: u32, value: Json) -> Option<SlotBits> {
         },
     };
     bits.map(SlotBits::Word)
+}
+
+/// Allocate a native object from a compiler-emitted, immutable pointer map.
+unsafe fn allocate_native(size: u32, shape: *mut u8) -> *mut u8 {
+    unsafe {
+        let shape = shape.cast::<u32>();
+        let layout = core::slice::from_raw_parts(shape, 2 + *shape.add(1) as usize);
+        perry_rt_sys::alloc_zeroed(size, layout)
+    }
+}
+
+/// Preserve a value's native identity when storing it in a closed union.
+fn union_slot(schema: *mut u8, value: Json) -> Option<u64> {
+    let name = string_bytes(std_json_type_of(value));
+    unsafe {
+        let count = word(schema, 4);
+        for index in 0..count {
+            let case = field_descriptor(schema, index);
+            let tag = pointer(case, 0);
+            if bytes(tag) != name {
+                continue;
+            }
+            let SlotBits::Word(bits) = slot_bits(word(case, 4), value)? else {
+                return None;
+            };
+            let layout = field_descriptor(schema, count);
+            let origin = allocate_native(variant::RETAINED_SIZE, pointer(layout, 0));
+            set_word(origin, variant::TAG as usize, address(tag));
+            if word(case, 8) != 0 {
+                set_word(origin, variant::OWNER as usize, bits as u32);
+            }
+            origin
+                .add(variant::VALUE as usize)
+                .cast::<u64>()
+                .write(bits);
+            return Some(u64::from(address(origin)));
+        }
+        None
+    }
 }
 
 /// An array that a reflective write reaches: a JSON array, or the compiled array a view shows.
@@ -551,13 +591,49 @@ pub(crate) extern "C" fn std_collection_slot(value: Json, index: f64) -> Json {
 /// Write an internal collection slot using its compiled storage representation.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_set_collection_slot(receiver: Json, index: f64, value: Json) {
-    if let Some(schema) = native_schema(receiver, &[d::JSON_MAP, d::JSON_SET])
+    if let Some(schema) = native_schema(receiver, &[d::JSON_MAP, d::JSON_SET, d::JSON_TUPLE])
         && (index as u32) < unsafe { word(schema, 4) }
         && store_field(receiver, index as u32, value)
     {
         return;
     }
     perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid collection storage slot");
+}
+
+/// Allocate a storage tuple using the native layout of the collection's entries.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_new_collection_entry(
+    collection: Json,
+    key: Json,
+    value: Json,
+    sequence: f64,
+) -> Json {
+    let Some(schema) = native_schema(collection, &[d::JSON_MAP, d::JSON_SET]) else {
+        return null_mut();
+    };
+    unsafe {
+        let map = word(schema, 0) == d::JSON_MAP;
+        let entries = pointer(field_descriptor(schema, 0), d::FIELD_SCHEMA as usize);
+        let schema = pointer(entries, 4);
+        let count = word(schema, 4);
+        let layout = field_descriptor(schema, count);
+        let origin = allocate_native(word(layout, 0), pointer(layout, 4));
+        let order = (0..count).fold(0, perry_rt_sys::json::append_field);
+        set_word(origin, record::ORDER as usize, order);
+        let entry = scalar_node(VIEW, address(origin));
+        set_word(entry, 12, address(schema));
+        if !store_field(entry, 0, key) || (map && !store_field(entry, 1, value)) {
+            perry_rt_sys::raise_static!(TYPE_ERROR, "Value does not fit collection storage");
+            return null_mut();
+        }
+        slot_address(origin, schema, count - 2)
+            .cast::<u64>()
+            .write(1);
+        slot_address(origin, schema, count - 1)
+            .cast::<f64>()
+            .write(sequence);
+        entry
+    }
 }
 
 /// Drop the payload and clear the live flag, retaining the insertion sequence for cursors.

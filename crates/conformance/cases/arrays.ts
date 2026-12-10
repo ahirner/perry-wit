@@ -196,6 +196,18 @@ console.log("set-relations", new Set(["a", "b"]).isSubsetOf(sA), sB.isSubsetOf(s
   box.set.clear();
   console.log("clear-collection", active.next().value, box.owner.size, owner.get(4), box.set.size);
 }
+{
+  const owner = new Map<number | string, { value: number }>();
+  const members = new Set<{ value: number }>();
+  const first = { value: 1 }, second = { value: 2 };
+  const box: any = JSON.parse("{}");
+  box.owner = owner;
+  box.members = members;
+  const same = box.owner.set(-0, first).set("k", second) === owner;
+  box.owner.set(0, second);
+  console.log("insert-collection", same, 1 / Number(owner.keys().next().value), owner.size, owner.get(0) === second,
+    owner.get("k") === second, box.members.add(first).add(first) === members, members.has(first), members.size);
+}
 const grouped = Map.groupBy(items, (entry) => (entry.score >= 20 ? "high" : "low"));
 console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length);
 const original = { a: 1, nested: [2, 3] };

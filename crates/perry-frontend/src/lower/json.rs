@@ -126,6 +126,34 @@ impl<'s> FunctionBuilder<'s, '_> {
         if args.len() != op.arity() {
             bail_internal!("{op:?} takes {} operands", op.arity());
         }
+        if op == Intrinsic::NewCollectionEntry {
+            let collection = self.defined_operand(ctx, &args[0])?;
+            if let Some(layout) = self.shapes.collection_box(ctx, collection.get_type(ctx)) {
+                let key = self.expression_with(ctx, &args[1], Some(layout.fields[0]))?;
+                let key = self.fit(ctx, key, layout.fields[0])?;
+                let mut fields = vec![key];
+                if layout.view.source() == crate::source::CollectionKind::Map {
+                    let value = self.expression_with(ctx, &args[2], Some(layout.fields[1]))?;
+                    fields.push(self.fit(ctx, value, layout.fields[1])?);
+                } else {
+                    self.expression(ctx, &args[2])?;
+                }
+                fields.push(self.boolean(ctx, true));
+                fields.push(self.number_operand(ctx, &args[3])?);
+                return Ok(Some(
+                    self.emit_value(AllocOp::new(ctx, layout.entry, fields), ctx),
+                ));
+            }
+            let collection = self.box_json(ctx, collection)?;
+            let key = self.dynamic_operand(ctx, &args[1])?;
+            let value = self.dynamic_operand(ctx, &args[2])?;
+            let sequence = self.number_operand(ctx, &args[3])?;
+            return Ok(Some(self.intrinsic(
+                ctx,
+                op,
+                vec![collection, key, value, sequence],
+            )));
+        }
         if op == Intrinsic::RetireCollectionEntry {
             let entry = self.defined_operand(ctx, &args[0])?;
             if let Some(record) = perry_mir::typed::<RecordType>(ctx, entry.get_type(ctx)) {
@@ -142,16 +170,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         if let Some(slot) = hir_compat::collection_slot(op, args) {
             let receiver = self.defined_operand(ctx, &args[0])?;
-            if self
-                .shapes
-                .collection_box(ctx, receiver.get_type(ctx))
-                .is_some()
-            {
+            if let Some(record) = perry_mir::typed::<RecordType>(ctx, receiver.get_type(ctx)) {
                 let name = format!("_{slot}");
                 if op == Intrinsic::CollectionSlot {
                     return self.record_field(ctx, receiver, &name).map(Some);
                 }
-                let value = self.expression(ctx, &args[2])?;
+                let (_, ty) = record
+                    .deref(ctx)
+                    .field(&name)
+                    .ok_or_else(|| internal!("missing collection slot {slot}"))?;
+                let value = self.expression_with(ctx, &args[2], Some(ty))?;
+                let value = self.fit(ctx, value, ty)?;
                 self.emit(FieldSetOp::new(ctx, receiver, name, value), ctx);
                 return Ok(None);
             }

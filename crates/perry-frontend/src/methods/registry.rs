@@ -23,12 +23,6 @@ macro_rules! method_catalog {
                 ArrayJoin "join" -> [String] Always Method [separator:optional] => value(array_join(separator)), "accepts at most one separator";
                 ArrayToString "toString" -> [String] Always Method [] => value(array_join(None)), "takes no arguments";
             }
-            Receiver::Collection($crate::source::CollectionKind::Map), "Map" {
-                MapSet "set" -> Receiver Upstream Method [key, value] => value(map_set(key, value)), "requires key and value arguments";
-            }
-            Receiver::Collection($crate::source::CollectionKind::Set), "Set" {
-                SetAdd "add" -> Receiver Upstream Method [value] => keyed(Set, value, set_add), "requires one value argument";
-            }
             Receiver::Value(Kind::Bytes), "Bytes" {
                 BytesCryptoFillRandom "$$cryptoFillRandom" -> Receiver Upstream Method [args:rest] => intrinsic(BytesFillRandom, args, [], Value), "accepts method arguments";
             }

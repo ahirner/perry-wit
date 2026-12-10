@@ -453,6 +453,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             let Some((arg_tys, spread)) = self.reachable_call_inputs(s, call)? else {
                 return Ok(Ty::NEVER);
             };
+            if name == "set"
+                && self.types.instance_test(self.ctx, stripped, "Map") == Some(true)
+                && arg_tys.get(1).is_some_and(|&ty| self.types.has_func(ty))
+            {
+                return Err(self.annotate_expr_error(
+                    s,
+                    Diagnostic::unsupported(
+                        "storing a function value with Map.set is not supported",
+                    ),
+                    byte_offset,
+                ));
+            }
             if call.args.plain().is_none() {
                 let callee = self.types.func(template.uncaptured());
                 return self.eval_callable(s, call, callee, Some(stripped), &arg_tys, spread);
@@ -478,17 +490,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && let Some(element) = self.array_element(stripped)
             {
                 return Ok(self.concat_result(s.inst, object, stripped, element, &arg_tys));
-            }
-            if matches!(builtin, Some(Builtin::Method(Method::MapSet)))
-                && arg_tys.get(1).is_some_and(|&ty| self.types.has_func(ty))
-            {
-                return Err(self.annotate_expr_error(
-                    s,
-                    Diagnostic::unsupported(
-                        "storing a function value with Map.set is not supported",
-                    ),
-                    byte_offset,
-                ));
             }
             if matches!(name, "push" | "unshift")
                 && self.push_values(s.inst, stripped, args, &arg_tys)
