@@ -107,6 +107,35 @@ impl Solver<'_, '_> {
         self.types.union(&members)
     }
 
+    /// A receiver with distinct native array layouts uses the boxed representation of their union.
+    pub(super) fn array_receiver(&mut self, reader: InstanceId, ty: Ty) -> Ty {
+        let shared = self.shared_array_argument(ty);
+        let TyKind::Union(members) = self.types.kind(shared) else {
+            return shared;
+        };
+        if self.types.ty_slice(members).iter().all(|&member| {
+            matches!(
+                self.types.kind(member),
+                TyKind::Array(_)
+                    | TyKind::Cell {
+                        kind: CellKind::Array | CellKind::LocalArray,
+                        ..
+                    }
+            )
+        }) {
+            let layout = self.resolve_cell_read(reader, shared);
+            match self.types.kind(layout) {
+                TyKind::Array(_) => return layout,
+                TyKind::Union(_) => {
+                    self.make_dynamic(shared);
+                    return Ty::DYNAMIC;
+                }
+                _ => {}
+            }
+        }
+        shared
+    }
+
     pub(super) fn share_array_layouts(&mut self, actual: Ty, original: Ty) {
         if actual != original {
             for (&left, &right) in self

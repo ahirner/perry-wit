@@ -696,6 +696,11 @@ console.log(
         (
             "recursive_env_classes_identity_widening_and_class_field_init",
             r#"
+function middleware(next, step) { return x => step(x, next); }
+let handle = x => [x];
+handle = middleware(handle, (x, next) => next(x + 1).concat(["a"]));
+handle = middleware(handle, (x, next) => next(x * 2).concat(["b"]));
+console.log(handle(3).join(","));
 function wrap(f, k) { return () => f() + k; }
 function build(n, base) {
   let g = base;
@@ -758,7 +763,7 @@ console.log(
   [() => 11, () => 22][1](),
 );
 "#,
-            "true false 14,15 13 17 18\n6 10 5 true false false 11:2 20 1 3 69 22\n",
+            "7,a,b\ntrue false 14,15 13 17 18\n6 10 5 true false false 11:2 20 1 3 69 22\n",
         ),
         (
             "promise_operand_order_and_finally_rejection",

@@ -453,6 +453,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             receiver
         };
+        let receiver = match (receiver, caller) {
+            (Some(Receiver::Object(ty)), Some(reader)) => {
+                Some(Receiver::Object(self.array_receiver(reader, ty)))
+            }
+            _ => receiver,
+        };
         let argc = match view.argc {
             None => Ty::VOID,
             Some(_) if invocation == Invocation::VariableArity || invocation.boxed() => Ty::NUMBER,
