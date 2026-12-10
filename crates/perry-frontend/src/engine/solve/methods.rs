@@ -436,9 +436,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             stripped
         };
-        if let Some(Builtin::Method(Method::ArrayJoin | Method::ArrayToString)) = builtin {
-            self.demand_guest_runtime(s.inst, Runtime::Join)?;
-        }
         let (arg_tys, spread) = self.call_inputs(s, call.args)?;
         if let Some(args) = call.args.plain() {
             if matches!(name, "push" | "unshift")

@@ -930,9 +930,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     };
                     let method = call.method();
                     let ty = self.tuple_receiver(s.inst, evaluated, ty, method)?;
-                    if matches!(method, Method::ArrayJoin | Method::ArrayToString) {
-                        self.demand_guest_runtime(s.inst, Runtime::Join)?;
-                    }
                     let arguments = call.arguments();
                     let boxed: Vec<&Expr> = (arguments.iter().enumerate())
                         .filter(|&(position, _)| method.boxes_argument(position))

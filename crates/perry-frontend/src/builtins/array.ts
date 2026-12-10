@@ -1,6 +1,15 @@
 export function arrayPush(this: unknown, ...items: unknown[]): number { return json_array_push(this, items); }
-export function arrayJoin(this: unknown, separator: unknown): string { return json_array_join(this, separator); }
-export function arrayToString(this: unknown): string { return instanceOf(this, "Uint8Array") ? bytes_join(this, ",") : json_array_join(this, undefined); }
+function joinArray<A, S>(array: A, separator: S): string {
+  if (representedAs<string[]>(array)) {
+    if (separator === undefined) { return string_array_join(array, ","); }
+    if (typeof separator === "string") { return string_array_join(array, separator); }
+  }
+  return json_array_join(array, separator);
+}
+export function arrayJoin<S>(this: unknown, separator: S): string { return joinArray(this, separator); }
+export function arrayToString(this: unknown): string {
+  return instanceOf(this, "Uint8Array") ? bytes_join(this, ",") : joinArray(this, undefined);
+}
 /** The receiver of the `Array.prototype` method `name`, which ToObject rejects when absent. */
 function objectThis<T>(receiver: T, name: string) {
   if (receiver === undefined || receiver === null) {

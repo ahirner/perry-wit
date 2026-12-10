@@ -19,8 +19,6 @@ macro_rules! method_catalog {
             }
             Receiver::Value(Kind::Array), "array" {
                 ArrayPush "push" -> [Number] Always Method [args:rest] => value(push_values(args)), "accepts values";
-                ArrayJoin "join" -> [String] Always Method [separator:optional] => value(array_join(separator)), "accepts at most one separator";
-                ArrayToString "toString" -> [String] Always Method [] => value(array_join(None)), "takes no arguments";
             }
             Receiver::Value(Kind::Bytes), "Bytes" {
                 BytesCryptoFillRandom "$$cryptoFillRandom" -> Receiver Upstream Method [args:rest] => intrinsic(BytesFillRandom, args, [], Value), "accepts method arguments";

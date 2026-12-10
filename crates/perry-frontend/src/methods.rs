@@ -115,8 +115,7 @@ macro_rules! registry {
             /// dynamic code, which can call the argument's methods: a padding, a join separator,
             /// a concatenated value, a replacement, or a dynamic operand.
             pub(crate) fn boxes_argument(self, position: usize) -> bool {
-                matches!(self, Self::ArrayJoin)
-                    || match self { $($(Self::$variant => registry!(@boxes $action $recipe, position),)*)* }
+                match self { $($(Self::$variant => registry!(@boxes $action $recipe, position),)*)* }
             }
         }
 
