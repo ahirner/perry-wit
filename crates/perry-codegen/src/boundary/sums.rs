@@ -107,13 +107,23 @@ impl AbiType {
     }
 }
 
+type CompletionPayload = Option<(TypeHandle, Carriers<Value>)>;
+
 #[derive(Clone, Copy)]
 pub(super) enum BoundaryValue<T = TypeHandle> {
     Native(T, Carriers<Value>),
-    Case(
-        &'static [&'static str],
-        Option<(TypeHandle, Carriers<Value>)>,
-    ),
+    Returned(CompletionPayload),
+    Thrown(CompletionPayload),
+}
+
+impl BoundaryValue {
+    pub(super) fn returned(completion: bool, payload: CompletionPayload) -> Option<Self> {
+        if completion {
+            Some(Self::Returned(payload))
+        } else {
+            payload.map(|(mir, value)| Self::Native(mir, value))
+        }
+    }
 }
 
 struct NativePayload {
@@ -606,7 +616,8 @@ impl<'e> FunctionLowering<'_, 'e> {
             BoundaryValue::Native(mir, value) => {
                 BoundaryValue::Native(self.native_sum(ctx, wit, mir)?, value)
             }
-            BoundaryValue::Case(path, payload) => BoundaryValue::Case(path, payload),
+            BoundaryValue::Returned(payload) => BoundaryValue::Returned(payload),
+            BoundaryValue::Thrown(payload) => BoundaryValue::Thrown(payload),
         };
         let write_case = |b: &mut Self,
                           ctx: &mut Context,
@@ -620,25 +631,23 @@ impl<'e> FunctionLowering<'_, 'e> {
             let tag = b.i32_const(ctx, case as i32);
             destination.write(b, ctx, wit.discriminant()?, 0, tag);
             if let Some(payload_abi) = payload_abi {
-                let payload = match source {
-                    BoundaryValue::Case([_, next @ ..], payload) if !next.is_empty() => {
-                        BoundaryValue::Case(next, payload)
-                    }
-                    BoundaryValue::Case(_, Some((mir, value))) => BoundaryValue::Native(mir, value),
-                    BoundaryValue::Case(_, None) => bail_diag!(
-                        codes::CONTRACT_MISMATCH,
-                        "WIT result payload requires a return value"
-                    ),
+                let (mir, value) = match source {
+                    BoundaryValue::Returned(payload) | BoundaryValue::Thrown(payload) => payload
+                        .ok_or_else(|| {
+                            diag!(
+                                codes::CONTRACT_MISMATCH,
+                                "WIT result payload requires a return value"
+                            )
+                        })?,
                     BoundaryValue::Native(ref sum, value) => {
                         let payload = sum.payload(ctx, case, name, &payload_abi.ty)?;
-                        let (mir, value) = b.read_native_payload(ctx, payload, value)?;
-                        BoundaryValue::Native(mir, value)
+                        b.read_native_payload(ctx, payload, value)?
                     }
                 };
                 b.lower_abi(
                     ctx,
                     &payload_abi.ty,
-                    payload,
+                    BoundaryValue::Native(mir, value),
                     destination.at(payload_abi.offset),
                 )?;
                 if let Canonical::Flat(values) = destination {
@@ -653,20 +662,18 @@ impl<'e> FunctionLowering<'_, 'e> {
             }
             Ok(out)
         };
-        let out = match source {
-            BoundaryValue::Case(path, _) => {
-                let (case, item) = path
-                    .first()
-                    .and_then(|name| wit.named_case(name))
-                    .ok_or_else(|| internal!("missing WIT completion case {path:?}"))?;
-                ensure_internal!(
-                    path.len() == 1 || item.1.is_some(),
-                    "WIT case {path:?} continues past an empty case"
-                );
-                write_case(self, ctx, case, item)?
+        let out = match (&source, wit) {
+            (BoundaryValue::Returned(_), SumLayout::Result([ok, _])) => {
+                write_case(self, ctx, 0, ("ok", ok.as_ref()))?
             }
-            BoundaryValue::Native(ref sum, value) => {
-                let tag = self.sum_tag(ctx, wit, sum, value)?;
+            (BoundaryValue::Thrown(_), SumLayout::Result([_, err])) => {
+                write_case(self, ctx, 1, ("err", err.as_ref()))?
+            }
+            (BoundaryValue::Returned(_) | BoundaryValue::Thrown(_), _) => {
+                bail_internal!("completion requires a WIT result")
+            }
+            (BoundaryValue::Native(sum, value), _) => {
+                let tag = self.sum_tag(ctx, wit, sum, *value)?;
                 let results = layout.iter().map(|ty| flat_type(ctx, *ty)).collect();
                 let live_cases: Vec<IndexedCase> = wit
                     .cases()

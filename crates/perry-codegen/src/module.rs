@@ -630,55 +630,26 @@ fn bind_exports(
     if exports.iter().any(boundary::Export::is_command) {
         state.uses_io = true;
     }
-    if exports.iter().any(|e| {
-        e.params.iter().any(|p| p.ty.has_stream())
-            || e.result
-                .as_deref()
-                .is_some_and(boundary::AbiType::has_stream)
-    }) || state.future_readers.iter().any(|s| {
-        s.payload
-            .as_deref()
-            .is_some_and(boundary::AbiType::has_stream)
-    }) || state.future_writers.iter().any(|s| {
-        s.payload
-            .as_deref()
-            .is_some_and(boundary::AbiType::has_stream)
-    }) {
-        state.uses_streams = true;
-    }
-    if exports.iter().any(|e| {
-        e.result
-            .as_deref()
-            .is_some_and(boundary::AbiType::has_stream)
-    }) || state.future_writers.iter().any(|s| {
-        s.payload
-            .as_deref()
-            .is_some_and(boundary::AbiType::has_stream)
-    }) {
-        state.uses_outbound_streams = true;
-    }
-    if exports
+    let mut inputs = exports
         .iter()
-        .any(|e| e.params.iter().any(|p| p.ty.has_future()))
-        || state.future_readers.iter().any(|s| {
-            s.payload
-                .as_deref()
-                .is_some_and(boundary::AbiType::has_future)
-        })
-    {
-        state.uses_future_readers = true;
-    }
-    if exports.iter().any(|e| {
-        e.result
-            .as_deref()
-            .is_some_and(boundary::AbiType::has_future)
-    }) || state.future_writers.iter().any(|s| {
-        s.payload
-            .as_deref()
-            .is_some_and(boundary::AbiType::has_future)
-    }) {
-        state.uses_future_writers = true;
-    }
+        .flat_map(|e| e.params.iter().map(|p| p.ty.as_ref()))
+        .chain(
+            state
+                .future_readers
+                .iter()
+                .filter_map(|s| s.payload.as_deref()),
+        );
+    state.uses_streams |= inputs.clone().any(boundary::AbiType::has_stream);
+    state.uses_future_readers |= inputs.any(boundary::AbiType::has_future);
+    let mut outputs = exports.iter().filter_map(|e| e.result.as_deref()).chain(
+        state
+            .future_writers
+            .iter()
+            .filter_map(|s| s.payload.as_deref()),
+    );
+    state.uses_outbound_streams |= outputs.clone().any(boundary::AbiType::has_stream);
+    state.uses_future_writers |= outputs.any(boundary::AbiType::has_future);
+    state.uses_streams |= state.uses_outbound_streams;
     let sync_future_or_stream = exports.iter().find(|e| {
         if e.is_async() {
             return false;

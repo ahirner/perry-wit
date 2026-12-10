@@ -47,8 +47,8 @@
   },
   {
     "workload": "incoming-stream (4 MiB)",
-    "bytes": 36975,
-    "core_bytes": 35131,
+    "bytes": 36971,
+    "core_bytes": 35127,
     "defined_functions": 119,
     "helper_functions": 108,
     "optimization": {
@@ -62,7 +62,7 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 3916,
+    "initialization_fuel": 3912,
     "invocation_fuel": 159590381,
     "warm_fuel": 159576629,
     "initial_memory": 65536,
@@ -70,8 +70,8 @@
   },
   {
     "workload": "bounded-http-exact (4 MiB)",
-    "bytes": 62537,
-    "core_bytes": 56173,
+    "bytes": 62533,
+    "core_bytes": 56169,
     "defined_functions": 140,
     "helper_functions": 132,
     "optimization": {
@@ -85,7 +85,7 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 4233,
+    "initialization_fuel": 4229,
     "invocation_fuel": 13589772,
     "warm_fuel": 13561852,
     "initial_memory": 65536,
@@ -93,8 +93,8 @@
   },
   {
     "workload": "bounded-http-overflow",
-    "bytes": 62537,
-    "core_bytes": 56173,
+    "bytes": 62533,
+    "core_bytes": 56169,
     "defined_functions": 140,
     "helper_functions": 132,
     "optimization": {
@@ -108,7 +108,7 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 4233,
+    "initialization_fuel": 4229,
     "invocation_fuel": 13578886,
     "warm_fuel": 13550662,
     "initial_memory": 65536,
@@ -116,8 +116,8 @@
   },
   {
     "workload": "unbounded-http-bytes (4 MiB)",
-    "bytes": 62856,
-    "core_bytes": 55768,
+    "bytes": 62852,
+    "core_bytes": 55764,
     "defined_functions": 149,
     "helper_functions": 138,
     "optimization": {
@@ -131,7 +131,7 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 4262,
+    "initialization_fuel": 4258,
     "invocation_fuel": 15997403,
     "warm_fuel": 11446764,
     "initial_memory": 65536,
@@ -402,8 +402,8 @@
   },
   {
     "workload": "example: HTTP handler",
-    "bytes": 61491,
-    "core_bytes": 53461,
+    "bytes": 61077,
+    "core_bytes": 53047,
     "defined_functions": 171,
     "helper_functions": 142,
     "optimization": {
@@ -420,8 +420,8 @@
   },
   {
     "workload": "HTTP handler with error paths",
-    "bytes": 76211,
-    "core_bytes": 68181,
+    "bytes": 75794,
+    "core_bytes": 67764,
     "defined_functions": 189,
     "helper_functions": 159,
     "optimization": {
@@ -438,8 +438,8 @@
   },
   {
     "workload": "example: merge_docs",
-    "bytes": 137043,
-    "core_bytes": 130574,
+    "bytes": 137039,
+    "core_bytes": 130570,
     "defined_functions": 245,
     "helper_functions": 238,
     "optimization": {

@@ -16,13 +16,15 @@ use std::{
     },
     task::{Context, Poll},
 };
-use wasmtime::component::Component;
+use wasmtime::component::{Component, StreamReader};
 use wasmtime_wasi_http::p3::bindings::http::types::ErrorCode;
 use wasmtime_wasi_http::{Error, RequestOptions, WasiBody, WasiHttpHooks};
 
 const WIT: &str = r#"
 package test:fetch;
+interface streams { pair: func(a: stream<u8>, b: stream<u8>); }
 world fetch {
+  import streams;
   include wasi:cli/imports@0.3.0;
   import wasi:http/client@0.3.0;
   export run: async func(url: string) -> string;
@@ -30,6 +32,7 @@ world fetch {
 "#;
 
 const SOURCE: &str = r#"
+import { pair } from "test:fetch/streams";
 export async function run(url: string) {
   const posted = await fetch(url + '/echo?x=1', {
     method: 'post',
@@ -45,11 +48,18 @@ export async function run(url: string) {
   const body = streamed.body;
   let count = 0;
   if (body !== null) {
+    // The second transfer fails. The first must leave the entire upstream body readable.
+    try { pair(body, body); } catch (e) { if (!(e instanceof TypeError)) throw e; }
     const reader = body.getReader();
     let result = await reader.read();
     while (!result.done) {
       const chunk = result.value;
-      if (chunk !== undefined) count += chunk.length;
+      if (chunk !== undefined) {
+        for (let i = 0; i < chunk.length; i++) {
+          if (chunk[i] !== (count & 255)) throw new Error("stream rollback lost bytes");
+          count++;
+        }
+      }
       result = await reader.read();
     }
     reader.releaseLock();
@@ -85,12 +95,17 @@ async fn fetch_sends_requests_and_reads_responses() -> Result<()> {
         .into_iter()
         .any(|name| name == "json_parse_text");
     assert!(!has_json_parser);
-    let (mut store, instance) = wasi_host::instantiate(
-        &async_engine()?,
-        &compiled.component.unwrap().stripped,
-        Host::default(),
-    )
-    .await?;
+    let engine = async_engine()?;
+    let component = Component::new(&engine, compiled.component.unwrap().stripped)?;
+    let mut linker = wasi_host::linker(&engine)?;
+    linker.instance("test:fetch/streams")?.func_wrap(
+        "pair",
+        |_, _: (StreamReader<u8>, StreamReader<u8>)| -> wasmtime::Result<()> {
+            Err(wasmtime::Error::msg("duplicate stream reached the host"))
+        },
+    )?;
+    let mut store = wasi_host::store(&engine, Host::default());
+    let instance = linker.instantiate_async(&mut store, &component).await?;
     let run = instance.get_typed_func::<(&str,), (String,)>(&mut store, "run")?;
     let url = format!("http://{}", server.address);
     let (text,) = run.call_async(&mut store, (&url,)).await?;

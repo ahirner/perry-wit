@@ -163,11 +163,7 @@ pub(crate) fn export(
     let payload = mir_results
         .first()
         .map(|ty| (*ty, Carriers::Scalar(values[0])));
-    let source = if completion {
-        Some(BoundaryValue::Case(&["ok"], payload))
-    } else {
-        payload.map(|(mir, value)| BoundaryValue::Native(mir, value))
-    };
+    let source = BoundaryValue::returned(completion, payload);
     let returned = match (&export.result, source) {
         (Some(ty), Some(source)) => b.lower_return(ctx, ty, source, indirect).map_err(|e| {
             e.with_fallback_span(
@@ -421,36 +417,24 @@ fn async_export(
                     matches!(ty.kind, AbiKind::Future { .. })
                 };
                 let mir_ty = mir_results.first().copied();
-                if bare_future
+                let payload = if bare_future
                     && !mir_ty.is_some_and(|ty| {
                         perry_mir::typed::<perry_mir::PromiseType>(ctx, ty).is_some()
-                    })
-                {
+                    }) {
                     let inner_mir = mir_ty.unwrap_or_else(|| {
                         perry_mir::OptionalType::get(ctx, FP64Type::get(ctx).into()).into()
                     });
                     let promise_mir: TypeHandle =
                         perry_mir::PromiseType::get(ctx, inner_mir).into();
-                    let source = if completion {
-                        BoundaryValue::Case(&["ok"], Some((promise_mir, Carriers::Scalar(promise))))
-                    } else {
-                        BoundaryValue::Native(promise_mir, Carriers::Scalar(promise))
-                    };
-                    flat = b.lower_return(ctx, ty, source, indirect).map_err(|error| {
-                        error.with_fallback_span(
-                            export
-                                .annotation(export.params.len())
-                                .or_else(|| perry_mir::source_span(ctx, function)),
-                        )
-                    })?;
+                    Some((promise_mir, Carriers::Scalar(promise)))
                 } else if let Some(mir_ty) = mir_ty {
                     let value =
                         b.load_slot_value(ctx, promise, perry_abi::layout::promise::VALUE, mir_ty)?;
-                    let source = if completion {
-                        BoundaryValue::Case(&["ok"], Some((mir_ty, value)))
-                    } else {
-                        BoundaryValue::Native(mir_ty, value)
-                    };
+                    Some((mir_ty, value))
+                } else {
+                    None
+                };
+                if let Some(source) = BoundaryValue::returned(completion, payload) {
                     flat = b.lower_return(ctx, ty, source, indirect).map_err(|error| {
                         error.with_fallback_span(
                             export
@@ -805,7 +789,7 @@ impl FunctionLowering<'_, '_> {
     ) -> Result<Vec<Value>> {
         let exception = self.runtime(ctx, Runtime::ExceptionCatch, vec![status]);
         let payload = self.completion_error(ctx, ty, exception)?;
-        self.lower_return(ctx, ty, BoundaryValue::Case(&["err"], payload), indirect)
+        self.lower_return(ctx, ty, BoundaryValue::Thrown(payload), indirect)
     }
 
     fn lower_return(
