@@ -822,6 +822,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .get(&contract.inst)
                 .copied()
                 .unwrap_or(self.facts[inst.return_loc]);
+            // Reading a boxed argument or capture yields a runtime value with no inferred
+            // static result to compare. Explicit return annotations still constrain the call.
+            if actual == Ty::DYNAMIC && inst.declared_result.is_none() {
+                continue;
+            }
             if !self
                 .types
                 .accepts_result(self.ctx, self.decls, contract.expected, actual, |loc| {
