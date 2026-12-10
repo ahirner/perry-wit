@@ -101,6 +101,25 @@ async fn inference_engine_specializes_generics_classes_cells_and_fixed_points() 
     let cases: &[(&str, &str, &str)] = &[
         ("late_write_through_array_copy_chain", &copies, "1 5 8\n"),
         (
+            "annotated_records_preserve_callable_fields_and_captures",
+            r#"
+type Op = { apply: (x: string, f: (s: string) => string) => string };
+function make(): Op { return { apply: (x, f) => f(x) }; }
+type Decorated = { count: number, op: Op, label?: string };
+function decorate(prefix: string): Decorated {
+    return { op: { apply: (x, f) => f(prefix + x) }, count: prefix.length };
+}
+async function later(prefix: string): Promise<Op> {
+    return { apply: (x, f) => f(prefix + x) };
+}
+function invoke(op: Op, x: string) { return op.apply(x, s => s + "!"); }
+const left = decorate("a"), right = decorate("bc");
+console.log(invoke(make(), "x"), invoke(left.op, "x"), invoke(right.op, "x"),
+    left.count, right.count, left.label, invoke(await later("c"), "x"));
+"#,
+            "x! ax! bcx! 1 2 undefined cx!\n",
+        ),
+        (
             "empty_array_aliases_take_the_writers_element_type",
             r#"
 function append<T>(items: T[], value: T) { items.push(value); }

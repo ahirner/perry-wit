@@ -236,10 +236,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             obj_ty
         };
+        self.clear_site(s.inst, callee);
         if obj_ty == Ty::BOTTOM {
-            if matches!(name, "call" | "apply") {
-                return self.eval_forwarded_call(s, call, object, obj_ty, name == "apply");
-            }
             self.call_argument_types(s, call.args)?;
             return Ok(Ty::BOTTOM);
         }

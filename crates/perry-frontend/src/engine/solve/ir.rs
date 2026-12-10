@@ -95,9 +95,7 @@ pub(crate) struct Instance {
     pub(crate) reject_payload: Option<Ty>,
     pub(crate) throw_loc: LocId,
     pub(crate) partial_record_result: Option<Ty>,
-    /// The annotated result. The return location holds it once the body completes, and
-    /// never when the body cannot, except for an export, boxed or async instance, whose
-    /// signature it is from the start.
+    /// Source result annotation. Callable fields take their storage from reachable returns.
     pub(crate) declared_result: Option<Ty>,
     pub(crate) caller: Option<InstanceId>,
     pub(crate) call_byte_offset: u32,
