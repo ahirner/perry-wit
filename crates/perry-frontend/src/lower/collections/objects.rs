@@ -107,8 +107,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         ))
     }
 
-    /// `delete obj[key]` or `delete obj.prop` on a `Record<K, V>` dictionary, an optional record
-    /// field, a dynamic value or an error, whose view shares the error's own properties.
+    /// Delete an array slot, dictionary entry, optional record field or dynamic property.
     pub(super) fn delete_operator(&mut self, ctx: &mut Context, inner: &'s Expr) -> Result<Value> {
         use hir_compat::MemberKey;
         let (object, property) = hir_compat::member(inner).ok_or_else(|| {
@@ -132,6 +131,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return Ok(self.boolean(ctx, true));
             }
             let key = self.primitive_operand(ctx, key, "string")?;
+            if ty.deref(ctx).is::<ArrayType>() && key.get_type(ctx).deref(ctx).is::<FP64Type>() {
+                let present = self.emit_value(perry_mir::ArrayPresentOp::new(ctx, obj, key), ctx);
+                let done = self.enter_case(ctx, present);
+                self.emit(perry_mir::ArrayHoleOp::new(ctx, obj, key), ctx);
+                self.jump(ctx, done);
+                self.switch_to(done);
+                return Ok(self.boolean(ctx, true));
+            }
             return Ok(self.intrinsic(ctx, Intrinsic::JsonDelete, vec![obj, key]));
         }
         if let Some(property) = property.name()

@@ -557,6 +557,11 @@ export function run() {
  if(3 in alias || alias.length!==5 || alias[4]!==99)return 8;
  values[3]=40;
  if(!(1 in alias) || values.length!==5 || values[3]!==40)return 6;
+ const sealed:(number|undefined)[]=[,undefined];
+ Object.seal(sealed);
+ if(!delete sealed[0] || !delete sealed[9] || sealed.length!==2)return 9;
+ try{delete sealed[1];return 10;}catch(e){if(!(e instanceof TypeError))return 11;}
+ if(!(1 in sealed))return 12;
  return 0;
 }
 "#;
