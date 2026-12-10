@@ -136,6 +136,22 @@ impl<'a, 'h> Resolver<'a, 'h> {
         for parent in &interface.extends {
             let parent = substitute(self.ctx, self.types, parent, bindings, &mut remaining)
                 .map_err(|_| unresolved())?;
+            if interface.extends.len() == 1
+                && interface.properties.is_empty()
+                && interface.methods.is_empty()
+            {
+                match self.types.kind(parent) {
+                    TyKind::Array(_) => return Ok(parent),
+                    TyKind::Generic { base, args }
+                        if self.decls.unshadowed(base)
+                            && matches!(base.get(self.ctx).as_str(), "Array" | "ReadonlyArray")
+                            && let &[element] = self.types.ty_slice(args) =>
+                    {
+                        return Ok(self.types.array(element));
+                    }
+                    _ => {}
+                }
+            }
             let fields = self.record(parent, depth).ok_or_else(unresolved)?;
             for &field in self.types.object_slice(fields) {
                 merge(field);

@@ -72,12 +72,15 @@ impl Shapes<'_, Preparing<'_>> {
         });
         if scalar
             && members.iter().any(|&member| {
-                matches!(types.kind(member), TyKind::Array(_))
-                    || matches!(types.kind(member), TyKind::Cell { kind, .. } if kind.is_array())
+                let mut resolver = Resolver::new(ctx, self.decls, self.types.source);
+                let layout = resolver.structure(member).unwrap_or(member);
+                matches!(resolver.types.kind(layout), TyKind::Array(_))
+                    || matches!(resolver.types.kind(layout), TyKind::Cell { kind, .. } if kind.is_array())
             })
         {
             return Ok(perry_mir::JsonType::get(ctx).into());
         }
+        let types = &self.types.source;
         if scalar {
             let mut cases = Vec::with_capacity(members.len());
             for member in members {
