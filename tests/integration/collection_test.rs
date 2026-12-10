@@ -232,6 +232,8 @@ export function intersectionOrder() {
  if(Array.from(receiver.difference(equal)).join(',')!=='4')return 7;
  if(Array.from(smaller.union(equal)).join(',')!=='2,3,1')return 8;
  if(Array.from(smaller.symmetricDifference(new Set<number>([3,1]))).join(',')!=='2,1')return 9;
+ const typed:Set<number>=receiver.intersection(smaller);
+ if(typed.size!==2 || !typed.has(2) || !typed.has(3))return 10;
  return 0;
 }
 

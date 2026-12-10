@@ -150,7 +150,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if source.is_some() && !variable && !is_promise_handle {
             padded.resize(padded.len().max(view.fixed_params()), Ty::VOID);
         }
-        let target = self.request_instance(
+        let (target, ret) = self.request_call(
             InstanceReq::new(identity.template, &padded, Some(s.inst))
                 .given(call_args.len())
                 .variable_arity(variable)
@@ -160,7 +160,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .at(byte_offset),
         )?;
         self.propagate_writes(s.inst, target);
-        let ret = self.read_loc(self.instances[target].return_loc, s.inst);
         Ok((
             DispatchArm {
                 next: None,

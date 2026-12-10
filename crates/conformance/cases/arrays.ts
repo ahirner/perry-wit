@@ -173,6 +173,11 @@ console.log("set-relations", new Set(["a", "b"]).isSubsetOf(sA), sB.isSubsetOf(s
     get keys() { log.push("keys"); return () => ["d", "b"].values(); },
   };
   console.log("set-like-operand", [...sA.intersection(other)].join(","), [...sA.union(other)].join(","), log.join(","));
+  const liveU = new Set(["a"]);
+  const liveS = new Set(["a"]);
+  const mutU = { size: 1, has: () => false, keys() { liveU.add("m"); return ["b"].values(); } };
+  const mutS = { size: 1, has: () => false, keys() { liveS.add("m"); return ["b"].values(); } };
+  console.log("set-like-mutate-keys", [...liveU.union(mutU)].join(","), [...liveS.symmetricDifference(mutS)].join(","));
 }
 {
   const changing = new Map<number, string>([[1, "a"], [2, "b"]]);

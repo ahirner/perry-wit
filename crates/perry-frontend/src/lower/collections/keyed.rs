@@ -191,7 +191,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             fields.push(sequence);
         }
         let entry = self.emit_value(AllocOp::new(ctx, record, fields), ctx);
-        self.emit(ArrayPushOp::new(ctx, entries, entry), ctx);
+        self.emit_unchecked(ArrayPushOp::new(ctx, entries, entry), ctx);
         if let Some(box_val) = owner {
             self.update_counter(ctx, box_val, Field::BoxLength, BinaryKind::Add)?;
         }

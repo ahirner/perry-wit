@@ -62,7 +62,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let given = view.accepted_inputs(&inputs).len();
         inputs.truncate(given);
         inputs.resize(given.max(view.fixed_params()), Ty::VOID);
-        let target = self.request_instance(InstanceReq {
+        let (target, ret) = self.request_call(InstanceReq {
             invocation: Invocation::Member,
             ..InstanceReq::new(template, &inputs, Some(inst_id))
                 .given(given)
@@ -71,8 +71,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         })?;
         let call_target = FunctionTarget::Direct(target).call(receiver.is_some());
         self.record_site(inst_id, site, SiteResolution::Call(call_target));
-        let return_loc = self.instances[target].return_loc;
-        Ok(self.read_loc(return_loc, inst_id))
+        Ok(ret)
     }
 
     /// The array of the elements of the tuple `expr` of type `ty`, which lowering copies the
@@ -216,10 +215,25 @@ impl<'h, 'a> Solver<'h, 'a> {
             )
             .is_some()
         {
-            if name == "push" {
-                return Err(self.annotate_expr_error(s, Diagnostic::unsupported(
-                    "Array.prototype.push, which changes its receiver, is not supported on a tuple yet",
-                ), byte_offset));
+            if matches!(
+                name,
+                "push"
+                    | "pop"
+                    | "shift"
+                    | "unshift"
+                    | "splice"
+                    | "sort"
+                    | "reverse"
+                    | "fill"
+                    | "copyWithin"
+            ) {
+                return Err(self.annotate_expr_error(
+                    s,
+                    Diagnostic::unsupported(format!(
+                        "Array.prototype.{name}, which changes its receiver, is not supported on a tuple yet"
+                    )),
+                    byte_offset,
+                ));
             }
             self.tuple_elements(s.inst, object, obj_ty)
         } else {

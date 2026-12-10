@@ -147,7 +147,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let fields = record.deref(ctx).fields().to_diag(ctx)?.to_vec();
                 for (name, ty) in fields.into_iter().rev().skip(1) {
                     let zero = self.emit_value(perry_mir::UndefOp::new(ctx, ty), ctx);
-                    self.emit(FieldSetOp::new(ctx, entry, name, zero), ctx);
+                    self.emit_unchecked(FieldSetOp::new(ctx, entry, name, zero), ctx);
                 }
             } else {
                 let entry = self.box_json(ctx, entry)?;
@@ -168,7 +168,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .ok_or_else(|| internal!("missing collection slot {slot}"))?;
                 let value = self.expression_with(ctx, &args[2], Some(ty))?;
                 let value = self.fit(ctx, value, ty)?;
-                self.emit(FieldSetOp::new(ctx, receiver, name, value), ctx);
+                self.emit_unchecked(FieldSetOp::new(ctx, receiver, name, value), ctx);
                 return Ok(None);
             }
             let receiver = self.box_json(ctx, receiver)?;

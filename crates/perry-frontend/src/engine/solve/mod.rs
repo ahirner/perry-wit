@@ -181,6 +181,7 @@ struct EvalState<'h> {
     contract_result: Option<Ty>,
     guards: Guards<'h>,
     local_changed: bool,
+    deferred: bool,
     current_span: Option<swc_common::Span>,
     /// The latest indexed read whose element type omits the `undefined` from a missing index.
     absent_element: Option<&'h Expr>,
@@ -202,6 +203,7 @@ impl EvalState<'_> {
             contract_result: None,
             guards: Guards::default(),
             local_changed: false,
+            deferred: false,
             current_span: None,
             absent_element: None,
             present_element: None,

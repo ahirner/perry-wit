@@ -40,6 +40,11 @@ fn unsupported_forms_are_rejected_with_located_diagnostics() {
             "computed property keys are only supported on arrays (subset rule R1)",
             (2, 3),
         ),
+        (
+            "export function run(): void {\n  const pair: [number, string] = [1, 'a'];\n  pair.pop();\n}",
+            "Array.prototype.pop, which changes its receiver, is not supported on a tuple yet",
+            (3, 3),
+        ),
     ] {
         let diagnostic = rejection(source, "case.ts");
         assert_eq!(diagnostic.message(), message);
@@ -452,16 +457,17 @@ fn storing_a_class_in_a_typed_map_keeps_its_native_fields() -> perry_wit_diagnos
 fn map_iteration_materializes_only_observable_pairs() -> perry_wit_diagnostics::Result<()> {
     use pliron::operation::Operation;
     for (body, pairs) in [
-        ("entries.forEach(observe);", 4),
+        ("entries.forEach(observe);", 1),
         (
             "for (const pair of entries) { observe(pair[1], pair[0]); }",
             1,
         ),
+        ("keys.forEach(observe);", 0),
     ] {
         let ctx = &mut Context::new();
         let source = format!(
             "function observe(v:number, k:number) {{ if (v===k) throw new Error('same'); }}
-            export function run(entries:Map<number,number>) {{ {body} }}"
+            export function run(entries:Map<number,number>, keys:Set<number>) {{ {body} }}"
         );
         let module = lower_without_foreign(ctx, &source, "pairs.ts")?;
         let allocations = perry_mir::functions(module.get_operation(), ctx)
@@ -471,8 +477,7 @@ fn map_iteration_materializes_only_observable_pairs() -> perry_wit_diagnostics::
                 Operation::is_op::<perry_mir::AllocOp>(op, ctx)
                     && op.deref(ctx).get_num_operands() == 2
             });
-        // forEach allocates the shared entries box once; each iterator step materializes
-        // the entry pair plus the two protocol records. The for-of body allocates one pair.
+        // Native collection iteration omits iterator protocol records.
         assert_eq!(allocations.count(), pairs, "{body}");
     }
     Ok(())
@@ -518,5 +523,54 @@ fn disjoint_catches_project_their_own_thrown_payloads() -> perry_wit_diagnostics
         2,
         "independent toString hooks need separate identities"
     );
+    Ok(())
+}
+
+#[test]
+fn resolved_string_array_joins_and_internal_map_writes_keep_their_fast_paths()
+-> perry_wit_diagnostics::Result<()> {
+    use pliron::{operation::Operation, r#type::Typed};
+    let intrinsics =
+        |source: &str, file: &str| -> perry_wit_diagnostics::Result<Vec<perry_mir::Intrinsic>> {
+            let ctx = &mut Context::new();
+            let module = lower_without_foreign(ctx, source, file)?;
+            Ok(perry_mir::functions(module.get_operation(), ctx)
+                .into_iter()
+                .flat_map(|f| perry_mir::operations(ctx, &f))
+                .filter_map(|op| Operation::get_op::<perry_mir::IntrinsicOp>(op, ctx))
+                .map(|op| op.intrinsic(ctx))
+                .collect())
+        };
+    // Unresolved empty array later refined to string[] still folds representedAs<string[]> to StringArrayJoin.
+    let deferred_ops = intrinsics(
+        "export function run(): string { const xs = []; const s = xs.join('-'); xs.push('a'); return s + xs.join('-'); }",
+        "deferred-join.ts",
+    )?;
+    assert!(deferred_ops.contains(&perry_mir::Intrinsic::StringArrayJoin));
+    assert!(!deferred_ops.contains(&perry_mir::Intrinsic::JsonArrayJoin));
+
+    // Internal Map entry updates and tombstones do not emit CheckMutable on entry records.
+    let ctx = &mut Context::new();
+    let module = lower_without_foreign(
+        ctx,
+        "export function run(): number {
+            Object.freeze({});
+            const m = new Map<number, number>([[1, 2]]);
+            m.set(1, 3);
+            m.delete(1);
+            return m.size;
+        }",
+        "freeze-map.ts",
+    )?;
+    let checked_record = perry_mir::functions(module.get_operation(), ctx)
+        .into_iter()
+        .flat_map(|f| perry_mir::operations(ctx, &f))
+        .filter_map(|op| Operation::get_op::<perry_mir::IntrinsicOp>(op, ctx))
+        .filter(|op| op.intrinsic(ctx) == perry_mir::Intrinsic::CheckMutable)
+        .any(|op| {
+            let target = op.get_operation().deref(ctx).get_operand(0);
+            perry_mir::typed::<perry_mir::RecordType>(ctx, target.get_type(ctx)).is_some()
+        });
+    assert!(!checked_record);
     Ok(())
 }

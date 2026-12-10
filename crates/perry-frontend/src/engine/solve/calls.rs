@@ -295,156 +295,164 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
             }
             let arg_tys = self.eval_args(s, args)?;
-            match hir_compat::runtime_call(callee, args) {
-                Some(hir_compat::RuntimeCall::AppendArraySlot(_, value)) => {
-                    self.push_argument(s.inst, arg_tys[0], value, arg_tys[1], false)?;
-                    return Ok(Ty::VOID);
-                }
-                Some(hir_compat::RuntimeCall::MatchingArrays) => {
-                    let Some(matches) = self.matching_array_layouts(s.inst, &arg_tys) else {
-                        return Ok(Ty::BOTTOM);
-                    };
-                    self.record_site(s.inst, expr, SiteResolution::FoldBool(matches));
-                    return Ok(self.types.boolean_literal(matches));
-                }
-                Some(hir_compat::RuntimeCall::CopyArraySlots(_, _)) => {
-                    return Ok(self.resolve_cell_read(s.inst, arg_tys[0]));
-                }
-                _ => {}
-            }
-            if let Some(hir_compat::RuntimeCall::CaptureFree) =
-                hir_compat::runtime_call(callee, args)
-            {
-                let known = matches!(self.types.kind(arg_tys[0]), TyKind::Regex(shape) if matches!(shape.captures, Some((0, _))));
-                self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
-                return Ok(self.types.boolean_literal(known));
-            }
-            if let Some(hir_compat::RuntimeCall::RepresentedAs) =
-                hir_compat::runtime_call(callee, args)
-            {
-                let &[ty] = arg_tys.as_slice() else {
-                    return Err(Diagnostic::internal("representedAs takes one value"));
-                };
-                let actual = self.resolve_cell_read(s.inst, ty);
-                let types = self.eval_type_args(s.inst, call.type_args);
-                let &[expected] = types.as_slice() else {
-                    return Err(Diagnostic::internal(
-                        "representedAs requires a type argument",
-                    ));
-                };
-                let known = actual == expected;
-                self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
-                return Ok(self.types.boolean_literal(known));
-            }
-            if let Some(hir_compat::RuntimeCall::MapStorage(_)) =
-                hir_compat::runtime_call(callee, args)
-            {
-                let storage = self.resolve_cell_read(s.inst, arg_tys[0]);
-                let row =
-                    builtins::iterated_element(self.ctx, self.types, storage).unwrap_or(Ty::BOTTOM);
-                // A classifier that never returns needs a concrete representation for the empty Map.
-                let row = if row == Ty::NEVER {
-                    let values = self.types.array(Ty::DYNAMIC);
-                    let row = self
-                        .types
-                        .tuple(&[Ty::DYNAMIC, values, Ty::BOOLEAN, Ty::NUMBER]);
-                    let array = self.types.array(row);
-                    self.constrain_array_element(arg_tys[0], array);
-                    row
-                } else {
-                    row
-                };
-                let TyKind::Tuple(fields) = self.types.kind(row) else {
-                    return Ok(Ty::BOTTOM);
-                };
-                let &[key, value, _, _] = self.types.ty_slice(fields) else {
-                    return Err(Diagnostic::internal("invalid Map storage row"));
-                };
-                let name = shapes::TypeName::new(self.ctx, "Map".into());
-                return Ok(self.types.generic(name, &[key, value]));
-            }
-            if let Some(hir_compat::RuntimeCall::Iterator(_, method, array)) =
-                hir_compat::runtime_call(callee, args)
-            {
-                let source = self.resolve_cell_read(s.inst, arg_tys[0]);
-                if let Some(view) = builtins::iterator_view(self.ctx, self.types, source, method) {
-                    return Ok(view);
-                }
-                if array {
-                    self.read_home(s.inst, Home::ArrayIteratorPrototype);
-                } else {
-                    self.read_home(s.inst, Home::MapIteratorPrototype);
-                    self.read_home(s.inst, Home::SetIteratorPrototype);
-                }
-                self.record_home_read(s.inst, BuiltinRead::Exact, Home::IteratorPrototype);
-                self.record_coercion(s.inst, &args[0], source, Ty::DYNAMIC);
-                return Ok(Ty::DYNAMIC);
-            }
-            if let Some(hir_compat::RuntimeCall::Is(class)) = hir_compat::runtime_call(callee, args)
-            {
-                // Whether the instance's types prove the value an instance of the class.
-                let known = arg_tys
-                    .first()
-                    .is_some_and(|&ty| self.types.instance_test(self.ctx, ty, class) == Some(true));
-                self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
-                return Ok(self.types.boolean_literal(known));
-            }
-            if let Some(hir_compat::RuntimeCall::Intrinsic(op, _)) =
-                hir_compat::runtime_call(callee, args)
-            {
-                if let Some(result) = self.collection_intrinsic(s.inst, op, args, &arg_tys) {
-                    return Ok(result);
-                }
-                if op == perry_mir::Intrinsic::JsonHasBrand
-                    && let [_, Expr::String(class)] = args
-                    && let Some(known) = self.types.instance_test(self.ctx, arg_tys[0], class)
-                {
-                    self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
-                    return Ok(self.types.boolean_literal(known));
-                }
-                let result = self.eval_bridged_intrinsic(s, op, args, &arg_tys)?;
-                if matches!(
-                    op,
-                    perry_mir::Intrinsic::JsonKeys
-                        | perry_mir::Intrinsic::JsonNames
-                        | perry_mir::Intrinsic::JsonSymbols
-                ) {
-                    return self.fresh_array(s.inst, expr, result);
-                }
-                return Ok(result);
-            }
-            if let Some(hir_compat::RuntimeCall::Delegate(_, op)) =
-                hir_compat::runtime_call(callee, args)
-            {
-                self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
-                return Ok(if matches!(op, hir_compat::Delegate::Kind(_)) {
-                    self.types.number_literal(2.0)
-                } else {
-                    Ty::DYNAMIC
-                });
-            }
-            if let Some(op) = hir_compat::LiteralOp::of(name) {
-                use hir_compat::LiteralOp::*;
-                self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
-                if op == Key && arg_tys.first().is_some_and(|&ty| self.may_be_object(ty)) {
-                    self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
-                }
-                if matches!(op, Data | Accessor | Prototype) {
-                    for &ty in arg_tys.iter().skip(1) {
-                        self.place(ty)?;
+            if let Some(runtime_call) = hir_compat::runtime_call(callee, args) {
+                use hir_compat::RuntimeCall::*;
+                match runtime_call {
+                    AppendArraySlot(_, value) => {
+                        self.push_argument(s.inst, arg_tys[0], value, arg_tys[1], false)?;
+                        return Ok(Ty::VOID);
                     }
+                    MatchingArrays => {
+                        let Some(matches) = self.matching_array_layouts(s.inst, &arg_tys) else {
+                            return Ok(Ty::BOTTOM);
+                        };
+                        self.record_site(s.inst, expr, SiteResolution::FoldBool(matches));
+                        return Ok(self.types.boolean_literal(matches));
+                    }
+                    CopyArraySlots(_, _) => {
+                        return Ok(self.resolve_cell_read(s.inst, arg_tys[0]));
+                    }
+                    CaptureFree => {
+                        let known = matches!(
+                            self.types.kind(arg_tys[0]),
+                            TyKind::Regex(shape) if matches!(shape.captures, Some((0, _)))
+                        );
+                        self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
+                        return Ok(self.types.boolean_literal(known));
+                    }
+                    RepresentedAs => {
+                        let &[ty] = arg_tys.as_slice() else {
+                            return Err(Diagnostic::internal("representedAs takes one value"));
+                        };
+                        let actual = self.resolve_cell_read(s.inst, ty);
+                        if actual == Ty::BOTTOM {
+                            return Ok(Ty::BOTTOM);
+                        }
+                        let types = self.eval_type_args(s.inst, call.type_args);
+                        let &[expected] = types.as_slice() else {
+                            return Err(Diagnostic::internal(
+                                "representedAs requires a type argument",
+                            ));
+                        };
+                        let known = actual == expected;
+                        self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
+                        return Ok(self.types.boolean_literal(known));
+                    }
+                    MapStorage(_) => {
+                        let storage = self.resolve_cell_read(s.inst, arg_tys[0]);
+                        let row = builtins::iterated_element(self.ctx, self.types, storage)
+                            .unwrap_or(Ty::BOTTOM);
+                        // A classifier that never returns needs a concrete representation for the empty Map.
+                        let row = if row == Ty::NEVER {
+                            let values = self.types.array(Ty::DYNAMIC);
+                            let row =
+                                self.types
+                                    .tuple(&[Ty::DYNAMIC, values, Ty::BOOLEAN, Ty::NUMBER]);
+                            let array = self.types.array(row);
+                            self.constrain_array_element(arg_tys[0], array);
+                            row
+                        } else {
+                            row
+                        };
+                        let TyKind::Tuple(fields) = self.types.kind(row) else {
+                            return Ok(Ty::BOTTOM);
+                        };
+                        let &[key, value, _, _] = self.types.ty_slice(fields) else {
+                            return Err(Diagnostic::internal("invalid Map storage row"));
+                        };
+                        let name = shapes::TypeName::new(self.ctx, "Map".into());
+                        return Ok(self.types.generic(name, &[key, value]));
+                    }
+                    Iterator(_, method, array) => {
+                        let source = self.resolve_cell_read(s.inst, arg_tys[0]);
+                        if let Some(view) =
+                            builtins::iterator_view(self.ctx, self.types, source, method)
+                        {
+                            return Ok(view);
+                        }
+                        if array {
+                            self.read_home(s.inst, Home::ArrayIteratorPrototype);
+                        } else {
+                            self.read_home(s.inst, Home::MapIteratorPrototype);
+                            self.read_home(s.inst, Home::SetIteratorPrototype);
+                        }
+                        self.record_home_read(s.inst, BuiltinRead::Exact, Home::IteratorPrototype);
+                        self.record_coercion(s.inst, &args[0], source, Ty::DYNAMIC);
+                        return Ok(Ty::DYNAMIC);
+                    }
+                    Is(class) => {
+                        // Whether the instance's types prove the value an instance of the class.
+                        let known = arg_tys.first().is_some_and(|&ty| {
+                            self.types.instance_test(self.ctx, ty, class) == Some(true)
+                        });
+                        self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
+                        return Ok(self.types.boolean_literal(known));
+                    }
+                    Intrinsic(op, _) => {
+                        if let Some(result) = self.collection_intrinsic(s.inst, op, args, &arg_tys)
+                        {
+                            return Ok(result);
+                        }
+                        if op == perry_mir::Intrinsic::JsonHasBrand
+                            && let [_, Expr::String(class)] = args
+                            && let Some(known) =
+                                self.types.instance_test(self.ctx, arg_tys[0], class)
+                        {
+                            self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
+                            return Ok(self.types.boolean_literal(known));
+                        }
+                        let result = self.eval_bridged_intrinsic(s, op, args, &arg_tys)?;
+                        if matches!(
+                            op,
+                            perry_mir::Intrinsic::JsonKeys
+                                | perry_mir::Intrinsic::JsonNames
+                                | perry_mir::Intrinsic::JsonSymbols
+                        ) {
+                            return self.fresh_array(s.inst, expr, result);
+                        }
+                        return Ok(result);
+                    }
+                    Delegate(_, op) => {
+                        self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
+                        return Ok(if matches!(op, hir_compat::Delegate::Kind(_)) {
+                            self.types.number_literal(2.0)
+                        } else {
+                            Ty::DYNAMIC
+                        });
+                    }
+                    Literal(op, _) => {
+                        use hir_compat::LiteralOp::*;
+                        self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
+                        if op == Key && arg_tys.first().is_some_and(|&ty| self.may_be_object(ty)) {
+                            self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
+                        }
+                        if matches!(op, Data | Accessor | Prototype) {
+                            for &ty in arg_tys.iter().skip(1) {
+                                self.place(ty)?;
+                            }
+                        }
+                        if matches!(op, Data | Accessor | Spread | Prototype)
+                            && let Some(Expr::LocalGet(id)) = args.first()
+                            && let Some(local) = self.index.local_idx(*id)
+                        {
+                            self.write_local_value(s, local, Ty::DYNAMIC)?;
+                        }
+                        if op == Accessor {
+                            let target = self.boxed_dispatcher(byte_offset);
+                            self.record_site(
+                                s.inst,
+                                expr,
+                                SiteResolution::DynamicMember(Some(target)),
+                            );
+                        }
+                        return Ok(if op == Key { Ty::DYNAMIC } else { Ty::VOID });
+                    }
+                    Unresolved(_)
+                    | CheckInitialized { .. }
+                    | CollectionEpoch
+                    | CollectionCursor { .. }
+                    | ExitCode(_) => {}
                 }
-                if matches!(op, Data | Accessor | Spread | Prototype)
-                    && let Some(Expr::LocalGet(id)) = args.first()
-                    && let Some(local) = self.index.local_idx(*id)
-                {
-                    self.write_local_value(s, local, Ty::DYNAMIC)?;
-                }
-                if op == Accessor {
-                    let target = self.boxed_dispatcher(byte_offset);
-                    self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
-                }
-                return Ok(if op == Key { Ty::DYNAMIC } else { Ty::VOID });
             }
             match binding {
                 Some(Imported::ReadFile) => {

@@ -202,6 +202,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     TyKind::Cell { loc, kind } => {
                         let (root, stored) = self.facts.resolve(loc);
                         if self.facts.escaped.insert(root.index()) {
+                            self.facts.mark(Fact::Storage(root));
                             if kind.is_promise()
                                 && let Some(&rejected) = self.promise_rejections.get(&loc)
                             {
@@ -380,29 +381,53 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     /// A mutable alias may write any element admitted by its declared type, including through
-    /// the fields of a record.
+    /// the fields of a record or nested containers passed into a dynamic context.
     pub(super) fn constrain_array_element(&mut self, source: Ty, destination: Ty) -> Option<Ty> {
         if source != destination
             && let Some(fields) = self.types.closed_record(source)
         {
+            if destination == Ty::DYNAMIC {
+                let mut i = 0;
+                while let Some(field) = self.types.object_slice(fields).get(i) {
+                    let ty = field.ty;
+                    self.constrain_array_element(ty, Ty::DYNAMIC);
+                    i += 1;
+                }
+                return None;
+            }
             let target = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
                 .record(destination, 0)?;
             if fields != target {
                 let mut i = 0;
                 while let Some(field) = self.types.object_slice(fields).get(i) {
-                    if matches!(
-                        self.types.kind(field.ty),
-                        TyKind::Cell { .. } | TyKind::Object { .. }
-                    ) && let Some(to) = self
+                    if let Some(to) = self
                         .types
                         .matching_field(target, i, |name| name == field.name)
                     {
-                        self.constrain_array_element(field.ty, to.ty);
+                        let (from_ty, to_ty) = (field.ty, to.ty);
+                        self.constrain_array_element(from_ty, to_ty);
                     }
                     i += 1;
                 }
             }
             return None;
+        }
+        if destination == Ty::DYNAMIC {
+            match self.types.kind(source) {
+                TyKind::Array(elem) => {
+                    self.constrain_array_element(elem, Ty::DYNAMIC);
+                    return None;
+                }
+                TyKind::Tuple(span) | TyKind::Union(span) => {
+                    let mut i = 0;
+                    while let Some(&member) = self.types.ty_slice(span).get(i) {
+                        self.constrain_array_element(member, Ty::DYNAMIC);
+                        i += 1;
+                    }
+                    return None;
+                }
+                _ => {}
+            }
         }
         let TyKind::Cell { loc, kind } = self.types.kind(source) else {
             return None;
