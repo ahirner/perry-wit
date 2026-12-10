@@ -8,7 +8,9 @@ use crate::json::{
 };
 use crate::runtime::{TAG_STRING, TYPE_ERROR};
 use core::ptr::null_mut;
-use perry_rt_sys::layout::exception::{Exception, HAS_CAUSE, SUPPRESSED_ERROR, TAG_UNDEFINED};
+use perry_rt_sys::layout::exception::{
+    Exception, HAS_CAUSE, SUPPRESSED_ERROR, TAG_JSON, TAG_UNDEFINED, THROWN_VALUE,
+};
 use perry_rt_sys::messages::{self, Message};
 
 #[repr(C)]
@@ -259,13 +261,16 @@ pub(crate) extern "C" fn std_exception_cause(exception: *mut u8) -> Json {
     }
 }
 
-/// The caught value on which generated string conversion can observe guest hooks: the thrown
-/// value itself, or a native error that has acquired a dynamic view.
+/// The object whose properties guest code can observe: the original boxed object thrown by
+/// the guest, or a native error that has acquired a dynamic view.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_exception_view(exception: *mut u8) -> Json {
-    reflection::thrown_value(exception)
-        .or_else(|| viewed(exception))
-        .unwrap_or(null_mut())
+    // SAFETY: compiled code passes a live exception. TAG_JSON retains the original node in owner.
+    let thrown = unsafe { &*exception.cast::<Exception>() };
+    if thrown.kind == THROWN_VALUE && thrown.tag == TAG_JSON && is_object(thrown.owner) {
+        return thrown.owner;
+    }
+    viewed(exception).unwrap_or(null_mut())
 }
 
 /// `error.stack`, which a typed read reads from the error's dynamic view.
