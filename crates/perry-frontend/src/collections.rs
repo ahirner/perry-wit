@@ -58,11 +58,6 @@ impl<T: Copy> Yield<T> {
     pub(crate) fn key_value(self) -> [T; 2] {
         self.materialize(|value| [value; 2], std::convert::identity)
     }
-
-    pub(crate) fn indexed_args(self) -> [T; 2] {
-        let [key, value] = self.key_value();
-        [value, key]
-    }
 }
 
 impl<T: Copy + PartialEq> Yield<T> {

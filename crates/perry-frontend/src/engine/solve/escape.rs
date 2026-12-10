@@ -299,11 +299,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(Ty::DYNAMIC)
     }
 
-    pub(super) fn record_operand_use(&mut self, inst_id: InstanceId, expr: &Expr, c: OperandUse) {
+    pub(super) fn record_conversion(
+        &mut self,
+        inst_id: InstanceId,
+        expr: &Expr,
+        conversion: ValueCoercion,
+    ) {
         if let Some(site) = self.index.expressions.index(expr) {
             self.inst_sites[inst_id]
                 .entry(site, SiteEntry::default)
-                .operand = Some(c);
+                .conversion = Some(conversion);
         } else {
             debug_assert!(false, "unindexed operand");
         }
@@ -336,7 +341,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .is_zero_sized_func(elem_ty, &self.index.capture_free_templates)
         {
             for a in args {
-                self.record_operand_use(inst_id, a, OperandUse::Value(ValueCoercion::Zero));
+                self.record_conversion(inst_id, a, ValueCoercion::Zero);
             }
         } else {
             self.coerce_arguments(inst_id, args, arg_tys, elem_ty);
@@ -451,7 +456,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             &self.facts.escaping,
         ) && !matches!(expr, Expr::Conditional { .. } | Expr::Logical { .. })
         {
-            self.record_operand_use(inst_id, expr, OperandUse::Value(conversion));
+            self.record_conversion(inst_id, expr, conversion);
         }
     }
 
@@ -469,9 +474,8 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn clear_value_use(&mut self, inst: InstanceId, expr: &Expr) {
         if let Some(id) = self.index.expressions.index(expr)
             && let Some(entry) = self.inst_sites[inst].get_mut(id)
-            && matches!(entry.operand, Some(OperandUse::Value(_)))
         {
-            entry.operand = None;
+            entry.conversion = None;
         }
     }
 

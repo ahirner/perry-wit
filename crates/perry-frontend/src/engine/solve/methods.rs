@@ -85,8 +85,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         let element = self.types.union_span(span);
         let array = self.types.array(element);
         let array = self.types.with_absences(array, absences);
-        let conversion = OperandUse::Value(ValueCoercion::Elements(array));
-        self.record_operand_use(inst, expr, conversion);
+        let conversion = ValueCoercion::Elements(array);
+        self.record_conversion(inst, expr, conversion);
         array
     }
 

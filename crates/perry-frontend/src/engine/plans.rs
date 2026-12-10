@@ -222,7 +222,7 @@ impl Decisions<'_> {
             },
             None => SiteEntry {
                 erased: false,
-                operand: None,
+                conversion: None,
                 resolution: source,
             },
         }

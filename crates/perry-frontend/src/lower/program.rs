@@ -372,7 +372,7 @@ pub(crate) fn build_module<'r>(
         })?;
         let body = if let Some(class) = class {
             Body::Constructor(class, function)
-        } else if function.inline.is_some()
+        } else if function.inline
             || (function.environment.is_none()
                 && declaration
                     .captures

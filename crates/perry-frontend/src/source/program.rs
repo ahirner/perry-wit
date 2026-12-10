@@ -456,7 +456,7 @@ pub(crate) struct InstanceFunction<'s> {
     pub(crate) template: crate::engine::types::TemplateId,
     pub(crate) id: FuncId,
     pub(crate) name: std::borrow::Cow<'s, str>,
-    pub(crate) inline: Option<crate::engine::solve::Invocation>,
+    pub(crate) inline: bool,
     pub(crate) environment: Option<crate::engine::types::FuncIdentity>,
     pub(crate) receiver: Option<crate::engine::types::Ty>,
     pub(crate) result: crate::engine::InstanceResult,
@@ -511,27 +511,15 @@ pub(crate) struct InstanceBodies<'s> {
 }
 
 impl crate::engine::InstancePlans<'_> {
-    pub(crate) fn reference(&self, owner: BodyOwner, expr: &Expr) -> Result<Option<FuncId>> {
-        self.reference_at(owner, expr, self.site(owner, expr)?.resolution)
-    }
-
-    pub(crate) fn reference_at(
-        &self,
-        owner: BodyOwner,
-        expr: &Expr,
-        resolution: Option<SiteResolution>,
-    ) -> Result<Option<FuncId>> {
-        if let Some(SiteResolution::Callback { target }) = resolution {
-            return self.targets.instance(target).map(Some);
-        }
-        Ok(match *expr {
+    pub(crate) fn reference(&self, owner: BodyOwner, expr: &Expr) -> Option<FuncId> {
+        match *expr {
             Expr::LocalGet(id) => match self.storage(owner, id) {
                 Some(Storage::ErasedFunction(source)) => source,
                 _ => None,
             },
             Expr::FuncRef(id) => Some(id),
             _ => None,
-        })
+        }
     }
 
     pub(crate) fn call_target(
@@ -543,7 +531,7 @@ impl crate::engine::InstancePlans<'_> {
             (Some(SiteResolution::Call(target) | SiteResolution::Forward { target, .. }), _) => {
                 target.callee().map(|f| self.targets.callee(f)).transpose()
             }
-            (_, Callee::Value(expr)) => self.reference(owner, expr),
+            (_, Callee::Value(expr)) => Ok(self.reference(owner, expr)),
             _ => Ok(None),
         }
     }

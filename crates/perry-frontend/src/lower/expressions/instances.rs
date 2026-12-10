@@ -33,7 +33,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .expressions()
                 .index(expr),
         );
-        let result = if let Some(conversion) = site.conversion() {
+        let result = if let Some(conversion) = site.conversion {
             if !conversion.reads_operand() {
                 self.discard_function_operand(ctx, expr)?;
             }
@@ -89,7 +89,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         let plans = &self.shapes.specialization.instances;
         if !matches!(site, Some(SiteResolution::Boxed { .. }))
-            && let Some(id) = plans.reference_at(self.frame.owner, expr, site)?
+            && let Some(id) = plans.reference(self.frame.owner, expr)
         {
             let value = self
                 .shapes

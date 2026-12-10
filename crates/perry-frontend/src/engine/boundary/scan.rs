@@ -441,7 +441,6 @@ impl<'h> ModuleIndex<'h> {
                 is_generator,
                 is_arrow,
                 captures_this,
-                captures_new_target,
                 byte_offset,
                 ..
             } => {
@@ -474,7 +473,6 @@ impl<'h> ModuleIndex<'h> {
                         && !scan.declarations.is_method_at(*byte_offset),
 
                     captures_this: *captures_this,
-                    captures_new_target: *captures_new_target,
                     explicit_return: exp_ret,
                     ..TemplateView::synthetic(TemplateKind::Closure(site), "")
                 });

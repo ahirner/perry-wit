@@ -229,8 +229,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => {}
             }
         }
-        if let Some(cb_ty) = self.try_eval_callback_intrinsic(s, expr)? {
-            return Ok(cb_ty);
+        if let Some(text) = self.eval_stringify(s, expr)? {
+            return Ok(text);
         }
 
         if let Some(call) = SourceCall::of(expr)

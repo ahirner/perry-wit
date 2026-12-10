@@ -485,10 +485,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Expr::Closure { .. } => site.environment().is_none(),
                     _ => source
                         .instances
-                        .reference_at(self.frame.owner, expr, site.resolution)?
+                        .reference(self.frame.owner, expr)
                         .is_some_and(|id| source.closure_value(self.frame.owner, id).is_none()),
                 };
-            if erased && site.conversion().is_none() {
+            if erased && site.conversion.is_none() {
                 return Ok(());
             }
         }

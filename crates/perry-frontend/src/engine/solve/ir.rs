@@ -69,7 +69,6 @@ pub(crate) enum Invocation {
     /// A directly called built-in member specialized to its source arguments.
     Member,
     Function,
-    Lexical,
 }
 
 impl Invocation {
@@ -239,12 +238,6 @@ pub(crate) enum HelperSpec {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OperandUse {
-    Value(ValueCoercion),
-    Callback(FunctionTarget),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ValueCoercion {
     Zero,
     Tag(FuncIdentity, Ty),
@@ -331,9 +324,6 @@ pub(crate) enum SiteResolution {
         get: Option<InstanceId>,
         set: Option<InstanceId>,
     },
-    Callback {
-        target: InstanceId,
-    },
     ClassValue(ClassInstId, Option<super::BoxedId>),
     ClassNew(ClassInstId),
     Closure(FuncIdentity),
@@ -385,7 +375,7 @@ pub(crate) enum SiteResolution {
 pub(crate) struct SiteEntry {
     pub(crate) erased: bool,
     pub(crate) resolution: Option<SiteResolution>,
-    pub(crate) operand: Option<OperandUse>,
+    pub(crate) conversion: Option<ValueCoercion>,
 }
 
 pub(in crate::engine) type InstanceSites = super::super::plans::SiteRows<SiteEntry>;
@@ -394,13 +384,6 @@ impl SiteEntry {
     pub(crate) fn environment(self) -> Option<super::super::ClosureValue> {
         match self.resolution {
             Some(SiteResolution::Environment(value)) => Some(value),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn conversion(self) -> Option<ValueCoercion> {
-        match self.operand {
-            Some(OperandUse::Value(value)) => Some(value),
             _ => None,
         }
     }

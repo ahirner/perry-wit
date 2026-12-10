@@ -34,7 +34,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 let mut site = site;
                 match site.resolution {
                     Some(SiteResolution::Closure(ident)) => {
-                        let elided = site.conversion().is_some_and(|c| !c.reads_operand());
+                        let elided = site.conversion.is_some_and(|c| !c.reads_operand());
                         site.resolution = if self.is_env_template(ident.template) && !elided {
                             Some(SiteResolution::Environment(self.closure_value(
                                 instance,
@@ -63,7 +63,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     }
                     _ => {}
                 }
-                if site.erased || site.operand.is_some() || site.resolution.is_some() {
+                if site.erased || site.conversion.is_some() || site.resolution.is_some() {
                     rows.push((index, site));
                 }
             }

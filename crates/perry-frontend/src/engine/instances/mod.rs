@@ -401,23 +401,20 @@ impl<'h> InstancePlanner<'h, '_, '_> {
     ) -> Result<InstanceFunction<'h>> {
         let inst = &self.solved.instances[inst_id];
         let view = self.index.view(inst.template);
-        let lexical = inst.invocation == Invocation::Lexical;
-        let is_env_fn = !lexical && self.is_env_template(inst.template);
+        let is_env_fn = self.is_env_template(inst.template);
         let self_ident = inst.identity();
         let environment = is_env_fn.then_some(self_ident);
         if let Some(identity) = environment {
             self.environment(identity)?;
         }
         let receiver = match inst.receiver.filter(|_| !view.captures_this) {
-            Some(Receiver::Class(id))
-                if !lexical && self.solved.class_insts[id].prototype.is_some() =>
-            {
+            Some(Receiver::Class(id)) if self.solved.class_insts[id].prototype.is_some() => {
                 Some(Ty::DYNAMIC)
             }
-            Some(Receiver::Class(id)) if !lexical && constructed.is_none() => {
+            Some(Receiver::Class(id)) if constructed.is_none() => {
                 Some(self.solved.class_insts[id].ty)
             }
-            Some(Receiver::Object(ty)) if !lexical => Some(ty),
+            Some(Receiver::Object(ty)) => Some(ty),
             _ => None,
         };
 
@@ -431,10 +428,9 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 continue;
             }
             let param_ty = self.solved.locations[param_loc];
-            if !lexical
-                && let Some(ident) = self
-                    .types
-                    .erased_function(param_ty, &self.solved.escaping_env_templates)
+            if let Some(ident) = self
+                .types
+                .erased_function(param_ty, &self.solved.escaping_env_templates)
             {
                 self.locals[inst_id].push((
                     local,
@@ -475,7 +471,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         }
 
         let ret_ty = self.solved.locations[inst.return_loc];
-        let void_return = !lexical && self.is_zero_sized_func(ret_ty);
+        let void_return = self.is_zero_sized_func(ret_ty);
         let result = if let Some(class) = constructed {
             super::InstanceResult::Value(class)
         } else if void_return {
@@ -520,10 +516,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         let captures_frame = inst.capture_owner.is_some() || self.types.tuple_slice(inst.args).iter().any(|&arg| {
             matches!(self.types.kind(arg), TyKind::Func(id) if !self.index.template_captures(id.template).is_empty())
         });
-        let inline = (constructed.is_none()
-            && (inst.invocation == Invocation::Lexical
-                || (!self.is_env_template(inst.template) && captures_frame)))
-            .then_some(inst.invocation);
+        let inline = constructed.is_none() && !is_env_fn && captures_frame;
         self.plans.targets.instances[inst_id] = Some(inst.emitted_func_id);
         Ok(InstanceFunction {
             arguments: inst.args,

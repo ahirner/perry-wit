@@ -714,13 +714,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         let (target, result) = if matches!(callee, Ty::NEVER | Ty::NULL | Ty::VOID) {
             (CallTarget::ThrowTypeError, Ty::NEVER)
         } else if let Some(identities) = self.types.func_dispatch_members(callee, true) {
-            let (helper, receiver, result) = self.callback_dispatcher(
-                s,
-                callee,
-                &identities,
-                inputs,
-                callbacks::DispatchSite::Call(receiver, invocation),
-            )?;
+            let (helper, receiver, result) =
+                self.callback_dispatcher(s, callee, &identities, inputs, receiver, invocation)?;
             (FunctionTarget::Dispatcher(helper).call(receiver), result)
         } else if let TyKind::Func(identity) = self.types.kind(callee) {
             if !self.index.in_runtime(identity.template) {
@@ -728,8 +723,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.invalidate_conservative_cell(input);
                 }
             }
-            let (arm, result, _) =
-                self.select_call_arm(s, identity, receiver, inputs, invocation)?;
+            let (arm, result) = self.select_call_arm(s, identity, receiver, inputs, invocation)?;
             let function = if self.is_escaping_env(identity.template, s.inst) {
                 FunctionTarget::Closure(arm.target)
             } else {

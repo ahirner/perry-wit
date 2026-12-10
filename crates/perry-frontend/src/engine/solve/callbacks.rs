@@ -1,13 +1,7 @@
-//! Contextual typing for built-in callbacks.
+//! Select typed call targets for finite sets of functions.
 use super::calls::CallOrigin;
 use super::*;
 use crate::engine::boundary::TemplateView;
-
-#[derive(Clone, Copy)]
-pub(super) enum DispatchSite<'h> {
-    Call(Option<Ty>, CallOrigin<'h>),
-    Builtin,
-}
 
 impl TemplateView<'_> {
     pub(super) fn accepted_inputs<'i>(&self, inputs: &'i [Ty]) -> &'i [Ty] {
@@ -30,7 +24,7 @@ impl TemplateView<'_> {
 }
 
 impl<'h, 'a> Solver<'h, 'a> {
-    pub(super) fn try_eval_callback_intrinsic(
+    pub(super) fn eval_stringify(
         &mut self,
         s: &mut EvalState<'h>,
         expr: &'h Expr,
@@ -86,7 +80,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             }));
         }
 
-
         Ok(None)
     }
 
@@ -97,7 +90,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         recv_ty: Option<Ty>,
         arg_tys: &[Ty],
         invocation: CallOrigin<'h>,
-    ) -> Result<(DispatchArm, Ty, usize)> {
+    ) -> Result<(DispatchArm, Ty)> {
         let byte_offset = invocation.offset();
         let (source, type_args, spread) = match invocation {
             CallOrigin::Source(call, spread) => (Some(call), call.type_args, spread),
@@ -176,7 +169,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 receiver: recv.is_some(),
             },
             ret,
-            call_args.len(),
         ))
     }
 
@@ -186,7 +178,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         callee_ty: Ty,
         identities: &[FuncIdentity],
         inputs: &[Ty],
-        site: DispatchSite<'h>,
+        receiver: Option<Ty>,
+        origin: CallOrigin<'h>,
     ) -> Result<(HelperId, bool, Ty)> {
         // The dispatcher passes positional arguments: after an array spread, each position up
         // to the widest arm takes one of its elements or `undefined`. When an arm takes rest
@@ -194,8 +187,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         // and each arm binds it as the source call would.
         let expanded;
         let mut spread = None;
-        let inputs = match site {
-            DispatchSite::Call(_, CallOrigin::Source(_, Some(at))) => {
+        let inputs = match origin {
+            CallOrigin::Source(_, Some(at)) => {
                 let views = identities.iter().map(|id| self.index.view(id.template));
                 if views
                     .clone()
@@ -211,17 +204,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             _ => inputs,
         };
-        let (receiver, origin, mut width) = match site {
-            DispatchSite::Call(receiver, origin @ CallOrigin::Source(..)) if spread.is_some() => {
-                (receiver, origin, inputs.len())
+        let origin = match origin {
+            CallOrigin::Source(call, _) if spread.is_none() => {
+                CallOrigin::Callback(call.offset, call.type_args)
             }
-            DispatchSite::Call(receiver, CallOrigin::Source(call, _)) => (
-                receiver,
-                CallOrigin::Callback(call.offset, call.type_args),
-                inputs.len(),
-            ),
-            DispatchSite::Call(receiver, callback) => (receiver, callback, inputs.len()),
-            DispatchSite::Builtin => (None, CallOrigin::Callback(0, &[]), 0),
+            origin => origin,
         };
         let mut result = Ty::BOTTOM;
         let mut needs_recv = false;
@@ -230,8 +217,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.invalidate_conservative_cell(input);
         }
         for &identity in identities {
-            let (arm, ret, count) = self.select_call_arm(s, identity, receiver, inputs, origin)?;
-            width = width.max(count);
+            let (arm, ret) = self.select_call_arm(s, identity, receiver, inputs, origin)?;
             result = self.types.join(result, ret);
             needs_recv |= arm.receiver;
             arms.push(arm);
@@ -247,7 +233,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 arguments.push(self.types.array(element));
                 self.types.tuple(&arguments)
             }
-            None => self.types.tuple(&inputs[..width]),
+            None => self.types.tuple(inputs),
         };
         let helper = self.intern_helper(
             HelperSpec::Dispatcher {
@@ -261,81 +247,5 @@ impl<'h, 'a> Solver<'h, 'a> {
             origin.offset(),
         );
         Ok((helper, needs_recv, result))
-    }
-
-    fn contextual_callback(
-        &mut self,
-        s: &mut EvalState<'h>,
-        expr: &'h Expr,
-        callback: &'h Expr,
-        inputs: &[Ty],
-    ) -> Result<Option<Ty>> {
-        let literal = matches!(callback, Expr::Closure { .. });
-        let ident = if let Expr::Closure { func_id, .. } = callback {
-            let Some(template) = self.index.template_of_func(*func_id) else {
-                return Ok(None);
-            };
-            self.closure_identity(s.inst, template)
-        } else {
-            // A callback can take its environment in a later pass, which retires its direct
-            // target.
-            self.clear_site(s.inst, callback);
-            let value = self.eval_expr(s, callback)?;
-            if value == Ty::BOTTOM {
-                return Ok(Some(value));
-            }
-            if value == Ty::DYNAMIC {
-                for &ty in inputs {
-                    self.make_dynamic(ty);
-                }
-                let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
-                self.record_operand_use(s.inst, callback, OperandUse::Callback(target));
-                return Ok(Some(value));
-            }
-            if let Some(idents) = self.types.func_dispatch_members(value, false) {
-                let (helper, _, ret) =
-                    self.callback_dispatcher(s, value, &idents, inputs, DispatchSite::Builtin)?;
-                self.record_operand_use(
-                    s.inst,
-                    callback,
-                    OperandUse::Callback(FunctionTarget::Dispatcher(helper)),
-                );
-                return Ok(Some(ret));
-            }
-            let TyKind::Func(ident) = self.types.kind(value) else {
-                return Ok(None);
-            };
-            ident
-        };
-        let cb_view = self.index.view(ident.template);
-        let caller_tid = self.instances[s.inst].template;
-        let caller_is_env = self.is_escaping_env(caller_tid, s.inst);
-        let keep_inline = literal
-            && (matches!(expr, Expr::JsonStringifyFull(..))
-                || cb_view.captures_this
-                || cb_view.captures_new_target
-                || (caller_is_env && !self.index.template_captures(ident.template).is_empty()));
-        let inputs = cb_view.accepted_inputs(inputs);
-        let pass_env = !literal && self.is_escaping_env(ident.template, s.inst);
-        let mut request =
-            InstanceReq::new(ident.template, inputs, Some(s.inst)).owner(ident.capture_owner);
-        if !pass_env {
-            request = request
-                .receiver(keep_inline.then_some(s.receiver).flatten())
-                .callback(keep_inline);
-        }
-        let target = self.request_instance(request)?;
-        if pass_env {
-            self.record_operand_use(
-                s.inst,
-                callback,
-                OperandUse::Callback(FunctionTarget::Closure(target)),
-            );
-        } else {
-            self.record_site(s.inst, callback, SiteResolution::Callback { target });
-        }
-        Ok(Some(
-            self.read_loc(self.instances[target].return_loc, s.inst),
-        ))
     }
 }

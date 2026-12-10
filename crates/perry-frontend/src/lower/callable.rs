@@ -4,14 +4,8 @@ use crate::engine::ClosureValue;
 use crate::engine::boundary::{
     BoxedBuiltin, BuiltinKey, Constant, Home, TYPED_ARRAY_CHAIN, TemplateKind,
 };
-use crate::engine::solve::{CallTarget, OperandUse, Runtime, SiteResolution, ValueCoercion};
+use crate::engine::solve::{CallTarget, Runtime, ValueCoercion};
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, Ty, func_tag};
-
-#[derive(Clone, Copy)]
-pub(in crate::lower) enum Callback<'s> {
-    Dynamic(Value, Option<Value>),
-    Function(&'s Signature<'s>, Option<Value>),
-}
 
 impl ValueCoercion {
     pub(super) fn emit<'s, 'm>(
@@ -71,55 +65,6 @@ impl CallTarget {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
-    pub(in crate::lower) fn prepare_callback(
-        &mut self,
-        ctx: &mut Context,
-        expr: &'s Expr,
-    ) -> Result<Callback<'s>> {
-        self.optional_callback(ctx, expr)?.ok_or_else(|| {
-            unsupported!("array callbacks require an inline closure or named function")
-        })
-    }
-
-    pub(in crate::lower) fn optional_callback(
-        &mut self,
-        ctx: &mut Context,
-        expr: &'s Expr,
-    ) -> Result<Option<Callback<'s>>> {
-        let site = self.site(expr)?;
-        let source = self.shapes.specialization;
-        let callback = match (site.operand, site.resolution) {
-            (Some(OperandUse::Callback(target)), _) => {
-                let value = self
-                    .instance_value(ctx, expr, None, site.resolution, true)?
-                    .ok_or_else(|| diag!(codes::TYPE_MISMATCH, "a void call has no value"))?;
-                if matches!(target, crate::engine::solve::FunctionTarget::Boxed(_)) {
-                    return Ok(Some(Callback::Dynamic(value, None)));
-                }
-                let (signature, operand) = target.bind(self, ctx, Some(value))?;
-                Callback::Function(signature, operand)
-            }
-            (_, Some(SiteResolution::Callback { target })) => {
-                Callback::Function(self.signatures.solved.instance(target)?, None)
-            }
-            _ => {
-                let id = match expr {
-                    Expr::Closure { func_id, .. } => Some(*func_id),
-                    _ => source
-                        .instances
-                        .reference_at(self.frame.owner, expr, site.resolution)?,
-                };
-                let Some(id) = id else { return Ok(None) };
-                if let Some(signature) = self.signatures.named.get(&id) {
-                    Callback::Function(signature, None)
-                } else {
-                    return Err(internal!("unknown callback function {id}"));
-                }
-            }
-        };
-        Ok(Some(callback))
-    }
-
     pub(super) fn call_values(
         &mut self,
         ctx: &mut Context,

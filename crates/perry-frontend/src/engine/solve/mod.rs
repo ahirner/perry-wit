@@ -168,12 +168,6 @@ impl<'a> InstanceReq<'a> {
         }
         self
     }
-    fn callback(mut self, lexical: bool) -> Self {
-        if lexical {
-            self.invocation = Invocation::Lexical;
-        }
-        self
-    }
 }
 
 struct EvalState<'h> {
@@ -512,9 +506,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
         };
-        if let Some(OperandUse::Callback(target)) = entry.operand {
-            function(target);
-        }
         let mut callback = |target: CallTarget| target.callee().into_iter().for_each(&mut function);
         let Some(resolution) = entry.resolution else {
             return;
@@ -535,8 +526,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             SiteResolution::DynamicMember(Some(target)) => function(target),
             SiteResolution::RuntimeCall { target, .. }
             | SiteResolution::ReadMember(target)
-            | SiteResolution::WriteMember(target)
-            | SiteResolution::Callback { target } => instance(target),
+            | SiteResolution::WriteMember(target) => instance(target),
             SiteResolution::UpdateMember { get, set } | SiteResolution::Primitive([get, set]) => {
                 get.into_iter().chain(set).for_each(instance);
             }
