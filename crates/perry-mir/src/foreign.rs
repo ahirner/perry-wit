@@ -86,8 +86,13 @@ pub(crate) fn specialize_future_inputs(
     for (function, call) in calls {
         let op = call.get_operation();
         let mut inputs = Vec::new();
+        let mut changed = false;
         let arity = op.deref(ctx).get_num_operands();
         for index in 0..arity {
+            if call.carries_fulfilled(ctx, index) {
+                inputs.push(index as u32);
+                continue;
+            }
             let promise = op.deref(ctx).get_operand(index);
             if !promise.get_type(ctx).deref(ctx).is::<PromiseType>()
                 || !facts.is_fulfilled(&function, promise)
@@ -110,9 +115,10 @@ pub(crate) fn specialize_future_inputs(
             {
                 Operation::erase(producer, ctx);
             }
+            changed = true;
             inputs.push(index as u32);
         }
-        if !inputs.is_empty() {
+        if changed {
             call.set_attr_perry_fulfilled_inputs(ctx, FulfilledInputs(inputs));
             result.ir_changed = pliron::irbuild::IRStatus::Changed;
         }

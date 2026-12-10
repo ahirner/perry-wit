@@ -602,25 +602,28 @@ fn a_joined_fulfilled_promise_passes_its_payload_to_a_foreign_call() -> Result<(
           b = perry.promise_resolved two : perry.promise <builtin.fp64>;
           perry.br ^send(b)
         ^send(chosen: perry.promise <builtin.fp64>):
-          perry.foreign Call "test#send" (chosen, external) : ;
+          perry.foreign Call "test#send" (chosen, external, chosen) fulfilled : [2] : ;
           perry.return
       }
     }"#,
     );
     let run = function(ctx, root, "run");
     set_exported(ctx, &run);
-    crate::canonicalize(root, ctx)?;
-    let call =
-        Operation::get_op::<crate::ForeignOp>(first::<crate::ForeignOp>(ctx, &run), ctx).unwrap();
-    assert!(call.carries_fulfilled(ctx, 0));
-    assert!(!call.carries_fulfilled(ctx, 1));
-    let payload = call.get_operation().deref(ctx).get_operand(0);
-    assert!(
-        payload
-            .get_type(ctx)
-            .deref(ctx)
-            .is::<pliron::builtin::types::FP64Type>()
-    );
+    for _ in 0..2 {
+        crate::canonicalize(root, ctx)?;
+        let op = first::<crate::ForeignOp>(ctx, &run);
+        let call = Operation::get_op::<crate::ForeignOp>(op, ctx).unwrap();
+        assert_eq!(call.get_attr_perry_fulfilled_inputs(ctx).unwrap().0, [0, 2]);
+        let payload = op.deref(ctx).get_operand(0);
+        assert!(
+            payload
+                .get_type(ctx)
+                .deref(ctx)
+                .is::<pliron::builtin::types::FP64Type>()
+        );
+        let nested = op.deref(ctx).get_operand(2);
+        assert!(nested.get_type(ctx).deref(ctx).is::<crate::PromiseType>());
+    }
     Ok(())
 }
 
