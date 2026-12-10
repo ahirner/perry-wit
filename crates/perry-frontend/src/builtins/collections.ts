@@ -6,21 +6,13 @@ function incompatibleCollection<T>(receiver: T, member: string): never {
 
 export function mapGet<K>(this: unknown, key: K) {
   if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.get"); }
-  const cursor = makeIterator(this, "entries", false);
-  for (let step = cursor.next(); !step.done; step = cursor.next()) {
-    const [candidate, value] = step.value;
-    if (candidate === key || (candidate !== candidate && key !== key)) { return value; }
-  }
-  return undefined;
+  const entries = collection_slot(this, 0);
+  const index = findEntry(entries, key);
+  return index < 0 ? undefined : entries[index][1];
 }
 export function mapHas<K>(this: unknown, key: K): boolean {
   if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.has"); }
-  const cursor = makeIterator(this, "entries", false);
-  for (let step = cursor.next(); !step.done; step = cursor.next()) {
-    const [candidate] = step.value;
-    if (candidate === key || (candidate !== candidate && key !== key)) { return true; }
-  }
-  return false;
+  return findEntry(collection_slot(this, 0), key) >= 0;
 }
 export function setHas<K>(this: unknown, key: K): boolean {
   if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.has"); }
