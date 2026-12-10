@@ -161,6 +161,7 @@ pub(crate) struct InstancePlans<'s> {
     pub(crate) generated_calls: types::IdxVec<types::InstanceId, solve::GeneratedCalls>,
     pub(crate) init_calls: std::collections::BTreeMap<solve::Runtime, types::InstanceId>,
     pub(crate) boxed: Vec<(types::BoxedId, solve::DispatchArm)>,
+    pub(crate) builtin_value_reads: BitSet,
     pub(crate) dispatch_arms: types::Pool<types::DispatchArmSpan, solve::DispatchArm>,
     decisions: plans::Decisions<'s>,
     pub(crate) targets: CallTargets<perry_hir::types::FuncId>,

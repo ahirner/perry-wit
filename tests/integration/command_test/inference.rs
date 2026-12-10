@@ -349,9 +349,10 @@ const record: any = JSON.parse('{"x":1}');
 record.toJSON = Number;
 const letters: any = JSON.parse('{"0":"a","1":"b","2":"c","length":"2.5"}');
 letters.toString = Array.prototype.join;
+console.log(record.toJSON === globalThis.Number, letters.toString === globalThis.Array.prototype.join);
 console.log(number("2"), "isFinite" in number, JSON.stringify(record), Reflect.apply(Number, null, { 0: "7", length: 1 }), `${letters}`);
 "#,
-            "2 true 0 7 a,b\n",
+            "true true\n2 true 0 7 a,b\n",
         ),
         (
             "array_like_apply_and_tonumber_without_function_values",

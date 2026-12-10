@@ -46,6 +46,12 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                         };
                     }
                     Some(SiteResolution::Boxed { arm, identity, .. }) => {
+                        if matches!(
+                            self.index.view(identity.template).kind,
+                            TemplateKind::Builtin(_)
+                        ) {
+                            self.plans.builtin_value_reads.insert(arm.index());
+                        }
                         let env = if self.is_env_template(identity.template) {
                             Some(self.closure_value(instance, identity, &mut conversions)?)
                         } else {
