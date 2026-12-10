@@ -1,19 +1,12 @@
-// Operations whose ECMAScript definitions call guest functions: getters, `toJSON`, `toString`,
-// `valueOf` and `Symbol.toPrimitive` methods, and JSON.stringify replacers. Once a program has a
-// function value, generated code calls the exported functions with dynamic values wherever it
-// would run these operations; the Rust runtime cannot call guest code.
+// ECMAScript operations that invoke guest methods, accessors or callbacks. Generated calls
+// specialize on their operands and on whether those values can reach guest code.
 //
-// In this module, `String`, unary `+`, `JSON.stringify`, `Object.defineProperty`,
-// `Object.defineProperties`, `Object.create` and `Object.assign` are the native operations,
-// which call no guest code. Guest functions are called with `Reflect.apply`, which reads no
-// `call` property. Nothing runs at the top level, so a program that does not call this module
-// compiles none of it.
-//
-// Parameters and object locals are `unknown`, which this compiler types as a dynamic value, so
-// each function has one instance whatever its callers pass. Only perry-wit compiles this module,
-// and it allows member access on such values.
+// Ambient intrinsics and built-in operations inside this module supply the native operations.
+// Reflect.apply calls a guest function without reading its "call" property.
 
 import { isUint8Array } from "node:util/types";
+
+declare function json_assign(target: unknown, source: unknown): void;
 
 /** Whether `value` is an object, as ECMAScript's Type(value) is Object. */
 export function isObject(value: unknown): boolean {
@@ -29,8 +22,11 @@ function enumerable(object: unknown, key: unknown): boolean {
  * ToPrimitive of `value` with `hint`: "default", "number" or "string". A string hint, as the
  * module's own calls pass, shares their instance of `primitive`.
  */
-export function toPrimitive(value: unknown, hint: unknown): any {
-  return primitive(value, String(hint), []);
+export function toPrimitive(value, hint: string, hooks): any {
+  switch (hooks) {
+    case false: return value;
+  }
+  return primitive(value, hint, []);
 }
 
 /** ToPrimitive, while the arrays of `joining` are being joined. */
@@ -84,7 +80,10 @@ function arrayString(value: unknown, joining: unknown[]): any {
 }
 
 /** Array.prototype.join of `array` with `separator`. */
-export function join(array: unknown, separator: unknown): string {
+export function join(array, separator, hooks): string {
+  switch (hooks) {
+    case false: return json_array_join(array, separator);
+  }
   return joined(array, separator, []);
 }
 
@@ -120,7 +119,11 @@ function toNumber<T>(value: T): number {
 /** LengthOfArrayLike of `value`: its `length` as an integer, 0 if not positive. */
 function lengthOf<T>(value: T): number {
   const length = Math.trunc(toNumber(value.length));
-  return length > 0 ? length : 0;
+  return length > 0 ? Math.min(length, 9007199254740991) : 0;
+}
+
+function checkArrayLengthLimit(length: number): void {
+  if (length >= 4294967296) { throw new RangeError("Invalid array length"); }
 }
 
 /** Open an iterator by calling `method` on `source` and snapshotting its `next`. */
@@ -141,7 +144,7 @@ function openWithMethod(source: unknown, method: unknown): any {
  * a present method opens the iterator protocol, while a nullish method snapshots `length` in
  * array-like mode or throws `TypeError`.
  */
-export function openIterator(source: unknown, arrayLike: unknown): any {
+export function openIterator(source: unknown, arrayLike: boolean): any {
   const method: any = source[Symbol.iterator];
   if (method !== undefined && method !== null) {
     return openWithMethod(source, method);
@@ -164,7 +167,7 @@ function arrayLikeState(source: unknown): any {
  * Advance an iterator state from `openIterator`, storing the yielded value in `state.v` and
  * returning `position`, or `Infinity` once exhausted.
  */
-export function stepIterator(state: unknown, position: unknown): number {
+export function stepIterator(state: unknown, position: number): number {
   if (state.l < 0) {
     const step: any = Reflect.apply(state.n, state.i, []);
     if (!isObject(step)) {
@@ -176,12 +179,11 @@ export function stepIterator(state: unknown, position: unknown): number {
     state.v = step;
     return +position;
   }
-  const i = +position;
-  if (i >= state.l) {
+  if (position >= state.l) {
     return Infinity;
   }
-  state.v = state.i[i];
-  return i;
+  state.v = state.i[position];
+  return position;
 }
 
 /** Read the current element from a dynamic iterator state (honoring step.value getters lazily). */
@@ -190,7 +192,7 @@ export function iteratorValue(state: unknown): unknown {
 }
 
 /** Close a dynamic iterator on early exit (`break`/`return`/`throw`), per IteratorClose. */
-export function closeIterator(state: unknown, abrupt: unknown): number {
+export function closeIterator(state: unknown, abrupt: boolean): number {
   if (state.l < 0) {
     if (abrupt) {
       try {
@@ -251,17 +253,6 @@ export function toStringTag(value: unknown): any {
 }
 
 /**
- * `new Uint8Array(source, offset, length)`. The native constructor takes a byte view, a buffer
- * or a length; another object's values make the view as %TypedArray%.from reads them.
- */
-export function bytes(source: unknown, offset: unknown, length: unknown): Uint8Array {
-  if (!isObject(source) || asUint8Array(source) !== undefined || source instanceof ArrayBuffer) {
-    return new Uint8Array(source, offset, length);
-  }
-  return bytesOf(source, undefined, undefined);
-}
-
-/**
  * The arguments that `Reflect.apply` and `Function.prototype.apply` pass to `target`: a
  * `target` that is not callable throws before `list` is read, as the dispatcher would throw;
  * then CreateListFromArrayLike of `list`, read through the length and element getters.
@@ -274,9 +265,7 @@ export function argumentList(target: unknown, list: unknown): unknown[] {
     throw new TypeError("CreateListFromArrayLike called on non-object");
   }
   const count = lengthOf(list);
-  if (count >= 4294967296) {
-    throw new RangeError("Invalid array length");
-  }
+  checkArrayLengthLimit(count);
   const result: unknown[] = [];
   for (let i = 0; i < count; i++) {
     result.push(list[i]);
@@ -330,7 +319,10 @@ export function descriptor(attributes: unknown): any {
 }
 
 /** Object.defineProperty. */
-export function defineProperty(target: unknown, key: unknown, attributes: unknown): any {
+export function defineProperty(target, key, attributes, hooks): any {
+  switch (hooks) {
+    case false: return json_define_property(target, key, attributes);
+  }
   if (!isObject(target)) {
     return Object.defineProperty(target, key, attributes);
   }
@@ -342,7 +334,10 @@ export function defineProperty(target: unknown, key: unknown, attributes: unknow
  * Object.defineProperties. Each own property of `properties` that is enumerable when it is
  * reached is read and checked, on a new dynamic object, before the first definition.
  */
-export function defineProperties(target: unknown, properties: unknown): any {
+export function defineProperties(target, properties, hooks): any {
+  switch (hooks) {
+    case false: return json_define_properties(target, properties);
+  }
   if (!isObject(target) || !isObject(properties)) {
     return Object.defineProperties(target, properties);
   }
@@ -394,7 +389,10 @@ function override(holder: any, key: any, value: unknown, result: unknown[]): voi
 }
 
 /** Error.prototype.toString, whose reads of `name` and `message` call getters. */
-export function errorToString(error: unknown): string {
+export function errorToString(error, hooks): string {
+  switch (hooks) {
+    case false: return json_error_to_string(error);
+  }
   if (!isObject(error)) {
     throw new TypeError("Error.prototype.toString requires that 'this' be an Object");
   }
@@ -432,7 +430,10 @@ export function stackAccessors(): unknown[] {
 }
 
 /** Object.create. */
-export function create(prototype: unknown, properties: unknown): any {
+export function create(prototype, properties, hooks): any {
+  switch (hooks) {
+    case false: return json_create_with(prototype, properties);
+  }
   const object: any = Object.create(prototype);
   return properties === undefined ? object : defineProperties(object, properties);
 }
@@ -442,7 +443,14 @@ export function create(prototype: unknown, properties: unknown): any {
  * reached, symbols after strings, read through its getter and written through the target's
  * setter. A string's own enumerable properties are its indices; other primitives have none.
  */
-export function assign(target: unknown, sources: unknown): any {
+export function assign(target: unknown, sources: unknown, hooks): any {
+  switch (hooks) {
+    case false: {
+      if (sources.length === 0) { json_assign(target, undefined); }
+      for (let i = 0; i < sources.length; i++) { json_assign(target, sources[i]); }
+      return target;
+    }
+  }
   if (target === undefined || target === null) {
     throw new TypeError("Cannot convert undefined or null to object");
   }
@@ -470,7 +478,10 @@ export function assign(target: unknown, sources: unknown): any {
  * the getters, `toJSON` methods and the replacer in Node's order and writes objects and arrays;
  * the native serializer writes primitives.
  */
-export function stringify(value: unknown, replacer: unknown): string | undefined {
+export function stringify(value, replacer, hooks) {
+  switch (hooks) {
+    case false: return JSON.stringify(value);
+  }
   const holder: unknown = {};
   holder[""] = value;
   const keys: any = typeof replacer === "function" ? undefined : propertyList(replacer);
@@ -597,10 +608,15 @@ function collect(state: any, callback: unknown, self: unknown, groups: unknown):
 /** The check of Array.from and %TypedArray%.from on `map` before their source is read. */
 function checkFrom(map: unknown): void {
   if (map !== undefined && typeof map !== "function") {
-    const kind = typeof map;
-    const display = kind === "string" ? '"' + map + '"' : text(map, []);
-    throw new TypeError(kind + (isObject(map) || kind === "symbol" ? "" : " " + display) + " is not a function");
+    throw notFunction(map);
   }
+}
+
+/** Node's TypeError for a call of `value`, which is not a function. */
+function notFunction<T>(value: T): TypeError {
+  const kind = typeof value;
+  const display = kind === "string" ? '"' + value + '"' : text(value, []);
+  return new TypeError(kind + (isObject(value) || kind === "symbol" ? "" : " " + display) + " is not a function");
 }
 
 /**
@@ -624,16 +640,31 @@ function defined(result: any, state: any, map: unknown, self: unknown): unknown 
   return result;
 }
 
+/** Array.from with the ordinary Array constructor. Native iterables keep their element type. */
+export function arrayFromItems(items, map, self) {
+  checkFrom(map);
+  if (instanceOf(items, "Array") || typeof items === "string" || instanceOf(items, "Uint8Array") ||
+      instanceOf(items, "Set") || instanceOf(items, "Map") || instanceOf(items, "NativeCursor")) {
+    if (typeof map === "undefined") { return [...items]; }
+    const result = [];
+    for (const value of items) {
+      result.push(Reflect.apply(map, self, [value, result.length]));
+    }
+    return result;
+  }
+  return collect(openIterator(items, true), map, self, undefined);
+}
+
 /**
  * Array.from of `items` on `receiver`, which `constructor` tells is a constructor. Another
  * constructor than Array makes the result before the values are read: with no argument for an
  * iterable, with the length for an array-like.
  */
 export function arrayFrom(receiver: unknown, constructor: unknown, items: unknown, map: unknown, self: unknown): unknown {
-  checkFrom(map);
   if (!constructor || receiver === Array) {
-    return collect(openIterator(items, true), map, self, undefined);
+    return arrayFromItems(items, map, self);
   }
+  checkFrom(map);
   const method: any = items[Symbol.iterator];
   if (method === undefined || method === null) {
     const state = arrayLikeState(items);
@@ -687,7 +718,7 @@ function sourceValues(source: unknown): any {
 }
 
 /** `result` with `length` values of `values` written in turn, each passed through `map` on `self`. */
-function written(result: any, values: any, length: number, map: unknown, self: unknown): any {
+function written<R, V, F, S>(result: R, values: V, length: number, map: F, self: S): R {
   for (let k = 0; k < length; k++) {
     result[k] = toNumber(map === undefined ? values[k] : Reflect.apply(map, self, [values[k], k]));
   }
@@ -695,16 +726,10 @@ function written(result: any, values: any, length: number, map: unknown, self: u
 }
 
 /** The Uint8Array of the values of `source`, each passed through `map` called on `self`. */
-function bytesOf(source: unknown, map: unknown, self: unknown): Uint8Array {
+function bytesOf<T, F, S>(source: T, map: F, self: S): Uint8Array {
   const values = sourceValues(source);
   const length = lengthOf(values);
-  return written(new Uint8Array(length), values, length, map, self);
-}
-
-/** `Uint8Array.from` of `source`, each value passed through `map` called on `self`. */
-export function bytesFrom(source: unknown, map: unknown, self: unknown): Uint8Array {
-  checkFrom(map);
-  return bytesOf(source, map, self);
+  return written(bytes_new(length), values, length, map, self);
 }
 
 /**
@@ -730,7 +755,7 @@ export function typedArrayOf(receiver: unknown, constructor: unknown, items: unk
  * The prototype that a class whose `extends` clause gives `parent` inherits, with `constructor`
  * telling whether `parent` is one: ClassDefinitionEvaluation's checks of the parent.
  */
-export function heritage(parent: unknown, constructor: unknown): unknown {
+export function heritage(parent: unknown, constructor: boolean): unknown {
   if (parent === null) {
     return null;
   }
@@ -744,12 +769,14 @@ export function heritage(parent: unknown, constructor: unknown): unknown {
   return prototype;
 }
 
+declare function json_object(): any;
+
 /** Object.fromEntries: each entry of the iterable `entries` defines an own data property. */
 export function fromEntries(entries: unknown): any {
   if (entries === undefined || entries === null) {
     throw new TypeError("undefined is not iterable");
   }
-  const result: any = {};
+  const result = json_object();
   const state: any = openIterator(entries, false);
   for (let k = 0; stepIterator(state, k) !== Infinity; k++) {
     const entry: any = iteratorValue(state);

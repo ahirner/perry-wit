@@ -2,6 +2,33 @@
 use super::*;
 
 impl<'h> Solver<'h, '_> {
+    /// Native arrays with compatible element layouts can copy their slots, including holes.
+    pub(super) fn matching_array_layouts(
+        &mut self,
+        reader: InstanceId,
+        sources: &[Ty],
+    ) -> Option<bool> {
+        if let [source] = sources
+            && matches!(self.types.kind(*source), TyKind::Cell { kind, .. } if kind.is_array())
+        {
+            return Some(true);
+        }
+        let mut element = None;
+        for &source in sources {
+            let source = self.resolve_cell_read(reader, source);
+            if source == Ty::BOTTOM {
+                return None;
+            }
+            let TyKind::Array(next) = self.types.kind(source) else {
+                return Some(false);
+            };
+            if !self.is_shaped_as(next, *element.get_or_insert(next)) {
+                return Some(false);
+            }
+        }
+        Some(element.is_some())
+    }
+
     pub(super) fn eval_array_literal(
         &mut self,
         s: &mut EvalState<'h>,
@@ -49,7 +76,12 @@ impl<'h> Solver<'h, '_> {
             self.coerce_array_write(s.inst, array, elements, &elem_tys);
             return Ok(array);
         }
-        Ok(self.types.array(joined))
+        let array = self.types.array(joined);
+        let (present, absence) = self.types.strip_nullish(joined);
+        if absence.is_some() && present != Ty::VOID {
+            self.record_site(s.inst, expr, SiteResolution::TypedArray(array));
+        }
+        Ok(array)
     }
 
     /// The result of type `ty` of the built-in `expr`: a new array is storage, which also takes
@@ -117,45 +149,5 @@ impl<'h> Solver<'h, '_> {
         let array = self.types.array(joined);
         self.record_site(s.inst, expr, SiteResolution::TypedArray(array));
         Ok(array)
-    }
-
-    pub(super) fn eval_array_from(
-        &mut self,
-        s: &mut EvalState<'h>,
-        expr: &'h Expr,
-        source: &'h Expr,
-    ) -> Result<Ty> {
-        let input = self.eval_expr(s, source)?;
-        let src = self.resolve_cell_read(s.inst, input);
-        if src == Ty::BOTTOM {
-            return Ok(Ty::BOTTOM);
-        }
-        let src_def = self.types.strip_nullish(src).0;
-        let is_array_like = self.object_props_of(src_def).is_some_and(|props| {
-            props
-                .iter()
-                .any(|p| self.types.name_str(p.name) == "length")
-        }) || matches!(source, Expr::Object(p) if p.iter().any(|(k, _)| k == "length"));
-        if is_array_like {
-            let needs_hook = self.object_props_of(src_def).is_none_or(|props| {
-                props
-                    .iter()
-                    .find(|p| self.types.name_str(p.name) == "length")
-                    .is_none_or(|p| self.may_invoke_to_primitive(p.ty))
-            });
-            if needs_hook {
-                self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
-            }
-            return Ok(self.types.array(Ty::OPEN));
-        }
-        Ok(match self.iterated_element_of(s.inst, src)? {
-            Some(element) if self.types.has_func(element) => {
-                let array = self.array_storage(s.inst, expr, element)?;
-                self.share_element_layouts(&[array, input]);
-                array
-            }
-            Some(element) => self.types.array(element),
-            None => Ty::OPEN,
-        })
     }
 }

@@ -128,7 +128,7 @@ pub(super) enum Control<'s> {
         handler: Option<Handler>,
     },
     IteratorClose {
-        state: Value,
+        iterator: super::control_flow::RuntimeIterator,
         handler: Option<Handler>,
     },
     Loop {

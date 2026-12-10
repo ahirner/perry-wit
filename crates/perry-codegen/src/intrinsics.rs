@@ -156,6 +156,20 @@ impl FunctionLowering<'_, '_> {
         }
         let args = self.operands(ctx, op)?;
         let value = match intrinsic {
+            Intrinsic::RegexMatch => {
+                let pattern = op.deref(ctx).get_operand(1);
+                let global = self
+                    .state
+                    .program_facts
+                    .regex_shape(ctx, pattern)
+                    .and_then(|shape| shape.global);
+                let helper = match global {
+                    Some(true) => Runtime::StdRegexMatchGlobal,
+                    Some(false) => Runtime::StdRegexExec,
+                    None => Runtime::StdRegexMatch,
+                };
+                Some(self.runtime(ctx, helper, args))
+            }
             Intrinsic::ModuleInitialize => Some(self.initialization_promise(ctx)?),
             Intrinsic::BytesByteInput | Intrinsic::UrlSearchParams => Some(args[0]),
             Intrinsic::PrintOut | Intrinsic::PrintErr => {

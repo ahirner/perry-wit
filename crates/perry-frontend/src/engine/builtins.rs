@@ -4,66 +4,19 @@ use crate::engine::types::WitView;
 use crate::{
     Absence,
     collections::{CollectionViewKind, IteratorMethod},
-    methods::{Kind, Method, MethodResult, Receiver},
     shapes::{self, Declarations},
     source::CollectionKind,
 };
 use perry_hir::ir::{BinaryOp, Expr, LogicalOp, UnaryOp};
+use perry_mir::ValueKind as Kind;
 use pliron::context::Context;
 
+pub(crate) const URL_STRING_FIELDS: &[&str] = &[
+    "href", "protocol", "pathname", "username", "password", "hash", "search", "host", "hostname",
+    "port", "origin",
+];
+
 pub(crate) const SETTLED: &str = "PromiseSettledResult";
-
-fn dense_array(types: &TypeTable, ty: Ty) -> bool {
-    matches!(types.kind(ty), TyKind::Array(_))
-        || matches!(types.kind(ty), TyKind::Cell { kind, .. } if kind.is_array())
-}
-
-pub(crate) fn receiver_of(
-    ctx: &Context,
-    decls: &Declarations,
-    types: &TypeTable,
-    ty: Ty,
-) -> Option<Receiver> {
-    match types.kind(types.widened(ty)) {
-        _ if dense_array(types, ty) => Some(Receiver::Value(Kind::Array)),
-        TyKind::Union(span)
-            if !types.ty_slice(span).is_empty()
-                && types.ty_slice(span).iter().all(|&m| dense_array(types, m)) =>
-        {
-            Some(Receiver::Value(Kind::Array))
-        }
-        TyKind::Regex(_) => Some(Receiver::Value(Kind::Regex)),
-        TyKind::String => Some(Receiver::Value(Kind::String)),
-        TyKind::Number | TyKind::Int32 => Some(Receiver::Value(Kind::Number)),
-        TyKind::Integer(domain) => Some(Receiver::Value(if domain.deref(ctx).width() == 64 {
-            Kind::BigInt
-        } else {
-            Kind::Number
-        })),
-        TyKind::Boolean => Some(Receiver::Value(Kind::Boolean)),
-        TyKind::BigInt => Some(Receiver::Value(Kind::BigInt)),
-        TyKind::Named(id) | TyKind::Generic { base: id, .. }
-            if decls.declaration(id).is_none()
-                && decls.symbol(id).is_none_or(|s| s.foreign.is_none()) =>
-        {
-            let name = id.get(ctx);
-            if IteratorMethod::from_array_name(name).is_some() {
-                return Some(Receiver::Iterator);
-            }
-            if name == "WeakMap" {
-                return Some(Receiver::Weak(CollectionKind::Map));
-            }
-            if name == "WeakSet" {
-                return Some(Receiver::Weak(CollectionKind::Set));
-            }
-            CollectionKind::from_type_name(name)
-                .map(Receiver::Collection)
-                .or_else(|| CollectionViewKind::from_type_name(name).map(|_| Receiver::Iterator))
-                .or_else(|| Kind::builtin(name).map(Receiver::Value))
-        }
-        _ => None,
-    }
-}
 
 pub(crate) fn iterated_element(ctx: &Context, types: &mut TypeTable, ty: Ty) -> Option<Ty> {
     let (ty, _) = types.strip_nullish(ty);
@@ -137,161 +90,6 @@ pub(crate) fn iterator_view(
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) struct MethodResultArgs<'a> {
-    pub(crate) receiver: Ty,
-    pub(crate) arg0: Option<Ty>,
-    pub(crate) arg0_expr: Option<&'a Expr>,
-    pub(crate) callback_result: Option<Ty>,
-    pub(crate) sparse_arrays: bool,
-}
-impl<'a> MethodResultArgs<'a> {
-    pub(super) fn call(receiver: Ty, args: &'a [Expr], types: &[Ty], sparse_arrays: bool) -> Self {
-        Self {
-            arg0: types.first().copied(),
-            arg0_expr: args.first(),
-            sparse_arrays,
-            ..Self::receiver_only(receiver)
-        }
-    }
-
-    pub(crate) fn receiver_only(receiver: Ty) -> Self {
-        Self {
-            receiver,
-            arg0: None,
-            arg0_expr: None,
-            callback_result: None,
-            sparse_arrays: false,
-        }
-    }
-}
-
-pub(crate) fn apply_method_result(
-    ctx: &Context,
-    types: &mut TypeTable,
-    rule: MethodResult,
-    call: MethodResultArgs<'_>,
-) -> Ty {
-    let MethodResultArgs {
-        receiver,
-        arg0,
-        arg0_expr,
-        callback_result,
-        sparse_arrays,
-    } = call;
-    match rule {
-        MethodResult::Mapped => match callback_result {
-            Some(Ty::BOTTOM) => Ty::BOTTOM,
-            Some(ret) if !types.is_open(ret) => {
-                let elem = if sparse_arrays {
-                    types.with_absences(ret, Absence::Undefined)
-                } else {
-                    ret
-                };
-                types.array(elem)
-            }
-            _ => Ty::OPEN,
-        },
-        MethodResult::FlatMapped => match callback_result {
-            Some(Ty::BOTTOM) => Ty::BOTTOM,
-            Some(ret) if !types.is_open(ret) => {
-                if matches!(types.kind(ret), TyKind::Array(_)) {
-                    ret
-                } else {
-                    types.array(ret)
-                }
-            }
-            _ => Ty::OPEN,
-        },
-        MethodResult::Receiver => receiver,
-        MethodResult::Flat => {
-            let zero = matches!(arg0_expr, Some(Expr::Number(n)) if *n <= 0.0)
-                || matches!(arg0_expr, Some(Expr::Integer(n)) if *n <= 0);
-            let (stripped, _) = types.strip_nullish(receiver);
-            match types.kind(stripped) {
-                TyKind::Array(inner) if !zero => {
-                    let (def, states) = types.strip_nullish(inner);
-                    let elem = match types.kind(def) {
-                        TyKind::Array(e) => e,
-                        _ => def,
-                    };
-                    let with_states = types.with_absences(elem, states);
-                    types.array(with_states)
-                }
-                _ => stripped,
-            }
-        }
-        MethodResult::Element | MethodResult::At => {
-            let (stripped, _) = types.strip_nullish(receiver);
-            if rule == MethodResult::At && stripped == Ty::STRING {
-                return types.with_absences(Ty::STRING, Absence::Undefined);
-            }
-            iterated_element(ctx, types, stripped)
-                .map_or(Ty::OPEN, |e| types.with_absences(e, Absence::Undefined))
-        }
-        MethodResult::Reduced => {
-            if callback_result == Some(Ty::BOTTOM) {
-                return Ty::BOTTOM;
-            }
-            if let Some(ret) = callback_result
-                && !types.is_open(ret)
-                && ret != Ty::VOID
-            {
-                return ret;
-            }
-            if let Some(init) = arg0
-                && !types.is_open(init)
-            {
-                return init;
-            }
-            let stripped = types.strip_nullish(receiver).0;
-            match types.kind(stripped) {
-                TyKind::Array(elem) => elem,
-                _ => Ty::OPEN,
-            }
-        }
-        MethodResult::Signature(kinds) => signature_result(ctx, types, kinds),
-        MethodResult::StreamReader => {
-            let byob = arg0_expr.is_some_and(|arg| match arg {
-                Expr::Object(p) => p
-                    .iter()
-                    .any(|(k, v)| k == "mode" && matches!(v, Expr::String(s) if s == "byob")),
-                Expr::New { args, .. } => args
-                    .iter()
-                    .any(|v| matches!(v, Expr::String(s) if s == "byob")),
-                _ => false,
-            });
-            native_ty(
-                ctx,
-                types,
-                if byob { Kind::ByobReader } else { Kind::Reader },
-            )
-        }
-        MethodResult::IteratorNext => {
-            let item = iterated_element(ctx, types, receiver).unwrap_or(Ty::OPEN);
-            let item = types.with_absences(item, Absence::Undefined);
-            let done = types.property("done", Ty::BOOLEAN, false);
-            let value = types.property("value", item, false);
-            types.object(&[done, value], None)
-        }
-        MethodResult::Iterator(method) => {
-            iterator_view(ctx, types, receiver, method).unwrap_or(Ty::OPEN)
-        }
-        MethodResult::Lookup => {
-            let (stripped, _) = types.strip_nullish(receiver);
-            if let TyKind::Generic { base, args } = types.kind(stripped)
-                && matches!(base.get(ctx).as_str(), "Map" | "ReadonlyMap")
-                && let [_, val] = types.ty_slice(args)
-            {
-                let v = *val;
-                types.with_absences(v, Absence::Undefined)
-            } else {
-                Ty::OPEN
-            }
-        }
-    }
-}
-
 pub(crate) fn native_ty(ctx: &Context, types: &mut TypeTable, kind: Kind) -> Ty {
     match kind {
         Kind::String => Ty::STRING,
@@ -325,6 +123,12 @@ pub(crate) fn binary_result(types: &mut TypeTable, op: BinaryOp, left: Ty, right
     {
         return if op == BinaryOp::Add && (is_str(left) || is_str(right)) {
             Ty::STRING
+        } else if op != BinaryOp::Add
+            && [left, right]
+                .into_iter()
+                .any(|ty| matches!(types.widened(ty), Ty::NUMBER | Ty::INT32))
+        {
+            Ty::NUMBER
         } else {
             Ty::DYNAMIC
         };
@@ -420,7 +224,6 @@ pub(crate) fn hir_intrinsic<'h>(
         None | Some(Expr::Undefined) => Literal(""),
         Some(expr) => string(expr),
     };
-    let decoder = |expr| Required(expr, Kind::Decoder, "a TextDecoder");
     let (op, inputs) = recipes! {
         Expr::NativeMethodCall { module, method, args, .. }
             if module == "util/types" && method == "isArrayBufferView" && args.len() == 1
@@ -428,15 +231,14 @@ pub(crate) fn hir_intrinsic<'h>(
         Expr::NativeMethodCall { module, method, args, .. }
             if module == "util/types" && method == "isUint8Array" && args.len() == 1
             => JsonIsBytes(Dynamic(args.first()));
-        Expr::New { class_name, args, .. } if builtin && matches!(class_name.as_str(), "WeakMap" | "WeakSet") && args.is_empty()
+        Expr::New { class_name, args, .. } if builtin && class_name == "WeakMap" && args.is_empty()
             => WeakNew();
+        Expr::New { class_name, args, .. } if builtin && class_name == "WeakSet" && args.is_empty()
+            => WeakSetNew();
         Expr::New { class_name, args, .. } if builtin && class_name == "ArrayBuffer"
             => BufferNew(Length(args.first()));
-        Expr::New { class_name, args, .. } if builtin && class_name == "Uint8Array"
-            => JsonBytesNew(Dynamic(args.first()), Dynamic(args.get(1)), Dynamic(args.get(2)));
         Expr::New { class_name, args, .. } if builtin && class_name == "SuppressedError"
             => SuppressedNew(Dynamic(args.first()), Dynamic(args.get(1)), ErrorMessage(args.get(2)));
-        Expr::Uint8ArrayNew(None) => BytesNew(Length(None));
         Expr::ArrayIsArray(v) => JsonIsArray(json(v));
         Expr::ObjectDefineProperty(o, k, d) => JsonDefineProperty(json(o), json(k), json(d));
         Expr::SymbolNew(v) => SymbolNew(Dynamic(v.as_deref()));
@@ -486,8 +288,9 @@ pub(crate) fn hir_intrinsic<'h>(
         Expr::EnvGet(name) => EnvGet(Literal(name));
         Expr::UrlSearchParamsNew(v) => ParamsNew(optional_string(v.as_deref()));
         Expr::UrlGetSearchParams(v) => UrlSearchParams(Required(v, Kind::Url, "a URL"));
-        Expr::TextDecoderFatal(v) => DecoderFatal(decoder(v));
-        Expr::TextDecoderIgnoreBom(v) => DecoderIgnoreBom(decoder(v));
+        Expr::CryptoRandomFillSync { buffer, offset, size }
+            if matches!((&**offset, &**size), (Expr::Undefined, Expr::Undefined)) =>
+                BytesFillRandom(Required(buffer, Kind::Bytes, "a Uint8Array"));
         Expr::CryptoRandomUUID => RandomUuid();
         Expr::TextEncoderNew => EncoderNew();
     };
@@ -611,7 +414,8 @@ pub(crate) fn property_type(
         }
         TyKind::String | TyKind::Literal(_) if property == "length" => Some(Ty::NUMBER),
         kind if property == "length"
-            && (dense_array(types, stripped) || matches!(kind, TyKind::Tuple(_))) =>
+            && (matches!(kind, TyKind::Array(_) | TyKind::Tuple(_))
+                || matches!(kind, TyKind::Cell { kind, .. } if kind.is_array())) =>
         {
             Some(Ty::NUMBER)
         }
@@ -661,19 +465,6 @@ pub(crate) fn property_type(
                     };
                 }
             }
-            // A property the runtime reads as a dynamic value, such as an error's `stack`, holds
-            // whatever was stored, whatever its declaration says.
-            if let Some(receiver) = receiver_of(ctx, decls, types, stripped)
-                && let Some(method) = Method::lookup(receiver, property).filter(|m| m.is_property())
-                && apply_method_result(
-                    ctx,
-                    types,
-                    method.result_rule(),
-                    MethodResultArgs::receiver_only(stripped),
-                ) == Ty::DYNAMIC
-            {
-                return Some(Ty::DYNAMIC);
-            }
             if let Some((ty, optional)) = crate::shapes::generics::Resolver::new(ctx, decls, types)
                 .property(stripped, property)
             {
@@ -715,28 +506,15 @@ pub(crate) fn property_type(
         _ => None,
     }
     .or_else(|| {
-        let receiver = match types.kind(stripped) {
-            TyKind::Tuple(_) => Receiver::Value(Kind::Array),
-            _ => receiver_of(ctx, decls, types, stripped)?,
-        };
-        if receiver == Receiver::Value(Kind::Url) {
-            if property == "searchParams" {
-                return Some(native_ty(ctx, types, Kind::SearchParams));
-            }
-            if crate::methods::URL_STRING_FIELDS.contains(&property) {
-                return Some(Ty::STRING);
-            }
+        let (name, _) = types.kind(stripped).nominal()?;
+        if !decls.unshadowed(name) || name.get(ctx) != "URL" {
+            return None;
         }
-        Method::lookup(receiver, property)
-            .filter(|m| m.is_property())
-            .map(|m| {
-                apply_method_result(
-                    ctx,
-                    types,
-                    m.result_rule(),
-                    MethodResultArgs::receiver_only(stripped),
-                )
-            })
+        match property {
+            "searchParams" => Some(native_ty(ctx, types, Kind::SearchParams)),
+            field if URL_STRING_FIELDS.contains(&field) => Some(Ty::STRING),
+            _ => None,
+        }
     })
 }
 

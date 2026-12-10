@@ -153,7 +153,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 } => self.load(ctx, self.local(local)?)?,
                 EnvironmentField::Capture { local, .. } => {
                     if let Some((_, conversion)) = conversions.next_if(|&(id, _)| id == local) {
-                        conversion.emit(self, ctx, |b, ctx, _| b.load_local(ctx, local))?
+                        conversion.emit(self, ctx, None, |b, ctx, _| b.load_local(ctx, local))?
                     } else {
                         let value = self.load_local(ctx, local)?;
                         self.narrow_value(

@@ -1,33 +1,28 @@
 use super::*;
 
 impl<'s> FunctionBuilder<'s, '_> {
-    /// `array` without holes, of the same type: [Holes::Skip] drops them and [Holes::Dense]
-    /// reads them through [Self::hole_as_element]. A dense `array` is returned itself unless
-    /// `copy` is set.
-    pub(crate) fn without_holes(
-        &mut self,
-        ctx: &mut Context,
-        array: Value,
-        holes: Holes,
-        copy: bool,
-    ) -> Result<Value> {
-        let dense = |b: &mut Self, ctx: &mut Context| {
-            Ok(if copy {
-                b.emit_value(ConcatOp::from_sources(ctx, vec![array]), ctx)
-            } else {
-                array
-            })
-        };
+    /// Materialize holes as `undefined` when spreading a sparse array.
+    pub(crate) fn dense_spread(&mut self, ctx: &mut Context, array: Value) -> Result<Value> {
         if !self.shapes.specialization.sparse_arrays {
-            return dense(self, ctx);
+            return Ok(array);
         }
         let element = self.array_element(ctx, array)?;
         let is_dense = self.emit_value(perry_mir::ArrayIsDenseOp::new(ctx, array), ctx);
-        self.choose(ctx, array.get_type(ctx), is_dense, dense, |b, ctx| {
-            b.collect_items(ctx, Input::Array(array, holes), |b, ctx, item, _, _| {
-                Ok(ArrayOutput::Item(b.hole_as_element(ctx, item, element)?))
-            })
-        })
+        self.choose(
+            ctx,
+            array.get_type(ctx),
+            is_dense,
+            |_, _| Ok(array),
+            |b, ctx| {
+                b.collect_items(
+                    ctx,
+                    Input::Array(array, Holes::Dense),
+                    |b, ctx, item, _, _| {
+                        Ok(ArrayOutput::Item(b.hole_as_element(ctx, item, element)?))
+                    },
+                )
+            },
+        )
     }
 
     /// View `array` with `undefined` elements when the `expected` element admits them, so its
@@ -65,47 +60,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.fit(ctx, item, element)
     }
 
-    pub(crate) fn copy_array_slot(
-        &mut self,
-        ctx: &mut Context,
-        target: Value,
-        index: Value,
-        value: Value,
-        present: Value,
-    ) -> Result<()> {
-        let write = self.new_block(ctx, "copy_present");
-        let hole = self.new_block(ctx, "copy_hole");
-        let done = self.new_block(ctx, "copied_slot");
-        self.branch(ctx, present, write, hole);
-        self.switch_to(write);
-        let element = self.array_element(ctx, target)?;
-        let value = self.fit(ctx, value, element)?;
-        self.emit(ArraySetOp::new(ctx, target, index, value), ctx);
-        self.jump(ctx, done);
-        self.switch_to(hole);
-        self.emit(perry_mir::ArrayHoleOp::new(ctx, target, index), ctx);
-        self.jump(ctx, done);
-        self.switch_to(done);
-        Ok(())
-    }
-    /// `array[to] = array[from]` for a present `from`, else `delete array[to]`.
-    pub(crate) fn move_element(
-        &mut self,
-        ctx: &mut Context,
-        array: Value,
-        from: Value,
-        to: Value,
-    ) -> Result<()> {
-        if !self.shapes.specialization.sparse_arrays {
-            let value = self.element_at(ctx, array, from)?;
-            self.emit(ArraySetOp::new(ctx, array, to, value), ctx);
-            return Ok(());
-        }
-        let value = self.array_value(ctx, array, from)?;
-        let present = self.emit_value(perry_mir::ArrayPresentOp::new(ctx, array, from), ctx);
-        self.copy_array_slot(ctx, array, to, value, present)
-    }
-
     pub(crate) fn array_value(
         &mut self,
         ctx: &mut Context,
@@ -138,32 +92,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         );
         let op = ArrayAtOp::new(ctx, array, at).to_diag(ctx)?;
         Ok(self.emit_value(op, ctx))
-    }
-    pub(crate) fn for_each(
-        &mut self,
-        ctx: &mut Context,
-        receiver: Value,
-        callback: &'s Expr,
-        input: fn(Value) -> Input,
-    ) -> Result<Value> {
-        let receiver = self.defined(ctx, receiver)?;
-        let input = input(receiver);
-        let indexed = matches!(input, Input::Array(..));
-        let callback = self.prepare_callback(ctx, callback)?;
-        self.iterate(ctx, input, |b, ctx, entry, index, _, _| {
-            let entry = match entry {
-                Item(value) if indexed => Pair(index, value),
-                entry => entry,
-            };
-            b.invoke_callback(
-                ctx,
-                callback,
-                &entry.callback_args(receiver),
-                Some(crate::lower::inline::InlineResult::Void),
-            )
-        })?;
-        let ty = void_type(ctx);
-        Ok(self.emit_value(UndefinedOp::with_type(ctx, ty), ctx))
     }
     pub(crate) fn retain_array(
         &mut self,

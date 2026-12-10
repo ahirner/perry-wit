@@ -23,13 +23,17 @@ impl<'h> ModuleIndex<'h> {
             ..TemplateView::synthetic(TemplateKind::ModuleInit, "<init>")
         });
         debug_assert_eq!(init_tid, TemplateId::INIT);
-        for builtin in BUILTINS {
+        for builtin in BUILTINS
+            .iter()
+            .filter(|row| !matches!(row.key, BuiltinKey::Field(_)))
+        {
             idx.add_template(TemplateView {
                 result: Ty::DYNAMIC,
                 constructible: builtin.constructible,
                 ..TemplateView::synthetic(TemplateKind::Builtin(builtin), builtin.key.name())
             });
         }
+        idx.builtin_templates_end = idx.views.len();
         for builtin in BUILTINS.iter().filter(|builtin| builtin.call.is_some()) {
             let kind = TemplateKind::BuiltinCall(builtin);
             idx.add_template(TemplateView {
@@ -67,6 +71,9 @@ impl<'h> ModuleIndex<'h> {
                 f,
                 locations.has_explicit_return(&f.name),
             );
+            if let Some(name) = crate::modules::runtime_member(&f.name) {
+                idx.runtime_functions.entry(name).or_insert(tid);
+            }
             let stripped = hir_compat::strip_module_prefix(&f.name);
             let js_name = if !locations.has_authored_function(&f.name)
                 && let Some(rest) = stripped.strip_prefix("__obj_method_")

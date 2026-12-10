@@ -7,7 +7,15 @@ declare function json_number_call(value: unknown): number;
 declare function json_new_error(message: unknown, options: unknown, name: string): unknown;
 declare function json_error_to_string(error: unknown): string;
 declare function json_to_object(value: unknown): unknown;
-declare function json_bytes_new(source: unknown, offset: unknown, length: unknown): unknown;
+declare function json_bytes_new(source: unknown, offset: unknown, length: unknown): Uint8Array;
+declare function bytes_new(length: number): Uint8Array;
+declare function matchingArrayLayouts(...sources: unknown[]): boolean;
+declare function appendArraySlot<T, V>(array: T, value: V): void;
+declare function copyArraySlots(...sources: unknown[]): unknown[];
+declare function representedAs<T>(value: unknown): boolean;
+declare function bytes_from_array(values: number[]): Uint8Array;
+declare function bytes_copy(source: Uint8Array): Uint8Array;
+declare function bytes_from_buffer(source: ArrayBuffer): Uint8Array;
 declare function json_is_finite(value: unknown): boolean;
 declare function json_is_integer(value: unknown): boolean;
 declare function json_is_nan(value: unknown): boolean;
@@ -36,12 +44,13 @@ declare function data_view_set_u32(view: DataView, offset: number, value: number
 declare function data_view_set_f64(view: DataView, offset: number, value: number, little: boolean, outside: string): void;
 declare function json_bytes_to_string_tag(value: unknown): unknown;
 declare function json_array_join(array: unknown, separator: unknown): string;
+declare function string_array_join(values: string[], separator: string): string;
 /** Whether the types prove `value` an instance of the built-in class `name`, false for a dynamic value: a constant. */
 declare function instanceOf<T>(value: T, name: string): boolean;
 declare function json_array_push(array: unknown, items: unknown[]): number;
 declare function json_descriptor(object: unknown, key: unknown): unknown;
 declare function json_descriptors(object: unknown): unknown;
-declare function json_names(object: unknown): unknown;
+declare function json_names(object: unknown): string[];
 declare function json_symbols(object: unknown): unknown;
 declare function json_has_property(object: unknown, key: unknown, inherited: boolean): boolean;
 declare function json_enumerable_property(object: unknown, key: unknown): boolean;
@@ -109,7 +118,27 @@ export function syntaxErrorCall(message: unknown, options: unknown): unknown { r
 export function objectCall(value: unknown): unknown { return json_to_object(value); }
 /** `Array` called with `items`; a subclass instance holds its prototype, so the array is a dynamic one. */
 export function arrayCall(...items: unknown[]): unknown { return json_array_construct(items); }
-export function uint8ArrayNew(source: unknown, offset: unknown, length: unknown): unknown { return json_bytes_new(source, offset, length); }
+export function uint8ArrayNew<T, O, L>(source: T, offset: O, length: L): Uint8Array {
+  if (representedAs<number>(source)) { return bytes_new(source); }
+  if (typeof source !== "object" && typeof source !== "function" || source === null) {
+    return bytes_new(toNumber(source));
+  }
+  if (isUint8Array(source)) { return bytes_copy(source); }
+  if (representedAs<number[]>(source)) { return bytes_from_array(source); }
+  if (instanceOf(source, "ArrayBuffer") || source instanceof ArrayBuffer) {
+    if (offset === undefined && length === undefined) { return bytes_from_buffer(source); }
+    return json_bytes_new(source, toNumber(offset), length === undefined ? undefined : toNumber(length));
+  }
+  return bytesOf(source, undefined, undefined);
+}
+export function bytesOfItems(...items: unknown[]): Uint8Array {
+  return written(bytes_new(items.length), items, items.length, undefined, undefined);
+}
+export function bytesFrom<T, F, S>(source: T, map: F, self: S): Uint8Array {
+  if (map === undefined && representedAs<number[]>(source)) { return bytes_from_array(source); }
+  checkFrom(map);
+  return bytesOf(source, map, self);
+}
 export function uint8ArrayCall(): never { throw new TypeError("Constructor Uint8Array requires 'new'"); }
 
 export function numberIsFinite(value: unknown): boolean { return json_is_finite(value); }
@@ -139,9 +168,26 @@ export function objectSetPrototypeOf(object: unknown, prototype: unknown): unkno
 export function objectIsExtensible(object: unknown): boolean { return json_is_extensible(object); }
 export function objectIsFrozen(object: unknown): boolean { return json_is_frozen(object); }
 export function objectIsSealed(object: unknown): boolean { return json_is_sealed(object); }
-export function keys(object: unknown): any { return Object.keys(object); }
-export function entries(object: unknown): any { return Object.entries(object); }
-export function values(object: unknown): any { return Object.values(object); }
+declare function json_keys(object: unknown): string[];
+export function keys<T>(object: T): string[] { return json_keys(object); }
+
+export function entries<T>(object: T) {
+  const result: [string, T[keyof T]][] = [];
+  const names: string[] = json_names(object);
+  for (const key of names) {
+    if (json_enumerable_property(object, key)) { result.push([key, object[key]]); }
+  }
+  return result;
+}
+
+export function values<T>(object: T) {
+  const result = [];
+  const names: string[] = json_names(object);
+  for (const key of names) {
+    if (json_enumerable_property(object, key)) { result.push(object[key]); }
+  }
+  return result;
+}
 
 /**
  * String.fromCodePoint of `points`, each converted with ToNumber and checked. A surrogate code
@@ -165,12 +211,7 @@ export function objectToString(this: unknown): string { const tag = toStringTag(
 export function objectHasOwnProperty(this: unknown, key: unknown): boolean { return json_has_property(this, key, false); }
 export function objectPropertyIsEnumerable(this: unknown, key: unknown): boolean { return json_enumerable_property(this, key); }
 export function errorPrototypeToString(this: unknown): string { return json_error_to_string(this); }
-export function arrayPush(this: unknown, ...items: unknown[]): number { return json_array_push(this, items); }
-export function arrayJoin(this: unknown, separator: unknown): string { return json_array_join(this, separator); }
-export function arrayToString(this: unknown): string { return instanceOf(this, "Uint8Array") ? bytes_join(this, ",") : json_array_join(this, undefined); }
-export function arrayIteratorNext(this: unknown): unknown { const source = json_iter_begin(this); return arrayIterValue(source, json_iter_advance(this, arrayIterLength(source))); }
 export function stringIteratorNext(this: unknown): unknown { return json_iter_next(this, "done"); }
-export function collectionIteratorNext(this: unknown): unknown { return json_collection_iter_next(this, "done"); }
 
 /** The byte view a `%TypedArray%.prototype` method is called on, which Node's error names as `name`. */
 function bytesThis<T>(receiver: T, name?: string): Uint8Array {
@@ -543,50 +584,6 @@ export function concat<T = string>(this: unknown, ...values: T[]): string {
   }
   return result;
 }
-
-export function split<S, L>(this: unknown, separator: S, limit: L): string[] {
-  const value = stringThis(this, "split");
-  const count = numberOr(limit, 4294967295) >>> 0;
-  if (count === 0) {
-    return [];
-  }
-  if (separator === undefined) {
-    return [value];
-  }
-  const parts = string_split(value, stringPattern(separator, "String.prototype.split with a RegExp on a dynamic string is not supported"));
-  return parts.length > count ? parts.slice(0, count) : parts;
-}
-
-/** String.prototype.replace or replaceAll of a text pattern. */
-function replaced<T, S, R>(receiver: T, search: S, replacement: R, all: boolean): string {
-  const name = all ? "replaceAll" : "replace";
-  const value = stringThis(receiver, name);
-  const pattern = stringPattern(search, "String.prototype." + name + " with a RegExp on a dynamic string is not supported");
-  if (typeof replacement !== "function") {
-    const template = textOr(replacement, "undefined");
-    return all ? string_replace_all(value, pattern, template) : string_replace(value, pattern, template);
-  }
-  const positions: number[] = [];
-  let position = value.indexOf(pattern);
-  while (position !== -1) {
-    positions.push(position);
-    const next = position + Math.max(pattern.length, 1);
-    if (!all || next > value.length) {
-      break;
-    }
-    position = value.indexOf(pattern, next);
-  }
-  let result = "";
-  let end = 0;
-  for (const at of positions) {
-    result += value.slice(end, at) + text(replacement(pattern, at, value), []);
-    end = at + pattern.length;
-  }
-  return result + value.slice(end);
-}
-
-export function replace<S, R>(this: unknown, search: S, replacement: R): string { return replaced(this, search, replacement, false); }
-export function replaceAll<S, R>(this: unknown, search: S, replacement: R): string { return replaced(this, search, replacement, true); }
 
 export function stringToString(this: unknown): string {
   if (typeof this !== "string") {

@@ -142,6 +142,18 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
         async_mixed.rfind("f()").unwrap(),
         "{err}"
     );
+    let array_callback = "function first(f:(n:number)=>number[][]) {return f(3)[0][0];}";
+    let source = format!(
+        "{array_callback} export function run() {{return first(n => [n].map(x => [x].map(y => y + 3)));}}"
+    );
+    let mut program = crate::core_program::Program::new(&source);
+    assert_eq!(program.call("run", &[]).0[0].unwrap_f64(), 6.0);
+    let source = format!(
+        "{array_callback} export function run() {{return first(n => n > 0 ? [[n]] : [n].map(x => [String(x)]));}}"
+    );
+    let err = perry_wit::compile_core(&source, "wrong-result.ts").unwrap_err();
+    assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
+    assert!(err.primary().message().contains("callback result"), "{err}");
     let source = "function use(f:(n:number)=>number):number {return 1;} export function run():number {return use(2);}";
     let err = perry_wit::compile_core(source, "wrong.ts").unwrap_err();
     assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
@@ -222,7 +234,9 @@ fn generic_specialization_budget_is_per_function() -> anyhow::Result<()> {
     // The first recursive call changes the key; the second reuses it.
     api::compile_core(&program_with(
         "finite.ts",
-        "function again<T>(value:T, n:number):number { return n<=0 ? 0 : again([0], n-1); } export function run():number {return again(0, 2);}",
+        "function again<T>(value:T, n:number):number { return n<=0 ? 0 : again([0], n-1); }
+         function len(xs) { return xs.length === 0 ? 0 : 1 + len(xs.slice(1)); }
+         export function run():number {return again(0, 2) + len([1, 2, 3]) + len('abcd');}",
         &[],
     ))?;
     let mut finite = String::from(
@@ -234,6 +248,14 @@ fn generic_specialization_budget_is_per_function() -> anyhow::Result<()> {
     }
     // The same record shape has two alias patterns, bringing the instance count to 257.
     finite.push_str("const a=[inc], b=[inc]; return n + count({x:a,y:a}) + count({x:a,y:b});}");
+    let ignored = finite.replace("count<T>(v:T)", "count(v)");
+    api::compile_core(&program_with("unused-parameter.ts", &ignored, &[]))?;
+    let forwarded = ignored.replace(
+        "function count(v):number {return 1;}",
+        "function consume(v:unknown):number {return 1;}
+         function count(v):number {return consume(v);}",
+    );
+    api::compile_core(&program_with("dynamic-parameter.ts", &forwarded, &[]))?;
     for (source, function, grows) in [
         (finite.as_str(), "count", false),
         (
@@ -324,6 +346,21 @@ fn deferred_local_reports_incompatible_native_writes_at_its_declaration() -> any
 
 #[test]
 fn inference_engine_diagnostics_strip_internal_names_and_bound_recursion() -> anyhow::Result<()> {
+    for call in [
+        "Object.keys(host)",
+        "new Uint8Array(host)",
+        "JSON.stringify({host})",
+    ] {
+        let source = format!(
+            "import host from 'node:dgram';\nexport function run():number {{ {call}; return 0; }}"
+        );
+        let err = perry_wit::compile_core(&source, "host.ts")
+            .expect_err("the opaque host module cannot be used as a value");
+        assert_eq!(err.primary().code(), codes::UNSUPPORTED_CONSTRUCT, "{err}");
+        let span = err.primary().span().context("host module use")?;
+        assert_eq!(span.file.to_string_lossy(), "host.ts", "{err}");
+    }
+
     // Polymorphic recursion hits the explicit specialization budget instead of diverging.
     let poly = perry_wit::compile_core(
         "function wrap(x, n) { return n <= 0 ? x : wrap([x], n - 1); }\nexport function run(): number { wrap(1, 3); return 0; }\n",
@@ -338,6 +375,13 @@ fn inference_engine_diagnostics_strip_internal_names_and_bound_recursion() -> an
             .contains("generic specialization limit"),
         "{poly}"
     );
+
+    let nested = format!("{}1{}", "[".repeat(17), "]".repeat(17));
+    api::compile_core(&program_with(
+        "nested-literal.ts",
+        &format!("export function run():string {{ return JSON.stringify({nested}); }}"),
+        &[],
+    ))?;
 
     // Self-nesting composites (empty arrays, recursive unions, and loops) widen cleanly and explain why.
     for (source, file, expected_code) in [

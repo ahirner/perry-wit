@@ -80,11 +80,7 @@ impl JsonSchema {
                 && crate::typed::<RecordType>(ctx, ty).is_some_and(|r| {
                     matches!(
                         r.deref(ctx).kind(),
-                        RecordKind::Map
-                            | RecordKind::Set
-                            | RecordKind::MapEntry
-                            | RecordKind::SetEntry
-                            | RecordKind::Callable
+                        RecordKind::Map | RecordKind::Set | RecordKind::Callable
                     )
                 })
             {

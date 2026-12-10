@@ -24,7 +24,9 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             locals.dedup_by_key(|row| row.0);
             if !self.solved.live_instances.contains(instance.index()) {
                 if !locals.is_empty() {
-                    self.plans.decisions.record_body(owner, [], locals, 0);
+                    self.plans
+                        .decisions
+                        .record_body(owner, [], locals, instance);
                 }
                 continue;
             }
@@ -32,7 +34,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 let mut site = site;
                 match site.resolution {
                     Some(SiteResolution::Closure(ident)) => {
-                        let elided = site.conversion().is_some_and(|c| !c.reads_operand());
+                        let elided = site.conversion.is_some_and(|c| !c.reads_operand());
                         site.resolution = if self.is_env_template(ident.template) && !elided {
                             Some(SiteResolution::Environment(self.closure_value(
                                 instance,
@@ -44,6 +46,12 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                         };
                     }
                     Some(SiteResolution::Boxed { arm, identity, .. }) => {
+                        if matches!(
+                            self.index.view(identity.template).kind,
+                            TemplateKind::Builtin(_)
+                        ) {
+                            self.plans.builtin_value_reads.insert(arm.index());
+                        }
                         let env = if self.is_env_template(identity.template) {
                             Some(self.closure_value(instance, identity, &mut conversions)?)
                         } else {
@@ -61,16 +69,13 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     }
                     _ => {}
                 }
-                if site.erased || site.operand.is_some() || site.resolution.is_some() {
+                if site.erased || site.conversion.is_some() || site.resolution.is_some() {
                     rows.push((index, site));
                 }
             }
-            self.plans.decisions.record_body(
-                owner,
-                rows.drain(..),
-                locals,
-                self.solved.runtime_demand[instance],
-            );
+            self.plans
+                .decisions
+                .record_body(owner, rows.drain(..), locals, instance);
         }
         self.plans.capture_conversions = conversions;
         Ok(())

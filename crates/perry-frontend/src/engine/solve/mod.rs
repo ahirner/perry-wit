@@ -24,7 +24,7 @@ use super::boundary::{
     Builtin, BuiltinKey, GenericOwner, Home, Homes, LocalFlags, ModuleIndex, TemplateKind,
     global_parent,
 };
-use super::builtins::{self, MethodResultArgs};
+use super::builtins;
 use super::types::{
     ActivationSpan, BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatchArmSpan,
     FieldLocSpan, FuncIdentity, HelperId, Idx, IdxVec, InstanceId, LocId, LocalIdx, ObjectProp,
@@ -38,7 +38,7 @@ use crate::{
 use array_layouts::{ArgumentKey, ArrayLayouts};
 use eval::first_type_var_name;
 pub(crate) use facts::ProgramFlags;
-use facts::{Fact, Facts, Subscriptions};
+use facts::{DynamicSource, Fact, Facts, Subscriptions};
 pub(crate) use ir::*;
 use perry_hir::{
     ir::{CompareOp, Expr, LogicalOp, Stmt},
@@ -46,7 +46,7 @@ use perry_hir::{
 };
 use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
-pub(crate) use runtime::{Runtime, RuntimeDemand, Runtimes};
+pub(crate) use runtime::{GeneratedCall, GeneratedCalls, Runtime};
 use std::collections::HashMap;
 pub(crate) use writes::WriteEffects;
 
@@ -168,12 +168,6 @@ impl<'a> InstanceReq<'a> {
         }
         self
     }
-    fn callback(mut self, lexical: bool) -> Self {
-        if lexical {
-            self.invocation = Invocation::Lexical;
-        }
-        self
-    }
 }
 
 struct EvalState<'h> {
@@ -184,12 +178,17 @@ struct EvalState<'h> {
     guards: Guards<'h>,
     local_changed: bool,
     current_span: Option<swc_common::Span>,
-    /// The latest element read whose type omits the `undefined` that a read past the end
-    /// yields, so an enclosing `typeof` keeps that tag possible.
+    /// The latest indexed read whose element type omits the `undefined` from a missing index.
     absent_element: Option<&'h Expr>,
+    present_element: Option<&'h Expr>,
 }
 
 impl EvalState<'_> {
+    fn may_read_missing_element(&self, expr: &Expr) -> bool {
+        self.absent_element
+            .is_some_and(|read| std::ptr::eq(read, expr))
+    }
+
     fn new(inst: InstanceId, receiver: Option<Receiver>) -> Self {
         Self {
             inst,
@@ -200,6 +199,7 @@ impl EvalState<'_> {
             local_changed: false,
             current_span: None,
             absent_element: None,
+            present_element: None,
         }
     }
 }
@@ -246,7 +246,7 @@ pub(crate) fn solve<'h, 'r: 'h>(
         }
         solver.run_worklist()?;
     }
-    while solver.settle_empty_arrays() {
+    while solver.settle_empty_storage() {
         solver.run_worklist()?;
     }
     solver.verify_fixed_point()?;
@@ -300,10 +300,9 @@ struct Solver<'h, 'a> {
     /// Whether a write through a dynamic value can add an element or set a length, which leaves
     /// holes in a compiled array that dynamic code reaches ([Facts::dynamic_arrays]).
     dynamic_element_writes: bool,
-    /// The runtime functions' instances, once requested.
-    runtime: Runtimes<InstanceId>,
-    /// Per-instance bitmask of demanded `Runtime` functions (bit `1 << func as u8`).
-    runtime_demand: IdxVec<InstanceId, RuntimeDemand>,
+    generated_calls: IdxVec<InstanceId, GeneratedCalls>,
+    init_calls: std::collections::BTreeMap<Runtime, InstanceId>,
+    active_site: Option<(InstanceId, super::types::ExprIdx)>,
     /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
     places_dynamic: bool,
 }
@@ -411,8 +410,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             next_func_id: index.max_func_id.saturating_add(1),
             sparse_writes: false,
             dynamic_element_writes: false,
-            runtime: Runtimes::default(),
-            runtime_demand: IdxVec::default(),
+            generated_calls: IdxVec::default(),
+            init_calls: Default::default(),
+            active_site: None,
             places_dynamic: false,
         }
     }
@@ -510,9 +510,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
         };
-        if let Some(OperandUse::Callback(target)) = entry.operand {
-            function(target);
-        }
         let mut callback = |target: CallTarget| target.callee().into_iter().for_each(&mut function);
         let Some(resolution) = entry.resolution else {
             return;
@@ -531,9 +528,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             SiteResolution::DynamicMember(Some(target)) => function(target),
-            SiteResolution::ReadMember(target)
-            | SiteResolution::WriteMember(target)
-            | SiteResolution::Callback { target } => instance(target),
+            SiteResolution::RuntimeCall { target, .. }
+            | SiteResolution::ReadMember(target)
+            | SiteResolution::WriteMember(target) => instance(target),
             SiteResolution::UpdateMember { get, set } | SiteResolution::Primitive([get, set]) => {
                 get.into_iter().chain(set).for_each(instance);
             }
@@ -615,17 +612,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 builtin_by_reader[arm.target].push(self.boxed[parent].target);
             }
         }
-        for (caller, &mask) in self.runtime_demand.iter_enumerated() {
-            if mask == 0 {
-                continue;
-            }
-            for func in Runtime::ALL {
-                if mask & func.bit() != 0
-                    && let Some(target) = self.runtime.get(func)
-                {
-                    builtin_by_reader[caller].push(target);
-                }
-            }
+        for (caller, calls) in self.generated_calls.iter_enumerated() {
+            builtin_by_reader[caller].extend(calls.values().map(|call| call.target));
         }
         let mut head = 0usize;
         while let Some(&caller) = queue.get(head) {
@@ -705,9 +693,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.facts.dirty.iter_mut().for_each(BitSet::make_empty);
     }
 
-    /// An array that no element reached at the fixed point holds nothing: its element becomes
-    /// `never`, which code reading it then settles on. Whether it changed any array.
-    fn settle_empty_arrays(&mut self) -> bool {
+    /// At the fixed point, an empty array has element type `never`, and an uninitialized
+    /// declared field that no assignment reached holds `undefined`.
+    fn settle_empty_storage(&mut self) -> bool {
         let empty: Vec<LocId> = (self.types.ids())
             .filter_map(|ty| match self.types.kind(ty) {
                 TyKind::Cell { loc, kind } if kind.is_array() => Some(loc),
@@ -718,8 +706,21 @@ impl<'h, 'a> Solver<'h, 'a> {
         for &loc in &empty {
             self.write_cell(loc, Ty::NEVER);
         }
+        let mut changed = !empty.is_empty();
+        for instance in self.class_insts.iter() {
+            let fields = &self.index.class(instance.class).fields;
+            for (&(field, _), &loc) in fields.iter().zip(&self.field_locs[instance.field_locs]) {
+                if field.init.is_none()
+                    && !matches!(field.ty, HirType::Any | HirType::Unknown)
+                    && self.facts.resolve(loc).1 == Ty::BOTTOM
+                {
+                    self.facts.write(self.types, loc, Ty::VOID);
+                    changed = true;
+                }
+            }
+        }
         self.enqueue_affected();
-        !empty.is_empty()
+        changed
     }
 
     fn verify_fixed_point(&mut self) -> Result<()> {
@@ -791,14 +792,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         id
     }
 
-    fn verify_contracts(&mut self) -> Result<()> {
+    fn verify_contracts(&self) -> Result<()> {
         for contract in &self.result_contracts {
             let inst = &self.instances[contract.inst];
-            let raw_actual = self.facts[inst.return_loc];
-            let actual = self
+            let actual = self.facts[inst.return_loc];
+            if !self
                 .types
-                .promise_argument(raw_actual, |loc| self.facts[loc]);
-            if !self.types.accepts(contract.expected, actual) {
+                .accepts_with_storage(contract.expected, actual, |loc| {
+                    Some(self.facts.resolve(loc).1)
+                })
+            {
                 return Err(self.hir.locations.annotate_call(
                     diag!(
                         codes::TYPE_MISMATCH,

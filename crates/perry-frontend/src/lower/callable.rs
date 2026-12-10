@@ -2,38 +2,17 @@
 use super::*;
 use crate::engine::ClosureValue;
 use crate::engine::boundary::{
-    BoxedBuiltin, BuiltinKey, Constant, Home, TYPED_ARRAY_CHAIN, TemplateKind,
+    BoxedBuiltin, Builtin, BuiltinKey, Constant, Home, Homes, TYPED_ARRAY_CHAIN, TemplateKind,
 };
-use crate::engine::solve::{CallTarget, OperandUse, Runtime, SiteResolution, ValueCoercion};
+use crate::engine::solve::{CallTarget, Runtime, ValueCoercion};
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, Ty, func_tag};
-
-#[derive(Clone, Copy)]
-pub(in crate::lower) enum Callback<'s> {
-    Dynamic(Value, Option<Value>),
-    Function(&'s Signature<'s>, Option<Value>),
-}
-
-impl Callback<'_> {
-    pub(super) fn first_parameter(self) -> Option<TypeHandle> {
-        match self {
-            Self::Dynamic(..) => None,
-            Self::Function(signature, bound) => {
-                let prefix = usize::from(bound.is_some());
-                signature
-                    .params
-                    .get(prefix)
-                    .filter(|p| p.position == prefix)
-                    .map(|p| p.base.carrier)
-            }
-        }
-    }
-}
 
 impl ValueCoercion {
     pub(super) fn emit<'s, 'm>(
         self,
         b: &mut FunctionBuilder<'s, 'm>,
         ctx: &mut Context,
+        expected: Option<TypeHandle>,
         read: impl FnOnce(
             &mut FunctionBuilder<'s, 'm>,
             &mut Context,
@@ -50,6 +29,31 @@ impl ValueCoercion {
                 let ty = b.shapes.callable_type(from)?;
                 let value = read(b, ctx, ty)?;
                 b.fit(ctx, value, b.shapes.resolved_binding(to)?.carrier)
+            }
+            Self::Absent { states, to } => {
+                let value = read(b, ctx, None)?;
+                let target = match expected {
+                    Some(ty)
+                        if ty.deref(ctx).is::<JsonType>()
+                            || perry_mir::absence(ctx, ty)
+                                .is_some_and(|allowed| states.join(allowed) == allowed) =>
+                    {
+                        ty
+                    }
+                    _ => b.shapes.resolved_binding(to)?.carrier,
+                };
+                if states == perry_mir::Absence::Both {
+                    let is_null = b.is_null(ctx, value)?;
+                    b.choose(
+                        ctx,
+                        target,
+                        is_null,
+                        |b, ctx| b.absent_literal(ctx, true, Some(target)),
+                        |b, ctx| b.absent_literal(ctx, false, Some(target)),
+                    )
+                } else {
+                    b.absent_literal(ctx, states == perry_mir::Absence::Null, Some(target))
+                }
             }
             Self::Elements(array) => {
                 let array = b.shapes.resolved_binding(array)?.carrier;
@@ -87,55 +91,6 @@ impl CallTarget {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
-    pub(in crate::lower) fn prepare_callback(
-        &mut self,
-        ctx: &mut Context,
-        expr: &'s Expr,
-    ) -> Result<Callback<'s>> {
-        self.optional_callback(ctx, expr)?.ok_or_else(|| {
-            unsupported!("array callbacks require an inline closure or named function")
-        })
-    }
-
-    pub(in crate::lower) fn optional_callback(
-        &mut self,
-        ctx: &mut Context,
-        expr: &'s Expr,
-    ) -> Result<Option<Callback<'s>>> {
-        let site = self.site(expr)?;
-        let source = self.shapes.specialization;
-        let callback = match (site.operand, site.resolution) {
-            (Some(OperandUse::Callback(target)), _) => {
-                let value = self
-                    .instance_value(ctx, expr, None, site.resolution, true)?
-                    .ok_or_else(|| diag!(codes::TYPE_MISMATCH, "a void call has no value"))?;
-                if matches!(target, crate::engine::solve::FunctionTarget::Boxed(_)) {
-                    return Ok(Some(Callback::Dynamic(value, None)));
-                }
-                let (signature, operand) = target.bind(self, ctx, Some(value))?;
-                Callback::Function(signature, operand)
-            }
-            (_, Some(SiteResolution::Callback { target })) => {
-                Callback::Function(self.signatures.solved.instance(target)?, None)
-            }
-            _ => {
-                let id = match expr {
-                    Expr::Closure { func_id, .. } => Some(*func_id),
-                    _ => source
-                        .instances
-                        .reference_at(self.frame.owner, expr, site.resolution)?,
-                };
-                let Some(id) = id else { return Ok(None) };
-                if let Some(signature) = self.signatures.named.get(&id) {
-                    Callback::Function(signature, None)
-                } else {
-                    return Err(internal!("unknown callback function {id}"));
-                }
-            }
-        };
-        Ok(Some(callback))
-    }
-
     pub(super) fn call_values(
         &mut self,
         ctx: &mut Context,
@@ -155,22 +110,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         env: Option<ClosureValue>,
         module_function: bool,
     ) -> Result<Value> {
-        let spec = self.shapes.specialization;
-        let template = &spec.templates[identity.template];
-        let kind = match (template.kind, template.constructible) {
-            (TemplateKind::Builtin(row), true) => {
-                // A function object holds the position of its call arm, as of its own arm.
-                let call = spec.instances.boxed.iter().position(|(_, arm)| {
-                    matches!(spec.templates[arm.identity.template].kind,
-                        TemplateKind::BuiltinCall(call) if call.key == row.key)
-                });
-                match call {
-                    Some(position) => u64::from(perry_mir::BUILTIN_CALL) + position as u64,
-                    None => u64::from(perry_mir::BUILTIN_CONSTRUCTOR),
-                }
-            }
-            (_, constructible) => u64::from(constructible),
-        };
+        let template = &self.shapes.specialization.templates[identity.template];
+        if matches!(template.kind, TemplateKind::Builtin(_)) {
+            let slot = self.builtin_slot(ctx, arm)?;
+            return self.load_initialized(ctx, slot);
+        }
+        let kind = u64::from(template.constructible);
         let create = |b: &mut Self, ctx: &mut Context| {
             let env = match env {
                 Some(value) => b.closure_environment(ctx, value)?,
@@ -182,6 +127,41 @@ impl<'s> FunctionBuilder<'s, '_> {
             return create(self, ctx);
         }
         self.cached_json(ctx, format!("boxed_{}", arm.index()), create)
+    }
+
+    fn builtin_slot(&mut self, ctx: &mut Context, arm: BoxedId) -> Result<Value> {
+        self.named_global_slot(
+            ctx,
+            format!("builtin_{}", arm.index()),
+            JsonType::get(ctx).into(),
+        )
+    }
+
+    fn builtin_function(
+        &mut self,
+        ctx: &mut Context,
+        id: BoxedId,
+        builtin: &Builtin,
+    ) -> Result<Value> {
+        let spec = self.shapes.specialization;
+        let kind = if builtin.constructible {
+            let call = spec.instances.boxed.iter().position(|(_, arm)| {
+                matches!(spec.templates[arm.identity.template].kind,
+                    TemplateKind::BuiltinCall(call) if call.key == builtin.key)
+            });
+            call.map_or(u64::from(perry_mir::BUILTIN_CONSTRUCTOR), |index| {
+                u64::from(perry_mir::BUILTIN_CALL) + index as u64
+            })
+        } else {
+            0
+        };
+        let env = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+        let value = self.new_function(ctx, id, env, kind, None)?;
+        if spec.instances.builtin_value_reads.contains(id.index()) {
+            let slot = self.builtin_slot(ctx, id)?;
+            self.store(ctx, slot, value);
+        }
+        Ok(value)
     }
 
     pub(super) fn initialize_function_meta(&mut self, ctx: &mut Context) {
@@ -222,6 +202,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.emit(perry_mir::InstallCallableMetaOp::new(ctx, meta), ctx);
     }
 
+    fn load_initialized(&mut self, ctx: &mut Context, slot: Value) -> Result<Value> {
+        let load = perry_mir::GlobalLoadOp::initialized(ctx, slot).to_diag(ctx)?;
+        Ok(self.emit_value(load, ctx))
+    }
+
     pub(super) fn cached_json(
         &mut self,
         ctx: &mut Context,
@@ -244,7 +229,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             ctx,
             ty,
             ready,
-            |b, ctx| b.load(ctx, slot),
+            |b, ctx| b.load_initialized(ctx, slot),
             |b, ctx| {
                 let value = create(b, ctx)?;
                 b.store(ctx, slot, value);
@@ -263,48 +248,63 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn initialize_builtins(&mut self, ctx: &mut Context) -> Result<()> {
-        let spec = self.shapes.specialization;
-        if !spec.initializes_builtins() {
+        if !self.shapes.specialization.initializes_builtins() {
             return Ok(());
         }
-        let builtins = spec
-            .builtin_arms()
-            .map(|(id, arm, builtin)| (id, arm.identity, builtin));
+        let slot = self.named_global_slot(
+            ctx,
+            "intrinsic_prototypes".into(),
+            JsonType::get(ctx).into(),
+        )?;
+        let ready = self.emit_value(perry_mir::GlobalInitializedOp::new(ctx, slot), ctx);
+        let install = self.new_block(ctx, "install_builtins");
+        let done = self.new_block(ctx, "builtins_ready");
+        self.branch(ctx, ready, done, install);
+        self.switch_to(install);
         let registry = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
+        self.install_builtins(ctx, registry)?;
+        self.store(ctx, slot, registry);
+        self.jump(ctx, done);
+        self.switch_to(done);
+        Ok(())
+    }
+
+    fn install_builtins(&mut self, ctx: &mut Context, registry: Value) -> Result<()> {
+        let spec = self.shapes.specialization;
         let [child, parent] = TYPED_ARRAY_CHAIN.map(|name| self.string(ctx, name));
         let global = self.intrinsic(
             ctx,
             Intrinsic::JsonInstallPrototypes,
             vec![registry, child, parent],
         );
-        for (name, value) in [("globalThis", global), ("intrinsic_prototypes", registry)] {
-            let slot = self.named_global_slot(ctx, name.into(), value.get_type(ctx))?;
-            self.store(ctx, slot, value);
-        }
-        let mut iter_protos = [false; 4];
+        let slot = self.named_global_slot(ctx, "globalThis".into(), global.get_type(ctx))?;
+        self.store(ctx, slot, global);
+        let mut installed = Homes::default();
         let mut install_to_string_tags = spec.flags.reads_to_string_tag;
         let mut typed_array_tag_getter = None;
-        let mut boxed = Vec::new();
-        for (id, identity, builtin) in builtins {
-            boxed.push((builtin, self.boxed_function(ctx, id, identity, None, true)?));
-        }
-        let mut members = boxed.clone();
-        // No code reads the value of a member it observes only as installed.
-        let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
-        for &builtin in &spec.present_builtins {
-            let value = match builtin.data().and_then(Constant::number) {
-                Some(number) => {
-                    let number = self.number(ctx, number);
-                    self.box_json(ctx, number)?
-                }
-                None => absent,
-            };
-            members.push((builtin, value));
-        }
-        // A constructor's statics need it installed: the rows of the one table install in its
-        // order, which puts each constructor first and each home's keys in Node's order.
+        let mut constructors = Vec::<(&Builtin, Value)>::new();
+        // Install in descriptor order: constructors precede their statics and property keys
+        // retain Node's enumeration order.
+        let mut members: Vec<_> = spec
+            .builtin_arms()
+            .map(|(id, _, b)| (b, Some(id)))
+            .chain(spec.present_builtins.iter().map(|&b| (b, None)))
+            .collect();
         members.sort_by_key(|&(builtin, _)| std::ptr::from_ref(builtin).addr());
-        for (builtin, value) in members {
+        let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+        for (builtin, arm) in members {
+            let value = if let Some(id) = arm {
+                let value = self.builtin_function(ctx, id, builtin)?;
+                if builtin.home == Home::Global {
+                    constructors.push((builtin, value));
+                }
+                value
+            } else if let Some(number) = builtin.data().and_then(Constant::number) {
+                let number = self.number(ctx, number);
+                self.box_json(ctx, number)?
+            } else {
+                absent
+            };
             match builtin.action {
                 BoxedBuiltin::Script("objectToString") => {
                     install_to_string_tags = true;
@@ -330,11 +330,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let flags = self.i32(ctx, u64::from(flags));
                 for home in std::iter::once(builtin.home).chain(builtin.also.iter().copied()) {
                     // A static is a property of its constructor where that is installed.
-                    if home.constructor().is_some_and(|name| {
-                        !boxed
-                            .iter()
-                            .any(|(b, _)| b.home == Home::Global && b.key.named(name))
-                    }) {
+                    if home
+                        .constructor()
+                        .is_some_and(|name| !constructors.iter().any(|(b, _)| b.key.named(name)))
+                    {
                         continue;
                     }
                     let home = self.string(ctx, home.path());
@@ -345,26 +344,39 @@ impl<'s> FunctionBuilder<'s, '_> {
                     );
                 }
             }
-            match builtin.home {
-                Home::GeneratorPrototype => iter_protos[0] = true,
-                Home::ArrayIteratorPrototype => iter_protos[1] = true,
-                Home::StringIteratorPrototype => iter_protos[2] = true,
-                Home::CollectionIteratorPrototype => iter_protos[3] = true,
-                _ => {}
-            }
+            installed.insert(Homes::of(&[builtin.home]));
         }
         // The solver boxes the parent of each boxed constructor that has one.
-        for &(builtin, value) in &boxed {
+        for &(builtin, value) in &constructors {
             let Some(name) = builtin.parent() else {
                 continue;
             };
-            let parent = (boxed.iter())
-                .find(|(b, _)| b.home == Home::Global && b.key.named(name))
+            let parent = constructors
+                .iter()
+                .find(|(b, _)| b.key.named(name))
                 .ok_or_else(|| internal!("built-in `{name}` is not boxed with its child"))?;
             self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![value, parent.1]);
         }
-        let need_sym_tag = install_to_string_tags || iter_protos[1] || iter_protos[2];
-        let sym_tag = if need_sym_tag {
+        let iterators = [
+            Home::GeneratorPrototype,
+            Home::ArrayIteratorPrototype,
+            Home::StringIteratorPrototype,
+            Home::MapIteratorPrototype,
+            Home::SetIteratorPrototype,
+        ]
+        .into_iter()
+        .filter(|&home| {
+            let homes = Homes::of(&[home]);
+            installed.intersects(homes)
+                || (home != Home::GeneratorPrototype
+                    && install_to_string_tags
+                    && spec.flags.homes.intersects(homes))
+        });
+        let sym_tag = if install_to_string_tags
+            || iterators
+                .clone()
+                .any(|home| home != Home::GeneratorPrototype)
+        {
             let sym = self.well_known_symbol(ctx, "toStringTag")?;
             let getter = typed_array_tag_getter
                 .unwrap_or_else(|| self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]));
@@ -378,7 +390,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         {
             let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
             let read_only = self.i32(ctx, u64::from(perry_mir::property_flags::READ_ONLY));
-            for name in ["ArrayBuffer", "DataView", "Map", "Set"] {
+            for name in [
+                "ArrayBuffer",
+                "DataView",
+                "Map",
+                "Set",
+                "WeakMap",
+                "WeakSet",
+            ] {
                 let proto_name = self.string(ctx, name);
                 let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![proto_name]);
                 let tag = self.box_json(ctx, proto_name)?;
@@ -389,26 +408,23 @@ impl<'s> FunctionBuilder<'s, '_> {
                 );
             }
         }
-        if iter_protos.iter().any(|&used| used) {
+        if iterators.clone().next().is_some() {
             let iter_name = self.string(ctx, "%Iterator%");
             let iter_proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![iter_name]);
             let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
             let read_only = self.i32(ctx, u64::from(perry_mir::property_flags::READ_ONLY));
-            for (used, name, tag) in [
-                (iter_protos[0], "Generator", None),
-                (iter_protos[1], "%ArrayIterator%", Some("Array Iterator")),
-                (iter_protos[2], "%StringIterator%", Some("String Iterator")),
-                (iter_protos[3], "%CollectionIterator%", None),
-            ] {
-                if !used {
-                    continue;
-                }
+            for home in iterators {
+                let name = home
+                    .path()
+                    .strip_suffix(".prototype")
+                    .expect("iterator prototype");
                 let name = self.string(ctx, name);
                 let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
                 self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![proto, iter_proto]);
-                if let (Some(sym), Some(tag)) = (sym_tag, tag) {
-                    let tag = self.string(ctx, tag);
-                    let tag = self.box_json(ctx, tag)?;
+                if home != Home::GeneratorPrototype
+                    && let Some(sym) = sym_tag
+                {
+                    let tag = self.box_json(ctx, name)?;
                     self.intrinsic_void(
                         ctx,
                         Intrinsic::JsonDefine,
@@ -418,7 +434,9 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
         }
         // A global slot keeps the pair alive; the runtime holds the same pointer.
-        if let Some(pair) = self.call_runtime(ctx, Runtime::StackAccessors, &[])? {
+        if let Some(&target) = spec.instances.init_calls.get(&Runtime::StackAccessors)
+            && let Some(pair) = self.call_instance(ctx, target, &[])?
+        {
             let slot =
                 self.named_global_slot(ctx, "error_stack_accessors".into(), pair.get_type(ctx))?;
             self.store(ctx, slot, pair);
@@ -431,11 +449,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         if !spec.freezes_intrinsics() {
             return Ok(());
         }
-        let runtime = &spec.instances.runtime;
-        let overrides = match runtime.get(Runtime::Overrides) {
-            Some(_) => {
+        let overrides = match spec.instances.init_calls.get(&Runtime::Overrides) {
+            Some(&target) => {
                 let members = self.intrinsic(ctx, Intrinsic::JsonOverrideMembers, vec![]);
-                self.call_runtime(ctx, Runtime::Overrides, &[members])?
+                self.call_instance(ctx, target, &[members])?
             }
             None => None,
         };
@@ -595,15 +612,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.shapes.specialization.templates[arm.identity.template].kind
                 && !matches!(builtin.action, BoxedBuiltin::Script(_))
             {
-                let demand = &self.shapes.specialization.instances.instance_runtime_demand;
-                self.runtime_demand_override = Some(demand[arm.target]);
+                self.runtime_arm = Some(arm.target);
                 let value = self.boxed_builtin(ctx, builtin, this, argc, packed);
-                self.runtime_demand_override = None;
+                self.runtime_arm = None;
                 let result = self.box_json(ctx, value?)?;
                 self.emit(ReturnOp::new(ctx, vec![result]), ctx);
                 continue;
             }
-            self.runtime_demand_override = Some(crate::engine::solve::RuntimeDemand::MAX);
+            self.runtime_arm = Some(arm.target);
             let mut values = Vec::new();
             if !arm.identity.capture_owner.is_none() {
                 let ty = self.shapes.environment(arm.identity)?.record.into();
@@ -712,7 +728,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.emit(ReturnOp::new(ctx, vec![result]), ctx);
             }
         }
-        self.runtime_demand_override = None;
+        self.runtime_arm = None;
         let default = self.new_block(ctx, "invalid_callee");
         self.switch_to(entry);
         self.emit(perry_mir::BrTableOp::new(ctx, index, targets, default), ctx);

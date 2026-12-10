@@ -89,6 +89,9 @@ impl<'h> MemberKey<'h> {
 
 pub(crate) fn member(callee: &Expr) -> Option<(&Expr, MemberKey<'_>)> {
     match callee {
+        Expr::TextDecoderEncoding(value) => Some((value, MemberKey::Named("encoding", 0))),
+        Expr::TextDecoderFatal(value) => Some((value, MemberKey::Named("fatal", 0))),
+        Expr::TextDecoderIgnoreBom(value) => Some((value, MemberKey::Named("ignoreBOM", 0))),
         Expr::PropertyGet {
             object,
             property,
@@ -100,7 +103,12 @@ pub(crate) fn member(callee: &Expr) -> Option<(&Expr, MemberKey<'_>)> {
             index,
             byte_offset,
             ..
-        } => Some((object, MemberKey::Computed(index, *byte_offset))),
+        } => match index.as_ref() {
+            Expr::String(name) if crate::engine::boundary::prototype_method(name) => {
+                Some((object, MemberKey::Named(name, *byte_offset)))
+            }
+            _ => Some((object, MemberKey::Computed(index, *byte_offset))),
+        },
         Expr::Uint8ArrayGet { array, index } => Some((array, MemberKey::Computed(index, 0))),
         _ => None,
     }
@@ -137,27 +145,6 @@ pub(crate) fn member_assignment(expr: &Expr) -> Option<(&Expr, MemberKey<'_>, &E
             Some((target, key, value))
         }
         _ => None,
-    }
-}
-
-pub(crate) fn map_group_by(expr: &Expr) -> Result<Option<(&Expr, &Expr)>> {
-    match expr {
-        Expr::MapGroupBy { items, key_fn } => Ok(Some((items, key_fn))),
-        Expr::Call { callee, args, .. }
-            if let Some((class, MemberKey::Named(name, _))) = member(callee)
-                && name == "groupBy"
-                && let Some((global, MemberKey::Named("Map", _))) = member(class)
-                && matches!(global, Expr::GlobalGet(_)) =>
-        {
-            let [items, key_fn] = args.as_slice() else {
-                perry_wit_diagnostics::bail_diag!(
-                    codes::TYPE_MISMATCH,
-                    "Map.groupBy requires (items, callbackFn)"
-                );
-            };
-            Ok(Some((items, key_fn)))
-        }
-        _ => Ok(None),
     }
 }
 
@@ -205,12 +192,14 @@ pub(crate) enum Delegate<'a> {
 
 pub(crate) enum RuntimeCall<'a> {
     Delegate(&'a Expr, Delegate<'a>),
+    MapStorage(&'a Expr),
     Literal(LiteralOp, &'a [Expr]),
     Unresolved(&'a str),
     CheckInitialized {
         local: LocalId,
         value: Option<&'a Expr>,
     },
+    Iterator(&'a Expr, crate::collections::IteratorMethod, bool),
     CollectionEpoch,
     CollectionCursor {
         collection: &'a Expr,
@@ -221,6 +210,28 @@ pub(crate) enum RuntimeCall<'a> {
     Intrinsic(perry_mir::Intrinsic, &'a [Expr]),
     /// `instanceOf(value, "Class")` of the runtime module, which the solver folds.
     Is(&'a str),
+    CaptureFree,
+    /// Whether a value already uses the representation of the supplied type argument.
+    RepresentedAs,
+    MatchingArrays,
+    AppendArraySlot(&'a Expr, &'a Expr),
+    CopyArraySlots(&'a Expr, &'a [Expr]),
+}
+
+/// A constant field of the private collection storage used by the runtime module.
+pub(crate) fn collection_slot(op: perry_mir::Intrinsic, args: &[Expr]) -> Option<usize> {
+    if !matches!(
+        op,
+        perry_mir::Intrinsic::CollectionSlot | perry_mir::Intrinsic::SetCollectionSlot
+    ) {
+        return None;
+    }
+    let slot = match args.get(1)? {
+        Expr::Number(n) => *n,
+        Expr::Integer(n) => *n as f64,
+        _ => return None,
+    };
+    (slot == slot.trunc() && (0.0..4.0).contains(&slot)).then_some(slot as usize)
 }
 
 pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<RuntimeCall<'a>> {
@@ -228,16 +239,27 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
     let Expr::ExternFuncRef { name, .. } = callee else {
         return None;
     };
+    if let Some(member) = crate::modules::runtime_member(name) {
+        return Some(match (member, args) {
+            ("mapWithStorage", [rows]) => RuntimeCall::MapStorage(rows),
+            ("makeIterator", [source, Expr::String(method), Expr::Bool(array)]) => {
+                RuntimeCall::Iterator(
+                    source,
+                    crate::collections::IteratorMethod::named(method)?,
+                    *array,
+                )
+            }
+            ("appendArraySlot", [array, value]) => RuntimeCall::AppendArraySlot(array, value),
+            ("matchingArrayLayouts", [_, ..]) => RuntimeCall::MatchingArrays,
+            ("copyArraySlots", [first, rest @ ..]) => RuntimeCall::CopyArraySlots(first, rest),
+            ("captureFree", [_]) => RuntimeCall::CaptureFree,
+            ("representedAs", [_]) => RuntimeCall::RepresentedAs,
+            ("instanceOf", [_, Expr::String(class)]) => RuntimeCall::Is(class),
+            _ => RuntimeCall::Intrinsic(perry_mir::Intrinsic::named(member)?, args),
+        });
+    }
     if let Some(op) = LiteralOp::of(name) {
         return Some(RuntimeCall::Literal(op, args));
-    }
-    if let Some(op) = crate::modules::runtime_intrinsic(name) {
-        return Some(RuntimeCall::Intrinsic(op, args));
-    }
-    if let (Some("instanceOf"), [_, Expr::String(class)]) =
-        (crate::modules::runtime_native(name), args)
-    {
-        return Some(RuntimeCall::Is(class));
     }
     Some(match (name.as_str(), args) {
         ("js_iterator_delegate_kind", [iter, kind]) => {

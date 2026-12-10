@@ -6,6 +6,8 @@ use core::ptr::null_mut;
 use perry_rt_sys::json::{ARRAY_PROTOTYPE, METADATA, NODE_FLAGS, keys};
 use perry_rt_sys::layout::{array, descriptor as d, record, variant};
 
+pub(super) mod collections;
+
 fn read_slot(origin: *mut u8, offset: u32, schema: *mut u8) -> *mut u8 {
     let (bits, tag) = unsafe {
         let at = origin.add(offset as usize);
@@ -25,6 +27,10 @@ unsafe fn field_descriptor(schema: *mut u8, index: u32) -> *mut u8 {
 
 unsafe fn field_table(schema: *mut u8, count: u32) -> *const u32 {
     unsafe { pointer(schema, (d::FIELDS + count * d::FIELD_SIZE + 8) as usize).cast() }
+}
+
+unsafe fn slot_address(origin: *mut u8, schema: *mut u8, index: u32) -> *mut u8 {
+    unsafe { origin.add(word(field_descriptor(schema, index), d::FIELD_OFFSET as usize) as usize) }
 }
 
 fn field(origin: *mut u8, schema: *mut u8, index: u32) -> *mut u8 {
@@ -115,21 +121,66 @@ fn slot_bits(desc: u32, value: Json) -> Option<SlotBits> {
     let bits = match tag(value) {
         UNDEFINED if desc & d::UNDEFINED_ALLOWED != 0 => Some(base),
         NULL if desc & d::NULL_ALLOWED != 0 => Some(base + 1),
-        tag => match kind {
-            d::NUMBER => json_number(value).map(|number| number.as_f64().to_bits()),
-            d::BOOLEAN => (tag == BOOLEAN).then(|| u64::from(std_json_truthy(value))),
-            d::STRING => (tag == STRING).then(|| u64::from(address(value))),
-            d::JSON_VALUE => Some(u64::from(address(value))),
-            // SAFETY: a BigInt node holds its value's address.
-            d::JSON_BIGINT => (tag == BIGINT).then(|| u64::from(unsafe { word(value, 8) })),
-            // SAFETY: a view holds its origin and schema.
-            _ => unsafe {
-                (tag == VIEW && word(value, 12) & d::SCHEMA_MASK as u32 == address(schema))
-                    .then(|| u64::from(word(value, 8)))
-            },
-        },
+        _ if kind == d::JSON_VALUE_UNION => union_slot(schema, value),
+        _ => word_bits(schema, value),
     };
     bits.map(SlotBits::Word)
+}
+
+/// The single-word payload of a concrete native slot or value-union case.
+fn word_bits(schema: *mut u8, value: Json) -> Option<u64> {
+    let tag = tag(value);
+    // SAFETY: the compiler supplies a live schema descriptor.
+    match unsafe { word(schema, 0) } {
+        d::NUMBER => json_number(value).map(|number| number.as_f64().to_bits()),
+        d::BOOLEAN => (tag == BOOLEAN).then(|| u64::from(std_json_truthy(value))),
+        d::STRING => (tag == STRING).then(|| u64::from(address(value))),
+        d::JSON_VALUE => Some(u64::from(address(value))),
+        // SAFETY: a BigInt node holds its value's address.
+        d::JSON_BIGINT => (tag == BIGINT).then(|| u64::from(unsafe { word(value, 8) })),
+        // SAFETY: a view holds its origin and schema.
+        _ => unsafe {
+            (tag == VIEW && word(value, 12) & d::SCHEMA_MASK as u32 == address(schema))
+                .then(|| u64::from(word(value, 8)))
+        },
+    }
+}
+
+/// Allocate a native object from a compiler-emitted, immutable pointer map.
+unsafe fn allocate_native(size: u32, shape: *mut u8) -> *mut u8 {
+    unsafe {
+        let shape = shape.cast::<u32>();
+        let layout = core::slice::from_raw_parts(shape, 2 + *shape.add(1) as usize);
+        perry_rt_sys::alloc_zeroed(size, layout)
+    }
+}
+
+/// Preserve a value's native identity when storing it in a closed union.
+fn union_slot(schema: *mut u8, value: Json) -> Option<u64> {
+    let name = string_bytes(std_json_type_of(value));
+    unsafe {
+        let count = word(schema, 4);
+        for index in 0..count {
+            let case = field_descriptor(schema, index);
+            let tag = pointer(case, 0);
+            if bytes(tag) != name {
+                continue;
+            }
+            let bits = word_bits(pointer(case, 4), value)?;
+            let layout = field_descriptor(schema, count);
+            let origin = allocate_native(variant::RETAINED_SIZE, pointer(layout, 0));
+            set_word(origin, variant::TAG as usize, address(tag));
+            if word(case, 8) != 0 {
+                set_word(origin, variant::OWNER as usize, bits as u32);
+            }
+            origin
+                .add(variant::VALUE as usize)
+                .cast::<u64>()
+                .write(bits);
+            return Some(u64::from(address(origin)));
+        }
+        None
+    }
 }
 
 /// An array that a reflective write reaches: a JSON array, or the compiled array a view shows.
@@ -533,44 +584,50 @@ pub(crate) extern "C" fn std_json_iteration_bound(value: Json, array_like: bool)
     0.0
 }
 
-/// Next live entry of a boxed `Map` or `Set` at or after insertion sequence `from`.
-pub(super) fn collection_next(value: Json, from: f64) -> Option<(f64, Json)> {
-    unsafe {
-        let schema = native_schema(value, &[d::JSON_MAP, d::JSON_SET])?;
-        let map = word(schema, 0) == d::JSON_MAP;
-        let entries = field_descriptor(schema, 0);
-        let array = pointer(
-            pointer(value, 8),
-            word(entries, d::FIELD_OFFSET as usize) as usize,
-        );
-        let schema = pointer(pointer(entries, d::FIELD_SCHEMA as usize), 4);
-        if word(array, array::LEN as usize) == 0 {
-            return None;
-        }
-        let entries = core::slice::from_raw_parts(
-            pointer(array, array::DATA as usize).cast::<u64>(),
-            word(array, array::LEN as usize) as usize,
-        );
-        let offset = |i| word(field_descriptor(schema, i), d::FIELD_OFFSET as usize) as usize;
-        let sequence = offset(if map { 3 } else { 2 });
-        let live = offset(if map { 2 } else { 1 });
-        let seq = |entry: u64| *node(entry as u32).add(sequence).cast::<f64>();
-        let start = entries.partition_point(|&entry| seq(entry) < from);
-        entries
-            .iter()
-            .skip(start)
-            .copied()
-            .find(|&entry| word(node(entry as u32), live) != 0)
-            .map(|entry| {
-                let key = field(node(entry as u32), schema, 0);
-                let item = if map {
-                    let val = field(node(entry as u32), schema, 1);
-                    snapshot(ARRAY, [key, val].into_iter().map(|v| (v, null_mut())))
-                } else {
-                    key
-                };
-                (seq(entry), item)
+/// A live, native array cursor that escaped through a boxed reference.
+pub(super) struct ArrayCursor {
+    origin: *mut u8,
+    schema: *mut u8,
+    index: *mut f64,
+}
+
+impl ArrayCursor {
+    pub(super) fn of(view: Json) -> Option<Self> {
+        let schema = native_schema(
+            view,
+            &[
+                d::JSON_ARRAY_KEYS,
+                d::JSON_ARRAY_VALUES,
+                d::JSON_ARRAY_ENTRIES,
+            ],
+        )?;
+        unsafe {
+            let origin = pointer(view, 8);
+            Some(Self {
+                origin,
+                schema,
+                index: slot_address(origin, schema, 0).cast(),
             })
+        }
+    }
+
+    pub(super) fn source(&self) -> Json {
+        if unsafe { self.index.read() }.is_infinite() {
+            return null_mut();
+        }
+        field(self.origin, self.schema, 1)
+    }
+
+    pub(super) fn advance(&self, len: f64) -> f64 {
+        unsafe {
+            let index = self.index.read();
+            if index >= len {
+                self.index.write(f64::INFINITY);
+                return -1.0;
+            }
+            self.index.write(index + 1.0);
+            index * 4.0 + f64::from(word(self.schema, 0) - d::JSON_ARRAY_VALUES)
+        }
     }
 }
 
@@ -585,7 +642,7 @@ fn json_iterator_next(value: Json, from: f64, output: *mut u8, bound: f64, inher
         let item = if let Some(length) = length {
             (from < length).then(|| (from, json_index(value, from, inherited)))
         } else {
-            collection_next(value, from)
+            collections::next(value, from, None).map(|(_, seq, item)| (seq, item))
         };
         item.map_or(f64::INFINITY, |(position, value)| {
             set_word(pointer(output, array::DATA as usize), 0, address(value));

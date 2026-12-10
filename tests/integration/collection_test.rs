@@ -2,6 +2,56 @@
 use crate::node_oracle::assert_numbers;
 
 #[test]
+fn typed_record_fields_constrain_empty_arrays_through_aliases() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+interface Field { value: number; }
+interface Row { data: { base: number; fields: Field[] }; }
+function set(row: Row, value: number) { row.data.fields.push({value}); }
+export function run(value: number) {
+    const row = {data: {fields: [], base: 1}};
+    const rows: Row[] = [];
+    rows.push(row);
+    set(rows[0], value);
+    return row.data.fields[0].value + row.data.base;
+}
+"#,
+        &[("run", &[19.0], 20.0)],
+    )
+}
+
+#[test]
+fn iterator_prototypes_preserve_their_receiver_brand() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+function tag(value: any) { return Object.prototype.toString.call(value); }
+export function iteratorBrands() {
+  const map: any = new Map<number, number>().entries();
+  const set: any = new Set<number>().keys();
+  const array: any = [1].values();
+  if (tag(map) !== "[object Map Iterator]" || tag(set) !== "[object Set Iterator]" || tag(array) !== "[object Array Iterator]") return 1;
+  if (map[Symbol.toStringTag] !== "Map Iterator" || set[Symbol.toStringTag] !== "Set Iterator" || array[Symbol.toStringTag] !== "Array Iterator") return 2;
+  if (Object.getPrototypeOf(map) === Object.getPrototypeOf(set)) return 3;
+  map.next();
+  if (tag(map) !== "[object Map Iterator]") return 4;
+  const next = Object.getPrototypeOf(map).next;
+  try { Reflect.apply(next, set, []); return 5; } catch (e) { if (!(e instanceof TypeError)) return 6; }
+  const imitation = { [Symbol.toStringTag]: "Map Iterator" };
+  try { Reflect.apply(next, imitation, []); return 7; } catch (e) { if (!(e instanceof TypeError)) return 8; }
+  const source = new Set<number>([8]);
+  const boxed: any = Reflect.apply(Object.getPrototypeOf(source).entries, source, []);
+  const advance = boxed.next;
+  Object.setPrototypeOf(boxed, null);
+  if (tag(boxed) !== "[object Object]" || boxed[Symbol.toStringTag] !== undefined) return 9;
+  if (Reflect.apply(advance, boxed, []).value[0] !== 8) return 10;
+  return 0;
+}
+"#,
+        &[("iteratorBrands", &[], 0.0)],
+    )
+}
+
+#[test]
 fn collections_preserve_evaluation_order_and_key_semantics() -> anyhow::Result<()> {
     perry_wit::compile_core(
         "function unused(): number { return new Map<string, boolean>().size + new Set<string>().size; }",
@@ -155,6 +205,13 @@ export function canonicalKeys() {
  if(numbers.size!==2 || !numbers.has(NaN) || !numbers.has(-0))return 10;
  for(const [a,b] of inserted.entries())if(1/a!==Infinity || 1/b!==Infinity)return 11;
  if(Array.from(updates.values()).join(',')!=='4')return 12;
+ let calls=0;
+ const absent=(nullValue:boolean):null|undefined=>{calls++;return nullValue?null:undefined;};
+ const values=new Map<number,string|null|undefined>();
+ values.set(0,'first');values.set(1,undefined);values.set(2,null);
+ if(!values.has(1) || values.get(1)!==undefined || values.get(2)!==null)return 13;
+ values.set(0,absent(true));values.set(2,absent(false));
+ if(values.get(0)!==null || values.get(2)!==undefined || calls!==2 || values.size!==3)return 14;
  return 0;
 }
 
@@ -291,6 +348,13 @@ export function mixedValues(size:number) {
  return 0;
 }
 
+const delayed:any={};
+function installTags() { delayed['field_'+1]=JSON.parse('{"tags":["ok"]}'); }
+export function lateDictionaryWrite() {
+ installTags();
+ return +delayed['field_'+1].tags.push(2);
+}
+
 export function dictionaryKeyPrefixes() {
  const keys=['','\0','a','a\0','a\0\0','abcdefgh','abcdefgha','abcdefghb','ABCDABCD','EFGHEFGH','é','雪','😀','abcdé雪a','abcdé雪b'];
  for(let n=1;n<12;n++)keys.push('x'.repeat(n));
@@ -319,6 +383,7 @@ export function dictionaryKeyPrefixes() {
             ("unknownAbsence", &[], 0.0),
             ("tupleCallbacks", &[], 0.0),
             ("dictionaryKeyPrefixes", &[], 0.0),
+            ("lateDictionaryWrite", &[], 2.0),
             ("mixedValues", &[0.0], 0.0),
             ("mixedValues", &[129.0], 0.0),
         ],
@@ -501,16 +566,16 @@ export function run() {
  erase(values);
  if(values.length!==3 || 1 in alias || alias[1]!==undefined)return 1;
  if(values.map(x=>x+1).length!==3 || 1 in values.map(x=>x+1))return 2;
- // A number[] copy cannot hold the hole as undefined.
+ const reversed=values.toReversed();
+ if(reversed.length!==3 || !(1 in reversed) || reversed[1]!==undefined)return 7;
  let typed=0;
  try{typed-=[...values].length;}catch(e){if(e instanceof TypeError)typed++;}
- try{typed-=values.toReversed().length;}catch(e){if(e instanceof TypeError)typed++;}
  const segments:number[][]=[values,values];
  delete segments[0];
  try{typed-=[1].concat(...segments).length;}catch(e){if(e instanceof TypeError)typed++;}
  for(const index of [1,9,0.5]){try{const read:number=values[index];typed-=read;}catch(e){if(e instanceof TypeError)typed++;}}
  const widened:(number|undefined)[]=[...values];
- if(typed!==6 || widened[1]!==undefined || !(1 in widened))return 7;
+ if(typed!==5 || widened[1]!==undefined || !(1 in widened))return 7;
  if('01' in values || '-0' in values || !(0 in values) || !('length' in values))return 3;
  delete values['01'];
  delete values[-1];
@@ -526,6 +591,11 @@ export function run() {
  if(3 in alias || alias.length!==5 || alias[4]!==99)return 8;
  values[3]=40;
  if(!(1 in alias) || values.length!==5 || values[3]!==40)return 6;
+ const sealed:(number|undefined)[]=[,undefined];
+ Object.seal(sealed);
+ if(!delete sealed[0] || !delete sealed[9] || sealed.length!==2)return 9;
+ try{delete sealed[1];return 10;}catch(e){if(!(e instanceof TypeError))return 11;}
+ if(!(1 in sealed))return 12;
  return 0;
 }
 "#;

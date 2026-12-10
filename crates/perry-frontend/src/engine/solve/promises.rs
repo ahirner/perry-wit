@@ -5,10 +5,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_static_call(
         &mut self,
         s: &mut EvalState<'h>,
-        method: crate::methods::StaticMethod,
+        method: crate::source::StaticMethod,
         args: &'h [Expr],
     ) -> Result<Ty> {
-        use crate::methods::StaticMethod::*;
+        use crate::source::StaticMethod::*;
         let args_ty = self.eval_args(s, args)?;
         let first = args_ty.first().copied().unwrap_or(Ty::VOID);
         let settled = match method {

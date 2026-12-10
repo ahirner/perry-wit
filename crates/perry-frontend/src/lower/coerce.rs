@@ -40,7 +40,7 @@ pub(super) fn result_carrier(
     }
 }
 
-pub(super) use crate::methods::Kind;
+pub(super) use perry_mir::ValueKind as Kind;
 
 pub(super) fn kind(ctx: &Context, value: Value) -> Result<Kind> {
     Kind::of(ctx, value.get_type(ctx))
@@ -98,15 +98,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             _ if value.get_type(ctx).deref(ctx).is::<JsonType>() => value,
             _ => return Ok(value),
         };
-        if !self.has_runtime(crate::engine::solve::Runtime::ToPrimitive) {
+        let Some(target) = self.runtime_target(crate::engine::solve::Runtime::ToPrimitive) else {
             return Ok(value);
-        }
+        };
         let hint = self.string(ctx, hint);
-        let primitive = self.runtime_call(
-            ctx,
-            crate::engine::solve::Runtime::ToPrimitive,
-            &[value, hint],
-        )?;
+        let primitive = self.invoke_runtime(ctx, target, (&[value, hint]).into())?;
         Ok(primitive.unwrap_or(value))
     }
 
@@ -224,7 +220,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         let wanted = present_type(ctx, target);
         if ty != target
             && self.is_optional(ctx, value)
-            && (crate::lower::value_unions::is_value_union(ctx, ty)
+            && (present_type(ctx, ty).deref(ctx).is::<JsonType>()
+                || crate::lower::value_unions::is_value_union(ctx, ty)
                 || crate::lower::value_unions::is_value_union(ctx, target))
         {
             let Some(states) = absence(ctx, target) else {
@@ -481,7 +478,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     |b, ctx| {
                         let absent = b.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
                         let bytes = vec![value, absent, absent];
-                        b.guest_intrinsic(ctx, Intrinsic::JsonBytesNew, bytes)
+                        Ok(b.intrinsic(ctx, Intrinsic::JsonBytesNew, bytes))
                     },
                     |b, ctx| b.fit(ctx, value, target),
                 );

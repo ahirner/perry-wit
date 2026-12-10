@@ -1,6 +1,5 @@
 //! Expression, property, collection-constructor, and object-spread evaluation.
 use super::*;
-use crate::methods::{Method, MethodResult};
 use crate::source::constructors;
 
 impl<'h, 'a> Solver<'h, 'a> {
@@ -93,12 +92,20 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn eval_expr(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
+        let previous_site = std::mem::replace(
+            &mut self.active_site,
+            self.index
+                .expressions
+                .index(expr)
+                .map(|site| (s.inst, site)),
+        );
         let previous = s.current_span;
         s.current_span = self.hir.locations.expression_span(expr).or(previous);
         let result = self
             .eval_value(s, expr)
             .map(|ty| ty.guarded(s.guards.primitive(expr)));
         s.current_span = previous;
+        self.active_site = previous_site;
         self.invalidate_call(s, expr);
         result
     }
@@ -140,9 +147,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 hir_compat::RecordExpr::Payload(_, inner) => {
                     let ty = self.eval_expr(s, inner)?;
                     let resolved = self.resolve_cell_read(s.inst, ty);
-                    if resolved == Ty::DYNAMIC || resolved == Ty::OPEN {
-                        self.demand_iter_runtime(s.inst)?;
-                    }
+                    self.iterator_protocol(s.inst, resolved)?;
                     Ok(ty)
                 }
                 hir_compat::RecordExpr::RequireObject(inner) => {
@@ -156,9 +161,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 hir_compat::RecordExpr::Close { source, done, .. } => {
                     let src_ty = self.eval_expr(s, source)?;
                     let resolved = self.resolve_cell_read(s.inst, src_ty);
-                    if resolved == Ty::DYNAMIC || resolved == Ty::OPEN {
-                        self.demand_iter_runtime(s.inst)?;
-                    }
+                    self.iterator_protocol(s.inst, resolved)?;
                     self.eval_expr(s, done)?;
                     Ok(Ty::VOID)
                 }
@@ -226,11 +229,19 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => {}
             }
         }
-        if let Some(cb_ty) = self.try_eval_callback_intrinsic(s, expr)? {
-            return Ok(cb_ty);
+        if let Some(text) = self.eval_stringify(s, expr)? {
+            return Ok(text);
         }
 
-        if let Some(call) = SourceCall::of(expr) {
+        if let Some(call) = SourceCall::of(expr)
+            && !(matches!(expr, Expr::New { .. })
+                && self
+                    .index
+                    .expressions
+                    .symbol(self.decls, expr)
+                    .and_then(|symbol| symbol.class_id())
+                    .is_some())
+        {
             return self.eval_call(s, call);
         }
         if let Expr::PropertyGet {
@@ -259,9 +270,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         })
                     {
                         let resolved = self.resolve_cell_read(s.inst, receiver);
-                        if resolved == Ty::DYNAMIC || resolved == Ty::OPEN {
-                            self.demand_iter_runtime(s.inst)?;
-                        }
+                        self.iterator_protocol(s.inst, resolved)?;
                     }
                     self.eval_index(s, expr, receiver, index, offset)
                 }
@@ -648,7 +657,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::StructuredClone { value, .. } => self.eval_expr(s, value),
             Expr::Array(elements, _) => self.eval_array_literal(s, expr, elements),
             Expr::ArraySpread(items) => self.eval_array_spread(s, expr, items),
-            Expr::ArrayFrom(source, _) => self.eval_array_from(s, expr, source),
             Expr::Object(fields) => {
                 self.eval_object_fields(s, fields.iter().map(|(n, v)| (n.as_str(), v)))
             }
@@ -800,25 +808,25 @@ impl<'h, 'a> Solver<'h, 'a> {
                         return Ok(Ty::BOTTOM);
                     }
                     let (stripped, _) = self.types.strip_nullish(obj_ty);
+                    let function = self.member_function(stripped, BuiltinKey::Name(method))?;
+                    let function = match function {
+                        None if args.is_empty() => {
+                            self.member_function(stripped, BuiltinKey::Getter(method))?
+                        }
+                        _ => function,
+                    };
+                    if let Some(template) = function {
+                        return self.member_call(s.inst, expr, template, Some(stripped), arg_tys);
+                    }
                     if hir_compat::is_array_insertion(method)
                         && self.push_values(s.inst, stripped, args, &arg_tys)
                     {
                         return Ok(Ty::NUMBER);
                     }
-                    if let Some(rule) =
-                        self.resolve_builtin(s, expr, stripped, method, args.is_empty())
-                    {
-                        return Ok(self.builtin_call_result(s.inst, rule, obj_ty, args, &arg_tys));
-                    }
                 }
                 self.check_host_arguments(s, method, &arg_tys, 0)?;
                 Ok(Ty::OPEN)
             }
-            Expr::ObjectValues(object) | Expr::ObjectEntries(object) => {
-                self.eval_object_values(s, object, matches!(expr, Expr::ObjectEntries(_)))
-            }
-            Expr::ObjectFromEntries(entries) => self.eval_from_entries(s, entries),
-            Expr::ObjectGroupBy { items, key_fn } => self.eval_object_group_by(s, items, key_fn),
             Expr::CryptoRandomFillSync {
                 buffer,
                 offset,
@@ -828,14 +836,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_expr(s, offset)?;
                 self.eval_expr(s, size)?;
                 Ok(ty)
-            }
-            Expr::ArrayShift(id) => {
-                let arr = self.eval_local_get(s, *id, None)?;
-                Ok(self.method_result(
-                    s.inst,
-                    MethodResult::Element,
-                    MethodResultArgs::receiver_only(arr),
-                ))
             }
             Expr::TypeOf(operand) => self.eval_typeof(s, expr, operand),
             Expr::ArrayIsArray(value) => self.eval_brand_test(s, expr, value, "Array"),
@@ -855,12 +855,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             Expr::ObjectAssign { target, sources } => {
                 self.note_dynamic_mutation(s.inst);
-                self.demand_guest_runtime(s.inst, Runtime::Assign)?;
                 // The target is dynamic where the sources' keys are written.
                 self.note_element_write(Ty::DYNAMIC);
+                let mut arguments = Vec::with_capacity(sources.len() + 1);
                 for expr in std::iter::once(target.as_ref()).chain(sources) {
-                    self.eval_coerced(s, expr, Ty::DYNAMIC)?;
+                    arguments.push((expr, self.eval_coerced(s, expr, Ty::DYNAMIC)?));
                 }
+                self.reflective_call(s.inst, Runtime::Assign, Some(&arguments))?;
                 Ok(Ty::DYNAMIC)
             }
             Expr::Compare {
@@ -906,54 +907,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Ok(self.updated(prev))
             }
             _ => {
-                if let Some((receiver, call)) = crate::methods::Call::expression(expr) {
-                    let (ty, evaluated) = match receiver {
-                        crate::methods::CallReceiver::Expression(e) => {
-                            (self.eval_expr(s, e)?, Some(e))
-                        }
-                        crate::methods::CallReceiver::Local(id) => {
-                            (self.eval_local_get(s, id, None)?, None)
-                        }
-                    };
-                    let method = call.method();
-                    let ty = self.tuple_receiver(s.inst, evaluated, ty, method)?;
-                    if matches!(method, Method::ArrayJoin | Method::ArrayToString) {
-                        self.demand_guest_runtime(s.inst, Runtime::Join)?;
-                    }
-                    if let Some((first, second)) = call.callback_operands()
-                        && let Some(result) =
-                            self.eval_callback_method(s, expr, ty, method, first, second)?
-                    {
-                        return Ok(result);
-                    }
-                    let arguments = call.arguments();
-                    let boxed: Vec<&Expr> = (arguments.iter().enumerate())
-                        .filter(|&(position, _)| method.boxes_argument(position))
-                        .map(|(_, &argument)| argument)
-                        .collect();
-                    let may_hook = self.eval_children_boxing(s, expr, evaluated, &boxed)?;
-                    if Self::method_coerces_arguments(method) {
-                        let resolved = self.resolve_cell_read(s.inst, ty);
-                        let sorts = matches!(method, Method::ArraySort | Method::ArrayToSorted);
-                        if may_hook
-                            || ty == Ty::DYNAMIC
-                            || sorts
-                                && (self.iterated_element_of(s.inst, resolved)?)
-                                    .is_some_and(|e| self.may_invoke_to_primitive(e))
-                        {
-                            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
-                        }
-                    }
-                    return Ok(self.method_result(
-                        s.inst,
-                        method.result_rule(),
-                        MethodResultArgs::receiver_only(ty),
-                    ));
-                }
-                if let Expr::Uint8ArrayNew(Some(source)) | Expr::Uint8ArrayFrom(source) = expr {
-                    self.eval_bytes(s, expr, source)?;
-                    return Ok(builtins::leaf_expr_type(self.ctx, self.types, expr));
-                }
                 if let Expr::NumberCoerce(operand) = expr {
                     let ty = self.eval_expr(s, operand)?;
                     self.convert_to_primitive(s.inst, ty)?;
@@ -974,7 +927,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 | Expr::Uint8ArraySet { .. }
                         )
                     {
-                        self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                        self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
                     }
                 }
                 let ty = builtins::leaf_expr_type(self.ctx, self.types, expr);

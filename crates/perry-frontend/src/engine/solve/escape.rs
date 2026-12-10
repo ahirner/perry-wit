@@ -133,7 +133,9 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// The prototype homes that a value of `kind` directly reaches.
     pub(super) fn direct_homes(&self, kind: TyKind) -> Homes {
         match kind {
-            TyKind::Named(name) | TyKind::Generic { base: name, .. } => {
+            TyKind::Named(name) | TyKind::Generic { base: name, .. }
+                if self.decls.unshadowed(name) =>
+            {
                 Homes::instance(name.get(self.ctx))
             }
             TyKind::Array(_) | TyKind::Tuple(_) => Homes::of(&[Home::ArrayPrototype]),
@@ -142,6 +144,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Homes::of(&[Home::NumberPrototype])
             }
             TyKind::BigInt => Homes::of(&[Home::BigIntPrototype]),
+            TyKind::Regex(_) => Homes::of(&[Home::RegExpPrototype]),
             _ => Homes::default(),
         }
     }
@@ -213,7 +216,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         // A dynamic date converts to a string only through its `builtins.ts` `toString`.
         if dated {
-            self.mark_guest_hooks();
+            self.facts.observe_dynamic_source(DynamicSource::DateValue);
         }
         if self.facts.dynamic_arrays && self.dynamic_element_writes {
             self.mark_sparse_writes();
@@ -296,11 +299,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(Ty::DYNAMIC)
     }
 
-    pub(super) fn record_operand_use(&mut self, inst_id: InstanceId, expr: &Expr, c: OperandUse) {
+    pub(super) fn record_conversion(
+        &mut self,
+        inst_id: InstanceId,
+        expr: &Expr,
+        conversion: ValueCoercion,
+    ) {
         if let Some(site) = self.index.expressions.index(expr) {
             self.inst_sites[inst_id]
                 .entry(site, SiteEntry::default)
-                .operand = Some(c);
+                .conversion = Some(conversion);
         } else {
             debug_assert!(false, "unindexed operand");
         }
@@ -333,15 +341,38 @@ impl<'h, 'a> Solver<'h, 'a> {
             .is_zero_sized_func(elem_ty, &self.index.capture_free_templates)
         {
             for a in args {
-                self.record_operand_use(inst_id, a, OperandUse::Value(ValueCoercion::Zero));
+                self.record_conversion(inst_id, a, ValueCoercion::Zero);
             }
         } else {
             self.coerce_arguments(inst_id, args, arg_tys, elem_ty);
         }
     }
 
-    /// A mutable alias may write any element admitted by its declared type.
+    /// A mutable alias may write any element admitted by its declared type, including through
+    /// the fields of a record.
     pub(super) fn constrain_array_element(&mut self, source: Ty, destination: Ty) -> Option<Ty> {
+        if source != destination
+            && let Some(fields) = self.types.closed_record(source)
+        {
+            let target = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                .record(destination, 0)?;
+            if fields != target {
+                let mut i = 0;
+                while let Some(field) = self.types.object_slice(fields).get(i) {
+                    if matches!(
+                        self.types.kind(field.ty),
+                        TyKind::Cell { .. } | TyKind::Object { .. }
+                    ) && let Some(to) = self
+                        .types
+                        .matching_field(target, i, |name| name == field.name)
+                    {
+                        self.constrain_array_element(field.ty, to.ty);
+                    }
+                    i += 1;
+                }
+            }
+            return None;
+        }
         let TyKind::Cell { loc, kind } = self.types.kind(source) else {
             return None;
         };
@@ -404,24 +435,20 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.types.closed_record(src_ty),
             self.types.closed_record(dst_ty),
         ) && source != destination
-            && let Some(fields) = self.literal_fields(expr)
+            && let Some(fields) =
+                hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
         {
             // A literal written into another shape writes each operand into its field.
-            let field = |props, name: &str| {
-                self.types
-                    .object_slice(props)
-                    .iter()
-                    .find(|prop| self.types.name_str(prop.name) == name)
-                    .map(|prop| prop.ty)
-            };
-            let operands = fields
-                .into_iter()
-                .filter_map(|(name, value)| {
-                    Some((value, field(source, name)?, field(destination, name)?))
-                })
-                .collect::<Vec<_>>();
-            for (value, from, to) in operands {
-                self.record_coercion(inst_id, value, from, to);
+            for (i, (name, value)) in fields.enumerate() {
+                if let Some(from) = self
+                    .types
+                    .matching_field(source, i, |id| self.types.name_str(id) == name)
+                    && let Some(to) = self
+                        .types
+                        .matching_field(destination, i, |id| id == from.name)
+                {
+                    self.record_coercion(inst_id, value, from.ty, to.ty);
+                }
             }
         }
         // `Promise.resolve(value)` written where another settled type is wanted settles with the
@@ -429,13 +456,21 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let (TyKind::Promise(from), TyKind::Promise(to)) =
             (self.types.kind(src_ty), self.types.kind(dst_ty))
             && from != to
-            && let Some(SiteResolution::Static(crate::methods::StaticMethod::Resolve)) =
+            && let Some(SiteResolution::Static(crate::source::StaticMethod::Resolve)) =
                 self.index.expressions.declared(expr)
             && let Some(([value], _)) = hir_compat::call_arguments(expr)
         {
             self.record_coercion(inst_id, value, from, to);
         }
         if src_ty == Ty::BOTTOM || !matches!(self.types.kind(dst_ty), TyKind::Union(_)) {
+            return;
+        }
+        if let (Ty::VOID, Some(states)) = self.types.strip_nullish(src_ty)
+            && let (present, Some(allowed)) = self.types.strip_nullish(dst_ty)
+            && present != Ty::VOID
+            && states.join(allowed) == allowed
+        {
+            self.record_conversion(inst_id, expr, ValueCoercion::Absent { states, to: dst_ty });
             return;
         }
         self.track_function_escapes(dst_ty, inst_id);
@@ -448,7 +483,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             &self.facts.escaping,
         ) && !matches!(expr, Expr::Conditional { .. } | Expr::Logical { .. })
         {
-            self.record_operand_use(inst_id, expr, OperandUse::Value(conversion));
+            self.record_conversion(inst_id, expr, conversion);
         }
     }
 
@@ -466,28 +501,8 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn clear_value_use(&mut self, inst: InstanceId, expr: &Expr) {
         if let Some(id) = self.index.expressions.index(expr)
             && let Some(entry) = self.inst_sites[inst].get_mut(id)
-            && matches!(entry.operand, Some(OperandUse::Value(_)))
         {
-            entry.operand = None;
-        }
-    }
-
-    /// The named operands of an object literal, in source order.
-    fn literal_fields<'e>(&self, expr: &'e Expr) -> Option<Vec<(&'e str, &'e Expr)>>
-    where
-        'h: 'e,
-    {
-        match expr {
-            Expr::Object(fields) => Some(fields.iter().map(|(n, v)| (n.as_str(), v)).collect()),
-            Expr::ObjectSpread { parts } => hir_compat::literal_properties(parts),
-            Expr::New { args, .. } => self.index.expressions.literal(expr).map(|fields| {
-                fields
-                    .iter()
-                    .map(|field| field.name.as_str())
-                    .zip(args)
-                    .collect()
-            }),
-            _ => None,
+            entry.conversion = None;
         }
     }
 

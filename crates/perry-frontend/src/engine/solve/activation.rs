@@ -35,9 +35,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// The element type produced by iterating `ty` in `reader`. Iterating a dynamic value
     /// follows the iterator protocol of `runtime.ts` once guest hooks are reachable.
     pub(super) fn iterated_element_of(&mut self, reader: InstanceId, ty: Ty) -> Result<Option<Ty>> {
-        if ty == Ty::DYNAMIC || ty == Ty::OPEN {
-            self.demand_iter_runtime(reader)?;
-        }
+        self.iterator_protocol(reader, ty)?;
         Ok(builtins::iterated_element(self.ctx, self.types, ty))
     }
 
@@ -262,7 +260,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.record_builtin_reads(reader, observed, false, Homes::ALL, |key| match key {
             BuiltinKey::Getter(name) => selected(name),
             BuiltinKey::Name(name) => name == "__proto__" && selected(name),
-            BuiltinKey::Symbol(_) | BuiltinKey::SymbolGetter(_) => false,
+            BuiltinKey::Field(_) | BuiltinKey::Symbol(_) | BuiltinKey::SymbolGetter(_) => false,
         });
     }
 
@@ -320,7 +318,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             }),
         };
         if iterator_key {
-            self.mark_guest_hooks();
+            self.facts
+                .observe_dynamic_source(DynamicSource::IteratorMutation);
         }
     }
 
@@ -344,7 +343,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.record_home_read(reader, BuiltinRead::Exact, home);
     }
 
-    fn record_home_read(&mut self, reader: InstanceId, observed: BuiltinRead, home: Home) {
+    pub(super) fn record_home_read(
+        &mut self,
+        reader: InstanceId,
+        observed: BuiltinRead,
+        home: Home,
+    ) {
         self.facts.homes.insert(Homes::of(&[home]));
         for (template, first) in self.index.builtins().zip(&mut self.builtin_readers) {
             if let TemplateKind::Builtin(builtin) = self.index.view(template).kind
@@ -453,7 +457,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         if op == JsonSetPrototype {
             // A user object's new prototype can replace or remove `Symbol.iterator`, which only
             // the iterator protocol of `runtime.ts` follows.
-            self.mark_guest_hooks();
+            self.facts
+                .observe_dynamic_source(DynamicSource::IteratorMutation);
         }
         if matches!(
             op,
@@ -493,11 +498,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             self.place(Ty::DYNAMIC)?;
         }
-        if let Some(rt) = Runtime::for_intrinsic(op) {
-            self.demand_guest_runtime(reader, rt)?;
-        }
-        if op == perry_mir::Intrinsic::JsonDisplay {
-            self.demand_guest_runtime(reader, Runtime::ToPrimitive)?;
+        if let Some(function) = Runtime::for_intrinsic(op) {
+            self.reflective_call(reader, function, operands)?;
         }
         Ok(())
     }
@@ -611,7 +613,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .filter_map(|(template, &reader)| match self.index.view(template).kind {
                     TemplateKind::Builtin(builtin) if builtin.homes().intersects(homes) => {
                         let (reader, observed) = reader?;
-                        (observed != BuiltinRead::Presence && builtin.data().is_none())
+                        // A wildcard reaches a method body through a boxed call. Evaluating it
+                        // earlier would let its own callback calls activate the whole dispatcher.
+                        let callable = observed == BuiltinRead::Exact
+                            || (observed == BuiltinRead::Wildcard && self.facts.has_boxed_call);
+                        (callable && builtin.data().is_none())
                             .then_some((template, reader, observed))
                     }
                     _ => None,
@@ -643,13 +649,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let TemplateKind::Builtin(builtin) = self.index.view(template).kind {
                     use crate::engine::boundary::BoxedBuiltin::*;
                     let needed: &[Home] = match builtin.action {
-                        ArrayIterator(_) | BytesIterator(_) => {
-                            &[Home::ArrayIteratorPrototype, Home::IteratorPrototype]
-                        }
                         StringIterator => &[Home::StringIteratorPrototype, Home::IteratorPrototype],
-                        CollectionIterator => {
-                            &[Home::CollectionIteratorPrototype, Home::IteratorPrototype]
-                        }
                         _ if builtin.home == Home::GeneratorPrototype => &[Home::IteratorPrototype],
                         _ => &[],
                     };

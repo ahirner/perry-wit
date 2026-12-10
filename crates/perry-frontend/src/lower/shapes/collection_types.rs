@@ -14,12 +14,12 @@ impl<T> Shapes<'_, T> {
             EntryTypes::Map(key, value) => (
                 CollectionKind::Map,
                 [key, value],
-                self.positional_record(ctx, RecordKind::MapEntry, [key, value, live, number])?,
+                self.positional_record(ctx, RecordKind::Tuple, [key, value, live, number])?,
             ),
             EntryTypes::Set(item) => (
                 CollectionKind::Set,
                 [item; 2],
-                self.positional_record(ctx, RecordKind::SetEntry, [item, live, number])?,
+                self.positional_record(ctx, RecordKind::Tuple, [item, live, number])?,
             ),
         };
         let entries = ArrayType::get(ctx, entry.into()).into();

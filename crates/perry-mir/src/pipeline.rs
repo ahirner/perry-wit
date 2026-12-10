@@ -134,10 +134,6 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     preparation.add_pass(Mem2RegPass);
     preparation.add_pass(FnPass("prove-receivers", crate::receivers::prove_receivers));
     preparation.add_pass(FnPass(
-        "normalize-json-copy",
-        crate::json_copy::normalize_json_copy,
-    ));
-    preparation.add_pass(FnPass(
         "specialize-numeric-domains",
         crate::facts::specialize,
     ));
@@ -179,6 +175,10 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     let mut rounds = run_to_fixpoint(&mut cleanup, root, ctx, &mut analyses)?;
 
     let mut bounds = Passes::default();
+    bounds.add_pass(FnPass(
+        "normalize-json-copy",
+        crate::json_copy::normalize_json_copy,
+    ));
     bounds.add_pass(FnPass("reuse-unwraps", crate::unwraps::reuse_unwraps));
     bounds.add_pass(FnPass("prove-bounds", |root, ctx, analyses| {
         use pliron::graph::dominance::DomInfo;

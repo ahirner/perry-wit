@@ -83,6 +83,21 @@ impl FunctionTarget {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
+    pub(super) fn call_instance(
+        &mut self,
+        ctx: &mut Context,
+        target: crate::engine::types::InstanceId,
+        values: &[Value],
+    ) -> Result<Option<Value>> {
+        CallTarget::Function(FunctionTarget::Direct(target)).invoke(
+            self,
+            ctx,
+            None,
+            None,
+            CallArguments::Values(values),
+        )
+    }
+
     pub(super) fn packed_values(&mut self, ctx: &mut Context, args: &[Value]) -> Result<Value> {
         let items = (args.iter())
             .map(|&arg| self.box_json(ctx, arg))
@@ -511,6 +526,24 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         if let Some(call) = hir_compat::runtime_call(callee, args) {
             return match call {
+                RuntimeCall::AppendArraySlot(array, value) => {
+                    let array = self.defined_operand(ctx, array)?;
+                    self.append_slot(ctx, array, value)?;
+                    Ok(None)
+                }
+                RuntimeCall::CopyArraySlots(first, rest) => {
+                    let first = self.defined_operand(ctx, first)?;
+                    let element = self.array_element(ctx, first)?;
+                    let mut sources = Vec::with_capacity(rest.len() + 1);
+                    sources.push(first);
+                    for source in rest {
+                        let source = self.defined_operand(ctx, source)?;
+                        sources.push(self.array_of(ctx, source, element)?);
+                    }
+                    Ok(Some(
+                        self.emit_value(ConcatOp::from_sources(ctx, sources), ctx),
+                    ))
+                }
                 RuntimeCall::Delegate(iter, op) => self.delegate(ctx, iter, op).map(Some),
                 RuntimeCall::Literal(op, args) => self.literal_operation(ctx, op, args),
                 RuntimeCall::Unresolved(ident) => Err(self.shapes.annotate_byte_offset(
@@ -522,6 +555,49 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let value = value.map(|value| self.expression(ctx, value)).transpose()?;
                     self.load(ctx, self.local(local)?)?;
                     Ok(value)
+                }
+                RuntimeCall::MapStorage(rows) => {
+                    let rows = self.defined_operand(ctx, rows)?;
+                    let storage = perry_mir::typed::<ArrayType>(ctx, rows.get_type(ctx))
+                        .ok_or_else(|| internal!("expected a Map storage array"))?;
+                    let record = perry_mir::typed::<RecordType>(ctx, storage.deref(ctx).element())
+                        .ok_or_else(|| internal!("expected a Map storage tuple"))?;
+                    let record = record.deref(ctx);
+                    let fields = record.fields().to_diag(ctx)?;
+                    let [(_, key), (_, value), _, _] = fields else {
+                        return Err(internal!("invalid Map storage tuple"));
+                    };
+                    let entries = super::collections::EntryTypes::Map(*key, *value);
+                    drop(record);
+                    let layout = self.shapes.collection_type(ctx, entries)?;
+                    let len = self.array_length(ctx, rows);
+                    let epoch = self.number(ctx, 0.0);
+                    Ok(Some(self.emit_value(
+                        AllocOp::new(ctx, layout.boxed, vec![rows, len, len, epoch]),
+                        ctx,
+                    )))
+                }
+                RuntimeCall::Iterator(source, method, array) => {
+                    let source = self.defined_operand(ctx, source)?;
+                    let ty = source.get_type(ctx);
+                    if kind(ctx, source)? == Kind::Array
+                        || self.shapes.collection_box(ctx, ty).is_some()
+                    {
+                        return self.iterator_method(ctx, source, method).map(Some);
+                    }
+                    let source = self.box_json(ctx, source)?;
+                    use crate::collections::IteratorMethod::*;
+                    let index = match method {
+                        Values => 0,
+                        Keys => 1,
+                        Entries => 2,
+                    };
+                    let index = self.i32(ctx, if array { index } else { index + 4 });
+                    Ok(Some(self.intrinsic(
+                        ctx,
+                        Intrinsic::JsonIterNew,
+                        vec![source, index],
+                    )))
                 }
                 RuntimeCall::CollectionEpoch => Ok(Some(self.number(ctx, 0.0))),
                 RuntimeCall::CollectionCursor { collection, index } => {
@@ -550,7 +626,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Ok(None)
                 }
                 RuntimeCall::Intrinsic(op, args) => self.bridged_intrinsic(ctx, op, args),
-                RuntimeCall::Is(..) => bail_internal!("`instanceOf` outside a folded site"),
+                RuntimeCall::Is(..)
+                | RuntimeCall::CaptureFree
+                | RuntimeCall::RepresentedAs
+                | RuntimeCall::MatchingArrays => {
+                    bail_internal!("type predicate outside a folded site")
+                }
             };
         }
         if let Expr::PropertyGet {
@@ -580,7 +661,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .receiver(object)
                     .is_some())
         {
-            return self.method(ctx, object, property.name(), args, Some(byte_offset));
+            return self.method(ctx, object, property.name(), args);
         }
         if hir_compat::is_import_initializer(callee) {
             // Module initialization of a named built-in import (`Writable`): nothing to run.
@@ -736,11 +817,11 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn static_call(
         &mut self,
         ctx: &mut Context,
-        method: crate::methods::StaticMethod,
+        method: crate::source::StaticMethod,
         args: &'s [Expr],
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
-        use crate::methods::StaticMethod::*;
+        use crate::source::StaticMethod::*;
         match method {
             PerformanceNow => {
                 for arg in args {
@@ -830,7 +911,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             if matches!(
                 self.site(item)?.resolution,
                 Some(crate::engine::solve::SiteResolution::Static(
-                    crate::methods::StaticMethod::Reject
+                    crate::source::StaticMethod::Reject
                 ))
             ) && let Some(([reason], _)) = hir_compat::call_arguments(item)
             {

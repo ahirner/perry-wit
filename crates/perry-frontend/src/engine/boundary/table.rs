@@ -4,12 +4,8 @@
 pub(crate) enum BoxedBuiltin {
     Call,
     Apply,
-    MapArray,
     Resume(u8),
-    ArrayIterator(u32),
-    BytesIterator(u32),
     StringIterator,
-    CollectionIterator,
     /// `Object.preventExtensions`, `Object.seal` or `Object.freeze`, by the node flag of its
     /// integrity level.
     SetIntegrity(u32),
@@ -75,6 +71,8 @@ impl Constant {
 pub(crate) enum BuiltinKey<'k> {
     Name(&'k str),
     Getter(&'k str),
+    /// A native instance field read by its TypeScript accessor on a typed receiver.
+    Field(&'k str),
     Symbol(&'k str),
     SymbolGetter(&'k str),
 }
@@ -82,7 +80,11 @@ pub(crate) enum BuiltinKey<'k> {
 impl<'k> BuiltinKey<'k> {
     pub(crate) fn name(self) -> &'k str {
         match self {
-            Self::Name(s) | Self::Getter(s) | Self::Symbol(s) | Self::SymbolGetter(s) => s,
+            Self::Name(s)
+            | Self::Getter(s)
+            | Self::Field(s)
+            | Self::Symbol(s)
+            | Self::SymbolGetter(s) => s,
         }
     }
 
@@ -106,7 +108,7 @@ impl<'k> BuiltinKey<'k> {
     /// The ECMAScript `Function.prototype.name` of this built-in key.
     pub(crate) fn js_name(self) -> std::borrow::Cow<'k, str> {
         match self {
-            Self::Name(s) => s.into(),
+            Self::Name(s) | Self::Field(s) => s.into(),
             Self::Getter(s) => format!("get {s}").into(),
             Self::Symbol(s) => format!("[Symbol.{s}]").into(),
             Self::SymbolGetter(s) => format!("get [Symbol.{s}]").into(),
@@ -119,6 +121,7 @@ impl<'k> BuiltinKey<'k> {
 pub(crate) enum Home {
     Global,
     NumberConstructor,
+    MapConstructor,
     ArrayConstructor,
     ObjectConstructor,
     ErrorConstructor,
@@ -131,14 +134,18 @@ pub(crate) enum Home {
     StringPrototype,
     NumberPrototype,
     BigIntPrototype,
+    RegExpPrototype,
     FunctionPrototype,
     GeneratorPrototype,
     IteratorPrototype,
     ArrayIteratorPrototype,
     StringIteratorPrototype,
-    CollectionIteratorPrototype,
+    MapIteratorPrototype,
+    SetIteratorPrototype,
     MapPrototype,
     SetPrototype,
+    WeakMapPrototype,
+    WeakSetPrototype,
     DatePrototype,
     Uint8ArrayPrototype,
     TypedArrayPrototype,
@@ -153,6 +160,21 @@ pub(crate) enum Home {
     InstantPrototype,
     PlainDatePrototype,
     PlainDateTimePrototype,
+    StatsPrototype,
+    TextEncoderPrototype,
+    TextDecoderPrototype,
+    URLPrototype,
+    URLSearchParamsPrototype,
+    AbortControllerPrototype,
+    HeadersPrototype,
+    RequestPrototype,
+    ResponsePrototype,
+    WritableStreamPrototype,
+    WritableStreamDefaultWriterPrototype,
+    ReadableStreamPrototype,
+    ReadableStreamDefaultReaderPrototype,
+    ReadableStreamBYOBReaderPrototype,
+    ReadableStreamReadResultPrototype,
 }
 
 impl Home {
@@ -160,11 +182,32 @@ impl Home {
     /// from, nearest first.
     pub(crate) fn prototype(name: &str) -> &'static [Self] {
         match name {
+            "Stats" | "fs.Stats" => &[Self::StatsPrototype],
+            "TextEncoder" => &[Self::TextEncoderPrototype],
+            "TextDecoder" => &[Self::TextDecoderPrototype],
+            "URL" => &[Self::URLPrototype],
+            "URLSearchParams" => &[Self::URLSearchParamsPrototype],
+            "AbortController" | "AbortSignal" => &[Self::AbortControllerPrototype],
+            "Headers" => &[Self::HeadersPrototype],
+            "Request" => &[Self::RequestPrototype],
+            "Response" => &[Self::ResponsePrototype],
+            "WritableStream" => &[Self::WritableStreamPrototype],
+            "WritableStreamDefaultWriter" => &[Self::WritableStreamDefaultWriterPrototype],
+            "ReadableStream" => &[Self::ReadableStreamPrototype],
+            "ReadableStreamDefaultReader" => &[Self::ReadableStreamDefaultReaderPrototype],
+            "ReadableStreamBYOBReader" => &[Self::ReadableStreamBYOBReaderPrototype],
+            "ReadableStreamReadResult" => &[Self::ReadableStreamReadResultPrototype],
             "Number" => &[Self::NumberPrototype],
             "BigInt" => &[Self::BigIntPrototype],
+            "RegExp" => &[Self::RegExpPrototype],
             "Date" => &[Self::DatePrototype],
-            "Map" => &[Self::MapPrototype],
-            "Set" => &[Self::SetPrototype],
+            name if crate::collections::IteratorMethod::from_array_name(name).is_some() => {
+                &[Self::ArrayIteratorPrototype]
+            }
+            "WeakMap" => &[Self::WeakMapPrototype],
+            "WeakSet" => &[Self::WeakSetPrototype],
+            "Map" | "ReadonlyMap" => &[Self::MapPrototype],
+            "Set" | "ReadonlySet" => &[Self::SetPrototype],
             "Uint8Array" => &[Self::Uint8ArrayPrototype, Self::TypedArrayPrototype],
             "%TypedArray%" => &[Self::TypedArrayPrototype],
             "ArrayBuffer" => &[Self::ArrayBufferPrototype],
@@ -173,7 +216,13 @@ impl Home {
             "Temporal.PlainDate" => &[Self::PlainDatePrototype],
             "Temporal.PlainDateTime" => &[Self::PlainDateTimePrototype],
             name if NATIVE_ERRORS.contains(&name) => &[Self::ErrorPrototype],
-            _ => &[],
+            _ => match crate::collections::CollectionViewKind::from_type_name(name)
+                .map(|view| view.source())
+            {
+                Some(crate::source::CollectionKind::Map) => &[Self::MapIteratorPrototype],
+                Some(crate::source::CollectionKind::Set) => &[Self::SetIteratorPrototype],
+                None => &[],
+            },
         }
     }
 
@@ -183,6 +232,7 @@ impl Home {
             "Number" => &[Self::NumberConstructor],
             "Object" => &[Self::ObjectConstructor],
             "Array" => &[Self::ArrayConstructor],
+            "Map" => &[Self::MapConstructor],
             "String" => &[Self::StringConstructor],
             "Uint8Array" => &[Self::Uint8ArrayConstructor, Self::TypedArrayConstructor],
             "Date" => &[Self::DateConstructor],
@@ -199,6 +249,7 @@ impl Home {
     pub(crate) fn constructor(self) -> Option<&'static str> {
         match self {
             Self::NumberConstructor
+            | Self::MapConstructor
             | Self::ArrayConstructor
             | Self::ObjectConstructor
             | Self::ErrorConstructor
@@ -218,8 +269,24 @@ impl Home {
     /// `%TypedArray%` is the constructor of its prototype.
     pub(crate) fn path(self) -> &'static str {
         match self {
+            Self::StatsPrototype => "Stats.prototype",
+            Self::TextEncoderPrototype => "TextEncoder.prototype",
+            Self::TextDecoderPrototype => "TextDecoder.prototype",
+            Self::URLPrototype => "URL.prototype",
+            Self::URLSearchParamsPrototype => "URLSearchParams.prototype",
+            Self::AbortControllerPrototype => "AbortController.prototype",
+            Self::HeadersPrototype => "Headers.prototype",
+            Self::RequestPrototype => "Request.prototype",
+            Self::ResponsePrototype => "Response.prototype",
+            Self::WritableStreamPrototype => "WritableStream.prototype",
+            Self::WritableStreamDefaultWriterPrototype => "WritableStreamDefaultWriter.prototype",
+            Self::ReadableStreamPrototype => "ReadableStream.prototype",
+            Self::ReadableStreamDefaultReaderPrototype => "ReadableStreamDefaultReader.prototype",
+            Self::ReadableStreamBYOBReaderPrototype => "ReadableStreamBYOBReader.prototype",
+            Self::ReadableStreamReadResultPrototype => "ReadableStreamReadResult.prototype",
             Self::Global => "",
             Self::NumberConstructor => "Number",
+            Self::MapConstructor => "Map",
             Self::ArrayConstructor => "Array",
             Self::ObjectConstructor => "Object",
             Self::ErrorConstructor => NATIVE_ERRORS[0],
@@ -232,14 +299,18 @@ impl Home {
             Self::StringPrototype => "String.prototype",
             Self::NumberPrototype => "Number.prototype",
             Self::BigIntPrototype => "BigInt.prototype",
+            Self::RegExpPrototype => "RegExp.prototype",
             Self::FunctionPrototype => "Function.prototype",
             Self::GeneratorPrototype => "Generator.prototype",
             Self::IteratorPrototype => "%Iterator%.prototype",
-            Self::ArrayIteratorPrototype => "%ArrayIterator%.prototype",
-            Self::StringIteratorPrototype => "%StringIterator%.prototype",
-            Self::CollectionIteratorPrototype => "%CollectionIterator%.prototype",
+            Self::ArrayIteratorPrototype => "Array Iterator.prototype",
+            Self::StringIteratorPrototype => "String Iterator.prototype",
+            Self::MapIteratorPrototype => "Map Iterator.prototype",
+            Self::SetIteratorPrototype => "Set Iterator.prototype",
             Self::MapPrototype => "Map.prototype",
             Self::SetPrototype => "Set.prototype",
+            Self::WeakMapPrototype => "WeakMap.prototype",
+            Self::WeakSetPrototype => "WeakSet.prototype",
             Self::DatePrototype => "Date.prototype",
             Self::Uint8ArrayPrototype => "Uint8Array.prototype",
             Self::TypedArrayPrototype => "%TypedArray%.prototype",
@@ -421,7 +492,7 @@ pub(crate) fn script_member(homes: &[Home], key: BuiltinKey) -> Option<&'static 
     homes.iter().find_map(|&home| {
         BUILTINS.iter().find_map(|row| match row.action {
             Script(function)
-                if (row.home == home || row.also.contains(&home)) && row.matches(&|k| k == key) =>
+                if (row.home == home || row.also.contains(&home)) && row.matches(&|k| k == key || matches!((k, key), (BuiltinKey::Field(field), BuiltinKey::Getter(name)) if field == name)) =>
             {
                 Some(function)
             }
@@ -434,9 +505,17 @@ pub(crate) fn script_member(homes: &[Home], key: BuiltinKey) -> Option<&'static 
 /// `class` runs. The statics of the other constructors take their arguments boxed, so a typed
 /// call keeps its native lowering.
 pub(crate) fn static_function(class: &str, name: &str) -> Option<&'static str> {
+    match (class, name) {
+        ("Array", "from") => return Some("arrayFromItems"),
+        ("Uint8Array", "from") => return Some("bytesFrom"),
+        ("Uint8Array", "of") => return Some("bytesOfItems"),
+        ("Object", "groupBy") => return script_member(Home::statics(class), Name(name)),
+        _ => {}
+    }
     matches!(
         class,
         "Uint8Array"
+            | "Map"
             | "String"
             | "Temporal.Now"
             | "Temporal.Instant"
@@ -467,15 +546,72 @@ const NATIVE_ERRORS: [&str; 5] = [
     "SyntaxError",
 ];
 use BoxedBuiltin::{Data, Script, Throws};
-use BuiltinKey::{Getter, Name, Symbol, SymbolGetter};
+use BuiltinKey::{Field, Getter, Name, Symbol, SymbolGetter};
 use Home::*;
 use perry_mir::integrity;
 macro_rules! builtins {
-    ($( $home:expr, $key:expr, $length:literal, $constructible:literal, $action:expr $(, also $also:expr)? $(, alias $alias:expr)? $(, call $call:literal)?; )*) => {
-        &[$(Builtin {home: $home, also: &[$($also)?], key: $key, alias: &[$($alias)?], length: $length, constructible: $constructible, action: $action, call: [$(Some($call),)? None][0]}),*]
+    ($( $home:expr, $key:expr, $length:literal, $constructible:literal, $action:expr $(, also $also:expr)? $(, alias $alias:expr)* $(, call $call:literal)?; )*) => {
+        &[$(Builtin {home: $home, also: &[$($also)?], key: $key, alias: &[$($alias),*], length: $length, constructible: $constructible, action: $action, call: [$(Some($call),)? None][0]}),*]
     };
 }
 pub(super) const BUILTINS: &[Builtin] = builtins! {
+    StatsPrototype, Field("size"), 0, false, Script("statsSize");
+    StatsPrototype, Name("isFile"), 0, false, Script("statsIsFile");
+    StatsPrototype, Name("isDirectory"), 0, false, Script("statsIsDirectory");
+    TextEncoderPrototype, Getter("encoding"), 0, false, Script("codecEncoding"), also TextDecoderPrototype;
+    TextEncoderPrototype, Name("encode"), 0, false, Script("encoderEncode");
+    TextDecoderPrototype, Getter("fatal"), 0, false, Script("decoderFatal");
+    TextDecoderPrototype, Getter("ignoreBOM"), 0, false, Script("decoderIgnoreBom");
+    TextDecoderPrototype, Name("decode"), 0, false, Script("decoderDecode");
+    URLPrototype, Name("toString"), 0, false, Script("urlString"), alias Name("toJSON");
+    URLSearchParamsPrototype, Name("get"), 1, false, Script("searchParamsGet");
+    URLSearchParamsPrototype, Name("getAll"), 1, false, Script("searchParamsGetAll");
+    URLSearchParamsPrototype, Name("append"), 2, false, Script("searchParamsAppend");
+    AbortControllerPrototype, Getter("signal"), 0, false, Script("abortSignal");
+    AbortControllerPrototype, Getter("aborted"), 0, false, Script("abortAborted");
+    AbortControllerPrototype, Name("abort"), 0, false, Script("abortAbort");
+    ErrorPrototype, Field("error"), 0, false, Script("suppressedError");
+    ErrorPrototype, Field("suppressed"), 0, false, Script("suppressedPrior");
+    ErrorPrototype, Field("cause"), 0, false, Script("exceptionCause");
+    ErrorPrototype, Field("name"), 0, false, Script("exceptionName");
+    ErrorPrototype, Field("message"), 0, false, Script("exceptionMessage");
+    ErrorPrototype, Field("stack"), 0, false, Script("exceptionStack");
+    HeadersPrototype, Name("append"), 2, false, Script("headersAppend");
+    HeadersPrototype, Name("set"), 2, false, Script("headersSet");
+    HeadersPrototype, Name("delete"), 1, false, Script("headersDelete");
+    HeadersPrototype, Name("get"), 1, false, Script("headersGet");
+    HeadersPrototype, Name("has"), 1, false, Script("headersHas");
+    ResponsePrototype, Getter("status"), 0, false, Script("responseStatus");
+    ResponsePrototype, Getter("statusText"), 0, false, Script("responseStatusText");
+    ResponsePrototype, Getter("ok"), 0, false, Script("responseOk");
+    ResponsePrototype, Getter("headers"), 0, false, Script("responseHeaders");
+    ResponsePrototype, Getter("body"), 0, false, Script("responseBody");
+    ResponsePrototype, Getter("bodyUsed"), 0, false, Script("responseBodyUsed");
+    ResponsePrototype, Name("bytes"), 0, false, Script("responseBytes");
+    ResponsePrototype, Name("text"), 0, false, Script("responseText");
+    ResponsePrototype, Name("json"), 0, false, Script("responseJson");
+    RequestPrototype, Getter("method"), 0, false, Script("requestVerb");
+    RequestPrototype, Getter("url"), 0, false, Script("requestUrl");
+    RequestPrototype, Getter("headers"), 0, false, Script("requestHeaders");
+    RequestPrototype, Getter("body"), 0, false, Script("requestBody");
+    RequestPrototype, Getter("bodyUsed"), 0, false, Script("requestBodyUsed");
+    RequestPrototype, Name("bytes"), 0, false, Script("requestBytes");
+    RequestPrototype, Name("text"), 0, false, Script("requestText");
+    RequestPrototype, Name("json"), 0, false, Script("requestJson");
+    WritableStreamPrototype, Getter("locked"), 0, false, Script("writableLocked");
+    WritableStreamPrototype, Name("getWriter"), 0, false, Script("writableGetWriter");
+    WritableStreamDefaultWriterPrototype, Name("write"), 1, false, Script("writerWrite");
+    WritableStreamDefaultWriterPrototype, Name("close"), 0, false, Script("writerClose");
+    WritableStreamDefaultWriterPrototype, Name("releaseLock"), 0, false, Script("writerReleaseLock");
+    ReadableStreamPrototype, Getter("locked"), 0, false, Script("readableLocked");
+    ReadableStreamPrototype, Name("getReader"), 0, false, Script("readableGetReader");
+    ReadableStreamPrototype, Name("cancel"), 0, false, Script("readableCancel");
+    ReadableStreamDefaultReaderPrototype, Name("read"), 0, false, Script("readerRead");
+    ReadableStreamBYOBReaderPrototype, Name("read"), 1, false, Script("readerReadByob");
+    ReadableStreamDefaultReaderPrototype, Name("cancel"), 0, false, Script("readerCancel"), also ReadableStreamBYOBReaderPrototype;
+    ReadableStreamDefaultReaderPrototype, Name("releaseLock"), 0, false, Script("readerReleaseLock"), also ReadableStreamBYOBReaderPrototype;
+    ReadableStreamReadResultPrototype, Field("done"), 0, false, Script("readDone");
+    ReadableStreamReadResultPrototype, Field("value"), 0, false, Script("readValue");
     Global, Name("Number"), 1, false, Script("numberCall");
     Global, Name("String"), 1, false, Script("stringCall");
     Global, Name(NATIVE_ERRORS[0]), 1, true, Script("errorCall");
@@ -572,10 +708,11 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     TypedArrayPrototype, Name("fill"), 1, false, Script("bytesFill");
     TypedArrayPrototype, Name("subarray"), 2, false, Script("bytesSubarray");
     TypedArrayPrototype, Name("set"), 1, false, Script("bytesSet");
+    TypedArrayPrototype, Name("every"), 1, false, Script("bytesEvery");
     TypedArrayPrototype, Name("join"), 1, false, Script("bytesJoin");
-    TypedArrayPrototype, Name("values"), 0, false, BoxedBuiltin::BytesIterator(0), alias Symbol("iterator");
-    TypedArrayPrototype, Name("keys"), 0, false, BoxedBuiltin::BytesIterator(1);
-    TypedArrayPrototype, Name("entries"), 0, false, BoxedBuiltin::BytesIterator(2);
+    TypedArrayPrototype, Name("values"), 0, false, Script("bytesValues"), alias Symbol("iterator");
+    TypedArrayPrototype, Name("keys"), 0, false, Script("bytesKeys");
+    TypedArrayPrototype, Name("entries"), 0, false, Script("bytesEntries");
     TypedArrayPrototype, SymbolGetter("toStringTag"), 0, false, Script("bytesToStringTag");
     ArrayBufferPrototype, Getter("byteLength"), 0, false, Script("bufferByteLength");
     DataViewPrototype, Getter("buffer"), 0, false, Script("viewBuffer");
@@ -657,13 +794,47 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     ObjectConstructor, Name("fromEntries"), 1, false, Script("fromEntries");
     ObjectConstructor, Name("values"), 1, false, Script("values");
     ObjectConstructor, Name("groupBy"), 2, false, Script("groupBy");
-    ArrayPrototype, Name("map"), 1, false, BoxedBuiltin::MapArray;
+    ArrayPrototype, Field("index"), 0, false, Script("matchIndex");
+    ArrayPrototype, Field("input"), 0, false, Script("matchInput");
+    ArrayPrototype, Field("groups"), 0, false, Script("matchGroups");
+    ArrayPrototype, Name("concat"), 1, false, Script("arrayConcat");
+    ArrayPrototype, Name("reduce"), 1, false, Script("arrayReduce");
+    ArrayPrototype, Name("reduceRight"), 1, false, Script("arrayReduceRight");
+    ArrayPrototype, Name("flat"), 0, false, Script("arrayFlat");
+    ArrayPrototype, Name("with"), 2, false, Script("arrayWith");
+    ArrayPrototype, Name("pop"), 0, false, Script("arrayPop");
+    ArrayPrototype, Name("shift"), 0, false, Script("arrayShift");
+    ArrayPrototype, Name("splice"), 2, false, Script("arraySplice");
+    ArrayPrototype, Name("map"), 1, false, Script("arrayMap");
+    ArrayPrototype, Name("filter"), 1, false, Script("arrayFilter");
+    ArrayPrototype, Name("flatMap"), 1, false, Script("arrayFlatMap");
     ArrayPrototype, Name("push"), 1, false, Script("arrayPush");
     ArrayPrototype, Name("join"), 1, false, Script("arrayJoin");
+    ArrayPrototype, Name("slice"), 2, false, Script("arraySlice");
+    ArrayPrototype, Name("at"), 1, false, Script("arrayAt");
+    ArrayPrototype, Name("reverse"), 0, false, Script("arrayReverse");
+    ArrayPrototype, Name("toReversed"), 0, false, Script("arrayToReversed");
+    ArrayPrototype, Name("includes"), 1, false, Script("arrayIncludes");
+    ArrayPrototype, Name("indexOf"), 1, false, Script("arrayIndexOf");
+    ArrayPrototype, Name("lastIndexOf"), 1, false, Script("arrayLastIndexOf");
+    ArrayPrototype, Name("find"), 1, false, Script("arrayFind");
+    ArrayPrototype, Name("findIndex"), 1, false, Script("arrayFindIndex");
+    ArrayPrototype, Name("findLast"), 1, false, Script("arrayFindLast");
+    ArrayPrototype, Name("findLastIndex"), 1, false, Script("arrayFindLastIndex");
+    ArrayPrototype, Name("forEach"), 1, false, Script("arrayForEach");
+    ArrayPrototype, Name("sort"), 1, false, Script("arraySort");
+    ArrayPrototype, Name("toSorted"), 1, false, Script("arrayToSorted");
+    ArrayPrototype, Name("some"), 1, false, Script("arraySome");
+    ArrayPrototype, Name("every"), 1, false, Script("arrayEvery");
     ArrayPrototype, Name("toString"), 0, false, Script("arrayToString"), also TypedArrayPrototype;
-    ArrayPrototype, Name("values"), 0, false, BoxedBuiltin::ArrayIterator(0), alias Symbol("iterator");
-    ArrayPrototype, Name("keys"), 0, false, BoxedBuiltin::ArrayIterator(1);
-    ArrayPrototype, Name("entries"), 0, false, BoxedBuiltin::ArrayIterator(2);
+    ArrayPrototype, Name("values"), 0, false, Script("arrayValues"), alias Symbol("iterator");
+    ArrayPrototype, Name("keys"), 0, false, Script("arrayKeys");
+    ArrayPrototype, Name("entries"), 0, false, Script("arrayEntries");
+    RegExpPrototype, Name("test"), 1, false, Script("regexTest");
+    RegExpPrototype, Name("exec"), 1, false, Script("regexExec");
+    RegExpPrototype, Field("lastIndex"), 0, false, Script("regexLastIndex");
+    RegExpPrototype, Getter("source"), 0, false, Script("regexSource");
+    RegExpPrototype, Getter("flags"), 0, false, Script("regexFlags");
     StringPrototype, Name("charAt"), 1, false, Script("charAt");
     StringPrototype, Name("charCodeAt"), 1, false, Script("charCodeAt");
     StringPrototype, Name("codePointAt"), 1, false, Script("codePointAt");
@@ -691,16 +862,48 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     StringPrototype, Name("split"), 2, false, Script("split");
     StringPrototype, Name("replace"), 2, false, Script("replace");
     StringPrototype, Name("replaceAll"), 2, false, Script("replaceAll");
-    StringPrototype, Name("match"), 1, false, Throws("String.prototype.match on a dynamic string is not supported");
-    StringPrototype, Name("search"), 1, false, Throws("String.prototype.search on a dynamic string is not supported");
+    StringPrototype, Name("match"), 1, false, Script("stringMatch");
+    StringPrototype, Name("search"), 1, false, Script("stringSearch");
     StringPrototype, Name("toString"), 0, false, Script("stringToString");
     StringPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::StringIterator;
-    MapPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::CollectionIterator;
-    SetPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::CollectionIterator;
+    MapConstructor, Name("groupBy"), 2, false, Script("mapGroupBy");
+    WeakMapPrototype, Name("get"), 1, false, Script("weakMapGet");
+    WeakMapPrototype, Name("set"), 2, false, Script("weakMapSet");
+    WeakMapPrototype, Name("delete"), 1, false, Script("weakMapDelete");
+    WeakMapPrototype, Name("has"), 1, false, Script("weakMapHas");
+    WeakSetPrototype, Name("add"), 1, false, Script("weakSetAdd");
+    WeakSetPrototype, Name("delete"), 1, false, Script("weakSetDelete");
+    WeakSetPrototype, Name("has"), 1, false, Script("weakSetHas");
+    MapPrototype, Getter("size"), 0, false, Script("mapSize");
+    SetPrototype, Getter("size"), 0, false, Script("setSize");
+    MapPrototype, Name("set"), 2, false, Script("mapSet");
+    SetPrototype, Name("add"), 1, false, Script("setAdd");
+    MapPrototype, Name("delete"), 1, false, Script("mapDelete");
+    SetPrototype, Name("delete"), 1, false, Script("setDelete");
+    MapPrototype, Name("clear"), 0, false, Script("mapClear");
+    SetPrototype, Name("clear"), 0, false, Script("setClear");
+    MapPrototype, Name("get"), 1, false, Script("mapGet");
+    MapPrototype, Name("has"), 1, false, Script("mapHas");
+    SetPrototype, Name("difference"), 1, false, Script("setDifference");
+    SetPrototype, Name("intersection"), 1, false, Script("setIntersection");
+    SetPrototype, Name("union"), 1, false, Script("setUnion");
+    SetPrototype, Name("symmetricDifference"), 1, false, Script("setSymmetricDifference");
+    SetPrototype, Name("isSubsetOf"), 1, false, Script("setIsSubsetOf");
+    SetPrototype, Name("isSupersetOf"), 1, false, Script("setIsSupersetOf");
+    SetPrototype, Name("isDisjointFrom"), 1, false, Script("setIsDisjointFrom");
+    SetPrototype, Name("has"), 1, false, Script("setHas");
+    MapPrototype, Name("forEach"), 1, false, Script("mapForEach");
+    SetPrototype, Name("forEach"), 1, false, Script("setForEach");
+    MapPrototype, Name("entries"), 0, false, Script("mapEntries"), alias Symbol("iterator");
+    MapPrototype, Name("values"), 0, false, Script("mapValues");
+    MapPrototype, Name("keys"), 0, false, Script("mapKeys");
+    SetPrototype, Name("values"), 0, false, Script("setValues"), alias Symbol("iterator"), alias Name("keys");
+    SetPrototype, Name("entries"), 0, false, Script("setEntries");
     IteratorPrototype, Symbol("iterator"), 0, false, Script("receiverOf");
     ArrayIteratorPrototype, Name("next"), 0, false, Script("arrayIteratorNext");
     StringIteratorPrototype, Name("next"), 0, false, Script("stringIteratorNext");
-    CollectionIteratorPrototype, Name("next"), 0, false, Script("collectionIteratorNext");
+    MapIteratorPrototype, Name("next"), 0, false, Script("mapIteratorNext");
+    SetIteratorPrototype, Name("next"), 0, false, Script("setIteratorNext");
     GeneratorPrototype, Name("next"), 1, false, BoxedBuiltin::Resume(0);
     GeneratorPrototype, Name("return"), 1, false, BoxedBuiltin::Resume(1);
     GeneratorPrototype, Name("throw"), 1, false, BoxedBuiltin::Resume(2);

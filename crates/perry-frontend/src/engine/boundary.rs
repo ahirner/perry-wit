@@ -50,6 +50,13 @@ impl TemplateKind {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ParameterUse {
+    Typed,
+    Dynamic,
+    Unused,
+}
+
 pub(crate) struct TemplateView<'h> {
     pub(crate) kind: TemplateKind,
     pub(super) freezes_objects: bool,
@@ -68,7 +75,6 @@ pub(crate) struct TemplateView<'h> {
     pub(crate) is_generator: bool,
     pub(crate) constructible: bool,
     pub(crate) captures_this: bool,
-    pub(crate) captures_new_target: bool,
     pub(crate) argc: Option<LocalId>,
     pub(crate) uses_this: bool,
     pub(crate) generator_controls: Option<[LocalId; 5]>,
@@ -149,7 +155,6 @@ impl<'h> TemplateView<'h> {
             is_generator: false,
             constructible: false,
             captures_this: false,
-            captures_new_target: false,
             argc: None,
             uses_this: false,
             generator_controls: None,
@@ -275,6 +280,8 @@ pub(crate) struct ModuleIndex<'h> {
     external_uses: Vec<(TemplateId, LocalId)>,
     pub(super) expressions: super::plans::Expressions<'h>,
     pub(crate) views: IdxVec<TemplateId, TemplateView<'h>>,
+    builtin_templates_end: usize,
+    runtime_functions: HashMap<&'h str, TemplateId>,
     pub(super) functions: Vec<Option<TemplateId>>,
     layouts: IdxVec<TemplateId, TemplateLayout>,
     pub(super) events: Vec<((TemplateId, ExprIdx), &'h Expr)>,
@@ -293,11 +300,17 @@ mod build;
 mod scan;
 
 impl<'h> ModuleIndex<'h> {
+    pub(super) fn runtime_template(&self, name: &str) -> perry_wit_diagnostics::Result<TemplateId> {
+        self.runtime_functions.get(name).copied().ok_or_else(|| {
+            perry_wit_diagnostics::Diagnostic::internal(format!("runtime.ts has no {name}"))
+        })
+    }
+
     pub(super) fn builtins(&self) -> impl Iterator<Item = TemplateId> + use<'h> {
         self.views
             .ids()
+            .take(self.builtin_templates_end)
             .skip(TemplateId::INIT.index() + 1)
-            .take(BUILTINS.len())
     }
 
     pub(super) fn builtin(&self, expr: &Expr) -> Option<TemplateId> {
@@ -307,17 +320,27 @@ impl<'h> ModuleIndex<'h> {
         else {
             return None;
         };
-        if !hir_compat::global_receiver(object) {
+        if hir_compat::global_receiver(object) {
+            return self.global_builtin(property);
+        }
+        let class = hir_compat::global_name(object)?;
+        let homes = Home::statics(class);
+        if homes.is_empty() || self.global_builtin(class).is_some() {
             return None;
         }
-        self.global_builtin(property)
+        // A constructor without a boxed value can still supply its frozen static functions.
+        self.builtins().find(|&id| {
+            matches!(self.views[id].kind, TemplateKind::Builtin(builtin)
+                if homes.contains(&builtin.home) && builtin.key.named(property)
+                    && matches!(builtin.action, BoxedBuiltin::Script(_)))
+        })
     }
 
     /// The template of the call without `new` of the global constructor `row`, which
     /// [Self::build] adds after the rows.
     pub(super) fn call_template(&self, row: &Builtin) -> Option<TemplateId> {
         row.call?;
-        (self.views.ids().skip(TemplateId::INIT.index() + 1 + BUILTINS.len())).find(|&id| {
+        (self.views.ids().skip(self.builtin_templates_end)).find(|&id| {
             matches!(self.views[id].kind, TemplateKind::BuiltinCall(call) if call.key == row.key)
         })
     }
@@ -340,8 +363,34 @@ impl<'h> ModuleIndex<'h> {
         while let Some(owner) = self.closure_owner(outer) {
             outer = owner;
         }
-        crate::modules::in_runtime(&self.views[outer].name)
+        crate::modules::runtime_member(&self.views[outer].name).is_some()
     }
+    pub(super) fn parameter_use(&self, template: TemplateId, param: &Param) -> ParameterUse {
+        let view = self.view(template);
+        if matches!(view.kind, TemplateKind::Function | TemplateKind::Closure(_))
+            && !param.is_rest
+            && param.default.is_none()
+            && !view
+                .params
+                .last()
+                .is_some_and(|last| last.arguments_object.is_some())
+            && let Some(local) = self.local_idx(param.id)
+        {
+            let flags = self.locals.rows[local].flags;
+            if flags.implicit_parameter(param)
+                && !flags.contains(LocalFlags::TYPED_USE)
+                && !flags.contains(LocalFlags::CAPTURED)
+            {
+                return if flags.contains(LocalFlags::DYNAMIC_USE) {
+                    ParameterUse::Dynamic
+                } else {
+                    ParameterUse::Unused
+                };
+            }
+        }
+        ParameterUse::Typed
+    }
+
     pub(super) fn promises(&self, template: TemplateId) -> &[(ExprIdx, TemplateId, TemplateId)] {
         &self.promises[self.layouts[template].promises]
     }

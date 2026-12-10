@@ -51,6 +51,45 @@ export function run(): number {
 }
 
 #[test]
+fn optional_instance_checks_preserve_values_and_exceptions() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+class Box { value = 7; }
+class Other { value = 13; }
+function read(value) {
+    if (value instanceof Box) return value.value;
+    if (value instanceof Other) return value.value + 10;
+    return value === null ? -2 : value === undefined ? -1 : -3;
+}
+function classify(values, index: number) { return read(values[index]); }
+export function boxes(index: number) { return classify([new Box(), null, undefined], index); }
+export function others(index: number) { return classify([new Other()], index); }
+export function record(index: number) { return classify([{ value: 19 }], index); }
+function testError(value) { return value instanceof TypeError ? 2 : value instanceof Error ? 1 : 0; }
+export function errors(index: number) { return testError([new RangeError("range")][index]); }
+function fail(): Box { throw new RangeError("operand"); }
+export function throwing() {
+    try { return fail() instanceof Other ? 1 : 0; }
+    catch (error) { return error instanceof RangeError ? 2 : -1; }
+}
+"#,
+        &[
+            ("boxes", &[0.0], 7.0),
+            ("boxes", &[1.0], -2.0),
+            ("boxes", &[2.0], -1.0),
+            ("boxes", &[3.0], -1.0),
+            ("others", &[0.0], 23.0),
+            ("others", &[1.0], -1.0),
+            ("record", &[0.0], -3.0),
+            ("record", &[1.0], -1.0),
+            ("errors", &[0.0], 1.0),
+            ("errors", &[1.0], 0.0),
+            ("throwing", &[], 2.0),
+        ],
+    )
+}
+
+#[test]
 fn constructor_assignment_types_private_fields() -> anyhow::Result<()> {
     assert_numbers(
         "class Counter { #value; constructor(n) { this.#value=n; } next() { this.#value+=1; return this.#value; } }
@@ -67,6 +106,7 @@ class Counter {
     optional?:number;
     uninitialized:number|undefined;
     initialized?:number=9;
+    callback!:()=>number;
     field:number=next();
     arg:number;
     constructor(arg:number=next()) { this.arg=arg; }
@@ -134,10 +174,13 @@ export function constructorOrder() {
     step=0;
     const explicit=new Counter(next());
     if(explicit.field!==2 || explicit.arg!==1 || step!==2)return 1;
-    if(Object.keys(explicit).join(',')!=='optional,uninitialized,initialized,field,arg')return 6;
+    if(Object.keys(explicit).join(',')!=='optional,uninitialized,initialized,callback,field,arg')return 6;
     if(explicit.optional!==undefined || !explicit.assign())return 7;
     if(explicit.uninitialized!==undefined)return 8;
     if(explicit.initialized!==9)return 9;
+    const callbacks:unknown[]=[];
+    callbacks.push(explicit.callback);
+    if(callbacks.length!==1 || callbacks[0]!==undefined)return 15;
     if(!checkOmitted())return 10;
     step=0;
     const omitted=new Counter();
@@ -291,14 +334,15 @@ class Worker {
         return this.offset + n;
     }
 }
+function visit(worker: Worker, n: number): number {
+    try { return worker.read(n); } finally { trace = trace * 10 + 2; }
+}
 export function run(n: number): number {
     trace = 0;
     const worker = new Worker();
     try {
-        const values = [n].map(v => {
-            try { return worker.read(v); } finally { trace = trace * 10 + 2; }
-        });
-        trace = trace * 10 + values[0];
+        const value = n > 2 ? visit(worker, n - 2) : [n].map(v => visit(worker, v))[0];
+        trace = trace * 10 + value;
     } catch (error) {
         if (error.message !== "stop") return -1;
         trace = trace * 10 + 5;
@@ -306,7 +350,12 @@ export function run(n: number): number {
     return trace;
 }
 "#,
-        &[("run", &[1.0], 1236.0), ("run", &[2.0], 1256.0)],
+        &[
+            ("run", &[1.0], 1236.0),
+            ("run", &[2.0], 1256.0),
+            ("run", &[3.0], 1236.0),
+            ("run", &[4.0], 1256.0),
+        ],
     )
 }
 

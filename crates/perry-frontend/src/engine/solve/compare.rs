@@ -48,16 +48,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.types.join(all, resolved)
             });
         let result = self.types.typeof_result(self.ctx, structural);
-        Ok(
-            if s.absent_element
-                .is_some_and(|read| std::ptr::eq(read, operand))
-            {
-                let undefined = self.types.literal(self.ctx, "undefined");
-                self.types.join(result, undefined)
-            } else {
-                result
-            },
-        )
+        Ok(if s.may_read_missing_element(operand) {
+            let undefined = self.types.literal(self.ctx, "undefined");
+            self.types.join(result, undefined)
+        } else {
+            result
+        })
     }
 
     /// `Array.isArray(value)`, `isUint8Array(value)` or `value instanceof class` at `expr` for
@@ -78,6 +74,49 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             None => Ty::BOOLEAN,
         })
+    }
+
+    /// The present alternative of an optional, statically known class with a native prototype.
+    fn optional_native_class(
+        &mut self,
+        inst: InstanceId,
+        ty: Ty,
+    ) -> Option<(Ty, &'h str, Absence)> {
+        let (present, absent) = self.types.strip_nullish(ty);
+        let absent = absent?;
+        let TyKind::ClassInst(id) = self.types.kind(present) else {
+            return None;
+        };
+        let instance = &self.class_insts[id];
+        let info = self.index.class(instance.class);
+        if info.hierarchy || self.reflective_instance(inst, id) {
+            return None;
+        }
+        Some((present, info.declaration.name.as_str(), absent))
+    }
+
+    pub(super) fn narrow_instance_test(
+        &mut self,
+        inst: InstanceId,
+        ty: Ty,
+        guards: impl Iterator<Item = (&'h str, bool)>,
+    ) -> Ty {
+        let mut guards = guards.peekable();
+        if guards.peek().is_none() {
+            return ty;
+        }
+        let Some((present, class, absent)) = self.optional_native_class(inst, ty) else {
+            return ty;
+        };
+        match guards.find(|&(guard, _)| guard == class) {
+            Some((_, true)) => present,
+            Some((_, false)) => match absent {
+                Absence::Null => Ty::NULL,
+                Absence::Undefined => Ty::VOID,
+                Absence::Both => self.types.join(Ty::NULL, Ty::VOID),
+            },
+            None => ty,
+        }
     }
 
     /// `value instanceof C` for the class named `class`: lowering tests a built-in class by its
@@ -143,12 +182,20 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
             return Ok(self.types.boolean_literal(known));
         }
+        let (present, _) = self.types.strip_nullish(value);
+        if self.types.closed_record(present).is_some()
+            || self
+                .optional_native_class(s.inst, value)
+                .is_some_and(|(_, name, _)| name != class)
+        {
+            self.record_site(s.inst, expr, SiteResolution::FoldBool(false));
+            return Ok(self.types.boolean_literal(false));
+        }
         Ok(match self.types.kind(value) {
             TyKind::ClassInst(id) => {
                 let declared = self.index.class(self.class_insts[id].class);
                 self.types.boolean_literal(named(declared))
             }
-            _ if self.types.closed_record(value).is_some() => self.types.boolean_literal(false),
             _ => Ty::BOOLEAN,
         })
     }

@@ -35,6 +35,13 @@ const optional: Array<string | null | undefined> = ["a", null, undefined, "b"];
 console.log("join", words.join("-"), words.join(""), words.join(), nums.join(":"), empty.join(","), optional.join("-"));
 console.log("replace", "a-b-c".replace("-", "_"), "a-b-c".replaceAll("-", "_"), "ab".replaceAll("", "-"));
 console.log("replace-regex", "hello   world\tfoo".replace(/\s+/, " "), "hello   world\tfoo".replace(/\s+/g, " "), "hello   world\tfoo".replaceAll(/\s+/g, "_"));
+try { "a".replaceAll(/a/, "b"); }
+catch (error) { console.log("replaceAll-nonglobal", error instanceof Error && error.name); }
+function captureLayout(pattern: RegExp) {
+  return "a".replace(pattern, (...args) => args.map(value => String(value)).join("|"));
+}
+console.log("replace-captures", captureLayout(/a/), captureLayout(/(a)/));
+
 console.log("replace-patterns", "abc".replace(/b/, "[$&:$`:$':$$]"), "ab".replace(/(?:)/g, "-"), "Hello HELLO hello".replace(/hello/gi, "hi"));
 console.log("split-regex", JSON.stringify("ab".split(/(?:)/)), JSON.stringify("ab".split(/^/)), JSON.stringify("ab".split(/$/)), JSON.stringify("ab".split(/b$/)), JSON.stringify("".split(/$/)));
 console.log("trim-pad", "  hi  ".trimStart(), "  hi  ".trimEnd(), "5".padStart(3, "0"), "5".padEnd(3, "0"), "abc".padStart(6, "xy"), "abc".padEnd(6, "xy"));

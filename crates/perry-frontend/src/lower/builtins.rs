@@ -2,10 +2,6 @@
 //! bytes, text coding and `console`.
 use super::*;
 use crate::engine::boundary::{BoxedBuiltin, Builtin};
-use crate::engine::solve::Runtime;
-use crate::lower::callable::Callback;
-use crate::lower::methods::Call;
-mod regex;
 
 impl<'s> FunctionBuilder<'s, '_> {
     /// `object.method(args)` on built-in values.
@@ -15,7 +11,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         object: &'s Expr,
         method: Option<&str>,
         args: &'s [Expr],
-        byte_offset: Option<u32>,
     ) -> Result<Option<Value>> {
         if let Some(method) = method
             && let Expr::ClassRef(class_name) = object
@@ -40,38 +35,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         let method = method.ok_or_else(|| {
             unsupported!("computed method or element calls are not supported yet")
         })?;
-        if method == "push" {
-            ensure_unsupported!(
-                kind(ctx, receiver)? == Kind::Array,
-                "push requires a dense array receiver"
-            );
-        }
-        if let Some(call) = Call::member(
-            self.shapes.method_receiver(ctx, receiver)?,
-            method,
-            Some(args),
-        )? {
-            return call.lower(self, ctx, receiver, byte_offset);
-        }
         bail_unsupported!(
             "method {method} is not supported on {} yet",
             kind(ctx, receiver)?.label()
         )
-    }
-
-    pub(super) fn builtin_call(
-        &mut self,
-        ctx: &mut Context,
-        object: &'s Expr,
-        method: crate::methods::Method,
-        name: Option<&str>,
-        args: &'s [Expr],
-        byte_offset: Option<u32>,
-    ) -> Result<Option<Value>> {
-        let receiver = self.defined_operand(ctx, object)?;
-        method
-            .bind(name, args)?
-            .lower(self, ctx, receiver, byte_offset)
     }
 
     /// Construct an Error with a supported scalar or reference cause.
@@ -173,6 +140,23 @@ impl<'s> FunctionBuilder<'s, '_> {
             let prototype = self.json_get(ctx, class, "prototype");
             return Ok(self.intrinsic(ctx, Intrinsic::JsonHasPrototype, vec![value, prototype]));
         }
+        if self.is_optional(ctx, value) {
+            let absent = self.is_nullish(ctx, value)?;
+            return self.choose(
+                ctx,
+                absent.get_type(ctx),
+                absent,
+                |b, ctx| Ok(b.boolean(ctx, false)),
+                |b, ctx| {
+                    let value = b.defined(ctx, value)?;
+                    b.instance_of_class(ctx, value, ty)
+                },
+            );
+        }
+        self.instance_of_class(ctx, value, ty)
+    }
+
+    fn instance_of_class(&mut self, ctx: &mut Context, value: Value, ty: &str) -> Result<Value> {
         let classes = &self.shapes.specialization.bodies.classes;
         // A caught value holds what was thrown, such as an instance of a subclass of `Error`,
         // which its dynamic value shows.
@@ -214,6 +198,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 ty,
                 "Map"
                     | "Set"
+                    | "WeakMap"
+                    | "WeakSet"
                     | "Object"
                     | "Function"
                     | "Date"
@@ -229,15 +215,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             bail_unsupported!("instanceof {ty} is not supported yet");
         };
-        // A primitive, `null` or `undefined` is an instance of no error class.
-        if self.is_optional(ctx, value)
-            && matches!(
-                Kind::of(ctx, present_type(ctx, value.get_type(ctx))),
-                Some(Kind::Number | Kind::String | Kind::Boolean | Kind::BigInt)
-            )
-        {
-            return Ok(self.boolean(ctx, false));
-        }
         Ok(match kind(ctx, value)? {
             Kind::Json => {
                 let bits = self.i32(ctx, statuses.0.into());
@@ -324,47 +301,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.after_terminator(ctx);
     }
 
-    /// `new Uint8Array(source)` or `Uint8Array.from(source, map, self)` at `expr`, made as the
-    /// solver's `eval_bytes` recorded: natively from a length, a buffer, a byte view or an array
-    /// of numbers, or by the `runtime.ts` function from the boxed operands.
-    pub(in crate::lower) fn bytes_from(
-        &mut self,
-        ctx: &mut Context,
-        expr: &'s Expr,
-        runtime: Option<Runtime>,
-    ) -> Result<Value> {
-        let (items, map, this) = match expr {
-            Expr::Uint8ArrayNew(Some(source)) => (source.as_ref(), None, None),
-            Expr::Uint8ArrayFrom(source) => crate::hir_compat::bytes_from(source),
-            _ => bail_internal!("a byte view of another expression"),
-        };
-        let Some(function) = runtime else {
-            let numbers = ArrayType::get(ctx, FP64Type::get(ctx).into()).into();
-            let expected = matches!(items, Expr::Array(_, _)).then_some(numbers);
-            let value = self.expression_with(ctx, items, expected)?;
-            let construct = matches!(expr, Expr::Uint8ArrayNew(_));
-            let op = match Kind::of(ctx, value.get_type(ctx)) {
-                Some(Kind::Number) if construct => Intrinsic::BytesNew,
-                Some(Kind::ByteBuffer) if construct => Intrinsic::BytesFromBuffer,
-                Some(Kind::Bytes) => Intrinsic::BytesCopy,
-                Some(Kind::Array) if value.get_type(ctx) == numbers => Intrinsic::BytesFromArray,
-                _ => bail_internal!("a native byte view of a source it cannot copy"),
-            };
-            return Ok(self.intrinsic(ctx, op, vec![value]));
-        };
-        let value = self.dynamic_operand(ctx, items)?;
-        let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
-        let mut operands = vec![value];
-        for operand in [map, this] {
-            operands.push(match operand {
-                Some(operand) => self.dynamic_operand(ctx, operand)?,
-                None => absent,
-            });
-        }
-        let bytes = self.runtime_call(ctx, function, &operands)?;
-        bytes.ok_or_else(|| internal!("a byte view without `runtime.ts` function {function:?}"))
-    }
-
     /// `new TextDecoder(label?, { fatal?, ignoreBOM? })`, UTF-8 only.
     pub(super) fn text_decoder(
         &mut self,
@@ -390,31 +326,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.intrinsic_void(ctx, Intrinsic::DecoderValidateLabel, vec![label]);
         }
         Ok(self.intrinsic(ctx, Intrinsic::DecoderNew, vec![fatal, ignore_bom]))
-    }
-
-    pub(super) fn decode(
-        &mut self,
-        ctx: &mut Context,
-        decoder: Value,
-        input: Option<&'s Expr>,
-        options: Option<&'s Expr>,
-    ) -> Result<Value> {
-        let bytes = match input {
-            None | Some(Expr::Undefined) => {
-                let zero = self.number(ctx, 0.0);
-                self.intrinsic(ctx, Intrinsic::BytesNew, vec![zero])
-            }
-            Some(input) => self.typed_operand(ctx, input, Kind::Bytes, "a Uint8Array")?,
-        };
-        let mut stream = self.boolean(ctx, false);
-        for (name, value) in self.init_fields(options)? {
-            ensure_unsupported!(
-                name == "stream",
-                "unsupported TextDecoder.decode option {name}"
-            );
-            stream = self.condition(ctx, value)?;
-        }
-        Ok(self.intrinsic(ctx, Intrinsic::TextDecode, vec![decoder, bytes, stream]))
     }
 
     /// `console.log(a, b, …)`: the arguments' strings joined by spaces.
@@ -451,13 +362,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         let array = packed.get_type(ctx);
         let first = self.packed_argument(ctx, packed, 0.0)?;
         let builtin = row.action;
-        // An iterator of `subkind` over `source` that inherits from the built-in prototype `name`.
-        let iterator = |b: &mut Self, ctx: &mut Context, source, name: &str, subkind: u32| {
-            let name = b.string(ctx, name);
-            let proto = b.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
-            let subkind = b.i32(ctx, u64::from(subkind));
-            b.intrinsic(ctx, Intrinsic::JsonIterNew, vec![source, subkind, proto])
-        };
         Ok(match builtin {
             BoxedBuiltin::Throws(message) => {
                 self.raise_error(ctx, ErrorKind::TypeError, message);
@@ -465,32 +369,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             BoxedBuiltin::Data(_) => bail_internal!("a built-in data property is no function"),
             BoxedBuiltin::Script(name) => bail_internal!("`{name}` of builtins.ts is a guest arm"),
-            BoxedBuiltin::ArrayIterator(subkind) => {
-                let receiver = self.defined(ctx, receiver)?;
-                let obj = self.intrinsic(ctx, Intrinsic::JsonToObject, vec![receiver]);
-                iterator(self, ctx, obj, "%ArrayIterator%", subkind)
-            }
-            BoxedBuiltin::BytesIterator(subkind) => {
-                let _ = self.fit(ctx, receiver, BytesType::get(ctx).into())?;
-                iterator(self, ctx, receiver, "%ArrayIterator%", subkind)
-            }
             BoxedBuiltin::StringIterator => {
                 let receiver = self.defined(ctx, receiver)?;
                 let text = self.display(ctx, receiver)?;
                 let text = self.box_json(ctx, text)?;
-                iterator(self, ctx, text, "%StringIterator%", 3)
-            }
-            BoxedBuiltin::CollectionIterator => {
-                iterator(self, ctx, receiver, "%CollectionIterator%", 4)
-            }
-            BoxedBuiltin::MapArray => {
-                let this = self.packed_argument(ctx, packed, 1.0)?;
-                self.transform_values(
-                    ctx,
-                    receiver,
-                    Callback::Dynamic(first, Some(this)),
-                    super::array_methods::Transform::Map,
-                )?
+                let subkind = self.i32(ctx, 3);
+                self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![text, subkind])
             }
             BoxedBuiltin::Resume(mode) => {
                 let table = self.weak_table(ctx, "generator_records")?;

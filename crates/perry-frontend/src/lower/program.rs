@@ -275,7 +275,7 @@ pub(crate) fn build_module<'r>(
                 .instances
                 .storage(BodyOwner::Function(function.id), param.id)
             {
-                Some(Storage::ErasedFunction(_)) => continue,
+                Some(Storage::UnusedArgument | Storage::ErasedFunction(_)) => continue,
                 Some(Storage::Value(ty) | Storage::Boxed { ty, .. }) => ty,
                 _ => bail_internal!("missing parameter layout for {display_name}"),
             };
@@ -372,7 +372,7 @@ pub(crate) fn build_module<'r>(
         })?;
         let body = if let Some(class) = class {
             Body::Constructor(class, function)
-        } else if function.inline.is_some()
+        } else if function.inline
             || (function.environment.is_none()
                 && declaration
                     .captures

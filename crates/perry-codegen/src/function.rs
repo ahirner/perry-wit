@@ -186,8 +186,10 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
                 }
                 self.safe_point(ctx, op);
                 let terminator = next.is_none();
-                if terminator {
-                    // Leave the block with no stale root slot; its operands die here.
+                if terminator
+                    && (self.frame.is_some() || !Operation::is_op::<perry_mir::ReturnOp>(op, ctx))
+                {
+                    // A synchronous return pops the whole frame before another collection.
                     self.root_frame.retire(index);
                     self.zero_stale_roots(ctx);
                 }

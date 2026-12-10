@@ -4,7 +4,7 @@
 //! definitions of the values live there, so a new value takes the lowest slot no live value
 //! holds. A reference is stored where it is defined. Its slot turns stale where the reference
 //! dies: after its last use in a block, or on an edge into a block where it is not live. A stale
-//! slot is zeroed at the next safe point of its block, or before the block's terminator, unless
+//! slot is zeroed at the next safe point of its block, or as control leaves for another block, unless
 //! a later definition takes it over first; so at a safe point every slot is zero or holds a
 //! reference defined on the path taken and still live. Two values live at one point never share
 //! a slot, so zeroing a stale slot never drops a live reference.
@@ -24,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 pub(crate) struct RootFrame {
     slots: HashMap<Value, u32>,
     size: u32,
-    /// Slots that may hold a dead reference at the lowering position, in ascending order.
+    /// Stale slots, in descending order so that stores consume the lowest slots first.
     stale: Vec<u32>,
     /// Rooted last uses in the current block, with the next operation at the end.
     last_uses: Vec<(usize, u32)>,
@@ -128,7 +128,7 @@ impl RootFrame {
     }
 
     fn mark_stale(&mut self, slot: u32) {
-        if let Err(position) = self.stale.binary_search(&slot) {
+        if let Err(position) = self.stale.binary_search_by(|prior| slot.cmp(prior)) {
             self.stale.insert(position, slot);
         }
     }
@@ -181,8 +181,10 @@ impl RootFrame {
         }
     }
 
-    /// At a safe point or before a terminator: the stale slots to zero.
-    pub(crate) fn flush(&mut self) -> Vec<u32> {
-        std::mem::take(&mut self.stale)
+    /// The next slot to clear and whether the same store can clear its neighbor.
+    pub(crate) fn next_clear(&mut self) -> Option<(u32, bool)> {
+        let slot = self.stale.pop()?;
+        let paired = self.stale.pop_if(|next| *next == slot + 1).is_some();
+        Some((slot, paired))
     }
 }

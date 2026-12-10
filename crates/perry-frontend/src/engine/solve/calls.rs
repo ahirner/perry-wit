@@ -1,4 +1,4 @@
-//! Call, method and constructor resolution.
+//! Call resolution and argument binding.
 use super::*;
 use crate::engine::boundary::{BoxedBuiltin, Builtin};
 use crate::engine::types::WitView;
@@ -23,6 +23,73 @@ impl CallOrigin<'_> {
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn eval_args(&mut self, s: &mut EvalState<'h>, args: &'h [Expr]) -> Result<Vec<Ty>> {
         args.iter().map(|a| self.eval_expr(s, a)).collect()
+    }
+
+    /// The fields of private native collection storage retain their declared types.
+    fn collection_intrinsic(
+        &mut self,
+        inst: InstanceId,
+        op: perry_mir::Intrinsic,
+        args: &'h [Expr],
+        types: &[Ty],
+    ) -> Option<Ty> {
+        use crate::collections::Yield;
+        use perry_mir::Intrinsic::{
+            CollectionSlot, NewCollectionEntry, RetireCollectionEntry, SetCollectionSlot,
+        };
+        if !matches!(
+            op,
+            CollectionSlot | SetCollectionSlot | NewCollectionEntry | RetireCollectionEntry
+        ) {
+            return None;
+        }
+        let receiver = self.types.strip_nullish(types[0]).0;
+        let slot = hir_compat::collection_slot(op, args);
+        match self.types.kind(receiver) {
+            TyKind::Bottom => Some(Ty::BOTTOM),
+            TyKind::Tuple(_) if op == RetireCollectionEntry => Some(Ty::VOID),
+            TyKind::Tuple(fields) => {
+                let field = *self.types.ty_slice(fields).get(slot?)?;
+                if op == SetCollectionSlot {
+                    self.record_coercion(inst, &args[2], types[2], field);
+                    Some(Ty::VOID)
+                } else {
+                    Some(field)
+                }
+            }
+            TyKind::Generic {
+                base,
+                args: parameters,
+            } => {
+                let kind = crate::source::CollectionKind::from_type_name(base.get(self.ctx))?;
+                let entry = kind.entry(self.types.ty_slice(parameters))?;
+                if op == SetCollectionSlot {
+                    return Some(Ty::VOID);
+                }
+                if op == CollectionSlot && slot? != 0 {
+                    return Some(Ty::NUMBER);
+                }
+                let row = match entry {
+                    Yield::Item(key) => self.types.tuple(&[key, Ty::BOOLEAN, Ty::NUMBER]),
+                    Yield::Pair(key, value) => {
+                        self.types.tuple(&[key, value, Ty::BOOLEAN, Ty::NUMBER])
+                    }
+                };
+                if op == NewCollectionEntry {
+                    let [key, _] = entry.key_value();
+                    self.record_coercion(inst, &args[1], types[1], key);
+                    if let Yield::Pair(_, value) = entry {
+                        self.record_coercion(inst, &args[2], types[2], value);
+                    }
+                    Some(row)
+                } else if op == CollectionSlot {
+                    Some(self.types.array(row))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
     }
 
     pub(super) fn eval_type_args(&mut self, inst_id: InstanceId, type_args: &[HirType]) -> Vec<Ty> {
@@ -91,299 +158,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             })
     }
 
-    /// The `builtins.ts` function of the member `key` of a value of type `receiver`, called
-    /// with arguments of types `inputs`: the row of the nearest built-in prototype that holds
-    /// one. A method the registry still has a row for keeps it, and so does a `String` method
-    /// with a regex or function argument.
-    pub(super) fn member_function(
-        &self,
-        receiver: Ty,
-        key: BuiltinKey,
-        inputs: &[Ty],
-    ) -> Result<Option<TemplateId>> {
-        let homes = match self.types.kind(receiver) {
-            TyKind::String | TyKind::Literal(_) => &[Home::StringPrototype],
-            TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 | TyKind::Integer(_) => {
-                &[Home::NumberPrototype]
-            }
-            TyKind::BigInt => &[Home::BigIntPrototype],
-            kind => kind
-                .nominal()
-                .map_or(&[][..], |(name, _)| Home::prototype(name.get(self.ctx))),
-        };
-        let pattern = || {
-            inputs.iter().any(|&ty| {
-                self.types.has_func(ty)
-                    || (self.types.alternatives(&ty).iter())
-                        .any(|&a| matches!(self.types.kind(a), TyKind::Regex(_)))
-            })
-        };
-        let registry = builtins::receiver_of(self.ctx, self.decls, self.types, receiver)
-            .and_then(|family| crate::methods::Method::lookup(family, key.name()));
-        if registry.is_some() && (homes != [Home::StringPrototype] || pattern()) {
-            return Ok(None);
-        }
-        (crate::engine::boundary::script_member(homes, key))
-            .map(|function| self.runtime_template(function))
-            .transpose()
-    }
-
-    /// A call of the `builtins.ts` function `template`, as a method of a value of type
-    /// `receiver` if any, specialized to the receiver and argument types as a source call is.
-    pub(super) fn member_call(
-        &mut self,
-        inst_id: InstanceId,
-        call: SourceCall<'h>,
-        template: TemplateId,
-        receiver: Option<Ty>,
-        mut inputs: Vec<Ty>,
-    ) -> Result<Ty> {
-        if inputs.contains(&Ty::BOTTOM) {
-            return Ok(Ty::BOTTOM);
-        }
-        let view = self.index.view(template);
-        let given = view.accepted_inputs(&inputs).len();
-        inputs.truncate(given);
-        inputs.resize(given.max(view.fixed_params()), Ty::VOID);
-        let target = self.request_instance(
-            InstanceReq::new(template, &inputs, Some(inst_id))
-                .given(given)
-                .receiver(receiver.map(|ty| Receiver::Object(self.types.widened(ty))))
-                .at(call.offset),
-        )?;
-        let call_target = FunctionTarget::Direct(target).call(receiver.is_some());
-        self.record_site(inst_id, call.site, SiteResolution::Call(call_target));
-        let return_loc = self.instances[target].return_loc;
-        Ok(self.read_loc(return_loc, inst_id))
-    }
-
-    pub(super) fn class_call(
-        &mut self,
-        inst_id: InstanceId,
-        call: SourceCall<'h>,
-        template: TemplateId,
-        receiver: Option<ClassInstId>,
-        inputs: &[Ty],
-    ) -> Result<Ty> {
-        if inputs.contains(&Ty::BOTTOM) {
-            return Ok(Ty::BOTTOM);
-        }
-        let view = self.index.view(template);
-        self.check_callback_params(inst_id, view, inputs, call.offset)?;
-        let explicit = self.eval_type_args(inst_id, call.type_args);
-        let target = self.request_instance(
-            InstanceReq::new(template, view.accepted_inputs(inputs), Some(inst_id))
-                .receiver(receiver.map(Receiver::Class))
-                .type_args(&explicit)
-                .at(call.offset),
-        )?;
-        let call_target = FunctionTarget::Direct(target).call(receiver.is_some());
-        self.record_site(inst_id, call.site, SiteResolution::Call(call_target));
-        let return_loc = self.instances[target].return_loc;
-        Ok(self.read_loc(return_loc, inst_id))
-    }
-
-    pub(super) fn resolve_class_inst(
-        &mut self,
-        inst_id: InstanceId,
-        stripped: Ty,
-        byte_offset: u32,
-    ) -> Result<Option<ClassInstId>> {
-        match self.types.kind(stripped) {
-            TyKind::ClassInst(id) => Ok(Some(id)),
-            TyKind::Named(id) => self
-                .decls
-                .symbol(id)
-                .and_then(|s| s.class_id())
-                .map(|cid| self.request_class_inst(cid, &[], byte_offset, Some(inst_id)))
-                .transpose(),
-            _ => Ok(None),
-        }
-    }
-
-    pub(super) fn eval_new(
-        &mut self,
-        s: &mut EvalState<'h>,
-        expr: &'h Expr,
-        class_name: &str,
-        args: &'h [Expr],
-        type_args: &'h [HirType],
-        byte_offset: u32,
-    ) -> Result<Ty> {
-        if let Some(fields) = self.index.expressions.literal(expr) {
-            return self.eval_object_fields(
-                s,
-                fields.iter().zip(args).map(|(f, a)| (f.name.as_str(), a)),
-            );
-        }
-        let class = self
-            .index
-            .expressions
-            .symbol(self.decls, expr)
-            .and_then(|s| s.class_id());
-        if class_name == "Promise" && class.is_none() {
-            return self.eval_new_promise(s, expr, args, type_args, byte_offset);
-        }
-        let arg_tys = self.eval_args(s, args)?;
-        if let Some(cid) = class {
-            if arg_tys.contains(&Ty::BOTTOM) {
-                return Ok(Ty::BOTTOM);
-            }
-            let explicit = self.eval_type_args(s.inst, type_args);
-            let class_inst =
-                self.construct_class(cid, &arg_tys, explicit, byte_offset, Some(s.inst))?;
-            for &ty in &arg_tys {
-                self.mark_escaping_env(ty);
-            }
-            self.record_site(s.inst, expr, SiteResolution::ClassNew(class_inst));
-            if self.class_insts[class_inst].prototype.is_some() {
-                self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
-            }
-            return Ok(self.instance_type(s.inst, class_inst));
-        }
-        if class_name == "Array" {
-            let array = self.alloc_expr_cell(s.inst, expr, CellKind::Array)?;
-            if let [element] = self.eval_type_args(s.inst, type_args).as_slice() {
-                self.push_into_cells(array, &[*element]);
-            }
-            if !matches!(arg_tys.as_slice(), [ty] if matches!(self.types.widened(*ty), Ty::NUMBER | Ty::INT32))
-            {
-                self.push_values(s.inst, array, args, &arg_tys);
-            }
-            return Ok(array);
-        }
-        if matches!(class_name, "ArrayBuffer" | "DataView" | "Uint8Array") {
-            if arg_tys.iter().any(|&ty| self.may_invoke_to_primitive(ty)) {
-                self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
-            }
-            if class_name == "Uint8Array"
-                && let Some(&source) = arg_tys.first()
-                && !self.native_bytes(source, true)
-            {
-                self.demand_runtime(s.inst, Runtime::Bytes)?;
-            }
-        }
-        if class_name == "Response"
-            && let Some(&init_ty) = arg_tys.get(1)
-        {
-            self.demand_response_init_hooks(s.inst, init_ty)?;
-        }
-        if let Some((op, _)) = builtins::hir_intrinsic(expr, true) {
-            for (i, (arg, &ty)) in args.iter().zip(&arg_tys).enumerate() {
-                if op.takes_json(i) {
-                    self.record_coercion(s.inst, arg, ty, Ty::DYNAMIC);
-                }
-            }
-        } else {
-            self.check_host_arguments(s, class_name, &arg_tys, byte_offset)?;
-        }
-        Ok(if class_name == "SuppressedError" {
-            self.types.named(self.ctx, "Error")
-        } else {
-            self.types.named(self.ctx, class_name)
-        })
-    }
-
-    pub(super) fn construct_class(
-        &mut self,
-        cid: ClassId,
-        arg_tys: &[Ty],
-        explicit: Vec<Ty>,
-        byte_offset: u32,
-        caller: Option<InstanceId>,
-    ) -> Result<ClassInstId> {
-        let count = self.index.class(cid).declaration.type_params.len();
-        let class_args = if self.index.class(cid).hierarchy {
-            vec![
-                Ty::DYNAMIC;
-                self.index
-                    .class(cid)
-                    .ctor
-                    .map_or(0, |id| self.index.view(id).params.len())
-            ]
-        } else if !explicit.is_empty() {
-            explicit
-        } else if count != 0 {
-            let mut bindings = vec![Ty::OPEN; count];
-            if let Some(ctor_tid) = self.index.class(cid).ctor {
-                let ctor_view = self.index.view(ctor_tid);
-                self.unify_params(
-                    ctor_view.params,
-                    arg_tys,
-                    GenericOwner::Class(cid),
-                    &mut bindings,
-                    caller,
-                )?;
-            }
-            bindings
-        } else if self.index.class(cid).implicit_params {
-            arg_tys.to_vec()
-        } else {
-            Vec::new()
-        };
-        let instance = self.request_class_inst(cid, &class_args, byte_offset, caller)?;
-        if self.class_insts[instance].prototype.is_none()
-            && let Some(reader) = caller
-            && let Some(tid) = self.index.class(cid).identity_template()
-            && self.is_dynamic(tid, reader)
-        {
-            self.class_insts[instance].prototype = Some(self.boxed_dispatcher(byte_offset));
-            self.class_arm(instance)?;
-            if let Some(arm) = self.class_insts[instance].boxed {
-                self.boxed[arm].receiver = true;
-            }
-            let class = self.index.class(cid);
-            for &(name, kind, template) in &class.members {
-                if kind != MemberKind::Method || matches!(name, "toJSON" | "toString" | "valueOf") {
-                    self.boxed_arm(template.uncaptured(), reader)?;
-                }
-            }
-            // The constructor object holds the static fields, which any dynamic write can set.
-            for &loc in &class.static_fields {
-                self.write_loc(loc, Ty::DYNAMIC);
-            }
-            if let Some(parent) = class.parent {
-                if self.index.ancestry(parent).any(|base| base == cid) {
-                    return Err(Diagnostic::unsupported("cyclic class heritage"));
-                }
-                self.class_insts[instance].parent =
-                    Some(self.construct_class(parent, &[], Vec::new(), byte_offset, caller)?);
-            }
-        }
-        Ok(instance)
-    }
-
-    pub(super) fn class_arm(&mut self, class: ClassInstId) -> Result<()> {
-        let ci = &mut self.class_insts[class];
-        if ci.boxed.is_none() {
-            let target = ci
-                .ctor_inst
-                .or(ci.initializer)
-                .ok_or_else(|| perry_wit_diagnostics::internal!("missing class factory"))?;
-            let arm = self.boxed.push(DispatchArm {
-                next: None,
-                target,
-                identity: self.instances[target].identity(),
-                receiver: ci.prototype.is_some(),
-            });
-            ci.boxed = Some(arm);
-        }
-        Ok(())
-    }
-
-    pub(super) fn instance_type(&mut self, reader: InstanceId, class: ClassInstId) -> Ty {
-        if self
-            .index
-            .class(self.class_insts[class].class)
-            .identity_template()
-            .is_some_and(|id| self.is_dynamic(id, reader))
-        {
-            Ty::DYNAMIC
-        } else {
-            self.types.class_inst(class)
-        }
-    }
-
     pub(super) fn eval_call(&mut self, s: &mut EvalState<'h>, call: SourceCall<'h>) -> Result<Ty> {
         let SourceCall {
             site: expr,
@@ -394,11 +168,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         let callee = match callee {
             crate::source::Callee::Value(callee) => callee,
             crate::source::Callee::Builtin(function) => {
-                let Some((arg_tys, _)) = self.reachable_call_inputs(s, call)? else {
+                let Some((arg_tys, _)) = self.reachable_call_inputs(s, call, None)? else {
                     return Ok(Ty::NEVER);
                 };
-                let template = self.runtime_template(function)?;
-                return self.member_call(s.inst, call, template, None, arg_tys);
+                let template = self.index.runtime_template(function)?;
+                return self.member_call(s.inst, call.site, template, None, arg_tys);
             }
             crate::source::Callee::Static { method, .. } => {
                 let arg_tys = self.call_argument_types(s, call.args)?;
@@ -501,6 +275,91 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
             }
             let arg_tys = self.eval_args(s, args)?;
+            match hir_compat::runtime_call(callee, args) {
+                Some(hir_compat::RuntimeCall::AppendArraySlot(_, value)) => {
+                    self.push_argument(s.inst, arg_tys[0], value, arg_tys[1], false)?;
+                    return Ok(Ty::VOID);
+                }
+                Some(hir_compat::RuntimeCall::MatchingArrays) => {
+                    let Some(matches) = self.matching_array_layouts(s.inst, &arg_tys) else {
+                        return Ok(Ty::BOTTOM);
+                    };
+                    self.record_site(s.inst, expr, SiteResolution::FoldBool(matches));
+                    return Ok(self.types.boolean_literal(matches));
+                }
+                Some(hir_compat::RuntimeCall::CopyArraySlots(_, _)) => {
+                    return Ok(self.resolve_cell_read(s.inst, arg_tys[0]));
+                }
+                _ => {}
+            }
+            if let Some(hir_compat::RuntimeCall::CaptureFree) =
+                hir_compat::runtime_call(callee, args)
+            {
+                let known = matches!(self.types.kind(arg_tys[0]), TyKind::Regex(shape) if matches!(shape.captures, Some((0, _))));
+                self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
+                return Ok(self.types.boolean_literal(known));
+            }
+            if let Some(hir_compat::RuntimeCall::RepresentedAs) =
+                hir_compat::runtime_call(callee, args)
+            {
+                let &[ty] = arg_tys.as_slice() else {
+                    return Err(Diagnostic::internal("representedAs takes one value"));
+                };
+                let actual = self.resolve_cell_read(s.inst, ty);
+                let types = self.eval_type_args(s.inst, call.type_args);
+                let &[expected] = types.as_slice() else {
+                    return Err(Diagnostic::internal(
+                        "representedAs requires a type argument",
+                    ));
+                };
+                let known = actual == expected;
+                self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
+                return Ok(self.types.boolean_literal(known));
+            }
+            if let Some(hir_compat::RuntimeCall::MapStorage(_)) =
+                hir_compat::runtime_call(callee, args)
+            {
+                let storage = self.resolve_cell_read(s.inst, arg_tys[0]);
+                let row =
+                    builtins::iterated_element(self.ctx, self.types, storage).unwrap_or(Ty::BOTTOM);
+                // A classifier that never returns needs a concrete representation for the empty Map.
+                let row = if row == Ty::NEVER {
+                    let values = self.types.array(Ty::DYNAMIC);
+                    let row = self
+                        .types
+                        .tuple(&[Ty::DYNAMIC, values, Ty::BOOLEAN, Ty::NUMBER]);
+                    let array = self.types.array(row);
+                    self.constrain_array_element(arg_tys[0], array);
+                    row
+                } else {
+                    row
+                };
+                let TyKind::Tuple(fields) = self.types.kind(row) else {
+                    return Ok(Ty::BOTTOM);
+                };
+                let &[key, value, _, _] = self.types.ty_slice(fields) else {
+                    return Err(Diagnostic::internal("invalid Map storage row"));
+                };
+                let name = shapes::TypeName::new(self.ctx, "Map".into());
+                return Ok(self.types.generic(name, &[key, value]));
+            }
+            if let Some(hir_compat::RuntimeCall::Iterator(_, method, array)) =
+                hir_compat::runtime_call(callee, args)
+            {
+                let source = self.resolve_cell_read(s.inst, arg_tys[0]);
+                if let Some(view) = builtins::iterator_view(self.ctx, self.types, source, method) {
+                    return Ok(view);
+                }
+                if array {
+                    self.read_home(s.inst, Home::ArrayIteratorPrototype);
+                } else {
+                    self.read_home(s.inst, Home::MapIteratorPrototype);
+                    self.read_home(s.inst, Home::SetIteratorPrototype);
+                }
+                self.record_home_read(s.inst, BuiltinRead::Exact, Home::IteratorPrototype);
+                self.record_coercion(s.inst, &args[0], source, Ty::DYNAMIC);
+                return Ok(Ty::DYNAMIC);
+            }
             if let Some(hir_compat::RuntimeCall::Is(class)) = hir_compat::runtime_call(callee, args)
             {
                 // Whether the instance's types prove the value an instance of the class.
@@ -513,7 +372,26 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(hir_compat::RuntimeCall::Intrinsic(op, _)) =
                 hir_compat::runtime_call(callee, args)
             {
-                return self.eval_bridged_intrinsic(s, op, args, &arg_tys);
+                if let Some(result) = self.collection_intrinsic(s.inst, op, args, &arg_tys) {
+                    return Ok(result);
+                }
+                if op == perry_mir::Intrinsic::JsonHasBrand
+                    && let [_, Expr::String(class)] = args
+                    && let Some(known) = self.types.instance_test(self.ctx, arg_tys[0], class)
+                {
+                    self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
+                    return Ok(self.types.boolean_literal(known));
+                }
+                let result = self.eval_bridged_intrinsic(s, op, args, &arg_tys)?;
+                if matches!(
+                    op,
+                    perry_mir::Intrinsic::JsonKeys
+                        | perry_mir::Intrinsic::JsonNames
+                        | perry_mir::Intrinsic::JsonSymbols
+                ) {
+                    return self.fresh_array(s.inst, expr, result);
+                }
+                return Ok(result);
             }
             if let Some(hir_compat::RuntimeCall::Delegate(_, op)) =
                 hir_compat::runtime_call(callee, args)
@@ -533,7 +411,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         .first()
                         .is_some_and(|&ty| self.may_invoke_to_primitive(ty))
                 {
-                    self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                    self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
                 }
                 if matches!(op, Data | Accessor | Prototype) {
                     for &ty in arg_tys.iter().skip(1) {
@@ -628,26 +506,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Err(self.annotate_expr_error(s, Diagnostic::unsupported("computed method or element calls on WIT resources require a declared member"), offset));
                 }
                 if matches!(index, Expr::WellKnownSymbol("iterator"))
-                    && let Some(family) =
-                        builtins::receiver_of(self.ctx, self.decls, self.types, receiver)
-                    && let Some(method) = (match family {
-                        crate::methods::Receiver::Value(crate::methods::Kind::Array)
-                        | crate::methods::Receiver::Collection(
-                            crate::source::CollectionKind::Set,
-                        ) => Some(crate::methods::Method::CollectionValues),
-                        crate::methods::Receiver::Collection(
-                            crate::source::CollectionKind::Map,
-                        ) => Some(crate::methods::Method::CollectionEntries),
-                        _ => None,
-                    })
+                    && let Some(template) =
+                        self.member_function(receiver, BuiltinKey::Symbol("iterator"))?
                 {
-                    self.call_argument_types(s, call.args)?;
-                    self.record_site(s.inst, expr, SiteResolution::Builtin(method));
-                    return Ok(self.method_result(
-                        s.inst,
-                        method.result_rule(),
-                        MethodResultArgs::receiver_only(receiver),
-                    ));
+                    let inputs = self.call_argument_types(s, call.args)?;
+                    return self.member_call(s.inst, call.site, template, Some(receiver), inputs);
                 }
                 if self.index.expressions.is_dispose_key(index)
                     && let Some(class) = self.resolve_class_inst(s.inst, receiver, offset)?
@@ -670,7 +533,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             _ => (self.eval_expr(s, callee)?, None),
         };
-        let Some((arg_tys, spread)) = self.reachable_call_inputs(s, call)? else {
+        let Some((arg_tys, spread)) = self.reachable_call_inputs(s, call, None)? else {
             return Ok(Ty::NEVER);
         };
         self.eval_callable(s, call, callee_ty, receiver, &arg_tys, spread)
@@ -773,7 +636,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             })
             | TemplateKind::BuiltinCall(Builtin {
                 call: Some(name), ..
-            }) => (self.runtime_template(name)?, Invocation::Builtin),
+            }) => (self.index.runtime_template(name)?, Invocation::Builtin),
             _ => (identity.template, Invocation::Boxed),
         };
         let function = self.index.view(template);
@@ -818,7 +681,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             TemplateKind::Builtin(_) | TemplateKind::BuiltinCall(_)
         ) && !self.index.in_runtime(identity.template);
         if guest || self.places_dynamic {
-            self.mark_guest_hooks();
+            self.facts
+                .observe_dynamic_source(DynamicSource::CallableProperty);
         }
         Ok(index)
     }
@@ -851,20 +715,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         let (target, result) = if matches!(callee, Ty::NEVER | Ty::NULL | Ty::VOID) {
             (CallTarget::ThrowTypeError, Ty::NEVER)
         } else if let Some(identities) = self.types.func_dispatch_members(callee, true) {
-            let (helper, receiver, result) = self.callback_dispatcher(
-                s,
-                callee,
-                &identities,
-                inputs,
-                callbacks::DispatchSite::Call(receiver, invocation),
-            )?;
+            let (helper, receiver, result) =
+                self.callback_dispatcher(s, callee, &identities, inputs, receiver, invocation)?;
             (FunctionTarget::Dispatcher(helper).call(receiver), result)
         } else if let TyKind::Func(identity) = self.types.kind(callee) {
-            for &input in inputs {
-                self.invalidate_conservative_cell(input);
+            if !self.index.in_runtime(identity.template) {
+                for &input in inputs {
+                    self.invalidate_conservative_cell(input);
+                }
             }
-            let (arm, result, _) =
-                self.select_call_arm(s, identity, receiver, inputs, invocation)?;
+            let (arm, result) = self.select_call_arm(s, identity, receiver, inputs, invocation)?;
             let function = if self.is_escaping_env(identity.template, s.inst) {
                 FunctionTarget::Closure(arm.target)
             } else {
@@ -924,7 +784,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<(Vec<Ty>, Option<usize>)> {
         let mut inputs = (Vec::new(), None);
         for (expr, spread) in args {
-            self.push_input(s, &mut inputs, expr, spread)?;
+            self.push_input(s, &mut inputs, expr, spread, None)?;
         }
         Ok(inputs)
     }
@@ -933,10 +793,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         s: &mut EvalState<'h>,
         call: SourceCall<'h>,
+        rest_element: Option<Ty>,
     ) -> Result<Option<(Vec<Ty>, Option<usize>)>> {
         let mut inputs = (Vec::new(), None);
         for (index, (expr, spread)) in call.args.enumerate() {
-            if self.push_input(s, &mut inputs, expr, spread)? == Ty::NEVER {
+            if self.push_input(s, &mut inputs, expr, spread, rest_element)? == Ty::NEVER {
                 self.record_site(s.inst, call.site, SiteResolution::DivergingArgument(index));
                 return Ok(None);
             }
@@ -948,14 +809,30 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn push_input(
         &mut self,
         s: &mut EvalState<'h>,
-        (expanded, first_spread): &mut (Vec<Ty>, Option<usize>),
+        inputs: &mut (Vec<Ty>, Option<usize>),
         expr: &'h Expr,
         spread: bool,
+        rest_element: Option<Ty>,
     ) -> Result<Ty> {
+        if spread && let Expr::Array(items, _) = expr {
+            let start = inputs.0.len();
+            for item in items {
+                if self.push_input(s, inputs, item, false, rest_element)? == Ty::NEVER {
+                    return Ok(Ty::NEVER);
+                }
+            }
+            return Ok(self.types.tuple(&inputs.0[start..]));
+        }
         let ty = match self.literal_type(expr) {
             Some(literal) => literal,
             None => self.eval_expr(s, expr)?,
         };
+        let ty = if !spread && s.may_read_missing_element(expr) {
+            self.types.with_absences(ty, Absence::Undefined)
+        } else {
+            ty
+        };
+        let (expanded, first_spread) = inputs;
         if spread && ty != Ty::BOTTOM {
             let (present, _) = self.types.strip_nullish(ty);
             let present = self.resolve_cell_read(s.inst, present);
@@ -963,10 +840,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                 TyKind::Tuple(span) => expanded.extend_from_slice(self.types.ty_slice(span)),
                 _ => {
                     first_spread.get_or_insert(expanded.len());
-                    expanded.push(
-                        self.iterated_element_of(s.inst, present)?
-                            .unwrap_or(Ty::OPEN),
-                    );
+                    let element = self
+                        .iterated_element_of(s.inst, present)?
+                        .unwrap_or(Ty::OPEN);
+                    let element = if rest_element.is_none_or(|ty| self.types.may_be_undefined(ty)) {
+                        self.element_read(s.inst, present, element)
+                    } else {
+                        element
+                    };
+                    expanded.push(element);
                 }
             }
         } else {

@@ -372,10 +372,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn regex_annotation(&self, ty: Ty) -> bool {
-        matches!(
-            builtins::receiver_of(self.ctx, self.decls, self.types, ty),
-            Some(crate::methods::Receiver::Value(crate::methods::Kind::Regex))
-        )
+        matches!(self.types.kind(ty), TyKind::Regex(_))
+            || self.types.kind(ty).nominal().is_some_and(|(name, _)| {
+                self.decls.unshadowed(name) && name.get(self.ctx) == "RegExp"
+            })
     }
 
     fn specialized_argument(&self, ty: Ty, declared: Option<Ty>) -> bool {
@@ -418,6 +418,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    /// The runtime accepts a boxed operand when the source has no concrete native layout.
+    /// The source expression is still checked when it is lowered at the call site.
+    fn runtime_argument(&mut self, ty: Ty) -> Ty {
+        if ty != Ty::BOTTOM && self.types.is_open(ty) {
+            self.make_dynamic(ty);
+            Ty::DYNAMIC
+        } else {
+            ty
+        }
+    }
+
     pub(super) fn request_instance(&mut self, req: InstanceReq<'_>) -> Result<InstanceId> {
         let InstanceReq {
             witness,
@@ -432,10 +443,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             given,
         } = req;
         let view = self.index.view(template);
+        let runtime = self.index.in_runtime(template);
         let receiver = if view.captures_this {
             capture_owner.receiver(&self.instances)
+        } else if let Some(Receiver::Object(ty)) = receiver
+            && runtime
+        {
+            Some(Receiver::Object(self.runtime_argument(ty)))
         } else {
             receiver
+        };
+        let receiver = match (receiver, caller) {
+            (Some(Receiver::Object(ty)), Some(reader)) => {
+                Some(Receiver::Object(self.array_receiver(reader, ty)))
+            }
+            _ => receiver,
         };
         let argc = match view.argc {
             None => Ty::VOID,
@@ -449,6 +471,25 @@ impl<'h, 'a> Solver<'h, 'a> {
             .iter()
             .enumerate()
             .map(|(i, &ty)| {
+                if witness.is_none()
+                    && let Some(param) = view.params.get(i)
+                {
+                    use crate::engine::boundary::ParameterUse;
+                    match index.parameter_use(template, param) {
+                        ParameterUse::Unused => return Ty::DYNAMIC,
+                        ParameterUse::Dynamic => {
+                            self.constrain_array_element(ty, Ty::DYNAMIC);
+                            self.make_dynamic(ty);
+                            return Ty::DYNAMIC;
+                        }
+                        ParameterUse::Typed => {}
+                    }
+                }
+                let ty = if runtime {
+                    self.runtime_argument(ty)
+                } else {
+                    ty
+                };
                 let value = self.shared_array_argument(ty);
                 let local = view
                     .params
@@ -512,7 +553,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             args
         };
         let inputs = self.types.tuple(args);
-        let args_key = self.arrays.argument_key(self.types, inputs);
+        let args_key = self.array_argument_key(inputs, caller);
         let list_result =
             if self.index.returns_empty_list.contains(template.index()) && !view.explicit_return {
                 let result = match witness {
@@ -531,7 +572,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 None
             };
         let receiver_key = receiver.map(|receiver| match receiver {
-            Receiver::Object(ty) => Receiver::Object(self.arrays.argument_key(self.types, ty)),
+            Receiver::Object(ty) => Receiver::Object(self.array_argument_key(ty, caller)),
             Receiver::Class(class) => Receiver::Class(class),
         });
         let declaration = GenericOwner::Function(template);
@@ -654,6 +695,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let norm = self.types.normalize_for_storage(self.ctx, self.decls, x);
                         self.types.join(acc, norm)
                     });
+                    let elem = caller.map_or(elem, |reader| self.escaping_type(reader, elem));
+                    if elem == Ty::DYNAMIC {
+                        for &argument in extra_args {
+                            self.make_dynamic(argument);
+                        }
+                    }
                     self.types.array(elem)
                 } else if !self.types.is_open(declared) {
                     declared
@@ -793,7 +840,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             ));
         }
         self.inst_sites.push(sites);
-        self.runtime_demand.push(0);
+        self.generated_calls.push(GeneratedCalls::default());
         self.subscriptions.inputs.push(Vec::new());
         self.enqueue(inst_id);
         Ok(inst_id)
@@ -840,8 +887,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 {
                     continue;
                 }
-                let resolved_arg = self.types.promise_argument(arg_ty, |loc| read(loc).1);
                 let pat = self.index.locals.rows[self.index.param_local(param)?].declared;
+                let resolved_arg = match (self.types.kind(pat), self.types.kind(arg_ty)) {
+                    (TyKind::Array(_), TyKind::Cell { loc, kind }) if kind.is_array() => {
+                        self.types.array(read(loc).1)
+                    }
+                    _ => self.types.promise_argument(arg_ty, |loc| read(loc).1),
+                };
                 self.types.unify(
                     pat,
                     resolved_arg,

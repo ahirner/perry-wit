@@ -11,7 +11,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         if field == "searchParams" {
             return Ok(self.intrinsic(ctx, Intrinsic::UrlSearchParams, vec![value]));
         }
-        let index = crate::methods::URL_STRING_FIELDS
+        let index = crate::engine::builtins::URL_STRING_FIELDS
             .iter()
             .position(|&name| name == field)
             .ok_or_else(|| unsupported!("unsupported URL field {field}"))?;

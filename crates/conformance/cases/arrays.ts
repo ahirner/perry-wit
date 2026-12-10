@@ -68,6 +68,18 @@ function reduceAndForEach(items: number[]): number {
 const labels = new Map<string, { label: string }>();
 labels.set("k", { label: "found" });
 console.log("optional-chain", labels.get("k")?.label ?? null, labels.get("missing")?.label ?? null);
+
+{
+  let receiverReads = 0;
+  let argumentReads = 0;
+  function lookup(value: any) { receiverReads++; return value; }
+  function context() { argumentReads++; return { offset: 7 }; }
+  function add(this: { offset: number }, value: number) { return this.offset + value; }
+  const mapped = lookup([2, 4])?.map(add, context());
+  const skipped = lookup(null)?.map(add, context());
+  const absent = lookup(JSON.parse("{}")).map?.(add, context());
+  console.log("optional-map", JSON.stringify(mapped), skipped, absent, receiverReads, argumentReads);
+}
 const nums: number[] = [2, 3, 4];
 const backwards: number[] = [1, 2, 3];
 console.log("reduce", reduceAndForEach(nums), backwards.reduceRight((acc, n, i, array) => {
@@ -76,6 +88,17 @@ console.log("reduce", reduceAndForEach(nums), backwards.reduceRight((acc, n, i, 
 }, 0));
 console.log("at", nums.at(-1), nums.at(0), nums.at(5), nums.at(NaN), nums.at(-Infinity));
 console.log("find-last", nums.findLast((x) => x < 4), nums.findLastIndex((x) => x < 4), nums.findLast((x) => x > 9), nums.findLastIndex((x) => x > 9));
+{
+  let reads = 0;
+  const source = { get length() { reads++; return 2; }, 0: 4, 1: 5 };
+  for (const name of ["findLast", "findLastIndex", "some", "every", "forEach"]) {
+    try { (Array.prototype as any)[name].call(source, 0); }
+    catch (error) { console.log("callback-validation", name, reads, (error as Error).name); }
+  }
+  console.log("string-index", Array.prototype.indexOf.call("ab", "b"));
+  try { Uint8Array.prototype.every.call([1], () => true); }
+  catch (error) { console.log("byte-brand", (error as Error).name); }
+}
 const shrink: number[] = [1, 2, 3];
 let shrinkCalls = 0;
 shrink.findLast((_v, _i, arr) => {
@@ -142,8 +165,95 @@ const sA = new Set(["a", "b", "c"]);
 const sB = new Set(["b", "d"]);
 console.log("set-algebra", [...sA.difference(sB)].join(","), [...sA.intersection(sB)].join(","), [...sA.union(sB)].join(","), [...sA.symmetricDifference(sB)].join(","));
 console.log("set-relations", new Set(["a", "b"]).isSubsetOf(sA), sB.isSubsetOf(sA), sA.isSupersetOf(new Set(["a"])), sA.isDisjointFrom(new Set(["z"])));
-const grouped = Map.groupBy(items, (entry) => (entry.score >= 20 ? "high" : "low"));
-console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length);
+{
+  const log: string[] = [];
+  const other = {
+    get size() { log.push("size"); return 2; },
+    get has() { log.push("has"); return (key: string) => key === "b"; },
+    get keys() { log.push("keys"); return () => ["d", "b"].values(); },
+  };
+  console.log("set-like-operand", [...sA.intersection(other)].join(","), [...sA.union(other)].join(","), log.join(","));
+}
+{
+  const changing = new Map<number, string>([[1, "a"], [2, "b"]]);
+  const visited: string[] = [];
+  function visit(this: { label: string }, value: string, key: number, owner: Map<number, string>) {
+    visited.push(this.label + value + key);
+    if (key === 1) { owner.delete(2); owner.set(3, "c"); }
+  }
+  Object.defineProperty(visit, "call", { value() { throw new Error("own call"); } });
+  changing.forEach(visit, { label: "map" });
+  console.log("map-for-each", visited.join(","));
+}
+{
+  const owner = new Map<number, string>([[1, "one"], [2, "two"]]);
+  const box: any = JSON.parse("{}");
+  box.owner = owner;
+  box.set = new Set([1, 2]);
+  const cursor = box.owner.values();
+  const first = cursor.next().value;
+  owner.delete(2);
+  owner.set(3, "three");
+  const typed = owner.entries();
+  box.cursor = typed;
+  console.log("shared-map-cursor", box.cursor.next().value.join(","), typed.next().value!.join(","), box.cursor.next().done);
+  console.log("collection-cursors", first, cursor.next().value, cursor.next().done,
+    box.owner.keys().next().value, box.set.entries().next().value.join(","),
+    box.owner.entries === box.owner[Symbol.iterator], box.set.keys === box.set.values);
+  console.log("delete-collection", box.owner.delete(3), box.owner.delete(3), owner.size, box.set.delete(1), box.set.has(1));
+  const active = owner.keys();
+  active.next();
+  box.owner.clear();
+  owner.set(4, "four");
+  box.set.clear();
+  console.log("clear-collection", active.next().value, box.owner.size, owner.get(4), box.set.size);
+}
+{
+  const owner = new Map<number | string, { value: number }>();
+  const members = new Set<{ value: number }>();
+  const first = { value: 1 }, second = { value: 2 };
+  const box: any = JSON.parse("{}");
+  box.owner = owner;
+  box.members = members;
+  const same = box.owner.set(-0, first).set("k", second) === owner;
+  box.owner.set(0, second);
+  console.log("insert-collection", same, 1 / Number(owner.keys().next().value), owner.size, owner.get(0) === second,
+    owner.get("k") === second, box.members.add(first).add(first) === members, members.has(first), members.size);
+}
+let groupReads = 0;
+// @ts-expect-error JavaScript evaluates extra arguments to Map.groupBy.
+const grouped = Map["groupBy"](items, (entry) => (entry.score >= 20 ? "high" : "low"), groupReads++);
+console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length, groupReads);
+{
+  const log: string[] = [];
+  function* keys() {
+    try { yield 1; yield 2; } finally { log.push("close"); }
+  }
+  try {
+    const group = Map.groupBy;
+    group(keys(), (value: number) => { throw new Error(String(value)); });
+  } catch (error) {
+    log.push((error as Error).message);
+  }
+  console.log("group-by-close", log.join(","));
+}
+{
+  const map = new WeakMap<object, number>();
+  const set = new WeakSet<object>();
+  const box: any = JSON.parse("{}");
+  box.map = map;
+  box.set = set;
+  const key = { value: 1 };
+  const same = box.map.set(key, 2) === map && box.set.add(key) === set;
+  const errors: string[] = [];
+  for (const invoke of [() => box.map.set(1, 2), () => box.set.add(1),
+    () => box.map.get.call(set, key), () => box.set.has.call(map, key)]) {
+    try { invoke(); } catch (error) { errors.push((error as Error).message); }
+  }
+  console.log("weak-collection", same, map.get(key), set.has(key), box.map.has({ value: 1 }),
+    box.set.delete(key), set.has(key), box.map instanceof WeakMap, box.map instanceof WeakSet,
+    box.map[Symbol.toStringTag], box.set[Symbol.toStringTag], errors.join(","));
+}
 const original = { a: 1, nested: [2, 3] };
 const cloned = structuredClone(original);
 original.a = 99;

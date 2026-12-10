@@ -81,8 +81,8 @@ impl TypeTable {
             | TyKind::ClassInst(_)
             | TyKind::Regex(_) => "object",
             TyKind::Named(name)
-                if crate::methods::Kind::builtin(name.get(ctx))
-                    .is_some_and(|kind| kind != crate::methods::Kind::Exception) =>
+                if perry_mir::ValueKind::builtin(name.get(ctx))
+                    .is_some_and(|kind| kind != perry_mir::ValueKind::Exception) =>
             {
                 "object"
             }
@@ -133,6 +133,30 @@ impl TypeTable {
     /// type is an instance of its own class only, and a primitive, a function or a plain object
     /// of none. An instance of a source class may extend `class`, which leaves the test open.
     pub(crate) fn instance_test(&self, ctx: &Context, ty: Ty, class: &str) -> Option<bool> {
+        if matches!(
+            class,
+            "NativeCursor" | "Array Iterator" | "Map Iterator" | "Set Iterator"
+        ) {
+            return Some(self.alternatives(&ty).iter().all(|&alternative| {
+                self.kind(alternative).nominal().is_some_and(|(name, _)| {
+                    let name = name.get(ctx);
+                    let family =
+                        if crate::collections::IteratorMethod::from_array_name(name).is_some() {
+                            "Array Iterator"
+                        } else if let Some(view) =
+                            crate::collections::CollectionViewKind::from_type_name(name)
+                        {
+                            match view.source() {
+                                crate::source::CollectionKind::Map => "Map Iterator",
+                                crate::source::CollectionKind::Set => "Set Iterator",
+                            }
+                        } else {
+                            return false;
+                        };
+                    class == "NativeCursor" || class == family
+                })
+            }));
+        }
         if !builtin_class(class) {
             return None;
         }
@@ -216,6 +240,6 @@ impl TypeTable {
 /// Whether `name` is a built-in class whose instances have a type of their own.
 fn builtin_class(name: &str) -> bool {
     matches!(name, "Array" | "Map" | "Set" | "RegExp")
-        || crate::methods::Kind::builtin(name)
-            .is_some_and(|kind| kind != crate::methods::Kind::Exception)
+        || perry_mir::ValueKind::builtin(name)
+            .is_some_and(|kind| kind != perry_mir::ValueKind::Exception)
 }

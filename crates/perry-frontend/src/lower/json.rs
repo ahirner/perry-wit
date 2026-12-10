@@ -1,64 +1,14 @@
 //! Explicit, checked JSON schema conversion into ordinary native aggregates.
 use super::*;
-use crate::engine::solve::Runtime;
+use crate::engine::solve::{GeneratedCall, Runtime};
 use perry_hir::ir::ObjectPart;
 use perry_mir::JsonSchema;
-
-/// Whether every value of `ty` is a number, a string, a boolean or absent. Such a value has no
-/// getter, `toJSON` or conversion method. An object of a record, array or date type can gain
-/// them through a dynamic alias, which shares its storage.
-fn primitive_type(ctx: &Context, ty: TypeHandle) -> bool {
-    perry_mir::nested_types(ctx, [ty]).all(|ty| {
-        let definition = ty.deref(ctx);
-        definition
-            .downcast_ref::<pliron::builtin::types::IntegerType>()
-            .is_some_and(|integer| integer.width() < 64)
-            || definition.is::<perry_mir::OptionalType>()
-            || matches!(Kind::of(ctx, ty), Some(Kind::Number | Kind::String))
-    })
-}
-
-/// Whether `expr` (lowered with MIR type `ty`) is a primitive value or a freshly allocated plain
-/// object literal whose every field recursively satisfies the same property (no spreads, computed
-/// keys, getters, `toJSON`, or pre-existing objects that could carry own `toJSON` or getters).
-fn is_fresh_plain_stringify<'a>(
-    ctx: &Context,
-    literal_of: &impl Fn(&'a Expr) -> Option<&'a [perry_hir::ir::ClassField]>,
-    expr: &'a Expr,
-    ty: TypeHandle,
-) -> bool {
-    if primitive_type(ctx, ty) {
-        return true;
-    }
-    let definition = ty.deref(ctx);
-    let Some(record) = definition.downcast_ref::<perry_mir::RecordType>() else {
-        return false;
-    };
-    if record.kind() != perry_mir::RecordKind::Object {
-        return false;
-    }
-    let Ok(record_fields) = record.fields() else {
-        return false;
-    };
-    let Some(mut fields) = crate::hir_compat::object_literal_pairs(expr, literal_of(expr)) else {
-        return false;
-    };
-    fields.all(|(name, value)| {
-        name != "toJSON"
-            && !matches!(value, Expr::FuncRef(_) | Expr::Closure { .. })
-            && record_fields
-                .iter()
-                .find(|(field_name, _)| field_name == name)
-                .is_some_and(|(_, field_ty)| {
-                    is_fresh_plain_stringify(ctx, literal_of, value, *field_ty)
-                })
-    })
-}
+use std::borrow::Cow;
 
 /// Fails for a value of `ty` that holds a Temporal value, which has no dynamic form: no
 /// prototype reaches its methods, and `JSON.stringify` cannot call its `toJSON`.
 pub(super) fn dynamic_form(ctx: &Context, ty: TypeHandle) -> Result<()> {
-    use crate::methods::Kind;
+    use perry_mir::ValueKind as Kind;
     let temporal = perry_mir::nested_types(ctx, [ty]).any(|ty| {
         matches!(
             Kind::of(ctx, ty),
@@ -78,77 +28,45 @@ pub(super) const JSON_CALLBACKS: &str = "JSON revivers and indentation are not s
 
 impl<'s> FunctionBuilder<'s, '_> {
     /// `JSON.stringify(value)`.
-    pub(super) fn stringify(&mut self, ctx: &mut Context, expr: &'s Expr) -> Result<Value> {
-        let value = self.stringify_operand(ctx, expr)?;
+    pub(super) fn stringify(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         dynamic_form(ctx, value.get_type(ctx))?;
-        let expressions = self.shapes.specialization.instances.expressions();
-        if is_fresh_plain_stringify(ctx, &|e| expressions.literal(e), expr, value.get_type(ctx)) {
-            return Ok(self.emit_value(JsonStringifyOp::new(ctx, value), ctx));
+        Ok(self.emit_value(JsonStringifyOp::new(ctx, value), ctx))
+    }
+
+    pub(super) fn runtime_target(&self, function: Runtime) -> Option<GeneratedCall> {
+        if self.runtime {
+            return None;
         }
-        self.json_text(ctx, value)
+        self.shapes.specialization.instances.runtime_target(
+            self.frame.owner,
+            self.runtime_arm,
+            self.runtime_site,
+            function,
+        )
     }
 
-    /// The JSON text of `value`. Once the program has function values, an object can have
-    /// getters and `toJSON` methods, so the runtime module serializes it.
-    pub(super) fn json_text(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        let text = if primitive_type(ctx, value.get_type(ctx)) {
-            None
-        } else {
-            let undefined = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
-            self.runtime_call(ctx, Runtime::Stringify, &[value, undefined])?
-        };
-        let Some(text) = text else {
-            return Ok(self.emit_value(JsonStringifyOp::new(ctx, value), ctx));
-        };
-        let ty = perry_mir::SignatureType::OptString.canonical(ctx);
-        self.fit(ctx, text, ty)
-    }
-
-    /// Whether the code being lowered calls runtime `function`, which its body demands; never in
-    /// the runtime module itself, whose operations are the native ones.
-    pub(super) fn has_runtime(&self, function: Runtime) -> bool {
-        let instances = &self.shapes.specialization.instances;
-        let demanded = match self.runtime_demand_override {
-            Some(mask) => mask & function.bit() != 0,
-            None => instances.demands_runtime(self.frame.owner, function),
-        };
-        !self.runtime && demanded && instances.runtime.get(function).is_some()
-    }
-
-    /// The result of runtime `function` with `arguments` as dynamic values: `None` in the
-    /// runtime module itself and where no dynamic value reaches guest code.
-    pub(super) fn runtime_call(
+    pub(super) fn runtime_call<'a>(
         &mut self,
         ctx: &mut Context,
         function: Runtime,
-        arguments: &[Value],
+        arguments: impl Into<Cow<'a, [Value]>>,
     ) -> Result<Option<Value>> {
-        if !self.has_runtime(function) {
-            return Ok(None);
-        }
-        self.call_runtime(ctx, function, arguments)
-    }
-
-    /// [Self::runtime_call] without the caller's demand: the initializer calls the functions
-    /// the solver instantiates for it (`Solver::request_init_runtime`).
-    pub(super) fn call_runtime(
-        &mut self,
-        ctx: &mut Context,
-        function: Runtime,
-        arguments: &[Value],
-    ) -> Result<Option<Value>> {
-        let Some(target) = self.shapes.specialization.instances.runtime.get(function) else {
+        let Some(target) = self.runtime_target(function) else {
             return Ok(None);
         };
-        let signature = self.signatures.solved.callee(target)?;
-        let arguments = arguments
-            .iter()
-            .map(|&argument| self.box_json(ctx, argument))
-            .collect::<Result<_>>()?;
-        let result = self.emit_signature_call(ctx, signature, arguments, None)?;
-        result
-            .map(Some)
-            .ok_or_else(|| internal!("runtime function {function:?} returns no value"))
+        self.invoke_runtime(ctx, target, arguments.into())
+    }
+
+    pub(super) fn invoke_runtime(
+        &mut self,
+        ctx: &mut Context,
+        target: GeneratedCall,
+        mut arguments: Cow<'_, [Value]>,
+    ) -> Result<Option<Value>> {
+        if let Some(hooks) = target.hooks {
+            arguments.to_mut().push(self.boolean(ctx, hooks));
+        }
+        self.call_instance(ctx, target.target, &arguments)
     }
 
     /// Intrinsic `op` of `values`, or the runtime function that runs it where it can call
@@ -173,24 +91,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let key = self.property_key(ctx, key)?;
                 return Ok(self.intrinsic(ctx, op, vec![target, key]));
             }
-            (Intrinsic::JsonDefineProperty, _) => Runtime::DefineProperty,
-            (Intrinsic::JsonDefineProperties, _) => Runtime::DefineProperties,
-            (Intrinsic::JsonCreateWith, _) => Runtime::Create,
-            (Intrinsic::JsonArrayJoin, _) => Runtime::Join,
-            (Intrinsic::JsonErrorToString, _) => Runtime::ErrorToString,
-            (Intrinsic::JsonBytesNew, _) => Runtime::Bytes,
+            _ if let Some(function) = Runtime::implementation(op) => function,
             _ => return Ok(self.intrinsic(ctx, op, values)),
         };
-        if values
-            .iter()
-            .all(|value| primitive_type(ctx, value.get_type(ctx)))
-        {
+        if self.runtime {
             return Ok(self.intrinsic(ctx, op, values));
         }
-        match self.runtime_call(ctx, function, &values)? {
-            Some(value) => Ok(value),
-            None => Ok(self.intrinsic(ctx, op, values)),
-        }
+        self.runtime_call(ctx, function, values)?
+            .ok_or_else(|| internal!("missing runtime target for {op:?}"))
     }
 
     /// The intrinsic `op` that `runtime.ts` calls as an ambient function with `args`, run as
@@ -205,6 +113,80 @@ impl<'s> FunctionBuilder<'s, '_> {
         if args.len() != op.arity() {
             bail_internal!("{op:?} takes {} operands", op.arity());
         }
+        if op == Intrinsic::NewCollectionEntry {
+            let collection = self.defined_operand(ctx, &args[0])?;
+            if let Some(layout) = self.shapes.collection_box(ctx, collection.get_type(ctx)) {
+                let key = self.expression_with(ctx, &args[1], Some(layout.fields[0]))?;
+                let key = self.fit(ctx, key, layout.fields[0])?;
+                let mut fields = vec![key];
+                if layout.view.source() == crate::source::CollectionKind::Map {
+                    let value = self.expression_with(ctx, &args[2], Some(layout.fields[1]))?;
+                    fields.push(self.fit(ctx, value, layout.fields[1])?);
+                } else {
+                    self.expression(ctx, &args[2])?;
+                }
+                fields.push(self.boolean(ctx, true));
+                fields.push(self.number_operand(ctx, &args[3])?);
+                return Ok(Some(
+                    self.emit_value(AllocOp::new(ctx, layout.entry, fields), ctx),
+                ));
+            }
+            let collection = self.box_json(ctx, collection)?;
+            let key = self.dynamic_operand(ctx, &args[1])?;
+            let value = self.dynamic_operand(ctx, &args[2])?;
+            let sequence = self.number_operand(ctx, &args[3])?;
+            return Ok(Some(self.intrinsic(
+                ctx,
+                op,
+                vec![collection, key, value, sequence],
+            )));
+        }
+        if op == Intrinsic::RetireCollectionEntry {
+            let entry = self.defined_operand(ctx, &args[0])?;
+            if let Some(record) = perry_mir::typed::<RecordType>(ctx, entry.get_type(ctx)) {
+                let fields = record.deref(ctx).fields().to_diag(ctx)?.to_vec();
+                for (name, ty) in fields.into_iter().rev().skip(1) {
+                    let zero = self.emit_value(perry_mir::UndefOp::new(ctx, ty), ctx);
+                    self.emit(FieldSetOp::new(ctx, entry, name, zero), ctx);
+                }
+            } else {
+                let entry = self.box_json(ctx, entry)?;
+                self.intrinsic_void(ctx, op, vec![entry]);
+            }
+            return Ok(None);
+        }
+        if let Some(slot) = hir_compat::collection_slot(op, args) {
+            let receiver = self.defined_operand(ctx, &args[0])?;
+            if let Some(record) = perry_mir::typed::<RecordType>(ctx, receiver.get_type(ctx)) {
+                let name = format!("_{slot}");
+                if op == Intrinsic::CollectionSlot {
+                    return self.record_field(ctx, receiver, &name).map(Some);
+                }
+                let (_, ty) = record
+                    .deref(ctx)
+                    .field(&name)
+                    .ok_or_else(|| internal!("missing collection slot {slot}"))?;
+                let value = self.expression_with(ctx, &args[2], Some(ty))?;
+                let value = self.fit(ctx, value, ty)?;
+                self.emit(FieldSetOp::new(ctx, receiver, name, value), ctx);
+                return Ok(None);
+            }
+            let receiver = self.box_json(ctx, receiver)?;
+            let index = self.number(ctx, slot as f64);
+            if op == Intrinsic::CollectionSlot {
+                return Ok(Some(self.intrinsic(ctx, op, vec![receiver, index])));
+            }
+            let value = self.dynamic_operand(ctx, &args[2])?;
+            self.intrinsic_void(ctx, op, vec![receiver, index, value]);
+            return Ok(None);
+        }
+        if let Some(target) = Runtime::implementation(op).and_then(|f| self.runtime_target(f)) {
+            let mut values = Vec::with_capacity(args.len() + usize::from(target.hooks.is_some()));
+            for arg in args {
+                values.push(self.expression(ctx, arg)?);
+            }
+            return self.invoke_runtime(ctx, target, values.into());
+        }
         let mut values = Vec::with_capacity(args.len());
         for (index, arg) in args.iter().enumerate() {
             let value = if op.takes_json(index) {
@@ -213,7 +195,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let ty = (op.operand_type(ctx, index))
                     .ok_or_else(|| internal!("{op:?} takes no value as operand {index}"))?;
                 let value = self.expression_with(ctx, arg, Some(ty))?;
-                self.fit(ctx, value, ty)?
+                if op.accepts_operand(ctx, index, value.get_type(ctx)) {
+                    value
+                } else {
+                    self.fit(ctx, value, ty)?
+                }
             };
             values.push(value);
         }
@@ -236,25 +222,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             value = self.emit_value(NumericCastOp::new(ctx, value, int_handle), ctx);
         }
         Ok(value)
-    }
-
-    /// `JSON.stringify(value, replacer)`, which the runtime module serializes.
-    pub(super) fn stringify_replaced(
-        &mut self,
-        ctx: &mut Context,
-        expr: &'s Expr,
-        replacer: &'s Expr,
-    ) -> Result<Value> {
-        if matches!(replacer, Expr::Null | Expr::Undefined) {
-            return self.stringify(ctx, expr);
-        }
-        let value = self.stringify_operand(ctx, expr)?;
-        let replacer = self.dynamic_operand(ctx, replacer)?;
-        let text = self
-            .runtime_call(ctx, Runtime::Stringify, &[value, replacer])?
-            .ok_or_else(|| internal!("a JSON.stringify replacer needs the runtime module"))?;
-        let ty = perry_mir::SignatureType::OptString.canonical(ctx);
-        self.fit(ctx, text, ty)
     }
 
     pub(super) fn decode_json(

@@ -6,11 +6,37 @@ console.log('map', JSON.stringify(sparse.map((value, index) => index)), Object.k
 console.log('filter', JSON.stringify(sparse.filter(() => true)));
 console.log('flat', JSON.stringify(sparse.flat(0)), JSON.stringify([, [, 1], [, 2, ,]].flat()));
 console.log('copies', Object.keys(sparse.slice()).join(','), Object.keys(sparse.concat(sparse)).join(','));
+{
+  let order = "";
+  const huge = {
+    get length() { order += "L"; return 4294967297; },
+    get 0() { order += "I"; throw new Error("index"); },
+    "4294967296": "last",
+  };
+  const bound = (step: string, value: number) => ({ valueOf() { order += step; return value; } });
+  for (const count of [4294967295, 4294967296, 4294967297]) {
+    order = "";
+    try { Array.prototype.slice.call(huge, bound("S", 0) as any, bound("E", count) as any); }
+    catch (error) { console.log("slice-length", count, order, (error as Error).name); }
+  }
+  const tail = Array.prototype.slice.call(huge, -2);
+  console.log("slice-tail", tail.length, Object.keys(tail).join(","), tail[1]);
+}
 console.log('materialized', Object.keys([...sparse]).join(','), Object.keys(Array.from(sparse)).join(','));
 console.log('reverse', JSON.stringify(sparse.toReversed()), Object.keys(sparse.toReversed()).join(','));
 console.log('sorted', JSON.stringify(sparse.toSorted((a, b) => (a ?? 0) - (b ?? 0))), Object.keys(sparse.toSorted()).join(','));
 console.log('replace', JSON.stringify(sparse.with(0, 7)), Object.keys(sparse.with(0, 7)).join(','));
 console.log('reduce', [, 4, , 2].reduce((a, b) => (a ?? 0) + (b ?? 0)), [, 4, , 2].reduceRight((a, b) => (a ?? 0) - (b ?? 0)));
+{
+  const holes: (number | undefined)[] = [1, 2];
+  delete holes[0];
+  delete holes[1];
+  const visit = () => undefined;
+  try { holes.reduce(visit); } catch (error) { console.log("holes-reduce", (error as Error).name); }
+  try { holes.reduceRight(visit); } catch (error) { console.log("holes-reduce-right", (error as Error).name); }
+  const numbers = [1, 2, 3];
+  console.log("changing-accumulator", numbers.reduce<number | undefined>((total, value) => value === 2 ? undefined : (total ?? 0) + value, 0));
+}
 let visited = 0;
 [, ,].findLast(value => { if (value === undefined) visited++; return false; });
 console.log('visit', visited);

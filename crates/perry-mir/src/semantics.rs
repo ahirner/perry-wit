@@ -183,13 +183,16 @@ primitive_semantics! { _ctx, _this;
         ArrayGetOp, ArrayAtOp => OperationKind::Read { slot: 0 };
         ArrayLenOp, StringLenOp => OperationKind::Length;
         UndefinedOp, OmittedOp, NullOp, FieldPresentOp, ArrayPresentOp, ArrayIsDenseOp, IsNullOp, IsUndefinedOp => OperationKind::None;
-        BigIntConstOp, CompareOp, ExceptionIsOp, GlobalOp,
+        BigIntConstOp, CompareOp, ExceptionIsOp, GlobalInitializedOp, GlobalOp,
         LoadOp, RegexConstOp, SettledFieldOp, StringConstOp, ToStringOp, UndefOp,
         VariantTagOp => OperationKind::Unknown;
     }
     (Allocation::None, Some(ErrorKind::TypeError), true) {
         UnwrapOp, OptionalCastOp => OperationKind::Alias;
-        VariantPayloadOp, GlobalInitializedOp, GlobalLoadOp => OperationKind::Unknown;
+        VariantPayloadOp => OperationKind::Unknown;
+    }
+    (Allocation::None, _this.get_attr_perry_initialized(_ctx).is_none().then_some(ErrorKind::ReferenceError), false) {
+        GlobalLoadOp => OperationKind::Unknown;
     }
     (Allocation::Atomic, None, false) {
         AllocOp => OperationKind::Allocate { array: false };

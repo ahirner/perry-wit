@@ -1,19 +1,16 @@
 use super::*;
 use crate::collections::Yield;
-use crate::lower::array_methods::Direction;
 use crate::lower::builder::insert_before_terminator;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Holes {
     Dense,
     Skip,
-    Visit(TypeHandle),
     Preserve(Ptr<BasicBlock>),
 }
 pub(crate) struct Span {
     pub(crate) start: Value,
     pub(crate) limit: Value,
-    pub(crate) direction: Direction,
 }
 pub(crate) enum Input {
     Array(Value, Holes),
@@ -88,8 +85,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             _ => None,
         };
         let close = match input {
-            Input::Dynamic(super::DynamicInput::Runtime(state)) => Some((
-                state,
+            Input::Dynamic(super::DynamicInput::Runtime(iterator)) => Some((
+                iterator,
                 self.new_block(ctx, "iter_close"),
                 self.catch_handler(ctx),
             )),
@@ -104,50 +101,30 @@ impl<'s> FunctionBuilder<'s, '_> {
             cursor.map(|cursor| (index, cursor)),
             |b, ctx, next, done| {
                 loop_done = Some(done);
-                let mut current = b.load(ctx, index)?;
+                let current = b.load(ctx, index)?;
                 let item = match input {
-                    Input::Array(value, holes) | Input::Slice(value, _, holes) => {
-                        if let Input::Slice(_, ref span, _) = input {
-                            current = span.direction.index(b, ctx, span.limit, current);
+                    Input::Array(value, holes) | Input::Slice(value, _, holes) => match holes {
+                        Holes::Dense => b.array_value(ctx, value, current)?,
+                        Holes::Skip | Holes::Preserve(_) => {
+                            let present = if b.shapes.specialization.sparse_arrays {
+                                b.emit_value(
+                                    perry_mir::ArrayPresentOp::new(ctx, value, current),
+                                    ctx,
+                                )
+                            } else {
+                                let length = b.array_length(ctx, value);
+                                b.compare(ctx, CompareKind::Lt, current, length)
+                            };
+                            let read = b.new_block(ctx, "array_read");
+                            let missing = match holes {
+                                Holes::Preserve(hole) => hole,
+                                _ => next,
+                            };
+                            b.branch(ctx, present, read, missing);
+                            b.switch_to(read);
+                            b.element_at(ctx, value, current)?
                         }
-                        match holes {
-                            Holes::Dense => b.array_value(ctx, value, current)?,
-                            Holes::Skip | Holes::Visit(_) | Holes::Preserve(_) => {
-                                let present = if b.shapes.specialization.sparse_arrays {
-                                    b.emit_value(
-                                        perry_mir::ArrayPresentOp::new(ctx, value, current),
-                                        ctx,
-                                    )
-                                } else {
-                                    let length = b.array_length(ctx, value);
-                                    b.compare(ctx, CompareKind::Lt, current, length)
-                                };
-                                if let Holes::Visit(ty) = holes {
-                                    b.choose(
-                                        ctx,
-                                        ty,
-                                        present,
-                                        |b, ctx| {
-                                            let item = b.element_at(ctx, value, current)?;
-                                            b.fit(ctx, item, ty)
-                                        },
-                                        |b, ctx| {
-                                            Ok(b.emit_value(UndefinedOp::with_type(ctx, ty), ctx))
-                                        },
-                                    )?
-                                } else {
-                                    let read = b.new_block(ctx, "array_read");
-                                    let missing = match holes {
-                                        Holes::Preserve(hole) => hole,
-                                        _ => next,
-                                    };
-                                    b.branch(ctx, present, read, missing);
-                                    b.switch_to(read);
-                                    b.element_at(ctx, value, current)?
-                                }
-                            }
-                        }
-                    }
+                    },
                     Input::Bytes(value) => {
                         b.intrinsic(ctx, Intrinsic::BytesGet, vec![value, current])
                     }
@@ -165,11 +142,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                         b.emit_value(UndefinedOp::with_type(ctx, ty), ctx)
                     }
                 };
-                if let Some((state, break_close, rethrow)) = close {
+                if let Some((iterator, break_close, rethrow)) = close {
                     let outer = b.handler.replace(rethrow);
                     let depth = b.frame.controls.len();
                     b.frame.controls.push(Control::IteratorClose {
-                        state,
+                        iterator,
                         handler: outer,
                     });
                     let result = body(b, ctx, Yield::Item(item), current, next, break_close);
@@ -181,22 +158,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             },
         )?;
-        if let (Some((state, break_close, rethrow)), Some(done)) = (close, loop_done) {
+        if let (Some((iterator, break_close, rethrow)), Some(done)) = (close, loop_done) {
             self.switch_to(break_close);
-            let normal = self.boolean(ctx, false);
-            self.runtime_call(
-                ctx,
-                crate::engine::solve::Runtime::CloseIterator,
-                &[state, normal],
-            )?;
+            iterator.close(self, ctx, false)?;
             self.jump(ctx, done);
             let exception = self.catch_exception(ctx, rethrow);
-            let abrupt = self.boolean(ctx, true);
-            self.runtime_call(
-                ctx,
-                crate::engine::solve::Runtime::CloseIterator,
-                &[state, abrupt],
-            )?;
+            iterator.close(self, ctx, true)?;
             let again = self.emit_value(RaiseOp::new(ctx, exception), ctx);
             self.propagate(ctx, again);
             self.switch_to(done);

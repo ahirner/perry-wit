@@ -1,7 +1,6 @@
 //! Expressions: the dispatch over HIR expressions, and locals, literals and member reads.
 use super::*;
 use crate::lower::json::JSON_CALLBACKS;
-use crate::lower::methods::Call;
 
 mod instances;
 mod members;
@@ -112,7 +111,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     abrupt,
                 } => {
                     if let Some(pattern) = self.frame.pattern(source)
-                        && let control_flow::DynamicInput::Runtime(state) = pattern.input
+                        && let control_flow::DynamicInput::Runtime(iterator) = pattern.input
                     {
                         let done = self.expression(ctx, done)?;
                         let done = self.truthy(ctx, done)?;
@@ -120,12 +119,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         let after = self.new_block(ctx, "pattern_close_done");
                         self.emit(CondBrOp::new(ctx, done, after, vec![], close, vec![]), ctx);
                         self.switch_to(close);
-                        let flag = self.boolean(ctx, abrupt);
-                        self.runtime_call(
-                            ctx,
-                            crate::engine::solve::Runtime::CloseIterator,
-                            &[state, flag],
-                        )?;
+                        iterator.close(self, ctx, abrupt)?;
                         self.jump(ctx, after);
                         self.switch_to(after);
                     }
@@ -133,7 +127,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
                 hir_compat::RecordExpr::RestAppend(array, item) => {
                     let array = self.expression(ctx, array)?;
-                    self.push_values(ctx, array, std::slice::from_ref(item))?;
+                    self.append_slot(ctx, array, item)?;
                     Ok(array)
                 }
             }
@@ -146,30 +140,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self
                 .narrow_value(ctx, || crate::narrowing::path(expr), value)
                 .map(Some);
-        }
-        if let Some((receiver, call)) = Call::expression(expr) {
-            let receiver = match receiver {
-                crate::lower::methods::CallReceiver::Expression(expr) => {
-                    self.expression(ctx, expr)?
-                }
-                crate::lower::methods::CallReceiver::Local(id) => {
-                    let value = self
-                        .load_local(ctx, id)
-                        .map_err(|error| self.shapes.annotate_local(error, id))?;
-                    self.narrow_value(ctx, || Some(crate::narrowing::Path::local(id)), value)?
-                }
-            };
-            let receiver = self.defined(ctx, receiver)?;
-            return match call.lower(self, ctx, receiver, None)? {
-                Some(value) => self
-                    .narrow_value(ctx, || crate::narrowing::path(expr), value)
-                    .map(Some),
-                None if required => Err(diag!(
-                    codes::TYPE_MISMATCH,
-                    "method expression produces no value"
-                )),
-                None => Ok(None),
-            };
         }
         let value = match expr {
             expr if let Some((op, inputs)) =
@@ -285,26 +255,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::ObjectAssign { target, sources } => {
                 let target = self.dynamic_operand(ctx, target)?;
                 let sources = self.dynamic_arguments(ctx, sources)?;
-                if self.has_runtime(crate::engine::solve::Runtime::Assign) {
-                    let packed = self.packed_values(ctx, &sources)?;
-                    self.runtime_call(
-                        ctx,
-                        crate::engine::solve::Runtime::Assign,
-                        &[target, packed],
-                    )?
-                    .ok_or_else(|| internal!("missing runtime assign"))?
-                } else {
-                    // Each call checks the target, so without sources one skipped `undefined`
-                    // source checks it.
-                    let sources = match sources.is_empty() {
-                        true => vec![self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])],
-                        false => sources,
-                    };
-                    for source in sources {
-                        self.intrinsic_void(ctx, Intrinsic::JsonAssign, vec![target, source]);
-                    }
-                    target
-                }
+                let packed = self.packed_values(ctx, &sources)?;
+                self.runtime_call(
+                    ctx,
+                    crate::engine::solve::Runtime::Assign,
+                    &[target, packed],
+                )?
+                .ok_or_else(|| internal!("missing runtime assign"))?
             }
             Expr::Number(value) => self.number(ctx, *value),
             Expr::Integer(value) => self.number(ctx, *value as f64),
@@ -413,6 +370,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             } => self.conditional(ctx, condition, then_expr, else_expr, expected)?,
             Expr::Unary { op, operand } => self.unary(ctx, op, operand, [None; 2])?,
 
+            Expr::ArrayPush {
+                array_id, value, ..
+            } => {
+                let array = self.load_local(ctx, *array_id)?;
+                let array = self.defined(ctx, array)?;
+                self.append_slot(ctx, array, value)?;
+                self.array_length(ctx, array)
+            }
             Expr::ArrayPushSpread { array_id, source } => {
                 let array = self.load_local(ctx, *array_id)?;
                 let array = self.defined(ctx, array)?;
@@ -421,7 +386,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .append_to(self, ctx, array);
                 self.array_length(ctx, array)
             }
-            Expr::CallSpread { callee, args, .. } => self.array_push_spread(ctx, callee, args)?,
+            Expr::CallSpread { callee, args, .. } => self.call_spread(ctx, callee, args)?,
             Expr::MathHypot(values) => self.math_hypot(ctx, values)?,
             Expr::MathMin(values) => self.math_extremum(ctx, false, Arguments::Plain(values))?,
             Expr::MathMax(values) => self.math_extremum(ctx, true, Arguments::Plain(values))?,
@@ -454,14 +419,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 fatal,
                 ignore_bom,
             } => self.text_decoder(ctx, label, fatal, ignore_bom)?,
-            Expr::TextDecoderDecode { decoder, input } => {
-                let decoder = self.typed_operand(ctx, decoder, Kind::Decoder, "a TextDecoder")?;
-                self.decode(ctx, decoder, Some(input), None)?
-            }
-            Expr::TextDecoderEncoding(decoder) => {
-                self.typed_operand(ctx, decoder, Kind::Decoder, "a TextDecoder")?;
-                self.string(ctx, "utf-8")
-            }
             Expr::StringFromCharCode(_) | Expr::StringFromCharCodeSpread(_) => {
                 bail_unsupported!("fromCharCode uses UTF-16 code units; use fromCodePoint")
             }
@@ -492,13 +449,18 @@ impl<'s> FunctionBuilder<'s, '_> {
                     decoded
                 }
             }
-            Expr::JsonStringify(value) => self.stringify(ctx, value)?,
+            Expr::JsonStringify(value) => {
+                let value = self.stringify_operand(ctx, value)?;
+                self.stringify(ctx, value)?
+            }
             Expr::JsonStringifyFull(value, replacer, space) => {
                 ensure_unsupported!(
                     matches!(&**space, Expr::Null | Expr::Undefined),
                     "{JSON_CALLBACKS}"
                 );
-                self.stringify_replaced(ctx, value, replacer)?
+                let value = self.stringify_operand(ctx, value)?;
+                self.effect(ctx, replacer)?;
+                self.stringify(ctx, value)?
             }
             Expr::JsonParseWithReviver(text, reviver) => {
                 ensure_unsupported!(
@@ -583,11 +545,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.writable_to_web(ctx, args)?
             }
             Expr::NativeMethodCall {
-                object: Some(object),
+                object: Some(_),
                 method,
-                args,
                 ..
-            } => self.web_method(ctx, object, method, args)?,
+            } => {
+                bail_unsupported!("{method} is not supported on this receiver");
+            }
             _ if let Some(args) = hir_compat::super_arguments(expr) => {
                 let BodyOwner::Function(id) = self.frame.owner else {
                     bail_internal!("super outside constructor")
@@ -707,12 +670,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Expr::Array(items, _) => self.array_literal(ctx, items, expected)?,
             Expr::ArraySpread(items) => self.array_spread(ctx, items, expected)?,
-            Expr::ArrayFrom(iterable, _) => self.array_from(ctx, iterable, None, None, expected)?,
-            Expr::ArrayFromMapped {
-                iterable,
-                map_fn,
-                this_arg,
-            } => self.array_from(ctx, iterable, Some(map_fn), this_arg.as_deref(), expected)?,
             Expr::Object(fields) => {
                 let pairs: Vec<(&str, &'s Expr)> =
                     fields.iter().map(|(k, v)| (k.as_str(), v)).collect();

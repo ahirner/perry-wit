@@ -6,6 +6,7 @@ pub(crate) use constructors::{CollectionKind, Constructor};
 mod names;
 mod parser;
 mod program;
+mod statics;
 mod strings;
 pub(crate) use constructors::RegExpArguments;
 pub(crate) use names::{FreshNames, MODULE_PREFIX, is_reserved_binding, module_binding_name};
@@ -16,6 +17,7 @@ pub(crate) use program::{
     Arguments, Bodies, Callee, CallerKind, InstanceBodies, InstanceClass, InstanceFunction,
     ModuleDeclarations, SourceCall, SourceModule, authored_body,
 };
+pub(crate) use statics::StaticMethod;
 use std::collections::{HashMap, HashSet};
 pub(crate) use strings::ConstantStrings;
 use swc_common::Span;

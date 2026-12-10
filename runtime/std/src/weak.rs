@@ -17,6 +17,7 @@ pub(crate) struct Collection {
     buckets: *mut *mut Entry,
     capacity: usize,
     count: usize,
+    pub(crate) is_set: bool,
 }
 
 fn identity(key: *mut u8) -> Option<*mut u8> {
@@ -27,12 +28,22 @@ fn identity(key: *mut u8) -> Option<*mut u8> {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_weak_new() -> *mut Collection {
+    new_collection(false)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_weak_set_new() -> *mut Collection {
+    new_collection(true)
+}
+
+fn new_collection(is_set: bool) -> *mut Collection {
     let result = object!(Collection; buckets);
     unsafe {
         result.write(Collection {
             buckets: ptr::null_mut(),
             capacity: 0,
             count: 0,
+            is_set,
         })
     };
     result
@@ -242,7 +253,11 @@ pub(crate) extern "C" fn std_weak_set(
     value: *mut u8,
 ) -> *mut Collection {
     let Some(key) = identity(key) else {
-        raise_static!(TYPE_ERROR, "Invalid weak collection key");
+        if collection.is_set {
+            raise_static!(TYPE_ERROR, "Invalid value used in weak set");
+        } else {
+            raise_static!(TYPE_ERROR, "Invalid value used as weak map key");
+        }
         return collection;
     };
     if let Some(slot) = collection.entry(key) {

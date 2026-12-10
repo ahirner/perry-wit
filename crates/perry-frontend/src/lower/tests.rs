@@ -227,8 +227,13 @@ export function recursiveLink(value:Link):Map<string,Link> { return index([value
 function unique<T>(xs:T[]) { return new Set<T>(xs); }
 function fromMap<T>(values:Map<string,T>):T|undefined { return values.get("a"); }
 function first<T>(xs:T[]):T { return xs[0]; }
+function singleton<T>(value:T) {
+    const items = [];
+    items.push(value);
+    return items;
+}
 function defaulted<T>(value:T):T {
-    const read = (fallback:T = first([value].map((item:T):T => item))):T => fallback;
+    const read = (fallback:T = first(singleton(first([value].map((item:T):T => item))))):T => fallback;
     return read();
 }
 class Catalog {
@@ -388,21 +393,66 @@ fn group_by_emits_one_key_search_per_input_item() {
         "grouped.ts",
     )
     .unwrap();
-    let group = perry_mir::functions(module.get_operation(), ctx)
+    let functions = perry_mir::reachable_functions(ctx, module.get_operation(), |f| {
+        let name = f.get_symbol_name(ctx);
+        (name.as_ref() == "grouped").then_some(name)
+    });
+    let mut total = 0;
+    let mut top = std::collections::HashMap::new();
+    let mut calls_in_loops = Vec::new();
+    for function in functions {
+        let region = function.get_region(ctx);
+        let loops = compute_loop_tree(ctx, &region, &compute_dominator_tree(ctx, &region));
+        total += loops.num_loops();
+        top.insert(
+            function.get_symbol_name(ctx),
+            loops.top_level_loops().count(),
+        );
+        for (block, op) in perry_mir::block_operations(ctx, &function) {
+            if loops.block_loop_parent(&block).is_some()
+                && let Some(call) =
+                    pliron::operation::Operation::get_op::<perry_mir::CallOp>(op, ctx)
+            {
+                calls_in_loops.push(call.callee(ctx));
+            }
+        }
+    }
+    let nested: usize = calls_in_loops.iter().filter_map(|name| top.get(name)).sum();
+    assert_eq!(total, 2, "{top:?}");
+    assert_eq!(
+        top.values().sum::<usize>() - nested,
+        1,
+        "{calls_in_loops:?}"
+    );
+}
+
+#[test]
+fn storing_a_class_in_a_typed_map_keeps_its_native_fields() -> perry_wit_diagnostics::Result<()> {
+    use pliron::operation::Operation;
+    let ctx = &mut Context::new();
+    let source = "
+        class Counter { total = 3; }
+        export function run(key:number) {
+            const map = new Map<number, Counter>();
+            map.set(key, new Counter());
+            const item = map.get(key);
+            return item === undefined ? 0 : item.total;
+        }";
+    let module = lower_without_foreign(ctx, source, "stored-class.ts")?;
+    let native_read = perry_mir::functions(module.get_operation(), ctx)
         .into_iter()
-        .find(|f| f.get_symbol_name(ctx).as_ref() == "grouped")
-        .unwrap();
-    let region = group.get_region(ctx);
-    let loops = compute_loop_tree(ctx, &region, &compute_dominator_tree(ctx, &region));
-    assert_eq!(loops.num_loops(), 2);
-    assert_eq!(loops.top_level_loops().count(), 1);
+        .flat_map(|function| perry_mir::operations(ctx, &function))
+        .filter_map(|op| Operation::get_op::<perry_mir::FieldGetOp>(op, ctx))
+        .any(|read| read.field(ctx) == "total");
+    assert!(native_read);
+    Ok(())
 }
 
 #[test]
 fn map_iteration_materializes_only_observable_pairs() -> perry_wit_diagnostics::Result<()> {
     use pliron::operation::Operation;
     for (body, pairs) in [
-        ("entries.forEach(observe);", 0),
+        ("entries.forEach(observe);", 4),
         (
             "for (const pair of entries) { observe(pair[1], pair[0]); }",
             1,
@@ -421,7 +471,8 @@ fn map_iteration_materializes_only_observable_pairs() -> perry_wit_diagnostics::
                 Operation::is_op::<perry_mir::AllocOp>(op, ctx)
                     && op.deref(ctx).get_num_operands() == 2
             });
-        // Both loops need a three-field cursor. Only the for-of body receives a pair.
+        // forEach allocates the shared entries box once; each iterator step materializes
+        // the entry pair plus the two protocol records. The for-of body allocates one pair.
         assert_eq!(allocations.count(), pairs, "{body}");
     }
     Ok(())

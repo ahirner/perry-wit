@@ -211,26 +211,17 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let epoch = self.storage_field(ctx, live.source, Field::BoxEpoch)?;
                     self.set_storage_field(ctx, live.cursor, Field::CursorSequence, next_seq);
                     self.set_storage_field(ctx, live.cursor, Field::CursorEpoch, epoch);
-                    (entry, view.source(), Some(view.fields()))
+                    (entry, view.source(), view.fields())
                 }
             }
         } else {
-            let element = self.array_element(ctx, source)?;
-            let Some(kind) =
-                perry_mir::typed(ctx, element).and_then(|r| CollectionKind::of_entry(ctx, r))
-            else {
-                return self.array_value(ctx, source, index).map(Yield::Item);
-            };
-            (self.element_at(ctx, source, index)?, kind, None)
+            return self.array_value(ctx, source, index).map(Yield::Item);
         };
         let live = self.storage_field(ctx, entry, Field::Live(kind))?;
         let visit = self.new_block(ctx, "loop_live");
         self.branch(ctx, live, visit, next);
         self.switch_to(visit);
-        match fields {
-            Some(fields) => fields.try_map(|field| self.storage_field(ctx, entry, field)),
-            None => Ok(Yield::Item(entry)),
-        }
+        fields.try_map(|field| self.storage_field(ctx, entry, field))
     }
 
     /// The key (`_0`) and value (`_1`) of a key-value entry or pair.
@@ -435,21 +426,5 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.storage_field(ctx, box_val, Field::BoxLength);
         }
         Ok(self.array_length(ctx, arr))
-    }
-
-    /// Empty a collection box and invalidate its cursors' cached positions.
-    pub(crate) fn collection_clear(&mut self, ctx: &mut Context, coll: Value) -> Result<Value> {
-        let (_, box_val) = self.collection_storage(ctx, coll)?.ok_or_else(|| {
-            Diagnostic::new(codes::TYPE_MISMATCH, "clear() requires a Map or Set")
-        })?;
-        let entries = self.storage_field(ctx, box_val, Field::BoxEntries)?;
-        let zero = self.number(ctx, 0.0);
-        let u32_ty = IntegerType::get(ctx, 32, Signedness::Signless).into();
-        let zero_u32 = self.emit_value(NumericCastOp::new(ctx, zero, u32_ty), ctx);
-        self.emit(ArrayTruncateOp::new(ctx, entries, zero_u32), ctx);
-        self.set_storage_field(ctx, box_val, Field::BoxLength, zero);
-        self.update_counter(ctx, box_val, Field::BoxEpoch, BinaryKind::Add)?;
-        let ty = void_type(ctx);
-        Ok(self.emit_value(UndefinedOp::with_type(ctx, ty), ctx))
     }
 }

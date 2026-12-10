@@ -18,6 +18,7 @@ use swc_ecma_transforms_base::{hygiene::hygiene, resolver};
 use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 mod globals;
+pub(crate) use globals::static_name;
 
 use globals::{GlobalRefs, REFLECT, WEB_GLOBALS, free_globals, install_global_this_stmt};
 
@@ -130,30 +131,20 @@ const BUILTINS: [(&str, &str); 5] = [
 /// functions where a dynamic value needs them ([crate::engine::solve::Runtime]).
 const RUNTIME: (&str, &str) = (
     "perry:runtime",
-    concat!(include_str!("runtime.ts"), include_str!("builtins.ts")),
+    concat!(
+        include_str!("runtime.ts"),
+        include_str!("builtins.ts"),
+        include_str!("builtins/array.ts"),
+        include_str!("builtins/collections.ts"),
+        include_str!("builtins/regex.ts"),
+        include_str!("builtins/host.ts")
+    ),
 );
 
-/// The name of the runtime module's function `name` in the flattened program.
-pub(crate) fn runtime_function(name: &str) -> String {
-    crate::source::module_binding_name(0, name)
-}
-
-/// The intrinsic that the runtime module declares as the ambient function `name`, which
-/// takes the intrinsic's name: `runtime.ts` calls perry-std through it.
-pub(crate) fn runtime_intrinsic(name: &str) -> Option<perry_mir::Intrinsic> {
-    perry_mir::Intrinsic::named(runtime_native(name)?)
-}
-
-/// The name of the ambient function of the runtime module that the flattened `name` names.
-pub(crate) fn runtime_native(name: &str) -> Option<&str> {
+/// The source name of a binding in the flattened runtime module.
+pub(crate) fn runtime_member(name: &str) -> Option<&str> {
     name.strip_prefix(crate::source::MODULE_PREFIX)?
         .strip_prefix("0_")
-}
-
-/// Whether the flattened `name` names a function of the runtime module.
-pub(crate) fn in_runtime(name: &str) -> bool {
-    name.strip_prefix(crate::source::MODULE_PREFIX)
-        .is_some_and(|rest| rest.starts_with("0_"))
 }
 
 /// The `node:` specifier of a built-in module, imported with or without the scheme.

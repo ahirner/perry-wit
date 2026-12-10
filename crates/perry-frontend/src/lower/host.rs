@@ -270,24 +270,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.intrinsic(ctx, intrinsic, vec![]))
     }
 
-    /// A member of a web class as Perry HIR presents it: a native method call, which is a
-    /// property read for the getters when it has no arguments.
-    pub(super) fn web_method(
-        &mut self,
-        ctx: &mut Context,
-        object: &'s Expr,
-        method: &str,
-        args: &'s [Expr],
-    ) -> Result<Value> {
-        let receiver = self.defined_operand(ctx, object)?;
-        crate::methods::Method::lookup(self.shapes.method_receiver(ctx, receiver)?, method)
-            .filter(|m| !m.is_property() || args.is_empty())
-            .ok_or_else(|| unsupported!("{method} is not supported on this receiver"))?
-            .bind(Some(method), args)?
-            .lower(self, ctx, receiver, None)?
-            .ok_or_else(|| Diagnostic::new(codes::TYPE_MISMATCH, "web members produce a value"))
-    }
-
     pub(super) fn fs_path(&mut self, ctx: &mut Context, args: &'s [Expr]) -> Result<Value> {
         let path = args
             .first()

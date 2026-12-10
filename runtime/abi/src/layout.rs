@@ -351,6 +351,14 @@ pub mod descriptor {
     pub const JSON_DATA_VIEW: u32 = 23;
     pub const JSON_REGEX: u32 = 24;
     pub const JSON_OPAQUE: u32 = 25;
+    pub const JSON_ARRAY_VALUES: u32 = 26;
+    pub const JSON_ARRAY_KEYS: u32 = 27;
+    pub const JSON_ARRAY_ENTRIES: u32 = 28;
+    pub const JSON_COLLECTION_VALUES: u32 = 29;
+    pub const JSON_COLLECTION_KEYS: u32 = 30;
+    pub const JSON_COLLECTION_ENTRIES: u32 = 31;
+    pub const JSON_WEAK_COLLECTION: u32 = 32;
+
     pub const BRAND_MISMATCH: i32 = -5;
     pub const UNDEFINED_ALLOWED: u32 = 1;
     pub const NULL_ALLOWED: u32 = 2;

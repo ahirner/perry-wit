@@ -114,7 +114,29 @@ export function run() {
  return 0;
 }
 "#;
-    assert_numbers(source, &[("run", &[], 0.0)])
+    assert_numbers(source, &[("run", &[], 0.0)])?;
+    assert_numbers(
+        r#"
+function combine(left:number[], middle:number[], tail:number[]) {
+ const result:number[]=left.concat(...middle,9,...tail);
+ return result.join(",");
+}
+export function run() {
+ if(combine([1,2],[],[3])!=="1,2,9,3" || combine([1],[2,3],[])!=="1,2,3,9")return 1;
+ const sparse:(number|undefined)[]=[1,,3];
+ const copy=sparse.concat(sparse);
+ if(copy.length!==6 || 1 in copy || 4 in copy || copy[5]!==3)return 2;
+ const list:any=JSON.parse("[5,6]");
+ list[Symbol.isConcatSpreadable]=false;
+ if([1].concat(list)[1]!==list)return 3;
+ const object:any={0:"x",2:"z",length:3,[Symbol.isConcatSpreadable]:true};
+ const custom=Array.prototype.concat.call(object,[4]);
+ if(custom.length!==4 || 1 in custom || custom[2]!=="z" || custom[3]!==4)return 4;
+ return 0;
+}
+"#,
+        &[("run", &[], 0.0)],
+    )
 }
 
 #[test]

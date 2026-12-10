@@ -161,6 +161,7 @@ macro_rules! intrinsic_catalog {
                 SymbolDescription = "std_symbol_description" [SymbolDescription = "symbol_description" (Json) -> (OptString), Throws, None;];
                 SymbolKeyFor = "std_symbol_key_for" [SymbolKeyFor = "symbol_key_for" (Json) -> (OptString), Throws, None;];
                 WeakNew = "std_weak_new" [WeakNew = "weak_new" () -> (WeakCollection), Effectful, Atomic;];
+                WeakSetNew = "std_weak_set_new" [WeakSetNew = "weak_set_new" () -> (WeakCollection), Effectful, Atomic;];
                 WeakHas = "std_weak_has" [WeakHas = "weak_has" (WeakCollection, Json) -> (Bool), Effectful, None;];
                 WeakGet = "std_weak_get" [WeakGet = "weak_get" (WeakCollection, Json) -> (Json), Effectful, None;];
                 WeakSet = "std_weak_set" [WeakSet = "weak_set" (WeakCollection, Json, Json) -> (WeakCollection), Throws, Conservative;];
@@ -388,11 +389,16 @@ macro_rules! intrinsic_catalog {
                 JsonBytesToStringTag = "std_json_bytes_to_string_tag" [JsonBytesToStringTag = "json_bytes_to_string_tag" (Json) -> (Json), Pure, None;];
                 JsonEnumerableProperty = "std_json_enumerable_property" [JsonEnumerableProperty = "json_enumerable_property" (Json, Json) -> (Bool), Throws, Conservative;];
                 JsonHasPrototype = "std_json_has_prototype" [JsonHasPrototype = "json_has_prototype" (Json, Json) -> (Bool), Pure, Conservative;];
+                CollectionSlot = "std_collection_slot" [CollectionSlot = "collection_slot" (Json, Number) -> (Json), Effectful, Conservative;];
+                NewCollectionEntry = "std_new_collection_entry" [NewCollectionEntry = "new_collection_entry" (Json, Json, Json, Number) -> (Json), Throws, Conservative;];
+                RetireCollectionEntry = "std_retire_collection_entry" [RetireCollectionEntry = "retire_collection_entry" (Json) -> (), Effectful, None;];
+                SetCollectionSlot = "std_set_collection_slot" [SetCollectionSlot = "set_collection_slot" (Json, Number, Json) -> (), Throws, None;];
+                JsonHasBrand = "std_json_has_brand" [JsonHasBrand = "json_has_brand" (Json, String) -> (Bool), Pure, None;];
                 JsonInstanceOf = "std_json_instanceof" [JsonInstanceOf = "json_instanceof" (Json, String) -> (Bool), Pure, Conservative;];
                 JsonInstallBuiltin = "std_json_install_builtin" [JsonInstallBuiltin = "json_install_builtin" (Json, String, Json, Json, Index) -> (), Effectful, Conservative;];
                 JsonGenerator = "std_json_generator" [JsonGenerator = "json_generator" (WeakCollection, Json, Json) -> (Json), Effectful, Conservative;];
                 JsonGeneratorProperties = "std_json_generator_properties" [JsonGeneratorProperties = "json_generator_properties" (Index) -> (Json), Effectful, Atomic;];
-                JsonIterNew = "std_json_iter_new" [JsonIterNew = "json_iter_new" (Json, Index, Json) -> (Json), Effectful, Conservative;];
+                JsonIterNew = "std_json_iter_new" [JsonIterNew = "json_iter_new" (Json, Index) -> (Json), Effectful, Conservative;];
                 JsonIterBegin = "std_json_iter_begin" [JsonIterBegin = "json_iter_begin" (Json) -> (Json), Throws, Conservative;];
                 JsonIterAdvance = "std_json_iter_advance" [JsonIterAdvance = "json_iter_advance" (Json, Number) -> (Number), Effectful, None;];
                 JsonIterNext = "std_json_iter_next" [JsonIterNext = "json_iter_next" (Json, Json) -> (Json), Throws, Conservative;];

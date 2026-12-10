@@ -475,7 +475,7 @@ fn calls_arrays_strings_and_async_round_trip() -> Result<()> {
         "value = perry.undef : perry.array <perry.record <Renamed dict_tuple [ _0: perry.string, _1: builtin.fp64 ]>>;",
     );
     let recursive_collection = single_block(
-        "value = perry.undef : perry.record <Recursive map_box [ _0: perry.array <perry.record <Entry map_tuple [ _0: perry.string, _1: perry.record <Recursive>, _2: builtin.integer i1, _3: builtin.fp64 ]>>, _1: builtin.fp64, _2: builtin.fp64, _3: builtin.fp64 ]>;",
+        "value = perry.undef : perry.record <Recursive map_box [ _0: perry.array <perry.record <Entry [ _0: perry.string, _1: perry.record <Recursive>, _2: builtin.integer i1, _3: builtin.fp64 ]>>, _1: builtin.fp64, _2: builtin.fp64, _3: builtin.fp64 ]>;",
     );
     for input in [
         RETAINED_RECORDS,

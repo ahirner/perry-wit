@@ -125,6 +125,11 @@ impl<'h> Declarations<'h> {
             .or_default()
     }
 
+    pub(crate) fn unshadowed(&self, name: TypeName) -> bool {
+        self.symbol(name)
+            .is_none_or(|symbol| symbol.declaration().is_none() && symbol.foreign.is_none())
+    }
+
     pub(crate) fn declaration(&self, id: TypeName) -> Option<generics::Declaration<'h>> {
         self.symbol(id)?.declaration()
     }

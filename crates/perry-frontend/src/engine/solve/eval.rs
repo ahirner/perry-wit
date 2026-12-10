@@ -32,8 +32,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 B::Apply => {
                     self.demand_runtime(inst_id, Runtime::ArgumentList)?;
                 }
-                B::StringIterator | B::MapArray => {
-                    self.demand_guest_runtime(inst_id, Runtime::ToPrimitive)?;
+                B::StringIterator => {
+                    self.reflective_call(inst_id, Runtime::ToPrimitive, None)?;
                 }
                 _ => {}
             }
@@ -570,13 +570,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                     {
                         self.write_local_value(s, lidx, init_ty)?;
                     } else if !is_i64_cast && needs_context {
-                        let is_kind = |t, k| matches!(self.types.kind(t), TyKind::Named(id) if crate::methods::Kind::builtin(id.get(self.ctx)) == Some(k));
+                        let is_kind = |t, k| matches!(self.types.kind(t), TyKind::Named(id) if perry_mir::ValueKind::builtin(id.get(self.ctx)) == Some(k));
                         let keep_declared = (init_ty == Ty::DYNAMIC
                             && (!is_inferred || local.flags.contains(LocalFlags::ASSERTED))
                             && !self.types.annotates_function(declared)
                             || regex && !matches!(self.types.kind(init_ty), TyKind::Regex(_))
-                            || (is_kind(declared, crate::methods::Kind::Reader)
-                                && !is_kind(init_ty, crate::methods::Kind::ByobReader)))
+                            || (is_kind(declared, perry_mir::ValueKind::Reader)
+                                && !is_kind(init_ty, perry_mir::ValueKind::ByobReader)))
                             && !self.types.is_open(declared)
                             && !evaluated_class;
                         let stored = if keep_declared {
@@ -690,7 +690,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 let branch = s.guards.branch();
                 s.guards.condition(condition, true);
+                let previous = s.present_element;
+                s.present_element = crate::narrowing::present_element(condition, then_branch);
                 let then_flow = self.eval_stmts(s, then_branch)?;
+                s.present_element = previous;
                 let then_arm = s.guards.other_arm(branch);
                 s.guards.condition(condition, false);
                 let else_flow = self.eval_stmts(s, otherwise)?;
@@ -879,8 +882,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             flags: facts.flags,
             present_builtins,
             present_methods,
-            runtime_demand: self.runtime_demand,
-            runtime: self.runtime,
+            generated_calls: self.generated_calls,
+            init_calls: self.init_calls,
         }
     }
 

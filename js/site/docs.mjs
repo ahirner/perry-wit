@@ -278,19 +278,6 @@ const GLOBALS = [
 ];
 const PROBE_WIT = 'package docs:probe;\n\nworld probe {\n  include wasi:cli/command@0.3.0;\n  import wasi:http/client@0.3.0;\n}\n';
 
-// Display names for the receiver kinds in the frontend method registry.
-const RECEIVERS = new Map([
-  ['PlainDateTime', 'Temporal.PlainDateTime'], ['PlainDate', 'Temporal.PlainDate'], ['Instant', 'Temporal.Instant'],
-  ['SearchParams', 'URLSearchParams'], ['ByobReader', 'ReadableStreamBYOBReader'],
-  ['Response', 'Response'], ['Request', 'Request'],
-  ['Writable', 'WritableStream'], ['Readable', 'ReadableStream'], ['Headers', 'Headers'],
-  ['Encoder', 'TextEncoder'], ['Decoder', 'TextDecoder'],
-  ['Number', 'number'], ['BigInt', 'bigint'], ['String', 'string'], ['Array', 'Array'], ['Bytes', 'Uint8Array'], ['ByteBuffer', 'ArrayBuffer'], ['Stats', 'fs.Stats'],
-  ['Regex', 'RegExp'], ['Abort', 'AbortController'], ['Writer', 'WritableStreamDefaultWriter'],
-  ['Reader', 'ReadableStreamDefaultReader'], ['ReadResult', 'ReadableStream read result'], ['Date', 'Date'], ['Map', 'Map'],
-  ['Set', 'Set'], ['Url', 'URL'], ['DataView', 'DataView'], ['Exception', 'Error'],
-]);
-
 /** The inventory: probed globals, then methods and module functions read from compiler tables. */
 async function inventory(repository, compiler) {
   const lines = GLOBALS.map(([, , statement], index) => /^(console\.|process\.|clear(?:Timeout|Interval)\()/.test(statement) ? `${statement};` : `const probe${index} = ${statement};`);
@@ -304,28 +291,24 @@ async function inventory(repository, compiler) {
   for (const [group, label] of GLOBALS) globals.set(group, [...(globals.get(group) ?? []), label]);
 
   const lower = join(repository, 'crates/perry-frontend/src/lower');
-  const registry = (await readFile(join(repository, 'crates/perry-frontend/src/methods/registry.rs'), 'utf8')).split('\n');
+  const table = await readFile(join(repository, 'crates/perry-frontend/src/engine/boundary/table.rs'), 'utf8');
+  const receivers = new Map([...table.matchAll(/^\s*Self::(\w+Prototype) => "([^"]+)\.prototype",/gm)]
+    .map(([, home, receiver]) => [home, receiver]));
   const methods = new Map();
-  let receivers = [];
-  for (const line of registry) {
-    const group = line.match(/^\s*(Receiver::.*),\s*"[^"]+"\s*\{$/);
-    if (group) {
-      receivers = [...group[1].matchAll(/Receiver::(Weak|Collection)\((?:\$crate::source::CollectionKind::)?(Map|Set|_)\)|Receiver::(Iterator)|Kind::(\w+)/g)].flatMap(([, collection, member, iterator, kind]) => {
-        if (iterator) return [iterator];
-        if (collection) return (member === '_' ? ['Map', 'Set'] : [member]).map(type => collection === 'Weak' ? `Weak${type}` : type);
-        const name = RECEIVERS.get(kind);
-        if (!name) throw new Error(`Unknown method registry receiver: ${kind}`);
-        return name;
-      });
-      continue;
+  for (const [, home, descriptor] of table.matchAll(/^\s*(\w+Prototype), ([^\n]+);$/gm)) {
+    if (/\bThrows\(/.test(descriptor)) continue;
+    const keys = [...descriptor.matchAll(/(?:^|, alias )(Name|Getter|Field|Symbol|SymbolGetter)\("([^"]+)"\)/g)]
+      .map(([, kind, key]) => kind.startsWith('Symbol') ? `[Symbol.${key}]` : key);
+    if (!keys.length) throw new Error(`Unknown built-in member key: ${descriptor}`);
+    const owners = [home, ...[...descriptor.matchAll(/, also (\w+)/g)].map(([, owner]) => owner)];
+    for (const owner of owners) {
+      const receiver = receivers.get(owner);
+      if (!receiver) throw new Error(`Unknown built-in prototype: ${owner}`);
+      if (!methods.has(receiver)) methods.set(receiver, new Set());
+      for (const key of keys) methods.get(receiver).add(key);
     }
-    const entry = line.match(/^\s*([A-Z][A-Za-z0-9]*?)\s+("[^"]+"(?:\s*\|\s*"[^"]+")*)\s+/);
-    // An entry whose lowering recipe rejects the call documents a rejection, not support.
-    if (!entry || /=>\s*reject\(/.test(line)) continue;
-    if (receivers.length === 0) throw new Error(`No method registry receiver for ${entry[1]}`);
-    const names = [...entry[2].matchAll(/"([^"]+)"/g)].map(match => match[1]).filter(name => !name.startsWith('$$'));
-    for (const receiver of receivers) methods.set(receiver, new Set([...(methods.get(receiver) ?? []), ...names]));
   }
+  if (!methods.size) throw new Error('No built-in prototypes in the standard-library inventory');
   const expressions = await readFile(join(lower, 'expressions.rs'), 'utf8');
   const program = await readFile(join(lower, 'program.rs'), 'utf8');
   const math = [...new Set([...expressions.matchAll(/Expr::Math([A-Za-z]+)\b/g)].map(match => match[1].replace(/Spread$/, '').toLowerCase()))];

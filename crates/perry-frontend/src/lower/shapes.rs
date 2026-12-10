@@ -366,8 +366,8 @@ impl<'h> Shapes<'h> {
     ) -> Result<BindingType> {
         use crate::engine::{Storage, types::Ty};
         let ty = match storage {
-            Storage::ErasedFunction(_) => {
-                return Err(Diagnostic::internal("static function has no storage"));
+            Storage::UnusedArgument | Storage::ErasedFunction(_) => {
+                return Err(Diagnostic::internal("erased value has no storage"));
             }
             Storage::Value(ty) => return self.resolved_binding(ty),
             Storage::Promise(ty) => PromiseType::get(

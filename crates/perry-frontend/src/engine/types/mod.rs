@@ -114,6 +114,18 @@ impl TypeTable {
     pub(crate) fn object_slice(&self, span: PropertiesId) -> &[ObjectProp] {
         span.get(&self.properties)
     }
+    pub(in crate::engine) fn matching_field(
+        &self,
+        props: PropertiesId,
+        position: usize,
+        matches: impl Fn(NameId) -> bool,
+    ) -> Option<&ObjectProp> {
+        let fields = self.object_slice(props);
+        fields
+            .get(position)
+            .filter(|field| matches(field.name))
+            .or_else(|| fields.iter().find(|field| matches(field.name)))
+    }
     pub(crate) fn name_str(&self, id: NameId) -> &str {
         id.get(&self.names)
     }
@@ -384,7 +396,7 @@ impl TypeTable {
             return (Ty::OPEN, true);
         }
         let joined = self.join(old, value);
-        if self.meta[joined].depth > MAX_TYPE_DEPTH {
+        if joined != value && self.meta[joined].depth > MAX_TYPE_DEPTH {
             (Ty::OPEN, false)
         } else {
             (joined, false)
@@ -822,7 +834,7 @@ impl TypeTable {
         type_params: &impl Fn(shapes::TypeName) -> Option<usize>,
         bindings: &mut [Ty],
     ) {
-        if matches!(actual, Ty::BOTTOM | Ty::OPEN | Ty::NEVER) {
+        if actual == Ty::OPEN {
             return;
         }
         let pair = (self.kind(pattern), self.kind(actual));
@@ -875,10 +887,9 @@ impl TypeTable {
                     index: ai,
                 },
             ) => {
-                let a_slice = self.object_slice(ap);
-                for prop in self.object_slice(pp) {
-                    if let Some(ap) = a_slice.iter().find(|p| p.name == prop.name) {
-                        self.unify(prop.ty, ap.ty, type_params, bindings);
+                for (i, prop) in self.object_slice(pp).iter().enumerate() {
+                    if let Some(field) = self.matching_field(ap, i, |name| name == prop.name) {
+                        self.unify(prop.ty, field.ty, type_params, bindings);
                     }
                 }
                 if let (Some(pt), Some(at)) = (pi, ai) {
@@ -887,22 +898,6 @@ impl TypeTable {
             }
             _ => {}
         }
-    }
-
-    pub(crate) fn accepts(&self, expected: Ty, actual: Ty) -> bool {
-        if expected == actual || actual == Ty::NEVER || expected == Ty::DYNAMIC {
-            return true;
-        }
-        if let TyKind::Union(s) = self.kind(actual) {
-            return self.ty_slice(s).iter().all(|&m| self.accepts(expected, m));
-        }
-        if let TyKind::Union(s) = self.kind(expected) {
-            return self.ty_slice(s).iter().any(|&m| self.accepts(m, actual));
-        }
-        matches!(
-            (self.kind(expected), self.kind(actual)),
-            (TyKind::Number, TyKind::Int32) | (TyKind::String, TyKind::Literal(_))
-        )
     }
 
     fn has_nested_unresolved_walk(&self, ty: Ty, nested: bool, seen: &mut [BitSet; 2]) -> bool {

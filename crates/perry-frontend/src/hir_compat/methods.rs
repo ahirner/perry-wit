@@ -4,23 +4,11 @@ use std::collections::HashSet;
 use swc_common::util::take::Take;
 use swc_ecma_utils::ExprFactory;
 
-pub(crate) enum Preservation {
-    Upstream,
-    Always,
-    Options,
-}
-
-impl Preservation {
-    pub(crate) fn needed(&self, count: usize) -> bool {
-        match self {
-            Self::Upstream => false,
-            Self::Always => true,
-            Self::Options => count > 1,
-        }
-    }
-}
-
-pub(super) fn preserve_arguments(call: &mut ast::CallExpr, classes: &HashSet<ast::Id>) {
+pub(super) fn preserve_arguments(
+    call: &mut ast::CallExpr,
+    unresolved: swc_common::SyntaxContext,
+    classes: &HashSet<ast::Id>,
+) {
     let ast::Callee::Expr(callee) = &mut call.callee else {
         return;
     };
@@ -28,12 +16,25 @@ pub(super) fn preserve_arguments(call: &mut ast::CallExpr, classes: &HashSet<ast
     // A static that `builtins.ts` implements stays a call of a member of the constructor, which
     // perry-hir reads as the global binding only within parentheses.
     if let ast::Expr::Member(member) = &mut **callee
-        && let (ast::Expr::Ident(class), ast::MemberProp::Ident(method)) =
-            (member.obj.as_ref(), &member.prop)
-        && crate::engine::boundary::static_function(&class.sym, &method.sym).is_some()
+        && let ast::Expr::Ident(class) = member.obj.as_ref()
+        && class.ctxt == unresolved
+        && let Some(method) = crate::modules::static_name(&member.prop)
     {
-        *member.obj = member.obj.take().wrap_with_paren();
-        return;
+        if crate::engine::boundary::static_function(&class.sym, method).is_some() {
+            if let ast::MemberProp::Computed(property) = &member.prop {
+                member.prop =
+                    ast::MemberProp::Ident(ast::IdentName::new(method.into(), property.span));
+            }
+            *member.obj = member.obj.take().wrap_with_paren();
+            **callee = callee.take().wrap_with_paren();
+            return;
+        }
+        // Native statics such as Response.json keep their HIR even when a prototype has the same method.
+        if perry_mir::ValueKind::builtin(&class.sym).is_some()
+            || !crate::engine::boundary::Home::statics(&class.sym).is_empty()
+        {
+            return;
+        }
     }
     let preserve = match &**callee {
         ast::Expr::Ident(id) => id.sym == "queueMicrotask",
@@ -43,7 +44,6 @@ pub(super) fn preserve_arguments(call: &mut ast::CallExpr, classes: &HashSet<ast
                 && !call.args.is_empty()
                 || call.type_args.is_some()
                     && matches!(member.obj.as_ref(), ast::Expr::Ident(id) if classes.contains(&id.to_id()))
-                || crate::methods::Method::preserve_arguments(method.sym.as_ref(), call.args.len())
                 // A method that `builtins.ts` implements stays a call of the member.
                 || crate::engine::boundary::prototype_method(method.sym.as_ref())
         }
@@ -51,5 +51,28 @@ pub(super) fn preserve_arguments(call: &mut ast::CallExpr, classes: &HashSet<ast
     };
     if preserve {
         **callee = callee.take().wrap_with_paren();
+    }
+}
+
+/// Perry folds named calls inside an optional chain into array operations that discard
+/// trailing arguments. A literal key keeps the call inside the same short-circuit guard.
+pub(super) fn preserve_optional_arguments(call: &mut ast::OptCall) {
+    let member = match call.callee.as_mut() {
+        ast::Expr::OptChain(chain) => chain.base.as_mut_member(),
+        expr => expr.as_mut_member(),
+    };
+    if let Some(member) = member
+        && let ast::MemberProp::Ident(name) = &mut member.prop
+        && crate::engine::boundary::prototype_method(&name.sym)
+    {
+        member.prop = ast::MemberProp::Computed(ast::ComputedPropName {
+            span: name.span,
+            expr: ast::Str {
+                span: name.span,
+                value: std::mem::take(&mut name.sym).into(),
+                raw: None,
+            }
+            .into(),
+        });
     }
 }

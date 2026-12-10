@@ -235,6 +235,14 @@ impl<'s> Locations<'s> {
         self.files.len() > 1
     }
 
+    /// Whether a span belongs to the entry file, which is the first file added.
+    #[cfg(test)]
+    pub(crate) fn is_entry_span(&self, span: Span) -> bool {
+        self.files
+            .first()
+            .is_some_and(|file| file.positions.contains(&span.lo.0))
+    }
+
     pub(crate) fn record_cross_file_call(
         &mut self,
         (callee, declaration): (&str, &str),
@@ -319,6 +327,17 @@ impl<'s> Locations<'s> {
         function: &pliron::builtin::ops::FuncOp,
         name: &str,
     ) {
+        if crate::modules::runtime_member(self.template_name(name)).is_some()
+            && let Some(origin) = self.origins.get(name)
+            && let CallSite::Instantiation { offset, .. } = origin.site
+            && let Some(span) = self.member_span(offset)
+        {
+            perry_mir::set_source_span(ctx, function, &span);
+            if let Some(caller) = &origin.caller {
+                perry_mir::set_caller_origin(ctx, function, caller);
+            }
+            return;
+        }
         if let Some(span) = self.function_span(name) {
             perry_mir::set_source_span(ctx, function, &span);
         }

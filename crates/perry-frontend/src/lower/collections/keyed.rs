@@ -5,25 +5,6 @@ use super::*;
 use crate::lower::coerce::admitting;
 use crate::lower::control_flow::Input;
 
-pub(crate) enum SetOperation {
-    Difference,
-    Intersection,
-    Union,
-    SymmetricDifference,
-}
-pub(crate) enum SetRelation {
-    Subset,
-    Superset,
-    Disjoint,
-}
-
-#[derive(Clone, Copy)]
-enum SetSelection {
-    All,
-    PresentIn(Value),
-    AbsentFrom(Value),
-}
-
 impl<'s> FunctionBuilder<'s, '_> {
     fn canonicalize_collection_key(&mut self, ctx: &mut Context, key: Value) -> Result<Value> {
         let ty = key.get_type(ctx);
@@ -48,23 +29,38 @@ impl<'s> FunctionBuilder<'s, '_> {
     fn lookup_entry(
         &mut self,
         ctx: &mut Context,
-        entries: Value,
+        collection: Value,
         key: Value,
         miss: impl FnOnce(&mut Self, &mut Context) -> Result<Value>,
         hit: impl FnOnce(&mut Self, &mut Context, Value) -> Result<Value>,
     ) -> Result<Value> {
+        let entries = self.collection_entries_array(ctx, collection)?;
+        let kind = self
+            .shapes
+            .collection_box(ctx, collection.get_type(ctx))
+            .map(|layout| layout.view.source());
         self.find_item(
             ctx,
-            Input::Collection(entries),
+            Input::Array(entries, crate::lower::control_flow::Holes::Skip),
             miss,
             |b, ctx, entry, _| {
-                let candidate = b.storage_field(ctx, entry, Field::Key)?;
-                b.same_value(
-                    ctx,
-                    candidate,
-                    key,
-                    crate::lower::operators::Equality::SameValueZero,
-                )
+                let compare = |b: &mut Self, ctx: &mut Context| {
+                    let candidate = b.storage_field(ctx, entry, Field::Key)?;
+                    b.same_value(
+                        ctx,
+                        candidate,
+                        key,
+                        crate::lower::operators::Equality::SameValueZero,
+                    )
+                };
+                if let Some(kind) = kind {
+                    let live = b.storage_field(ctx, entry, Field::Live(kind))?;
+                    b.choose(ctx, live.get_type(ctx), live, compare, |b, ctx| {
+                        Ok(b.boolean(ctx, false))
+                    })
+                } else {
+                    compare(b, ctx)
+                }
             },
             |b, ctx, entry, _| hit(b, ctx, entry),
         )
@@ -79,12 +75,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         k_ty: TypeHandle,
         v_ty: TypeHandle,
     ) -> Result<Value> {
-        let arr = self.collection_entries_array(ctx, coll)?;
         let key = self.fit(ctx, key, k_ty)?;
         let opt_v_ty = admitting(ctx, v_ty, perry_mir::Absence::Undefined);
         self.lookup_entry(
             ctx,
-            arr,
+            coll,
             key,
             |b, ctx| Ok(b.emit_value(UndefinedOp::with_type(ctx, opt_v_ty), ctx)),
             |b, ctx, entry| {
@@ -163,7 +158,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let key = self.canonicalize_collection_key(ctx, key)?;
         self.lookup_entry(
             ctx,
-            entries,
+            coll,
             key,
             |b, ctx| {
                 let fields = vacant(b, ctx, key)?;
@@ -203,25 +198,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(())
     }
 
-    /// Membership in a Map, Set or dictionary.
-    pub(crate) fn kv_has(
-        &mut self,
-        ctx: &mut Context,
-        coll: Value,
-        key: Value,
-        k_ty: TypeHandle,
-    ) -> Result<Value> {
-        let arr = self.collection_entries_array(ctx, coll)?;
-        let key = self.fit(ctx, key, k_ty)?;
-        self.lookup_entry(
-            ctx,
-            arr,
-            key,
-            |b, ctx| Ok(b.boolean(ctx, false)),
-            |b, ctx, _| Ok(b.boolean(ctx, true)),
-        )
-    }
-
     /// Lower `delete(key)`, tombstoning the entry on a `Map` or `Set` or compacting in place on a dictionary.
     pub(crate) fn kv_delete(
         &mut self,
@@ -236,7 +212,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let entries = self.storage_field(ctx, coll, Field::BoxEntries)?;
             return self.lookup_entry(
                 ctx,
-                entries,
+                coll,
                 key,
                 |b, ctx| Ok(b.boolean(ctx, false)),
                 |b, ctx, entry| {
@@ -266,140 +242,5 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let key = self.fit(ctx, val, elem_ty)?;
         self.insert_or_update(ctx, coll, key, |_, _, key| Ok([key]), |_, _, _| Ok(()))
-    }
-
-    pub(crate) fn set_operation(
-        &mut self,
-        ctx: &mut Context,
-        receiver: Value,
-        other_expr: &'s Expr,
-        operation: SetOperation,
-    ) -> Result<Value> {
-        let other = self.defined_operand(ctx, other_expr)?;
-        let layout = self.set_layout(ctx, receiver)?;
-        let elem_ty = layout.fields[0];
-        let out = self.alloc_collection_box(ctx, layout);
-        let (first, second) = match operation {
-            SetOperation::Difference => (SetSelection::AbsentFrom(other), None),
-            SetOperation::Intersection => {
-                let receiver_size = self.collection_size(ctx, receiver)?;
-                let other_size = self.collection_size(ctx, other)?;
-                let receiver_first = self.compare(ctx, CompareKind::Le, receiver_size, other_size);
-                let intersection = |b: &mut Self, ctx: &mut Context, source, other| {
-                    b.copy_set_entries(ctx, source, SetSelection::PresentIn(other), out, elem_ty)?;
-                    Ok(out)
-                };
-                return self.choose(
-                    ctx,
-                    out.get_type(ctx),
-                    receiver_first,
-                    |b, ctx| intersection(b, ctx, receiver, other),
-                    |b, ctx| intersection(b, ctx, other, receiver),
-                );
-            }
-            SetOperation::Union => (SetSelection::All, Some((other, SetSelection::All))),
-            SetOperation::SymmetricDifference => (
-                SetSelection::AbsentFrom(other),
-                Some((other, SetSelection::AbsentFrom(receiver))),
-            ),
-        };
-        for (source, selection) in std::iter::once((receiver, first)).chain(second) {
-            self.copy_set_entries(ctx, source, selection, out, elem_ty)?;
-        }
-        Ok(out)
-    }
-
-    fn copy_set_entries(
-        &mut self,
-        ctx: &mut Context,
-        source: Value,
-        selection: SetSelection,
-        out: Value,
-        elem_ty: TypeHandle,
-    ) -> Result<()> {
-        self.iterate(ctx, Input::Collection(source), |b, ctx, val, _, next, _| {
-            let val = val.into_value(b, ctx)?;
-            if let SetSelection::PresentIn(set) | SetSelection::AbsentFrom(set) = selection {
-                let present = b.kv_has(ctx, set, val, elem_ty)?;
-                let keep = if matches!(selection, SetSelection::AbsentFrom(_)) {
-                    b.not(ctx, present)
-                } else {
-                    present
-                };
-                let add = b.new_block(ctx, "set_copy_add");
-                b.branch(ctx, keep, add, next);
-                b.switch_to(add);
-            }
-            b.set_add(ctx, out, val, elem_ty)?;
-            Ok(())
-        })
-    }
-
-    pub(crate) fn set_relation(
-        &mut self,
-        ctx: &mut Context,
-        receiver: Value,
-        other_expr: &'s Expr,
-        relation: SetRelation,
-    ) -> Result<Value> {
-        let other = self.defined_operand(ctx, other_expr)?;
-        let elem_ty = self.set_layout(ctx, receiver)?.fields[0];
-        let (iter_set, check_set, negate) = match relation {
-            SetRelation::Subset => (receiver, other, false),
-            SetRelation::Superset => (other, receiver, false),
-            SetRelation::Disjoint => (receiver, other, true),
-        };
-        self.find_item(
-            ctx,
-            Input::Collection(iter_set),
-            |b, ctx| Ok(b.boolean(ctx, true)),
-            |b, ctx, val, _| {
-                let has = b.kv_has(ctx, check_set, val, elem_ty)?;
-                Ok(if negate { has } else { b.not(ctx, has) })
-            },
-            |b, ctx, _, _| Ok(b.boolean(ctx, false)),
-        )
-    }
-
-    pub(super) fn map_group_by(
-        &mut self,
-        ctx: &mut Context,
-        items_expr: &'s Expr,
-        callback: &'s Expr,
-        expected: Option<TypeHandle>,
-    ) -> Result<Value> {
-        let items = self.defined_operand(ctx, items_expr)?;
-        let callback = self.prepare_callback(ctx, callback)?;
-        let ordinal = self.callback_ordinal(ctx);
-        let input = self.iterable_input(ctx, items)?;
-
-        let layout = expected
-            .and_then(|ty| self.shapes.boxed_collection(ctx, ty, CollectionKind::Map))
-            .ok_or_else(|| internal!("missing inferred Map.groupBy layout"))?;
-        let out_map = self.alloc_collection_box(ctx, layout);
-        self.iterate(ctx, input, |b, ctx, elem, _, _, _| {
-            let elem = elem.into_value(b, ctx)?;
-            let raw_key = b.indexed_callback(ctx, callback, ordinal, elem)?;
-            let key = b.fit(ctx, raw_key, layout.fields[0])?;
-            let group =
-                TypedHandle::<ArrayType>::from_handle(layout.fields[1], ctx).to_diag(ctx)?;
-            let elem_ty = group.deref(ctx).element();
-            let elem = b.fit(ctx, elem, elem_ty)?;
-            b.insert_or_update(
-                ctx,
-                out_map,
-                key,
-                |b, ctx, key| {
-                    let group = b.emit_value(ArrayNewOp::new(ctx, elem_ty, vec![elem]), ctx);
-                    Ok([key, group])
-                },
-                |b, ctx, entry| {
-                    let group = b.storage_field(ctx, entry, Field::MapValue)?;
-                    let group = b.defined(ctx, group)?;
-                    b.emit(ArrayPushOp::new(ctx, group, elem), ctx);
-                    Ok(())
-                },
-            )
-        })
     }
 }

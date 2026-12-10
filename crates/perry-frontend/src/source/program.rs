@@ -9,6 +9,8 @@ use perry_wit_diagnostics::Result;
 #[derive(Clone, Copy)]
 pub(crate) enum Arguments<'s> {
     Plain(&'s [Expr]),
+    Pair(&'s Expr, &'s Expr),
+    Triple(&'s Expr, &'s Expr, &'s Expr),
     Spread(&'s [perry_hir::CallArg]),
     OneSpread(&'s Expr),
 }
@@ -31,7 +33,9 @@ impl<'s> Arguments<'s> {
                 (Some(receiver), Self::Spread(rest))
             }
             Self::Plain([]) | Self::Spread([]) => (None, Self::Plain(&[])),
-            Self::Spread(_) | Self::OneSpread(_) => return None,
+            Self::Pair(..) | Self::Triple(..) | Self::Spread(_) | Self::OneSpread(_) => {
+                return None;
+            }
         };
         Some((
             receiver,
@@ -134,6 +138,66 @@ impl<'s> SourceCall<'s> {
                 &[][..],
                 *byte_offset,
             ),
+            Expr::Uint8ArrayNew(source) => (
+                Callee::Builtin("uint8ArrayNew"),
+                Arguments::Plain(source.as_deref().map_or(&[][..], std::slice::from_ref)),
+                &[][..],
+                0,
+            ),
+            Expr::New {
+                class_name,
+                args,
+                byte_offset,
+                ..
+            } if class_name == "Uint8Array" => (
+                Callee::Builtin("uint8ArrayNew"),
+                Arguments::Plain(args),
+                &[][..],
+                *byte_offset,
+            ),
+            Expr::ArrayFrom(items, _) => (
+                Callee::Builtin("arrayFromItems"),
+                Arguments::Plain(std::slice::from_ref(items)),
+                &[][..],
+                0,
+            ),
+            Expr::ArrayFromMapped {
+                iterable,
+                map_fn,
+                this_arg,
+            } => (
+                Callee::Builtin("arrayFromItems"),
+                match this_arg.as_deref() {
+                    Some(receiver) => Arguments::Triple(iterable, map_fn, receiver),
+                    None => Arguments::Pair(iterable, map_fn),
+                },
+                &[][..],
+                0,
+            ),
+            Expr::ObjectKeys(object) if !matches!(&**object, Expr::ProcessEnv) => (
+                Callee::Builtin("keys"),
+                Arguments::Plain(std::slice::from_ref(object)),
+                &[][..],
+                0,
+            ),
+            Expr::ObjectValues(object)
+            | Expr::ObjectEntries(object)
+            | Expr::ObjectFromEntries(object) => (
+                Callee::Builtin(match site {
+                    Expr::ObjectValues(_) => "values",
+                    Expr::ObjectEntries(_) => "entries",
+                    _ => "fromEntries",
+                }),
+                Arguments::Plain(std::slice::from_ref(object)),
+                &[][..],
+                0,
+            ),
+            Expr::ObjectGroupBy { items, key_fn } => (
+                Callee::Builtin("groupBy"),
+                Arguments::Pair(items, key_fn),
+                &[][..],
+                0,
+            ),
             Expr::DateNew(args) => (
                 Callee::Builtin("dateNew"),
                 Arguments::Plain(args),
@@ -168,6 +232,16 @@ impl<'s> Iterator for Arguments<'s> {
                 perry_hir::CallArg::Expr(expr) => (expr, false),
                 perry_hir::CallArg::Spread(expr) => (expr, true),
             }),
+            Self::Triple(first, second, third) => {
+                let item = *first;
+                *self = Self::Pair(second, third);
+                Some((item, false))
+            }
+            Self::Pair(first, second) => {
+                let item = *first;
+                *self = Self::Plain(std::slice::from_ref(*second));
+                Some((item, false))
+            }
             Self::OneSpread(expr) => {
                 let arg = (*expr, true);
                 *self = Self::Plain(&[]);
@@ -382,7 +456,7 @@ pub(crate) struct InstanceFunction<'s> {
     pub(crate) template: crate::engine::types::TemplateId,
     pub(crate) id: FuncId,
     pub(crate) name: std::borrow::Cow<'s, str>,
-    pub(crate) inline: Option<crate::engine::solve::Invocation>,
+    pub(crate) inline: bool,
     pub(crate) environment: Option<crate::engine::types::FuncIdentity>,
     pub(crate) receiver: Option<crate::engine::types::Ty>,
     pub(crate) result: crate::engine::InstanceResult,
@@ -437,27 +511,15 @@ pub(crate) struct InstanceBodies<'s> {
 }
 
 impl crate::engine::InstancePlans<'_> {
-    pub(crate) fn reference(&self, owner: BodyOwner, expr: &Expr) -> Result<Option<FuncId>> {
-        self.reference_at(owner, expr, self.site(owner, expr)?.resolution)
-    }
-
-    pub(crate) fn reference_at(
-        &self,
-        owner: BodyOwner,
-        expr: &Expr,
-        resolution: Option<SiteResolution>,
-    ) -> Result<Option<FuncId>> {
-        if let Some(SiteResolution::Callback { target }) = resolution {
-            return self.targets.instance(target).map(Some);
-        }
-        Ok(match *expr {
+    pub(crate) fn reference(&self, owner: BodyOwner, expr: &Expr) -> Option<FuncId> {
+        match *expr {
             Expr::LocalGet(id) => match self.storage(owner, id) {
                 Some(Storage::ErasedFunction(source)) => source,
                 _ => None,
             },
             Expr::FuncRef(id) => Some(id),
             _ => None,
-        })
+        }
     }
 
     pub(crate) fn call_target(
@@ -469,7 +531,7 @@ impl crate::engine::InstancePlans<'_> {
             (Some(SiteResolution::Call(target) | SiteResolution::Forward { target, .. }), _) => {
                 target.callee().map(|f| self.targets.callee(f)).transpose()
             }
-            (_, Callee::Value(expr)) => self.reference(owner, expr),
+            (_, Callee::Value(expr)) => Ok(self.reference(owner, expr)),
             _ => Ok(None),
         }
     }

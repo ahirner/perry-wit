@@ -88,7 +88,7 @@ value_types! {
     opaque {
         /// An immutable, validated UTF-8 string indexed by Unicode scalar values.
         String "string" => StringType("perry.string", []) => STRING;
-        WeakCollection "weak collection" => WeakCollectionType("perry.weak_collection", ["WeakMap", "WeakSet"]);
+        WeakCollection "weak collection" => WeakCollectionType("perry.weak_collection", ["WeakMap", "WeakSet"]) => JSON_WEAK_COLLECTION;
         /// Immutable arbitrary-precision signed integer, preserving every WIT s64/u64 value.
         BigInt "bigint" => BigIntType("perry.bigint", []) => JSON_BIGINT;
         /// A `Uint8Array` view `{ length, data }` over bytes in the task region. Views created

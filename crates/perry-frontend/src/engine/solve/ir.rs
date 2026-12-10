@@ -66,11 +66,16 @@ pub(crate) enum Invocation {
     /// A `runtime.ts` function boxed as a built-in member, whose body runs as source code does:
     /// it calls guest hooks, and its reflective reads are observed.
     Builtin,
+    /// A directly called built-in member specialized to its source arguments.
+    Member,
     Function,
-    Lexical,
 }
 
 impl Invocation {
+    pub(crate) fn guest_member(self) -> bool {
+        matches!(self, Self::Builtin | Self::Member)
+    }
+
     /// Whether the instance is called through the boxed dispatcher, with dynamic arguments.
     pub(crate) fn boxed(self) -> bool {
         matches!(self, Self::Boxed | Self::Builtin)
@@ -233,13 +238,6 @@ pub(crate) enum HelperSpec {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum OperandUse {
-    RegexSearch(perry_mir::RegexShape),
-    Value(ValueCoercion),
-    Callback(FunctionTarget),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ValueCoercion {
     Zero,
     Tag(FuncIdentity, Ty),
@@ -249,6 +247,10 @@ pub(crate) enum ValueCoercion {
     },
     /// A tuple read as the array `Ty` of its elements, which lowering copies it into.
     Elements(Ty),
+    Absent {
+        states: perry_mir::Absence,
+        to: Ty,
+    },
 }
 
 impl ValueCoercion {
@@ -280,7 +282,10 @@ impl ValueCoercion {
     }
 
     pub(crate) fn reads_operand(self) -> bool {
-        matches!(self, Self::Widen { .. } | Self::Elements(_))
+        matches!(
+            self,
+            Self::Widen { .. } | Self::Elements(_) | Self::Absent { .. }
+        )
     }
 }
 
@@ -292,10 +297,16 @@ pub(crate) struct PromiseExecutor {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SiteResolution {
+    Unsupported(&'static str),
     Selected(usize),
     /// Evaluation of the source call stops at this argument.
     DivergingArgument(usize),
     Call(CallTarget),
+    /// An implicit source call with the constant indicating whether its operands can call guest code.
+    RuntimeCall {
+        target: InstanceId,
+        hooks: bool,
+    },
     /// `f.call(receiver, ...)` or `f.apply(receiver, list)` calling the known functions `f`.
     Forward {
         target: CallTarget,
@@ -310,8 +321,7 @@ pub(crate) enum SiteResolution {
         shared: Ty,
     },
     ResourceCall(crate::wit::MemberId),
-    Static(crate::methods::StaticMethod),
-    Builtin(crate::methods::Method),
+    Static(crate::source::StaticMethod),
     Regex(Option<perry_mir::RegexLiteral>),
     ReadMember(InstanceId),
     /// The `valueOf` or `toString` that converts each built-in object operand of an operator
@@ -321,9 +331,6 @@ pub(crate) enum SiteResolution {
     UpdateMember {
         get: Option<InstanceId>,
         set: Option<InstanceId>,
-    },
-    Callback {
-        target: InstanceId,
     },
     ClassValue(ClassInstId, Option<super::BoxedId>),
     ClassNew(ClassInstId),
@@ -339,9 +346,6 @@ pub(crate) enum SiteResolution {
     ObjectSpread(Ty),
     DynamicMember(Option<FunctionTarget>),
     TypedArray(Ty),
-    /// `new Uint8Array(source)` or `Uint8Array.from`, made natively or by the `runtime.ts`
-    /// function.
-    Bytes(Option<super::Runtime>),
     ZeroSizedFieldSet,
     Literal(&'static perry_hir::ir::Expr),
     Local(perry_hir::types::LocalId),
@@ -379,7 +383,7 @@ pub(crate) enum SiteResolution {
 pub(crate) struct SiteEntry {
     pub(crate) erased: bool,
     pub(crate) resolution: Option<SiteResolution>,
-    pub(crate) operand: Option<OperandUse>,
+    pub(crate) conversion: Option<ValueCoercion>,
 }
 
 pub(in crate::engine) type InstanceSites = super::super::plans::SiteRows<SiteEntry>;
@@ -388,13 +392,6 @@ impl SiteEntry {
     pub(crate) fn environment(self) -> Option<super::super::ClosureValue> {
         match self.resolution {
             Some(SiteResolution::Environment(value)) => Some(value),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn conversion(self) -> Option<ValueCoercion> {
-        match self.operand {
-            Some(OperandUse::Value(value)) => Some(value),
             _ => None,
         }
     }
@@ -463,6 +460,6 @@ pub(crate) struct Solved {
     /// The class methods installed without their values, as [Self::present_builtins] are.
     pub(crate) present_methods: BitSet,
     /// Per instance, the [super::Runtime] functions its code calls, a bit each.
-    pub(crate) runtime_demand: IdxVec<InstanceId, super::RuntimeDemand>,
-    pub(crate) runtime: super::Runtimes<InstanceId>,
+    pub(crate) generated_calls: IdxVec<InstanceId, super::GeneratedCalls>,
+    pub(crate) init_calls: std::collections::BTreeMap<super::Runtime, InstanceId>,
 }

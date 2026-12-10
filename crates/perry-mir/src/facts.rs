@@ -439,6 +439,13 @@ impl ProgramFacts {
             .map_or(Range::Unknown, |facts| facts.range)
     }
 
+    pub fn regex_shape(&self, ctx: &Context, value: Value) -> Option<crate::RegexShape> {
+        match self.regex_origin(ctx, value) {
+            RegexOrigin::Pattern(shape) => Some(shape),
+            _ => None,
+        }
+    }
+
     pub(crate) fn regex_origin(&self, ctx: &Context, value: Value) -> RegexOrigin {
         self.value_facts(ctx, value)
             .map_or(RegexOrigin::Other, |facts| facts.regex)

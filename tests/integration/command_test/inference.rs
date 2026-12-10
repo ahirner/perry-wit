@@ -155,12 +155,17 @@ class Pair {
 }
 const bn = new Box(1);
 const bs = new Box("a");
+const numbers = [], words = [];
+const numberBox = new Box(numbers), wordBox = new Box(words);
+numbers.push(1);
+words.push("a");
+console.log(numberBox.value.length, numberBox.v[0], wordBox.v.length, wordBox.value[0]);
 console.log(bn.value++, ++bn.value, String(bs));
 bn.value = 5;
 const swapped = new Pair(1, "x").swap();
 console.log(Util.wrap(2)[0], Util.wrap("a")[0] + "!", bn instanceof Box, bs instanceof Box, bn.value, bs.map(s => s + "!"), swapped.a, swapped.b, bs.$$perryMethod_map(), Util.label("x"), Pair.scale(2));
 "#,
-            "before Pair\nPair initialized\n1 3 box\n2 a! true true 5 a! x 1 a xu 6\n",
+            "before Pair\nPair initialized\n1 1 1 a\n1 3 box\n2 a! true true 5 a! x 1 a xu 6\n",
         ),
         (
             "class_and_method_type_parameters_have_separate_scopes",
@@ -344,9 +349,10 @@ const record: any = JSON.parse('{"x":1}');
 record.toJSON = Number;
 const letters: any = JSON.parse('{"0":"a","1":"b","2":"c","length":"2.5"}');
 letters.toString = Array.prototype.join;
+console.log(record.toJSON === globalThis.Number, letters.toString === globalThis.Array.prototype.join);
 console.log(number("2"), "isFinite" in number, JSON.stringify(record), Reflect.apply(Number, null, { 0: "7", length: 1 }), `${letters}`);
 "#,
-            "2 true 0 7 a,b\n",
+            "true true\n2 true 0 7 a,b\n",
         ),
         (
             "array_like_apply_and_tonumber_without_function_values",
@@ -696,6 +702,11 @@ console.log(
         (
             "recursive_env_classes_identity_widening_and_class_field_init",
             r#"
+function middleware(next, step) { return x => step(x, next); }
+let handle = x => [x];
+handle = middleware(handle, (x, next) => next(x + 1).concat(["a"]));
+handle = middleware(handle, (x, next) => next(x * 2).concat(["b"]));
+console.log(handle(3).join(","));
 function wrap(f, k) { return () => f() + k; }
 function build(n, base) {
   let g = base;
@@ -758,7 +769,7 @@ console.log(
   [() => 11, () => 22][1](),
 );
 "#,
-            "true false 14,15 13 17 18\n6 10 5 true false false 11:2 20 1 3 69 22\n",
+            "7,a,b\ntrue false 14,15 13 17 18\n6 10 5 true false false 11:2 20 1 3 69 22\n",
         ),
         (
             "promise_operand_order_and_finally_rejection",

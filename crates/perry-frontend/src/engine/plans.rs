@@ -141,7 +141,7 @@ impl<'h> Expressions<'h> {
         self.receivers.get(self.index(expr)?).copied()
     }
 
-    pub(super) fn index(&self, expr: &Expr) -> Option<ExprIdx> {
+    pub(crate) fn index(&self, expr: &Expr) -> Option<ExprIdx> {
         self.sites.get(&std::ptr::from_ref(expr)).copied()
     }
 }
@@ -165,7 +165,7 @@ impl Solved {
 struct Body {
     sites: PlanSpan,
     locals: LocalPlanSpan,
-    runtime_demand: super::solve::RuntimeDemand,
+    instance: InstanceId,
 }
 
 #[derive(Default)]
@@ -187,20 +187,18 @@ impl Decisions<'_> {
         owner: BodyOwner,
         sites: impl IntoIterator<Item = (ExprIdx, SiteEntry)>,
         locals: impl IntoIterator<Item = (LocalIdx, super::Storage)>,
-        runtime_demand: super::solve::RuntimeDemand,
+        instance: InstanceId,
     ) {
         let body = Body {
             sites: self.sites.extend(sites),
             locals: self.locals.extend(locals),
-            runtime_demand,
+            instance,
         };
         self.bodies.insert(owner, body);
     }
 
-    pub(super) fn runtime_demand(&self, owner: BodyOwner) -> super::solve::RuntimeDemand {
-        self.bodies
-            .get(&owner)
-            .map_or(0, |body| body.runtime_demand)
+    pub(super) fn instance(&self, owner: BodyOwner) -> Option<InstanceId> {
+        self.bodies.get(&owner).map(|body| body.instance)
     }
 
     /// Whether the solver reached the body of `owner`; code generation emits only those.
@@ -224,7 +222,7 @@ impl Decisions<'_> {
             },
             None => SiteEntry {
                 erased: false,
-                operand: None,
+                conversion: None,
                 resolution: source,
             },
         }

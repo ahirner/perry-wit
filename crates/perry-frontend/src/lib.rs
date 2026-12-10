@@ -9,7 +9,6 @@ mod collections;
 mod completion;
 pub(crate) mod engine;
 mod hir_compat;
-mod methods;
 mod modules;
 mod narrowing;
 pub mod sdk;

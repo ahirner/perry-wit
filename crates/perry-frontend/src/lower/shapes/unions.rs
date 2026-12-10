@@ -32,10 +32,7 @@ impl Shapes<'_, Preparing<'_>> {
             false
         });
         let inner = match (members.as_slice(), absence) {
-            ([], Some(_)) => bail_diag!(
-                codes::MISSING_TYPE_ANNOTATION,
-                "an absence-only union needs a declared value type"
-            ),
+            ([], Some(_)) => FP64Type::get(ctx).into(),
             ([one], Some(_)) => self.project_type(ctx, *one, visiting)?.carrier,
             (members, _)
                 if members
@@ -73,6 +70,14 @@ impl Shapes<'_, Preparing<'_>> {
                 .integer_domain(ctx, self.decls, member)
                 .is_some_and(|domain| domain.deref(ctx).width() <= 32)
         });
+        if scalar
+            && members.iter().any(|&member| {
+                matches!(types.kind(member), TyKind::Array(_))
+                    || matches!(types.kind(member), TyKind::Cell { kind, .. } if kind.is_array())
+            })
+        {
+            return Ok(perry_mir::JsonType::get(ctx).into());
+        }
         if scalar {
             let mut cases = Vec::with_capacity(members.len());
             for member in members {

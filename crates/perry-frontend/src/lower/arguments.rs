@@ -84,11 +84,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         // The source arguments, then the elements of `items` as arguments from its position on.
         let mut args = args
             .into_iter()
+            .flat_map(|(expr, spread)| match (expr, spread) {
+                (Expr::Array(items, _), true) => Arguments::Plain(items),
+                (_, true) => Arguments::OneSpread(expr),
+                (_, false) => Arguments::Plain(std::slice::from_ref(expr)),
+            })
             .map(|(expr, spread)| Supplied::Source(expr, spread))
             .chain(items.map(|(position, source)| Supplied::Items(position, source)))
             .peekable();
         while let Some(argument) = args.next() {
-            let hint = rest_element.filter(|_| fixed.len() == 0);
+            let hint = rest_element.or_else(|| fixed.peek().map(|param| param.binding.carrier));
             let operand = match argument {
                 Supplied::Source(expr, true) => self.call_spread_input(ctx, expr, hint)?,
                 Supplied::Source(expr, false) => Operand::Expr(expr),
@@ -101,10 +106,29 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Operand::Expr(_) => 1,
                 Operand::Tuple(_, count) => count,
                 Operand::Items(source) => {
-                    ensure_unsupported!(
-                        fixed.len() == 0 || args.peek().is_none(),
-                        "an array spread into fixed parameters must be the last argument"
-                    );
+                    let source = if fixed.len() > 0 && args.peek().is_some() {
+                        let element = rest_element.unwrap_or_else(|| JsonType::get(ctx).into());
+                        let packed = self.emit_value(ArrayNewOp::new(ctx, element, vec![]), ctx);
+                        let head = self.array_of(ctx, source, element)?;
+                        self.emit(perry_mir::ArrayExtendOp::new(ctx, packed, head), ctx);
+                        for arg in args.by_ref() {
+                            match arg {
+                                Supplied::Source(expr, spread) => self
+                                    .array_argument(ctx, element, (expr, spread))?
+                                    .append_to(self, ctx, packed),
+                                Supplied::Items(_, items) => {
+                                    let items = self.spread_items(ctx, items, Some(element))?;
+                                    self.emit(
+                                        perry_mir::ArrayExtendOp::new(ctx, packed, items),
+                                        ctx,
+                                    );
+                                }
+                            }
+                        }
+                        packed
+                    } else {
+                        source
+                    };
                     // Each fixed parameter takes the element at its position or
                     // `undefined`, and a rest parameter the elements after them.
                     for param in fixed.by_ref() {
@@ -139,8 +163,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                             let start = self.intrinsic(ctx, Intrinsic::MathMin, vec![start, len]);
                             self.slice_between(ctx, source, start, len, Some(element))?
                         };
-                        let ty = array.get_type(ctx);
-                        let tail = self.fit(ctx, tail, ty)?;
+                        let tail = self.array_of(ctx, tail, element)?;
                         self.emit(perry_mir::ArrayExtendOp::new(ctx, array, tail), ctx);
                     }
                     if argc {

@@ -1,6 +1,6 @@
 //! Lower a solved operation at its lexical expression.
 use super::*;
-use crate::engine::solve::{SiteEntry, SiteResolution};
+use crate::engine::solve::{SiteEntry, SiteResolution, ValueCoercion};
 use crate::engine::types::Ty;
 use crate::lower::classes::Heritage;
 use crate::source::constructors;
@@ -25,14 +25,27 @@ impl<'s> FunctionBuilder<'s, '_> {
         required: bool,
     ) -> Result<Option<Value>> {
         let site = self.site(expr)?;
-        let result = if let Some(conversion) = site.conversion() {
+        let previous = std::mem::replace(
+            &mut self.runtime_site,
+            self.shapes
+                .specialization
+                .instances
+                .expressions()
+                .index(expr),
+        );
+        let result = if let Some(conversion) = site.conversion {
             if !conversion.reads_operand() {
                 self.discard_function_operand(ctx, expr)?;
             }
             conversion
-                .emit(self, ctx, |b, ctx, input| {
-                    b.instance_value(ctx, expr, input, site.resolution, true)?
-                        .ok_or_else(|| internal!("missing function operand"))
+                .emit(self, ctx, expected, |b, ctx, input| {
+                    match b.instance_value(ctx, expr, input, site.resolution, true)? {
+                        Some(value) => Ok(value),
+                        None if matches!(conversion, ValueCoercion::Absent { .. }) => {
+                            b.absent_literal(ctx, false, input)
+                        }
+                        None => Err(internal!("missing value operand for conversion")),
+                    }
                 })
                 .map(Some)
         } else {
@@ -47,6 +60,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let specialization = &self.shapes.specialization;
             specialization.call_written(self.frame.owner, expr, |local| guards.assign(local));
         }
+        self.runtime_site = previous;
         result.map_err(|e| self.shapes.locations.annotate_expression(e, expr))
     }
 
@@ -80,7 +94,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         let plans = &self.shapes.specialization.instances;
         if !matches!(site, Some(SiteResolution::Boxed { .. }))
-            && let Some(id) = plans.reference_at(self.frame.owner, expr, site)?
+            && let Some(id) = plans.reference(self.frame.owner, expr)
         {
             let value = self
                 .shapes
@@ -241,6 +255,29 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         use SiteResolution::*;
         let result = match (site, expr) {
+            (Unsupported(message), _) => bail_unsupported!("{message}"),
+            (
+                RuntimeCall { target, hooks },
+                Expr::JsonStringify(value) | Expr::JsonStringifyFull(value, ..),
+            ) => {
+                let value = self.stringify_operand(ctx, value)?;
+                crate::lower::json::dynamic_form(ctx, value.get_type(ctx))?;
+                let replacer = if let Expr::JsonStringifyFull(_, replacer, space) = expr {
+                    ensure_unsupported!(
+                        matches!(**space, Expr::Null | Expr::Undefined),
+                        "{JSON_CALLBACKS}"
+                    );
+                    if matches!(**replacer, Expr::Null | Expr::Undefined) {
+                        self.absent_literal(ctx, false, None)?
+                    } else {
+                        self.expression(ctx, replacer)?
+                    }
+                } else {
+                    self.absent_literal(ctx, false, None)?
+                };
+                let hooks = self.boolean(ctx, hooks);
+                return self.call_instance(ctx, target, &[value, replacer, hooks]);
+            }
             (Literal(value), _) => return self.source_operand(ctx, value, expected, required),
             (Regex(literal), _) => {
                 let args = constructors::regexp(expr);
@@ -337,13 +374,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 home
             }
             (Environment(value), _) => self.closure_value(ctx, value, expected)?,
-            (Bytes(runtime), _) => self.bytes_from(ctx, expr, runtime)?,
             (Boxed { arm, identity, env }, _) => {
-                let module_function = matches!(expr, Expr::FuncRef(_))
-                    || matches!(
-                        self.shapes.specialization.templates[identity.template].kind,
-                        crate::engine::boundary::TemplateKind::Builtin(..)
-                    );
+                let module_function = matches!(expr, Expr::FuncRef(_));
                 self.boxed_function(ctx, arm, identity, env, module_function)?
             }
             (ObjectSpread(ty), Expr::ObjectSpread { parts }) => {
@@ -405,6 +437,23 @@ impl<'s> FunctionBuilder<'s, '_> {
                     func,
                     Some(this_arg),
                     Arguments::Plain(items),
+                );
+            }
+            (
+                Call(target),
+                Expr::NativeMethodCall {
+                    object: Some(object),
+                    args,
+                    ..
+                },
+            ) => {
+                let receiver = self.defined_operand(ctx, object)?;
+                return target.invoke(
+                    self,
+                    ctx,
+                    None,
+                    Some(receiver),
+                    crate::lower::calls::CallArguments::Expressions(Arguments::Plain(args)),
                 );
             }
             (Call(target), call) => {
@@ -472,35 +521,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     return Ok(None);
                 }
                 self.absent_literal(ctx, false, expected)?
-            }
-            (
-                Builtin(method),
-                Expr::Call {
-                    callee,
-                    args,
-                    byte_offset,
-                    ..
-                },
-            ) if let Some((receiver, key)) = hir_compat::member(callee) => {
-                return self.builtin_call(
-                    ctx,
-                    receiver,
-                    method,
-                    key.name(),
-                    args,
-                    Some(*byte_offset),
-                );
-            }
-            (
-                Builtin(selected),
-                Expr::NativeMethodCall {
-                    object: Some(receiver),
-                    method,
-                    args,
-                    ..
-                },
-            ) => {
-                return self.builtin_call(ctx, receiver, selected, Some(method), args, None);
             }
             (Static(method), Expr::Call { args, .. }) => {
                 self.static_call(ctx, method, args, expected)?

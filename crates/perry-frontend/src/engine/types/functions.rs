@@ -1,4 +1,4 @@
-//! Function identities in types: sets of functions, their dispatch members and erasure.
+//! Function identities, erased dispatch members, and callback type contracts.
 use super::*;
 
 impl TypeTable {
@@ -120,6 +120,62 @@ impl TypeTable {
                     TyKind::Func(_) | TyKind::Null | TyKind::Void
                 )
             })
+    }
+
+    pub(in crate::engine) fn accepts(&self, expected: Ty, actual: Ty) -> bool {
+        self.accepts_with_storage(expected, actual, |_| None)
+    }
+
+    /// Compare a callback contract with its inferred result, following solved array and promise cells.
+    pub(in crate::engine) fn accepts_with_storage(
+        &self,
+        expected: Ty,
+        actual: Ty,
+        read: impl Fn(LocId) -> Option<Ty> + Copy,
+    ) -> bool {
+        if expected == actual || actual == Ty::NEVER || expected == Ty::DYNAMIC {
+            return true;
+        }
+        if let TyKind::Union(s) = self.kind(actual) {
+            return self
+                .ty_slice(s)
+                .iter()
+                .all(|&m| self.accepts_with_storage(expected, m, read));
+        }
+        if let TyKind::Union(s) = self.kind(expected) {
+            return self
+                .ty_slice(s)
+                .iter()
+                .any(|&m| self.accepts_with_storage(m, actual, read));
+        }
+        match (self.kind(expected), self.kind(actual)) {
+            (TyKind::Array(wanted), TyKind::Array(element))
+            | (TyKind::Promise(wanted), TyKind::Promise(element)) => {
+                self.accepts_with_storage(wanted, element, read)
+            }
+            (TyKind::Array(wanted), TyKind::Cell { loc, kind }) if kind.is_array() => {
+                read(loc).is_some_and(|element| self.accepts_with_storage(wanted, element, read))
+            }
+            (
+                TyKind::Promise(wanted),
+                TyKind::Cell {
+                    loc,
+                    kind: CellKind::Promise,
+                },
+            ) => read(loc).is_some_and(|element| {
+                self.accepts_with_storage(
+                    wanted,
+                    if element == Ty::BOTTOM {
+                        Ty::VOID
+                    } else {
+                        element
+                    },
+                    read,
+                )
+            }),
+            (TyKind::Number, TyKind::Int32) | (TyKind::String, TyKind::Literal(_)) => true,
+            _ => false,
+        }
     }
 
     pub(crate) fn contains_func_template(

@@ -19,8 +19,8 @@ mod classes;
 mod declarations;
 mod dispose;
 pub(crate) use calls::{
-    Delegate, LiteralOp, MemberKey, RuntimeCall, call_arguments, class_receiver, global_name,
-    global_receiver, instance_class, map_group_by, member, member_assignment, runtime_call,
+    Delegate, LiteralOp, MemberKey, RuntimeCall, call_arguments, class_receiver, collection_slot,
+    global_name, global_receiver, instance_class, member, member_assignment, runtime_call,
 };
 pub(crate) use classes::{
     ClassOp, FreshStatics, StaticInit, class_op, direct_constructor, hidden_field, is_static_block,
@@ -38,7 +38,6 @@ pub(crate) use iteration::{Availability, Binding, Locals, RecordExpr};
 mod streams;
 mod timers;
 mod witnesses;
-pub(crate) use methods::Preservation;
 pub(crate) use streams::is_writable_to_web;
 pub(crate) use timers::is_timer_module;
 pub(crate) use witnesses::{
@@ -48,6 +47,7 @@ pub(crate) use witnesses::{
 
 struct Prepare<'a> {
     analysis: &'a mut crate::source::Analysis,
+    unresolved: SyntaxContext,
     error: Option<Diagnostic>,
     generators: bool,
     /// Whether the statement list visited next is the consequent of a `switch` case, whose
@@ -157,7 +157,12 @@ impl VisitMut for Prepare<'_> {
 
     fn visit_mut_call_expr(&mut self, call: &mut ast::CallExpr) {
         call.visit_mut_children_with(self);
-        methods::preserve_arguments(call, &self.analysis.classes);
+        methods::preserve_arguments(call, self.unresolved, &self.analysis.classes);
+    }
+
+    fn visit_mut_opt_call(&mut self, call: &mut ast::OptCall) {
+        call.visit_mut_children_with(self);
+        methods::preserve_optional_arguments(call);
     }
 
     fn visit_mut_class_prop(&mut self, prop: &mut ast::ClassProp) {
@@ -173,7 +178,7 @@ pub(crate) fn lower<'s, 'r>(
 ) -> Result<(crate::source::SourceModule<'s>, Vec<SourceWitness<'r>>)> {
     let mut ast = loaded.module;
     let mut locations = loaded.locations;
-    let (witnesses, top_level) = GLOBALS.set(&Globals::new(), || {
+    let (witnesses, top_level, unresolved) = GLOBALS.set(&Globals::new(), || {
         let unresolved = Mark::new();
         let top_level = Mark::new();
         ast.visit_mut_with(&mut resolver(unresolved, top_level, true));
@@ -186,11 +191,13 @@ pub(crate) fn lower<'s, 'r>(
         Ok::<_, Diagnostic>((
             witnesses::resolve(&ast, &loaded.exports, world, &mut locations, unresolved)?,
             SyntaxContext::empty().apply_mark(top_level),
+            unresolved,
         ))
     })?;
     let mut analysis = crate::source::analyze(&mut ast, &mut locations, top_level);
     let mut prepare = Prepare {
         analysis: &mut analysis,
+        unresolved,
         error: None,
         generators: false,
         case: false,
@@ -310,7 +317,9 @@ function builtin() { return new Set<string>(); }
         let loaded = modules::load(source, "shadow.ts", &modules, &HashMap::new()).unwrap();
         let (lowered, _) = lower(loaded, "shadow.ts", None).unwrap();
         let functions = lowered.bodies.functions.iter();
-        for function in functions.filter(|function| !modules::in_runtime(&function.name)) {
+        for function in
+            functions.filter(|function| !modules::runtime_member(&function.name).is_some())
+        {
             let Stmt::Return(Some(expr), _) = &function.body[0] else {
                 panic!("expected constructor return");
             };
@@ -361,6 +370,7 @@ function walk<T>(items: T[]) {
                 local
                     .flags
                     .contains(crate::engine::types::LocalFlags::FOR_OF)
+                    && lowered.locations.is_entry_span(local.span)
             })
             .map(|local| lowered.locations.source_text(local.span).unwrap())
             .collect();
@@ -411,29 +421,5 @@ pub(crate) fn tuple_position(index: &perry_hir::ir::Expr) -> Option<usize> {
         Expr::Number(n) if *n >= 0.0 && n.fract() == 0.0 => Some(*n as usize),
         Expr::Integer(n) => usize::try_from(*n).ok(),
         _ => None,
-    }
-}
-
-/// The source, the mapping function and its `this` value of `Uint8Array.from(source, map,
-/// self)`, whose argument HIR gives as `ArrayFromMapped` when a function is passed.
-pub(crate) fn bytes_from(
-    source: &perry_hir::ir::Expr,
-) -> (
-    &perry_hir::ir::Expr,
-    Option<&perry_hir::ir::Expr>,
-    Option<&perry_hir::ir::Expr>,
-) {
-    use perry_hir::ir::Expr;
-    match source {
-        Expr::ArrayFromMapped {
-            iterable,
-            map_fn,
-            this_arg,
-        } => (
-            iterable,
-            (!matches!(map_fn.as_ref(), Expr::Undefined)).then_some(map_fn.as_ref()),
-            this_arg.as_deref(),
-        ),
-        _ => (source, None, None),
     }
 }

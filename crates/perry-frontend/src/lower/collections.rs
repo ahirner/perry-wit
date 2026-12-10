@@ -12,7 +12,6 @@ use crate::source::constructors;
 use perry_mir::RecordKind;
 
 mod keyed;
-pub(super) use keyed::{SetOperation, SetRelation};
 mod objects;
 mod storage;
 pub(super) use storage::LiveCursor;
@@ -65,15 +64,6 @@ impl CollectionKind {
         match self {
             Self::Map => RecordKind::Map,
             Self::Set => RecordKind::Set,
-        }
-    }
-
-    /// Classify a `Map` or `Set` entry record by its `[live, key, value?]` field layout.
-    fn of_entry(ctx: &Context, rec: TypedHandle<RecordType>) -> Option<Self> {
-        match rec.deref(ctx).kind() {
-            RecordKind::MapEntry => Some(Self::Map),
-            RecordKind::SetEntry => Some(Self::Set),
-            _ => None,
         }
     }
 }
@@ -156,12 +146,7 @@ pub(super) fn tuple_pair(
     rec: TypedHandle<RecordType>,
 ) -> Option<(TypeHandle, TypeHandle)> {
     let record = rec.deref(ctx);
-    if !record.is_tuple()
-        || !matches!(
-            (record.fields().ok()?.len(), record.kind()),
-            (2, _) | (4, RecordKind::MapEntry)
-        )
-    {
+    if !record.is_tuple() || record.fields().ok()?.len() != 2 {
         return None;
     }
     Some((record.field("_0")?.1, record.field("_1")?.1))
@@ -412,42 +397,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::ObjectKeys(obj) if matches!(**obj, Expr::ProcessEnv) => {
                 Ok(Some(self.intrinsic(ctx, Intrinsic::EnvKeys, vec![])))
             }
-            Expr::ObjectKeys(obj) => Ok(Some(self.object_members(
-                ctx,
-                obj,
-                IteratorMethod::Keys,
-                false,
-            )?)),
-            Expr::ForInKeys(obj) => Ok(Some(self.object_members(
-                ctx,
-                obj,
-                IteratorMethod::Keys,
-                true,
-            )?)),
-            Expr::ObjectValues(obj) => Ok(Some(self.object_members(
-                ctx,
-                obj,
-                IteratorMethod::Values,
-                false,
-            )?)),
-            Expr::ObjectEntries(obj) => Ok(Some(self.object_members(
-                ctx,
-                obj,
-                IteratorMethod::Entries,
-                false,
-            )?)),
-            Expr::ObjectFromEntries(entries) => {
-                Ok(Some(self.object_from_entries(ctx, entries, expected)?))
-            }
-            Expr::ObjectGroupBy { items, key_fn } => {
-                let inputs = [items, key_fn].map(|operand| self.dynamic_operand(ctx, operand));
-                let inputs = inputs.into_iter().collect::<Result<Vec<_>>>()?;
-                let groups =
-                    self.runtime_call(ctx, crate::engine::solve::Runtime::GroupBy, &inputs)?;
-                Ok(Some(groups.ok_or_else(|| {
-                    internal!("Object.groupBy without `groupBy`")
-                })?))
-            }
+            Expr::ForInKeys(obj) => Ok(Some(self.for_in_keys(ctx, obj)?)),
             Expr::ObjectHasOwn(object, key) => {
                 let object = self.dynamic_operand(ctx, object)?;
                 let key = match key.as_ref() {
@@ -480,9 +430,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Expr::In { property, object } => Ok(Some(self.in_operator(ctx, property, object)?)),
             Expr::Delete(inner) => Ok(Some(self.delete_operator(ctx, inner)?)),
-            _ => crate::hir_compat::map_group_by(expr)?
-                .map(|(items, key_fn)| self.map_group_by(ctx, items, key_fn, expected))
-                .transpose(),
+            _ => Ok(None),
         }
     }
 

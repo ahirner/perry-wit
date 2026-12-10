@@ -685,6 +685,13 @@ class Scale {
   const bytes: any = new Uint8Array([5]);
   let lengthReads = 0;
   Object.defineProperty(bytes, "length", { get() { lengthReads++; return 0; } });
+  const view = new DataView(new ArrayBuffer(4));
+  Object.defineProperty(view, "first", {
+    enumerable: true,
+    get() { Object.defineProperty(view, "second", { enumerable: false }); return 1; },
+  });
+  Object.defineProperty(view, "second", { value: 2, enumerable: true, configurable: true });
+  console.log("data-view-values", JSON.stringify(Object.values(view)));
   const byteReceiver: any = JSON.parse("{}");
   const viewReceiver: any = JSON.parse("{}");
   // A byte view of an array whose elements have dynamic types converts each with ToNumber.

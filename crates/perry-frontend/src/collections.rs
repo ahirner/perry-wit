@@ -58,21 +58,6 @@ impl<T: Copy> Yield<T> {
     pub(crate) fn key_value(self) -> [T; 2] {
         self.materialize(|value| [value; 2], std::convert::identity)
     }
-
-    pub(crate) fn indexed_args(self) -> [T; 2] {
-        let [key, value] = self.key_value();
-        [value, key]
-    }
-
-    pub(crate) fn callback_args(self, receiver: T) -> [T; 3] {
-        let [value, key] = self.indexed_args();
-        [value, key, receiver]
-    }
-
-    pub(crate) fn reducer_args(self, receiver: T, accumulator: T) -> [T; 4] {
-        let [value, key, receiver] = self.callback_args(receiver);
-        [accumulator, value, key, receiver]
-    }
 }
 
 impl<T: Copy + PartialEq> Yield<T> {
@@ -91,6 +76,12 @@ impl<T: Copy + PartialEq> Yield<T> {
 }
 
 impl IteratorMethod {
+    pub(crate) fn named(name: &str) -> Option<Self> {
+        [Self::Keys, Self::Values, Self::Entries]
+            .into_iter()
+            .find(|method| method.name() == name)
+    }
+
     pub(crate) fn array_kind(self) -> RecordKind {
         match self {
             Self::Keys => RecordKind::ArrayKeys,

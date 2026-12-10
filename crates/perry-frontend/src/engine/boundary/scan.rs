@@ -220,6 +220,16 @@ impl<'h> ModuleIndex<'h> {
         expr: &'h Expr,
         owner: TemplateId,
     ) {
+        self.scan_operand(scan, expr, owner, LocalFlags::TYPED_USE);
+    }
+
+    fn scan_operand(
+        &mut self,
+        scan: &mut ScanCtx<'h, '_>,
+        expr: &'h Expr,
+        owner: TemplateId,
+        use_kind: LocalFlags,
+    ) {
         let view = &mut self.views[owner];
         view.freezes_objects |= matches!(
             expr,
@@ -274,11 +284,13 @@ impl<'h> ModuleIndex<'h> {
             | Expr::ArrayPop(id)
             | Expr::ArrayShift(id)
             | Expr::SetAdd { set_id: id, .. } = expr
-            && self
-                .local_idx(*id)
-                .is_none_or(|i| self.locals.rows[i].owner != owner)
         {
-            self.external_uses.push((owner, *id));
+            match self.local_idx(*id) {
+                Some(local) if self.locals.rows[local].owner == owner => {
+                    self.locals.rows[local].flags.insert(use_kind);
+                }
+                _ => self.external_uses.push((owner, *id)),
+            }
         }
         let site = self.expressions.register(expr);
         let name = match expr {
@@ -348,7 +360,7 @@ impl<'h> ModuleIndex<'h> {
             Expr::NativeMethodCall { .. } => self.locals.index_iterator_value(expr),
             _ => {}
         }
-        if let Some(method) = crate::methods::StaticMethod::select(expr, scan.types) {
+        if let Some(method) = crate::source::StaticMethod::select(expr, scan.types) {
             self.expressions
                 .declare(site, SiteResolution::Static(method));
         }
@@ -429,7 +441,6 @@ impl<'h> ModuleIndex<'h> {
                 is_generator,
                 is_arrow,
                 captures_this,
-                captures_new_target,
                 byte_offset,
                 ..
             } => {
@@ -462,7 +473,6 @@ impl<'h> ModuleIndex<'h> {
                         && !scan.declarations.is_method_at(*byte_offset),
 
                     captures_this: *captures_this,
-                    captures_new_target: *captures_new_target,
                     explicit_return: exp_ret,
                     ..TemplateView::synthetic(TemplateKind::Closure(site), "")
                 });
@@ -485,7 +495,35 @@ impl<'h> ModuleIndex<'h> {
             }
             _ => {}
         }
-        if let Expr::IndexGet { object, index, .. } = expr
+        if let Expr::Call { callee, args, .. } = expr
+            && let Expr::FuncRef(id) = callee.as_ref()
+            && let Some(target) = self.template_of_func(*id)
+        {
+            let params = self.view(target).params;
+            self.scan_expr(scan, callee, owner);
+            for (position, arg) in args.iter().enumerate() {
+                let dynamic = matches!(arg, Expr::LocalGet(_))
+                    && params.get(position).is_some_and(|param| {
+                        !param.is_rest
+                            && matches!(
+                                param.ty,
+                                perry_hir::types::Type::Any | perry_hir::types::Type::Unknown
+                            )
+                            && hir_compat::declaration_flags(scan.declarations, param.id)
+                                .contains(LocalFlags::PARAM_ANNOTATED)
+                    });
+                self.scan_operand(
+                    scan,
+                    arg,
+                    owner,
+                    if dynamic {
+                        LocalFlags::DYNAMIC_USE
+                    } else {
+                        LocalFlags::TYPED_USE
+                    },
+                );
+            }
+        } else if let Expr::IndexGet { object, index, .. } = expr
             && self.expressions.is_dispose_key(index)
         {
             self.scan_expr(scan, object, owner);
