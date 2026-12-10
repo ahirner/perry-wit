@@ -1,6 +1,80 @@
 //! Method call resolution on classes, resources, function properties, and built-ins.
 use super::*;
 impl<'h, 'a> Solver<'h, 'a> {
+    /// The `builtins.ts` function of the member `key` of a value of type `receiver`, called
+    /// from the nearest built-in prototype that defines it.
+    pub(super) fn member_function(
+        &self,
+        receiver: Ty,
+        key: BuiltinKey,
+    ) -> Result<Option<TemplateId>> {
+        if let TyKind::Union(span) = self.types.kind(receiver) {
+            let Some((&first, others)) = self.types.ty_slice(span).split_first() else {
+                return Ok(None);
+            };
+            let Some(target) = self.member_function(first, key)? else {
+                return Ok(None);
+            };
+            for &member in others {
+                if self.member_function(member, key)? != Some(target) {
+                    return Ok(None);
+                }
+            }
+            return Ok(Some(target));
+        }
+        let homes = match self.types.kind(receiver) {
+            TyKind::String | TyKind::Literal(_) => &[Home::StringPrototype],
+            TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 | TyKind::Integer(_) => {
+                &[Home::NumberPrototype]
+            }
+            TyKind::BigInt => &[Home::BigIntPrototype],
+            TyKind::Regex(_) => &[Home::RegExpPrototype],
+            TyKind::Array(_)
+            | TyKind::Tuple(_)
+            | TyKind::Cell {
+                kind: CellKind::Array | CellKind::LocalArray,
+                ..
+            } => &[Home::ArrayPrototype],
+            kind => kind
+                .nominal()
+                .filter(|(name, _)| self.decls.unshadowed(*name))
+                .map_or(&[][..], |(name, _)| Home::prototype(name.get(self.ctx))),
+        };
+        (crate::engine::boundary::script_member(homes, key))
+            .map(|function| self.runtime_template(function))
+            .transpose()
+    }
+
+    /// A call of the `builtins.ts` function `template`, as a method of a value of type
+    /// `receiver` if any, specialized to the receiver and argument types as a source call is.
+    pub(super) fn member_call(
+        &mut self,
+        inst_id: InstanceId,
+        site: &'h Expr,
+        template: TemplateId,
+        receiver: Option<Ty>,
+        mut inputs: Vec<Ty>,
+    ) -> Result<Ty> {
+        if inputs.contains(&Ty::BOTTOM) {
+            return Ok(Ty::BOTTOM);
+        }
+        let view = self.index.view(template);
+        let given = view.accepted_inputs(&inputs).len();
+        inputs.truncate(given);
+        inputs.resize(given.max(view.fixed_params()), Ty::VOID);
+        let target = self.request_instance(InstanceReq {
+            invocation: Invocation::Member,
+            ..InstanceReq::new(template, &inputs, Some(inst_id))
+                .given(given)
+                .receiver(receiver.map(|ty| Receiver::Object(self.types.widened(ty))))
+                .at(site.byte_offset().unwrap_or(0))
+        })?;
+        let call_target = FunctionTarget::Direct(target).call(receiver.is_some());
+        self.record_site(inst_id, site, SiteResolution::Call(call_target));
+        let return_loc = self.instances[target].return_loc;
+        Ok(self.read_loc(return_loc, inst_id))
+    }
+
     /// The array of the elements of the tuple `expr` of type `ty`, which lowering copies the
     /// tuple into where code reads it as one; another value reads as it is.
     pub(super) fn tuple_elements(&mut self, inst: InstanceId, expr: &Expr, ty: Ty) -> Ty {
