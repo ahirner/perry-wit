@@ -118,6 +118,15 @@ impl<'s> FunctionBuilder<'s, '_> {
                     });
             }
         };
+        if let Expr::PropertyGet {
+            object, property, ..
+        } = expr
+            && matches!(object.as_ref(), Expr::GlobalGet(0))
+            && let Some(target) = self.runtime_target(Runtime::GlobalBinding)
+        {
+            let name = self.string(ctx, property);
+            return self.call_instance(ctx, target.target, &[name]);
+        }
         if hir_compat::global_receiver(expr) {
             let global =
                 self.named_global_slot(ctx, "globalThis".into(), JsonType::get(ctx).into())?;

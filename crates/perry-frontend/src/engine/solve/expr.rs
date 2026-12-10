@@ -253,6 +253,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         } = expr
             && matches!(object.as_ref(), Expr::GlobalGet(0))
         {
+            if property == "Intl" {
+                self.facts.uses_global_this = true;
+                self.demand_runtime(s.inst, Runtime::GlobalBinding)?;
+                return Ok(Ty::DYNAMIC);
+            }
             return Err(self.unsupported_global(s, property, *byte_offset, "a value"));
         }
         if let Some((object, key)) = hir_compat::member(expr) {

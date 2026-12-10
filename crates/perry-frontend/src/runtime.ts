@@ -8,6 +8,11 @@ import { isUint8Array } from "node:util/types";
 
 declare function json_assign(target: unknown, source: unknown): void;
 
+export function globalBinding(name: string): any {
+  if (!(name in globalThis)) throw new ReferenceError(name + " is not defined");
+  return globalThis[name];
+}
+
 /** Whether `value` is an object, as ECMAScript's Type(value) is Object. */
 export function isObject(value: unknown): boolean {
   return (typeof value === "object" && value !== null) || typeof value === "function";

@@ -22,6 +22,7 @@ macro_rules! runtime_functions {
 }
 
 runtime_functions! {
+    GlobalBinding = "globalBinding",
     /// `toPrimitive(value, hint)`, ToPrimitive with hint `"default"`, `"number"` or `"string"`.
     ToPrimitive = "toPrimitive",
     AssimilateThenable = "assimilateThenable",
