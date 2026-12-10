@@ -30,6 +30,7 @@ use std::collections::HashMap;
 #[derive(Clone, Copy, Default)]
 pub(crate) struct BoundaryRollback {
     pub(crate) scope: Option<Value>,
+    pub(crate) moved_owner: Option<Value>,
     pub(crate) roots: Option<Value>,
     pub(crate) stream_mark: Option<Value>,
     pub(crate) future_mark: Option<Value>,
@@ -186,12 +187,25 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
             self.block = self.blocks[&mir_block];
             let args: Vec<_> = mir_block.deref(ctx).arguments().collect();
             self.root_frame.enter(ctx, live, mir_block);
+            if let Some(frame) = &mut self.frame {
+                // Predecessors clear dead slots at their terminators. Only their live
+                // inputs can still occupy a slot as this block starts.
+                frame.cleared.clear();
+                frame.cleared.extend(frame.slots.keys().copied());
+                for predecessor in mir_block.preds(ctx) {
+                    if let Some(end) = predecessor.deref(ctx).get_tail() {
+                        for value in live.before(end).values() {
+                            frame.cleared.remove(&value);
+                        }
+                    }
+                }
+            }
             self.spill(ctx, &args)?;
             let mut index = 0;
             let mut next = mir_block.deref(ctx).get_head();
             while let Some(op) = next {
                 next = op.deref(ctx).get_next();
-                if Operation::get_op::<perry_mir::AwaitOp>(op, ctx).is_some() {
+                if next.is_none() || Operation::is_op::<perry_mir::AwaitOp>(op, ctx) {
                     self.clear_dead_frame_slots(ctx, live.before(op));
                 }
                 self.safe_point(ctx, op);
@@ -259,7 +273,10 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
     /// Store the frame-resident values among `values`, just defined, into their frame slots
     /// and the rooted ones into their root slots.
     pub(crate) fn spill(&mut self, ctx: &mut Context, values: &[Value]) -> Result<()> {
-        if let Some(frame) = &self.frame {
+        if let Some(frame) = &mut self.frame {
+            for value in values {
+                frame.cleared.remove(value);
+            }
             let frame_value = frame.frame;
             let stores: Vec<_> = values
                 .iter()

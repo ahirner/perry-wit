@@ -1,18 +1,83 @@
 //! Opaque resource lowering and acknowledgement-scoped canonical ownership changes.
 use super::*;
-use perry_wit_diagnostics::Diagnostic;
 use pliron::{context::Ptr, operation::Operation, r#type::Typed};
 
+bitflags::bitflags! {
+    #[derive(Clone, Copy, Default)]
+    pub(super) struct Handles: u8 {
+        const RESOURCE = 1;
+        const STREAM = 2;
+        const FUTURE = 4;
+    }
+}
+
+/// Future payloads are prepared in a separate transaction when their promise settles.
+#[derive(Clone, Copy, Default)]
+pub(super) struct LoweringEffects {
+    pub(super) handles: Handles,
+    pub(super) tracked: Handles,
+}
+
+impl LoweringEffects {
+    fn either(self, other: Self) -> Self {
+        Self {
+            handles: self.handles.union(other.handles),
+            tracked: self.tracked.union(other.tracked),
+        }
+    }
+
+    pub(super) fn with_later_failure(mut self, can_fail: bool) -> Self {
+        if can_fail {
+            self.tracked = self.tracked.union(self.handles);
+        }
+        self
+    }
+
+    pub(super) fn then(self, next: Self) -> Self {
+        self.with_later_failure(next.handles.intersects(Handles::RESOURCE | Handles::STREAM))
+            .either(next)
+    }
+}
+
 impl AbiType {
-    pub(super) fn has_resources(&self) -> bool {
+    pub(super) fn has_handles(&self) -> bool {
+        !self.lowering_effects().handles.is_empty()
+    }
+
+    pub(super) fn lowering_effects(&self) -> LoweringEffects {
+        use LoweringEffects as Effects;
         match &self.kind {
-            AbiKind::Resource { .. } => true,
-            AbiKind::List(value) => value.has_resources(),
-            AbiKind::Record(record) => record.fields.iter().any(|(_, ty)| ty.ty.has_resources()),
+            AbiKind::Resource { owned, .. } => Effects {
+                handles: Handles::RESOURCE,
+                tracked: if *owned {
+                    Handles::empty()
+                } else {
+                    Handles::RESOURCE
+                },
+            },
+            AbiKind::ByteStream => Effects {
+                handles: Handles::STREAM,
+                ..Effects::default()
+            },
+            AbiKind::Future { .. } => Effects {
+                handles: Handles::FUTURE,
+                ..Effects::default()
+            },
+            AbiKind::Record(record) => record
+                .fields
+                .iter()
+                .map(|(_, f)| f.ty.lowering_effects())
+                .fold(Effects::default(), Effects::then),
             AbiKind::Sum(sum) => sum
                 .cases()
-                .any(|(_, ty)| ty.is_some_and(|field| field.ty.has_resources())),
-            _ => false,
+                .filter_map(|(_, f)| f)
+                .map(|f| f.ty.lowering_effects())
+                .fold(Effects::default(), Effects::either),
+            AbiKind::List(element) => {
+                let item = element.lowering_effects();
+                item.then(item)
+            }
+            _ => Effects::default(),
         }
     }
 
@@ -149,9 +214,7 @@ impl FunctionLowering<'_, '_> {
     pub(super) fn begin_boundary(
         &mut self,
         ctx: &mut Context,
-        resources: bool,
-        stream_rollback: bool,
-        future_rollback: bool,
+        tracked: Handles,
         roots: Option<Value>,
     ) -> Result<()> {
         ensure_internal!(
@@ -161,22 +224,19 @@ impl FunctionLowering<'_, '_> {
             "boundary transactions are not nested; the previous one must end first"
         );
         self.boundary_tx = crate::function::BoundaryRollback {
-            scope: resources.then(|| self.runtime(ctx, Runtime::ResourceScopeNew, vec![])),
+            scope: tracked
+                .contains(Handles::RESOURCE)
+                .then(|| self.runtime(ctx, Runtime::ResourceScopeNew, vec![])),
             roots,
-            stream_mark: stream_rollback
+            moved_owner: None,
+            stream_mark: tracked
+                .contains(Handles::STREAM)
                 .then(|| self.runtime(ctx, Runtime::WebStreamLowerMark, vec![])),
-            future_mark: future_rollback
+            future_mark: tracked
+                .contains(Handles::FUTURE)
                 .then(|| self.runtime(ctx, Runtime::FutureWriteMark, vec![])),
         };
         Ok(())
-    }
-    pub(super) fn begin_resources(
-        &mut self,
-        ctx: &mut Context,
-        needed: bool,
-        roots: Option<Value>,
-    ) -> Result<()> {
-        self.begin_boundary(ctx, needed, false, false, roots)
     }
     pub(super) fn commit_resources(&mut self, ctx: &mut Context) {
         if let Some(scope) = self.boundary_tx.scope {
@@ -186,6 +246,7 @@ impl FunctionLowering<'_, '_> {
             self.runtime_void(ctx, Runtime::WebStreamLowerCommit, vec![mark]);
         }
         self.boundary_tx.future_mark = None;
+        self.boundary_tx.moved_owner = None;
     }
     pub(super) fn finish_resources(&mut self, ctx: &mut Context) {
         if let Some(scope) = self.boundary_tx.scope.take() {
@@ -195,6 +256,9 @@ impl FunctionLowering<'_, '_> {
         self.boundary_tx = crate::function::BoundaryRollback::default();
     }
     pub(super) fn rollback_boundary(&mut self, ctx: &mut Context) {
+        if let Some(owner) = self.boundary_tx.moved_owner {
+            self.runtime_void(ctx, Runtime::ResourceRestore, vec![owner]);
+        }
         let had_scope = self.boundary_tx.scope.is_some();
         if let Some(scope) = self.boundary_tx.scope {
             self.runtime_void(ctx, Runtime::ResourceScopeFinish, vec![scope]);
@@ -274,9 +338,7 @@ impl FunctionLowering<'_, '_> {
         } else if !owned {
             self.runtime(ctx, Runtime::ResourceBorrowEnter, vec![value])
         } else {
-            return Err(Diagnostic::internal(
-                "owned resource lowered outside a canonical resource scope",
-            ));
+            self.runtime(ctx, Runtime::ResourceTake, vec![value])
         };
         self.resource_status(ctx);
         Ok(handle)

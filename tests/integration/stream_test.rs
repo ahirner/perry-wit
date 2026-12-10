@@ -744,7 +744,10 @@ export async function passBody(b: ReadableStream<Uint8Array>): Promise<ReadableS
     let edge_wit = r#"
 package test:future-edges;
 interface host {
-  pair: func(a: stream<u8>, b: stream<u8>);
+  resource token;
+  acquire: func() -> token;
+  inspect: func(value: borrow<token>) -> u32;
+  pair: func(owner: token, a: stream<u8>, sent: future<u32>, b: stream<u8>);
 }
 world edges {
   import host;
@@ -755,7 +758,7 @@ world edges {
 }
 "#;
     let edge_src = r#"
-import { pair } from "test:future-edges/host";
+import { acquire, inspect, pair } from "test:future-edges/host";
 let shared: Promise<number> | undefined = undefined;
 export async function publish(input: Promise<number>): Promise<{ value: Promise<number> }> {
   shared = input;
@@ -770,14 +773,15 @@ export async function rollbackPair(): Promise<number> {
   const s2 = new Response(new Uint8Array([4, 5, 6])).body;
   if (s1 === null || s2 === null) return 0;
   const reader = s2.getReader();
+  const owner = acquire();
   try {
-    pair(s1, s2);
+    pair(owner, s1, Promise.resolve(7), s2);
     return 0;
   } catch {
     reader.releaseLock();
     const rr = s1.getReader();
     const item = await rr.read();
-    return item.value[0];
+    return inspect(owner) + item.value[0];
   }
 }
 "#;
@@ -789,9 +793,24 @@ export async function rollbackPair(): Promise<number> {
     let edge_bytes = MemoryChecked.component(edge_wit, "edges", "edges.ts", edge_src)?;
     let edge_comp = wasmtime::component::Component::new(&engine, edge_bytes)?;
     let mut edge_linker = Linker::new(&engine);
-    edge_linker.instance("test:future-edges/host")?.func_wrap(
+    struct Token;
+    use wasmtime::component::{Resource, ResourceType};
+    let mut host = edge_linker.instance("test:future-edges/host")?;
+    host.resource("token", ResourceType::host::<Token>(), |_, _| Ok(()))?;
+    host.func_wrap("acquire", |_, ()| Ok((Resource::<Token>::new_own(5),)))?;
+    host.func_wrap("inspect", |_, (value,): (Resource<Token>,)| {
+        Ok((value.rep(),))
+    })?;
+    host.func_wrap(
         "pair",
-        |_store, (_a, _b): (StreamReader<u8>, StreamReader<u8>)| Ok(()),
+        |_,
+         _: (
+            Resource<Token>,
+            StreamReader<u8>,
+            FutureReader<u32>,
+            StreamReader<u8>,
+        )|
+         -> wasmtime::Result<()> { panic!("locked stream reached host") },
     )?;
     let mut edge_store = Store::new(&engine, ());
     let edge_inst = edge_linker
@@ -809,7 +828,7 @@ export async function rollbackPair(): Promise<number> {
         "rollback-pair",
     )?;
 
-    // Rollback cleans up `s1` synchronously and preserves its snapshot bytes when lowering `s2` throws.
+    // A locked stream cancels the unsent future and restores both the snapshot and the owner.
     let rolled = edge_store
         .run_concurrent(async |accessor| -> Result<u32> {
             rollback_pair
@@ -819,7 +838,7 @@ export async function rollbackPair(): Promise<number> {
                 .map_err(|e| anyhow::anyhow!(e))
         })
         .await??;
-    assert_eq!(rolled, 37);
+    assert_eq!(rolled, 42);
     edge_store.assert_concurrent_state_empty();
 
     // Two overlapping exports return the same pending Promise; closing one reader early while

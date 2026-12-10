@@ -155,15 +155,14 @@ struct LoweredNode {
 struct OutboundStreams {
     writers: *mut StreamWriter,
     rollback: *mut LoweredNode,
-    tx_depth: u32,
 }
 perry_rt_sys::single_thread_global!(outbound: OutboundStreams = OutboundStreams {
     writers: core::ptr::null_mut(),
     rollback: core::ptr::null_mut(),
-    tx_depth: 0,
 });
 
 fn push_rollback(
+    tracked: u32,
     kind: u32,
     handle: u32,
     stream: *mut Readable,
@@ -171,7 +170,7 @@ fn push_rollback(
     memory: *mut u8,
     memory_len: u32,
 ) {
-    if outbound().tx_depth == 0 {
+    if tracked == 0 {
         return;
     }
     let node = perry_rt_sys::object!(LoweredNode; stream, writer, memory);
@@ -802,7 +801,7 @@ pub(crate) extern "C" fn web_readable_drop(handle: u32) {
 /// Direct incoming `stream<u8>` streams with no pending completion or buffered snapshot transfer
 /// their handle without copying; snapshots and piped streams pump into a fresh stream pair.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn web_readable_lower(stream: *mut u8) -> u32 {
+pub(crate) extern "C" fn web_readable_lower(stream: *mut u8, tracked: u32) -> u32 {
     let source = readable(stream);
     if source.locked != 0 || source.disturbed != 0 {
         perry_rt_sys::raise_static!(
@@ -821,6 +820,7 @@ pub(crate) extern "C" fn web_readable_lower(stream: *mut u8) -> u32 {
         // SAFETY: `source` is linked in `lists().readables`.
         unsafe { crate::unlink_node!(&mut lists().readables, source as *mut Readable) };
         push_rollback(
+            tracked,
             LOWER_DIRECT,
             handle,
             source as *mut Readable,
@@ -841,6 +841,7 @@ pub(crate) extern "C" fn web_readable_lower(stream: *mut u8) -> u32 {
         if !data.is_null() && len > 0 {
             let writer = new_stream_writer(writable_end, core::ptr::null_mut(), data, len);
             push_rollback(
+                tracked,
                 LOWER_WRITER,
                 readable_end,
                 source as *mut Readable,
@@ -854,6 +855,7 @@ pub(crate) extern "C" fn web_readable_lower(stream: *mut u8) -> u32 {
             // SAFETY: freshly created writable end.
             unsafe { canon::drop_writable(writable_end) };
             push_rollback(
+                tracked,
                 LOWER_EMPTY,
                 readable_end,
                 source as *mut Readable,
@@ -868,6 +870,7 @@ pub(crate) extern "C" fn web_readable_lower(stream: *mut u8) -> u32 {
     let len = core::mem::replace(&mut source.memory_len, 0);
     let writer = new_stream_writer(writable_end, source, data, len);
     push_rollback(
+        tracked,
         LOWER_WRITER,
         readable_end,
         source as *mut Readable,
@@ -883,16 +886,13 @@ pub(crate) extern "C" fn web_readable_lower(stream: *mut u8) -> u32 {
 /// Begin tracking lowered `stream<u8>` handles for rollback if a later boundary argument throws.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn web_stream_lower_mark() -> *mut u8 {
-    let state = outbound();
-    state.tx_depth += 1;
-    state.rollback.cast()
+    outbound().rollback.cast()
 }
 
 /// Commit a boundary lowering transaction started by [web_stream_lower_mark].
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn web_stream_lower_commit(mark: *mut u8) {
     let state = outbound();
-    state.tx_depth = state.tx_depth.saturating_sub(1);
     let stop = mark.cast::<LoweredNode>();
     while !state.rollback.is_null() && state.rollback != stop {
         let node = state.rollback;
@@ -908,7 +908,6 @@ pub(crate) extern "C" fn web_stream_lower_commit(mark: *mut u8) {
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn web_stream_lower_rollback(mark: *mut u8) {
     let state = outbound();
-    state.tx_depth = state.tx_depth.saturating_sub(1);
     let stop = mark.cast::<LoweredNode>();
     while !state.rollback.is_null() && state.rollback != stop {
         let node = state.rollback;

@@ -131,6 +131,36 @@ mod tests {
     }
 
     #[test]
+    fn future_write_rollback_only_unwinds_the_current_task() {
+        use future::*;
+        use region::*;
+        crate::RuntimeInstance::default().enter(|| {
+            let outer = perry_task_enter();
+            let mark = perry_future_write_mark();
+            let first = perry_future_write_new(0, 1, 2, promise::perry_promise_new());
+            perry_task_mark_returned(1);
+            perry_task_suspend();
+            let inner = perry_task_enter();
+            let second = perry_future_write_new(0, 3, 4, promise::perry_promise_new());
+            assert_eq!(perry_task_returned(), 0);
+            perry_task_suspend();
+
+            // SAFETY: both suspended tasks stay live until explicitly freed.
+            unsafe { perry_task_resume(outer) };
+            assert_eq!(perry_task_returned(), 1);
+            assert_eq!(perry_future_write_pop_until(mark), first);
+            perry_future_write_release(first);
+            assert!(perry_future_write_pop_until(mark).is_null());
+            perry_task_free();
+
+            unsafe { perry_task_resume(inner) };
+            assert_eq!(perry_future_write_pop_until(core::ptr::null_mut()), second);
+            perry_future_write_release(second);
+            perry_task_free();
+        });
+    }
+
+    #[test]
     fn promise_events_resume_observers_and_tasks_interleave() {
         crate::RuntimeInstance::default().enter(|| {
             use promise::*;

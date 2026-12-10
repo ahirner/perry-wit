@@ -366,15 +366,9 @@ impl AbiType {
     }
 
     pub(crate) fn has_future(&self) -> bool {
-        match &self.kind {
-            AbiKind::Future { .. } => true,
-            AbiKind::List(value) => value.has_future(),
-            AbiKind::Record(record) => record.fields.iter().any(|(_, ty)| ty.ty.has_future()),
-            AbiKind::Sum(sum) => sum
-                .cases()
-                .any(|(_, ty)| ty.is_some_and(|field| field.ty.has_future())),
-            _ => false,
-        }
+        self.lowering_effects()
+            .handles
+            .contains(resources::Handles::FUTURE)
     }
 }
 
@@ -750,7 +744,9 @@ impl FunctionLowering<'_, '_> {
                 self.state.uses_streams = true;
                 self.state.uses_outbound_streams = true;
                 let value = value.scalar()?;
-                let handle = self.runtime(ctx, Runtime::WebReadableLower, vec![value]);
+                let tracked =
+                    self.i32_const(ctx, i32::from(self.boundary_tx.stream_mark.is_some()));
+                let handle = self.runtime(ctx, Runtime::WebReadableLower, vec![value, tracked]);
                 self.resource_status(ctx);
                 target.write(self, ctx, MemKind::I32, 0, handle);
             }

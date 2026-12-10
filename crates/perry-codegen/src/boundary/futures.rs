@@ -229,9 +229,7 @@ impl FunctionLowering<'_, '_> {
         offset: u32,
     ) -> Result<()> {
         match &abi.kind {
-            AbiKind::List(element)
-                if element.has_resources() || element.has_stream() || element.has_future() =>
-            {
+            AbiKind::List(element) if element.has_handles() => {
                 let data = self.load(ctx, MemKind::I32, area, offset);
                 let len = self.load(ctx, MemKind::I32, area, offset + 4);
                 self.list_elements(ctx, element, data, len, |b, ctx, _, element_area| {
@@ -245,11 +243,10 @@ impl FunctionLowering<'_, '_> {
                 }
             }
             AbiKind::Sum(sum) => {
-                if sum.cases().any(|(_, ty)| {
-                    ty.is_some_and(|f| {
-                        f.ty.has_resources() || f.ty.has_stream() || f.ty.has_future()
-                    })
-                }) {
+                if sum
+                    .cases()
+                    .any(|(_, ty)| ty.is_some_and(|f| f.ty.has_handles()))
+                {
                     let tag = self.load(ctx, sum.discriminant()?, area, offset);
                     self.sum_switch(
                         ctx,
@@ -319,8 +316,8 @@ pub(crate) fn emit_futures(ctx: &mut Context, state: &mut ModuleState) -> Result
     if state.uses_future_writers {
         let writers = state.future_writers.clone();
         emit_write_event(ctx, state, &writers);
-        emit_write_close(ctx, state, &writers);
-        emit_write_rollback(ctx, state, &writers);
+        emit_write_cleanup(ctx, state, &writers, WriteCleanup::Close);
+        emit_write_cleanup(ctx, state, &writers, WriteCleanup::Rollback);
     }
     Ok(())
 }
@@ -539,7 +536,7 @@ fn emit_write_done(
     let mask = b.i32_const(ctx, 0xF);
     let status = b.num(ctx, NumOpcode::I32And, vec![code, mask]);
     if let Some(abi) = &spec.payload
-        && (abi.has_resources() || abi.has_stream() || abi.has_future())
+        && abi.has_handles()
     {
         let completed = b.i32_const(ctx, COPY_COMPLETED);
         let not_completed = b.num(ctx, NumOpcode::I32Ne, vec![status, completed]);
@@ -592,17 +589,12 @@ fn emit_write_start(
 
     b.block = send;
     let mark = b.root_mark(ctx);
-    let has_resources = spec.payload.as_deref().is_some_and(AbiType::has_resources);
-    let has_streams = spec.payload.as_deref().is_some_and(AbiType::has_stream);
-    let has_futures = spec.payload.as_deref().is_some_and(AbiType::has_future);
-    let can_fail = has_resources || has_streams;
-    b.begin_boundary(
-        ctx,
-        has_resources,
-        has_streams,
-        has_futures && can_fail,
-        Some(mark),
-    )?;
+    let effects = spec
+        .payload
+        .as_deref()
+        .map(AbiType::lowering_effects)
+        .unwrap_or_default();
+    b.begin_boundary(ctx, effects.tracked, Some(mark))?;
     b.canonical_borrows = true;
     let area = if let Some(abi) = &spec.payload {
         let value = if crate::values::is_numeric_type(ctx, spec.mir_payload) {
@@ -780,70 +772,25 @@ fn emit_write_event(ctx: &mut Context, state: &mut ModuleState, writers: &[Futur
         .append_operation(ctx, function.get_operation(), 0);
 }
 
-fn emit_write_close(ctx: &mut Context, state: &mut ModuleState, writers: &[FutureSpec]) {
-    let ty = FunctionType::get(ctx, vec![], vec![]);
-    let function = FuncOp::new(ctx, WRITE_CLOSE, ty);
-    let mut b = FunctionLowering::glue(state, ctx, &function);
-    let next = b.new_block(ctx, vec![]);
-    let body = b.new_block(ctx, vec![]);
-    let done = b.new_block(ctx, vec![]);
-    b.br(ctx, next, vec![]);
-
-    b.block = next;
-    let frame = b.runtime(ctx, Runtime::FutureWritePop, vec![]);
-    b.cond_br(ctx, frame, (body, vec![]), (done, vec![]));
-
-    b.block = body;
-    let writer_id = b.load(ctx, MemKind::I32, frame, future_write::WRITER_ID);
-    let state_val = b.load(ctx, MemKind::I32, frame, future_write::STATE);
-    let writable = b.load(ctx, MemKind::I32, frame, future_write::WRITABLE);
-    for (id, spec) in writers.iter().enumerate() {
-        let expected = b.i32_const(ctx, id as i32);
-        let matches = b.num(ctx, NumOpcode::I32Eq, vec![writer_id, expected]);
-        let other = b.enter_if(ctx, matches);
-        let writing_state = b.i32_const(ctx, future_write::WRITING as i32);
-        let is_writing = b.num(ctx, NumOpcode::I32Eq, vec![state_val, writing_state]);
-        let cancel_block = b.new_block(ctx, vec![]);
-        let release_only = b.new_block(ctx, vec![]);
-        b.cond_br(
-            ctx,
-            is_writing,
-            (cancel_block, vec![]),
-            (release_only, vec![]),
-        );
-
-        b.block = cancel_block;
-        let cancel = ValueHost::Foreign(spec.anchor.cancel_write_builtin(), WasmType::I32);
-        let code = b.preserving_task(ctx, |b, ctx| b.host(ctx, cancel, vec![writable]));
-        // `write_done` drops `writable` only when `status != CANCELLED` so an abort path does not
-        // trap mid-cleanup on an unwritten future whose reader is still open.
-        let call = CallOp::new(ctx, write_done_name(id), vec![frame, code], vec![]);
-        b.insert(ctx, call.get_operation());
-        b.br(ctx, next, vec![]);
-
-        b.block = release_only;
-        b.runtime_void(ctx, Runtime::FutureWriteRelease, vec![frame]);
-        b.br(ctx, next, vec![]);
-
-        b.block = other;
-    }
-    b.trap(ctx);
-
-    b.block = done;
-    b.ret(ctx, vec![]);
-    b.state
-        .wasm
-        .append_operation(ctx, function.get_operation(), 0);
+enum WriteCleanup {
+    Close,
+    Rollback,
 }
 
-/// Roll back all outbound `future<T>` handles created since `mark` when lowering a later boundary
-/// argument fails. Dropping `readable` first guarantees `cancel-write` / `drop-writable` observe
-/// reader closure and release both ends cleanly.
-fn emit_write_rollback(ctx: &mut Context, state: &mut ModuleState, writers: &[FutureSpec]) {
-    let i32 = i32_type(ctx);
-    let ty = FunctionType::get(ctx, vec![i32], vec![]);
-    let function = FuncOp::new(ctx, WRITE_ROLLBACK, ty);
-    let mark = function.get_entry_block(ctx).deref(ctx).get_argument(0);
+/// Rollback owns both ends until the import takes the readable. Task close owns only the writer.
+fn emit_write_cleanup(
+    ctx: &mut Context,
+    state: &mut ModuleState,
+    writers: &[FutureSpec],
+    cleanup: WriteCleanup,
+) {
+    let (name, params) = match cleanup {
+        WriteCleanup::Close => (WRITE_CLOSE, vec![]),
+        WriteCleanup::Rollback => (WRITE_ROLLBACK, vec![i32_type(ctx)]),
+    };
+    let ty = FunctionType::get(ctx, params, vec![]);
+    let function = FuncOp::new(ctx, name, ty);
+    let mark = function.get_entry_block(ctx).deref(ctx).arguments().next();
     let mut b = FunctionLowering::glue(state, ctx, &function);
     let next = b.new_block(ctx, vec![]);
     let body = b.new_block(ctx, vec![]);
@@ -851,22 +798,23 @@ fn emit_write_rollback(ctx: &mut Context, state: &mut ModuleState, writers: &[Fu
     b.br(ctx, next, vec![]);
 
     b.block = next;
-    let frame = b.runtime(ctx, Runtime::FutureWritePopUntil, vec![mark]);
+    let limit = mark.unwrap_or_else(|| b.i32_const(ctx, 0));
+    let frame = b.runtime(ctx, Runtime::FutureWritePopUntil, vec![limit]);
     b.cond_br(ctx, frame, (body, vec![]), (done, vec![]));
 
     b.block = body;
     let writer_id = b.load(ctx, MemKind::I32, frame, future_write::WRITER_ID);
     let state_val = b.load(ctx, MemKind::I32, frame, future_write::STATE);
     let writable = b.load(ctx, MemKind::I32, frame, future_write::WRITABLE);
-    let readable = b.load(ctx, MemKind::I32, frame, future_write::READABLE);
     for (id, spec) in writers.iter().enumerate() {
         let expected = b.i32_const(ctx, id as i32);
         let matches = b.num(ctx, NumOpcode::I32Eq, vec![writer_id, expected]);
         let other = b.enter_if(ctx, matches);
-        let drop_readable = EffectHost::Foreign(spec.anchor.drop_readable_builtin());
-        b.preserving_task(ctx, |b, ctx| {
-            b.host_void(ctx, drop_readable, vec![readable])
-        });
+        if mark.is_some() {
+            let readable = b.load(ctx, MemKind::I32, frame, future_write::READABLE);
+            let drop = EffectHost::Foreign(spec.anchor.drop_readable_builtin());
+            b.preserving_task(ctx, |b, ctx| b.host_void(ctx, drop, vec![readable]));
+        }
         let writing_state = b.i32_const(ctx, future_write::WRITING as i32);
         let is_writing = b.num(ctx, NumOpcode::I32Eq, vec![state_val, writing_state]);
         let cancel_block = b.new_block(ctx, vec![]);
@@ -881,10 +829,10 @@ fn emit_write_rollback(ctx: &mut Context, state: &mut ModuleState, writers: &[Fu
         b.br(ctx, next, vec![]);
 
         b.block = drop_only;
-        let drop_writable = EffectHost::Foreign(spec.anchor.drop_writable_builtin());
-        b.preserving_task(ctx, |b, ctx| {
-            b.host_void(ctx, drop_writable, vec![writable])
-        });
+        if mark.is_some() {
+            let drop = EffectHost::Foreign(spec.anchor.drop_writable_builtin());
+            b.preserving_task(ctx, |b, ctx| b.host_void(ctx, drop, vec![writable]));
+        }
         b.runtime_void(ctx, Runtime::FutureWriteRelease, vec![frame]);
         b.br(ctx, next, vec![]);
 

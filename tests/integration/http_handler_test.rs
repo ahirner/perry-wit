@@ -131,6 +131,7 @@ export function handle(request: Request): Response {
         vec![
             request("GET", "/hello?x=1", b"")?,
             request("POST", "/submit", b"body")?,
+            request("PURGE", "/cache", b"")?,
             request("GET", "/fail", b"")?,
             request("GET", "/throw-object", b"")?,
             request("GET", "/bad-status", b"")?,
@@ -148,6 +149,7 @@ export function handle(request: Request): Response {
         [
             (200, "get none none /hello?x=1 2 0".to_owned()),
             (200, "post none none /submit 2 4".to_owned()),
+            (200, "other none none /cache 2 0".to_owned()),
             (
                 500,
                 r#"ErrorCode::InternalError(Some("Error: handler failed"))"#.to_owned(),

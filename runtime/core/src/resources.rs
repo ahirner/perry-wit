@@ -24,6 +24,15 @@ pub(crate) struct Resource {
 }
 
 impl Resource {
+    fn take(&mut self, next: State) -> bool {
+        if self.state != State::Owned || self.borrows != 0 {
+            invalid();
+            return false;
+        }
+        self.state = next;
+        true
+    }
+
     /// The host destruction this descriptor owes.
     fn drop_handle(&self) -> DropHandle {
         DropHandle {
@@ -249,11 +258,9 @@ pub(crate) unsafe extern "C" fn perry_resource_lower(
         "resource transfer already committed"
     );
     if owned != 0 {
-        if owner_ref.state != State::Owned || owner_ref.borrows != 0 {
-            invalid();
+        if !owner_ref.take(State::Moving(scope)) {
             return 0;
         }
-        owner_ref.state = State::Moving(scope);
         scope_ref.movements.push(Movement::Move(owner));
     } else {
         if !readable(owner_ref, scope_ref.task) {
@@ -279,6 +286,29 @@ pub(crate) unsafe extern "C" fn perry_resource_handle(owner: *mut Resource) -> u
         return 0;
     }
     owner.handle
+}
+
+/// Move an owner whose descriptor is already rooted by the caller.
+///
+/// # Safety
+/// Owner is a live descriptor of the declared kind.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn perry_resource_take(owner: *mut Resource) -> u32 {
+    let owner = unsafe { &mut *owner };
+    if owner.take(State::Consumed) {
+        owner.handle
+    } else {
+        0
+    }
+}
+
+/// # Safety
+/// Owner was successfully taken by this boundary, and the host call has not started.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn perry_resource_restore(owner: *mut Resource) {
+    let owner = unsafe { &mut *owner };
+    debug_assert_eq!(owner.state, State::Consumed);
+    owner.state = State::Owned;
 }
 
 /// Borrow a single resource for a synchronous import without allocating a `Scope`.
@@ -327,12 +357,9 @@ pub(crate) unsafe extern "C" fn perry_resource_is_rep(owner: *mut Resource) -> u
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn perry_resource_drop(owner: *mut Resource) {
     let owner = unsafe { &mut *owner };
-    if owner.state != State::Owned || owner.borrows != 0 {
-        invalid();
-        return;
+    if owner.take(State::Consumed) {
+        registry().drops.push(owner.drop_handle());
     }
-    owner.state = State::Consumed;
-    registry().drops.push(owner.drop_handle());
 }
 
 /// # Safety

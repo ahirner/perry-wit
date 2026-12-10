@@ -53,6 +53,8 @@ pub(crate) struct Frame {
     pub(crate) frame: Value,
     /// Frame slot offset and access of each MIR value kept in the frame.
     pub(crate) slots: HashMap<Value, Carriers<(u32, MemKind)>>,
+    /// Slots proven empty along the current path through the step function.
+    pub(crate) cleared: HashSet<Value>,
     /// Continuation block of each `await`, in state order (state = index + 1).
     pub(crate) resumes: Vec<Ptr<BasicBlock>>,
 }
@@ -177,6 +179,7 @@ pub(crate) fn lower(
         mir: *mir,
         frame,
         slots,
+        cleared: HashSet::new(),
         resumes: Vec::new(),
     };
     // Reserving the root frame can branch; dispatch continues where it ends.

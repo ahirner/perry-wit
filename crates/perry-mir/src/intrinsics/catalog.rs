@@ -137,7 +137,6 @@ macro_rules! intrinsic_catalog {
                 FutureWriteUnlink = "perry_future_write_unlink" (I32);
                 FutureWriteRelease = "perry_future_write_release" (I32);
                 FutureWriteTake = "perry_future_write_take" (I32, I32) -> I32;
-                FutureWritePop = "perry_future_write_pop" () -> I32;
                 FutureWriteMark = "perry_future_write_mark" () -> I32;
                 FutureWritePopUntil = "perry_future_write_pop_until" (I32) -> I32;
                 FutureWriteBusy = "perry_future_write_busy" () -> I32;
@@ -283,6 +282,8 @@ macro_rules! intrinsic_catalog {
                 ResourceBorrowLeave = "perry_resource_borrow_leave" (I32);
                 ResourceHandle = "perry_resource_handle" (I32) -> I32;
                 ResourceIsRep = "perry_resource_is_rep" (I32) -> I32;
+                ResourceTake = "perry_resource_take" (I32) -> I32;
+                ResourceRestore = "perry_resource_restore" (I32);
                 ResourceLower = "perry_resource_lower" (I32, I32, I32) -> I32;
                 ResourceNew = "perry_resource_new" (I32, I32, I32) -> I32;
                 ResourceScopeCommit = "perry_resource_scope_commit" (I32);
@@ -558,7 +559,7 @@ macro_rules! intrinsic_catalog {
                 WebReadableGetReader = "web_readable_get_reader" [ReadableGetReader = "readable_get_reader" (Readable) -> (Reader), Throws, Conservative;
                     ReadableGetByobReader = "readable_get_byob_reader" (Readable) -> (ByobReader), Throws, Conservative;];
                 WebReadableLocked = "web_readable_locked" [ReadableLocked = "readable_locked" (Readable) -> (Bool), Effectful, None;];
-                WebReadableLower = "web_readable_lower" (I32) -> I32;
+                WebReadableLower = "web_readable_lower" (I32, I32) -> I32;
                 WebReadableNew = "web_readable_new" (I32) -> I32;
                 WebReaderCancel = "web_reader_cancel" [ReaderCancel = "reader_cancel" (Reader) -> (PromiseVoid), Effectful, Conservative;];
                 WebReaderRead = "web_reader_read" (I32, I32) -> I32;

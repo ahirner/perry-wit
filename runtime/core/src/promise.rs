@@ -164,7 +164,7 @@ fn settle(promise: *mut u8, state: u32, status: i32, value: u64) {
                 unlink(observer);
                 accept_completion(&mut *frame.cast::<Combinator>(), promise);
             } else if kind == FUTURE_WRITER_KIND {
-                unlink(observer);
+                unlink_external(observer);
                 crate::future::wake_writer(frame);
             }
             observer = next;
@@ -219,7 +219,8 @@ pub(crate) extern "C" fn perry_promise_rethrow(promise: *mut u8) -> i32 {
 /// Pending registrations belong to both their promise and their owning task. Generated
 /// frames embed one at `layout::async_frame::OBSERVER`, combinators after their header.
 #[repr(C)]
-struct Observer {
+#[derive(Default)]
+pub(crate) struct Observer {
     frame: *mut u8,
     promise: *mut Promise,
     promise_next: *mut Observer,
@@ -476,8 +477,7 @@ unsafe fn unlink(observer: *mut Observer) {
 }
 
 /// Detach an external (non-task-list) observer such as a [FutureWrite] from its promise.
-pub(crate) unsafe fn unlink_external(storage: *mut u8) {
-    let observer = storage.cast::<Observer>();
+pub(crate) unsafe fn unlink_external(observer: *mut Observer) {
     unsafe {
         if !(*observer).promise.is_null() {
             unlink(observer);
@@ -888,6 +888,38 @@ pub(crate) extern "C" fn perry_combinator_step(frame: *mut u8) {
 mod tests {
     use super::*;
     use crate::{RuntimeInstance, region};
+
+    #[test]
+    fn closing_a_settled_writer_preserves_other_awaiters() {
+        RuntimeInstance::default().enter(|| {
+            use crate::future::{
+                perry_future_write_new, perry_future_write_release, perry_future_write_take,
+                perry_future_write_wait,
+            };
+            region::perry_task_enter();
+            let promise = perry_promise_new();
+            let mut frame = 0u32;
+            let mut observer = Observer::default();
+            let frame = (&raw mut frame).cast();
+            perry_promise_wait(promise, frame, (&raw mut observer).cast());
+            let writer = perry_future_write_new(0, 100, 101, promise);
+            unsafe { perry_future_write_wait(writer) };
+            perry_promise_resolve(promise, 7);
+
+            // The downstream close arrives before the writer's private settlement event.
+            assert_eq!(
+                perry_future_write_take(host::EVENT_FUTURE_WRITE, 101),
+                writer
+            );
+            perry_future_write_release(writer);
+            let handle = unsafe { (*promise.cast::<Promise>()).signal.readable };
+            let completion = perry_promise_event(host::EVENT_FUTURE_READ, handle);
+            assert!(!completion.is_null());
+            assert_eq!(perry_promise_next(completion), frame);
+            assert!(perry_promise_next(completion).is_null());
+            region::perry_task_free();
+        });
+    }
 
     #[test]
     fn shared_completions_allocate_no_per_observer_storage() {

@@ -1,5 +1,8 @@
 //! Canonical lowering of statically bound host calls.
-use super::*;
+use super::{
+    resources::{Handles, LoweringEffects},
+    *,
+};
 use perry_abi::layout::foreign as transfer;
 use pliron::{context::Ptr, operation::Operation, r#type::Typed, utils::vec_exns::VecExtns};
 
@@ -34,7 +37,9 @@ impl FunctionLowering<'_, '_> {
             .collect::<Result<Vec<_>>>()?;
         let mut references = Vec::new();
         for (mir, value) in operands.iter().zip(&values) {
-            if repr(ctx, mir.get_type(ctx))? == Repr::Ref {
+            // A pending host call outlives the activation and captures its own roots.
+            let rooted = self.root_frame.slot(mir).is_some() || self.frame_or_static(ctx, mir);
+            if (import.asynchronous || !rooted) && repr(ctx, mir.get_type(ctx))? == Repr::Ref {
                 references.push(value.scalar()?);
             }
         }
@@ -43,38 +48,47 @@ impl FunctionLowering<'_, '_> {
         } else {
             self.publish_roots(ctx, &references)?
         };
-        let has_resources = import.params.iter().any(|field| field.ty.has_resources());
-        let has_streams = import.params.iter().any(|field| field.ty.has_stream());
-        let has_futures = import.params.iter().any(|field| field.ty.has_future());
-        let single_borrow = !import.asynchronous
-            && !has_streams
-            && !has_futures
-            && matches!(
-                import.params.first(),
-                Some(first) if matches!(first.ty.kind, AbiKind::Resource { owned: false, .. })
-            )
-            && import.params[1..]
-                .iter()
-                .all(|field| !field.ty.has_resources());
-        let needs_scope = has_resources && !single_borrow;
-        let can_fail = has_resources || has_streams;
-        if has_futures && can_fail {
-            self.state.uses_future_writers = true;
+        let effects = import
+            .params
+            .iter()
+            .map(|p| p.ty.lowering_effects())
+            .fold(LoweringEffects::default(), LoweringEffects::then);
+        let single_resource = import.params.split_first().and_then(|(first, rest)| {
+            if let AbiKind::Resource { owned, .. } = first.ty.kind
+                && rest.iter().all(|field| {
+                    !field
+                        .ty
+                        .lowering_effects()
+                        .handles
+                        .contains(Handles::RESOURCE)
+                })
+            {
+                Some(owned)
+            } else {
+                None
+            }
+        });
+        let single_borrow = single_resource == Some(false)
+            && !import.asynchronous
+            && !effects
+                .handles
+                .intersects(Handles::STREAM | Handles::FUTURE);
+        let single_move =
+            single_resource == Some(true) && effects.tracked.contains(Handles::RESOURCE);
+        let mut tracked = effects.tracked;
+        if single_borrow || single_move {
+            tracked.remove(Handles::RESOURCE);
         }
-        self.begin_boundary(
-            ctx,
-            needs_scope,
-            has_streams,
-            has_futures && can_fail,
-            Some(mark),
-        )?;
+        self.begin_boundary(ctx, tracked, Some(mark))?;
         self.canonical_borrows = true;
         let mut args = Vec::new();
         let param_area = import.indirect_size.map(|size| {
             let bytes = self.i32_const(ctx, size as i32);
             self.alloc(ctx, bytes)
         });
-        for ((abi, mir), value) in import.params.iter().zip(&operands).zip(&values) {
+        for (index, ((abi, mir), value)) in
+            import.params.iter().zip(&operands).zip(&values).enumerate()
+        {
             let target = match param_area {
                 Some(area) => Canonical::Memory(area, abi.offset),
                 None => Canonical::Flat(&mut args),
@@ -85,6 +99,9 @@ impl FunctionLowering<'_, '_> {
                 BoundaryValue::Native(mir.get_type(ctx), *value),
                 target,
             )?;
+            if index == 0 && single_move {
+                self.boundary_tx.moved_owner = Some(value.scalar()?);
+            }
         }
         if let Some(area) = param_area {
             args.push(area);
@@ -181,14 +198,12 @@ impl FunctionLowering<'_, '_> {
             });
             self.canonical_borrows = false;
             if let Some(abi) = &import.result {
-                let mir = op.deref(ctx).get_result(0).get_type(ctx);
-                let value = match area {
-                    Some(area) => self.lift_abi(ctx, abi, mir, Canonical::Memory(area, 0))?,
-                    None => {
-                        self.lift_abi(ctx, abi, mir, Canonical::Flat(&mut result.as_slice()))?
-                    }
+                let mut slots = result.as_slice();
+                let source = match area {
+                    Some(area) => Canonical::Memory(area, 0),
+                    None => Canonical::Flat(&mut slots),
                 };
-                self.define(ctx, op, value);
+                self.lift_foreign_result(ctx, op, abi, source)?;
             }
         }
         if single_borrow {
@@ -199,6 +214,44 @@ impl FunctionLowering<'_, '_> {
         self.reset_roots(ctx, mark);
         Ok(())
     }
+    fn lift_foreign_result(
+        &mut self,
+        ctx: &mut Context,
+        op: Ptr<Operation>,
+        abi: &AbiType,
+        source: Canonical<&mut &[Value]>,
+    ) -> Result<()> {
+        let result = op.deref(ctx).get_result(0);
+        let ty = result.get_type(ctx);
+        let value = if result.num_uses(ctx) == 0 && !abi.has_handles() {
+            self.discard_canonical_value(ctx, abi, source)?;
+            self.zero(ctx, wasm_type(ctx, ty)?)
+        } else if let Canonical::Memory(area, offset) = source
+            && let AbiKind::Sum(sum @ SumLayout::Variant(..)) = &abi.kind
+            && !abi.has_handles()
+            && result.uses(ctx).iter().all(|use_| {
+                Operation::get_op::<perry_mir::VariantTagOp>(use_.user_op(), ctx).is_some()
+            })
+            && let Some(variant) = perry_mir::typed::<perry_mir::VariantType>(ctx, ty)
+            && sum.cases().all(|(name, payload)| {
+                variant
+                    .deref(ctx)
+                    .case(name)
+                    .is_some_and(|mir| mir.is_some() == payload.is_some())
+            })
+        {
+            // Each table slot has the same initial tag field as a full variant object.
+            const { assert!(perry_abi::layout::variant::TAG == 0) };
+            self.discard_canonical(ctx, abi, area, offset)?;
+            let tag = self.load(ctx, sum.discriminant()?, area, offset);
+            self.tag_slot(ctx, sum, tag)
+        } else {
+            self.lift_abi(ctx, abi, ty, source)?
+        };
+        self.define(ctx, op, value);
+        Ok(())
+    }
+
     fn finish_transfer_scope(&mut self, ctx: &mut Context, transfer: Value) {
         let scope = self.load(ctx, MemKind::I32, transfer, transfer::SCOPE);
         let done = self.enter_if(ctx, scope);
@@ -223,17 +276,17 @@ impl FunctionLowering<'_, '_> {
         })?;
         let transfer = self.operand(ctx, op, 0)?;
         let mir = op.deref(ctx).get_result(0).get_type(ctx);
-        let value = if let Some(abi) = &import.result {
+        if let Some(abi) = &import.result {
             let area = self.load(ctx, MemKind::I32, transfer, transfer::AREA);
-            self.lift_abi(ctx, abi, mir, Canonical::Memory(area, 0))?
+            self.lift_foreign_result(ctx, op, abi, Canonical::Memory(area, 0))?;
         } else {
-            self.undefined(ctx, mir)?
-        };
+            let value = self.undefined(ctx, mir)?;
+            self.define(ctx, op, value);
+        }
         let zero = self.i32_const(ctx, 0);
         self.store(ctx, MemKind::I32, transfer, transfer::AREA, zero);
         self.store(ctx, MemKind::I32, transfer, transfer::OWNERS, zero);
         self.finish_transfer_scope(ctx, transfer);
-        self.define(ctx, op, value);
         Ok(())
     }
 

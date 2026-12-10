@@ -23,7 +23,6 @@ pub(crate) use instance_state;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod native {
     use crate::{
-        future::Futures,
         host::mock::Host,
         io::Process,
         region::{NativeStorage, Runtime},
@@ -39,7 +38,6 @@ pub(crate) mod native {
         pub(crate) roots: UnsafeCell<Option<Box<Roots>>>,
         pub(crate) registry: UnsafeCell<Registry>,
         pub(crate) process: UnsafeCell<Process>,
-        pub(crate) futures: UnsafeCell<Futures>,
         pub(crate) storage: RefCell<NativeStorage>,
         pub(crate) host: RefCell<Host>,
     }
@@ -62,7 +60,6 @@ pub(crate) mod native {
                     roots: UnsafeCell::new(None),
                     registry: UnsafeCell::new(Registry::new()),
                     process: UnsafeCell::new(Process::new()),
-                    futures: UnsafeCell::new(Futures::new()),
                     storage: RefCell::new(NativeStorage::default()),
                     host: RefCell::new(Host::default()),
                 }),

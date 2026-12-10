@@ -307,6 +307,21 @@ impl<'e> FunctionLowering<'_, 'e> {
         })
     }
 
+    pub(super) fn tag_slot(&mut self, ctx: &mut Context, wit: &SumLayout, tag: Value) -> Value {
+        let texts: Vec<_> = wit
+            .cases()
+            .map(|(name, _)| self.state.data.string(name))
+            .collect();
+        let count = self.i32_const(ctx, texts.len() as i32);
+        let valid = self.num(ctx, NumOpcode::I32LtU, vec![tag, count]);
+        self.trap_unless(ctx, valid, false);
+        let table = self.state.data.words(texts);
+        let table = self.i32_const(ctx, table as i32);
+        let two = self.i32_const(ctx, 2);
+        let index = self.num(ctx, NumOpcode::I32Shl, vec![tag, two]);
+        self.num(ctx, NumOpcode::I32Add, vec![table, index])
+    }
+
     fn lift_case(
         &mut self,
         ctx: &mut Context,
@@ -316,10 +331,7 @@ impl<'e> FunctionLowering<'_, 'e> {
     ) -> Result<Value> {
         match sum {
             NativeSum::Variant(_) => self.variant_new(ctx, name, payload),
-            NativeSum::Enum => {
-                let text = self.state.data.string(name);
-                Ok(self.i32_const(ctx, text as i32))
-            }
+            NativeSum::Enum => unreachable!("enums lift directly from the tag table"),
             NativeSum::Optional { mir, .. } => {
                 let mir = *mir;
                 match payload {
@@ -430,15 +442,20 @@ impl<'e> FunctionLowering<'_, 'e> {
     ) -> Result<Value> {
         let sum = self.native_sum(ctx, wit, mir)?;
         let tag = source.read(self, ctx, wit.discriminant()?, 0)?;
-        let flat = match &mut source {
+        if matches!(sum, NativeSum::Enum) {
+            let slot = self.tag_slot(ctx, wit, tag);
+            return Ok(self.load(ctx, MemKind::I32, slot, 0));
+        }
+        let source = match source {
             Canonical::Flat(values) => {
                 let layout = ty.payload_slots()?;
-                let values = values
-                    .split_off(..layout.len())
-                    .ok_or_else(|| internal!("too few joined flat values"))?;
-                Some(values)
+                Canonical::Flat(
+                    values
+                        .split_off(..layout.len())
+                        .ok_or_else(|| internal!("too few joined flat values"))?,
+                )
             }
-            Canonical::Memory(..) => None,
+            Canonical::Memory(area, offset) => Canonical::Memory(area, offset),
         };
         let mut slots = Vec::new();
         let result = wasm_type(ctx, mir)?;
@@ -453,58 +470,35 @@ impl<'e> FunctionLowering<'_, 'e> {
                     let lift_mir = scalar_mir_type(ctx, payload_mir);
                     let dead_result_payload = matches!(sum, NativeSum::Result(_))
                         && !b.state.opaque_records.contains(&mir)
-                        && !abi.ty.has_resources()
-                        && !abi.ty.has_stream()
-                        && !abi.ty.has_future()
+                        && !abi.ty.has_handles()
                         && perry_mir::RESULT_PAYLOADS.get(case).is_some_and(|field| {
                             !b.state
                                 .read_record_fields
                                 .contains(&(mir, (*field).to_owned()))
                         });
-                    let value = if dead_result_payload {
-                        if abi.ty.needs_discard(b.state.collectible) {
-                            match flat {
-                                Some(values) => {
-                                    let layout = abi.ty.direct()?;
-                                    slots.clear();
-                                    slots.extend_from_slice(
-                                        values.get(..layout.len()).ok_or_else(|| {
-                                            internal!("too few joined flat values")
-                                        })?,
-                                    );
-                                    b.coerce_slots(ctx, &mut slots, layout)?;
-                                    b.discard_canonical_value(
-                                        ctx,
-                                        &abi.ty,
-                                        Canonical::Flat(&mut slots.as_slice()),
-                                    )?;
-                                }
-                                None => {
-                                    b.discard_canonical_value(ctx, &abi.ty, source.at(abi.offset))?
-                                }
-                            }
+                    let mut flat_payload;
+                    let payload_source = match &source {
+                        Canonical::Memory(area, offset) => {
+                            Canonical::Memory(*area, offset + abi.offset)
                         }
+                        Canonical::Flat(values) => {
+                            let layout = abi.ty.direct()?;
+                            slots.clear();
+                            slots.extend_from_slice(
+                                values
+                                    .get(..layout.len())
+                                    .ok_or_else(|| internal!("too few joined flat values"))?,
+                            );
+                            b.coerce_slots(ctx, &mut slots, layout)?;
+                            flat_payload = slots.as_slice();
+                            Canonical::Flat(&mut flat_payload)
+                        }
+                    };
+                    let value = if dead_result_payload {
+                        b.discard_canonical_value(ctx, &abi.ty, payload_source)?;
                         b.zero(ctx, wasm_type(ctx, lift_mir)?)
                     } else {
-                        match flat {
-                            Some(values) => {
-                                let layout = abi.ty.direct()?;
-                                slots.clear();
-                                slots.extend_from_slice(
-                                    values
-                                        .get(..layout.len())
-                                        .ok_or_else(|| internal!("too few joined flat values"))?,
-                                );
-                                b.coerce_slots(ctx, &mut slots, layout)?;
-                                b.lift_abi(
-                                    ctx,
-                                    &abi.ty,
-                                    lift_mir,
-                                    Canonical::Flat(&mut slots.as_slice()),
-                                )?
-                            }
-                            None => b.lift_abi(ctx, &abi.ty, lift_mir, source.at(abi.offset))?,
-                        }
+                        b.lift_abi(ctx, &abi.ty, lift_mir, payload_source)?
                     };
                     Some((payload_mir, value))
                 } else {

@@ -60,19 +60,9 @@ pub fn reachable_functions(
     entry: impl FnMut(&FuncOp) -> Option<Identifier>,
 ) -> Vec<FuncOp> {
     let mut functions = functions(module, ctx);
-    let by_name: HashMap<_, _> = functions
-        .iter()
-        .map(|&f| (f.get_symbol_name(ctx), f))
-        .collect();
-    let roots = functions
-        .iter()
-        .filter_map(entry)
-        .filter_map(|name| by_name.get(&name).copied());
-    let active = crate::reachable(roots, |func| {
-        block_operations(ctx, &func)
-            .filter_map(|(_, op)| by_name.get(&crate::calls::callee(ctx, op)?).copied())
-    });
-    functions.retain(|func| active.contains(func));
+    let roots = functions.iter().filter_map(entry).collect();
+    let active = pliron_control::reachable_symbols(ctx, &functions, roots);
+    functions.retain(|func| active.contains(&func.get_symbol_name(ctx)));
     functions
 }
 

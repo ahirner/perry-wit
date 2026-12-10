@@ -8,16 +8,23 @@ pub mod liveness;
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
-        op_interfaces::{BranchOpInterface, SingleBlockRegionInterface},
+        op_interfaces::{
+            BranchOpInterface, OneRegionInterface, SingleBlockRegionInterface, SymbolOpInterface,
+            SymbolUserOpInterface,
+        },
         ops::{FuncOp, ModuleOp},
     },
     context::{Context, Ptr},
+    identifier::Identifier,
     linked_list::ContainsLinkedList,
     op::op_cast,
     operation::Operation,
     value::Value,
 };
-use std::ops::Range;
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+};
 
 /// The destination and operand segment of each branch arm, in successor order.
 fn branch_segments(
@@ -66,6 +73,36 @@ pub fn forwarded_operand(
         argument,
         arm_operands,
     })
+}
+
+/// Transitive symbol uses of module functions, including imported callees.
+pub fn reachable_symbols(
+    ctx: &Context,
+    functions: &[FuncOp],
+    mut pending: Vec<Identifier>,
+) -> HashSet<Identifier> {
+    let by_name: HashMap<_, _> = functions
+        .iter()
+        .map(|f| (f.get_symbol_name(ctx), f))
+        .collect();
+    let mut reachable = HashSet::new();
+    while let Some(name) = pending.pop() {
+        let function = by_name.get(&name);
+        if reachable.insert(name)
+            && let Some(function) = function
+        {
+            for block in function.get_region(ctx).iter(ctx) {
+                for op in block.iter(ctx) {
+                    if let Some(user) = op_cast::<dyn SymbolUserOpInterface>(
+                        Operation::get_op_dyn(op, ctx).as_ref(),
+                    ) {
+                        pending.extend(user.used_symbols(ctx));
+                    }
+                }
+            }
+        }
+    }
+    reachable
 }
 
 /// Direct function declarations of a module in source order.

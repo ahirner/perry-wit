@@ -13,16 +13,21 @@ use pliron::{
 use wasmtime::{Engine, Instance, Store, Val};
 
 fn compile_with(input: &str, options: &EmitOptions) -> Vec<u8> {
+    compile_exporting(input, options, |_| true)
+}
+
+fn compile_exporting(input: &str, options: &EmitOptions, export: impl Fn(&str) -> bool) -> Vec<u8> {
     let ctx = &mut Context::new();
     let module = parse_from_str(spaced(Operation::top_level_parser()), ctx, input)
         .unwrap_or_else(|error| panic!("{}", error.disp(ctx)));
     verify_operation(module, ctx).unwrap_or_else(|error| panic!("{}", error.disp(ctx)));
     let module = Operation::get_op::<ModuleOp>(module, ctx).expect("module");
-    // Export every function under its symbol name.
     for function in pliron_control::functions(module.get_operation(), ctx) {
         use pliron::builtin::op_interfaces::SymbolOpInterface;
         let name = function.get_symbol_name(ctx).to_string();
-        crate::ops::set_export(ctx, &function, &name);
+        if export(&name) {
+            crate::ops::set_export(ctx, &function, &name);
+        }
     }
     let wasm = emit_module(ctx, &module, options).unwrap_or_else(|error| panic!("{error}"));
     wasmparser::Validator::new()
@@ -271,9 +276,21 @@ fn imports_and_imported_memory_link() {
 builtin.module @m {{
   ^module():
     wasm.import_func @twice: builtin.function <({I32}) -> ({I32})> from "hôte" "twice !42\"quoted";
-    builtin.func @quad: builtin.function <({I32}) -> ({I32})> {{
+    wasm.import_func @missing: builtin.function <({I32}) -> ({I32})> from "unused" "orphan";
+    builtin.func @orphan: builtin.function <({I32}) -> ({I32})> {{
+      ^entry(x: {I32}):
+        a = wasm.call missing (x) : {I32};
+        b = wasm.call orphan (a) : {I32};
+        wasm.return b
+    }};
+    builtin.func @helper: builtin.function <({I32}) -> ({I32})> {{
       ^entry(x: {I32}):
         a = wasm.call twice (x) : {I32};
+        wasm.return a
+    }};
+    builtin.func @quad: builtin.function <({I32}) -> ({I32})> {{
+      ^entry(x: {I32}):
+        a = wasm.call helper (x) : {I32};
         b = wasm.call twice (a) : {I32};
         wasm.store I32 x + <0: i32> = b;
         wasm.return b
@@ -284,9 +301,10 @@ builtin.module @m {{
     let ctx = &mut Context::new();
     let parsed = parse_from_str(spaced(Operation::top_level_parser()), ctx, &input).unwrap();
     let printed = parsed.deref(ctx).disp(ctx).to_string();
-    let wasm = compile_with(
+    let wasm = compile_exporting(
         &printed,
         &EmitOptions {
+            exports_only: true,
             memory: Memory::Import {
                 module: "host".into(),
                 name: "memory".into(),
@@ -295,6 +313,7 @@ builtin.module @m {{
             names: false,
             ..Default::default()
         },
+        |name| name == "quad",
     );
     let engine = Engine::default();
     let module = wasmtime::Module::new(&engine, &wasm).unwrap();

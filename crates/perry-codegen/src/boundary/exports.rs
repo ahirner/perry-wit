@@ -154,11 +154,12 @@ pub(crate) fn export(
         b.runtime(ctx, Runtime::GcPin, vec![values[0]]);
     }
     b.return_resources(ctx);
-    b.begin_resources(
-        ctx,
-        export.result.as_deref().is_some_and(AbiType::has_resources),
-        None,
-    )?;
+    let effects = export
+        .result
+        .as_deref()
+        .map(AbiType::lowering_effects)
+        .unwrap_or_default();
+    b.begin_boundary(ctx, effects.tracked, None)?;
     let payload = mir_results
         .first()
         .map(|ty| (*ty, Carriers::Scalar(values[0])));
@@ -400,18 +401,14 @@ fn async_export(
                 }
                 b.return_resources(ctx);
             }
-            let result_has_resources = export.result.as_deref().is_some_and(AbiType::has_resources);
-            let result_has_streams = export.result.as_deref().is_some_and(AbiType::has_stream);
-            let result_has_futures = export.result.as_deref().is_some_and(AbiType::has_future);
             let check_detached_after_lower = !command && has_outbound && export_returns_outbound;
-            b.begin_boundary(
-                ctx,
-                result_has_resources,
-                result_has_streams,
-                result_has_futures
-                    && (check_detached_after_lower || result_has_resources || result_has_streams),
-                None,
-            )?;
+            let effects = export
+                .result
+                .as_deref()
+                .map(AbiType::lowering_effects)
+                .unwrap_or_default()
+                .with_later_failure(check_detached_after_lower);
+            b.begin_boundary(ctx, effects.tracked, None)?;
             let mut flat = Vec::new();
             if let Some(outcome) = outcome {
                 flat.push(outcome);

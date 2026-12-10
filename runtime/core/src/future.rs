@@ -1,14 +1,11 @@
 //! Task-scoped WIT `future<T>` read/write transfers and post-`task.return` liveness.
-//!
-//! Stored in standalone instance state so future-free components link zero extra fields or root
-//! walks into [crate::region::Task].
 #[cfg(target_arch = "wasm32")]
 use crate::layout::future_read;
 use crate::{
     host::{self, EVENT_FUTURE_READ, EVENT_FUTURE_WRITE},
-    instance::instance_state,
-    layout::{async_frame::OBSERVER_SIZE, future_write, promise::FUTURE_WRITER_KIND},
-    region::{perry_operation_pin, perry_operation_unpin, perry_task_current},
+    layout::{future_write, promise::FUTURE_WRITER_KIND},
+    promise::Observer,
+    region::{current, perry_operation_pin, perry_operation_unpin},
 };
 use core::ptr;
 
@@ -20,7 +17,6 @@ pub(crate) struct FutureRead {
     pub(crate) promise: *mut u8,
     pub(crate) area: *mut u8,
     pub(crate) pin: u32,
-    pub(crate) task: *mut u8,
     pub(crate) next: *mut FutureRead,
 }
 
@@ -39,9 +35,8 @@ pub(crate) struct FutureWrite {
     pub(crate) pin: u32,
     pub(crate) wake_readable: u32,
     pub(crate) wake_writable: u32,
-    pub(crate) task: *mut u8,
     pub(crate) next: *mut FutureWrite,
-    pub(crate) observer: [u8; OBSERVER_SIZE as usize],
+    pub(crate) observer: Observer,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -61,23 +56,14 @@ const _: () = {
     assert!(core::mem::offset_of!(FutureWrite, owners) as u32 == future_write::OWNERS);
 };
 
-struct ReturnedTask {
-    task: *mut u8,
-    next: *mut ReturnedTask,
-}
-
 pub(crate) struct Futures {
     reads: *mut FutureRead,
     writes: *mut FutureWrite,
-    #[cfg(feature = "collectible")]
-    read_shape: *const u32,
-    #[cfg(feature = "collectible")]
-    write_shape: *const u32,
     #[cfg(not(feature = "collectible"))]
     spare_reads: *mut FutureRead,
     #[cfg(not(feature = "collectible"))]
     spare_writes: *mut FutureWrite,
-    returned: *mut ReturnedTask,
+    returned: bool,
 }
 
 impl Futures {
@@ -85,50 +71,32 @@ impl Futures {
         Self {
             reads: ptr::null_mut(),
             writes: ptr::null_mut(),
-            #[cfg(feature = "collectible")]
-            read_shape: ptr::null(),
-            #[cfg(feature = "collectible")]
-            write_shape: ptr::null(),
             #[cfg(not(feature = "collectible"))]
             spare_reads: ptr::null_mut(),
             #[cfg(not(feature = "collectible"))]
             spare_writes: ptr::null_mut(),
-            returned: ptr::null_mut(),
+            returned: false,
         }
     }
 }
 
-instance_state!(FUTURES, futures_ptr, futures, Futures, Futures::new());
-
 fn futures() -> &'static mut Futures {
-    // SAFETY: one instance runs on a single thread.
-    unsafe { &mut *futures_ptr() }
-}
-
-fn current_task() -> *mut u8 {
-    perry_task_current().cast()
+    &mut current().futures
 }
 
 fn alloc_read() -> *mut FutureRead {
     #[cfg(feature = "collectible")]
     {
-        let state = futures();
-        if state.read_shape.is_null() {
-            state.read_shape = alloc::boxed::Box::leak(alloc::boxed::Box::new([
-                0u32,
-                2,
-                core::mem::offset_of!(FutureRead, promise) as u32,
-                core::mem::offset_of!(FutureRead, area) as u32,
-            ]))
-            .as_ptr();
-        }
-        // SAFETY: shape describes the GC pointer fields of FutureRead.
+        static SHAPE: [u32; 4] = [
+            0,
+            2,
+            core::mem::offset_of!(FutureRead, promise) as u32,
+            core::mem::offset_of!(FutureRead, area) as u32,
+        ];
+        // SAFETY: SHAPE describes the pointer fields of FutureRead.
         unsafe {
-            crate::roots::perry_gc_alloc(
-                core::mem::size_of::<FutureRead>() as u32,
-                state.read_shape,
-            )
-            .cast()
+            crate::roots::perry_gc_alloc(core::mem::size_of::<FutureRead>() as u32, SHAPE.as_ptr())
+                .cast()
         }
     }
     #[cfg(not(feature = "collectible"))]
@@ -136,41 +104,30 @@ fn alloc_read() -> *mut FutureRead {
         let state = futures();
         let spare = state.spare_reads;
         if !spare.is_null() {
-            // SAFETY: spare list nodes are allocated with Layout::new::<FutureRead>().
+            // SAFETY: the task region owns every recycled FutureRead.
             unsafe { state.spare_reads = (*spare).next };
             return spare;
         }
-        let layout = core::alloc::Layout::new::<FutureRead>();
-        // SAFETY: non-zero sized layout.
-        let ptr = unsafe { alloc::alloc::alloc(layout) }.cast::<FutureRead>();
-        if ptr.is_null() {
-            alloc::alloc::handle_alloc_error(layout);
-        }
-        ptr
+        current()
+            .allocate(core::mem::size_of::<FutureRead>())
+            .cast()
     }
 }
 
 fn alloc_write() -> *mut FutureWrite {
     #[cfg(feature = "collectible")]
     {
-        let state = futures();
-        if state.write_shape.is_null() {
-            state.write_shape = alloc::boxed::Box::leak(alloc::boxed::Box::new([
-                0u32,
-                3,
-                core::mem::offset_of!(FutureWrite, promise) as u32,
-                core::mem::offset_of!(FutureWrite, area) as u32,
-                core::mem::offset_of!(FutureWrite, owners) as u32,
-            ]))
-            .as_ptr();
-        }
-        // SAFETY: shape describes the GC pointer fields of FutureWrite.
+        static SHAPE: [u32; 5] = [
+            0,
+            3,
+            core::mem::offset_of!(FutureWrite, promise) as u32,
+            core::mem::offset_of!(FutureWrite, area) as u32,
+            core::mem::offset_of!(FutureWrite, owners) as u32,
+        ];
+        // SAFETY: SHAPE describes the pointer fields of FutureWrite.
         unsafe {
-            crate::roots::perry_gc_alloc(
-                core::mem::size_of::<FutureWrite>() as u32,
-                state.write_shape,
-            )
-            .cast()
+            crate::roots::perry_gc_alloc(core::mem::size_of::<FutureWrite>() as u32, SHAPE.as_ptr())
+                .cast()
         }
     }
     #[cfg(not(feature = "collectible"))]
@@ -178,17 +135,13 @@ fn alloc_write() -> *mut FutureWrite {
         let state = futures();
         let spare = state.spare_writes;
         if !spare.is_null() {
-            // SAFETY: spare list nodes are allocated with Layout::new::<FutureWrite>().
+            // SAFETY: the task region owns every recycled FutureWrite.
             unsafe { state.spare_writes = (*spare).next };
             return spare;
         }
-        let layout = core::alloc::Layout::new::<FutureWrite>();
-        // SAFETY: non-zero sized layout.
-        let ptr = unsafe { alloc::alloc::alloc(layout) }.cast::<FutureWrite>();
-        if ptr.is_null() {
-            alloc::alloc::handle_alloc_error(layout);
-        }
-        ptr
+        current()
+            .allocate(core::mem::size_of::<FutureWrite>())
+            .cast()
     }
 }
 
@@ -234,62 +187,13 @@ unsafe fn close_wake(entry: *mut FutureWrite) {
 /// Whether the current async export has already called `task.return`.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn perry_task_returned() -> u32 {
-    let task = current_task();
-    let mut node = futures().returned;
-    // SAFETY: nodes in `returned` are allocated by [perry_task_mark_returned].
-    unsafe {
-        while !node.is_null() {
-            if (*node).task == task {
-                return 1;
-            }
-            node = (*node).next;
-        }
-    }
-    0
+    u32::from(futures().returned)
 }
 
-/// Record (`flag != 0`) or clear (`flag == 0`) that the current async export has called
-/// `task.return` and is draining outbound streams or futures.
+/// Whether this task has called `task.return` and is draining outgoing transfers.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn perry_task_mark_returned(flag: u32) {
-    let task = current_task();
-    let state = futures();
-    if flag != 0 {
-        let mut node = state.returned;
-        // SAFETY: nodes in `returned` are allocated by this function.
-        unsafe {
-            while !node.is_null() {
-                if (*node).task == task {
-                    return;
-                }
-                node = (*node).next;
-            }
-            let layout = core::alloc::Layout::new::<ReturnedTask>();
-            let fresh = alloc::alloc::alloc(layout).cast::<ReturnedTask>();
-            if fresh.is_null() {
-                alloc::alloc::handle_alloc_error(layout);
-            }
-            fresh.write(ReturnedTask {
-                task,
-                next: state.returned,
-            });
-            state.returned = fresh;
-        }
-    } else {
-        let mut link: *mut *mut ReturnedTask = &mut state.returned;
-        // SAFETY: nodes in `returned` are allocated by this function.
-        unsafe {
-            while !(*link).is_null() {
-                let node = *link;
-                if (*node).task == task {
-                    *link = (*node).next;
-                    alloc::alloc::dealloc(node.cast(), core::alloc::Layout::new::<ReturnedTask>());
-                    return;
-                }
-                link = &mut (*node).next;
-            }
-        }
-    }
+    futures().returned = flag != 0;
 }
 
 /// Allocate and pin a [FutureRead] entry before `future.read` so `promise` and `area` stay rooted
@@ -310,7 +214,6 @@ pub(crate) extern "C" fn perry_future_read_new(
             promise,
             area,
             pin: 0,
-            task: current_task(),
             next: ptr::null_mut(),
         });
         (*entry).pin = perry_operation_pin(entry.cast());
@@ -339,13 +242,12 @@ pub(crate) extern "C" fn perry_future_read_take(event: u32, handle: u32) -> *mut
     if event != EVENT_FUTURE_READ || handle == 0 {
         return ptr::null_mut();
     }
-    let task = current_task();
     let mut link: *mut *mut FutureRead = &mut futures().reads;
     // SAFETY: listed entries remain live until released.
     unsafe {
         while !(*link).is_null() {
             let entry = *link;
-            if (*entry).task == task && (*entry).handle == handle {
+            if (*entry).handle == handle {
                 *link = (*entry).next;
                 (*entry).next = ptr::null_mut();
                 host::waitable_join(handle, 0);
@@ -361,22 +263,17 @@ pub(crate) extern "C" fn perry_future_read_take(event: u32, handle: u32) -> *mut
 /// unjoining it while keeping it pinned until [perry_future_read_release].
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn perry_future_read_pop() -> *mut u8 {
-    let task = current_task();
-    let mut link: *mut *mut FutureRead = &mut futures().reads;
-    // SAFETY: listed entries remain live until released.
-    unsafe {
-        while !(*link).is_null() {
-            let entry = *link;
-            if (*entry).task == task {
-                *link = (*entry).next;
-                (*entry).next = ptr::null_mut();
-                host::waitable_join((*entry).handle, 0);
-                return entry.cast();
-            }
-            link = &mut (*entry).next;
+    let state = futures();
+    let entry = state.reads;
+    if !entry.is_null() {
+        // SAFETY: each entry stays pinned until released by its task.
+        unsafe {
+            state.reads = (*entry).next;
+            (*entry).next = ptr::null_mut();
+            host::waitable_join((*entry).handle, 0);
         }
     }
-    ptr::null_mut()
+    entry.cast()
 }
 
 /// Unpin and recycle a finished [FutureRead] after lifting or discarding its payload.
@@ -402,30 +299,18 @@ pub(crate) extern "C" fn perry_future_read_release(entry: *mut u8) {
 /// Whether the current task has any pending canonical `future.read` transfers.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn perry_future_read_busy() -> u32 {
-    let task = current_task();
-    let mut entry = futures().reads;
-    // SAFETY: listed entries remain live until released.
-    unsafe {
-        while !entry.is_null() {
-            if (*entry).task == task {
-                return 1;
-            }
-            entry = (*entry).next;
-        }
-    }
-    0
+    u32::from(!futures().reads.is_null())
 }
 
 /// Whether the current task has a pending canonical `future.read` actively awaited by a guest
 /// continuation (such as a post-`task.return` response transmission acknowledgement).
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn perry_future_read_observed_busy() -> u32 {
-    let task = current_task();
     let mut entry = futures().reads;
     // SAFETY: listed entries and their promises remain pinned until released.
     unsafe {
         while !entry.is_null() {
-            if (*entry).task == task && crate::promise::has_waiters((*entry).promise) {
+            if crate::promise::has_waiters((*entry).promise) {
                 return 1;
             }
             entry = (*entry).next;
@@ -442,7 +327,6 @@ pub(crate) extern "C" fn perry_future_write_new(
     writable: u32,
     promise: *mut u8,
 ) -> *mut u8 {
-    let state = futures();
     let entry = alloc_write();
     // SAFETY: freshly allocated entry.
     unsafe {
@@ -458,12 +342,11 @@ pub(crate) extern "C" fn perry_future_write_new(
             pin: 0,
             wake_readable: 0,
             wake_writable: 0,
-            task: current_task(),
-            next: state.writes,
-            observer: [0; OBSERVER_SIZE as usize],
+            next: futures().writes,
+            observer: Observer::default(),
         });
         (*entry).pin = perry_operation_pin(entry.cast());
-        state.writes = entry;
+        futures().writes = entry;
     }
     crate::io::perry_task_join(writable);
     entry.cast()
@@ -487,7 +370,11 @@ pub(crate) unsafe extern "C" fn perry_future_write_wait(frame: *mut u8) {
         let read = host::reaction_read(readable, ptr::null_mut());
         debug_assert!(read == host::BLOCKED);
         crate::io::perry_task_join(readable);
-        crate::promise::perry_promise_wait((*entry).promise, frame, (*entry).observer.as_mut_ptr());
+        crate::promise::perry_promise_wait(
+            (*entry).promise,
+            frame,
+            (&raw mut (*entry).observer).cast(),
+        );
     }
 }
 
@@ -573,14 +460,12 @@ pub(crate) extern "C" fn perry_future_write_take(event: u32, handle: u32) -> *mu
     if handle == 0 {
         return ptr::null_mut();
     }
-    let task = current_task();
     if event == EVENT_FUTURE_READ {
         let mut entry = futures().writes;
         // SAFETY: listed entries remain live until released.
         unsafe {
             while !entry.is_null() {
-                if (*entry).task == task
-                    && (*entry).state == future_write::WAITING_PROMISE
+                if (*entry).state == future_write::WAITING_PROMISE
                     && (*entry).wake_readable == handle
                 {
                     (*entry).wake_readable = 0;
@@ -601,40 +486,14 @@ pub(crate) extern "C" fn perry_future_write_take(event: u32, handle: u32) -> *mu
     unsafe {
         while !(*link).is_null() {
             let entry = *link;
-            if (*entry).task == task && (*entry).writable == handle {
+            if (*entry).writable == handle {
                 *link = (*entry).next;
                 (*entry).next = ptr::null_mut();
                 host::waitable_join(handle, 0);
                 if (*entry).state == future_write::WAITING_PROMISE {
-                    crate::promise::unlink_external((*entry).observer.as_mut_ptr());
+                    crate::promise::unlink_external(&raw mut (*entry).observer);
                     close_wake(entry);
                     (*entry).state = future_write::DROPPED;
-                }
-                return entry.cast();
-            }
-            link = &mut (*entry).next;
-        }
-    }
-    ptr::null_mut()
-}
-
-/// Pop the next remaining outbound `future.write` of the current task during task abort, unjoining
-/// its handles and detaching any promise observer while keeping it pinned until released.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_future_write_pop() -> *mut u8 {
-    let task = current_task();
-    let mut link: *mut *mut FutureWrite = &mut futures().writes;
-    // SAFETY: listed entries remain live until released.
-    unsafe {
-        while !(*link).is_null() {
-            let entry = *link;
-            if (*entry).task == task {
-                *link = (*entry).next;
-                (*entry).next = ptr::null_mut();
-                host::waitable_join((*entry).writable, 0);
-                if (*entry).state == future_write::WAITING_PROMISE {
-                    crate::promise::unlink_external((*entry).observer.as_mut_ptr());
-                    close_wake(entry);
                 }
                 return entry.cast();
             }
@@ -666,7 +525,7 @@ pub(crate) extern "C" fn perry_future_write_pop_until(mark: *mut u8) -> *mut u8 
         (*entry).next = ptr::null_mut();
         host::waitable_join((*entry).writable, 0);
         if (*entry).state == future_write::WAITING_PROMISE {
-            crate::promise::unlink_external((*entry).observer.as_mut_ptr());
+            crate::promise::unlink_external(&raw mut (*entry).observer);
             close_wake(entry);
         }
     }
@@ -676,16 +535,5 @@ pub(crate) extern "C" fn perry_future_write_pop_until(mark: *mut u8) -> *mut u8 
 /// Whether the current task still has any active outbound `future.write` transfers.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn perry_future_write_busy() -> u32 {
-    let task = current_task();
-    let mut entry = futures().writes;
-    // SAFETY: listed entries remain live until released.
-    unsafe {
-        while !entry.is_null() {
-            if (*entry).task == task {
-                return 1;
-            }
-            entry = (*entry).next;
-        }
-    }
-    0
+    u32::from(!futures().writes.is_null())
 }
