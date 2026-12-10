@@ -506,7 +506,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// The named operands of an object literal, in source order.
     fn annotate_inst_error(
         &self,
         inst_id: InstanceId,
