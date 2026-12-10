@@ -674,6 +674,10 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     ObjectConstructor, Name("fromEntries"), 1, false, Script("fromEntries");
     ObjectConstructor, Name("values"), 1, false, Script("values");
     ObjectConstructor, Name("groupBy"), 2, false, Script("groupBy");
+    ArrayPrototype, Field("index"), 0, false, Script("matchIndex");
+    ArrayPrototype, Field("input"), 0, false, Script("matchInput");
+    ArrayPrototype, Field("groups"), 0, false, Script("matchGroups");
+    ArrayPrototype, Name("concat"), 1, false, Script("arrayConcat");
     ArrayPrototype, Name("reduce"), 1, false, Script("arrayReduce");
     ArrayPrototype, Name("reduceRight"), 1, false, Script("arrayReduceRight");
     ArrayPrototype, Name("flat"), 0, false, Script("arrayFlat");

@@ -43,6 +43,11 @@ export function stringSearch<T>(this: unknown, pattern: T): number {
   throw new TypeError("String.prototype.search requires a bounded RegExp");
 }
 
+function limitSplit<T>(parts: T[], count: number): T[] {
+  if (parts.length > count) { parts.length = count; }
+  return parts;
+}
+
 export function split<S, L>(this: unknown, separator: S, limit: L) {
   const value = stringThis(this, "split");
   const count = numberOr(limit, 4294967295) >>> 0;
@@ -51,14 +56,11 @@ export function split<S, L>(this: unknown, separator: S, limit: L) {
   }
   if (separator instanceof RegExp) {
     if (captureFree(separator)) {
-      const parts = regex_split_strings(value, separator);
-      return parts.length > count ? parts.slice(0, count) : parts;
+      return limitSplit(regex_split_strings(value, separator), count);
     }
-    const parts = regex_split(value, separator);
-    return parts.length > count ? parts.slice(0, count) : parts;
+    return limitSplit(regex_split(value, separator), count);
   }
-  const parts = string_split(value, text(separator, []));
-  return parts.length > count ? parts.slice(0, count) : parts;
+  return limitSplit(string_split(value, text(separator, [])), count);
 }
 
 function replaced<T, S, R>(receiver: T, search: S, replacement: R, all: boolean): string {

@@ -616,7 +616,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .filter_map(|(template, &reader)| match self.index.view(template).kind {
                     TemplateKind::Builtin(builtin) if builtin.homes().intersects(homes) => {
                         let (reader, observed) = reader?;
-                        (observed != BuiltinRead::Presence && builtin.data().is_none())
+                        // A wildcard reaches a method body through a boxed call. Evaluating it
+                        // earlier would let its own callback calls activate the whole dispatcher.
+                        let callable = observed == BuiltinRead::Exact
+                            || (observed == BuiltinRead::Wildcard && self.facts.has_boxed_call);
+                        (callable && builtin.data().is_none())
                             .then_some((template, reader, observed))
                     }
                     _ => None,

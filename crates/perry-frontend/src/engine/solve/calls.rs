@@ -981,6 +981,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             Some(literal) => literal,
             None => self.eval_expr(s, expr)?,
         };
+        if spread && matches!(expr, Expr::Array(items, _) if items.is_empty()) {
+            return Ok(ty);
+        }
         if spread && ty != Ty::BOTTOM {
             let (present, _) = self.types.strip_nullish(ty);
             let present = self.resolve_cell_read(s.inst, present);

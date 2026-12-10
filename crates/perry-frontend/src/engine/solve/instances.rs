@@ -443,8 +443,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Some(_) => self.types.number_literal(given as f64),
         };
         let index = self.index;
-        // Switch parameters keep their literal arguments; dynamic parameters take their declared
-        // type; others take the widened type.
+        // Keep literals that select switch arms and booleans that select an if branch.
         let widened: Vec<Ty> = args
             .iter()
             .enumerate()
@@ -462,9 +461,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return declared;
                 }
                 let wide = self.types.widened(value);
-                let switch =
-                    local.is_some_and(|row| row.flags.contains(LocalFlags::SWITCH_PARAMETER));
-                if wide != value && switch { value } else { wide }
+                let literal = local.is_some_and(|row| {
+                    row.flags.contains(LocalFlags::SWITCH_PARAMETER)
+                        || (wide == Ty::BOOLEAN && row.flags.contains(LocalFlags::TEST_PARAMETER))
+                });
+                if wide != value && literal {
+                    value
+                } else {
+                    wide
+                }
             })
             .collect();
         let args = widened.as_slice();
