@@ -289,18 +289,6 @@ pub(crate) fn apply_method_result(
                 Ty::OPEN
             }
         }
-        MethodResult::Duration => {
-            let props = [
-                ("blank", Ty::BOOLEAN),
-                ("days", Ty::NUMBER),
-                ("months", Ty::NUMBER),
-                ("sign", Ty::NUMBER),
-                ("weeks", Ty::NUMBER),
-                ("years", Ty::NUMBER),
-            ]
-            .map(|(name, ty)| types.property(name, ty, false));
-            types.object(&props, None)
-        }
     }
 }
 
@@ -490,7 +478,6 @@ pub(crate) fn hir_intrinsic<'h>(
         Expr::NumberIsSafeInteger(v) => JsonIsSafeInteger(json(v));
         Expr::MathRandom => MathRandom();
         Expr::DateNow => DateNow();
-        Expr::StringFromCodePoint(v) => StringFromCodePoint(Number(v));
         Expr::DateParse(v) => DateParse(string(v));
         Expr::Atob(v) => Atob(Display(v));
         Expr::Btoa(v) => Btoa(Display(v));
@@ -518,6 +505,20 @@ pub(super) fn signature_result(
         [SignatureType::PromiseVoid] => types.promise(Ty::VOID),
         [SignatureType::Incoming] => types.named(ctx, "__PerryIncoming"),
         [kind] => signature_value(ctx, types, kind.canonical(ctx)),
+        _ => Ty::OPEN,
+    }
+}
+
+/// The type of the result of intrinsic `op`.
+pub(crate) fn intrinsic_result(
+    ctx: &Context,
+    types: &mut TypeTable,
+    op: perry_mir::Intrinsic,
+) -> Ty {
+    let mut results = op.result_types(ctx);
+    match (results.next(), results.next()) {
+        (None, _) => Ty::VOID,
+        (Some(result), None) => signature_value(ctx, types, result),
         _ => Ty::OPEN,
     }
 }

@@ -150,6 +150,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     })?;
                 }
             }
+            Stmt::Expr(expr) if crate::engine::boundary::inert(expr) => {}
             Stmt::Expr(expr) => {
                 self.effect(ctx, expr)?;
             }
@@ -181,8 +182,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                             }
                         }
                         None => {
+                            // `undefined`, as a parameter instantiated with it holds, is no value.
+                            let value = self.optional_operand(ctx, expr, None)?;
                             ensure_diag!(
-                                self.optional_operand(ctx, expr, None)?.is_none(),
+                                value.is_none_or(
+                                    |v| v.get_type(ctx) == super::coerce::void_type(ctx)
+                                ),
                                 codes::TYPE_MISMATCH,
                                 "a void function returns a value"
                             );
@@ -376,7 +381,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 | Kind::String
                 | Kind::BigInt,
             ) => value,
-            _ => self.box_json(ctx, value),
+            _ => self.box_json(ctx, value)?,
         };
         let status = self.emit_value(RaiseOp::new(ctx, value), ctx);
         self.propagate(ctx, status);
@@ -489,7 +494,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         if let Some(source) = self.shapes.specialization.instances.locals.guard(id) {
             if let Some(source) = source {
-                let source = self.defined_operand(ctx, source)?;
+                let source = self.expression(ctx, source)?;
+                // The elements of a value that never exists are never read.
+                if self.never_values.contains(&source) {
+                    return Ok(());
+                }
+                let source = self.defined(ctx, source)?;
                 let tuple = perry_mir::typed::<RecordType>(ctx, source.get_type(ctx))
                     .is_some_and(|record| record.deref(ctx).kind() == RecordKind::Tuple);
                 ensure_unsupported!(
@@ -625,7 +635,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 )
             ) =>
             {
-                if hir_compat::class_receiver(object).is_none() {
+                // Reading a built-in global has no effect.
+                if hir_compat::class_receiver(object).is_none()
+                    && !crate::engine::boundary::inert(object)
+                {
                     let receiver = self.expression(ctx, object)?;
                     self.receiver(ctx, receiver, *byte_offset)?;
                 }

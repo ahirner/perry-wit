@@ -49,7 +49,6 @@ pub(crate) fn validate_ast(module: &ast::Module, locations: &Locations<'_>) -> R
     #[derive(Default)]
     struct SyntaxValidator {
         invalid_surrogate: Option<Span>,
-        code_point_arity: Option<Span>,
         from_async: Option<Span>,
         enum_decl: Option<Span>,
     }
@@ -70,17 +69,6 @@ pub(crate) fn validate_ast(module: &ast::Module, locations: &Locations<'_>) -> R
                 self.invalid_surrogate.get_or_insert(text.span);
             }
         }
-        fn visit_call_expr(&mut self, call: &ast::CallExpr) {
-            if let ast::Callee::Expr(callee) = &call.callee
-                && let ast::Expr::Member(member) = callee.as_ref()
-                && matches!(member.obj.as_ref(), ast::Expr::Ident(id) if id.sym == "String")
-                && matches!(&member.prop, ast::MemberProp::Ident(id) if id.sym == "fromCodePoint")
-                && !matches!(call.args.as_slice(), [arg] if arg.spread.is_none())
-            {
-                self.code_point_arity.get_or_insert(call.span);
-            }
-            call.visit_children_with(self);
-        }
         // `perry-hir` reads `Array.fromAsync` as a global binding `fromAsync`.
         fn visit_member_expr(&mut self, member: &ast::MemberExpr) {
             if matches!(member.obj.as_ref(), ast::Expr::Ident(id) if id.sym == "Array")
@@ -98,10 +86,6 @@ pub(crate) fn validate_ast(module: &ast::Module, locations: &Locations<'_>) -> R
         (
             v.invalid_surrogate,
             "lone UTF-16 surrogate in a string literal; Perry strings contain Unicode scalars only",
-        ),
-        (
-            v.code_point_arity,
-            "String.fromCodePoint currently requires exactly one scalar argument",
         ),
         (v.from_async, "Array.fromAsync is not supported"),
         (

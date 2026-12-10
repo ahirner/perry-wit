@@ -182,14 +182,7 @@ pub(crate) struct Specialization<'s> {
     pub(crate) bodies: crate::source::InstanceBodies<'s>,
     pub(crate) sparse_arrays: bool,
     pub(crate) freezes_objects: bool,
-    pub(crate) reads_function_name: bool,
-    pub(crate) reads_function_length: bool,
-    pub(crate) uses_global_this: bool,
-    reads_prototype: bool,
-    observes_integrity: bool,
-    /// Whether an error can become a dynamic value ([perry_mir::mark_error_views]).
-    pub(crate) error_views: bool,
-    pub(crate) reads_to_string_tag: bool,
+    pub(crate) flags: solve::ProgramFlags,
     /// The built-in members that code observes only as installed, which the initializer
     /// installs without their values.
     pub(crate) present_builtins: Vec<&'static boundary::Builtin>,
@@ -205,7 +198,8 @@ impl<'s> Specialization<'s> {
     /// Whether the initializer installs the `length` and `name` of the function objects, for
     /// code that reads them.
     pub(crate) fn installs_function_meta(&self) -> bool {
-        !self.instances.boxed.is_empty() && (self.reads_function_name || self.reads_function_length)
+        !self.instances.boxed.is_empty()
+            && (self.flags.reads_function_name || self.flags.reads_function_length)
     }
 
     /// Whether the initializer freezes the built-in objects, as `node --frozen-intrinsics` does,
@@ -217,8 +211,9 @@ impl<'s> Specialization<'s> {
             .builtin_arms()
             .map(|(_, _, builtin)| builtin)
             .peekable();
-        let holds = self.reads_prototype || self.uses_global_this || members.peek().is_some();
-        holds && (self.observes_integrity || members.any(|builtin| builtin.writes_receiver()))
+        let flags = self.flags;
+        let holds = flags.reads_prototype || flags.uses_global_this || members.peek().is_some();
+        holds && (flags.observes_integrity || members.any(|builtin| builtin.writes_receiver()))
     }
 
     /// Whether the initializer installs built-in objects: built-in members, the prototypes,
@@ -226,30 +221,12 @@ impl<'s> Specialization<'s> {
     pub(crate) fn initializes_builtins(&self) -> bool {
         self.builtin_arms().next().is_some()
             || !self.present_builtins.is_empty()
-            || self.uses_global_this
-            || self.error_views
-            || self.reads_to_string_tag
+            || self.flags.uses_global_this
+            || self.flags.error_views
+            || self.flags.reads_to_string_tag
             || (self.instances.runtime)
                 .get(solve::Runtime::StackAccessors)
                 .is_some()
-    }
-
-    /// Keeps the members observed only as installed that need a placeholder: not those installed
-    /// with their values, and a constructor's own member only where the constructor holds its
-    /// value, the one way code reaches it.
-    fn retain_placeholders(&mut self) {
-        let valued: Vec<_> = self.builtin_arms().map(|(_, _, builtin)| builtin).collect();
-        let holds = |home: boundary::Home| {
-            home.constructor().is_none_or(|name| {
-                (valued.iter()).any(|b| b.home == boundary::Home::Global && b.key.named(name))
-            })
-        };
-        self.present_builtins.retain(|&present| {
-            !valued.iter().any(|&b| std::ptr::eq(b, present))
-                && std::iter::once(present.home)
-                    .chain(present.also.iter().copied())
-                    .all(holds)
-        });
     }
 
     /// The live boxed arms that call builtins.
@@ -373,7 +350,7 @@ pub(crate) fn lower_module<'r>(
         .collect();
     instances.dispatch_arms = solved.dispatch_arms;
     let capture_free = index.capture_free_templates;
-    let mut specialization = Specialization {
+    let specialization = Specialization {
         resources: solved.resources,
         freezes_objects: solved.instances.iter_enumerated().any(|(id, inst)| {
             solved.live_instances.contains(id.index()) && index.views[inst.template].freezes_objects
@@ -384,13 +361,7 @@ pub(crate) fn lower_module<'r>(
         writes: solved.writes,
         bodies,
         sparse_arrays: source.sparse_arrays || solved.sparse_writes,
-        reads_function_name: solved.reads_function_name,
-        reads_function_length: solved.reads_function_length,
-        uses_global_this: solved.uses_global_this,
-        reads_prototype: solved.reads_prototype,
-        observes_integrity: solved.observes_integrity,
-        error_views: solved.error_views,
-        reads_to_string_tag: solved.reads_to_string_tag,
+        flags: solved.flags,
         present_builtins: solved.present_builtins,
         locations: solved.locations,
         dict_reads: solved.dict_reads,
@@ -398,7 +369,6 @@ pub(crate) fn lower_module<'r>(
 
         instances,
     };
-    specialization.retain_placeholders();
     crate::lower::program::build_module(
         ctx,
         &source.declarations,
@@ -538,6 +508,11 @@ mod tests {
             (
                 "destructured_param.js",
                 "function area({ w, h }) { return w * h; } function second([, b]) { return b; } console.log(area({ w: 2, h: 3 }), second([1, 2]));",
+            ),
+            // No function is called, so each compiles on its own, `this` on any receiver.
+            (
+                "uncalled_this.ts",
+                "function f(this: any): number { return this.x; } console.log(2);",
             ),
         ];
         for (name, src) in samples {

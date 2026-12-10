@@ -95,6 +95,37 @@ function unusedLog() { console.log('unreachable'); }
     assert_eq!(program.number("run", 5.0), 7.0);
 }
 
+/// A parameter of a type without `null` or `undefined` is neither, so the branch of such a test
+/// adds nothing. A `switch` case of `undefined` and strict equality of distinct primitive kinds
+/// test absence, so no value is boxed.
+#[test]
+fn absence_tests_add_no_branches_or_boxing() -> Result<()> {
+    let source = |test: &str| {
+        format!(
+            r#"
+function unit<P>(options: P) {{ {test}const {{ unit }} = options; return unit; }}
+function code(u: string | undefined): number {{
+  switch (u) {{ case undefined: return 0; case "a": return 1; }}
+  return 2;
+}}
+export function run(n: number) {{
+  const units: (string | undefined)[] = ["a", undefined, "b"];
+  const counts: (number | undefined)[] = [n, undefined];
+  return code(unit({{ unit: n > 0 ? "a" : "b" }})) * 100 + code(units[n % 3]) * 10 + (units[1] === counts[1] ? 1 : 0);
+}}
+"#
+        )
+    };
+    let core = perry_wit::compile_core(&source(""), "case.ts")?;
+    let tested = source("if (options === undefined) { return options; } ");
+    assert_eq!(core, perry_wit::compile_core(&tested, "case.ts")?);
+    assert!(!core.windows(12).any(|name| name == b"std_json_box"));
+    let mut program = Program::from_wasm(core);
+    assert_eq!(program.number("run", 2.0), 121.0);
+    assert_eq!(program.number("run", 1.0), 101.0);
+    Ok(())
+}
+
 #[test]
 fn linked_function_names_identify_executing_frames() {
     let mut program = Program::new(
@@ -159,8 +190,10 @@ export function run(n: number) {{ let sum = 0; {calls} return sum; }}
     );
 }
 
-/// Projections through resolved generic shapes and in-bounds character loops cannot throw, so
-/// their exports carry no exception status result.
+/// Projections through resolved generic shapes, in-bounds character loops and typed String and
+/// Date methods, whose `builtins.ts` functions reduce to their standard library calls once their
+/// receiver test folds, cannot throw, so their exports carry no exception status result.
+/// `repeat` raises a RangeError and keeps it.
 #[test]
 fn proven_non_throwing_exports_have_no_status_result() -> Result<()> {
     let mut program = Program::from_wasm(perry_wit::compile_core(
@@ -188,16 +221,38 @@ export function charLoop(s: string) {
  for (let i = 0; i < s.length; i++) { if (s[i] === '-') count++; }
  return count;
 }
+
+export function typedText(s: string, n: number) {
+ return s.padStart(n, '*') + s.charAt(n) + s.slice(1, n) + s.trim().toUpperCase() + s.concat(s, 'x') + s.indexOf('-', n);
+}
+
+export function repeated(s: string, n: number) { return s.repeat(n); }
+
+export function dated(ms: number) {
+ const date = new Date(ms);
+ date.setUTCHours(1, 2);
+ return date.getUTCFullYear() + date.getUTCHours() + date.getTime();
+}
 "#,
         "projections.ts",
     )?);
     assert_eq!(program.call("run", &[]).0[0].unwrap_f64(), 29.0);
-    for export in ["run", "charLoop"] {
+    for (export, results) in [
+        ("run", 1),
+        ("charLoop", 1),
+        ("typedText", 1),
+        ("repeated", 2),
+        ("dated", 1),
+    ] {
         let function = program
             .instance
             .get_func(&mut program.store, export)
             .with_context(|| format!("missing export {export}"))?;
-        assert_eq!(function.ty(&program.store).results().len(), 1, "{export}");
+        assert_eq!(
+            function.ty(&program.store).results().len(),
+            results,
+            "{export}"
+        );
     }
     Ok(())
 }

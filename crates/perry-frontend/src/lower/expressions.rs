@@ -91,7 +91,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.defined(ctx, v)
                 }
                 hir_compat::RecordExpr::Length(source) => {
-                    let source = self.defined_operand(ctx, source)?;
+                    let source = self.expression(ctx, source)?;
+                    // A value that never exists has no length to read.
+                    if self.never_values.contains(&source) {
+                        return Ok(Some(source));
+                    }
+                    let source = self.defined(ctx, source)?;
                     if let Some(record) = perry_mir::typed::<RecordType>(ctx, source.get_type(ctx))
                         && record.deref(ctx).kind() == RecordKind::Tuple
                     {
@@ -133,9 +138,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             }
             .map(Some);
-        }
-        if let Some(value) = self.date_expression(ctx, expr)? {
-            return Ok(Some(value));
         }
         if let Some(value) = self.url_expression(ctx, expr)? {
             return Ok(Some(value));
@@ -186,7 +188,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                                 op = predicate;
                                 return Ok(value);
                             }
-                            Ok(self.box_json(ctx, value))
+                            Ok(self.box_json(ctx, value)?)
                         }
                         Dynamic(Some(expr)) => self.dynamic_operand(ctx, expr),
                         Dynamic(None) => Ok(self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])),
@@ -277,14 +279,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let target = self.dynamic_operand(ctx, func)?;
                 let key = self.string(ctx, "prototype");
                 let value = self.dynamic_operand(ctx, proto)?;
-                self.define_member(ctx, target, key, value, None, false);
+                self.define_member(ctx, target, key, value, None, 0);
                 value
             }
             Expr::ObjectAssign { target, sources } => {
                 let target = self.dynamic_operand(ctx, target)?;
                 let sources = self.dynamic_arguments(ctx, sources)?;
                 if self.has_runtime(crate::engine::solve::Runtime::Assign) {
-                    let packed = self.packed_values(ctx, &sources);
+                    let packed = self.packed_values(ctx, &sources)?;
                     self.runtime_call(
                         ctx,
                         crate::engine::solve::Runtime::Assign,
@@ -392,10 +394,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Expr::Binary {
                 op, left, right, ..
-            } => self.binary_expression(ctx, op, left, right)?,
+            } => self.binary_expression(ctx, op, [left, right], [None; 2])?,
             Expr::Compare {
                 op, left, right, ..
-            } => self.comparison(ctx, op, left, right)?,
+            } => self.comparison(ctx, op, [left, right], [None; 2])?,
             Expr::IsUndefinedOrBareNan(value) => {
                 let value = self.expression(ctx, value)?;
                 self.is_undefined(ctx, value)?
@@ -409,7 +411,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 else_expr,
                 ..
             } => self.conditional(ctx, condition, then_expr, else_expr, expected)?,
-            Expr::Unary { op, operand } => self.unary(ctx, op, operand)?,
+            Expr::Unary { op, operand } => self.unary(ctx, op, operand, [None; 2])?,
 
             Expr::ArrayPushSpread { array_id, source } => {
                 let array = self.load_local(ctx, *array_id)?;
@@ -544,7 +546,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 ty,
                 ty_expr,
                 ..
-            } => self.instance_of(ctx, value, ty, ty_expr.as_deref())?,
+            } => {
+                let (class, binding) = hir_compat::instance_class(ty, ty_expr.as_deref());
+                self.instance_of(ctx, value, class, binding)?
+            }
             Expr::Await(promise, _) => self.await_(ctx, promise)?,
             Expr::New {
                 class_name,
@@ -570,9 +575,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 && self.shapes.is_builtin(expr) =>
             {
                 self.web_new(ctx, class_name, args)?
-            }
-            Expr::NativeMethodCall { args, .. } if hir_compat::is_bytes_from_base64(expr) => {
-                self.decode_base64(ctx, None, args)?
             }
             Expr::NativeMethodCall { args, .. } if hir_compat::is_response_json(expr) => {
                 self.response_json(ctx, args)?

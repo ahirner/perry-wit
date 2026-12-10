@@ -52,10 +52,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         let ty = self.eval_expr(s, object)?;
         let receiver = self.types.strip_nullish(ty).0;
         let Some(class) = self.resolve_class_inst(s.inst, receiver, 0)? else {
-            // ToString reads an object's `toString` and `valueOf` as a dynamic value's
+            // A primitive converts as it is, and a built-in object through its `toString`.
+            // ToString reads another object's `toString` and `valueOf` as a dynamic value's
             // properties, so its function fields are boxed for generated code to call.
-            self.record_coercion(s.inst, object, ty, Ty::DYNAMIC);
-            if self.may_invoke_to_primitive(ty) {
+            if let Some(target) = self.primitive_member(s.inst, ty, "string")? {
+                self.record_site(s.inst, expr, SiteResolution::ReadMember(target));
+            } else if self.may_invoke_to_primitive(ty) {
+                self.read_dynamic(s.inst, object, ty);
                 self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
             }
             return Ok(Ty::STRING);
@@ -74,7 +77,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(Ty::STRING)
     }
 
-    pub(super) fn eval_local_get(&mut self, s: &mut EvalState<'h>, id: LocalId) -> Result<Ty> {
+    pub(super) fn eval_local_get(
+        &mut self,
+        s: &mut EvalState<'h>,
+        id: LocalId,
+        read: Option<&Expr>,
+    ) -> Result<Ty> {
         let Some(lidx) = self.index.local_idx(id) else {
             return Ok(Ty::OPEN);
         };
@@ -98,10 +106,27 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(Ty::VOID);
         }
-        if !local.flags.contains(LocalFlags::WRITTEN_FROM_CLOSURE)
-            && let Some(ex) = s.guards.excluded(&crate::narrowing::Path::local(id))
-        {
-            ty = self.types.exclude_absences(ty, ex);
+        if !local.flags.contains(LocalFlags::WRITTEN_FROM_CLOSURE) {
+            let stored = ty;
+            let path = crate::narrowing::Path::local(id);
+            if let Some(ex) = s.guards.excluded(&path) {
+                ty = self.types.exclude_absences(ty, ex);
+            }
+            let tags = s.guards.tags(&path, crate::narrowing::Discriminant::TypeOf);
+            ty = self.types.typeof_narrowed(self.ctx, ty, tags);
+            if let Some(expr) = read
+                && stored != ty
+            {
+                match ty {
+                    Ty::NULL => {
+                        self.record_site(s.inst, expr, SiteResolution::Literal(&Expr::Null))
+                    }
+                    Ty::VOID => {
+                        self.record_site(s.inst, expr, SiteResolution::Literal(&Expr::Undefined))
+                    }
+                    _ => {}
+                }
+            }
         }
         Ok(ty)
     }
@@ -344,8 +369,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let obj_ty = self.resolve_cell_read(s.inst, obj_ty);
-        if obj_ty == Ty::BOTTOM {
-            return Ok(Ty::BOTTOM);
+        if matches!(obj_ty, Ty::BOTTOM | Ty::NEVER) {
+            return Ok(obj_ty);
         }
         if let Expr::String(name) = index {
             let stripped = self.types.strip_nullish(obj_ty).0;
@@ -405,6 +430,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let result = builtins::index_type(self.ctx, self.decls, self.types, obj_ty, position)
             .unwrap_or(Ty::OPEN);
+        let result = match position {
+            Some(_) => result,
+            None => self.element_read(s.inst, receiver, result),
+        };
         if self.type_may_be_array(receiver) && self.types.has_func(result) {
             return Ok(self.types.union(&[result, Ty::VOID]));
         }
@@ -416,9 +445,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         s: &mut EvalState<'h>,
         site: &'h Expr,
         object: &'h Expr,
-        property: &str,
+        property: &'h str,
         byte_offset: u32,
     ) -> Result<Ty> {
+        // A built-in constructor's `prototype` reaches the homes of its instances only.
+        if let Some(class) = crate::engine::boundary::builtin_prototype(site) {
+            self.facts.homes.insert(Homes::instance(class));
+            return Ok(Ty::DYNAMIC);
+        }
         if matches!(object, Expr::ClassRef(_))
             && self.index.expressions.static_field(object).is_some()
         {
@@ -440,9 +474,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(s.inst, site, SiteResolution::Local(*id));
             return self.eval_expr(s, object);
         }
-        let mut obj_ty = self.eval_expr(s, object)?;
-        if obj_ty == Ty::BOTTOM {
-            return Ok(Ty::BOTTOM);
+        let key = hir_compat::MemberKey::Named(property, byte_offset);
+        let mut obj_ty = self.eval_object(s, object, key)?;
+        // The read of a value that is not yet known, or that never exists, is alike.
+        if matches!(obj_ty, Ty::BOTTOM | Ty::NEVER) {
+            return Ok(obj_ty);
         }
         let (stripped, _) = self.types.strip_nullish(obj_ty);
         self.check_timer_member(stripped, byte_offset)?;
@@ -623,6 +659,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(inst, site, SiteResolution::DynamicMember(None));
             return Ok(Some(Ty::DYNAMIC));
         }
+        if let Some(template) = self.member_function(stripped, BuiltinKey::Getter(property), &[])? {
+            let target = self.request_instance(
+                InstanceReq::new(template, &[], Some(inst))
+                    .receiver(Some(Receiver::Object(self.types.widened(stripped)))),
+            )?;
+            self.record_site(inst, site, SiteResolution::ReadMember(target));
+            return Ok(Some(self.read_loc(self.instances[target].return_loc, inst)));
+        }
         Ok(builtins::property_type(
             self.ctx, self.decls, self.types, stripped, property,
         ))
@@ -651,8 +695,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         entries: bool,
     ) -> Result<Ty> {
         let obj_ty = self.eval_expr(s, object)?;
-        if obj_ty == Ty::BOTTOM {
-            return Ok(Ty::BOTTOM);
+        if matches!(obj_ty, Ty::BOTTOM | Ty::NEVER) {
+            return Ok(obj_ty);
         }
         let obj_ty = self.resolve_cell_read(s.inst, obj_ty);
         let stripped = self.types.strip_nullish(obj_ty).0;
@@ -731,7 +775,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         object: &'h Expr,
         key: &'h Expr,
     ) -> Result<Ty> {
-        let object = self.eval_expr(s, object)?;
+        let object = self.eval_object(s, object, hir_compat::MemberKey::Computed(key, 0))?;
         self.reach_homes(object);
         let key_ty = self.eval_expr(s, key)?;
         self.convert_to_primitive(s.inst, key_ty)?;
@@ -746,7 +790,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         target: &'h Expr,
     ) -> Result<Ty> {
         if let Some((object, key)) = hir_compat::member(target) {
-            let obj_ty = self.eval_expr(s, object)?;
+            let obj_ty = self.eval_object(s, object, key)?;
             // A dynamic receiver may be a frozen built-in prototype, whose delete throws only if
             // the member is present.
             if let hir_compat::MemberKey::Named(name, _) = key
@@ -760,20 +804,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if obj_ty == Ty::DYNAMIC {
                     self.read_key(s.inst, index, idx_ty);
                 }
-                // Deleting a user object's own `Symbol.iterator` exposes the inherited one, which
-                // only the iterator protocol of `runtime.ts` follows.
-                let iterator_key = match index {
-                    Expr::WellKnownSymbol(name) => *name == "iterator",
-                    _ => self.types.alternatives(&idx_ty).iter().any(|&a| {
-                        matches!(
-                            self.types.kind(a),
-                            TyKind::Symbol | TyKind::Dynamic | TyKind::Open
-                        )
-                    }),
-                };
-                if !self.reads_enumerable_keys(s.inst) && iterator_key {
-                    self.mark_guest_hooks();
-                }
+                self.note_symbol_key(s.inst, Some(index), idx_ty);
             }
             // A delete from an error removes an own property of its dynamic view.
             if self.types.alternatives(&obj_ty).iter().any(|&a| {
@@ -784,8 +815,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             }) {
                 self.make_dynamic(obj_ty);
             }
-            if obj_ty == Ty::DYNAMIC && !self.reads_enumerable_keys(s.inst) {
-                self.facts.mutates_dynamic = true;
+            if obj_ty == Ty::DYNAMIC {
+                self.note_dynamic_mutation(s.inst);
             }
             self.note_element_write(obj_ty);
         } else {
@@ -802,20 +833,43 @@ impl<'h, 'a> Solver<'h, 'a> {
         op: perry_mir::Intrinsic,
         inputs: impl Iterator<Item = builtins::IntrinsicInput<'h>>,
     ) -> Result<()> {
-        if matches!(
-            op,
-            perry_mir::Intrinsic::JsonDefineProperty
-                | perry_mir::Intrinsic::JsonReflectDefineProperty
-        ) {
+        use builtins::IntrinsicInput::*;
+        use perry_mir::Intrinsic::*;
+        if matches!(op, JsonDefineProperty | JsonReflectDefineProperty) {
             let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
             self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));
         }
-        use builtins::IntrinsicInput::*;
+        let inputs: Vec<_> = inputs.collect();
+        // A keyed operation accesses the member of its target that its second operand names.
+        let key = match inputs.get(1) {
+            Some(&Dynamic(Some(key)))
+                if matches!(
+                    op,
+                    JsonDescriptor
+                        | JsonHasProperty
+                        | JsonDefineProperty
+                        | JsonReflectDefineProperty
+                        | JsonReflectDelete
+                ) =>
+            {
+                Some(hir_compat::MemberKey::Computed(key, 0))
+            }
+            _ => None,
+        };
         let mut operands = Vec::new();
-        for input in inputs {
+        for (position, input) in inputs.into_iter().enumerate() {
             match input {
                 Dynamic(Some(operand)) => {
-                    operands.push((operand, self.eval_coerced(s, operand, Ty::DYNAMIC)?));
+                    let ty = match key {
+                        Some(key)
+                            if position == 0
+                                && hir_compat::global_name(operand) == Some("globalThis") =>
+                        {
+                            self.eval_object(s, operand, key)?
+                        }
+                        _ => self.eval_coerced(s, operand, Ty::DYNAMIC)?,
+                    };
+                    operands.push((operand, ty));
                 }
                 // ToNumber and ToString call an object's methods through ToPrimitive.
                 Number(e)
@@ -840,16 +894,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         s: &mut EvalState<'h>,
         expr: &'h Expr,
         object: &'h Expr,
-        property: &str,
+        property: &'h str,
         byte_offset: u32,
     ) -> Result<Ty> {
-        let ty = self.eval_expr(s, object)?;
+        let key = hir_compat::MemberKey::Named(property, byte_offset);
+        let ty = self.eval_object(s, object, key)?;
         let receiver = self.types.strip_nullish(ty).0;
         if receiver == Ty::DYNAMIC {
             self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
-            if !self.reads_enumerable_keys(s.inst) {
-                self.facts.mutates_dynamic = true;
-            }
+            self.note_dynamic_mutation(s.inst);
         }
         if property == "length" {
             self.note_element_write(receiver);

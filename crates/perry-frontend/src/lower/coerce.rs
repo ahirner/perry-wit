@@ -62,17 +62,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         optional_value(ctx, value.get_type(ctx)).is_some()
     }
 
-    /// A test for `undefined` when `value`'s type admits it (optional values and JSON).
-    pub(super) fn undefined_test(&mut self, ctx: &mut Context, value: Value) -> Option<Value> {
-        if self.is_optional(ctx, value) {
-            Some(self.emit_value(IsUndefinedOp::new(ctx, value), ctx))
-        } else if value.get_type(ctx).deref(ctx).is::<JsonType>() {
-            Some(self.intrinsic(ctx, Intrinsic::JsonIsUndefined, vec![value]))
-        } else {
-            None
-        }
-    }
-
     /// ECMAScript coercion of `T | undefined` for arithmetic, ordering and concatenation:
     /// `undefined` becomes `NaN` or `"undefined"`. Other values pass through.
     pub(super) fn arithmetic(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
@@ -105,7 +94,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let value = match Kind::of(ctx, value.get_type(ctx)) {
             // A typed object converts through its methods, which the solver boxed.
-            Some(Kind::Record) => self.box_json(ctx, value),
+            Some(Kind::Record) => self.box_json(ctx, value)?,
             _ if value.get_type(ctx).deref(ctx).is::<JsonType>() => value,
             _ => return Ok(value),
         };
@@ -230,7 +219,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let ty = value.get_type(ctx);
         if target.deref(ctx).is::<JsonType>() {
-            return Ok(self.box_json(ctx, value));
+            return self.box_json(ctx, value);
         }
         let wanted = present_type(ctx, target);
         if ty != target
@@ -380,8 +369,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         if ty == target {
             Ok(value)
+        } else if ty.deref(ctx).is::<JsonType>() && target.deref(ctx).is::<perry_mir::DateType>() {
+            // A dynamic value is a date where it has a date's time value, which `JsonDate` checks.
+            Ok(self.intrinsic(ctx, Intrinsic::JsonDate, vec![value]))
         } else if wanted.deref(ctx).is::<JsonType>() && !thrown.deref(ctx).is::<JsonType>() {
-            let boxed = self.emit_value(perry_mir::JsonBoxOp::new(ctx, value), ctx);
+            let boxed = self.box_json(ctx, value)?;
             self.fit(ctx, boxed, target)
         } else if optional_value(ctx, target) == Some(ty) {
             Ok(self.emit_value(WrapOp::with_type(ctx, value, target), ctx))
@@ -476,7 +468,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         // An absent dynamic value is the dynamic value `undefined`, which converts as one.
         if optional_value(ctx, ty).is_some_and(|payload| payload.deref(ctx).is::<JsonType>()) {
-            let boxed = self.box_json(ctx, value);
+            let boxed = self.box_json(ctx, value)?;
             return self.boundary_fit(ctx, boxed, target);
         }
         if ty.deref(ctx).is::<JsonType>() && ty != target {
@@ -563,15 +555,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let record = self.shapes.records.structural(ctx, kind, parts);
         Ok(Some(record.to_diag(ctx)?.into()))
-    }
-
-    pub(super) fn require_string(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        let string = StringType::get(ctx).into();
-        if value.get_type(ctx) == string {
-            return Ok(value);
-        }
-        let boxed = self.box_json(ctx, value);
-        self.fit(ctx, boxed, string)
     }
 
     /// An expression that must be a string (`undefined` throws `TypeError`).
@@ -757,16 +740,23 @@ impl<'s> FunctionBuilder<'s, '_> {
                 |b, ctx| Ok(b.string(ctx, "false")),
             )?,
             _ if matches!(mode, DisplayMode::String) => {
-                let value = self.box_json(ctx, value);
+                let value = self.box_json(ctx, value)?;
                 let primitive = self.primitive_operand(ctx, value, "string")?;
                 self.intrinsic(ctx, Intrinsic::JsonDisplay, vec![primitive])
             }
             _ if matches!(mode, DisplayMode::StringCall) => {
-                let value = self.box_json(ctx, value);
+                let value = self.box_json(ctx, value)?;
                 let primitive = self.primitive_operand(ctx, value, "string")?;
                 self.intrinsic(ctx, Intrinsic::JsonString, vec![value, primitive])
             }
-            _ => self.intrinsic(ctx, Intrinsic::JsonDisplay, vec![value]),
+            // Node inspects a Temporal value, which has no own properties, by its tag.
+            kind @ (Kind::Instant | Kind::PlainDate | Kind::PlainDateTime) => {
+                self.string(ctx, &format!("Object [{}] {{}}", kind.label()))
+            }
+            _ => {
+                let value = self.box_json(ctx, value)?;
+                self.intrinsic(ctx, Intrinsic::JsonDisplay, vec![value])
+            }
         })
     }
 

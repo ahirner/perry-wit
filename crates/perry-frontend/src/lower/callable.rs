@@ -155,9 +155,20 @@ impl<'s> FunctionBuilder<'s, '_> {
         env: Option<ClosureValue>,
         module_function: bool,
     ) -> Result<Value> {
-        let template = &self.shapes.specialization.templates[identity.template];
+        let spec = self.shapes.specialization;
+        let template = &spec.templates[identity.template];
         let kind = match (template.kind, template.constructible) {
-            (TemplateKind::Builtin(_), true) => u64::from(perry_mir::BUILTIN_CONSTRUCTOR),
+            (TemplateKind::Builtin(row), true) => {
+                // A function object holds the position of its call arm, as of its own arm.
+                let call = spec.instances.boxed.iter().position(|(_, arm)| {
+                    matches!(spec.templates[arm.identity.template].kind,
+                        TemplateKind::BuiltinCall(call) if call.key == row.key)
+                });
+                match call {
+                    Some(position) => u64::from(perry_mir::BUILTIN_CALL) + position as u64,
+                    None => u64::from(perry_mir::BUILTIN_CONSTRUCTOR),
+                }
+            }
             (_, constructible) => u64::from(constructible),
         };
         let create = |b: &mut Self, ctx: &mut Context| {
@@ -180,7 +191,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let arms = &spec.instances.boxed;
         let mut lengths = Vec::with_capacity(arms.len());
-        let mut names = if spec.reads_function_name {
+        let mut names = if spec.flags.reads_function_name {
             Vec::with_capacity(arms.len())
         } else {
             Vec::new()
@@ -188,7 +199,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         for (_, arm) in arms {
             let view = &spec.templates[arm.identity.template];
             let length = match view.kind {
-                TemplateKind::Builtin(b) => b.length,
+                TemplateKind::Builtin(b) | TemplateKind::BuiltinCall(b) => b.length,
                 _ => view
                     .params
                     .iter()
@@ -201,7 +212,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .count(),
             };
             lengths.push(length as u32);
-            if spec.reads_function_name {
+            if spec.flags.reads_function_name {
                 names.push(pliron::builtin::attributes::StringAttr::new(
                     view.js_name.to_string(),
                 ));
@@ -271,7 +282,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.store(ctx, slot, value);
         }
         let mut iter_protos = [false; 4];
-        let mut install_to_string_tags = spec.reads_to_string_tag;
+        let mut install_to_string_tags = spec.flags.reads_to_string_tag;
         let mut typed_array_tag_getter = None;
         let mut boxed = Vec::new();
         for (id, identity, builtin) in builtins {
@@ -284,7 +295,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let value = match builtin.data().and_then(Constant::number) {
                 Some(number) => {
                     let number = self.number(ctx, number);
-                    self.box_json(ctx, number)
+                    self.box_json(ctx, number)?
                 }
                 None => absent,
             };
@@ -295,10 +306,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         members.sort_by_key(|&(builtin, _)| std::ptr::from_ref(builtin).addr());
         for (builtin, value) in members {
             match builtin.action {
-                BoxedBuiltin::Intrinsic(Intrinsic::JsonObjectToString, _) => {
+                BoxedBuiltin::Script("objectToString") => {
                     install_to_string_tags = true;
                 }
-                BoxedBuiltin::Intrinsic(Intrinsic::JsonBytesToStringTag, _) => {
+                BoxedBuiltin::Script("bytesToStringTag") => {
                     install_to_string_tags = true;
                     typed_array_tag_getter = Some(value);
                 }
@@ -318,6 +329,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                 };
                 let flags = self.i32(ctx, u64::from(flags));
                 for home in std::iter::once(builtin.home).chain(builtin.also.iter().copied()) {
+                    // A static is a property of its constructor where that is installed.
+                    if home.constructor().is_some_and(|name| {
+                        !boxed
+                            .iter()
+                            .any(|(b, _)| b.home == Home::Global && b.key.named(name))
+                    }) {
+                        continue;
+                    }
                     let home = self.string(ctx, home.path());
                     self.intrinsic_void(
                         ctx,
@@ -362,7 +381,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             for name in ["ArrayBuffer", "DataView", "Map", "Set"] {
                 let proto_name = self.string(ctx, name);
                 let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![proto_name]);
-                let tag = self.box_json(ctx, proto_name);
+                let tag = self.box_json(ctx, proto_name)?;
                 self.intrinsic_void(
                     ctx,
                     Intrinsic::JsonDefine,
@@ -389,7 +408,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![proto, iter_proto]);
                 if let (Some(sym), Some(tag)) = (sym_tag, tag) {
                     let tag = self.string(ctx, tag);
-                    let tag = self.box_json(ctx, tag);
+                    let tag = self.box_json(ctx, tag)?;
                     self.intrinsic_void(
                         ctx,
                         Intrinsic::JsonDefine,
@@ -443,7 +462,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let receiver = self.dynamic_operand(ctx, this)?;
         let packed = if let Expr::Array(items, _) = args {
             let values = self.dynamic_arguments(ctx, items)?;
-            self.packed_values(ctx, &values)
+            self.packed_values(ctx, &values)?
         } else {
             let list = self.dynamic_operand(ctx, args)?;
             self.argument_list(ctx, callee, list)?
@@ -476,7 +495,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let index = self.number(ctx, index);
         let read = ArrayGetOp::new(ctx, packed, index).to_diag(ctx)?;
         let item = self.emit_value(read, ctx);
-        Ok(self.box_json(ctx, item))
+        self.box_json(ctx, item)
     }
 
     fn iterator_result(&mut self, ctx: &mut Context, value: Value, done: Value) -> Result<Value> {
@@ -566,18 +585,21 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let entry = self.block;
         let mut targets = Vec::with_capacity(arms.len());
+        // The arguments the arms read, each read once in the entry block, which precedes them.
+        let mut arguments = Vec::new();
         for &(_, arm) in arms {
             let block = self.new_block(ctx, "boxed_arm");
             targets.push(block);
             self.switch_to(block);
             if let TemplateKind::Builtin(builtin) =
                 self.shapes.specialization.templates[arm.identity.template].kind
+                && !matches!(builtin.action, BoxedBuiltin::Script(_))
             {
                 let demand = &self.shapes.specialization.instances.instance_runtime_demand;
                 self.runtime_demand_override = Some(demand[arm.target]);
                 let value = self.boxed_builtin(ctx, builtin, this, argc, packed);
                 self.runtime_demand_override = None;
-                let result = self.box_json(ctx, value?);
+                let result = self.box_json(ctx, value?)?;
                 self.emit(ReturnOp::new(ctx, vec![result]), ctx);
                 continue;
             }
@@ -638,13 +660,24 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let Some(offset) = param.position.checked_sub(prefix) else {
                     bail_internal!("a parameter at {} before the call prefix", param.position);
                 };
-                let index = (offset + usize::from(next_only)) as f64;
+                let index = offset + usize::from(next_only);
                 let value = if param.is_rest() {
                     let element = Self::rest_element_type(ctx, param.binding.carrier)?;
-                    let pos = self.number(ctx, index);
+                    let pos = self.number(ctx, index as f64);
                     self.slice_between(ctx, packed, pos, argc, Some(element))?
                 } else {
-                    let arg = self.packed_argument(ctx, packed, index)?;
+                    while arguments.len() <= index {
+                        let arm = self.block;
+                        self.switch_to(entry);
+                        arguments.push(self.packed_argument(
+                            ctx,
+                            packed,
+                            arguments.len() as f64,
+                        )?);
+                        self.switch_to(arm);
+                    }
+                    let arg = (arguments.get(index).copied())
+                        .ok_or_else(|| internal!("argument {index} of the dispatcher is unread"))?;
                     self.fit(ctx, arg, param.binding.carrier)?
                 };
                 values.push(value);
@@ -652,7 +685,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let result = self.emit_signature_call(ctx, signature, values, None)?;
             if !self.terminated(ctx) {
                 let result = match result {
-                    Some(value) => self.box_json(ctx, value),
+                    Some(value) => self.box_json(ctx, value)?,
                     None => self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]),
                 };
                 let result = if let Some([_, _, _, executing, step]) = cells {

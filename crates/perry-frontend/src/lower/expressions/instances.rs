@@ -65,6 +65,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Some("string") => perry_mir::StringType::get(ctx).into(),
             Some("number") => FP64Type::get(ctx).into(),
             Some("boolean") => IntegerType::get(ctx, 1, Signedness::Signless).into(),
+            Some("bigint") => return Ok(self.intrinsic(ctx, Intrinsic::JsonBigInt, vec![value])),
             _ => return Ok(value),
         };
         self.fit(ctx, value, target)
@@ -116,6 +117,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             return self.dynamic_value(ctx, pattern.input).map(Some);
         }
+        if let Some(class) = crate::engine::boundary::builtin_prototype(expr) {
+            let name = self.string(ctx, class);
+            return Ok(Some(self.intrinsic(
+                ctx,
+                Intrinsic::JsonBuiltinPrototype,
+                vec![name],
+            )));
+        }
         if let Some((object, key)) = hir_compat::member(expr) {
             if let (Expr::ClassRef(class), Some(property)) = (object, key.name())
                 && plans.expressions().static_field(object).is_some()
@@ -132,6 +141,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             let receiver = self
                 .expression(ctx, object)
                 .map_err(|e| self.shapes.annotate_member(e, key.offset()))?;
+            // A member of a value that never exists is never read.
+            if self.never_values.contains(&receiver) {
+                return Ok(Some(receiver));
+            }
             if matches!(site, Some(DynamicMember(_))) {
                 let key = self.member_key(ctx, key)?;
                 return self.dynamic_property(ctx, receiver, key, None).map(Some);
@@ -360,6 +373,40 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let callee = self.dynamic_operand(ctx, callee)?;
                 self.invoke_constructor(ctx, callee, None, Arguments::Plain(args))?
             }
+            (DivergingArgument(index), expr) => {
+                let call = crate::source::SourceCall::of(expr)
+                    .ok_or_else(|| internal!("missing source call for diverging argument"))?;
+                if let crate::source::Callee::Value(callee) = call.callee {
+                    self.discard_function_operand(ctx, callee)?;
+                }
+                for (i, (arg, spread)) in call.args.enumerate() {
+                    if i == index {
+                        return self.instance_operand(ctx, arg, expected, required);
+                    }
+                    if spread {
+                        self.call_spread_input(ctx, arg, None)?;
+                    } else {
+                        self.discard_function_operand(ctx, arg)?;
+                    }
+                }
+                bail_internal!("missing diverging argument")
+            }
+            (
+                Call(target),
+                Expr::ReflectApply {
+                    func,
+                    this_arg,
+                    args,
+                },
+            ) if let Expr::Array(items, _) = args.as_ref() => {
+                return self.invoke_forwarded(
+                    ctx,
+                    target,
+                    func,
+                    Some(this_arg),
+                    Arguments::Plain(items),
+                );
+            }
             (Call(target), call) => {
                 let call = crate::source::SourceCall::of(call)
                     .ok_or_else(|| internal!("solved call requires a call expression"))?;
@@ -509,6 +556,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             (
                 FoldBool(value),
                 Expr::ArrayIsArray(operand)
+                | Expr::InstanceOf { expr: operand, .. }
                 | Expr::PrivateBrandCheck {
                     object: operand, ..
                 },
@@ -537,6 +585,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let class = self.class_object(ctx, source)?;
                 self.intrinsic(ctx, Intrinsic::JsonStrictEqual, vec![value, class])
             }
+            (FoldBool(value), Expr::NativeMethodCall { args, .. } | Expr::Call { args, .. }) => {
+                for arg in args {
+                    self.discard_function_operand(ctx, arg)?;
+                }
+                self.boolean(ctx, value)
+            }
             (FoldBool(value), Expr::Compare { left, right, .. }) => {
                 self.discard_function_operand(ctx, left)?;
                 self.discard_function_operand(ctx, right)?;
@@ -555,6 +609,21 @@ impl<'s> FunctionBuilder<'s, '_> {
                     op, left, right, ..
                 },
             ) => self.function_comparison(ctx, op, [left, right], [ty, shared])?,
+            (
+                Primitive(conversions),
+                Expr::Binary {
+                    op, left, right, ..
+                },
+            ) => self.binary_expression(ctx, op, [left, right], conversions)?,
+            (
+                Primitive(conversions),
+                Expr::Compare {
+                    op, left, right, ..
+                },
+            ) => self.comparison(ctx, op, [left, right], conversions)?,
+            (Primitive(conversions), Expr::Unary { op, operand }) => {
+                self.unary(ctx, op, operand, conversions)?
+            }
 
             _ => bail_internal!("solved operation does not match its source expression"),
         };

@@ -59,6 +59,8 @@ pub(super) struct FunctionBuilder<'s, 'm> {
     pub(super) frame: frame::Frame<'s>,
     pub(super) handler: Option<Handler>,
     pub(super) locals: bindings::Bindings<'s, LocalBinding>,
+    /// The scope that unbinds every local this function binds, in [Self::finish].
+    unbound: bindings::Scope,
     pub(super) variant_guards: crate::narrowing::Guards<'s>,
     pub(super) never_values: HashSet<Value>,
     pub(super) global_slots: HashSet<Value>,
@@ -71,6 +73,9 @@ pub(super) struct FunctionBuilder<'s, 'm> {
     /// Whether the function belongs to the runtime module, whose dynamic operations are the
     /// native ones ([crate::engine::solve::Runtime]).
     pub(super) runtime: bool,
+    /// Whether the function is a built-in boxed for dynamic dispatch, whose service calls are
+    /// dispatched ones ([perry_mir::IntrinsicOp]).
+    pub(super) dispatched: bool,
     /// Explicit runtime-helper demand override while lowering a boxed dispatcher arm.
     pub(super) runtime_demand_override: Option<crate::engine::solve::RuntimeDemand>,
 }
@@ -96,11 +101,11 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             signatures,
             shapes,
         );
-        builder.runtime = match signature.body {
+        (builder.runtime, builder.dispatched) = match signature.body {
             super::program::Body::Source(function) | super::program::Body::Inline(function) => {
-                function.in_runtime
+                (function.in_runtime, function.dispatched)
             }
-            _ => false,
+            _ => (false, false),
         };
         let globals: Vec<_> = builder
             .shapes
@@ -205,7 +210,20 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             builder.emit(ReturnOp::new(ctx, values), ctx);
         }
         remove_unreachable(ctx, builder.region);
+        builder.finish();
         Ok(func)
+    }
+
+    /// Leave the binding table unbound for the next function.
+    pub(super) fn finish(self) {
+        let Self {
+            mut locals,
+            unbound,
+            shapes,
+            ..
+        } = self;
+        locals.restore(unbound);
+        shapes.bindings = Some(locals);
     }
 
     pub(super) fn new(
@@ -219,6 +237,9 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
         let entry = func.get_entry_block(ctx);
         let specialization = shapes.specialization;
         let region = func.get_operation().deref(ctx).get_region(0);
+        let mut locals = (shapes.bindings.take())
+            .unwrap_or_else(|| bindings::Bindings::new(&specialization.instances.locals));
+        let unbound = locals.scope();
         Self {
             region,
             entry,
@@ -226,7 +247,8 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             block: entry,
             frame: frame::Frame::new(BodyOwner::Initializer, None),
             handler: None,
-            locals: bindings::Bindings::new(&specialization.instances.locals),
+            locals,
+            unbound,
             variant_guards: Default::default(),
             never_values: HashSet::new(),
             global_slots: HashSet::new(),
@@ -237,6 +259,7 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             is_async,
             labels: 0,
             runtime: false,
+            dispatched: false,
             runtime_demand_override: None,
         }
     }
@@ -329,7 +352,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             _ => None,
         };
         let done = applies.map(|applies| self.enter_case(ctx, applies));
-        self.check_mutable(ctx, object, overwrites, removes);
+        self.intrinsic_void(
+            ctx,
+            Intrinsic::CheckMutable,
+            vec![object, overwrites, removes],
+        );
         if let Some(done) = done {
             self.jump(ctx, done);
             self.switch_to(done);
@@ -674,17 +701,22 @@ impl FunctionBuilder<'_, '_> {
         mut args: Vec<Value>,
         span: Option<perry_mir::SourceSpan>,
     ) -> IntrinsicOp {
-        let intrinsic = if self.shapes.specialization.error_views {
+        let intrinsic = if self.shapes.specialization.flags.error_views {
             intrinsic
         } else {
             intrinsic.without_error_views()
         };
+        // Arguments reach an intrinsic boxed already, where the frontend rejects a Temporal
+        // value ([super::json::dynamic_form]); this boxes the rest.
         for (index, value) in args.iter_mut().enumerate() {
-            if intrinsic.takes_json(index) {
-                *value = self.box_json(ctx, *value);
+            if intrinsic.takes_json(index) && !value.get_type(ctx).deref(ctx).is::<JsonType>() {
+                *value = self.emit_value(perry_mir::JsonBoxOp::new(ctx, *value), ctx);
             }
         }
         let op = self.emit(IntrinsicOp::new(ctx, intrinsic, args), ctx);
+        if self.dispatched {
+            op.set_attr_perry_dispatched(ctx, pliron::builtin::attributes::UnitAttr::new());
+        }
         if let Some(span) = span {
             perry_mir::set_source_span(ctx, &op, &span);
         }
@@ -782,22 +814,6 @@ impl FunctionBuilder<'_, '_> {
     ) -> Option<Value> {
         let op = self.emit_intrinsic(ctx, intrinsic, args, None);
         op.get_operation().deref(ctx).results().next()
-    }
-
-    /// Throw if `object` is frozen, worded as Node words the first step of the write:
-    /// overwriting an existing property, removing one, or adding one.
-    pub(super) fn check_mutable(
-        &mut self,
-        ctx: &mut Context,
-        object: Value,
-        overwrites: Value,
-        removes: Value,
-    ) {
-        self.intrinsic_void(
-            ctx,
-            Intrinsic::CheckMutable,
-            vec![object, overwrites, removes],
-        );
     }
 }
 

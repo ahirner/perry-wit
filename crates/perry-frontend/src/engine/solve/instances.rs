@@ -153,7 +153,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return witness;
                 };
                 let instance = &self.instances[id];
-                let Some(declared) = signature.result.filter(|_| !instance.has_explicit_return)
+                let Some(declared) = signature
+                    .result
+                    .filter(|_| instance.declared_result.is_none())
                 else {
                     return witness;
                 };
@@ -192,6 +194,9 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// undefined part where the WIT type is a string, a list or a record converts by throwing a
     /// `TypeError`, as a JavaScript component's binding does.
     fn boundary_type(&mut self, inferred: Ty, declared: Ty) -> Ty {
+        if inferred == Ty::NEVER {
+            return declared;
+        }
         let (present, absence) = self.types.strip_nullish(inferred);
         let dynamic = present == Ty::DYNAMIC;
         let wit = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
@@ -376,6 +381,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn specialized_argument(&self, ty: Ty, declared: Option<Ty>) -> bool {
         match self.types.kind(ty) {
             TyKind::ClassConstructor(_) | TyKind::Func(_) => true,
+            TyKind::Array(actual)
+                if declared.is_some_and(|annotation| matches!(self.types.kind(annotation),
+                    TyKind::Array(expected) if actual != expected && self.types.accepts(actual, expected)
+                )) => true,
             TyKind::Dynamic => declared
                 .and_then(|d| self.types.kind(d).nominal())
                 .and_then(|(name, _)| self.decls.symbol(name)?.class_id())
@@ -387,32 +396,23 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// The argument of a parameter annotated `unknown` or `unknown[]`, which holds a dynamic
-    /// value: every call shares the instance of the declared type, and the argument escapes into
-    /// dynamic storage. An empty array literal becomes a dynamic array; a typed array passed to
-    /// `unknown[]` keeps its own instance, since converting it would copy it.
-    fn dynamic_argument(&mut self, declared: Ty, value: Ty) -> Option<Ty> {
-        let cell = match self.types.kind(value) {
-            TyKind::Cell { loc, kind } if kind.is_array() => Some(loc),
-            _ => None,
-        };
+    fn annotated_argument(
+        &mut self,
+        declared: Ty,
+        value: Ty,
+        caller: Option<InstanceId>,
+    ) -> Option<Ty> {
+        let element = self.constrain_array_element(value, declared);
         match self.types.kind(declared) {
             TyKind::Dynamic => {
-                if let Some(loc) = cell {
-                    self.write_cell(loc, Ty::DYNAMIC);
-                }
                 if value != Ty::BOTTOM {
                     self.make_dynamic(value);
                 }
                 Some(declared)
             }
-            TyKind::Array(element) if element == Ty::DYNAMIC => {
-                if let Some(loc) = cell {
-                    self.write_cell(loc, Ty::DYNAMIC);
-                    Some(declared)
-                } else {
-                    (value == declared).then_some(declared)
-                }
+            TyKind::Array(Ty::DYNAMIC) if element.is_some() || value == declared => Some(declared),
+            TyKind::Array(_) if element.is_some() && !self.arrays.contains(self.types, value) => {
+                Some(self.resolve_cell_read(caller?, value))
             }
             _ => None,
         }
@@ -429,6 +429,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             call_byte_offset,
             caller,
             invocation,
+            given,
         } = req;
         let view = self.index.view(template);
         let receiver = if view.captures_this {
@@ -438,10 +439,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let argc = match view.argc {
             None => Ty::VOID,
-            Some(_) if matches!(invocation, Invocation::VariableArity | Invocation::Boxed) => {
-                Ty::NUMBER
-            }
-            Some(_) => self.types.number_literal(args.len() as f64),
+            Some(_) if invocation == Invocation::VariableArity || invocation.boxed() => Ty::NUMBER,
+            Some(_) => self.types.number_literal(given as f64),
         };
         let index = self.index;
         // Switch parameters keep their literal arguments; dynamic parameters take their declared
@@ -458,7 +457,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .and_then(|p| index.local_idx(p.id))
                     .and_then(|id| index.locals.rows.get(id));
                 if let Some(declared) =
-                    local.and_then(|row| self.dynamic_argument(row.declared, value))
+                    local.and_then(|row| self.annotated_argument(row.declared, value, caller))
                 {
                     return declared;
                 }
@@ -472,7 +471,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         let is_monomorphic_plain = matches!(view.kind, TemplateKind::Function)
             && !args.iter().any(|&ty| self.types.widened(ty) != ty)
             && view.type_params.is_empty()
-            && !args.iter().any(|&ty| self.specialized_argument(ty, None))
+            && !args.iter().enumerate().any(|(i, &ty)| {
+                let annotation = view
+                    .params
+                    .get(i)
+                    .and_then(|param| index.local_idx(param.id))
+                    .map(|local| index.locals.rows[local].declared);
+                self.specialized_argument(ty, annotation)
+            })
             && view.params.iter().all(|p| {
                 let declared = (index.param_local(p).ok())
                     .and_then(|id| index.locals.rows.get(id))
@@ -538,13 +544,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         if arguments.contains(&Ty::OPEN) {
             self.unify_params(view.params, args, declaration, &mut arguments, caller)?;
         }
-        if witness.is_some() {
-            for (slot, tp) in arguments.iter_mut().zip(view.type_params) {
-                if *slot == Ty::OPEN
-                    && let Some(default) = tp.constraint.as_deref().or(tp.default.as_deref())
-                {
-                    *slot = self.types.intern_hir(self.ctx, default, true);
-                }
+        // An argument the call does not infer takes the parameter's default, as TypeScript
+        // does; a witness, which has no call, also takes its constraint.
+        for (slot, tp) in arguments.iter_mut().zip(view.type_params) {
+            let fallback = match witness {
+                Some(_) => tp.constraint.as_deref().or(tp.default.as_deref()),
+                None => tp.default.as_deref(),
+            };
+            if *slot == Ty::OPEN
+                && let Some(default) = fallback
+            {
+                *slot = self.types.intern_hir(self.ctx, default, true);
             }
         }
         let type_arguments = self.types.tuple(&arguments);
@@ -680,6 +690,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                     incoming
                 }
             };
+            // A generic annotation takes its type arguments here; a closed one took its element
+            // above, at every call.
+            if let Some(&incoming) = args.get(p_idx).filter(|_| !param.is_rest) {
+                self.constrain_array_element(incoming, declared);
+            }
             local_slots.push(bound_ty);
             if let Some(cloc) = self.collapsed_locals[local] {
                 self.write_loc(cloc, bound_ty);
@@ -687,7 +702,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         local_slots.resize(activation_slots, Ty::BOTTOM);
 
-        let explicit_return = if invocation == Invocation::Boxed && !view.is_async {
+        let explicit_return = if invocation.boxed() && !view.is_async {
             Some(Ty::DYNAMIC)
         } else if view.explicit_return {
             let ret = self
@@ -705,7 +720,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             let cell = self.types.cell(inner_loc, CellKind::Promise);
             self.facts.alloc(cell)
         } else {
-            self.facts.alloc(explicit_return.unwrap_or(Ty::BOTTOM))
+            let signature =
+                view.body.is_empty() || view.is_async || witness.is_some() || invocation.boxed();
+            self.facts
+                .alloc(explicit_return.filter(|_| signature).unwrap_or(Ty::BOTTOM))
         };
 
         let keep_original = first_instance && (witness.is_some() || is_monomorphic_plain);
@@ -732,7 +750,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             format!("{}_instance_{emitted_func_id}", view.raw_name())
         };
         let activation = self.facts.activation(local_slots);
-        if invocation == Invocation::Boxed {
+        if invocation.boxed() {
             for loc in activation.locations().take(view.params.len()) {
                 if self.facts[loc] == Ty::DYNAMIC {
                     self.facts.declare(loc, Ty::DYNAMIC);
@@ -749,7 +767,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             args: inputs,
             return_loc,
             partial_record_result: None,
-            has_explicit_return: explicit_return.is_some(),
+            declared_result: explicit_return,
             caller,
             call_byte_offset,
             invocation,
@@ -797,7 +815,19 @@ impl<'h, 'a> Solver<'h, 'a> {
             (root, value)
         };
         for skip_open in [true, false] {
-            for (param, &arg_ty) in params.iter().zip(args) {
+            for (index, param) in params.iter().enumerate() {
+                // A rest parameter holds the array of the arguments from its position on.
+                let arg_ty = match args.get(index..) {
+                    Some(rest @ [_, ..]) if param.is_rest => {
+                        let element = rest.iter().fold(Ty::NEVER, |element, &ty| {
+                            let ty = self.types.widened(ty);
+                            self.types.join(element, ty)
+                        });
+                        self.types.array(element)
+                    }
+                    Some([arg_ty, ..]) => *arg_ty,
+                    _ => continue,
+                };
                 // An array that holds nothing is TypeScript's `never[]`, which any other
                 // argument outranks.
                 let holds_nothing = match self.types.kind(arg_ty) {

@@ -44,12 +44,16 @@ impl<'h, 'a> Solver<'h, 'a> {
         s: &mut EvalState<'h>,
         pairs: impl Iterator<Item = (&'b str, &'h Expr)>,
     ) -> Result<Ty> {
-        let mut props = Vec::new();
+        let mut props: Vec<crate::engine::types::ObjectProp> = Vec::new();
         for (name, expr) in pairs {
             let ty = self.eval_expr(s, expr)?;
             self.invalidate_conservative_cell(ty);
             let ty = self.escaping_type(s.inst, ty);
-            self.place(ty)?;
+            // An object the runtime module makes, such as an iterator result, holds values the
+            // program already reaches.
+            if !self.reads_enumerable_keys(s.inst) {
+                self.place(ty)?;
+            }
             self.site_mut(s.inst, expr)?.erased = self
                 .types
                 .is_zero_sized_func(ty, &self.index.capture_free_templates);
@@ -59,7 +63,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else {
                 ty
             };
-            props.push(self.types.property(name, storage, false));
+            // A repeated key keeps its first position and takes the last value.
+            let property = self.types.property(name, storage, false);
+            match props.iter_mut().find(|p| p.name == property.name) {
+                Some(previous) => *previous = property,
+                None => props.push(property),
+            }
         }
         if props.iter().any(|p| p.ty == Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
@@ -80,6 +89,72 @@ impl<'h, 'a> Solver<'h, 'a> {
             .map_or(Ty::VOID, |value| {
                 self.types.wit_type(self.ctx, value, WitView::Reference)
             })
+    }
+
+    /// The `builtins.ts` function of the member `key` of a value of type `receiver`, called
+    /// with arguments of types `inputs`: the row of the nearest built-in prototype that holds
+    /// one. A method the registry still has a row for keeps it, and so does a `String` method
+    /// with a regex or function argument.
+    pub(super) fn member_function(
+        &self,
+        receiver: Ty,
+        key: BuiltinKey,
+        inputs: &[Ty],
+    ) -> Result<Option<TemplateId>> {
+        let homes = match self.types.kind(receiver) {
+            TyKind::String | TyKind::Literal(_) => &[Home::StringPrototype],
+            TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 | TyKind::Integer(_) => {
+                &[Home::NumberPrototype]
+            }
+            TyKind::BigInt => &[Home::BigIntPrototype],
+            kind => kind
+                .nominal()
+                .map_or(&[][..], |(name, _)| Home::prototype(name.get(self.ctx))),
+        };
+        let pattern = || {
+            inputs.iter().any(|&ty| {
+                self.types.has_func(ty)
+                    || (self.types.alternatives(&ty).iter())
+                        .any(|&a| matches!(self.types.kind(a), TyKind::Regex(_)))
+            })
+        };
+        let registry = builtins::receiver_of(self.ctx, self.decls, self.types, receiver)
+            .and_then(|family| crate::methods::Method::lookup(family, key.name()));
+        if registry.is_some() && (homes != [Home::StringPrototype] || pattern()) {
+            return Ok(None);
+        }
+        (crate::engine::boundary::script_member(homes, key))
+            .map(|function| self.runtime_template(function))
+            .transpose()
+    }
+
+    /// A call of the `builtins.ts` function `template`, as a method of a value of type
+    /// `receiver` if any, specialized to the receiver and argument types as a source call is.
+    pub(super) fn member_call(
+        &mut self,
+        inst_id: InstanceId,
+        call: SourceCall<'h>,
+        template: TemplateId,
+        receiver: Option<Ty>,
+        mut inputs: Vec<Ty>,
+    ) -> Result<Ty> {
+        if inputs.contains(&Ty::BOTTOM) {
+            return Ok(Ty::BOTTOM);
+        }
+        let view = self.index.view(template);
+        let given = view.accepted_inputs(&inputs).len();
+        inputs.truncate(given);
+        inputs.resize(given.max(view.fixed_params()), Ty::VOID);
+        let target = self.request_instance(
+            InstanceReq::new(template, &inputs, Some(inst_id))
+                .given(given)
+                .receiver(receiver.map(|ty| Receiver::Object(self.types.widened(ty))))
+                .at(call.offset),
+        )?;
+        let call_target = FunctionTarget::Direct(target).call(receiver.is_some());
+        self.record_site(inst_id, call.site, SiteResolution::Call(call_target));
+        let return_loc = self.instances[target].return_loc;
+        Ok(self.read_loc(return_loc, inst_id))
     }
 
     pub(super) fn class_call(
@@ -318,6 +393,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         } = call;
         let callee = match callee {
             crate::source::Callee::Value(callee) => callee,
+            crate::source::Callee::Builtin(function) => {
+                let Some((arg_tys, _)) = self.reachable_call_inputs(s, call)? else {
+                    return Ok(Ty::NEVER);
+                };
+                let template = self.runtime_template(function)?;
+                return self.member_call(s.inst, call, template, None, arg_tys);
+            }
             crate::source::Callee::Static { method, .. } => {
                 let arg_tys = self.call_argument_types(s, call.args)?;
                 if arg_tys.contains(&Ty::BOTTOM) {
@@ -419,6 +501,20 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
             }
             let arg_tys = self.eval_args(s, args)?;
+            if let Some(hir_compat::RuntimeCall::Is(class)) = hir_compat::runtime_call(callee, args)
+            {
+                // Whether the instance's types prove the value an instance of the class.
+                let known = arg_tys
+                    .first()
+                    .is_some_and(|&ty| self.types.instance_test(self.ctx, ty, class) == Some(true));
+                self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
+                return Ok(self.types.boolean_literal(known));
+            }
+            if let Some(hir_compat::RuntimeCall::Intrinsic(op, _)) =
+                hir_compat::runtime_call(callee, args)
+            {
+                return self.eval_bridged_intrinsic(s, op, args, &arg_tys);
+            }
             if let Some(hir_compat::RuntimeCall::Delegate(_, op)) =
                 hir_compat::runtime_call(callee, args)
             {
@@ -511,8 +607,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             Some((object, hir_compat::MemberKey::Named(property, _))) => {
                 return self.eval_method_call(s, call, callee, object, property);
             }
-            Some((object, hir_compat::MemberKey::Computed(index, offset))) => {
-                let receiver = self.eval_expr(s, object)?;
+            Some((object, key @ hir_compat::MemberKey::Computed(index, offset))) => {
+                let receiver = self.eval_object(s, object, key)?;
                 if let Some(args) = call.args.plain()
                     && let TyKind::Named(name) = self.types.kind(receiver)
                     && let Some(owner) = self.decls.resource(self.ctx, name)
@@ -574,26 +670,49 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             _ => (self.eval_expr(s, callee)?, None),
         };
-        let (arg_tys, spread) = self.call_inputs(s, call.args)?;
+        let Some((arg_tys, spread)) = self.reachable_call_inputs(s, call)? else {
+            return Ok(Ty::NEVER);
+        };
         self.eval_callable(s, call, callee_ty, receiver, &arg_tys, spread)
     }
 
-    /// `Reflect.apply(func, thisArgument, args)`, a call through the boxed dispatcher. Lowering
-    /// packs the elements of an array literal `args` without building the literal.
+    /// A literal argument list calls a known function with its receiver and argument types.
+    /// A dynamic list uses CreateListFromArrayLike before dispatch.
     pub(super) fn eval_reflect_apply(
         &mut self,
         s: &mut EvalState<'h>,
         expr: &'h Expr,
         [func, this, args]: [&'h Expr; 3],
     ) -> Result<Ty> {
-        let mut operands = vec![func, this];
-        match args {
-            Expr::Array(items, _) => operands.extend(items),
-            list => {
-                operands.push(list);
-                self.demand_runtime(s.inst, Runtime::ArgumentList)?;
-            }
+        let callee = self.eval_expr(s, func)?;
+        if callee == Ty::BOTTOM {
+            return Ok(Ty::BOTTOM);
         }
+        if let Expr::Array(items, _) = args
+            && self.types.is_function_set(callee)
+        {
+            let receiver = self.eval_expr(s, this)?;
+            let inputs = self.eval_args(s, items)?;
+            let call = SourceCall {
+                site: expr,
+                callee: crate::source::Callee::Value(func),
+                args: Arguments::Plain(items),
+                type_args: &[],
+                offset: expr.byte_offset().unwrap_or_default(),
+            };
+            return self.eval_callable(s, call, callee, Some(receiver), &inputs, None);
+        }
+        self.record_coercion(s.inst, func, callee, Ty::DYNAMIC);
+        if self.eval_coerced(s, this, Ty::DYNAMIC)? == Ty::BOTTOM {
+            return Ok(Ty::BOTTOM);
+        }
+        let operands = match args {
+            Expr::Array(items, _) => items.as_slice(),
+            list => {
+                self.demand_runtime(s.inst, Runtime::ArgumentList)?;
+                std::slice::from_ref(list)
+            }
+        };
         for operand in operands {
             if self.eval_coerced(s, operand, Ty::DYNAMIC)? == Ty::BOTTOM {
                 return Ok(Ty::BOTTOM);
@@ -616,18 +735,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn is_dynamic(&mut self, template: TemplateId, reader: InstanceId) -> bool {
         self.subscriptions.read(reader, Fact::Dynamic(template));
         self.facts.dynamic.contains(template.index())
-    }
-
-    /// Whether a function in `functions` reaches dynamic code, the only place an own `call` or
-    /// `apply` can be defined on it, since `Function.prototype` is frozen.
-    pub(super) fn reaches_dynamic(&mut self, reader: InstanceId, functions: Ty) -> bool {
-        let mut dynamic = false;
-        for identity in self.types.func_members(&functions) {
-            self.subscriptions
-                .read(reader, Fact::Dynamic(identity.template));
-            dynamic |= self.facts.dynamic.contains(identity.template.index());
-        }
-        dynamic
     }
 
     pub(super) fn is_constructor_escaped(&mut self, class: ClassId, reader: InstanceId) -> bool {
@@ -657,12 +764,24 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             link = self.boxed[index].next;
         }
-        let view = self.index.view(identity.template);
-        let receiver = view.uses_this && !view.captures_this;
-        let args = vec![Ty::DYNAMIC; view.params.len()];
+        let kind = self.index.view(identity.template).kind;
+        // A built-in member that `runtime.ts` implements calls its function there.
+        let (template, invocation) = match kind {
+            TemplateKind::Builtin(Builtin {
+                action: BoxedBuiltin::Script(name),
+                ..
+            })
+            | TemplateKind::BuiltinCall(Builtin {
+                call: Some(name), ..
+            }) => (self.runtime_template(name)?, Invocation::Builtin),
+            _ => (identity.template, Invocation::Boxed),
+        };
+        let function = self.index.view(template);
+        let receiver = function.uses_this && !function.captures_this;
+        let args = vec![Ty::DYNAMIC; function.params.len()];
         let target = self.request_instance(InstanceReq {
-            invocation: Invocation::Boxed,
-            ..InstanceReq::new(identity.template, &args, Some(caller))
+            invocation,
+            ..InstanceReq::new(template, &args, Some(caller))
                 .owner(identity.capture_owner)
                 .receiver(receiver.then_some(Receiver::Object(Ty::DYNAMIC)))
         })?;
@@ -677,28 +796,27 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.facts
             .homes
             .insert(Homes::of(&[Home::FunctionPrototype]));
-        // A built-in function that tests or lists keys can be called with any key.
-        if let TemplateKind::Builtin(Builtin {
-            action: BoxedBuiltin::Intrinsic(op, _),
-            ..
-        }) = view.kind
-        {
-            self.observe_reflectively(caller, *op, None)?;
-        }
-        // A constructor's prototype is its parent constructor, which holds inherited statics.
-        if let TemplateKind::Builtin(builtin) = view.kind
-            && let Some(name) = builtin.parent()
-        {
-            let parent = (self.index.global_builtin(name))
-                .ok_or_else(|| perry_wit_diagnostics::internal!("no built-in row for `{name}`"))?;
-            self.boxed_arm(parent.uncaptured(), caller)?;
+        // A constructor's prototype is its parent constructor, which holds inherited statics,
+        // and a call without `new` may run another function than `new` does.
+        if let TemplateKind::Builtin(builtin) = kind {
+            if let Some(name) = builtin.parent() {
+                let parent = (self.index.global_builtin(name)).ok_or_else(|| {
+                    perry_wit_diagnostics::internal!("no built-in row for `{name}`")
+                })?;
+                self.boxed_arm(parent.uncaptured(), caller)?;
+            }
+            if let Some(call) = self.index.call_template(builtin) {
+                self.boxed_arm(call.uncaptured(), caller)?;
+            }
         }
         // A boxed guest function can reach dynamic values as a getter or a method. A built-in
         // one, or a getter or setter `runtime.ts` makes for a built-in prototype, which only a
         // descriptor shows, does so once the program stores dynamic values where conversions
         // look (see [Self::place]).
-        let guest = !matches!(view.kind, TemplateKind::Builtin(_))
-            && !self.index.in_runtime(identity.template);
+        let guest = !matches!(
+            kind,
+            TemplateKind::Builtin(_) | TemplateKind::BuiltinCall(_)
+        ) && !self.index.in_runtime(identity.template);
         if guest || self.places_dynamic {
             self.mark_guest_hooks();
         }
@@ -809,6 +927,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.push_input(s, &mut inputs, expr, spread)?;
         }
         Ok(inputs)
+    }
+
+    pub(super) fn reachable_call_inputs(
+        &mut self,
+        s: &mut EvalState<'h>,
+        call: SourceCall<'h>,
+    ) -> Result<Option<(Vec<Ty>, Option<usize>)>> {
+        let mut inputs = (Vec::new(), None);
+        for (index, (expr, spread)) in call.args.enumerate() {
+            if self.push_input(s, &mut inputs, expr, spread)? == Ty::NEVER {
+                self.record_site(s.inst, call.site, SiteResolution::DivergingArgument(index));
+                return Ok(None);
+            }
+        }
+        Ok(Some(inputs))
     }
 
     /// Evaluate an argument into `inputs` and return its type.

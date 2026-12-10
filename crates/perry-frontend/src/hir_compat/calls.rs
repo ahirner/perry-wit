@@ -1,10 +1,21 @@
 //! Compiler-generated synthetic calls recognized during HIR lowering.
 use super::*;
 
-pub(crate) fn is_bytes_from_base64(expr: &Expr) -> bool {
-    matches!(expr, Expr::NativeMethodCall {
-        module, class_name: None, object: None, method, ..
-    } if module == "buffer" && method == "fromBase64")
+/// The operand of `util.types.isUint8Array(value)`.
+pub(crate) fn is_uint8_array(expr: &Expr) -> Option<&Expr> {
+    match expr {
+        Expr::NativeMethodCall {
+            module,
+            object: None,
+            method,
+            args,
+            ..
+        } if module == "util/types" && method == "isUint8Array" => match args.as_slice() {
+            [value] => Some(value),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 pub(crate) fn is_response_json(expr: &Expr) -> bool {
@@ -21,13 +32,27 @@ pub(crate) fn global_receiver(expr: &Expr) -> bool {
     matches!(expr, Expr::GlobalGet(0)) || global_name(expr) == Some("globalThis")
 }
 
-/// The name of a global binding that `expr` reads, a property of the global object in HIR.
+/// The name of a global binding that `expr` reads: a named property of the global object, which
+/// HIR reads from `GlobalGet(0)` for a bare name and from `globalThis` otherwise.
 pub(crate) fn global_name(expr: &Expr) -> Option<&str> {
     match expr {
         Expr::PropertyGet {
             object, property, ..
-        } if matches!(object.as_ref(), Expr::GlobalGet(0)) => Some(property),
+        } if global_receiver(object) => Some(property),
         _ => None,
+    }
+}
+
+/// The class that `instanceof` tests: a global binding by its name, or HIR's name of the class
+/// and the expression that holds its value.
+pub(crate) fn instance_class<'h>(
+    ty: &'h str,
+    binding: Option<&'h Expr>,
+) -> (&'h str, Option<&'h Expr>) {
+    match binding.map(|binding| (binding, global_name(binding))) {
+        Some((_, Some(name))) => (name, None),
+        Some((binding, None)) => (ty, Some(binding)),
+        None => (ty, None),
     }
 }
 
@@ -192,6 +217,10 @@ pub(crate) enum RuntimeCall<'a> {
         index: &'a Expr,
     },
     ExitCode(&'a [Expr]),
+    /// A call of an intrinsic that the runtime module declares as an ambient function.
+    Intrinsic(perry_mir::Intrinsic, &'a [Expr]),
+    /// `instanceOf(value, "Class")` of the runtime module, which the solver folds.
+    Is(&'a str),
 }
 
 pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<RuntimeCall<'a>> {
@@ -201,6 +230,14 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
     };
     if let Some(op) = LiteralOp::of(name) {
         return Some(RuntimeCall::Literal(op, args));
+    }
+    if let Some(op) = crate::modules::runtime_intrinsic(name) {
+        return Some(RuntimeCall::Intrinsic(op, args));
+    }
+    if let (Some("instanceOf"), [_, Expr::String(class)]) =
+        (crate::modules::runtime_native(name), args)
+    {
+        return Some(RuntimeCall::Is(class));
     }
     Some(match (name.as_str(), args) {
         ("js_iterator_delegate_kind", [iter, kind]) => {

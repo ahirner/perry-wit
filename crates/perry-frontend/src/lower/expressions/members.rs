@@ -124,9 +124,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let constructor = self.class_object(ctx, reflective)?;
                 let key = self.string(ctx, property);
                 let previous = self.dynamic_property(ctx, constructor, key, None)?;
-                let number = self.arithmetic(ctx, previous)?;
-                let (old, next) = self.numeric_update(ctx, number, op)?;
-                let boxed = self.box_json(ctx, next);
+                let (old, next) = self.numeric_update(ctx, previous, op)?;
+                let boxed = self.box_json(ctx, next)?;
                 self.dynamic_property(ctx, constructor, key, Some(boxed))?;
                 return Ok(if prefix { next } else { old });
             }
@@ -137,9 +136,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         if kind(ctx, object)? == Kind::Json {
             let key = self.string(ctx, property);
             let previous = self.dynamic_property(ctx, object, key, None)?;
-            let number = self.arithmetic(ctx, previous)?;
-            let (old, next) = self.numeric_update(ctx, number, op)?;
-            let boxed = self.box_json(ctx, next);
+            let (old, next) = self.numeric_update(ctx, previous, op)?;
+            let boxed = self.box_json(ctx, next)?;
             self.dynamic_property(ctx, object, key, Some(boxed))?;
             return Ok(if prefix { next } else { old });
         }
@@ -177,9 +175,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         let (old, next) = if dynamic || kind(ctx, receiver)? == Kind::Json {
             let key = self.dynamic_operand(ctx, index)?;
             let previous = self.dynamic_property(ctx, receiver, key, None)?;
-            let number = self.arithmetic(ctx, previous)?;
-            let (old, next) = self.numeric_update(ctx, number, op)?;
-            let boxed = self.box_json(ctx, next);
+            let (old, next) = self.numeric_update(ctx, previous, op)?;
+            let boxed = self.box_json(ctx, next)?;
             self.dynamic_property(ctx, receiver, key, Some(boxed))?;
             (old, next)
         } else if kind(ctx, receiver)? == Kind::Array
@@ -187,8 +184,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         {
             let key = self.coerced_operand(ctx, index, k_ty)?;
             let previous = self.kv_get(ctx, receiver, key, k_ty, v_ty)?;
-            let number = self.arithmetic(ctx, previous)?;
-            let (old, next) = self.numeric_update(ctx, number, op)?;
+            let (old, next) = self.numeric_update(ctx, previous, op)?;
             let value = self.fit(ctx, next, v_ty)?;
             self.kv_set(ctx, receiver, key, value)?;
             (old, next)
@@ -197,16 +193,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             let index = self.index(ctx, index)?;
             let op_get = ArrayGetOp::new(ctx, receiver, index).to_diag(ctx)?;
             let previous = self.emit_value(op_get, ctx);
-            let number = self.arithmetic(ctx, previous)?;
-            let (old, next) = self.numeric_update(ctx, number, op)?;
+            let (old, next) = self.numeric_update(ctx, previous, op)?;
             let value = self.fit(ctx, next, element)?;
             self.emit(ArraySetOp::new(ctx, receiver, index, value), ctx);
             (old, next)
         } else if kind(ctx, receiver)? == Kind::Bytes {
             let index = self.number_operand(ctx, index)?;
             let previous = self.intrinsic(ctx, Intrinsic::BytesGet, vec![receiver, index]);
-            let number = self.arithmetic(ctx, previous)?;
-            let (old, next) = self.numeric_update(ctx, number, op)?;
+            let (old, next) = self.numeric_update(ctx, previous, op)?;
             self.intrinsic_void(ctx, Intrinsic::BytesSet, vec![receiver, index, next]);
             (old, next)
         } else if kind(ctx, receiver)? == Kind::Record
@@ -214,8 +208,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         {
             let field = Member::field(ctx, receiver, &name, None)?;
             let previous = field.read(self, ctx)?;
-            let number = self.arithmetic(ctx, previous)?;
-            let (old, next) = self.numeric_update(ctx, number, op)?;
+            let (old, next) = self.numeric_update(ctx, previous, op)?;
             field.write(self, ctx, Assigned::Value(next))?;
             (old, next)
         } else {
@@ -279,11 +272,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         key: Value,
         assigned: Option<Value>,
     ) -> Result<Value> {
-        let object = self.box_json(ctx, object);
+        let object = self.box_json(ctx, object)?;
         // ToPropertyKey: a dynamic object key converts with its `toString`.
         let key = self.primitive_operand(ctx, key, "string")?;
-        let key = self.box_json(ctx, key);
-        let assigned = assigned.map(|v| self.box_json(ctx, v));
+        let key = self.box_json(ctx, key)?;
+        let assigned = assigned.map(|v| self.box_json(ctx, v)).transpose()?;
         let mut operands = vec![object, key];
         operands.extend(assigned);
         let access = if assigned.is_some() {
@@ -323,7 +316,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             JsonType::get(ctx).into(),
             present,
             |b, ctx| {
-                let args = b.packed_values(ctx, assigned.as_slice());
+                let args = b.packed_values(ctx, assigned.as_slice())?;
                 let result = b.dispatch_packed(ctx, accessor, Some(object), args, false)?;
                 Ok(assigned.unwrap_or(result))
             },

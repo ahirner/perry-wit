@@ -133,10 +133,7 @@ impl FunctionLowering<'_, '_> {
             let value = self.mapped_value(ctx, mir)?;
             if !unwrap.proven_present(ctx) {
                 let absent = self.is_absent(ctx, value, mir.get_type(ctx))?;
-                match unwrap.message(ctx) {
-                    Some(message) => self.throw_message_if(ctx, absent, &message),
-                    None => self.throw_if(ctx, absent, ErrorKind::TypeError),
-                }
+                self.throw_if(ctx, absent, ErrorKind::TypeError);
             }
             self.define_value(ctx, op, value);
             return Ok(true);

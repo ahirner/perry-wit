@@ -235,7 +235,9 @@ impl<'s> Guards<'s> {
             return None;
         };
         self.tags(&Path::local(*local), Discriminant::TypeOf)
-            .find(|&(tag, equal)| equal && matches!(tag, "string" | "number" | "boolean"))
+            .find(|&(tag, equal)| {
+                equal && matches!(tag, "string" | "number" | "boolean" | "bigint")
+            })
             .map(|(tag, _)| tag)
     }
 

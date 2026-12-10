@@ -26,8 +26,10 @@ pub fn optimization_statistics(
 }
 
 /// Well-founded lexicographical ranking tuple proving termination of the `cleanup` fixed-point loop.
+/// Calls come first: inlining a leaf removes its call and adds none.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 struct IrPotential {
+    calls: usize,
     allocs: usize,
     locals: usize,
     blocks: usize,
@@ -75,6 +77,7 @@ impl IrPotential {
                     .count();
             }
             for (_, op) in crate::block_operations(ctx, &f) {
+                p.calls += usize::from(Operation::get_op::<crate::CallOp>(op, ctx).is_some());
                 p.total_ops += 1;
                 p.operands += op.deref(ctx).get_num_operands();
                 p.cast_depth += op
@@ -138,11 +141,7 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
         "specialize-numeric-domains",
         crate::facts::specialize,
     ));
-    preparation.add_pass(FnPass("inline-leaves", |root, ctx, _| {
-        let mut result = PassResult::default();
-        result.ir_changed = crate::aggregates::inline_leaves(root, ctx);
-        Ok(result)
-    }));
+    preparation.add_pass(FnPass("inline-leaves", inline_leaves));
     preparation.add_pass(FnPass("promote-arguments", |root, ctx, analyses| {
         let effects = analyses.get_analysis::<crate::facts::ProgramFacts>(root, ctx)?;
         let mut result = PassResult::default();
@@ -174,6 +173,9 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
         crate::counted_loops::Fold,
     ));
     cleanup.add_pass(SimplifyCFGPass);
+    // Folding removes the calls and throws of branches a specialized argument rules out, and
+    // shrinks inlined copies, which leaves more functions to inline.
+    cleanup.add_pass(FnPass("inline-folded-leaves", inline_leaves));
     let mut rounds = run_to_fixpoint(&mut cleanup, root, ctx, &mut analyses)?;
 
     let mut bounds = Passes::default();
@@ -233,6 +235,16 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     verify_operation(root, ctx)?;
     crate::facts::verify_lossless_operations(root, ctx)?;
     Ok(analyses)
+}
+
+fn inline_leaves(
+    root: Ptr<Operation>,
+    ctx: &mut Context,
+    _: &mut AnalysisManager,
+) -> Result<PassResult> {
+    let mut result = PassResult::default();
+    result.ir_changed = crate::aggregates::inline_leaves(root, ctx);
+    Ok(result)
 }
 
 /// Adapt Perry-specific transformations to the shared verifier and analysis invalidation.

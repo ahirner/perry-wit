@@ -54,11 +54,6 @@ runtime_functions! {
     IteratorValue = "iteratorValue" / 1,
     /// `closeIterator(state, abrupt)`, close a dynamic iterator on early loop exit.
     CloseIterator = "closeIterator" / 2,
-    /// `arrayIterLength(source)`, accessor-aware length for `%ArrayIterator%.prototype.next`.
-    ArrayIterLength = "arrayIterLength" / 1,
-    /// `arrayIterValue(source, encoded)`, accessor-aware step result for
-    /// `%ArrayIterator%.prototype.next`.
-    ArrayIterValue = "arrayIterValue" / 2,
     /// `toStringTag(value)`, accessor-aware `Symbol.toStringTag` read for
     /// `Object.prototype.toString`.
     ToStringTag = "toStringTag" / 1,
@@ -70,52 +65,10 @@ runtime_functions! {
     /// built-in prototypes' configurable data properties, which `members` lists. The initializer
     /// calls it, not guest code.
     Overrides = "overrides" / 1,
-    /// `arrayFrom(receiver, items, map, self)`, Array.from.
-    ArrayFrom = "arrayFrom" / 5,
-    /// `arrayOf(receiver, items)`, Array.of with its arguments in an array.
-    ArrayOf = "arrayOf" / 3,
-    /// `typedArrayFrom(receiver, source, map, self)`, %TypedArray%.from.
-    TypedArrayFrom = "typedArrayFrom" / 5,
-    /// `typedArrayOf(receiver, items)`, %TypedArray%.of with its arguments in an array.
-    TypedArrayOf = "typedArrayOf" / 3,
-    /// `is(a, b)`, Object.is.
-    Is = "is" / 2,
-    /// `keys(object)`, Object.keys.
-    Keys = "keys" / 1,
-    /// `entries(object)`, Object.entries.
-    Entries = "entries" / 1,
-    /// `values(object)`, Object.values.
-    Values = "values" / 1,
     /// `fromEntries(entries)`, Object.fromEntries.
     FromEntries = "fromEntries" / 1,
     /// `groupBy(items, callback)`, Object.groupBy.
     GroupBy = "groupBy" / 2,
-    /// `parseFloat(text)`, Number.parseFloat.
-    ParseFloat = "parseFloat" / 1,
-    /// `parseInt(text, radix)`, Number.parseInt.
-    ParseInt = "parseInt" / 2,
-    /// `fromCodePoint(points)`, String.fromCodePoint with its arguments in an array.
-    FromCodePoint = "fromCodePoint" / 1,
-    /// `captureStackTrace(target)`, Error.captureStackTrace.
-    CaptureStackTrace = "captureStackTrace" / 1,
-    /// `concat(receiver, values)`, String.prototype.concat with its arguments in an array.
-    Concat = "concat" / 2,
-    /// `localeCompare(receiver, that)`, String.prototype.localeCompare.
-    LocaleCompare = "localeCompare" / 2,
-    /// `normalize(receiver, form)`, String.prototype.normalize.
-    Normalize = "normalize" / 2,
-    /// `split(receiver, separator, limit)`, String.prototype.split.
-    Split = "split" / 3,
-    /// `replace(receiver, pattern, replacement)`, String.prototype.replace.
-    Replace = "replace" / 3,
-    /// `replaceAll(receiver, pattern, replacement)`, String.prototype.replaceAll.
-    ReplaceAll = "replaceAll" / 3,
-    /// `match(receiver)`, String.prototype.match.
-    Match = "match" / 1,
-    /// `search(receiver)`, String.prototype.search.
-    Search = "search" / 1,
-    /// `stringToString(receiver)`, String.prototype.toString.
-    StringToString = "stringToString" / 1,
     /// `heritage(parent, constructor)`, the prototype that a class whose `extends` clause gives
     /// `parent` inherits, after ClassDefinitionEvaluation's checks.
     Heritage = "heritage" / 2,
@@ -166,9 +119,16 @@ impl<T: Copy> Runtimes<T> {
 }
 
 impl<'h> Solver<'h, '_> {
+    /// Whether `caller` runs with native operations in place of runtime calls: a function of the
+    /// runtime module other than a built-in member, which runs as source code does.
+    fn runs_natively(&self, caller: InstanceId) -> bool {
+        let instance = &self.instances[caller];
+        self.index.in_runtime(instance.template) && instance.invocation != Invocation::Builtin
+    }
+
     /// Instantiate one `runtime.ts` function with dynamic arguments, parented to `caller`.
     pub(super) fn demand_runtime(&mut self, caller: InstanceId, function: Runtime) -> Result<()> {
-        if self.reads_enumerable_keys(caller) {
+        if self.runs_natively(caller) {
             return Ok(());
         }
         let bit = function.bit();
@@ -190,16 +150,18 @@ impl<'h> Solver<'h, '_> {
         Ok(())
     }
 
-    fn instantiate_runtime(&mut self, function: Runtime, caller: Option<InstanceId>) -> Result<()> {
-        let (name, arity) = function.signature();
+    /// The template of the `runtime.ts` function `name`.
+    pub(super) fn runtime_template(&self, name: &str) -> Result<TemplateId> {
         let binding = crate::modules::runtime_function(name);
-        let template = self
-            .index
-            .views
-            .iter_enumerated()
+        (self.index.views.iter_enumerated())
             .find(|(_, view)| view.kind == TemplateKind::Function && view.name == binding)
             .map(|(id, _)| id)
-            .ok_or_else(|| Diagnostic::internal(format!("runtime.ts has no {name}")))?;
+            .ok_or_else(|| Diagnostic::internal(format!("runtime.ts has no {name}")))
+    }
+
+    fn instantiate_runtime(&mut self, function: Runtime, caller: Option<InstanceId>) -> Result<()> {
+        let (name, arity) = function.signature();
+        let template = self.runtime_template(name)?;
         let args = vec![Ty::DYNAMIC; arity];
         let instance = self.request_instance(InstanceReq::new(template, &args, caller))?;
         let slot = (self.runtime.0)
@@ -215,7 +177,7 @@ impl<'h> Solver<'h, '_> {
         caller: InstanceId,
         function: Runtime,
     ) -> Result<()> {
-        if self.reads_enumerable_keys(caller) {
+        if self.runs_natively(caller) {
             return Ok(());
         }
         self.subscriptions.read(caller, Fact::GuestHooks);
@@ -227,7 +189,7 @@ impl<'h> Solver<'h, '_> {
 
     /// Demand the dynamic iterator helpers for `caller` once guest hooks are reachable.
     pub(super) fn demand_iter_runtime(&mut self, caller: InstanceId) -> Result<()> {
-        if self.reads_enumerable_keys(caller) {
+        if self.runs_natively(caller) {
             return Ok(());
         }
         self.subscriptions.read(caller, Fact::GuestHooks);
@@ -332,6 +294,31 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
+    /// The intrinsic `op` that `runtime.ts` calls as an ambient function with `args`, analyzed
+    /// as the built-in call it implements: its JSON operands are dynamic, its reflective reads
+    /// observed, and the `runtime.ts` function that runs it where guest hooks are reachable is
+    /// demanded.
+    pub(super) fn eval_bridged_intrinsic(
+        &mut self,
+        s: &mut EvalState<'h>,
+        op: perry_mir::Intrinsic,
+        args: &'h [Expr],
+        arg_tys: &[Ty],
+    ) -> Result<Ty> {
+        let mut operands = Vec::new();
+        for (index, (arg, &ty)) in args.iter().zip(arg_tys).enumerate() {
+            if op.takes_json(index) {
+                self.record_coercion(s.inst, arg, ty, Ty::DYNAMIC);
+                operands.push((arg, ty));
+            }
+        }
+        self.observe_reflectively(s.inst, op, Some(&operands))?;
+        if let Some(function) = Runtime::for_intrinsic(op) {
+            self.demand_guest_runtime(s.inst, function)?;
+        }
+        Ok(builtins::intrinsic_result(self.ctx, self.types, op))
+    }
+
     /// Records that code in `reader` converts a value of type `ty` with ToPrimitive, which calls
     /// an object's conversion methods: they become reachable from dynamic code, and `reader`
     /// calls `toPrimitive` of `runtime.ts` once guest hooks are reachable.
@@ -341,6 +328,65 @@ impl<'h> Solver<'h, '_> {
         }
         self.make_dynamic(ty);
         self.demand_guest_runtime(reader, Runtime::ToPrimitive)
+    }
+
+    /// ToPrimitive of `operands`, the operand types of the operator `expr`, with `hint`
+    /// ("default" or "number"): their types after it. The site records the conversion of each
+    /// built-in object for lowering, and another operand converts as
+    /// [Self::convert_to_primitive] records.
+    pub(super) fn convert_operands<const N: usize>(
+        &mut self,
+        reader: InstanceId,
+        expr: &Expr,
+        mut operands: [Ty; N],
+        hint: &str,
+    ) -> Result<[Ty; N]> {
+        let mut conversions = [None; 2];
+        for (operand, conversion) in operands.iter_mut().zip(&mut conversions) {
+            if let Some(target) = self.primitive_member(reader, *operand, hint)? {
+                *operand = self.read_loc(self.instances[target].return_loc, reader);
+                *conversion = Some(target);
+            } else {
+                self.convert_to_primitive(reader, *operand)?;
+            }
+        }
+        if conversions.iter().any(Option::is_some) {
+            self.record_site(reader, expr, SiteResolution::Primitive(conversions));
+        } else {
+            self.clear_site(reader, expr);
+        }
+        Ok(operands)
+    }
+
+    /// The instance that converts a built-in object of type `ty` with ToPrimitive and `hint`:
+    /// the `valueOf` of its prototype where it has one and the hint is not "string", else its
+    /// `toString`, which frozen intrinsics keep. `Date.prototype[Symbol.toPrimitive]` takes
+    /// `toString` for the default hint too; Temporal's `valueOf` throws. An error keeps its
+    /// native display.
+    pub(super) fn primitive_member(
+        &mut self,
+        reader: InstanceId,
+        ty: Ty,
+        hint: &str,
+    ) -> Result<Option<InstanceId>> {
+        if !self.may_invoke_to_primitive(ty) || self.native_error(ty) {
+            return Ok(None);
+        }
+        let date = self.types.instance_test(self.ctx, ty, "Date") == Some(true);
+        let keys: &[&str] = match hint {
+            "number" => &["valueOf", "toString"],
+            "default" if !date => &["valueOf", "toString"],
+            _ => &["toString"],
+        };
+        for &key in keys {
+            if let Some(template) = self.member_function(ty, BuiltinKey::Name(key), &[])? {
+                let receiver = Receiver::Object(self.types.widened(ty));
+                let request =
+                    InstanceReq::new(template, &[], Some(reader)).receiver(Some(receiver));
+                return self.request_instance(request).map(Some);
+            }
+        }
+        Ok(None)
     }
 
     /// Whether built-in `method` can coerce its arguments through `number_operand`, `number_or`,

@@ -83,8 +83,10 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Option<Ty>> {
         if let Expr::JsonStringify(value) | Expr::JsonStringifyFull(value, ..) = expr {
             // The serializer reads the value as a dynamic one: a function in it can be a getter
-            // or a `toJSON` method, which the runtime module calls.
-            let value_ty = self.eval_coerced(s, value, Ty::DYNAMIC)?;
+            // or a `toJSON` method, which the runtime module calls. A replacer function is given
+            // the value's objects themselves and may write into them.
+            let value_ty = self.eval_expr(s, value)?;
+            self.read_dynamic(s.inst, value, value_ty);
             // The text is undefined for undefined, a function or a symbol, which a dynamic or
             // absent value, a `toJSON` method or a replacer can give.
             let mut silent = self.types.has_func(value_ty)
@@ -97,12 +99,19 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_expr(s, space)?;
                 if !matches!(replacer.as_ref(), Expr::Null | Expr::Undefined) {
                     // The runtime module applies the replacer, a dynamic value to it. A replacer
-                    // list names the properties the serializer reads, inherited getters too.
+                    // list names the properties the serializer reads, inherited getters too; a
+                    // function expression, which boxing leaves dynamic, is no list.
                     let list = self.eval_coerced(s, replacer, Ty::DYNAMIC)?;
-                    if !self.types.has_func(list) {
+                    let function =
+                        matches!(replacer.as_ref(), Expr::Closure { .. } | Expr::FuncRef(_));
+                    let callable = function || self.types.has_func(list);
+                    if callable || list == Ty::DYNAMIC {
+                        self.constrain_array_element(value_ty, Ty::DYNAMIC);
+                    }
+                    if !callable {
                         let names = builtins::iterated_element(self.ctx, self.types, list)
                             .unwrap_or(Ty::DYNAMIC);
-                        self.read_key(s.inst, replacer, names);
+                        self.read_listed_keys(s.inst, names);
                     }
                     self.demand_runtime(s.inst, Runtime::Stringify)?;
                     silent = true;
@@ -391,9 +400,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             view.accepted_inputs(arg_tys)
         };
         let type_args = self.eval_type_args(s.inst, type_args);
+        let variable = source.is_some_and(|c| c.args.plain().is_none());
+        // An argument a source call omits is undefined.
+        let mut padded = call_args.to_vec();
+        if source.is_some() && !variable && !is_promise_handle {
+            padded.resize(padded.len().max(view.fixed_params()), Ty::VOID);
+        }
         let target = self.request_instance(
-            InstanceReq::new(identity.template, call_args, Some(s.inst))
-                .variable_arity(source.is_some_and(|c| c.args.plain().is_none()))
+            InstanceReq::new(identity.template, &padded, Some(s.inst))
+                .given(call_args.len())
+                .variable_arity(variable)
                 .receiver(recv)
                 .owner(identity.capture_owner)
                 .type_args(&type_args)

@@ -246,8 +246,9 @@ pub(crate) extern "C" fn std_json_link_prototype(object: Json, parent: Json) {
 }
 
 /// The object of a `super(...)` call to `parent`: a built-in constructor makes it as for
-/// `new.target`, with the receiver's prototype `prototype`, and another parent's object stays as
-/// that parent returned it.
+/// `new.target`, with the receiver's prototype `prototype`, which an object without property
+/// storage, such as a Date, cannot take. Another parent's object stays as that parent returned
+/// it.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_super_result(
     instance: Json,
@@ -256,8 +257,11 @@ pub(crate) extern "C" fn std_json_super_result(
 ) -> Json {
     // SAFETY: a `FUNCTION` node has a kind word.
     if tag(parent) == FUNCTION
-        && unsafe { word(parent, function::CONSTRUCTIBLE) } == function::BUILTIN_CONSTRUCTOR
+        && unsafe { word(parent, function::CONSTRUCTIBLE) } >= function::BUILTIN_CONSTRUCTOR
     {
+        if storage(instance).is_null() {
+            perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::FixedValue));
+        }
         std_json_link_prototype(instance, prototype);
     }
     instance
@@ -356,9 +360,11 @@ pub(crate) unsafe extern "C" fn std_json_install_builtin(
             }
             global
         }
+        // A global function that is no class, such as `parseInt`.
+        (None, Some(_)) => global,
         (Some(proto), None) if prototype_home.is_none() => object_member(proto, b"constructor"),
         (Some(proto), None) => proto,
-        (None, _) => object_member(global, home),
+        (None, None) => object_member(global, home),
     };
     std_json_define(object, name, value, null_mut(), flags);
 }

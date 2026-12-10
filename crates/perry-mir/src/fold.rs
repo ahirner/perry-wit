@@ -1,9 +1,11 @@
 //! Optional-value and exact-conversion canonicalization.
 use crate::{
     attrs::CompareKind,
+    collections::{ConcatOp, StringConstOp},
     exceptions::CaughtOp,
     optional::{IsUndefinedOp, OmittedOp, ToNumberOp, ToStringOp, UndefinedOp, UnwrapOp, WrapOp},
     scalar::{CompareOp, NumericCastOp},
+    types::StringType,
 };
 use pliron::{
     basic_block::BasicBlock,
@@ -164,6 +166,30 @@ fn replacement(ctx: &Context, op: Ptr<Operation>) -> Option<Replacement> {
             .then(|| wrapped(ctx, operation.get_operand(0)))
             .flatten()
             .map(Replacement::Value);
+    }
+    if Operation::get_op::<ConcatOp>(op, ctx).is_some()
+        && operation
+            .get_result(0)
+            .get_type(ctx)
+            .deref(ctx)
+            .is::<StringType>()
+    {
+        // A string keeps no identity, so joining the empty string to another is that string.
+        let empty = |value: &Value| {
+            value
+                .defining_op()
+                .and_then(|def| Operation::get_op::<StringConstOp>(def, ctx))
+                .and_then(|constant| constant.get_attr_perry_string_value(ctx))
+                .is_some_and(|text| {
+                    let text: &str = text.as_ref();
+                    text.is_empty()
+                })
+        };
+        let mut kept = operation.operands().filter(|value| !empty(value));
+        return match (kept.next(), kept.next()) {
+            (Some(single), None) => Some(Replacement::Value(single)),
+            _ => None,
+        };
     }
     if let Some(compare) = Operation::get_op::<CompareOp>(op, ctx) {
         let lhs = converted_integer(ctx, operation.get_operand(0))?;

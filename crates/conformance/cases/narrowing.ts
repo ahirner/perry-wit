@@ -389,3 +389,13 @@ function captures(options?: boolean | CaptureOptions | null): boolean {
 }
 console.log("typeof-optional-chain", captures(true), captures({ capture: true }), captures(null),
   captures(), captures({}));
+// An omitted argument is undefined; an `any` parameter a write of another type reaches holds
+// dynamic values, and `arguments.length` counts the arguments as given.
+function fallback(value: any, preferred?: any) {
+  if (!preferred) { preferred = value; }
+  return preferred;
+}
+function replaced(value: any, slot: any) { slot = value; return slot; }
+function given<A, B>(first: A, second?: B): number { return arguments.length + (second === undefined ? 10 : 20); }
+console.log("omitted-arguments", fallback(JSON.parse("1")), fallback(2, undefined), fallback(3, 4),
+  replaced(JSON.parse("\"text\""), 2), replaced(5, undefined), given("x"), given("x", undefined), given("x", 1));

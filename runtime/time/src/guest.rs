@@ -177,6 +177,21 @@ guest_entries! {
     time_date_iso(value: f64, output: u32, capacity: u32) => transform([], output, capacity, |[], output| {
         Instant::from_epoch_milliseconds(value)?.format_milliseconds(output)
     });
+    time_date_text(
+        value: f64,
+        form: u32,
+        names: u32,
+        names_length: u32,
+        zone: u32,
+        zone_length: u32,
+        output: u32,
+        capacity: u32,
+    ) => transform(
+        [(names, names_length), (zone, zone_length)],
+        output,
+        capacity,
+        |texts, output| crate::date_text(value, form, texts, output),
+    );
     time_instant_parse(input: u32, length: u32, output: u32) => store(
         [(input, length)],
         output,

@@ -833,6 +833,28 @@ impl TypeTable {
             {
                 *slot = actual;
             }
+            (TyKind::Union(members), _) => {
+                // TypeScript infers the one type parameter of a union pattern from the
+                // alternatives its other members leave, as `T` from `number` in `T | undefined`.
+                let members = self.ty_slice(members);
+                let mut params = members.iter().copied().filter(|&member| {
+                    matches!(self.kind(member), TyKind::TypeVar(name) | TyKind::Named(name)
+                        if type_params(name).is_some())
+                });
+                let (Some(param), None) = (params.next(), params.next()) else {
+                    return;
+                };
+                let alternatives = self.alternatives(&actual);
+                let covered = |alternative: &Ty| members.contains(alternative);
+                let mut rest = alternatives.iter().copied().filter(|a| !covered(a));
+                match (rest.next(), rest.next()) {
+                    (Some(single), None) => self.unify(param, single, type_params, bindings),
+                    (Some(_), Some(_)) if !alternatives.iter().any(covered) => {
+                        self.unify(param, actual, type_params, bindings);
+                    }
+                    _ => {}
+                }
+            }
             (TyKind::Generic { base: left, .. }, TyKind::Generic { base: right, .. })
                 if left != right => {}
             (TyKind::Array(_), TyKind::Array(_))

@@ -8,8 +8,6 @@ use crate::StaticText;
 /// A message of [ROWS].
 #[derive(Clone, Copy)]
 pub enum Message {
-    /// A `%TypedArray%.prototype` method called on another receiver.
-    NotTypedArray,
     /// A `Date.prototype` method called on another receiver.
     NotDate,
     /// A definition at a numeric key that names no typed array element.
@@ -70,8 +68,7 @@ pub enum Message {
 }
 
 /// The text of each [Message], in declaration order.
-const ROWS: [&str; 28] = [
-    "this is not a typed array.",
+const ROWS: [&str; 27] = [
     "this is not a Date object.",
     "Invalid typed array index",
     "Cannot redefine property: ",

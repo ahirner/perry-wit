@@ -7,7 +7,7 @@ use core::ptr::null_mut;
 use perry_rt_sys::static_text;
 use perry_rt_sys::{
     json::{function, keys, kind::*},
-    layout::{array, descriptor, exception::*},
+    layout::{descriptor, exception::*},
     number::Number,
 };
 
@@ -205,70 +205,6 @@ pub(crate) extern "C" fn std_json_date(value: Json) -> *mut u8 {
             null_mut()
         }
     }
-}
-
-/// The byte view behind the receiver of a `%TypedArray%.prototype` method called as a value.
-fn bytes_receiver(value: Json) -> Option<*mut u8> {
-    let bytes =
-        view::native_schema(value, &[descriptor::JSON_BYTES]).map(|_| unsafe { pointer(value, 8) });
-    if bytes.is_none() {
-        perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::NotTypedArray));
-    }
-    bytes
-}
-
-/// Argument `index` of a packed argument list; `None` when absent or `undefined`.
-fn argument(args: &array::Header, index: u32) -> Option<Json> {
-    // SAFETY: a packed argument list holds `len` initialized node words.
-    let words = unsafe { core::slice::from_raw_parts(args.data, args.len as usize) };
-    let value = node(*words.get(index as usize)? as u32);
-    (!matches!(tag(value), UNDEFINED | ABSENT)).then_some(value)
-}
-
-/// `%TypedArray%.prototype.subarray` called as a value: a view of the same class sharing the
-/// receiver's bytes.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_bytes_subarray(receiver: Json, args: &array::Header) -> *mut u8 {
-    let Some(bytes) = bytes_receiver(receiver) else {
-        return null_mut();
-    };
-    let Some(start) = argument(args, 0).map_or(Some(0.0), to_number) else {
-        return null_mut();
-    };
-    let Some(end) = argument(args, 1).map_or(Some(f64::INFINITY), to_number) else {
-        return null_mut();
-    };
-    unsafe { crate::bytes::std_bytes_subarray(bytes, start, end) }
-}
-
-/// `%TypedArray%.prototype.set` called as a value, from a typed array or an array-like object.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_bytes_set(receiver: Json, args: &array::Header) -> Json {
-    let Some(target) = bytes_receiver(receiver) else {
-        return null_mut();
-    };
-    let Some(offset) = argument(args, 1).map_or(Some(0.0), to_number) else {
-        return null_mut();
-    };
-    let source = match argument(args, 0) {
-        Some(source) if view::native_schema(source, &[descriptor::JSON_BYTES]).is_some() => unsafe {
-            pointer(source, 8)
-        },
-        // A primitive source reads through its wrapper object: a string by its characters,
-        // another primitive as empty.
-        Some(source)
-            if tag(source) != NULL
-                && view::native_schema(source, &[descriptor::JSON_BUFFER]).is_none() =>
-        {
-            array_like_bytes(source)
-        }
-        _ => {
-            perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
-            return null_mut();
-        }
-    };
-    crate::bytes::std_bytes_set_from(target, source, offset);
-    null_mut()
 }
 
 #[unsafe(no_mangle)]
@@ -469,8 +405,9 @@ pub(crate) extern "C" fn std_json_set_function_name(func: Json, key: Json, prefi
 
 /// A function object of `kind`: 0 a function that is no constructor, 1 a constructor, 2 a
 /// class whose prototype is `shared`, 3 a generator function, which is no constructor and
-/// whose own properties are `shared` ([properties::std_json_generator_properties]), and
-/// [function::BUILTIN_CONSTRUCTOR].
+/// whose own properties are `shared` ([properties::std_json_generator_properties]),
+/// [function::BUILTIN_CONSTRUCTOR], and from [function::BUILTIN_CALL] on a built-in
+/// constructor with an arm of its own for a call.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_closure(index: u32, env: Json, kind: u32, shared: Json) -> Json {
     let value = new_node(FUNCTION);
@@ -588,8 +525,12 @@ pub(crate) extern "C" fn std_json_function_index(value: Json, construct: bool) -
         perry_rt_sys::raise_static!(TYPE_ERROR, "callee is not a function");
         return 0.0;
     }
-    if !construct && unsafe { word(value, function::CONSTRUCTIBLE) } == 2 {
+    let kind = unsafe { word(value, function::CONSTRUCTIBLE) };
+    if !construct && kind == 2 {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Class constructor requires new");
+    }
+    if !construct && kind >= function::BUILTIN_CALL {
+        return f64::from(kind - function::BUILTIN_CALL);
     }
     f64::from(unsafe { word(value, function::INDEX) })
 }
@@ -718,6 +659,15 @@ pub(crate) extern "C" fn std_json_is_integer(value: Json) -> bool {
         let n = n.as_f64();
         n.is_finite() && libm::trunc(n) == n
     })
+}
+
+/// The BigInt that `value`, which a `typeof` guard proves to be one, holds.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_bigint(value: Json) -> *const crate::integers::Integer {
+    let Some(integer) = bigint(value) else {
+        panic!("a value of typeof bigint holds a BigInt");
+    };
+    integer
 }
 
 #[unsafe(no_mangle)]

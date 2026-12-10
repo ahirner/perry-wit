@@ -101,6 +101,34 @@ async fn inference_engine_specializes_generics_classes_cells_and_fixed_points() 
     let cases: &[(&str, &str, &str)] = &[
         ("late_write_through_array_copy_chain", &copies, "1 5 8\n"),
         (
+            "empty_array_aliases_take_the_writers_element_type",
+            r#"
+function append<T>(items: T[], value: T) { items.push(value); }
+function make(): number[] { const empty = []; return empty; }
+const a = [], b = make();
+a.length = 1; b["length"] = 1;
+append(a, "x"); append(b, 2);
+console.log(JSON.stringify(a), String(b), a[1].length, b[1] + 1);
+const mixed = []; mixed.push({ n: 1 });
+const replacer = (k: string, v: any) => { if (k === "") v.push("extra"); return v; };
+console.log(JSON.stringify(mixed, replacer), mixed.length);
+"#,
+            "[null,\"x\"] ,2 1 3\n[{\"n\":1},\"extra\"] 2\n",
+        ),
+        (
+            "a_diverging_argument_preserves_the_evaluated_prefix",
+            r#"
+function mark(s: string) { console.log(s); return 0; }
+function fail(): number { throw new RangeError("failed"); }
+function view() { mark("receiver"); return new DataView(new ArrayBuffer(8)); }
+function keep<T>(x: T, ignored: number) { return x; }
+try { view().setUint32(mark("offset"), fail(), mark("late")); } catch (e) { console.log(e.message); }
+try { keep(fail(), mark("late")); } catch (e) { console.log(e.name); }
+try { Object.keys(fail()); } catch (e) { console.log(e.message); }
+"#,
+            "receiver\noffset\nfailed\nRangeError\nfailed\n",
+        ),
+        (
             "static_generic_and_implicit_classes",
             r#"
 class Util {
@@ -341,8 +369,12 @@ const list = { get length() { reads++; throw new RangeError("length"); } };
 let name = "";
 try { Reflect.apply(target, null, list); } catch (e) { name = (e as Error).name; }
 console.log(name, reads);
+const visit = function(this: { offset: number }, value: number) { return this.offset + value; };
+Object.defineProperty(visit, "call", { value() { throw new Error("own call"); } });
+const holder = { get visit() { reads++; return visit; } };
+console.log(Reflect.apply(holder.visit, { offset: 10 }, [4]), reads);
 "#,
-            "TypeError 0\n",
+            "TypeError 0\n14 1\n",
         ),
         ("deep_call_chain_300", chain.as_str(), "301\n"),
         ("async_dispatch", &dispatch, "600\n"),

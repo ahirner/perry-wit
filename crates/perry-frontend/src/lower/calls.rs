@@ -34,10 +34,10 @@ impl CallTarget {
         let (signature, callee) = function.bind(b, ctx, value)?;
         if matches!(function, FunctionTarget::Boxed(_)) {
             let callee = callee.ok_or_else(|| internal!("missing dynamic callee"))?;
-            let callee = b.box_json(ctx, callee);
+            let callee = b.box_json(ctx, callee)?;
             let packed = match args {
                 CallArguments::Expressions(args) => b.pack_arguments(ctx, args)?,
-                CallArguments::Values(values) => b.packed_values(ctx, values),
+                CallArguments::Values(values) => b.packed_values(ctx, values)?,
             };
             return b
                 .dispatch_packed(ctx, callee, receiver, packed, false)
@@ -83,9 +83,11 @@ impl FunctionTarget {
 }
 
 impl<'s> FunctionBuilder<'s, '_> {
-    pub(super) fn packed_values(&mut self, ctx: &mut Context, args: &[Value]) -> Value {
-        let items = args.iter().map(|&arg| self.box_json(ctx, arg)).collect();
-        self.emit_value(ArrayNewOp::new(ctx, JsonType::get(ctx).into(), items), ctx)
+    pub(super) fn packed_values(&mut self, ctx: &mut Context, args: &[Value]) -> Result<Value> {
+        let items = (args.iter())
+            .map(|&arg| self.box_json(ctx, arg))
+            .collect::<Result<_>>()?;
+        Ok(self.emit_value(ArrayNewOp::new(ctx, JsonType::get(ctx).into(), items), ctx))
     }
 
     pub(super) fn dispatch_packed(
@@ -109,7 +111,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         // `new` creates the receiver; a super call constructs one already begun.
         let creates = construct && receiver.is_none();
         let receiver = match receiver {
-            Some(value) => self.box_json(ctx, value),
+            Some(value) => self.box_json(ctx, value)?,
             None if construct => {
                 self.intrinsic(ctx, Intrinsic::JsonConstructReceiver, vec![callee])
             }
@@ -172,7 +174,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let packed = self.emit_value(ArrayNewOp::new(ctx, element, vec![]), ctx);
         self.for_each_spread_arg(ctx, args, element, |b, ctx, value| {
-            let value = b.box_json(ctx, value);
+            let value = b.box_json(ctx, value)?;
             b.emit(ArrayPushOp::new(ctx, packed, value), ctx);
             Ok(())
         })?;
@@ -275,6 +277,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                     param.base
                 } else {
                     param.binding
+                };
+                let value = if param.is_undefined {
+                    self.absent_literal(ctx, false, Some(value.get_type(ctx)))?
+                } else {
+                    value
                 };
                 return self.bind_parameter(ctx, source, Some(value), binding, param.is_never);
             }
@@ -444,7 +451,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         object: Value,
         args: &[Value],
     ) -> Result<Value> {
-        let packed = self.packed_values(ctx, args);
+        let packed = self.packed_values(ctx, args)?;
         let result = self.dispatch_packed(ctx, method, Some(object), packed, false)?;
         self.intrinsic_void(ctx, Intrinsic::JsonCheckObject, vec![result]);
         Ok(result)
@@ -542,6 +549,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.intrinsic_void(ctx, Intrinsic::ExitCodeSet, vec![code]);
                     Ok(None)
                 }
+                RuntimeCall::Intrinsic(op, args) => self.bridged_intrinsic(ctx, op, args),
+                RuntimeCall::Is(..) => bail_internal!("`instanceOf` outside a folded site"),
             };
         }
         if let Expr::PropertyGet {
@@ -788,7 +797,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             Unsupported(id) => Err(Diagnostic::unsupported(
                 self.shapes.types.source.name_str(id).to_owned(),
             )),
-            Temporal(factory) => self.temporal_factory(ctx, factory, args),
         }
     }
 

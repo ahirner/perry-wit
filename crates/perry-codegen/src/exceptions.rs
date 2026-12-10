@@ -204,22 +204,17 @@ impl FunctionLowering<'_, '_> {
         self.block = next;
     }
 
-    /// Throw a `TypeError` with the text `message` if `failed` is non-zero.
-    pub(crate) fn throw_message_if(&mut self, ctx: &mut Context, failed: Value, message: &str) {
-        let raise = self.new_block(ctx, vec![]);
-        let next = self.new_block(ctx, vec![]);
-        self.cond_br(ctx, failed, (raise, vec![]), (next, vec![]));
-        self.in_block(raise, |b| {
-            let kind = b.i32_const(ctx, status_code(ErrorKind::TypeError));
-            let tag = b.i32_const(ctx, TAG_STRING as i32);
-            let text = b.state.data.string(message);
-            let text = b.i64_const(ctx, u64::from(text));
-            let error = b.runtime(ctx, Runtime::ExceptionNew, vec![kind, tag, text]);
-            let status = b.runtime(ctx, Runtime::ExceptionRaise, vec![error]);
-            let (target, args) = b.throw_target(ctx, status);
-            b.br(ctx, target, args);
-        });
-        self.block = next;
+    /// Throw an error of `kind` with the static string at `message`, continuing in a block that
+    /// nothing reaches.
+    pub(crate) fn throw_error(&mut self, ctx: &mut Context, kind: ErrorKind, message: u32) {
+        let kind = self.i32_const(ctx, status_code(kind));
+        let tag = self.i32_const(ctx, TAG_STRING as i32);
+        let message = self.i64_const(ctx, u64::from(message));
+        let exception = self.runtime(ctx, Runtime::ExceptionNew, vec![kind, tag, message]);
+        let status = self.runtime(ctx, Runtime::ExceptionRaise, vec![exception]);
+        let (target, args) = self.throw_target(ctx, status);
+        self.br(ctx, target, args);
+        self.block = self.new_block(ctx, vec![]);
     }
 
     /// Throw with `status` if `failed` is non-zero.

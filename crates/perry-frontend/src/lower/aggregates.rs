@@ -28,9 +28,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         let values = self.dynamic_arguments(ctx, args)?;
         match (op, values.as_slice()) {
             (Key, [key]) => return self.property_key(ctx, *key).map(Some),
-            (Data, [obj, key, value]) => self.define_member(ctx, *obj, *key, *value, None, true),
+            (Data, [obj, key, value]) => {
+                self.define_member(ctx, *obj, *key, *value, None, ENUMERABLE)
+            }
             (Accessor, [obj, key, get, set]) => {
-                if self.shapes.specialization.reads_function_name {
+                if self.shapes.specialization.flags.reads_function_name {
                     let get_prefix = self.i32(ctx, 1);
                     let set_prefix = self.i32(ctx, 2);
                     self.intrinsic_void(
@@ -44,14 +46,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                         vec![*set, *key, set_prefix],
                     );
                 }
-                self.define_member(ctx, *obj, *key, *get, Some(*set), true);
+                self.define_member(ctx, *obj, *key, *get, Some(*set), ENUMERABLE);
             }
             (Spread, [obj, source]) => self.copy_properties(ctx, *obj, *source, &[])?,
             (Prototype, [obj, proto]) => {
                 self.intrinsic(ctx, Intrinsic::JsonSetPrototype, vec![*obj, *proto]);
             }
             (InferName, [key, value]) => {
-                if self.shapes.specialization.reads_function_name {
+                if self.shapes.specialization.flags.reads_function_name {
                     let zero = self.i32(ctx, 0);
                     self.intrinsic_void(
                         ctx,
@@ -65,21 +67,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(None)
     }
 
-    pub(super) fn define_member(
-        &mut self,
-        ctx: &mut Context,
-        object: Value,
-        key: Value,
-        value: Value,
-        setter: Option<Value>,
-        enumerable: bool,
-    ) {
-        let flags = u32::from(enumerable) * perry_mir::property_flags::ENUMERABLE;
-        self.define(ctx, object, key, value, setter, flags);
-    }
-
     /// Define `key` on `object` with the member `flags` of `perry_mir::property_flags`.
-    pub(super) fn define(
+    pub(super) fn define_member(
         &mut self,
         ctx: &mut Context,
         object: Value,
@@ -414,8 +403,8 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let assigned = self.expression(ctx, value)?;
         if self.shapes.specialization.freezes_objects {
-            let (overwrites, removes) = (self.boolean(ctx, true), self.boolean(ctx, false));
-            self.check_mutable(ctx, array, overwrites, removes);
+            let (yes, no) = (self.boolean(ctx, true), self.boolean(ctx, false));
+            self.intrinsic_void(ctx, Intrinsic::CheckMutable, vec![array, yes, no]);
         }
         let number = self.require_number(ctx, assigned)?;
         let length = self.intrinsic(ctx, Intrinsic::ArraySetLength, vec![array, number]);

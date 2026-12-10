@@ -321,6 +321,8 @@ console.log("byte-subclass", pair instanceof Uint8Array, pair instanceof Bytes, 
   console.log("descriptor-errors", show(() => Object.defineProperty({}, "a", { get() { return 1; }, value: 2 } as any)));
   console.log("descriptor-errors", show(() => Object.defineProperties(primitive, {})));
   console.log("descriptor-errors", show(() => Object.defineProperties({}, { a: primitive })));
+  console.log("descriptor-errors", show(() => Object.defineProperty(Object.freeze(JSON.parse('{"a":1}')), "a", { value: 2 })),
+    show(() => Object.defineProperty(Object.defineProperty(JSON.parse("{}"), Symbol.for("k"), { value: 1 }), Symbol.for("k"), { value: 2 })));
 }
 
 // Object.defineProperties takes symbol keys and checks each key's enumerability when it reaches
@@ -458,6 +460,11 @@ console.log("byte-subclass", pair instanceof Uint8Array, pair instanceof Bytes, 
   console.log("dynamic-methods", date.getUTCDay(), date.getUTCHours(), date.toISOString(), date.getTime(),
     date.valueOf(), JSON.stringify(date), bytes.slice(1).join(), bytes.fill(9, 2) === bytes, bytes.join(),
     bytes.length, caught, text.trimStart.length, text.padStart.length);
+  // A built-in constructor's `prototype` is the object its instances inherit from.
+  const typedPrototype: any = Uint8Array.prototype;
+  console.log("builtin-prototypes", typedPrototype === Object.getPrototypeOf(bytes), typedPrototype.constructor === Uint8Array,
+    Object.getPrototypeOf(typedPrototype) === Object.getPrototypeOf(Uint8Array).prototype, RangeError.prototype.name,
+    bytes.toBase64(), typedPrototype.constructor.fromBase64("AQI=").join());
 }
 {
   // A hole reads what the array's prototype chain holds at its index, in every reader.

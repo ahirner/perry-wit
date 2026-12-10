@@ -11,6 +11,7 @@ impl Ty {
             (Ty::DYNAMIC, Some("string")) => Ty::STRING,
             (Ty::DYNAMIC, Some("number")) => Ty::NUMBER,
             (Ty::DYNAMIC, Some("boolean")) => Ty::BOOLEAN,
+            (Ty::DYNAMIC, Some("bigint")) => Ty::BIGINT,
             _ => self,
         }
     }
@@ -48,6 +49,18 @@ impl TypeTable {
         })
     }
 
+    /// Whether `ty` has alternatives, none of them `null`, `undefined` or of unknown `typeof`.
+    pub(crate) fn never_absent(&self, ctx: &Context, ty: Ty) -> bool {
+        let alternatives = self.alternatives(&ty);
+        !alternatives.is_empty()
+            && alternatives.iter().all(|&alternative| {
+                alternative != Ty::NULL
+                    && self
+                        .typeof_tag(ctx, alternative)
+                        .is_some_and(|tag| tag != "undefined")
+            })
+    }
+
     /// The `typeof` tag of one alternative, when its static type decides it. Every built-in
     /// value type, such as `Uint8Array` or `Date`, is an object, except `Error`, which also
     /// carries a caught value of any kind.
@@ -60,6 +73,7 @@ impl TypeTable {
             TyKind::Symbol => "symbol",
             TyKind::ClassConstructor(_) | TyKind::Func(_) => "function",
             TyKind::Void => "undefined",
+            TyKind::Cell { kind, .. } if kind.is_array() => "object",
             TyKind::Null
             | TyKind::Object { .. }
             | TyKind::Array(_)
@@ -93,12 +107,44 @@ impl TypeTable {
         }
     }
 
-    /// `Array.isArray` of a value of `ty`, when every alternative decides it alike.
-    pub(crate) fn is_array_test(&self, ctx: &Context, ty: Ty) -> Option<bool> {
+    /// The alternatives of the union `ty` whose `typeof` tag passes every guard, given as a tag
+    /// and whether the test held, as TypeScript narrows. An alternative whose static type
+    /// leaves its tag open stays.
+    pub(crate) fn typeof_narrowed<'g>(
+        &mut self,
+        ctx: &Context,
+        ty: Ty,
+        guards: impl Iterator<Item = (&'g str, bool)> + Clone,
+    ) -> Ty {
+        let TyKind::Union(span) = self.kind(ty) else {
+            return ty;
+        };
+        let kept: Vec<Ty> = (self.ty_slice(span).iter().copied())
+            .filter(|&member| {
+                self.typeof_tag(ctx, member)
+                    .is_none_or(|tag| guards.clone().all(|(guard, equal)| (tag == guard) == equal))
+            })
+            .collect();
+        self.union(&kept)
+    }
+
+    /// Whether a value of `ty` is an instance of the built-in class `class`, such as `Array`,
+    /// `Date` or `Uint8Array`, when every alternative decides it alike: a value of a built-in
+    /// type is an instance of its own class only, and a primitive, a function or a plain object
+    /// of none. An instance of a source class may extend `class`, which leaves the test open.
+    pub(crate) fn instance_test(&self, ctx: &Context, ty: Ty, class: &str) -> Option<bool> {
+        if !builtin_class(class) {
+            return None;
+        }
         let mut answers = self.alternatives(&ty).iter().map(|&t| match self.kind(t) {
-            TyKind::Array(_) | TyKind::Tuple(_) => Some(true),
-            TyKind::Cell { kind, .. } if kind.is_array() => Some(true),
-            _ => self.typeof_tag(ctx, t).map(|_| false),
+            TyKind::Array(_) | TyKind::Tuple(_) => Some(class == "Array"),
+            TyKind::Cell { kind, .. } if kind.is_array() => Some(class == "Array"),
+            TyKind::Regex(_) => Some(class == "RegExp"),
+            TyKind::ClassInst(_) => None,
+            kind => match kind.nominal() {
+                Some((name, _)) if builtin_class(name.get(ctx)) => Some(name.get(ctx) == class),
+                _ => self.typeof_tag(ctx, t).map(|_| false),
+            },
         });
         let first = answers.next()??;
         answers.all(|answer| answer == Some(first)).then_some(first)
@@ -165,4 +211,11 @@ impl TypeTable {
     pub(crate) fn literal(&mut self, ctx: &Context, value: &str) -> Ty {
         self.intern_kind(TyKind::Literal(shapes::TypeName::new(ctx, value.into())))
     }
+}
+
+/// Whether `name` is a built-in class whose instances have a type of their own.
+fn builtin_class(name: &str) -> bool {
+    matches!(name, "Array" | "Map" | "Set" | "RegExp")
+        || crate::methods::Kind::builtin(name)
+            .is_some_and(|kind| kind != crate::methods::Kind::Exception)
 }

@@ -10,21 +10,6 @@ pub(crate) const URL_STRING_FIELDS: &[&str] = &[
     "port", "origin",
 ];
 
-#[derive(Clone, Copy)]
-pub(crate) enum Base64 {
-    Encode,
-    Decode,
-}
-
-impl Base64 {
-    pub(crate) fn options(self) -> (usize, [&'static str; 2]) {
-        match self {
-            Self::Encode => (0, ["alphabet", "omitPadding"]),
-            Self::Decode => (1, ["alphabet", "lastChunkHandling"]),
-        }
-    }
-}
-
 pub(crate) enum CallReceiver<'s> {
     Expression(&'s Expr),
     Local(LocalId),
@@ -49,7 +34,6 @@ pub(crate) enum MethodResult {
     At,
     Reduced,
     Lookup,
-    Duration,
     Iterator(crate::collections::IteratorMethod),
     StreamReader,
     IteratorNext,
@@ -129,7 +113,6 @@ macro_rules! registry {
     };
     (@result $action:ident $recipe:tt; $rule:ident) => { MethodResult::$rule };
     (@result intrinsic ($op:ident, $args:expr, $inputs:tt, Receiver);) => { MethodResult::Receiver };
-    (@result intrinsic ($op:ident, $args:expr, $inputs:tt, Found);) => { MethodResult::Signature(&[perry_mir::SignatureType::Bool]) };
     (@result intrinsic ($op:ident, $args:expr, $inputs:tt, Undefined);) => { MethodResult::Signature(&[]) };
     (@result intrinsic ($op:ident $(, $args:expr, $inputs:tt, Value)?);) => {
         MethodResult::Signature(perry_mir::Intrinsic::$op.result_kinds())
@@ -200,7 +183,7 @@ macro_rules! registry {
             /// dynamic code, which can call the argument's methods: a padding, a join separator,
             /// a concatenated value, a replacement, or a dynamic operand.
             pub(crate) fn boxes_argument(self, position: usize) -> bool {
-                matches!(self, Self::ArrayJoin | Self::StringConcat)
+                matches!(self, Self::ArrayJoin)
                     || matches!(self, Self::StringReplace | Self::StringReplaceAll) && position == 1
                     || match self { $($(Self::$variant => registry!(@boxes $action $recipe, position),)*)* }
             }
@@ -255,7 +238,6 @@ macro_rules! registry {
         matches!(slots.get($position), Some(true))
     }};
     (@boxes $action:ident $recipe:tt, $position:ident) => { false };
-    (@slot_boxes Padding) => { true };
     (@slot_boxes Dynamic) => { true };
     (@slot_boxes $slot:ident) => { false };
     (@property Method) => { false };
@@ -264,7 +246,7 @@ macro_rules! registry {
 
 mod registry;
 mod statics;
-pub(crate) use statics::{StaticMethod, TemporalFactory};
+pub(crate) use statics::StaticMethod;
 crate::method_catalog!(registry);
 impl<'s> Call<'s> {
     pub(crate) fn expression(expr: &'s Expr) -> Option<(CallReceiver<'s>, Self)> {
@@ -288,16 +270,12 @@ impl<'s> Call<'s> {
         }
         macro_rules! match_exprs {
             (
-                date_get { $($dg_utc:ident | $dg_loc:ident => $dg_call:ident,)* }
-                date_set { $($ds_utc:ident | $ds_loc:ident => $ds_call:ident,)* }
                 array_cb { $($acb:ident,)* }
                 map_key { $($mk:ident,)* }
                 set_val { $($sv:ident,)* }
                 rest { $($rest:tt)* }
             ) => {
                 match expr {
-                    $(Expr::$dg_utc(d) | Expr::$dg_loc(d) => (d, Self::$dg_call(&[])),)*
-                    $(Expr::$ds_utc { date, args } | Expr::$ds_loc { date, args } => (date, Self::$ds_call(args)),)*
                     $(Expr::$acb { array, callback } => (array, Self::$acb(callback)),)*
                     $(Expr::$mk { map, key } => (map, Self::$mk(key)),)*
                     $(Expr::$sv { set, value } => (set, Self::$sv(value)),)*
@@ -306,25 +284,6 @@ impl<'s> Call<'s> {
             };
         }
         let (receiver, call): (&Expr, Self) = match_exprs! {
-            date_get {
-                DateGetUtcFullYear | DateGetFullYear => DateGetFullYear,
-                DateGetUtcMonth | DateGetMonth => DateGetMonth,
-                DateGetUtcDate | DateGetDate => DateGetDate,
-                DateGetUtcDay | DateGetDay => DateGetDay,
-                DateGetUtcHours | DateGetHours => DateGetHours,
-                DateGetUtcMinutes | DateGetMinutes => DateGetMinutes,
-                DateGetUtcSeconds | DateGetSeconds => DateGetSeconds,
-                DateGetUtcMilliseconds | DateGetMilliseconds => DateGetMilliseconds,
-            }
-            date_set {
-                DateSetUtcFullYear | DateSetFullYear => DateSetFullYear,
-                DateSetUtcMonth | DateSetMonth => DateSetMonth,
-                DateSetUtcDate | DateSetDate => DateSetDate,
-                DateSetUtcHours | DateSetHours => DateSetHours,
-                DateSetUtcMinutes | DateSetMinutes => DateSetMinutes,
-                DateSetUtcSeconds | DateSetSeconds => DateSetSeconds,
-                DateSetUtcMilliseconds | DateSetMilliseconds => DateSetMilliseconds,
-            }
             array_cb {
                 ArrayMap, ArrayFilter, ArrayFlatMap, ArrayFind, ArrayFindIndex, ArraySome, ArrayEvery, ArrayForEach,
             }
@@ -338,11 +297,6 @@ impl<'s> Call<'s> {
                 } if matches!((&**offset, &**size), (Expr::Undefined, Expr::Undefined)) => {
                     (buffer, Self::BytesCryptoFillRandom(&[]))
                 }
-                Expr::DateGetTime(date) => (date, Self::DateGetTime(&[])),
-                Expr::DateToISOString(date) => (date, Self::DateToISOString(&[])),
-                Expr::DateToJSON(date) => (date, Self::DateToJSON(&[])),
-                Expr::DateGetTimezoneOffset(date) => (date, Self::DateGetTimezoneOffset(&[])),
-                Expr::DateSetTime { date, args } => (date, Self::DateSetTime(args)),
                 Expr::UrlInstanceToString(url) | Expr::UrlInstanceToJSON(url) => {
                     (url, Self::UrlString(&[]))
                 }

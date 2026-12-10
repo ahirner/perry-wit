@@ -48,14 +48,36 @@ impl<'s> Arguments<'s> {
 #[derive(Clone, Copy)]
 pub(crate) enum Callee<'s> {
     Value(&'s Expr),
-    Static { class: &'s str, method: &'s str },
+    Static {
+        class: &'s str,
+        method: &'s str,
+    },
+    /// A function of `builtins.ts`: a static of a built-in constructor that the global binding
+    /// names, or a built-in that perry-hir represents as its own expression.
+    Builtin(&'static str),
 }
 
 impl<'s> Callee<'s> {
     fn of(expr: &'s Expr) -> Self {
+        use crate::hir_compat::MemberKey::Named;
         match crate::hir_compat::member(expr) {
-            Some((Expr::ClassRef(class), crate::hir_compat::MemberKey::Named(method, _))) => {
-                Self::Static { class, method }
+            Some((Expr::ClassRef(class), Named(method, _))) => Self::Static { class, method },
+            Some((object, Named(method, _)))
+                if let Some(function) = crate::hir_compat::global_name(object)
+                    .and_then(|class| crate::engine::boundary::static_function(class, method)) =>
+            {
+                Self::Builtin(function)
+            }
+            // A static of a constructor that a global namespace holds, as `Temporal.PlainDate`.
+            Some((object, Named(method, _)))
+                if let Some((namespace, Named(class, _))) = crate::hir_compat::member(object)
+                    && let Some(namespace) = crate::hir_compat::global_name(namespace)
+                    && let Some(function) = crate::engine::boundary::static_function(
+                        &format!("{namespace}.{class}"),
+                        method,
+                    ) =>
+            {
+                Self::Builtin(function)
             }
             _ => Self::Value(expr),
         }
@@ -111,6 +133,18 @@ impl<'s> SourceCall<'s> {
                 Arguments::Plain(args),
                 &[][..],
                 *byte_offset,
+            ),
+            Expr::DateNew(args) => (
+                Callee::Builtin("dateNew"),
+                Arguments::Plain(args),
+                &[][..],
+                0,
+            ),
+            Expr::DateUtc(args) => (
+                Callee::Builtin("dateUTC"),
+                Arguments::Plain(args),
+                &[][..],
+                0,
             ),
             _ => return None,
         };
@@ -240,21 +274,20 @@ impl<'s> SourceModule<'s> {
             (id, LocalDeclaration { span, flags })
         }));
         // A function takes its `name` from where it stands (NamedEvaluation), not from the
-        // enclosing binding Perry displays.
+        // enclosing binding Perry displays: the one at `lo` has none for `Some(None)`, and keeps
+        // Perry's for `None`.
+        let named = |lo: Option<u32>| match lo.and_then(|lo| analysis.function_name(lo))? {
+            super::FunctionName::Named(name) => Some(Some(name.clone())),
+            super::FunctionName::Unnamed => Some(None),
+            super::FunctionName::Computed => None,
+        };
         let mut closure_names = std::mem::take(&mut module.closure_display_names);
         for (&id, text) in &module.closure_source_text {
-            match text
-                .source_span
-                .and_then(|(lo, _)| analysis.function_name(lo))
-            {
-                Some(super::FunctionName::Named(name)) => {
-                    closure_names.insert(id, name.clone());
-                }
-                Some(super::FunctionName::Unnamed) => {
-                    closure_names.remove(&id);
-                }
-                Some(super::FunctionName::Computed) | None => {}
-            }
+            match named(text.source_span.map(|(lo, _)| lo)) {
+                Some(Some(name)) => closure_names.insert(id, name),
+                Some(None) => closure_names.remove(&id),
+                None => None,
+            };
         }
         let closure_methods = dense((module.closure_source_text.iter()).filter_map(
             |(&id, text)| {
@@ -265,14 +298,8 @@ impl<'s> SourceModule<'s> {
         let mut class_names = std::mem::take(&mut module.class_display_names);
         for (&id, text) in &module.class_source_text {
             let start = u32::try_from(text.source_range().start).ok();
-            match start.and_then(|start| analysis.function_name(start + 1)) {
-                Some(super::FunctionName::Named(name)) => {
-                    class_names.insert(id, name.clone());
-                }
-                Some(super::FunctionName::Unnamed) => {
-                    class_names.insert(id, String::new());
-                }
-                Some(super::FunctionName::Computed) | None => {}
+            if let Some(name) = named(start.map(|start| start + 1)) {
+                class_names.insert(id, name.unwrap_or_default());
             }
         }
         Self {
@@ -362,6 +389,9 @@ pub(crate) struct InstanceFunction<'s> {
     pub(crate) is_exported: bool,
     /// Whether the function is one of `runtime.ts` or a closure inside one.
     pub(crate) in_runtime: bool,
+    /// Whether the function is a built-in boxed for dynamic dispatch, which passes it any
+    /// argument shape ([perry_mir::IntrinsicOp] of a dispatched call).
+    pub(crate) dispatched: bool,
 }
 
 pub(crate) struct InstanceClass<'s> {

@@ -37,6 +37,7 @@ use crate::{
 };
 use array_layouts::{ArgumentKey, ArrayLayouts};
 use eval::first_type_var_name;
+pub(crate) use facts::ProgramFlags;
 use facts::{Fact, Facts, Subscriptions};
 pub(crate) use ir::*;
 use perry_hir::{
@@ -121,11 +122,15 @@ struct InstanceReq<'a> {
     call_byte_offset: u32,
     caller: Option<InstanceId>,
     invocation: Invocation,
+    /// The arguments the call passes, which `arguments.length` counts; `args` adds an
+    /// `undefined` for each one it omits.
+    given: usize,
 }
 
 impl<'a> InstanceReq<'a> {
     fn new(template: TemplateId, args: &'a [Ty], caller: Option<InstanceId>) -> Self {
         Self {
+            given: args.len(),
             template,
             witness: None,
             receiver: None,
@@ -147,6 +152,10 @@ impl<'a> InstanceReq<'a> {
     }
     fn type_args(mut self, t: &'a [Ty]) -> Self {
         self.explicit_type_args = t;
+        self
+    }
+    fn given(mut self, count: usize) -> Self {
+        self.given = count;
         self
     }
     fn at(mut self, offset: u32) -> Self {
@@ -218,15 +227,21 @@ pub(crate) fn solve<'h, 'r: 'h>(
                 TemplateKind::Function | TemplateKind::Closure(_)
             )
     }) {
+        // The program's own functions, not the runtime module's, which only generated code
+        // calls. One that reads `this` runs on any receiver.
         for (tid, view) in index.views.iter_enumerated() {
             if view.kind == TemplateKind::Function
+                && !index.in_runtime(tid)
                 && !view.is_generator
                 && view.type_params.is_empty()
                 && view.params.iter().all(|p| !matches!(p.ty, HirType::Any))
                 && view.result != Ty::OPEN
             {
                 let args = solver.declared_arguments(tid)?;
-                solver.request_instance(InstanceReq::new(tid, &args, None))?;
+                let receiver = view.uses_this && !view.captures_this;
+                let request = InstanceReq::new(tid, &args, None)
+                    .receiver(receiver.then_some(Receiver::Object(Ty::DYNAMIC)));
+                solver.request_instance(request)?;
             }
         }
         solver.run_worklist()?;
@@ -351,16 +366,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(template) = class.identity_template() {
                 facts.dynamic.insert(template.index());
             }
-            // The class reaches the homes of the class it extends, which an expression can choose
-            // at run time.
-            let declaration = class.declaration;
-            facts
-                .homes
-                .insert(match declaration.extends_name.as_deref() {
-                    Some(name) => Homes::binding(name),
-                    None if declaration.extends_expr.is_some() => Homes::ALL,
-                    None => Homes::default(),
-                });
+            // The class reaches the homes of the built-in class it names. A parent that an
+            // expression gives is a value the solver evaluates, which reaches its homes there.
+            if let Some(name) = class.declaration.extends_name.as_deref() {
+                facts.homes.insert(Homes::binding(name));
+            }
         }
         Self {
             resources: Default::default(),
@@ -485,7 +495,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 for arm in self.boxed.iter().filter(|arm| {
                     matches!(
                         self.index.view(arm.identity.template).kind,
-                        TemplateKind::Builtin(..)
+                        TemplateKind::Builtin(..) | TemplateKind::BuiltinCall(..)
                     )
                 }) {
                     instance(arm.target);
@@ -524,7 +534,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             SiteResolution::ReadMember(target)
             | SiteResolution::WriteMember(target)
             | SiteResolution::Callback { target } => instance(target),
-            SiteResolution::UpdateMember { get, set } => {
+            SiteResolution::UpdateMember { get, set } | SiteResolution::Primitive([get, set]) => {
                 get.into_iter().chain(set).for_each(instance);
             }
             SiteResolution::ClassNew(class_inst) => {

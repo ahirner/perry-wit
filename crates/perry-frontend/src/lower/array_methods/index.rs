@@ -153,7 +153,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let changes = self.binary(ctx, BinaryKind::Add, deleted, inserted);
         let unchanged = self.compare(ctx, CompareKind::Eq, changes, zero);
         let next = self.enter_case(ctx, unchanged);
-        self.check_mutable(ctx, array, yes, no);
+        self.intrinsic_void(ctx, Intrinsic::CheckMutable, vec![array, yes, no]);
         self.jump(ctx, next);
         self.switch_to(next);
         let shrinks = self.compare(ctx, CompareKind::Gt, deleted, inserted);
@@ -173,7 +173,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let in_place = self.enter_case(ctx, grows);
         let moves = self.compare(ctx, CompareKind::Lt, end, length);
         let appends = self.enter_case(ctx, moves);
-        self.check_mutable(ctx, array, no, no);
+        self.intrinsic_void(ctx, Intrinsic::CheckMutable, vec![array, no, no]);
         self.replace_range(ctx, array, (start, end, length), items)?;
         let done = self.new_block(ctx, "spliced");
         self.jump(ctx, done);
@@ -302,7 +302,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             };
             let done = self.enter_case(ctx, overwrites);
             let (yes, no) = (self.boolean(ctx, true), self.boolean(ctx, false));
-            self.check_mutable(ctx, array, yes, no);
+            self.intrinsic_void(ctx, Intrinsic::CheckMutable, vec![array, yes, no]);
             self.jump(ctx, done);
             self.switch_to(done);
         }

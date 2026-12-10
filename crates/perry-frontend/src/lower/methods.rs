@@ -3,11 +3,10 @@ use super::*;
 use crate::lower::array_methods::{Direction, FindResult, Mutation, Quantifier, Search, Transform};
 use crate::lower::collections::{IteratorMethod, SetOperation, SetRelation};
 use crate::lower::control_flow::{Holes, Input};
-use perry_mir::DatePart;
 
 mod intrinsic;
 use intrinsic::{
-    Argument::{Constant, Dynamic, Missing, Number, Padding, Text, Truthy},
+    Argument::{Constant, Dynamic, Missing, Text},
     IntrinsicCall, Return,
 };
 
@@ -43,24 +42,7 @@ macro_rules! lower_calls {
                 )*)* }
             }
         }
-
-        impl crate::methods::Method {
-            /// The intrinsic call of a row whose recipe is one intrinsic over its arguments. A
-            /// boxed call of the method lowers to it too.
-            fn intrinsic_call(self) -> Option<IntrinsicCall> {
-                match self { $($(
-                    Self::$variant => lower_calls!(@boxed $action $recipe),
-                )*)* }
-            }
-        }
     };
-    (@boxed intrinsic ($intrinsic:ident)) => {
-        Some(IntrinsicCall { intrinsic: Intrinsic::$intrinsic, arguments: &[], result: Return::Value })
-    };
-    (@boxed intrinsic ($intrinsic:ident, $args:expr, [$($argument:expr),*], $result:ident)) => {
-        Some(IntrinsicCall { intrinsic: Intrinsic::$intrinsic, arguments: &[$($argument),*], result: Return::$result })
-    };
-    (@boxed $action:ident $recipe:tt) => { None };
     (@invoke ($b:ident, $ctx:ident, $receiver:ident, $offset:ident) value ($method:ident($($arg:expr),*))) => {
         $b.$method($ctx, $receiver $(, $arg)*).map(Some)
     };
@@ -100,41 +82,6 @@ macro_rules! lower_calls {
 crate::method_catalog!(lower_calls);
 
 impl<'s> FunctionBuilder<'s, '_> {
-    /// A boxed call of the catalog method `method`, which `builtin` installs, on the JSON
-    /// receiver `this` with the JSON arguments `packed`: the receiver converts as the methods of
-    /// its prototype convert theirs, then the call lowers as a static call of the method does.
-    pub(super) fn boxed_method(
-        &mut self,
-        ctx: &mut Context,
-        builtin: &crate::engine::boundary::Builtin,
-        method: crate::methods::Method,
-        this: Value,
-        packed: Value,
-    ) -> Result<Value> {
-        use crate::engine::boundary::Home;
-        let call = method
-            .intrinsic_call()
-            .ok_or_else(|| internal!("boxed method {method:?} has no intrinsic recipe"))?;
-        let receiver = match builtin.home {
-            Home::StringPrototype => {
-                let nullish = self.is_nullish(ctx, this)?;
-                let coercible = self.enter_case(ctx, nullish);
-                let name = builtin.key.name();
-                let message = format!("String.prototype.{name} called on null or undefined");
-                self.raise_error(ctx, ErrorKind::TypeError, &message);
-                self.switch_to(coercible);
-                self.display(ctx, this)?
-            }
-            Home::TypedArrayPrototype => self.fit(ctx, this, BytesType::get(ctx).into())?,
-            Home::ArrayBufferPrototype => {
-                self.fit(ctx, this, perry_mir::ByteBufferType::get(ctx).into())?
-            }
-            Home::DatePrototype => self.intrinsic(ctx, Intrinsic::JsonDate, vec![this]),
-            home => bail_internal!("{home:?} holds no catalog methods"),
-        };
-        call.lower_packed(self, ctx, receiver, this, packed)
-    }
-
     fn map_types(&self, ctx: &Context, map: Value) -> Result<(TypeHandle, TypeHandle)> {
         self.shapes
             .key_value_types(ctx, map.get_type(ctx))
@@ -202,10 +149,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.string(ctx, "utf-8"))
     }
 
-    fn iso_calendar_id(&mut self, ctx: &mut Context, _date: Value) -> Result<Value> {
-        Ok(self.string(ctx, "iso8601"))
-    }
-
     fn encode(&mut self, ctx: &mut Context, _encoder: Value, args: &'s [Expr]) -> Result<Value> {
         let mut args = args.iter();
         let text = match args.next() {
@@ -218,10 +161,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.intrinsic(ctx, Intrinsic::TextEncode, vec![text]))
     }
 
-    fn string_concat(&mut self, ctx: &mut Context, text: Value, args: &'s [Expr]) -> Result<Value> {
-        self.concat_strings(ctx, text, Arguments::Plain(args))
-    }
-
     pub(super) fn concat_strings(
         &mut self,
         ctx: &mut Context,
@@ -232,24 +171,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             let text = b.display(ctx, item)?;
             Ok(b.emit_value(ConcatOp::new(ctx, previous, text), ctx))
         })
-    }
-
-    fn string_normalize(
-        &mut self,
-        ctx: &mut Context,
-        text: Value,
-        form: Option<&'s Expr>,
-    ) -> Result<Option<Value>> {
-        let form = match form {
-            None | Some(Expr::Undefined) => self.string(ctx, "NFC"),
-            Some(arg) => self.string_operand(ctx, arg)?,
-        };
-        Ok(self.call_intrinsic(ctx, Intrinsic::StringNormalize, vec![text, form]))
-    }
-
-    fn locale_compare(&mut self, ctx: &mut Context, text: Value, other: &'s Expr) -> Result<Value> {
-        let other = self.string_operand(ctx, other)?;
-        self.compare_sign(ctx, text, other)
     }
 
     fn string_split(
@@ -335,92 +256,6 @@ impl<'s> FunctionBuilder<'s, '_> {
     fn abort_controller(&mut self, ctx: &mut Context, controller: Value) -> Result<Option<Value>> {
         self.intrinsic_void(ctx, Intrinsic::AbortAbort, vec![controller]);
         Ok(None)
-    }
-
-    fn number_to_string(
-        &mut self,
-        ctx: &mut Context,
-        number: Value,
-        radix: Option<&'s Expr>,
-    ) -> Result<Option<Value>> {
-        if kind(ctx, number)? == Kind::BigInt {
-            let number = self.bigint_view(ctx, number);
-            if matches!(radix, None | Some(Expr::Undefined)) {
-                return Ok(self.call_intrinsic(ctx, Intrinsic::BigIntDisplay, vec![number]));
-            }
-            let radix = self.number_or(ctx, radix, 10.0)?;
-            return Ok(self.call_intrinsic(ctx, Intrinsic::BigIntToString, vec![number, radix]));
-        }
-        let number = self.arithmetic(ctx, number)?;
-        Ok(match radix {
-            None | Some(Expr::Undefined) => {
-                self.call_intrinsic(ctx, Intrinsic::NumberToString, vec![number])
-            }
-            Some(radix) => {
-                let radix = self.number_operand(ctx, radix)?;
-                self.call_intrinsic(ctx, Intrinsic::NumberToStringRadix, vec![number, radix])
-            }
-        })
-    }
-
-    fn bytes_set(
-        &mut self,
-        ctx: &mut Context,
-        bytes: Value,
-        args: &'s [Expr],
-    ) -> Result<Option<Value>> {
-        let source = args
-            .first()
-            .ok_or_else(|| Diagnostic::new(codes::TYPE_MISMATCH, "set needs a source"))?;
-        let source = self.defined_operand(ctx, source)?;
-        let source = match kind(ctx, source)? {
-            Kind::Bytes => source,
-            Kind::Array => self.intrinsic(ctx, Intrinsic::BytesFromArray, vec![source]),
-            _ => bail_diag!(
-                codes::TYPE_MISMATCH,
-                "Uint8Array.set needs a Uint8Array or number[] source"
-            ),
-        };
-        let offset = self.number_or(ctx, args.get(1), 0.0)?;
-        for arg in args.iter().skip(2) {
-            self.expression(ctx, arg)?;
-        }
-        self.intrinsic_void(ctx, Intrinsic::BytesSetFrom, vec![bytes, source, offset]);
-        Ok(None)
-    }
-
-    fn plain_date_equals(
-        &mut self,
-        ctx: &mut Context,
-        date: Value,
-        other: &'s Expr,
-    ) -> Result<Value> {
-        let other = self.coerce_plain_date(ctx, other, None)?;
-        let left = self.intrinsic(ctx, Intrinsic::PlainDateEpochDays, vec![date]);
-        let right = self.intrinsic(ctx, Intrinsic::PlainDateEpochDays, vec![other]);
-        Ok(self.compare(ctx, CompareKind::Eq, left, right))
-    }
-
-    fn plain_date_until(
-        &mut self,
-        ctx: &mut Context,
-        date: Value,
-        other: &'s Expr,
-        options: Option<&'s Expr>,
-    ) -> Result<Value> {
-        let other = self.coerce_plain_date(ctx, other, None)?;
-        self.temporal_until(ctx, date, other, options)
-    }
-
-    fn plain_date_since(
-        &mut self,
-        ctx: &mut Context,
-        date: Value,
-        other: &'s Expr,
-        options: Option<&'s Expr>,
-    ) -> Result<Value> {
-        let other = self.coerce_plain_date(ctx, other, None)?;
-        self.temporal_until(ctx, other, date, options)
     }
 
     fn writer_write(

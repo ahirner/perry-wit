@@ -41,9 +41,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     perry_mir::Combinator::Race => value,
                 }
             }
-            Temporal(factory) => {
-                return Ok(builtins::native_ty(self.ctx, self.types, factory.result()));
-            }
             PerformanceNow => return Ok(Ty::NUMBER),
             Unsupported(_) => return Ok(Ty::OPEN),
         };

@@ -88,7 +88,6 @@ mod tests {
     fn messages_follow_their_rows() {
         use crate::messages::{Message::*, text};
         let rows = [
-            (NotTypedArray, "this is not a typed array."),
             (NotDate, "this is not a Date object."),
             (InvalidTypedArrayIndex, "Invalid typed array index"),
             (RedefineProperty, "Cannot redefine property: "),

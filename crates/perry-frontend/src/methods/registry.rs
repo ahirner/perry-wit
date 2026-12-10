@@ -74,72 +74,9 @@ macro_rules! method_catalog {
                 SetClear "clear" -> [] Upstream Method [] => value(collection_clear()), "takes no arguments";
                 SetForEach "forEach" -> [] Always Method callback(Collection) [callback] => value(for_each(callback, Input::Collection)), "requires one callback argument";
             }
-            Receiver::Value(Kind::String), "String" {
-                StringCharAt "charAt" Upstream Method [args:rest] => intrinsic(StringCharAt, args, [Number(0.0)], Value), "accepts method arguments";
-                StringCharCodeAt "charCodeAt" Upstream Method [args:rest] => intrinsic(StringCharCodeAt, args, [Number(0.0)], Value), "accepts method arguments";
-                StringCodePointAt "codePointAt" Upstream Method [args:rest] => intrinsic(StringCodePointAt, args, [Number(0.0)], Value), "accepts method arguments";
-                StringAt "at" -> At Always Method [args:rest] => intrinsic(StringAt, args, [Number(0.0)], Value), "accepts method arguments";
-                StringPadStart "padStart" Always Method [args:rest] => intrinsic(StringPadStart, args, [Number(0.0), Padding], Value), "accepts method arguments";
-                StringPadEnd "padEnd" Always Method [args:rest] => intrinsic(StringPadEnd, args, [Number(0.0), Padding], Value), "accepts method arguments";
-                StringSlice "slice" Always Method [args:rest] => intrinsic(StringSlice, args, [Number(0.0), Number(f64::INFINITY)], Value), "accepts method arguments";
-                StringSubstring "substring" Upstream Method [args:rest] => intrinsic(StringSubstring, args, [Number(0.0), Number(f64::INFINITY)], Value), "accepts method arguments";
-                StringIndexOf "indexOf" Upstream Method [args:rest] => intrinsic(StringIndexOf, args, [Text("a search string"), Number(0.0)], Value), "accepts method arguments";
-                StringLastIndexOf "lastIndexOf" Always Method [args:rest] => intrinsic(StringLastIndexOf, args, [Text("a search string"), Number(f64::INFINITY)], Value), "accepts method arguments";
-                StringIncludes "includes" Always Method [args:rest] => intrinsic(StringIndexOf, args, [Text("a search string"), Number(0.0)], Found), "accepts method arguments";
-                StringStartsWith "startsWith" Upstream Method [args:rest] => intrinsic(StringStartsWith, args, [Text("a search string"), Number(0.0)], Value), "accepts method arguments";
-                StringEndsWith "endsWith" Upstream Method [args:rest] => intrinsic(StringEndsWith, args, [Text("a search string"), Number(f64::INFINITY)], Value), "accepts method arguments";
-                StringTrim "trim" Upstream Method [args:rest] => intrinsic(StringTrim, args, [], Value), "accepts method arguments";
-                StringTrimStart "trimStart" | "trimLeft" Always Method [args:rest] => intrinsic(StringTrimStart, args, [], Value), "accepts method arguments";
-                StringTrimEnd "trimEnd" | "trimRight" Always Method [args:rest] => intrinsic(StringTrimEnd, args, [], Value), "accepts method arguments";
-                StringToLowerCase "toLowerCase" | "toLocaleLowerCase" Upstream Method [args:rest] => intrinsic(StringLower, args, [], Value), "accepts method arguments";
-                StringToUpperCase "toUpperCase" | "toLocaleUpperCase" Upstream Method [args:rest] => intrinsic(StringUpper, args, [], Value), "accepts method arguments";
-                StringRepeat "repeat" Upstream Method [args:rest] => intrinsic(StringRepeat, args, [Number(0.0)], Value), "accepts method arguments";
-            }
-            Receiver::Value(Kind::DataView), "DataView" {
-                DataViewGetU32 "getUint32" Upstream Method [args:rest] => intrinsic(DataViewGetU32, args, [Number(0.0), Truthy], Value), "accepts an offset and optional endianness";
-                DataViewGetI32 "getInt32" Upstream Method [args:rest] => intrinsic(DataViewGetI32, args, [Number(0.0), Truthy], Value), "accepts an offset and optional endianness";
-                DataViewSetU32 "setUint32" Upstream Method [args:rest] => intrinsic(DataViewSetU32, args, [Number(0.0), Number(0.0), Truthy], Undefined), "accepts an offset, value and optional endianness";
-                DataViewSetF64 "setFloat64" Upstream Method [args:rest] => intrinsic(DataViewSetF64, args, [Number(0.0), Number(0.0), Truthy], Undefined), "accepts an offset, value and optional endianness";
-                DataViewBuffer "buffer" Upstream Property [] => intrinsic(DataViewBuffer), "takes no arguments";
-                DataViewOffset "byteOffset" Upstream Property [] => intrinsic(DataViewOffset), "takes no arguments";
-                DataViewLength "byteLength" Upstream Property [] => intrinsic(DataViewLength), "takes no arguments";
-            }
-            Receiver::Value(Kind::ByteBuffer), "ArrayBuffer" {
-                BufferLength "byteLength" Upstream Property [] => intrinsic(BufferLength), "takes no arguments";
-            }
             Receiver::Value(Kind::Bytes), "Bytes" {
                 BytesEvery "every" -> [Bool] Options Method callback(AllIndices) [callback] => value(bytes_every(callback)), "requires one static callback";
-                BytesLength "length"|"byteLength" Upstream Property [] => intrinsic(BytesLength), "takes no arguments";
-                BytesOffset "byteOffset" Upstream Property [] => intrinsic(BytesOffset), "takes no arguments";
-                BytesBuffer "buffer" Upstream Property [] => intrinsic(BytesBuffer), "takes no arguments";
-                BytesToBase64 "toBase64" -> [String] Upstream Method [args:rest] => value(encode_base64(args)), "accepts an optional options object";
-                BytesSetFromBase64 "setFromBase64" -> [ReadWritten] Upstream Method [args:rest] => value(decode_base64(args)), "takes a string and optional options";
-                BytesSubarray "subarray" -> Receiver Upstream Method [args:rest] => intrinsic(BytesSubarray, args, [Number(0.0), Number(f64::INFINITY)], Value), "accepts method arguments";
-                BytesSlice "slice" -> Receiver Always Method [args:rest] => intrinsic(BytesSlice, args, [Number(0.0), Number(f64::INFINITY)], Value), "accepts method arguments";
-                BytesFill "fill" Upstream Method [args:rest] => intrinsic(BytesFill, args, [Number(0.0), Number(0.0), Number(f64::INFINITY)], Receiver), "accepts method arguments";
                 BytesCryptoFillRandom "$$cryptoFillRandom" -> Receiver Upstream Method [args:rest] => intrinsic(BytesFillRandom, args, [], Value), "accepts method arguments";
-            }
-            Receiver::Value(Kind::Date), "Date" {
-                DateGetTime "getTime" | "valueOf" Upstream Method [args:rest] => intrinsic(DateTime, args, [], Value), "accepts method arguments";
-                DateToISOString "toISOString" Upstream Method [args:rest] => intrinsic(DateIso, args, [], Value), "accepts method arguments";
-                DateToJSON "toJSON" Upstream Method [args:rest] => intrinsic(DateJson, args, [], Value), "accepts method arguments";
-                DateGetFullYear "getUTCFullYear" | "getFullYear" Upstream Method [_args:rest] => intrinsic(DatePart, [], [Constant(0.0)], Value), "accepts method arguments";
-                DateGetMonth "getUTCMonth" | "getMonth" Upstream Method [_args:rest] => intrinsic(DatePart, [], [Constant(1.0)], Value), "accepts method arguments";
-                DateGetDate "getUTCDate" | "getDate" Upstream Method [_args:rest] => intrinsic(DatePart, [], [Constant(2.0)], Value), "accepts method arguments";
-                DateGetDay "getUTCDay" | "getDay" Upstream Method [_args:rest] => intrinsic(DatePart, [], [Constant(3.0)], Value), "accepts method arguments";
-                DateGetHours "getUTCHours" | "getHours" Upstream Method [_args:rest] => intrinsic(DatePart, [], [Constant(4.0)], Value), "accepts method arguments";
-                DateGetMinutes "getUTCMinutes" | "getMinutes" Upstream Method [_args:rest] => intrinsic(DatePart, [], [Constant(5.0)], Value), "accepts method arguments";
-                DateGetSeconds "getUTCSeconds" | "getSeconds" Upstream Method [_args:rest] => intrinsic(DatePart, [], [Constant(6.0)], Value), "accepts method arguments";
-                DateGetMilliseconds "getUTCMilliseconds" | "getMilliseconds" Upstream Method [_args:rest] => intrinsic(DatePart, [], [Constant(7.0)], Value), "accepts method arguments";
-                DateGetTimezoneOffset "getTimezoneOffset" Upstream Method [_args:rest] => intrinsic(DatePart, [], [Constant(8.0)], Value), "accepts method arguments";
-                DateSetFullYear "setUTCFullYear" | "setFullYear" -> [Number] Upstream Method [args:rest] => optional(date_set(0, 3, args)), "accepts date fields";
-                DateSetMonth "setUTCMonth" | "setMonth" -> [Number] Upstream Method [args:rest] => optional(date_set(1, 2, args)), "accepts date fields";
-                DateSetDate "setUTCDate" | "setDate" -> [Number] Upstream Method [args:rest] => optional(date_set(2, 1, args)), "accepts date fields";
-                DateSetHours "setUTCHours" | "setHours" -> [Number] Upstream Method [args:rest] => optional(date_set(3, 4, args)), "accepts date fields";
-                DateSetMinutes "setUTCMinutes" | "setMinutes" -> [Number] Upstream Method [args:rest] => optional(date_set(4, 3, args)), "accepts date fields";
-                DateSetSeconds "setUTCSeconds" | "setSeconds" -> [Number] Upstream Method [args:rest] => optional(date_set(5, 2, args)), "accepts date fields";
-                DateSetMilliseconds "setUTCMilliseconds" | "setMilliseconds" -> [Number] Upstream Method [args:rest] => optional(date_set(6, 1, args)), "accepts date fields";
-                DateSetTime "setTime" -> [Number] Upstream Method [args:rest] => optional(date_set(7, 1, args)), "accepts date fields";
             }
             Receiver::Value(Kind::Stats), "Stats" {
                 StatsSize "size" Upstream Property [] => intrinsic(StatsSize), "takes no arguments";
@@ -147,15 +84,11 @@ macro_rules! method_catalog {
                 StatsIsDirectory "isDirectory" Upstream Method [args:rest] => intrinsic(StatsIsDirectory, args, [], Value), "accepts method arguments";
             }
             Receiver::Value(Kind::String), "method" {
-                StringConcat "concat" -> [String] Upstream Method [args:rest] => value(string_concat(args)), "accepts values";
-                StringNormalize "normalize" -> [String] Always Method [form:optional] => optional(string_normalize(form)), "accepts at most one form argument";
-                StringLocaleCompare "localeCompare" -> [Number] Upstream Method [other] => value(locale_compare(other)), "requires one string";
                 StringSplit "split" -> [StringArray] Always Method [separator] => optional(string_split(separator)), "requires one string or regex separator";
                 StringReplace "replace" -> [String] Always Method callback(Replacement) [search, replacement] => value(replace_string(search, replacement, false)), "requires a search pattern and replacement string";
                 StringReplaceAll "replaceAll" -> [String] Always Method callback(Replacement) [search, replacement] => value(replace_string(search, replacement, true)), "requires a search pattern and replacement string";
                 StringMatch "match" -> [NullOptStringArray] Always Method [regex] => optional(string_match(regex)), "requires one literal regex";
                 StringSearch "search" -> [Number] Upstream Method [regex] => located(string_search(regex)), "requires one literal regex";
-                StringToString "toString" -> [String] Upstream Method [args:rest] => receiver(args), "accepts method arguments";
             }
             Receiver::Value(Kind::Regex), "method" {
                 RegexSource "source" Upstream Property [] => intrinsic(RegexSource), "takes no arguments";
@@ -197,15 +130,6 @@ macro_rules! method_catalog {
                 ExceptionStack "stack" Upstream Property [] => intrinsic(ExceptionStack), "takes no arguments";
                 ExceptionToString "toString" -> [String] Upstream Method [] => value(error_to_string()), "takes no arguments";
             }
-            Receiver::Value(Kind::Number | Kind::BigInt), "method" {
-                NumberToString "toString" -> [String] Arguments Method [radix:optional] => optional(number_to_string(radix)), "accepts at most one radix";
-            }
-            Receiver::Value(Kind::Number), "number" {
-                NumberToFixed "toFixed" -> [String] Always Method [args:rest] => intrinsic(NumberToFixed, args, [Number(0.0)], Value), "accepts method arguments";
-            }
-            Receiver::Value(Kind::Bytes), "method" {
-                BytesSet "set" -> [] Upstream Method [args:rest] => optional(bytes_set(args)), "needs a source and optional offset";
-            }
             Receiver::Collection(_) | Receiver::Value(Kind::Array), "method" {
                 CollectionKeys "keys" Upstream Method [] => value(iterator_method(IteratorMethod::Keys)), "takes no arguments";
                 CollectionValues "values" Upstream Method [] => value(iterator_method(IteratorMethod::Values)), "takes no arguments";
@@ -213,36 +137,6 @@ macro_rules! method_catalog {
             }
             Receiver::Iterator, "iterator" {
                 IteratorNext "next" -> IteratorNext Upstream Method [] => value(iterator_next()), "takes no arguments";
-            }
-            Receiver::Value(Kind::Instant), "Temporal" {
-                InstantEpochMs "epochMilliseconds" Upstream Property [] => intrinsic(InstantMs), "takes no arguments";
-                InstantToString "toString" | "toJSON" Upstream Method [] => intrinsic(InstantString), "toString options are not supported yet";
-            }
-            Receiver::Value(Kind::PlainDate), "Temporal" {
-                PlainDateToString "toString" | "toJSON" Upstream Method [] => intrinsic(PlainDateString), "toString options are not supported yet";
-            }
-            Receiver::Value(Kind::PlainDateTime), "Temporal" {
-                PlainDateTimeToString "toString" | "toJSON" Upstream Method [] => intrinsic(PlainDateTimeString), "toString options are not supported yet";
-                TemporalHour "hour" -> [Number] Upstream Property [] => value(temporal_part(DatePart::Hour)), "takes no arguments";
-                TemporalMinute "minute" -> [Number] Upstream Property [] => value(temporal_part(DatePart::Minute)), "takes no arguments";
-                TemporalSecond "second" -> [Number] Upstream Property [] => value(temporal_part(DatePart::Second)), "takes no arguments";
-                TemporalMillisecond "millisecond" -> [Number] Upstream Property [] => value(temporal_part(DatePart::Millisecond)), "takes no arguments";
-                TemporalMicrosecond "microsecond" -> [Number] Upstream Property [] => value(temporal_part(DatePart::Microsecond)), "takes no arguments";
-                TemporalNanosecond "nanosecond" -> [Number] Upstream Property [] => value(temporal_part(DatePart::Nanosecond)), "takes no arguments";
-            }
-            Receiver::Value(Kind::PlainDate), "Temporal.PlainDate" {
-                PlainDateEquals "equals" -> [Bool] Upstream Method [other] => value(plain_date_equals(other)), "takes one argument";
-                PlainDateUntil "until" -> Duration Upstream Method [other, options:optional] => value(plain_date_until(other, options)), "takes one or two arguments";
-                PlainDateSince "since" -> Duration Upstream Method [other, options:optional] => value(plain_date_since(other, options)), "takes one or two arguments";
-            }
-            Receiver::Value(Kind::PlainDate | Kind::PlainDateTime), "Temporal" {
-                TemporalCalendarId "calendarId" -> [String] Upstream Property [] => value(iso_calendar_id()), "takes no arguments";
-                TemporalYear "year" -> [Number] Upstream Property [] => value(temporal_part(DatePart::Year)), "takes no arguments";
-                TemporalMonth "month" -> [Number] Upstream Property [] => value(temporal_part(DatePart::Month)), "takes no arguments";
-                TemporalDay "day" -> [Number] Upstream Property [] => value(temporal_part(DatePart::Day)), "takes no arguments";
-                TemporalDayOfWeek "dayOfWeek" -> [Number] Upstream Property [] => value(temporal_part(DatePart::Weekday)), "takes no arguments";
-                TemporalAdd "add" -> Receiver Upstream Method [duration, options:optional] => optional(temporal_add(duration, options, false)), "takes a duration object and optional options";
-                TemporalSubtract "subtract" -> Receiver Upstream Method [duration, options:optional] => optional(temporal_add(duration, options, true)), "takes a duration object and optional options";
             }
             Receiver::Value(Kind::Headers), "Headers" {
                 HeadersAppend "append" Upstream Method [name, value] => intrinsic(HeadersAppend, [name, value], [Text("a string"), Text("a string")], Undefined), "requires 2 string arguments";

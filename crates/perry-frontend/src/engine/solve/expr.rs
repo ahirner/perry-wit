@@ -115,8 +115,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn eval_value(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
-        if let Some(name) = hir_compat::global_name(expr) {
-            // A global binding reaches its homes; the global object as a receiver reaches none.
+        if let Some(name) = hir_compat::global_name(expr)
+            && !self.index.in_runtime(self.instances[s.inst].template)
+        {
+            // A global binding reaches its homes; the global object as a receiver reaches none,
+            // and the runtime module's uses of a binding reach what its values do.
             self.facts.homes.insert(Homes::binding(name));
         }
         if hir_compat::global_receiver(expr) {
@@ -247,7 +250,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.eval_property_get(s, expr, object, name, offset)
                 }
                 hir_compat::MemberKey::Computed(index, offset) => {
-                    let receiver = self.eval_expr(s, object)?;
+                    let receiver = self.eval_object(s, object, key)?;
                     // Iteration that the frontend lowers to indexed reads of a temporary follows the
                     // iterator protocol of `runtime.ts` for a dynamic source.
                     if let Expr::LocalGet(id) = object
@@ -268,7 +271,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.eval_member_assignment(s, expr, object, key, value);
         }
         match expr {
-            Expr::LocalGet(id) => self.eval_local_get(s, *id),
+            Expr::LocalGet(id) => {
+                self.clear_site(s.inst, expr);
+                self.eval_local_get(s, *id, Some(expr))
+            }
             Expr::LocalSet(id, value) => {
                 if self.index.locals.is_release(expr) {
                     return Ok(Ty::VOID);
@@ -304,7 +310,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 self.write_loc(loc, Ty::OPEN);
                             }
                         } else if flags.is_explicit()
-                            && !flags.contains(LocalFlags::PARAM)
+                            && (!flags.contains(LocalFlags::PARAM)
+                                || flags.contains(LocalFlags::PARAM_ANNOTATED))
                             && [Ty::OPEN, Ty::DYNAMIC]
                                 .contains(&self.index.locals.rows[lidx].declared)
                         {
@@ -409,7 +416,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ty,
                 ty_expr,
                 ..
-            } => self.eval_instance_of(s, value, ty, ty_expr.as_deref()),
+            } => {
+                let (class, binding) = hir_compat::instance_class(ty, ty_expr.as_deref());
+                self.eval_instance_of(s, expr, value, class, binding)
+            }
             Expr::LinkGeneratorPrototype { obj, .. } => {
                 if let Expr::Closure { captures, .. } = obj.as_ref() {
                     for &id in captures {
@@ -473,10 +483,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::Binary {
                 op, left, right, ..
             } => {
-                let (l, r) = (self.eval_expr(s, left)?, self.eval_expr(s, right)?);
+                let operands = [self.eval_expr(s, left)?, self.eval_expr(s, right)?];
                 // Each operand converts with ToPrimitive, which can call its methods.
-                self.convert_to_primitive(s.inst, l)?;
-                self.convert_to_primitive(s.inst, r)?;
+                let hint = if *op == perry_hir::ir::BinaryOp::Add {
+                    "default"
+                } else {
+                    "number"
+                };
+                let [l, r] = self.convert_operands(s.inst, expr, operands, hint)?;
                 Ok(builtins::binary_result(self.types, *op, l, r))
             }
             Expr::Unary { op, operand } => {
@@ -485,10 +499,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if let Some(truth) = self.types.truth(self.ctx, ty, false) {
                         return Ok(self.types.boolean_literal(!truth));
                     }
-                } else {
-                    // A numeric operator converts its operand with ToPrimitive.
-                    self.convert_to_primitive(s.inst, ty)?;
+                    return Ok(builtins::unary_result(*op, ty));
                 }
+                // A numeric operator converts its operand with ToPrimitive.
+                let [ty] = self.convert_operands(s.inst, expr, [ty], "number")?;
                 Ok(builtins::unary_result(*op, ty))
             }
             // The message converts with ToString, and the cause and options are stored where
@@ -514,6 +528,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             // The keys of an object include its methods.
             Expr::ObjectKeys(object) | Expr::ForInKeys(object) => {
                 let ty = self.eval_expr(s, object)?;
+                if matches!(ty, Ty::BOTTOM | Ty::NEVER) {
+                    return Ok(ty);
+                }
                 self.box_own_methods(ty);
                 let ty = builtins::leaf_expr_type(self.ctx, self.types, expr);
                 self.fresh_array(s.inst, expr, ty)
@@ -645,8 +662,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 exclude_keys,
             } => {
                 let src = self.eval_expr(s, object)?;
-                if src == Ty::BOTTOM {
-                    return Ok(Ty::BOTTOM);
+                if matches!(src, Ty::BOTTOM | Ty::NEVER) {
+                    return Ok(src);
                 }
                 let (stripped, _) = self.types.strip_nullish(src);
                 if stripped == Ty::DYNAMIC {
@@ -760,18 +777,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                 args,
                 ..
             } => {
+                if let Some(value) = hir_compat::is_uint8_array(expr) {
+                    return self.eval_brand_test(s, expr, value, "Uint8Array");
+                }
                 if let Some((op, inputs)) = builtins::hir_intrinsic(expr, false) {
                     self.eval_intrinsic(s, expr, op, inputs)?;
                     return Ok(builtins::leaf_expr_type(self.ctx, self.types, expr));
                 }
                 let arg_tys = self.eval_args(s, args)?;
-                if hir_compat::is_bytes_from_base64(expr) {
-                    let (index, _) = crate::methods::Base64::Decode.options();
-                    if let Some((option, &ty)) = args.iter().zip(&arg_tys).nth(index) {
-                        self.record_coercion(s.inst, option, ty, Ty::DYNAMIC);
-                    }
-                    return Ok(self.types.named(self.ctx, "Uint8Array"));
-                }
                 if hir_compat::is_response_json(expr) {
                     if let Some(&init_ty) = arg_tys.get(1) {
                         self.demand_response_init_hooks(s.inst, init_ty)?;
@@ -817,7 +830,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Ok(ty)
             }
             Expr::ArrayShift(id) => {
-                let arr = self.eval_local_get(s, *id)?;
+                let arr = self.eval_local_get(s, *id, None)?;
                 Ok(self.method_result(
                     s.inst,
                     MethodResult::Element,
@@ -825,7 +838,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ))
             }
             Expr::TypeOf(operand) => self.eval_typeof(s, expr, operand),
-            Expr::ArrayIsArray(value) => self.eval_is_array(s, expr, value),
+            Expr::ArrayIsArray(value) => self.eval_brand_test(s, expr, value, "Array"),
             Expr::ObjectFreeze(value)
             | Expr::ObjectSeal(value)
             | Expr::ObjectPreventExtensions(value) => {
@@ -841,10 +854,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_coerced(s, proto, Ty::DYNAMIC)
             }
             Expr::ObjectAssign { target, sources } => {
-                if !self.reads_enumerable_keys(s.inst) {
-                    self.facts.mutates_dynamic = true;
-                    self.demand_guest_runtime(s.inst, Runtime::Assign)?;
-                }
+                self.note_dynamic_mutation(s.inst);
+                self.demand_guest_runtime(s.inst, Runtime::Assign)?;
                 // The target is dynamic where the sources' keys are written.
                 self.note_element_write(Ty::DYNAMIC);
                 for expr in std::iter::once(target.as_ref()).chain(sources) {
@@ -886,7 +897,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             | Expr::ObjectHasOwn(object, key) => self.eval_presence(s, object, key),
             Expr::Update { id, .. } => {
-                let prev = self.eval_local_get(s, *id)?;
+                let prev = self.eval_local_get(s, *id, None)?;
                 self.convert_to_primitive(s.inst, prev)?;
                 s.guards.assign(*id);
                 if let Some(lidx) = self.index.local_idx(*id) {
@@ -901,7 +912,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             (self.eval_expr(s, e)?, Some(e))
                         }
                         crate::methods::CallReceiver::Local(id) => {
-                            (self.eval_local_get(s, id)?, None)
+                            (self.eval_local_get(s, id, None)?, None)
                         }
                     };
                     let method = call.method();
@@ -960,8 +971,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 | Expr::MathMinSpread(_)
                                 | Expr::MathMaxSpread(_)
                                 | Expr::ParseInt { .. }
-                                | Expr::DateNew(_)
-                                | Expr::DateUtc(_)
                                 | Expr::Uint8ArraySet { .. }
                         )
                     {

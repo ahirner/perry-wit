@@ -509,11 +509,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                         Err(slot) => self.json_get(ctx, env, slot),
                     };
                     let value = self.dynamic_operand(ctx, value)?;
-                    self.define_member(ctx, constructor, key, value, None, true);
+                    self.define_member(ctx, constructor, key, value, None, ENUMERABLE);
                 }
                 hir_compat::StaticInit::Block(name) => {
                     let block = self.static_block(ctx, class, &name, env)?;
-                    let packed = self.packed_values(ctx, &[]);
+                    let packed = self.packed_values(ctx, &[])?;
                     self.dispatch_packed(ctx, block, Some(constructor), packed, false)?;
                 }
             }
@@ -539,7 +539,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     fn present_method(&mut self, ctx: &mut Context, home: Value, name: &str) {
         let key = self.string(ctx, name);
         let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
-        self.define_member(ctx, home, key, absent, None, false);
+        self.define_member(ctx, home, key, absent, None, 0);
     }
 
     pub(super) fn class_member(
@@ -553,7 +553,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<()> {
         let func = self.new_function(ctx, arm, env, 0, None)?;
         use crate::source::MemberKind::*;
-        if computed && self.shapes.specialization.reads_function_name {
+        if computed && self.shapes.specialization.flags.reads_function_name {
             let prefix = match kind {
                 Method => 0,
                 Getter => 1,
@@ -568,7 +568,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Getter => (func, Some(absent)),
             Setter => (absent, Some(func)),
         };
-        self.define_member(ctx, home, key, value, setter, false);
+        self.define_member(ctx, home, key, value, setter, 0);
         Ok(())
     }
 
@@ -608,9 +608,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let flags = if hir_compat::hidden_field(field) {
                     perry_mir::property_flags::PRIVATE
                 } else {
-                    perry_mir::property_flags::ENUMERABLE
+                    ENUMERABLE
                 };
-                self.define(ctx, instance, key, value, None, flags);
+                self.define_member(ctx, instance, key, value, None, flags);
                 continue;
             };
             // A field holding a function without captures has no storage; its initializer runs

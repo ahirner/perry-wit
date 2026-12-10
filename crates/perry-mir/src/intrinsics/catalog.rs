@@ -12,7 +12,7 @@ macro_rules! intrinsic_catalog {
                 PrintErr = "print_err" (String) -> (), Effectful, Conservative;
                 NumberToString = "number_to_string" (Numeric) -> (String), Pure, Atomic => NumberOnly;
                 NumberInspect = "number_inspect" (Number) -> (String), Pure, Atomic => NumberOnly;
-                NumberToStringRadix = "number_to_string_radix" (Numeric, Number) -> (String), Throws, Atomic => NumberOnly;
+                NumberToStringRadix = "number_to_string_radix" (Numeric, Number) -> (String), Pure, Atomic => NumberOnly;
                 MathSign = "math_sign" (Number) -> (Number), Pure, None;
                 MathFloor = "math_floor" (Number) -> (Number), Pure, None => Round;
                 MathCeil = "math_ceil" (Number) -> (Number), Pure, None => Round;
@@ -172,7 +172,7 @@ macro_rules! intrinsic_catalog {
                 JsonGetPrototype = "std_json_get_prototype" [JsonGetPrototype = "json_get_prototype" (Json) -> (Json), Throws, None;];
                 JsonSetPrototype = "std_json_set_prototype" [JsonSetPrototype = "json_set_prototype" (Json, Json) -> (Json), Throws, None;];
                 JsonLinkPrototype = "std_json_link_prototype" [JsonLinkPrototype = "json_link_prototype" (Json, Json) -> (), Throws, None;];
-                JsonSuperResult = "std_json_super_result" [JsonSuperResult = "json_super_result" (Json, Json, Json) -> (Json), Effectful, None;];
+                JsonSuperResult = "std_json_super_result" [JsonSuperResult = "json_super_result" (Json, Json, Json) -> (Json), Throws, None;];
                 JsonReflectSetPrototype = "std_json_reflect_set_prototype" [JsonReflectSetPrototype = "json_reflect_set_prototype" (Json, Json) -> (Bool), Throws, None;];
                 JsonPropertyKey = "std_json_property_key" [JsonPropertyKey = "json_property_key" (Json) -> (Json), Throws, Conservative;];
                 JsonSetIntegrity = "std_json_set_integrity" [JsonSetIntegrity = "json_set_integrity" (WeakCollection, Json, Index) -> (), Throws, Conservative;];
@@ -288,7 +288,7 @@ macro_rules! intrinsic_catalog {
                 StdBigintFromNumber = "std_bigint_from_number" [BigIntFromNumber = "bigint_from_number" (Number) -> (BigInt), Throws, Atomic;];
                 StdBigintNegate = "std_bigint_negate" [BigIntNegate = "bigint_negate" (BigInt) -> (BigInt), Pure, Atomic;];
                 StdBigintToNumber = "std_bigint_to_number" [BigIntToNumber = "bigint_to_number" (BigInt) -> (Number), Pure, None;];
-                StdBigintToString = "std_bigint_to_string" [BigIntToString = "bigint_to_string" (BigInt, Number) -> (String), Throws, Atomic;];
+                StdBigintToString = "std_bigint_to_string" [BigIntToString = "bigint_to_string" (BigInt, Number) -> (String), Pure, Atomic;];
                 StdBigintDisplay = "std_bigint_display" [BigIntDisplay = "bigint_display" (BigInt) -> (String), Pure, Atomic;];
                 BufferNew = "std_buffer_new" [BufferNew = "buffer_new" (Number) -> (ByteBuffer), Throws, Conservative;];
                 StdBufferLength = "std_buffer_length" [BufferLength = "buffer_length" (ByteBuffer) -> (Number), Effectful, None => UnsignedCount;];
@@ -302,6 +302,7 @@ macro_rules! intrinsic_catalog {
                 StdBytesFromArray = "std_bytes_from_array" [BytesFromArray = "bytes_from_array" (NumberArray) -> (Bytes), Effectful, Conservative;];
                 StdBytesFromBuffer = "std_bytes_from_buffer" [BytesFromBuffer = "bytes_from_buffer" (ByteBuffer) -> (Bytes), Throws, Conservative;];
                 StdBytesGet = "std_bytes_get" [BytesGet = "bytes_get" (Bytes, Number) -> (OptNumber), Effectful, None => ByteValue;] -> F64Bits;
+                StdBytesJoin = "std_bytes_join" [BytesJoin = "bytes_join" (Bytes, String) -> (String), Throws, Conservative;];
                 StdBytesCheckedLength = "std_bytes_checked_length" [BytesCheckedLength = "bytes_checked_length" (Bytes) -> (Number), Throws, None => UnsignedCount;];
                 StdBytesLength = "std_bytes_length" [BytesLength = "bytes_length" (Bytes) -> (Number), Effectful, None => UnsignedCount;];
                 StdBytesNew = "std_bytes_new" [BytesNew = "bytes_new" (Number) -> (Bytes), Throws, Conservative;];
@@ -313,10 +314,10 @@ macro_rules! intrinsic_catalog {
                 StdDataViewNew = "std_data_view_new" [DataViewNew = "data_view_new" (ByteBuffer, Number, OptNumber) -> (DataView), Throws, Conservative;];
                 StdDataViewOffset = "std_data_view_offset" [DataViewOffset = "data_view_offset" (DataView) -> (Number), Throws, None => UnsignedCount;];
                 StdDataViewLength = "std_data_view_length" [DataViewLength = "data_view_length" (DataView) -> (Number), Throws, None => UnsignedCount;];
-                StdDataViewGetU32 = "std_data_view_get_u32" [DataViewGetU32 = "data_view_get_u32" (DataView, Number, Bool) -> (Number), Throws, None;];
-                StdDataViewGetI32 = "std_data_view_get_i32" [DataViewGetI32 = "data_view_get_i32" (DataView, Number, Bool) -> (Number), Throws, None;];
-                StdDataViewSetU32 = "std_data_view_set_u32" [DataViewSetU32 = "data_view_set_u32" (DataView, Number, Number, Bool) -> (), Throws, None;];
-                StdDataViewSetF64 = "std_data_view_set_f64" [DataViewSetF64 = "data_view_set_f64" (DataView, Number, Number, Bool) -> (), Throws, None;];
+                StdDataViewGetU32 = "std_data_view_get_u32" [DataViewGetU32 = "data_view_get_u32" (DataView, Number, Bool, String) -> (Number), Throws, None;];
+                StdDataViewGetI32 = "std_data_view_get_i32" [DataViewGetI32 = "data_view_get_i32" (DataView, Number, Bool, String) -> (Number), Throws, None;];
+                StdDataViewSetU32 = "std_data_view_set_u32" [DataViewSetU32 = "data_view_set_u32" (DataView, Number, Number, Bool, String) -> (), Throws, None;];
+                StdDataViewSetF64 = "std_data_view_set_f64" [DataViewSetF64 = "data_view_set_f64" (DataView, Number, Number, Bool, String) -> (), Throws, None;];
                 StdDecoderDecode = "std_decoder_decode" [TextDecode = "text_decode" (Decoder, Bytes, Bool) -> (String), Throws, Conservative;];
                 StdDecoderValidateLabel = "std_decoder_validate_label" [DecoderValidateLabel = "decoder_validate_label" (String) -> (), Throws, Atomic;];
                 StdDecoderNew = "std_decoder_new" [DecoderNew = "decoder_new" (Bool, Bool) -> (Decoder), Effectful, Conservative;];
@@ -345,6 +346,7 @@ macro_rules! intrinsic_catalog {
                 StdJsonRecordField = "std_json_record_field" (I32, I32, I32, I32, I32);
                 StdDateIso = "std_date_iso" [DateIso = "date_iso" (Date) -> (String), Throws, Conservative;];
                 StdDateJson = "std_date_json" [DateJson = "date_json" (Date) -> (NullString), Effectful, Conservative;];
+                StdDateText = "std_date_text" [DateText = "date_text" (Date, Number, String, String) -> (String), Throws, Conservative;];
                 StdJsonDate = "std_json_date" [JsonDate = "json_date" (Json) -> (Date), Throws, Conservative;];
                 StdJsonBox = "std_json_box" (I64, I32, I32) -> I32;
                 NumberSameValue = "std_number_same_value" [NumberSameValue = "number_same_value" (Number, Number, Bool) -> (Bool), Pure, None;];
@@ -358,6 +360,7 @@ macro_rules! intrinsic_catalog {
                 JsonIsInteger = "std_json_is_integer" [JsonIsInteger = "json_is_integer" (Json) -> (Bool), Pure, None;];
                 JsonOrder = "std_json_order" [JsonOrder = "json_order" (Json, Json) -> (Number), Throws, Conservative;];
                 JsonToBigInt = "std_json_to_bigint" [JsonToBigInt = "json_to_bigint" (Json) -> (BigInt), Throws, Conservative;];
+                JsonBigInt = "std_json_bigint" [JsonBigInt = "json_bigint" (Json) -> (BigInt), Pure, None;];
                 StdJsonStrictEqual = "std_json_strict_equal" [JsonStrictEqual = "json_strict_equal" (Json, Json) -> (Bool), Pure, None;];
                 JsonNewError = "std_json_new_error" [JsonNewError = "json_new_error" (Json, Json, String) -> (Json), Throws, Conservative;];
                 StdJsonToException = "std_json_to_exception" [JsonToException = "json_to_exception" (Json) -> (Exception), Throws, Conservative;];
@@ -377,8 +380,6 @@ macro_rules! intrinsic_catalog {
                 JsonIsSafeInteger = "std_json_is_safe_integer" [JsonIsSafeInteger = "json_is_safe_integer" (Json) -> (Bool), Pure, None;];
                 JsonIsError = "std_json_is_error" [JsonIsError = "json_is_error" (Json) -> (Bool), Pure, None;];
                 JsonBytesNew = "std_json_bytes_new" [JsonBytesNew = "json_bytes_new" (Json, Json, Json) -> (Bytes), Throws, Conservative;];
-                JsonBytesSubarray = "std_json_bytes_subarray" [JsonBytesSubarray = "json_bytes_subarray" (Json, JsonArray) -> (Bytes), Throws, Conservative;];
-                JsonBytesSet = "std_json_bytes_set" [JsonBytesSet = "json_bytes_set" (Json, JsonArray) -> (Json), Throws, Conservative;];
                 JsonInstallPrototypes = "std_json_install_prototypes" [JsonInstallPrototypes = "json_install_prototypes" (Json, String, String) -> (Json), Effectful, Conservative;];
                 JsonBuiltinPrototype = "std_json_builtin_prototype" [JsonBuiltinPrototype = "json_builtin_prototype" (String) -> (Json), Effectful, Conservative;];
                 JsonFreezeIntrinsics = "std_json_freeze_intrinsics" [JsonFreezeIntrinsics = "json_freeze_intrinsics" (Json, Json) -> (), Effectful, Conservative;];
@@ -490,10 +491,9 @@ macro_rules! intrinsic_catalog {
                 TimePlainParse = "time_plain_parse" (I32, I32, I32) -> I64;
                 TimePlainPart = "time_plain_part" (I32, I32, I32) -> I64;
                 TimePlainUntilPart = "time_plain_until_part" (I32, I32, I32, I32, I32) -> I64;
-                Base64Url = "base64_url" [Base64Url = "base64_url" (String) -> (Bool), Throws, Conservative;];
                 Base64Decode = "base64_decode" [BytesFromBase64 = "bytes_from_base64" (String, Bool, String) -> (Bytes), Throws, Conservative;];
                 Base64Encode = "base64_encode" [BytesToBase64 = "bytes_to_base64" (Bytes, Bool, Bool) -> (String), Throws, Conservative;];
-                Base64DecodeInto = "base64_decode_into" [BytesSetFromBase64 = "bytes_set_from_base64" (Bytes, String, Bool, String, ReadWritten) -> (), Throws, Conservative;];
+                Base64DecodeInto = "base64_decode_into" [BytesSetFromBase64 = "bytes_set_from_base64" (Bytes, String, Bool, String, NumberArray) -> (), Throws, Conservative;];
                 Base64Atob = "base64_atob" [Atob = "atob" (String) -> (String), Throws, Conservative;];
                 Base64Btoa = "base64_btoa" [Btoa = "btoa" (String) -> (String), Throws, Conservative;];
                 WebBodyBytes = "web_body_bytes" [ResponseBytes = "response_bytes" (Response) -> (PromiseBytes), Effectful, Conservative;

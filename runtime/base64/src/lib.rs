@@ -2,11 +2,8 @@
 #![no_std]
 
 use perry_rt_sys::{
-    Buffer, Bytes, TYPE_ERROR, bytes, bytes_view,
-    layout::{
-        exception::{INVALID_CHARACTER_ERROR, SYNTAX_ERROR},
-        record,
-    },
+    ARRAY_DATA, Buffer, Bytes, TYPE_ERROR, bytes, bytes_view,
+    layout::exception::{INVALID_CHARACTER_ERROR, SYNTAX_ERROR},
     view_bytes,
 };
 
@@ -18,18 +15,6 @@ enum Tail {
     Loose,
     Strict,
     Stop,
-}
-
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn base64_url(name: *mut u8) -> u32 {
-    match unsafe { bytes(name) } {
-        b"base64" => 0,
-        b"base64url" => 1,
-        _ => {
-            perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid base64 alphabet");
-            0
-        }
-    }
 }
 
 fn alphabet(url: u32) -> &'static [u8; 64] {
@@ -251,15 +236,13 @@ pub(crate) extern "C" fn base64_decode_into(
         },
     ) {
         Ok((read, written)) => unsafe {
-            // The compiler supplies a two-number record in read, written order.
-            counts
-                .add(record::field(0) as usize)
-                .cast::<f64>()
-                .write_unaligned(read as f64);
-            counts
-                .add(record::field(1) as usize)
-                .cast::<f64>()
-                .write_unaligned(written as f64);
+            // `counts` is a number array of two elements, which take read and written.
+            let data = counts
+                .add(ARRAY_DATA as usize)
+                .cast::<*mut f64>()
+                .read_unaligned();
+            data.write_unaligned(read as f64);
+            data.add(1).write_unaligned(written as f64);
         },
         Err(()) => syntax_error(),
     }

@@ -177,8 +177,9 @@ export async function run(n: number) { return await compute(n); }
 fn proven_frame_records_reuse_storage_across_calls_and_iterations() {
     let source = r#"
 interface Cell { value: number }
+function fail(): never { throw new RangeError('negative'); }
 export function inspect(cell: Cell) {
-    if (cell.value < 0) throw new RangeError('negative');
+    if (cell.value < 0) fail();
     let result = 0;
     for (let i = 0; i < 3; i++) result = result + cell.value;
     return result;
@@ -1054,6 +1055,19 @@ export function run() {
     const x: any = JSON.parse("{}");
     Object.defineProperty(x, "length", { get() { return 2; } });
     return new Uint8Array(x, 0).length === 2 ? 1 : 0;
+}
+"#,
+        ),
+        (
+            "uint8array-set-loop-narrowed-source.ts",
+            r#"
+function exact(n) { if (n > 5) return null; const b = new Uint8Array(n); b[0] = n; return b; }
+function next(n) { const header = exact(1); if (header === null) return null; return exact(n); }
+function put(m) { const body = new Uint8Array(4); body.set(m, 1); return body[1]; }
+export function run() {
+    let total = 0;
+    for (let m = next(1); m !== null; m = next(m.length + 10)) total += put(m);
+    return total === 1 ? 1 : 0;
 }
 "#,
         ),

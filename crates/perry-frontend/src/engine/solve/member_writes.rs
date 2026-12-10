@@ -11,7 +11,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         value: &'h Expr,
     ) -> Result<Ty> {
         self.clear_site(s.inst, expr);
-        let receiver = self.eval_expr(s, object)?;
+        let receiver = self.eval_object(s, object, key)?;
         let receiver = self.types.strip_nullish(receiver).0;
         let key_type = match key {
             hir_compat::MemberKey::Named(name, _) => {
@@ -19,7 +19,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if name == "length" {
                     self.note_element_write(receiver);
                 }
-                Ty::STRING
+                self.types.literal(self.ctx, name)
             }
             hir_compat::MemberKey::Computed(index, _) => {
                 self.note_element_write(receiver);
@@ -71,8 +71,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
         }
-        if reaches_builtins && !self.reads_enumerable_keys(s.inst) {
-            self.facts.mutates_dynamic = true;
+        if reaches_builtins {
+            self.note_dynamic_mutation(s.inst);
         }
         // A write to an error goes to the own properties of its dynamic view.
         let error = self.error_write(receiver, key.name());
@@ -96,8 +96,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         if let Some(name) = key.name() {
             self.assign_property(s, expr, receiver, name, value, ty)?;
+        } else if self.is_index(key_type) || key_type == Ty::DYNAMIC {
+            self.coerce_array_write(s.inst, receiver, std::slice::from_ref(value), &[ty]);
         }
-        self.coerce_array_write(s.inst, receiver, std::slice::from_ref(value), &[ty]);
         Ok(ty)
     }
 
@@ -112,7 +113,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         byte_offset: u32,
     ) -> Result<Ty> {
         self.clear_site(s.inst, expr);
-        let receiver = self.eval_expr(s, object)?;
+        let key = hir_compat::MemberKey::Computed(index, byte_offset);
+        let receiver = self.eval_object(s, object, key)?;
         let present = self.types.strip_nullish(receiver).0;
         self.check_timer_member(present, byte_offset)?;
         let key = self.eval_expr(s, index)?;
@@ -279,6 +281,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.write_cell_indexed(member, idx_ty, val_ty);
                 }
             }
+            TyKind::Cell { kind, .. }
+                if kind.is_array()
+                    && matches!(self.types.kind(idx_ty), TyKind::Literal(name) if name.get(self.ctx) == "length") =>
+                {}
             TyKind::Cell { loc, kind } => {
                 if kind.accepts_index(self.types.widened(idx_ty)) {
                     self.write_cell(loc, val_ty);
@@ -301,16 +307,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.is_index(key) {
             return Ok(());
         }
-        if !self.reads_enumerable_keys(reader)
-            && self.types.alternatives(&key).iter().any(|&a| {
-                matches!(
-                    self.types.kind(a),
-                    TyKind::Symbol | TyKind::Dynamic | TyKind::Open
-                )
-            })
-        {
-            self.mark_guest_hooks();
-        }
+        self.note_symbol_key(reader, None, key);
         self.place(value)
     }
 }

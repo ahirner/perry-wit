@@ -203,7 +203,6 @@ pub mod exception {
     pub const TAG: u32 = 4;
     pub const VALUE: u32 = 8;
     pub const CAUSE: u32 = 16;
-    pub const PROPERTIES: u32 = 24;
     pub const FLAGS: u32 = 28;
     /// The [Exception::flags] bit of an error made with a `cause` option.
     pub const HAS_CAUSE: u32 = 1;

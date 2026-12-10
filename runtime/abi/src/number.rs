@@ -244,8 +244,9 @@ pub fn ascii_digit(byte: u8, radix: u32) -> Option<u32> {
 }
 
 /// Format any 64-bit magnitude into `digits`, which has room for a sign and all 64 binary digits.
+/// Callers pass a constant radix or one `builtins.ts` checked to be from 2 to 36.
 pub fn format_integer(magnitude: u64, negative: bool, radix: u32, digits: &mut [u8; 66]) -> &[u8] {
-    assert!((2..=36).contains(&radix), "invalid radix");
+    debug_assert!((2..=36).contains(&radix), "invalid radix");
     let mut magnitude = magnitude;
     let mut at = digits.len();
     loop {

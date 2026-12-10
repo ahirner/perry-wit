@@ -120,9 +120,102 @@ pub(crate) fn date_part(ms: f64, part: u32) -> f64 {
     }
 }
 
+/// `Date.prototype.toString` of the time value `ms` with `form` 0, `toDateString` with 1,
+/// `toTimeString` with 2 and `toUTCString` with 3, written to `output`: the date in UTC, the
+/// one time zone of a component, which `zone` names and whose first four bytes `toUTCString`
+/// shows. `names` holds the three letters of each weekday from Sunday, then of each month.
+pub(crate) fn date_text(
+    ms: f64,
+    form: u32,
+    [names, zone]: [&[u8]; 2],
+    output: &mut [u8],
+) -> Result<usize, Error> {
+    if !ms.is_finite() {
+        return Err(Error::Range);
+    }
+    let mut text = Text { output, length: 0 };
+    // A date's time value is a whole number of milliseconds within the date range.
+    let ms = ms as i64;
+    let days = ms.div_euclid(DAY_MS as i64) as i32;
+    let utc = form == 3;
+    if form != 2 {
+        let (year, month, day) = datealgo::rd_to_date(days);
+        let name = |index: u8| {
+            let start = usize::from(index) * 3;
+            names.get(start..start + 3).ok_or(Error::Range)
+        };
+        let weekday = name(datealgo::rd_to_weekday(days) % 7)?;
+        let month = name(6 + month)?;
+        text.push(weekday)?;
+        if utc {
+            text.push(b", ")?;
+            text.number(u32::from(day), 2)?;
+            text.push(b" ")?;
+            text.push(month)?;
+        } else {
+            text.push(b" ")?;
+            text.push(month)?;
+            text.push(b" ")?;
+            text.number(u32::from(day), 2)?;
+        }
+        text.push(if year < 0 { b" -".as_slice() } else { b" " })?;
+        text.number(year.unsigned_abs(), 4)?;
+    }
+    if form != 1 {
+        if form != 2 {
+            text.push(b" ")?;
+        }
+        let seconds = ms.div_euclid(1000).rem_euclid(DAY_MS as i64 / 1000) as u32;
+        text.number(seconds / 3600, 2)?;
+        text.push(b":")?;
+        text.number(seconds / 60 % 60, 2)?;
+        text.push(b":")?;
+        text.number(seconds % 60, 2)?;
+        text.push(if utc {
+            zone.get(..4).unwrap_or(zone)
+        } else {
+            zone
+        })?;
+    }
+    Ok(text.length)
+}
+
+/// Text written to the front of `output`, `length` bytes so far.
+struct Text<'o> {
+    output: &'o mut [u8],
+    length: usize,
+}
+
+impl Text<'_> {
+    fn push(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        let end = self.length + bytes.len();
+        let destination = self.output.get_mut(self.length..end);
+        destination.ok_or(Error::Capacity)?.copy_from_slice(bytes);
+        self.length = end;
+        Ok(())
+    }
+
+    /// The decimal digits of `value`, `width` of them at least.
+    fn number(&mut self, value: u32, width: usize) -> Result<(), Error> {
+        let mut count = width;
+        while 10_u64.pow(count as u32) <= u64::from(value) {
+            count += 1;
+        }
+        let end = self.length + count;
+        let destination = self
+            .output
+            .get_mut(self.length..end)
+            .ok_or(Error::Capacity)?;
+        crate::format::decimal(value, destination);
+        self.length = end;
+        Ok(())
+    }
+}
+
 /// UTC construction, with ECMAScript's 1900 adjustment for years 0 through 99.
 pub(crate) fn date_utc(mut fields: [f64; 7]) -> f64 {
-    if fields[0].is_finite() && (-1.0..100.0).contains(&fields[0]) {
+    // MakeFullYear: a year whose integer part is 0 to 99 is in the 1900s.
+    if fields[0] > -1.0 && fields[0] < 100.0 {
         fields[0] = (fields[0] as i64 + 1900) as f64;
     }
     make_date(fields)

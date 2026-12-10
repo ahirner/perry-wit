@@ -19,8 +19,14 @@ for (const x of [0, 1, -0.5, 2.5, -2.5, 7, NaN]) {
   copy.set(sub, 2);
   let joined = "";
   for (let i = 0; i < copy.length; i++) joined += `${copy[i]},`;
-  console.log("bytes", joined, bytes[9] === undefined, sub.byteLength);
+  console.log("bytes", joined, bytes[9] === undefined, sub.byteLength, copy.join("-"), `${copy}`, copy + "");
 }
+const textBytes: any = JSON.parse("[]");
+textBytes.push(new Uint8Array([0, 9, 10, 99, 100, 255]));
+console.log("bytes-text", `${textBytes[0]}`, textBytes[0].join(undefined), textBytes[0].join(null),
+  Array.prototype.toString.call(textBytes[0]), Uint8Array.prototype.toString === Array.prototype.toString);
+const ByteView: any = Uint8Array;
+try { ByteView(2); } catch (e: any) { console.log(e.name, e.message, new ByteView(2).length); }
 
 function signedZero(value: number): string {
   return value === 0 && 1 / value < 0 ? "-0" : `${value}`;
@@ -55,6 +61,14 @@ const numberFunction = globalThis.Number;
 const stringFunction = globalThis.String;
 console.log(numberFunction === Number, numberFunction(), numberFunction(undefined), numberFunction("42"));
 console.log(stringFunction === String, stringFunction(42), stringFunction(), stringFunction(undefined));
+// The global object holds the built-in functions under their names; a key names one or a
+// property of the program's own.
+globalThis.Number;
+const fiberKey = "~fiber";
+(globalThis as any)[fiberKey] = { context: 7 };
+console.log("global-object", "parseInt" in globalThis, (globalThis as any)["parseFloat"]("2.5"),
+  (globalThis as any)["parseInt"] === Number.parseInt, (globalThis as any)[fiberKey].context,
+  new Date(0) instanceof globalThis.Date, (globalThis as any)["~missing"]?.context);
 
 for (const x of [0, -0, 2.5, -2.5, 1.005, -0.0001, 999.995, 1e21, NaN, -Infinity]) {
   console.log("to-fixed", x.toFixed(), x.toFixed(2), x.toFixed(20));
@@ -62,6 +76,25 @@ for (const x of [0, -0, 2.5, -2.5, 1.005, -0.0001, 999.995, 1e21, NaN, -Infinity
 for (const digits of [0.9, NaN, 100, 101, -1]) {
   try { console.log("to-fixed-digits", (1 / 3).toFixed(digits).length); }
   catch (error) { console.log("to-fixed-digits", error instanceof RangeError); }
+}
+{
+  // Dynamic numbers and bigints call the methods of their prototypes.
+  const holder: any = JSON.parse('{"n":1.5}');
+  holder.big = 255n;
+  holder.wide = -(2n ** 70n + 12345n);
+  const n: any = holder.n;
+  const big: any = holder.big;
+  const wide: any = holder.wide;
+  const key: string = ["toFixed", "x"][Number(n === 0)];
+  const typed = (x: any): string => typeof x === "bigint" ? (x * 2n).toString(16) : "number";
+  console.log("dynamic-number", n.toFixed(2), n[key](1), n.toString(2), n.toString(), big.toString(16), big.toString(),
+    typed(big), typed(n), Number.prototype.toString.call(7, 36), wide.toString(36), wide.toString(2), String(wide));
+  for (const radix of [1, 37, NaN, 36.9]) {
+    try { console.log("radix-range", (35).toString(radix), big.toString(radix)); }
+    catch (error) { console.log("radix-range", (error as Error).name, (error as Error).message); }
+  }
+  try { Number.prototype.toFixed.call(holder, 1); }
+  catch (error) { console.log("number-receiver", (error as Error).name, (error as Error).message); }
 }
 
 console.log("number-boolean", Number(true), Number(false), Number(true) + Number(false) * 2);

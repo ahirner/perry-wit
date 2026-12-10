@@ -7,7 +7,6 @@ use swc_ecma_utils::ExprFactory;
 pub(crate) enum Preservation {
     Upstream,
     Always,
-    Arguments,
     Options,
 }
 
@@ -16,7 +15,6 @@ impl Preservation {
         match self {
             Self::Upstream => false,
             Self::Always => true,
-            Self::Arguments => count > 0,
             Self::Options => count > 1,
         }
     }
@@ -27,6 +25,16 @@ pub(super) fn preserve_arguments(call: &mut ast::CallExpr, classes: &HashSet<ast
         return;
     };
     // Perry's microtask intrinsics discard the call site. An ordinary call retains it.
+    // A static that `builtins.ts` implements stays a call of a member of the constructor, which
+    // perry-hir reads as the global binding only within parentheses.
+    if let ast::Expr::Member(member) = &mut **callee
+        && let (ast::Expr::Ident(class), ast::MemberProp::Ident(method)) =
+            (member.obj.as_ref(), &member.prop)
+        && crate::engine::boundary::static_function(&class.sym, &method.sym).is_some()
+    {
+        *member.obj = member.obj.take().wrap_with_paren();
+        return;
+    }
     let preserve = match &**callee {
         ast::Expr::Ident(id) => id.sym == "queueMicrotask",
         ast::Expr::Member(member) if let ast::MemberProp::Ident(method) = &member.prop => {
@@ -36,6 +44,8 @@ pub(super) fn preserve_arguments(call: &mut ast::CallExpr, classes: &HashSet<ast
                 || call.type_args.is_some()
                     && matches!(member.obj.as_ref(), ast::Expr::Ident(id) if classes.contains(&id.to_id()))
                 || crate::methods::Method::preserve_arguments(method.sym.as_ref(), call.args.len())
+                // A method that `builtins.ts` implements stays a call of the member.
+                || crate::engine::boundary::prototype_method(method.sym.as_ref())
         }
         _ => false,
     };

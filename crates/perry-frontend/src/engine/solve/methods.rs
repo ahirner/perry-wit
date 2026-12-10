@@ -10,10 +10,7 @@ pub(super) enum Builtin {
 
 impl Builtin {
     fn takes_json(self, position: usize) -> bool {
-        use crate::methods::Base64;
         match self {
-            Self::Method(Method::BytesToBase64) => position == Base64::Encode.options().0,
-            Self::Method(Method::BytesSetFromBase64) => position == Base64::Decode.options().0,
             Self::Method(method) => method
                 .intrinsic()
                 .is_some_and(|op| op.takes_json(position + 1)),
@@ -251,7 +248,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if spread
                 && (matches!(expr, Expr::IndexGet { .. })
                     || self.types.strip_nullish(ty).1.is_some()
-                    || (self.types.is_array_test(self.ctx, ty) != Some(true)
+                    || (self.types.instance_test(self.ctx, ty, "Array") != Some(true)
                         && !matches!(self.types.kind(ty), TyKind::Tuple(_))))
             {
                 non_sequence_apply = true;
@@ -299,7 +296,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         call: SourceCall<'h>,
         callee: &'h Expr,
         object: &'h Expr,
-        name: &str,
+        name: &'h str,
     ) -> Result<Ty> {
         let SourceCall {
             site: expr,
@@ -337,7 +334,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(self.types.named(self.ctx, "WritableStream"));
             }
         }
-        let obj_ty = self.eval_expr(s, object)?;
+        let obj_ty = self.eval_object(s, object, hir_compat::MemberKey::Named(name, 0))?;
         let obj_ty = match Method::lookup(
             crate::methods::Receiver::Value(crate::methods::Kind::Array),
             name,
@@ -443,8 +440,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         // An absent function throws a TypeError at the call, as reading `call` from it does.
         if matches!(name, "call" | "apply") && self.types.is_function_set(obj_ty) {
             self.subscriptions.read(s.inst, Fact::MutatesCallOrApply);
-            if self.facts.mutates_call_or_apply && self.reaches_dynamic(s.inst, obj_ty) {
-                return self.eval_dynamic_function_method(s, call, object, obj_ty, name);
+            // Only dynamic code can define an own `call` or `apply`, since `Function.prototype`
+            // is frozen.
+            if self.facts.mutates_call_or_apply {
+                let functions: Vec<_> = self.types.func_members(&obj_ty).collect();
+                if (functions.into_iter()).fold(false, |dynamic, f| {
+                    self.is_dynamic(f.template, s.inst) | dynamic
+                }) {
+                    return self.eval_dynamic_function_method(s, call, object, obj_ty, name);
+                }
             }
             return self.eval_forwarded_call(s, call, object, obj_ty, name == "apply");
         }
@@ -469,6 +473,20 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.push_argument(s.inst, stripped, value, ty, spread)?;
             }
             return Ok(Ty::NUMBER);
+        }
+        if call.args.plain().is_some()
+            && self
+                .member_function(stripped, BuiltinKey::Name(name), &[])?
+                .is_some()
+        {
+            let Some((arg_tys, _)) = self.reachable_call_inputs(s, call)? else {
+                return Ok(Ty::NEVER);
+            };
+            if let Some(template) =
+                self.member_function(stripped, BuiltinKey::Name(name), &arg_tys)?
+            {
+                return self.member_call(s.inst, call, template, Some(stripped), arg_tys);
+            }
         }
         let builtin = call
             .args

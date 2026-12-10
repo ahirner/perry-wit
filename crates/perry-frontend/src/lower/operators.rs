@@ -1,6 +1,8 @@
 //! Operators: arithmetic, comparison, logical, unary and truthiness.
 use super::*;
+use crate::engine::types::InstanceId;
 use crate::lower::coerce::result_carrier;
+use crate::lower::expressions::Member;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Equality {
@@ -40,16 +42,33 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     /// `left op right` for arithmetic operators and string concatenation.
+    /// `left op right`, converting a built-in object operand with the instance of its
+    /// `conversions` (see [crate::engine::solve::SiteResolution::Primitive]).
     pub(super) fn binary_expression(
         &mut self,
         ctx: &mut Context,
         op: &BinaryOp,
-        left: &'s Expr,
-        right: &'s Expr,
+        [left, right]: [&'s Expr; 2],
+        conversions: [Option<InstanceId>; 2],
     ) -> Result<Value> {
-        let lhs = self.expression(ctx, left)?;
-        let rhs = self.expression(ctx, right)?;
+        let operands = [self.expression(ctx, left)?, self.expression(ctx, right)?];
+        let [lhs, rhs] = self.primitives(ctx, operands, conversions)?;
         self.binary_values(ctx, op, lhs, rhs)
+    }
+
+    /// `operands`, each converted by the `valueOf` or `toString` instance of `conversions`.
+    fn primitives<const N: usize>(
+        &mut self,
+        ctx: &mut Context,
+        mut operands: [Value; N],
+        conversions: [Option<InstanceId>; 2],
+    ) -> Result<[Value; N]> {
+        for (operand, conversion) in operands.iter_mut().zip(conversions) {
+            if let Some(target) = conversion {
+                *operand = Member::Accessor(*operand, target).read(self, ctx)?;
+            }
+        }
+        Ok(operands)
     }
 
     fn binary_values(
@@ -176,8 +195,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         op: &CompareOp,
-        left: &'s Expr,
-        right: &'s Expr,
+        [left, right]: [&'s Expr; 2],
+        conversions: [Option<InstanceId>; 2],
     ) -> Result<Value> {
         let (equality, loose) = match op {
             CompareOp::Eq => (Some(CompareKind::Eq), false),
@@ -194,8 +213,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         if loose {
             bail_unsupported!("loose equality is not supported; use === or !==");
         }
-        let lhs = self.expression(ctx, left)?;
-        let rhs = self.expression(ctx, right)?;
+        let operands = [self.expression(ctx, left)?, self.expression(ctx, right)?];
+        let [lhs, rhs] = self.primitives(ctx, operands, conversions)?;
         self.comparison_values(ctx, op, lhs, rhs)
     }
 
@@ -336,13 +355,34 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let equality = matches!(kind, CompareKind::Eq | CompareKind::Ne);
         let types = [lhs, rhs].map(|v| present_type(ctx, v.get_type(ctx)));
-        let boxed = types.iter().any(|ty| {
-            matches!(
-                Kind::of(ctx, *ty),
-                Some(Kind::Json | Kind::Exception | Kind::ValueUnion)
-            )
-        });
+        let [left, right] = types.map(|ty| Kind::of(ctx, ty));
+        let boxed = [left, right]
+            .iter()
+            .any(|kind| matches!(kind, Some(Kind::Json | Kind::Exception | Kind::ValueUnion)));
         if boxed || types[0] != types[1] {
+            let primitive = |kind| {
+                matches!(
+                    kind,
+                    Some(Kind::Number | Kind::Boolean | Kind::BigInt | Kind::String)
+                )
+            };
+            if equality && left != right && primitive(left) && primitive(right) {
+                // Primitives of distinct kinds are equal only when both are absent alike.
+                let boolean = IntegerType::get(ctx, 1, Signedness::Signless).into();
+                let undefined = self.is_undefined(ctx, lhs)?;
+                let equal = self.choose(
+                    ctx,
+                    boolean,
+                    undefined,
+                    |b, ctx| b.is_undefined(ctx, rhs),
+                    |b, ctx| {
+                        let null = b.is_null(ctx, lhs)?;
+                        let otherwise = |b: &mut Self, ctx: &mut Context| Ok(b.boolean(ctx, false));
+                        b.choose(ctx, boolean, null, |b, ctx| b.is_null(ctx, rhs), otherwise)
+                    },
+                )?;
+                return Ok(self.equality_result(ctx, kind, equal));
+            }
             if equality {
                 for (optional, other) in [(lhs, rhs), (rhs, lhs)] {
                     if self.is_optional(ctx, optional)
@@ -458,7 +498,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         null_only: Option<bool>,
     ) -> Result<Value> {
         let json = if value.get_type(ctx).deref(ctx).is::<ExceptionType>() {
-            Some(self.box_json(ctx, value))
+            Some(self.box_json(ctx, value)?)
         } else {
             self.json_operand(ctx, value)
         };
@@ -570,12 +610,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         op: &UnaryOp,
         operand: &'s Expr,
+        conversions: [Option<InstanceId>; 2],
     ) -> Result<Value> {
         if *op == UnaryOp::Not {
             let value = self.condition(ctx, operand)?;
             return Ok(self.not(ctx, value));
         }
         let value = self.expression(ctx, operand)?;
+        let [value] = self.primitives(ctx, [value], conversions)?;
         let value = self.arithmetic(ctx, value)?;
         Ok(match (op, kind(ctx, value)?) {
             (UnaryOp::Neg, Kind::BigInt) => {

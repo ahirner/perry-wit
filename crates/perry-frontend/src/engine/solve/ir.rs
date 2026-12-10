@@ -63,8 +63,18 @@ impl Receiver {
 pub(crate) enum Invocation {
     VariableArity,
     Boxed,
+    /// A `runtime.ts` function boxed as a built-in member, whose body runs as source code does:
+    /// it calls guest hooks, and its reflective reads are observed.
+    Builtin,
     Function,
     Lexical,
+}
+
+impl Invocation {
+    /// Whether the instance is called through the boxed dispatcher, with dynamic arguments.
+    pub(crate) fn boxed(self) -> bool {
+        matches!(self, Self::Boxed | Self::Builtin)
+    }
 }
 
 pub(crate) struct Instance {
@@ -77,7 +87,10 @@ pub(crate) struct Instance {
     pub(crate) args: Ty,
     pub(crate) return_loc: LocId,
     pub(crate) partial_record_result: Option<Ty>,
-    pub(crate) has_explicit_return: bool,
+    /// The annotated result. The return location holds it once the body completes, and
+    /// never when the body cannot, except for an export, boxed or async instance, whose
+    /// signature it is from the start.
+    pub(crate) declared_result: Option<Ty>,
     pub(crate) caller: Option<InstanceId>,
     pub(crate) call_byte_offset: u32,
     pub(crate) invocation: Invocation,
@@ -280,6 +293,8 @@ pub(crate) struct PromiseExecutor {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SiteResolution {
     Selected(usize),
+    /// Evaluation of the source call stops at this argument.
+    DivergingArgument(usize),
     Call(CallTarget),
     /// `f.call(receiver, ...)` or `f.apply(receiver, list)` calling the known functions `f`.
     Forward {
@@ -299,6 +314,9 @@ pub(crate) enum SiteResolution {
     Builtin(crate::methods::Method),
     Regex(Option<perry_mir::RegexLiteral>),
     ReadMember(InstanceId),
+    /// The `valueOf` or `toString` that converts each built-in object operand of an operator
+    /// with ToPrimitive.
+    Primitive([Option<InstanceId>; 2]),
     WriteMember(InstanceId),
     UpdateMember {
         get: Option<InstanceId>,
@@ -439,15 +457,7 @@ pub(crate) struct Solved {
     pub(crate) dict_reads: BitSet,
     pub(crate) self_nested_locs: BitSet,
     pub(crate) sparse_writes: bool,
-    pub(crate) reads_function_name: bool,
-    pub(crate) reads_function_length: bool,
-    pub(crate) uses_global_this: bool,
-    /// Whether code can hold a built-in prototype ([super::Facts::reads_prototype]).
-    pub(crate) reads_prototype: bool,
-    /// Whether code mutates, describes or tests the integrity of a dynamic object.
-    pub(crate) observes_integrity: bool,
-    pub(crate) error_views: bool,
-    pub(crate) reads_to_string_tag: bool,
+    pub(crate) flags: super::ProgramFlags,
     /// The built-in members installed without their values ([super::BuiltinRead::Presence]).
     pub(crate) present_builtins: Vec<&'static super::Builtin>,
     /// The class methods installed without their values, as [Self::present_builtins] are.

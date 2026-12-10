@@ -66,3 +66,36 @@ const dates: Array<[string, number]> = [
   ["2024-13-01", 10],
 ];
 for (const [input, delta] of dates) console.log("utc", inspect(input, delta));
+
+// Setters convert their arguments in order after the receiver check, and an explicit
+// `undefined` is present; a dynamic date reaches the same methods.
+const order: string[] = [];
+const field = (name: string, value: number) => ({ valueOf() { order.push(name); return value; } });
+const fields = new Date(0);
+console.log("set", fields.setUTCHours(field("h", 1) as any, field("m", 2) as any), order.join(","), fields.setUTCMonth(1, undefined));
+const dynamic: any = new Date(86400000);
+console.log("dynamic", dynamic.getUTCDate(), dynamic.setUTCDate(5), dynamic.getTime(), dynamic.toISOString());
+try {
+  dynamic.getUTCFullYear.call({});
+} catch (e) {
+  console.log("receiver", e instanceof TypeError, (e as Error).message);
+}
+const bytes = new Uint8Array(2);
+console.log("brand", fields instanceof Date, (fields as any) instanceof Uint8Array, bytes instanceof Uint8Array, bytes.buffer instanceof ArrayBuffer, dynamic instanceof Date, (5 as any) instanceof Date);
+const parsed: any = JSON.parse("[\"2021-01-01\", 1000]");
+const primitive = { valueOf() { return 5; } };
+console.log("construct", new Date(86400000).getTime(), new Date("2020-02-03T04:05:06.007Z").getTime(), new Date(fields).getTime(),
+  new Date(parsed[0]).getTime(), new Date(parsed[1]).getTime(), new Date(primitive as any).getTime(),
+  new Date(undefined as any).getTime(), Date.UTC(2020), Date.UTC(2020, 5), Date.UTC(2020, undefined as any), Date.UTC(2020, 1, 2, 3, 4, 5, 6));
+const texts: any = JSON.parse("[]");
+texts.push(new Date(Date.UTC(-1, 0)), new Date(NaN));
+try { texts[0].toUTCString.call(5); } catch (e: any) { console.log(e.name, e.message); }
+console.log("strings", new Date(Date.UTC(2024, 1, 29, 13, 5, 9)).toUTCString(), texts[0].toUTCString(), `${texts[1]}`, String(new Date(NaN)),
+  `${new Date(8.64e15 + 1)}`, +texts[0], texts[0] - 1, new Date(8.64e15).toUTCString(), Date.UTC(-0.5), Date.UTC(99.9), Date.UTC(-1));
+const DateValue: any = Date;
+const called: any = Date();
+const constructed = new DateValue(0);
+console.log("constructor", typeof called, called.slice(-37), typeof DateValue, DateValue.length, DateValue.name, typeof DateValue.now(),
+  DateValue.parse("2020-01-02T00:00:00Z"), DateValue.UTC(2020, 0), constructed instanceof Date, constructed.toISOString(), typeof DateValue(0),
+  typeof DateValue.call(constructed), Date.prototype.constructor === Date, Object.getPrototypeOf(constructed) === Date.prototype,
+  Object.getOwnPropertyNames(Date).join());
