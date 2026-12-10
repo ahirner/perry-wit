@@ -427,6 +427,28 @@ fn group_by_emits_one_key_search_per_input_item() {
 }
 
 #[test]
+fn storing_a_class_in_a_typed_map_keeps_its_native_fields() -> perry_wit_diagnostics::Result<()> {
+    use pliron::operation::Operation;
+    let ctx = &mut Context::new();
+    let source = "
+        class Counter { total = 3; }
+        export function run(key:number) {
+            const map = new Map<number, Counter>();
+            map.set(key, new Counter());
+            const item = map.get(key);
+            return item === undefined ? 0 : item.total;
+        }";
+    let module = lower_without_foreign(ctx, source, "stored-class.ts")?;
+    let native_read = perry_mir::functions(module.get_operation(), ctx)
+        .into_iter()
+        .flat_map(|function| perry_mir::operations(ctx, &function))
+        .filter_map(|op| Operation::get_op::<perry_mir::FieldGetOp>(op, ctx))
+        .any(|read| read.field(ctx) == "total");
+    assert!(native_read);
+    Ok(())
+}
+
+#[test]
 fn map_iteration_materializes_only_observable_pairs() -> perry_wit_diagnostics::Result<()> {
     use pliron::operation::Operation;
     for (body, pairs) in [

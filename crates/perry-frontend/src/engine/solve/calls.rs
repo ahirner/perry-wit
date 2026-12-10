@@ -46,6 +46,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let receiver = self.types.strip_nullish(types[0]).0;
         let slot = hir_compat::collection_slot(op, args);
         match self.types.kind(receiver) {
+            TyKind::Bottom => Some(Ty::BOTTOM),
             TyKind::Tuple(_) if op == RetireCollectionEntry => Some(Ty::VOID),
             TyKind::Tuple(fields) => {
                 let field = *self.types.ty_slice(fields).get(slot?)?;
