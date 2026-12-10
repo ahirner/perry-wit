@@ -186,6 +186,13 @@ export function canonicalKeys() {
  if(numbers.size!==2 || !numbers.has(NaN) || !numbers.has(-0))return 10;
  for(const [a,b] of inserted.entries())if(1/a!==Infinity || 1/b!==Infinity)return 11;
  if(Array.from(updates.values()).join(',')!=='4')return 12;
+ let calls=0;
+ const absent=(nullValue:boolean):null|undefined=>{calls++;return nullValue?null:undefined;};
+ const values=new Map<number,string|null|undefined>();
+ values.set(0,'first');values.set(1,undefined);values.set(2,null);
+ if(!values.has(1) || values.get(1)!==undefined || values.get(2)!==null)return 13;
+ values.set(0,absent(true));values.set(2,absent(false));
+ if(values.get(0)!==null || values.get(2)!==undefined || calls!==2 || values.size!==3)return 14;
  return 0;
 }
 

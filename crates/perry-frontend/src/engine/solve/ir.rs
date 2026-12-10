@@ -247,6 +247,10 @@ pub(crate) enum ValueCoercion {
     },
     /// A tuple read as the array `Ty` of its elements, which lowering copies it into.
     Elements(Ty),
+    Absent {
+        states: perry_mir::Absence,
+        to: Ty,
+    },
 }
 
 impl ValueCoercion {
@@ -278,7 +282,10 @@ impl ValueCoercion {
     }
 
     pub(crate) fn reads_operand(self) -> bool {
-        matches!(self, Self::Widen { .. } | Self::Elements(_))
+        matches!(
+            self,
+            Self::Widen { .. } | Self::Elements(_) | Self::Absent { .. }
+        )
     }
 }
 

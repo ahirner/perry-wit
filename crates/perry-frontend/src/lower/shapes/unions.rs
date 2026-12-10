@@ -32,10 +32,7 @@ impl Shapes<'_, Preparing<'_>> {
             false
         });
         let inner = match (members.as_slice(), absence) {
-            ([], Some(_)) => bail_diag!(
-                codes::MISSING_TYPE_ANNOTATION,
-                "an absence-only union needs a declared value type"
-            ),
+            ([], Some(_)) => FP64Type::get(ctx).into(),
             ([one], Some(_)) => self.project_type(ctx, *one, visiting)?.carrier,
             (members, _)
                 if members

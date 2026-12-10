@@ -12,6 +12,7 @@ impl ValueCoercion {
         self,
         b: &mut FunctionBuilder<'s, 'm>,
         ctx: &mut Context,
+        expected: Option<TypeHandle>,
         read: impl FnOnce(
             &mut FunctionBuilder<'s, 'm>,
             &mut Context,
@@ -28,6 +29,31 @@ impl ValueCoercion {
                 let ty = b.shapes.callable_type(from)?;
                 let value = read(b, ctx, ty)?;
                 b.fit(ctx, value, b.shapes.resolved_binding(to)?.carrier)
+            }
+            Self::Absent { states, to } => {
+                let value = read(b, ctx, None)?;
+                let target = match expected {
+                    Some(ty)
+                        if ty.deref(ctx).is::<JsonType>()
+                            || perry_mir::absence(ctx, ty)
+                                .is_some_and(|allowed| states.join(allowed) == allowed) =>
+                    {
+                        ty
+                    }
+                    _ => b.shapes.resolved_binding(to)?.carrier,
+                };
+                if states == perry_mir::Absence::Both {
+                    let is_null = b.is_null(ctx, value)?;
+                    b.choose(
+                        ctx,
+                        target,
+                        is_null,
+                        |b, ctx| b.absent_literal(ctx, true, Some(target)),
+                        |b, ctx| b.absent_literal(ctx, false, Some(target)),
+                    )
+                } else {
+                    b.absent_literal(ctx, states == perry_mir::Absence::Null, Some(target))
+                }
             }
             Self::Elements(array) => {
                 let array = b.shapes.resolved_binding(array)?.carrier;

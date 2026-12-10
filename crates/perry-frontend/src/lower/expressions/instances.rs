@@ -1,6 +1,6 @@
 //! Lower a solved operation at its lexical expression.
 use super::*;
-use crate::engine::solve::{SiteEntry, SiteResolution};
+use crate::engine::solve::{SiteEntry, SiteResolution, ValueCoercion};
 use crate::engine::types::Ty;
 use crate::lower::classes::Heritage;
 use crate::source::constructors;
@@ -38,9 +38,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.discard_function_operand(ctx, expr)?;
             }
             conversion
-                .emit(self, ctx, |b, ctx, input| {
-                    b.instance_value(ctx, expr, input, site.resolution, true)?
-                        .ok_or_else(|| internal!("missing function operand"))
+                .emit(self, ctx, expected, |b, ctx, input| {
+                    match b.instance_value(ctx, expr, input, site.resolution, true)? {
+                        Some(value) => Ok(value),
+                        None if matches!(conversion, ValueCoercion::Absent { .. }) => {
+                            b.absent_literal(ctx, false, input)
+                        }
+                        None => Err(internal!("missing value operand for conversion")),
+                    }
                 })
                 .map(Some)
         } else {

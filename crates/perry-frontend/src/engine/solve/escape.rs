@@ -446,6 +446,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         if src_ty == Ty::BOTTOM || !matches!(self.types.kind(dst_ty), TyKind::Union(_)) {
             return;
         }
+        if let (Ty::VOID, Some(states)) = self.types.strip_nullish(src_ty)
+            && let (present, Some(allowed)) = self.types.strip_nullish(dst_ty)
+            && present != Ty::VOID
+            && states.join(allowed) == allowed
+        {
+            self.record_conversion(inst_id, expr, ValueCoercion::Absent { states, to: dst_ty });
+            return;
+        }
         self.track_function_escapes(dst_ty, inst_id);
         self.track_function_escapes(src_ty, inst_id);
         if let Some(conversion) = ValueCoercion::into_union(
