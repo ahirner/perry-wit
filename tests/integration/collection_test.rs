@@ -6,17 +6,17 @@ fn typed_record_fields_constrain_empty_arrays_through_aliases() -> anyhow::Resul
     assert_numbers(
         r#"
 interface Field { value: number; }
-interface Row { data: { fields: Field[] }; }
+interface Row { data: { base: number; fields: Field[] }; }
 function set(row: Row, value: number) { row.data.fields.push({value}); }
 export function run(value: number) {
-    const row = {data: {fields: []}};
+    const row = {data: {fields: [], base: 1}};
     const rows: Row[] = [];
     rows.push(row);
     set(rows[0], value);
-    return row.data.fields[0].value;
+    return row.data.fields[0].value + row.data.base;
 }
 "#,
-        &[("run", &[19.0], 19.0)],
+        &[("run", &[19.0], 20.0)],
     )
 }
 

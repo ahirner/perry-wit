@@ -114,6 +114,18 @@ impl TypeTable {
     pub(crate) fn object_slice(&self, span: PropertiesId) -> &[ObjectProp] {
         span.get(&self.properties)
     }
+    pub(in crate::engine) fn matching_field(
+        &self,
+        props: PropertiesId,
+        position: usize,
+        matches: impl Fn(NameId) -> bool,
+    ) -> Option<&ObjectProp> {
+        let fields = self.object_slice(props);
+        fields
+            .get(position)
+            .filter(|field| matches(field.name))
+            .or_else(|| fields.iter().find(|field| matches(field.name)))
+    }
     pub(crate) fn name_str(&self, id: NameId) -> &str {
         id.get(&self.names)
     }
@@ -875,10 +887,9 @@ impl TypeTable {
                     index: ai,
                 },
             ) => {
-                let a_slice = self.object_slice(ap);
-                for prop in self.object_slice(pp) {
-                    if let Some(ap) = a_slice.iter().find(|p| p.name == prop.name) {
-                        self.unify(prop.ty, ap.ty, type_params, bindings);
+                for (i, prop) in self.object_slice(pp).iter().enumerate() {
+                    if let Some(field) = self.matching_field(ap, i, |name| name == prop.name) {
+                        self.unify(prop.ty, field.ty, type_params, bindings);
                     }
                 }
                 if let (Some(pt), Some(at)) = (pi, ai) {

@@ -357,27 +357,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             let target = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
                 .record(destination, 0)?;
             if fields != target {
-                let constraints: Vec<_> = self
-                    .types
-                    .object_slice(fields)
-                    .iter()
-                    .filter_map(|field| {
-                        if !matches!(
-                            self.types.kind(field.ty),
-                            TyKind::Cell { .. } | TyKind::Object { .. }
-                        ) {
-                            return None;
-                        }
-                        let to = self
-                            .types
-                            .object_slice(target)
-                            .iter()
-                            .find(|to| field.name == to.name)?;
-                        Some((field.ty, to.ty))
-                    })
-                    .collect();
-                for (from, to) in constraints {
-                    self.constrain_array_element(from, to);
+                let mut i = 0;
+                while let Some(field) = self.types.object_slice(fields).get(i) {
+                    if matches!(
+                        self.types.kind(field.ty),
+                        TyKind::Cell { .. } | TyKind::Object { .. }
+                    ) && let Some(to) = self
+                        .types
+                        .matching_field(target, i, |name| name == field.name)
+                    {
+                        self.constrain_array_element(field.ty, to.ty);
+                    }
+                    i += 1;
                 }
             }
             return None;
@@ -444,24 +435,20 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.types.closed_record(src_ty),
             self.types.closed_record(dst_ty),
         ) && source != destination
-            && let Some(fields) = self.literal_fields(expr)
+            && let Some(fields) =
+                hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
         {
             // A literal written into another shape writes each operand into its field.
-            let field = |props, name: &str| {
-                self.types
-                    .object_slice(props)
-                    .iter()
-                    .find(|prop| self.types.name_str(prop.name) == name)
-                    .map(|prop| prop.ty)
-            };
-            let operands = fields
-                .into_iter()
-                .filter_map(|(name, value)| {
-                    Some((value, field(source, name)?, field(destination, name)?))
-                })
-                .collect::<Vec<_>>();
-            for (value, from, to) in operands {
-                self.record_coercion(inst_id, value, from, to);
+            for (i, (name, value)) in fields.enumerate() {
+                if let Some(from) = self
+                    .types
+                    .matching_field(source, i, |id| self.types.name_str(id) == name)
+                    && let Some(to) = self
+                        .types
+                        .matching_field(destination, i, |id| id == from.name)
+                {
+                    self.record_coercion(inst_id, value, from.ty, to.ty);
+                }
             }
         }
         // `Promise.resolve(value)` written where another settled type is wanted settles with the
@@ -520,24 +507,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     /// The named operands of an object literal, in source order.
-    fn literal_fields<'e>(&self, expr: &'e Expr) -> Option<Vec<(&'e str, &'e Expr)>>
-    where
-        'h: 'e,
-    {
-        match expr {
-            Expr::Object(fields) => Some(fields.iter().map(|(n, v)| (n.as_str(), v)).collect()),
-            Expr::ObjectSpread { parts } => hir_compat::literal_properties(parts),
-            Expr::New { args, .. } => self.index.expressions.literal(expr).map(|fields| {
-                fields
-                    .iter()
-                    .map(|field| field.name.as_str())
-                    .zip(args)
-                    .collect()
-            }),
-            _ => None,
-        }
-    }
-
     fn annotate_inst_error(
         &self,
         inst_id: InstanceId,
