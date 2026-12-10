@@ -399,6 +399,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if named_array_key
             || idx_ty == Ty::SYMBOL
             || matches!(index, Expr::WellKnownSymbol(_))
+            || receiver == self.types.named(self.ctx, "DataView")
             || (receiver == self.types.named(self.ctx, "Uint8Array") && !self.is_index(idx_ty))
         {
             self.reach_homes(receiver);
