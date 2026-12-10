@@ -43,7 +43,6 @@ declare function data_view_set_u32(view: DataView, offset: number, value: number
 declare function data_view_set_f64(view: DataView, offset: number, value: number, little: boolean, outside: string): void;
 declare function json_bytes_to_string_tag(value: unknown): unknown;
 declare function string_array_join(values: string[], separator: string): string;
-declare function json_array_join(array: unknown, separator: unknown): string;
 /** Whether the types prove `value` an instance of the built-in class `name`, false for a dynamic value: a constant. */
 declare function instanceOf<T>(value: T, name: string): boolean;
 declare function json_array_push(array: unknown, items: unknown[]): number;

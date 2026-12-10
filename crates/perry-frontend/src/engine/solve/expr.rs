@@ -1,6 +1,5 @@
 //! Expression, property, collection-constructor, and object-spread evaluation.
 use super::*;
-use crate::methods::Method;
 use crate::source::constructors;
 
 impl<'h, 'a> Solver<'h, 'a> {
