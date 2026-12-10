@@ -74,13 +74,17 @@ impl<'h> ModuleIndex<'h> {
                         declared
                     };
                     let local = self.ensure_local(*id, owner, declared, flags);
+                    let own = self.locals.rows[local].owner == owner;
+                    if !own && init.is_some() {
+                        self.record_local_use(*id, owner, true);
+                    }
                     self.locals.bind(local, name, init.as_ref());
                     self.locals.rows[local].annotation = if flags.is_explicit() {
                         declared
                     } else {
                         scan.types.intern_hir(scan.ctx, ty, true)
                     };
-                    if !flags.contains(LocalFlags::FOR_OF) {
+                    if own && !flags.contains(LocalFlags::FOR_OF) {
                         scan.bindings.push((owner, SourceLocal { local, name }));
                     }
                     if let Some(init) = init {

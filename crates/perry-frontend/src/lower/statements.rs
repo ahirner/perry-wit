@@ -110,6 +110,17 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Stmt::Let { id, init, .. } => {
                 let init = locals.initializer(*id, init.as_ref());
+                if let BodyOwner::Function(function) = self.frame.owner
+                    && let Some(source) = self.signature(function)?.source()
+                    && locals
+                        .row(*id)
+                        .is_some_and(|binding| binding.owner != source.template)
+                {
+                    if let Some(value) = init {
+                        self.local_set(ctx, *id, value)?;
+                    }
+                    return Ok(());
+                }
                 let storage = self.local_storage(*id);
                 if matches!(storage, Some(Storage::ErasedFunction(_))) {
                     if let Some(expr) = init {
