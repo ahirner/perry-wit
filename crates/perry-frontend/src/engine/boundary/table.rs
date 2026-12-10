@@ -142,6 +142,8 @@ pub(crate) enum Home {
     CollectionIteratorPrototype,
     MapPrototype,
     SetPrototype,
+    WeakMapPrototype,
+    WeakSetPrototype,
     DatePrototype,
     Uint8ArrayPrototype,
     TypedArrayPrototype,
@@ -203,6 +205,8 @@ impl Home {
             name if crate::collections::CollectionViewKind::from_type_name(name).is_some() => {
                 &[Self::CollectionIteratorPrototype]
             }
+            "WeakMap" => &[Self::WeakMapPrototype],
+            "WeakSet" => &[Self::WeakSetPrototype],
             "Map" | "ReadonlyMap" => &[Self::MapPrototype],
             "Set" | "ReadonlySet" => &[Self::SetPrototype],
             "Uint8Array" => &[Self::Uint8ArrayPrototype, Self::TypedArrayPrototype],
@@ -296,6 +300,8 @@ impl Home {
             Self::CollectionIteratorPrototype => "%CollectionIterator%.prototype",
             Self::MapPrototype => "Map.prototype",
             Self::SetPrototype => "Set.prototype",
+            Self::WeakMapPrototype => "WeakMap.prototype",
+            Self::WeakSetPrototype => "WeakSet.prototype",
             Self::DatePrototype => "Date.prototype",
             Self::Uint8ArrayPrototype => "Uint8Array.prototype",
             Self::TypedArrayPrototype => "%TypedArray%.prototype",
@@ -849,6 +855,13 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     StringPrototype, Name("search"), 1, false, Script("stringSearch");
     StringPrototype, Name("toString"), 0, false, Script("stringToString");
     StringPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::StringIterator;
+    WeakMapPrototype, Name("get"), 1, false, Script("weakMapGet");
+    WeakMapPrototype, Name("set"), 2, false, Script("weakMapSet");
+    WeakMapPrototype, Name("delete"), 1, false, Script("weakMapDelete");
+    WeakMapPrototype, Name("has"), 1, false, Script("weakMapHas");
+    WeakSetPrototype, Name("add"), 1, false, Script("weakSetAdd");
+    WeakSetPrototype, Name("delete"), 1, false, Script("weakSetDelete");
+    WeakSetPrototype, Name("has"), 1, false, Script("weakSetHas");
     MapPrototype, Getter("size"), 0, false, Script("mapSize");
     SetPrototype, Getter("size"), 0, false, Script("setSize");
     MapPrototype, Name("set"), 2, false, Script("mapSet");

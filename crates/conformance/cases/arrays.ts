@@ -210,6 +210,23 @@ console.log("set-relations", new Set(["a", "b"]).isSubsetOf(sA), sB.isSubsetOf(s
 }
 const grouped = Map.groupBy(items, (entry) => (entry.score >= 20 ? "high" : "low"));
 console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length);
+{
+  const map = new WeakMap<object, number>();
+  const set = new WeakSet<object>();
+  const box: any = JSON.parse("{}");
+  box.map = map;
+  box.set = set;
+  const key = { value: 1 };
+  const same = box.map.set(key, 2) === map && box.set.add(key) === set;
+  const errors: string[] = [];
+  for (const invoke of [() => box.map.set(1, 2), () => box.set.add(1),
+    () => box.map.get.call(set, key), () => box.set.has.call(map, key)]) {
+    try { invoke(); } catch (error) { errors.push((error as Error).message); }
+  }
+  console.log("weak-collection", same, map.get(key), set.has(key), box.map.has({ value: 1 }),
+    box.set.delete(key), set.has(key), box.map instanceof WeakMap, box.map instanceof WeakSet,
+    box.map[Symbol.toStringTag], box.set[Symbol.toStringTag], errors.join(","));
+}
 const original = { a: 1, nested: [2, 3] };
 const cloned = structuredClone(original);
 original.a = 99;

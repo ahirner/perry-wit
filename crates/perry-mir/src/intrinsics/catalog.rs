@@ -161,6 +161,7 @@ macro_rules! intrinsic_catalog {
                 SymbolDescription = "std_symbol_description" [SymbolDescription = "symbol_description" (Json) -> (OptString), Throws, None;];
                 SymbolKeyFor = "std_symbol_key_for" [SymbolKeyFor = "symbol_key_for" (Json) -> (OptString), Throws, None;];
                 WeakNew = "std_weak_new" [WeakNew = "weak_new" () -> (WeakCollection), Effectful, Atomic;];
+                WeakSetNew = "std_weak_set_new" [WeakSetNew = "weak_set_new" () -> (WeakCollection), Effectful, Atomic;];
                 WeakHas = "std_weak_has" [WeakHas = "weak_has" (WeakCollection, Json) -> (Bool), Effectful, None;];
                 WeakGet = "std_weak_get" [WeakGet = "weak_get" (WeakCollection, Json) -> (Json), Effectful, None;];
                 WeakSet = "std_weak_set" [WeakSet = "weak_set" (WeakCollection, Json, Json) -> (WeakCollection), Throws, Conservative;];

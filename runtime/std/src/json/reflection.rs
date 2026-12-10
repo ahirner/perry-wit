@@ -937,6 +937,7 @@ pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
             | descriptor::JSON_DICTIONARY
             | descriptor::JSON_VARIANT
             | descriptor::JSON_MAP..=descriptor::JSON_COLLECTION_ENTRIES
+            | descriptor::JSON_WEAK_COLLECTION
             | descriptor::JSON_DATE => {
                 let value = scalar_node(VIEW, bits as u32);
                 set_word(value, 12, address(desc));

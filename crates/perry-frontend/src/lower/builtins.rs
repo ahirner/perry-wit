@@ -211,6 +211,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 ty,
                 "Map"
                     | "Set"
+                    | "WeakMap"
+                    | "WeakSet"
                     | "Object"
                     | "Function"
                     | "Date"

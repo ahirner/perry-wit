@@ -325,3 +325,45 @@ export function setIsDisjointFrom<O>(this: unknown, other: O): boolean {
   }
   return true;
 }
+
+declare function weak_has(receiver: unknown, key: unknown): boolean;
+declare function weak_get(receiver: unknown, key: unknown): any;
+declare function weak_set(receiver: unknown, key: unknown, value: unknown): void;
+declare function weak_delete(receiver: unknown, key: unknown): boolean;
+
+export function weakMapGet<K>(this: unknown, key: K) {
+  if (!json_has_brand(this, "WeakMap")) { return incompatibleCollection(this, "WeakMap.prototype.get"); }
+  return weak_get(this, key);
+}
+
+export function weakMapSet<K, V>(this: unknown, key: K, value: V) {
+  if (!json_has_brand(this, "WeakMap")) { return incompatibleCollection(this, "WeakMap.prototype.set"); }
+  weak_set(this, key, value);
+  return this;
+}
+
+export function weakMapDelete<K>(this: unknown, key: K) {
+  if (!json_has_brand(this, "WeakMap")) { return incompatibleCollection(this, "WeakMap.prototype.delete"); }
+  return weak_delete(this, key);
+}
+
+export function weakMapHas<K>(this: unknown, key: K) {
+  if (!json_has_brand(this, "WeakMap")) { return incompatibleCollection(this, "WeakMap.prototype.has"); }
+  return weak_has(this, key);
+}
+
+export function weakSetAdd<K>(this: unknown, key: K) {
+  if (!json_has_brand(this, "WeakSet")) { return incompatibleCollection(this, "WeakSet.prototype.add"); }
+  weak_set(this, key, undefined);
+  return this;
+}
+
+export function weakSetDelete<K>(this: unknown, key: K) {
+  if (!json_has_brand(this, "WeakSet")) { return incompatibleCollection(this, "WeakSet.prototype.delete"); }
+  return weak_delete(this, key);
+}
+
+export function weakSetHas<K>(this: unknown, key: K) {
+  if (!json_has_brand(this, "WeakSet")) { return incompatibleCollection(this, "WeakSet.prototype.has"); }
+  return weak_has(this, key);
+}

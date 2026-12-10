@@ -19,7 +19,6 @@ pub(crate) enum CallReceiver<'s> {
 pub(crate) enum Receiver {
     Value(Kind),
     Collection(crate::source::CollectionKind),
-    Weak(crate::source::CollectionKind),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -409,15 +409,7 @@ impl<'h> Solver<'h, '_> {
     /// Whether built-in `method` can coerce its arguments through `number_operand`, `number_or`,
     /// `display`, or `property_key`.
     pub(super) fn method_coerces_arguments(method: crate::methods::Method) -> bool {
-        use crate::methods::Method::*;
-        !matches!(
-            method,
-            WeakHas
-                | WeakDelete
-                | WeakGet
-                | WeakSet
-                | WeakAdd
-        )
+        matches!(method, crate::methods::Method::BytesCryptoFillRandom)
     }
 
     /// Demand `ToPrimitive` when a `Response` / `Response.json` init options bag has a dynamic

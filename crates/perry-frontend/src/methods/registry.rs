@@ -6,17 +6,6 @@
 macro_rules! method_catalog {
     ($consumer:ident) => {
         $consumer! {
-            Receiver::Weak(_), "weak collection" {
-                WeakHas "has" Always Method [args:rest] => intrinsic(WeakHas, args, [Dynamic], Value), "accepts a key";
-                WeakDelete "delete" Always Method [args:rest] => intrinsic(WeakDelete, args, [Dynamic], Value), "accepts a key";
-            }
-            Receiver::Weak($crate::source::CollectionKind::Map), "WeakMap" {
-                WeakGet "get" Always Method [args:rest] => intrinsic(WeakGet, args, [Dynamic], Value), "accepts a key";
-                WeakSet "set" Always Method [args:rest] => intrinsic(WeakSet, args, [Dynamic, Dynamic], Receiver), "accepts a key and value";
-            }
-            Receiver::Weak($crate::source::CollectionKind::Set), "WeakSet" {
-                WeakAdd "add" Always Method [args:rest] => intrinsic(WeakSet, args, [Dynamic, Missing], Receiver), "accepts a key";
-            }
             Receiver::Value(Kind::Bytes), "Bytes" {
                 BytesCryptoFillRandom "$$cryptoFillRandom" -> Receiver Upstream Method [args:rest] => intrinsic(BytesFillRandom, args, [], Value), "accepts method arguments";
             }

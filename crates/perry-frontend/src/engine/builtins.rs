@@ -44,12 +44,6 @@ pub(crate) fn receiver_of(
         TyKind::BigInt => Some(Receiver::Value(Kind::BigInt)),
         TyKind::Named(id) | TyKind::Generic { base: id, .. } if decls.unshadowed(id) => {
             let name = id.get(ctx);
-            if name == "WeakMap" {
-                return Some(Receiver::Weak(CollectionKind::Map));
-            }
-            if name == "WeakSet" {
-                return Some(Receiver::Weak(CollectionKind::Set));
-            }
             CollectionKind::from_type_name(name)
                 .map(Receiver::Collection)
                 .or_else(|| Kind::builtin(name).map(Receiver::Value))
@@ -310,8 +304,10 @@ pub(crate) fn hir_intrinsic<'h>(
         Expr::NativeMethodCall { module, method, args, .. }
             if module == "util/types" && method == "isUint8Array" && args.len() == 1
             => JsonIsBytes(Dynamic(args.first()));
-        Expr::New { class_name, args, .. } if builtin && matches!(class_name.as_str(), "WeakMap" | "WeakSet") && args.is_empty()
+        Expr::New { class_name, args, .. } if builtin && class_name == "WeakMap" && args.is_empty()
             => WeakNew();
+        Expr::New { class_name, args, .. } if builtin && class_name == "WeakSet" && args.is_empty()
+            => WeakSetNew();
         Expr::New { class_name, args, .. } if builtin && class_name == "ArrayBuffer"
             => BufferNew(Length(args.first()));
         Expr::New { class_name, args, .. } if builtin && class_name == "SuppressedError"
