@@ -125,8 +125,6 @@ record_kinds! {
     Callable => "callable",
     Tuple => "tuple",
     DictionaryEntry => "dict_tuple",
-    MapEntry => "map_tuple",
-    SetEntry => "set_tuple",
     Map => "map_box",
     Set => "set_box",
     ArrayKeys => "array_keys",

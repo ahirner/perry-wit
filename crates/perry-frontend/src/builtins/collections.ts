@@ -145,6 +145,53 @@ export function setClear(this: unknown): void {
   clearCollection(this);
 }
 
+declare function retire_collection_entry(entry: unknown): void;
+
+function liveEntry<E>(entry: E): boolean {
+  return entry.length === 4 ? !!entry[2] : !!entry[1];
+}
+function findEntry<R, K>(entries: R, key: K): number {
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i];
+    if (liveEntry(entry)) {
+      const candidate = entry[0];
+      if (candidate === key || (candidate !== candidate && key !== key)) { return i; }
+    }
+  }
+  return -1;
+}
+function deleteKey<C, K>(collection: C, key: K): boolean {
+  const entries = collection_slot(collection, 0);
+  const index = findEntry(entries, key);
+  if (index < 0) { return false; }
+  const live = +collection_slot(collection, 1) - 1;
+  if (live === 0) {
+    clearCollection(collection);
+  } else {
+    retire_collection_entry(entries[index]);
+    set_collection_slot(collection, 1, live);
+    const dead = entries.length - live;
+    if (dead >= 32 && dead >= live) {
+      let write = 0;
+      for (let read = 0; read < entries.length; read++) {
+        const entry = entries[read];
+        if (liveEntry(entry)) { entries[write++] = entry; }
+      }
+      entries.length = write;
+      set_collection_slot(collection, 3, +collection_slot(collection, 3) + 1);
+    }
+  }
+  return true;
+}
+export function mapDelete<K>(this: unknown, key: K): boolean {
+  if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.delete"); }
+  return deleteKey(this, key);
+}
+export function setDelete<K>(this: unknown, key: K): boolean {
+  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.delete"); }
+  return deleteKey(this, key);
+}
+
 function setRecord<O>(other: O, method: string) {
   if (!isObject(other)) { throw new TypeError("Set.prototype." + method + " argument must be an object"); }
   const number = toNumber(other.size);

@@ -126,6 +126,44 @@ impl<'s> FunctionBuilder<'s, '_> {
         if args.len() != op.arity() {
             bail_internal!("{op:?} takes {} operands", op.arity());
         }
+        if op == Intrinsic::RetireCollectionEntry {
+            let entry = self.defined_operand(ctx, &args[0])?;
+            if let Some(record) = perry_mir::typed::<RecordType>(ctx, entry.get_type(ctx)) {
+                let fields = record.deref(ctx).fields().to_diag(ctx)?.to_vec();
+                for (name, ty) in fields.into_iter().rev().skip(1) {
+                    let zero = self.emit_value(perry_mir::UndefOp::new(ctx, ty), ctx);
+                    self.emit(FieldSetOp::new(ctx, entry, name, zero), ctx);
+                }
+            } else {
+                let entry = self.box_json(ctx, entry)?;
+                self.intrinsic_void(ctx, op, vec![entry]);
+            }
+            return Ok(None);
+        }
+        if let Some(slot) = hir_compat::collection_slot(op, args) {
+            let receiver = self.defined_operand(ctx, &args[0])?;
+            if self
+                .shapes
+                .collection_box(ctx, receiver.get_type(ctx))
+                .is_some()
+            {
+                let name = format!("_{slot}");
+                if op == Intrinsic::CollectionSlot {
+                    return self.record_field(ctx, receiver, &name).map(Some);
+                }
+                let value = self.expression(ctx, &args[2])?;
+                self.emit(FieldSetOp::new(ctx, receiver, name, value), ctx);
+                return Ok(None);
+            }
+            let receiver = self.box_json(ctx, receiver)?;
+            let index = self.number(ctx, slot as f64);
+            if op == Intrinsic::CollectionSlot {
+                return Ok(Some(self.intrinsic(ctx, op, vec![receiver, index])));
+            }
+            let value = self.dynamic_operand(ctx, &args[2])?;
+            self.intrinsic_void(ctx, op, vec![receiver, index, value]);
+            return Ok(None);
+        }
         let mut values = Vec::with_capacity(args.len());
         for (index, arg) in args.iter().enumerate() {
             let value = if op.takes_json(index) {

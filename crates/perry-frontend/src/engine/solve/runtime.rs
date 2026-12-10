@@ -341,9 +341,7 @@ impl<'h> Solver<'h, '_> {
                 | WeakAdd
                 | ArrayPush
                 | MapSet
-                | MapDelete
                 | SetAdd
-                | SetDelete
         )
     }
 

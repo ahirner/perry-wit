@@ -240,10 +240,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 RecordKind::Callable => Some("function"),
                 RecordKind::Map => Some("Map"),
                 RecordKind::Set => Some("Set"),
-                RecordKind::Tuple
-                | RecordKind::DictionaryEntry
-                | RecordKind::MapEntry
-                | RecordKind::SetEntry => Some("tuple"),
+                RecordKind::Tuple | RecordKind::DictionaryEntry => Some("tuple"),
                 RecordKind::ArrayKeys
                 | RecordKind::ArrayValues
                 | RecordKind::ArrayEntries

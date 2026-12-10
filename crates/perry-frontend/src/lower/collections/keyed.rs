@@ -29,23 +29,38 @@ impl<'s> FunctionBuilder<'s, '_> {
     fn lookup_entry(
         &mut self,
         ctx: &mut Context,
-        entries: Value,
+        collection: Value,
         key: Value,
         miss: impl FnOnce(&mut Self, &mut Context) -> Result<Value>,
         hit: impl FnOnce(&mut Self, &mut Context, Value) -> Result<Value>,
     ) -> Result<Value> {
+        let entries = self.collection_entries_array(ctx, collection)?;
+        let kind = self
+            .shapes
+            .collection_box(ctx, collection.get_type(ctx))
+            .map(|layout| layout.view.source());
         self.find_item(
             ctx,
-            Input::Collection(entries),
+            Input::Array(entries, crate::lower::control_flow::Holes::Skip),
             miss,
             |b, ctx, entry, _| {
-                let candidate = b.storage_field(ctx, entry, Field::Key)?;
-                b.same_value(
-                    ctx,
-                    candidate,
-                    key,
-                    crate::lower::operators::Equality::SameValueZero,
-                )
+                let compare = |b: &mut Self, ctx: &mut Context| {
+                    let candidate = b.storage_field(ctx, entry, Field::Key)?;
+                    b.same_value(
+                        ctx,
+                        candidate,
+                        key,
+                        crate::lower::operators::Equality::SameValueZero,
+                    )
+                };
+                if let Some(kind) = kind {
+                    let live = b.storage_field(ctx, entry, Field::Live(kind))?;
+                    b.choose(ctx, live.get_type(ctx), live, compare, |b, ctx| {
+                        Ok(b.boolean(ctx, false))
+                    })
+                } else {
+                    compare(b, ctx)
+                }
             },
             |b, ctx, entry, _| hit(b, ctx, entry),
         )
@@ -60,12 +75,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         k_ty: TypeHandle,
         v_ty: TypeHandle,
     ) -> Result<Value> {
-        let arr = self.collection_entries_array(ctx, coll)?;
         let key = self.fit(ctx, key, k_ty)?;
         let opt_v_ty = admitting(ctx, v_ty, perry_mir::Absence::Undefined);
         self.lookup_entry(
             ctx,
-            arr,
+            coll,
             key,
             |b, ctx| Ok(b.emit_value(UndefinedOp::with_type(ctx, opt_v_ty), ctx)),
             |b, ctx, entry| {
@@ -144,7 +158,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let key = self.canonicalize_collection_key(ctx, key)?;
         self.lookup_entry(
             ctx,
-            entries,
+            coll,
             key,
             |b, ctx| {
                 let fields = vacant(b, ctx, key)?;
@@ -198,7 +212,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let entries = self.storage_field(ctx, coll, Field::BoxEntries)?;
             return self.lookup_entry(
                 ctx,
-                entries,
+                coll,
                 key,
                 |b, ctx| Ok(b.boolean(ctx, false)),
                 |b, ctx, entry| {

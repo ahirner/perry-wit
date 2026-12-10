@@ -188,6 +188,7 @@ console.log("set-relations", new Set(["a", "b"]).isSubsetOf(sA), sB.isSubsetOf(s
   console.log("collection-cursors", first, cursor.next().value, cursor.next().done,
     box.owner.keys().next().value, box.set.entries().next().value.join(","),
     box.owner.entries === box.owner[Symbol.iterator], box.set.keys === box.set.values);
+  console.log("delete-collection", box.owner.delete(3), box.owner.delete(3), owner.size, box.set.delete(1), box.set.has(1));
   const active = owner.keys();
   active.next();
   box.owner.clear();

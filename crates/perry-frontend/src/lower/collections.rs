@@ -66,15 +66,6 @@ impl CollectionKind {
             Self::Set => RecordKind::Set,
         }
     }
-
-    /// Classify a `Map` or `Set` entry record by its `[live, key, value?]` field layout.
-    fn of_entry(ctx: &Context, rec: TypedHandle<RecordType>) -> Option<Self> {
-        match rec.deref(ctx).kind() {
-            RecordKind::MapEntry => Some(Self::Map),
-            RecordKind::SetEntry => Some(Self::Set),
-            _ => None,
-        }
-    }
 }
 
 pub(super) use crate::collections::{CollectionViewKind, IteratorMethod};
@@ -155,12 +146,7 @@ pub(super) fn tuple_pair(
     rec: TypedHandle<RecordType>,
 ) -> Option<(TypeHandle, TypeHandle)> {
     let record = rec.deref(ctx);
-    if !record.is_tuple()
-        || !matches!(
-            (record.fields().ok()?.len(), record.kind()),
-            (2, _) | (4, RecordKind::MapEntry)
-        )
-    {
+    if !record.is_tuple() || record.fields().ok()?.len() != 2 {
         return None;
     }
     Some((record.field("_0")?.1, record.field("_1")?.1))

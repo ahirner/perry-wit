@@ -211,26 +211,17 @@ impl<'s> FunctionBuilder<'s, '_> {
                     let epoch = self.storage_field(ctx, live.source, Field::BoxEpoch)?;
                     self.set_storage_field(ctx, live.cursor, Field::CursorSequence, next_seq);
                     self.set_storage_field(ctx, live.cursor, Field::CursorEpoch, epoch);
-                    (entry, view.source(), Some(view.fields()))
+                    (entry, view.source(), view.fields())
                 }
             }
         } else {
-            let element = self.array_element(ctx, source)?;
-            let Some(kind) =
-                perry_mir::typed(ctx, element).and_then(|r| CollectionKind::of_entry(ctx, r))
-            else {
-                return self.array_value(ctx, source, index).map(Yield::Item);
-            };
-            (self.element_at(ctx, source, index)?, kind, None)
+            return self.array_value(ctx, source, index).map(Yield::Item);
         };
         let live = self.storage_field(ctx, entry, Field::Live(kind))?;
         let visit = self.new_block(ctx, "loop_live");
         self.branch(ctx, live, visit, next);
         self.switch_to(visit);
-        match fields {
-            Some(fields) => fields.try_map(|field| self.storage_field(ctx, entry, field)),
-            None => Ok(Yield::Item(entry)),
-        }
+        fields.try_map(|field| self.storage_field(ctx, entry, field))
     }
 
     /// The key (`_0`) and value (`_1`) of a key-value entry or pair.
@@ -436,5 +427,4 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         Ok(self.array_length(ctx, arr))
     }
-
 }

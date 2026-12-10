@@ -227,6 +227,22 @@ pub(crate) enum RuntimeCall<'a> {
     RepresentedAs,
 }
 
+/// A constant field of the private collection storage used by the runtime module.
+pub(crate) fn collection_slot(op: perry_mir::Intrinsic, args: &[Expr]) -> Option<usize> {
+    if !matches!(
+        op,
+        perry_mir::Intrinsic::CollectionSlot | perry_mir::Intrinsic::SetCollectionSlot
+    ) {
+        return None;
+    }
+    let slot = match args.get(1)? {
+        Expr::Number(n) => *n,
+        Expr::Integer(n) => *n as f64,
+        _ => return None,
+    };
+    (slot == slot.trunc() && (0.0..4.0).contains(&slot)).then_some(slot as usize)
+}
+
 pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<RuntimeCall<'a>> {
     use perry_hir::tdz_check::{TDZ_CHECK, TDZ_CHECK_THEN};
     let Expr::ExternFuncRef { name, .. } = callee else {

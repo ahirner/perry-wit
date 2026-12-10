@@ -546,6 +546,37 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(hir_compat::RuntimeCall::Intrinsic(op, _)) =
                 hir_compat::runtime_call(callee, args)
             {
+                if op == perry_mir::Intrinsic::RetireCollectionEntry && {
+                    let (entry, _) = self.types.strip_nullish(arg_tys[0]);
+                    matches!(self.types.kind(entry), TyKind::Tuple(_))
+                } {
+                    return Ok(Ty::VOID);
+                }
+                if let Some(slot) = hir_compat::collection_slot(op, args)
+                    && let TyKind::Generic {
+                        base,
+                        args: parameters,
+                    } = self.types.kind(arg_tys[0])
+                    && let Some(kind) =
+                        crate::source::CollectionKind::from_type_name(base.get(self.ctx))
+                    && let Some(entry) = kind.entry(self.types.ty_slice(parameters))
+                {
+                    if op == perry_mir::Intrinsic::SetCollectionSlot {
+                        return Ok(Ty::VOID);
+                    }
+                    if slot != 0 {
+                        return Ok(Ty::NUMBER);
+                    }
+                    let row = match entry {
+                        crate::collections::Yield::Item(key) => {
+                            self.types.tuple(&[key, Ty::BOOLEAN, Ty::NUMBER])
+                        }
+                        crate::collections::Yield::Pair(key, value) => {
+                            self.types.tuple(&[key, value, Ty::BOOLEAN, Ty::NUMBER])
+                        }
+                    };
+                    return Ok(self.types.array(row));
+                }
                 if op == perry_mir::Intrinsic::JsonHasBrand
                     && let [_, Expr::String(class)] = args
                     && let Some(known) = self.types.instance_test(self.ctx, arg_tys[0], class)

@@ -560,6 +560,21 @@ pub(crate) extern "C" fn std_set_collection_slot(receiver: Json, index: f64, val
     perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid collection storage slot");
 }
 
+/// Drop the payload and clear the live flag, retaining the insertion sequence for cursors.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_retire_collection_entry(entry: Json) {
+    let Some(schema) = native_schema(entry, &[d::JSON_TUPLE]) else {
+        return;
+    };
+    unsafe {
+        let origin = pointer(entry, 8);
+        let count = word(schema, 4);
+        let start = slot_address(origin, schema, 0);
+        let sequence = slot_address(origin, schema, count - 1);
+        start.write_bytes(0, sequence.offset_from(start) as usize);
+    }
+}
+
 /// Next live entry of a boxed `Map` or `Set` at or after insertion sequence `from`.
 pub(super) fn collection_next(
     value: Json,

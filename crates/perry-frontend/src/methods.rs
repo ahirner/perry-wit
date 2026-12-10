@@ -189,41 +189,24 @@ impl<'s> Call<'s> {
             }
             _ => {}
         }
-        macro_rules! match_exprs {
-            (
-                map_key { $($mk:ident,)* }
-                set_val { $($sv:ident,)* }
-                rest { $($rest:tt)* }
-            ) => {
-                match expr {
-                    $(Expr::$mk { map, key } => (map, Self::$mk(key)),)*
-                    $(Expr::$sv { set, value } => (set, Self::$sv(value)),)*
-                    $($rest)*
-                }
-            };
-        }
-        let (receiver, call): (&Expr, Self) = match_exprs! {
-            map_key { MapDelete, }
-            set_val { SetDelete, }
-            rest {
-                Expr::CryptoRandomFillSync {
-                    buffer,
-                    offset,
-                    size,
-                } if matches!((&**offset, &**size), (Expr::Undefined, Expr::Undefined)) => {
-                    (buffer, Self::BytesCryptoFillRandom(&[]))
-                }
-                Expr::UrlInstanceToString(url) | Expr::UrlInstanceToJSON(url) => {
-                    (url, Self::UrlString(&[]))
-                }
-                Expr::UrlSearchParamsGet { params, name } => (params, Self::SearchParamsGet(name)),
-                Expr::UrlSearchParamsGetAll { params, name } => (params, Self::SearchParamsGetAll(name)),
-                Expr::UrlSearchParamsAppend { params, name, value } => {
-                    (params, Self::SearchParamsAppend(name, value))
-                }
-                Expr::MapSet { map, key, value } => (map, Self::MapSet(key, value)),
-                _ => return None,
+        let (receiver, call): (&Expr, Self) = match expr {
+            Expr::CryptoRandomFillSync {
+                buffer,
+                offset,
+                size,
+            } if matches!((&**offset, &**size), (Expr::Undefined, Expr::Undefined)) => {
+                (buffer, Self::BytesCryptoFillRandom(&[]))
             }
+            Expr::UrlInstanceToString(url) | Expr::UrlInstanceToJSON(url) => {
+                (url, Self::UrlString(&[]))
+            }
+            Expr::UrlSearchParamsGet { params, name } => (params, Self::SearchParamsGet(name)),
+            Expr::UrlSearchParamsGetAll { params, name } => (params, Self::SearchParamsGetAll(name)),
+            Expr::UrlSearchParamsAppend { params, name, value } => {
+                (params, Self::SearchParamsAppend(name, value))
+            }
+            Expr::MapSet { map, key, value } => (map, Self::MapSet(key, value)),
+            _ => return None,
         };
         Some((CallReceiver::Expression(receiver), call))
     }
