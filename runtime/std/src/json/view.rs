@@ -121,22 +121,29 @@ fn slot_bits(desc: u32, value: Json) -> Option<SlotBits> {
     let bits = match tag(value) {
         UNDEFINED if desc & d::UNDEFINED_ALLOWED != 0 => Some(base),
         NULL if desc & d::NULL_ALLOWED != 0 => Some(base + 1),
-        tag => match kind {
-            d::NUMBER => json_number(value).map(|number| number.as_f64().to_bits()),
-            d::BOOLEAN => (tag == BOOLEAN).then(|| u64::from(std_json_truthy(value))),
-            d::STRING => (tag == STRING).then(|| u64::from(address(value))),
-            d::JSON_VALUE => Some(u64::from(address(value))),
-            d::JSON_VALUE_UNION => union_slot(schema, value),
-            // SAFETY: a BigInt node holds its value's address.
-            d::JSON_BIGINT => (tag == BIGINT).then(|| u64::from(unsafe { word(value, 8) })),
-            // SAFETY: a view holds its origin and schema.
-            _ => unsafe {
-                (tag == VIEW && word(value, 12) & d::SCHEMA_MASK as u32 == address(schema))
-                    .then(|| u64::from(word(value, 8)))
-            },
-        },
+        _ if kind == d::JSON_VALUE_UNION => union_slot(schema, value),
+        _ => word_bits(schema, value),
     };
     bits.map(SlotBits::Word)
+}
+
+/// The single-word payload of a concrete native slot or value-union case.
+fn word_bits(schema: *mut u8, value: Json) -> Option<u64> {
+    let tag = tag(value);
+    // SAFETY: the compiler supplies a live schema descriptor.
+    match unsafe { word(schema, 0) } {
+        d::NUMBER => json_number(value).map(|number| number.as_f64().to_bits()),
+        d::BOOLEAN => (tag == BOOLEAN).then(|| u64::from(std_json_truthy(value))),
+        d::STRING => (tag == STRING).then(|| u64::from(address(value))),
+        d::JSON_VALUE => Some(u64::from(address(value))),
+        // SAFETY: a BigInt node holds its value's address.
+        d::JSON_BIGINT => (tag == BIGINT).then(|| u64::from(unsafe { word(value, 8) })),
+        // SAFETY: a view holds its origin and schema.
+        _ => unsafe {
+            (tag == VIEW && word(value, 12) & d::SCHEMA_MASK as u32 == address(schema))
+                .then(|| u64::from(word(value, 8)))
+        },
+    }
 }
 
 /// Allocate a native object from a compiler-emitted, immutable pointer map.
@@ -159,9 +166,7 @@ fn union_slot(schema: *mut u8, value: Json) -> Option<u64> {
             if bytes(tag) != name {
                 continue;
             }
-            let SlotBits::Word(bits) = slot_bits(word(case, 4), value)? else {
-                return None;
-            };
+            let bits = word_bits(pointer(case, 4), value)?;
             let layout = field_descriptor(schema, count);
             let origin = allocate_native(variant::RETAINED_SIZE, pointer(layout, 0));
             set_word(origin, variant::TAG as usize, address(tag));
