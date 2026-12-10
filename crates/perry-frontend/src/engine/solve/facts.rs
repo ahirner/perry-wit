@@ -256,6 +256,9 @@ impl Facts {
         if self.self_nested.contains(alias.index()) {
             self.self_nested.insert(root.index());
         }
+        if self.escaped.contains(alias.index()) {
+            self.escaped.insert(root.index());
+        }
     }
 
     pub(super) fn finish(mut self) -> ResolvedFacts {

@@ -16,7 +16,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let view = self.index.view(template);
         self.check_callback_params(inst_id, view, inputs, call.offset)?;
         let explicit = self.eval_type_args(inst_id, call.type_args);
-        let target = self.request_instance(
+        let (target, ret) = self.request_call(
             InstanceReq::new(template, view.accepted_inputs(inputs), Some(inst_id))
                 .receiver(receiver.map(Receiver::Class))
                 .type_args(&explicit)
@@ -24,8 +24,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         )?;
         let call_target = FunctionTarget::Direct(target).call(receiver.is_some());
         self.record_site(inst_id, call.site, SiteResolution::Call(call_target));
-        let return_loc = self.instances[target].return_loc;
-        Ok(self.read_loc(return_loc, inst_id))
+        Ok(ret)
     }
 
     pub(super) fn resolve_class_inst(
@@ -241,7 +240,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<ClassInstId> {
         let inputs = self.types.tuple(args);
         // A class instance keeps its identity as later writes refine its fields' array storage.
-        let args_key = self.array_argument_key(inputs, None);
+        let args_key = self.class_argument_key(inputs);
         let key = (class, args_key);
         if let Some(&id) = self.class_index.get(&key) {
             self.share_array_layouts(inputs, self.class_insts[id].args);

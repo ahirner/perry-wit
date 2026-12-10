@@ -302,8 +302,13 @@ async function inventory(repository, compiler) {
     if (!keys.length) throw new Error(`Unknown built-in member key: ${descriptor}`);
     const owners = [home, ...[...descriptor.matchAll(/, also (\w+)/g)].map(([, owner]) => owner)];
     for (const owner of owners) {
-      const receiver = receivers.get(owner);
+      let receiver = receivers.get(owner);
       if (!receiver) throw new Error(`Unknown built-in prototype: ${owner}`);
+      if (owner === 'ArrayPrototype' && descriptor.startsWith('Field(')) {
+        receiver = 'RegExp match result';
+      } else if (owner === 'ErrorPrototype' && descriptor.startsWith('Field(') && /Script\("suppressed/.test(descriptor)) {
+        receiver = 'SuppressedError';
+      }
       if (!methods.has(receiver)) methods.set(receiver, new Set());
       for (const key of keys) methods.get(receiver).add(key);
     }

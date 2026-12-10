@@ -202,6 +202,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         if s.local_changed {
             self.enqueue(inst_id);
         }
+        if s.deferred {
+            return Ok(());
+        }
 
         if template == TemplateId::INIT
             || matches!(
@@ -820,6 +823,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 else_branch,
             } => {
                 let ty = self.eval_expr(s, condition)?;
+                if ty == Ty::BOTTOM && self.index.in_runtime(self.instances[s.inst].template) {
+                    s.deferred = true;
+                    return Ok(0);
+                }
                 let known = self.types.truth(self.ctx, ty, false);
                 self.select(s.inst, condition, known.map(usize::from));
                 let otherwise = else_branch.as_deref().unwrap_or(&[]);

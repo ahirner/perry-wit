@@ -112,8 +112,11 @@ console.log(JSON.stringify(a), String(b), a[1].length, b[1] + 1);
 const mixed = []; mixed.push({ n: 1 });
 const replacer = (k: string, v: any) => { if (k === "") v.push("extra"); return v; };
 console.log(JSON.stringify(mixed, replacer), mixed.length);
+const rec = { extra: [] };
+const recReplacer = (k: string, v: any) => { if (k === "extra") v.push(1); return v; };
+console.log(JSON.stringify(rec, recReplacer), rec.extra.length);
 "#,
-            "[null,\"x\"] ,2 1 3\n[{\"n\":1},\"extra\"] 2\n",
+            "[null,\"x\"] ,2 1 3\n[{\"n\":1},\"extra\"] 2\n{\"extra\":[1]} 1\n",
         ),
         (
             "a_diverging_argument_preserves_the_evaluated_prefix",
@@ -282,9 +285,18 @@ let xs = [];
 function grow() { xs.push(1); }
 function reset() { xs = [2, 3]; }
 grow(); reset();
-console.log(before, c1[0], c2[0], f1[0] + f2[0], state.items[0], outer[0][0], bagN.items[0], bagS.items[0], closed.length, xs.length, xs[0]);
+function makeText() { return "oops"; }
+function pushText(items) { items.push(makeText()); }
+function keepArray(items) { return items; }
+function readFirst(get: () => number[]) { return get()[0]; }
+const isoA = []; isoA.push(1);
+const isoB = []; isoB.push(2);
+const aliasA = keepArray(isoA);
+const aliasB = keepArray(isoB);
+pushText(aliasB);
+console.log(before, c1[0], c2[0], f1[0] + f2[0], state.items[0], outer[0][0], bagN.items[0], bagS.items[0], closed.length, xs.length, xs[0], readFirst(() => isoA), readFirst(() => aliasA), aliasB.length);
 "#,
-            "0 7 s 3 x 4 2 k 2 2 2\n",
+            "0 7 s 3 x 4 2 k 2 2 2 1 1 2\n",
         ),
         (
             "write_order_and_late_dependencies",

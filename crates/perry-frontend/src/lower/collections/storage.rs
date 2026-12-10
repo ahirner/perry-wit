@@ -93,7 +93,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         field: Field,
         value: Value,
     ) {
-        self.emit(
+        self.emit_unchecked(
             FieldSetOp::new(ctx, record, field.name().to_owned(), value),
             ctx,
         );
@@ -372,7 +372,7 @@ impl<'s> FunctionBuilder<'s, '_> {
 
         self.switch_to(empty_bb);
         let zero_u32 = self.emit_value(NumericCastOp::new(ctx, zero, u32_ty), ctx);
-        self.emit(ArrayTruncateOp::new(ctx, entries, zero_u32), ctx);
+        self.emit_unchecked(ArrayTruncateOp::new(ctx, entries, zero_u32), ctx);
         self.update_counter(ctx, box_val, Field::BoxEpoch, BinaryKind::Add)?;
         self.jump(ctx, done_bb);
 

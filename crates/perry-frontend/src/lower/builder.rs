@@ -321,12 +321,17 @@ impl<'s> FunctionBuilder<'s, '_> {
     // ── IR plumbing ────────────────────────────────────────────────────────
 
     pub(super) fn emit<T: Op>(&mut self, op: T, ctx: &mut Context) -> T {
-        let operation = op.get_operation();
         if self.shapes.specialization.freezes_objects
-            && let Some((object, step)) = first_step(ctx, operation)
+            && let Some((object, step)) = first_step(ctx, op.get_operation())
         {
             self.check_step(ctx, object, step);
         }
+        self.emit_unchecked(op, ctx)
+    }
+
+    /// Emit an internal operation on compiler-owned storage that freezing cannot affect.
+    pub(super) fn emit_unchecked<T: Op>(&mut self, op: T, ctx: &mut Context) -> T {
+        let operation = op.get_operation();
         self.ins.append_op(ctx, &op);
         self.guard(ctx, operation);
         op

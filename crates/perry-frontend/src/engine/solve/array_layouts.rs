@@ -2,12 +2,26 @@
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct ArgumentKey(Ty);
+pub(super) struct ArgumentKey(pub(super) Ty);
+
+#[derive(Clone, Copy)]
+pub(super) struct ArrayBinding {
+    loc: LocId,
+    element: Ty,
+    literal: bool,
+}
+
+#[derive(Default)]
+pub(super) struct InstanceArrayParams {
+    args: Box<[LocId]>,
+    receiver: Box<[LocId]>,
+}
 
 #[derive(Default)]
 pub(super) struct ArrayLayouts {
     literals: HashMap<Ty, (LocId, Ty)>,
     arguments: HashMap<Ty, Box<[LocId]>>,
+    instance_params: IdxVec<InstanceId, InstanceArrayParams>,
 }
 
 impl ArrayLayouts {
@@ -38,13 +52,55 @@ impl Solver<'_, '_> {
         Ok(array)
     }
 
-    /// Fresh arrays share a specialization once their element layouts agree. An unresolved
-    /// array keeps its own location until a write wakes the caller.
+    /// Fresh arrays share a specialization once their element layouts agree. Each specialization
+    /// owns fresh parameter cells so unrelated callers keep independent storage.
     pub(super) fn array_argument_key(
         &mut self,
         inputs: Ty,
         caller: Option<InstanceId>,
-    ) -> ArgumentKey {
+    ) -> (ArgumentKey, Vec<ArrayBinding>, bool) {
+        let Some(caller) = caller else {
+            return (self.class_argument_key(inputs), Vec::new(), false);
+        };
+        let mut bindings = Vec::new();
+        let mut parameters = HashMap::new();
+        let mut has_open = false;
+        let key = self.types.rewrite(inputs, &mut |types, ty| {
+            let TyKind::Cell {
+                loc,
+                kind: CellKind::Array,
+            } = types.kind(ty)
+            else {
+                return None;
+            };
+            let (root, value) = self.facts.resolve(loc);
+            self.subscriptions.read(caller, Fact::Storage(root));
+            if types.is_open(value) {
+                has_open = true;
+                return None;
+            }
+            Some(*parameters.entry(root).or_insert_with(|| {
+                let literal = self.arrays.literals.contains_key(&ty)
+                    || (root != loc
+                        && self
+                            .arrays
+                            .literals
+                            .contains_key(&types.cell(root, CellKind::Array)));
+                let parameter = types.array_parameter(value, bindings.len());
+                bindings.push(ArrayBinding {
+                    loc: root,
+                    element: value,
+                    literal,
+                });
+                parameter
+            }))
+        });
+        (ArgumentKey(key), bindings, has_open)
+    }
+
+    /// Class instances keep their identity as later writes refine their fields' array storage,
+    /// sharing only literal array storage keyed by its initial seed.
+    pub(super) fn class_argument_key(&mut self, inputs: Ty) -> ArgumentKey {
         let mut locations = Vec::new();
         let mut parameters = HashMap::new();
         let key = self.types.rewrite(inputs, &mut |types, ty| {
@@ -55,17 +111,9 @@ impl Solver<'_, '_> {
             else {
                 return None;
             };
-            let element = if let Some(&(_, seed)) = self.arrays.literals.get(&ty) {
-                seed
-            } else if let Some(caller) = caller {
-                let (root, value) = self.facts.resolve(loc);
-                self.subscriptions.read(caller, Fact::Storage(root));
-                if types.is_open(value) { ty } else { value }
-            } else {
-                ty
-            };
+            let &(_, seed) = self.arrays.literals.get(&ty)?;
             Some(*parameters.entry(loc).or_insert_with(|| {
-                let parameter = types.array_parameter(element, locations.len());
+                let parameter = types.array_parameter(seed, locations.len());
                 locations.push(loc);
                 parameter
             }))
@@ -77,6 +125,192 @@ impl Solver<'_, '_> {
                 .or_insert_with(|| locations.into_boxed_slice());
         }
         ArgumentKey(key)
+    }
+
+    /// Normalize any caller array cells captured in inferred type arguments using the same
+    /// parameter ordinals as `args` and `receiver`, so generic recursive calls reuse one instance.
+    pub(super) fn array_type_arguments_key(
+        &mut self,
+        type_arguments: Ty,
+        args: &[ArrayBinding],
+        receiver: &[ArrayBinding],
+    ) -> Ty {
+        if args.is_empty() && receiver.is_empty() {
+            return type_arguments;
+        }
+        self.types.rewrite(type_arguments, &mut |types, leaf| {
+            let TyKind::Cell {
+                loc,
+                kind: CellKind::Array,
+            } = types.kind(leaf)
+            else {
+                return None;
+            };
+            let (root, _) = self.facts.resolve(loc);
+            let (ordinal, element) =
+                args.iter()
+                    .enumerate()
+                    .find_map(|(i, b)| (b.loc == root).then_some((i, b.element)))
+                    .or_else(|| {
+                        receiver.iter().enumerate().find_map(|(i, b)| {
+                            (b.loc == root).then_some((args.len() + i, b.element))
+                        })
+                    })?;
+            Some(types.array_parameter(element, ordinal))
+        })
+    }
+
+    /// Replace normalized caller array cells in `ty` with fresh per-instance parameter cells.
+    pub(super) fn parameterize_array_cells(
+        &mut self,
+        ty: Ty,
+        bindings: &[ArrayBinding],
+    ) -> (Ty, Box<[LocId]>) {
+        if bindings.is_empty() {
+            return (ty, Box::new([]));
+        }
+        let mut params = Vec::with_capacity(bindings.len());
+        for binding in bindings {
+            let param_loc = self.facts.alloc(binding.element);
+            if binding.literal {
+                let param_cell = self.types.cell(param_loc, CellKind::Array);
+                self.arrays
+                    .literals
+                    .insert(param_cell, (param_loc, binding.element));
+            }
+            params.push(param_loc);
+        }
+        let rewritten = self.rewrite_array_cells(ty, bindings, &params);
+        (rewritten, params.into_boxed_slice())
+    }
+
+    pub(super) fn rewrite_array_cells(
+        &mut self,
+        ty: Ty,
+        bindings: &[ArrayBinding],
+        params: &[LocId],
+    ) -> Ty {
+        if bindings.is_empty() {
+            return ty;
+        }
+        self.types.rewrite(ty, &mut |types, leaf| {
+            let TyKind::Cell {
+                loc,
+                kind: CellKind::Array,
+            } = types.kind(leaf)
+            else {
+                return None;
+            };
+            let (root, _) = self.facts.resolve(loc);
+            let mapped = bindings
+                .iter()
+                .zip(params)
+                .find_map(|(binding, &param)| (binding.loc == root).then_some(param))?;
+            Some(types.cell(mapped, CellKind::Array))
+        })
+    }
+
+    pub(super) fn record_instance_array_params(
+        &mut self,
+        inst_id: InstanceId,
+        args: Box<[LocId]>,
+        receiver: Box<[LocId]>,
+    ) {
+        let recorded = self
+            .arrays
+            .instance_params
+            .push(InstanceArrayParams { args, receiver });
+        debug_assert_eq!(inst_id, recorded);
+    }
+
+    /// Propagate writes, escapes, and self-nesting one way from an instance's parameter cells
+    /// back into the caller's array cells.
+    pub(super) fn propagate_instance_arrays(
+        &mut self,
+        caller: InstanceId,
+        inst_id: InstanceId,
+        args: &[ArrayBinding],
+        receiver: &[ArrayBinding],
+    ) {
+        debug_assert_eq!(args.len(), self.arrays.instance_params[inst_id].args.len());
+        for (index, binding) in args.iter().enumerate() {
+            let param_loc = self.arrays.instance_params[inst_id].args[index];
+            self.propagate_array_binding(caller, inst_id, *binding, param_loc, args, receiver);
+        }
+        debug_assert_eq!(
+            receiver.len(),
+            self.arrays.instance_params[inst_id].receiver.len()
+        );
+        for (index, binding) in receiver.iter().enumerate() {
+            let param_loc = self.arrays.instance_params[inst_id].receiver[index];
+            self.propagate_array_binding(caller, inst_id, *binding, param_loc, args, receiver);
+        }
+    }
+
+    fn propagate_array_binding(
+        &mut self,
+        caller: InstanceId,
+        inst_id: InstanceId,
+        binding: ArrayBinding,
+        param_loc: LocId,
+        args: &[ArrayBinding],
+        receiver: &[ArrayBinding],
+    ) {
+        let written = self.read_loc(param_loc, caller);
+        let written = self.substitute_array_result(inst_id, written, args, receiver);
+        self.write_loc(binding.loc, written);
+        let (param_root, _) = self.facts.resolve(param_loc);
+        if self.facts.escaped.contains(param_root.index()) {
+            let cell = self.types.cell(binding.loc, CellKind::Array);
+            self.make_dynamic(cell);
+        }
+        if self.facts.self_nested.contains(param_root.index()) {
+            let caller_root = self.facts.root(binding.loc);
+            self.facts.self_nested.insert(caller_root.index());
+        }
+    }
+
+    /// Read `inst_id`'s return location for `reader`, rewriting any returned parameter array
+    /// cells back to the caller's cells.
+    pub(super) fn read_instance_result(
+        &mut self,
+        reader: InstanceId,
+        inst_id: InstanceId,
+        args: &[ArrayBinding],
+        receiver: &[ArrayBinding],
+    ) -> Ty {
+        let ret = self.read_loc(self.instances[inst_id].return_loc, reader);
+        self.substitute_array_result(inst_id, ret, args, receiver)
+    }
+
+    /// Substitute any parameter array cells returned by `inst_id` back to the caller's cells.
+    pub(super) fn substitute_array_result(
+        &mut self,
+        inst_id: InstanceId,
+        result: Ty,
+        args: &[ArrayBinding],
+        receiver: &[ArrayBinding],
+    ) -> Ty {
+        if args.is_empty() && receiver.is_empty() {
+            return result;
+        }
+        let params = &self.arrays.instance_params[inst_id];
+        self.types.rewrite(result, &mut |types, leaf| {
+            let TyKind::Cell {
+                loc,
+                kind: CellKind::Array,
+            } = types.kind(leaf)
+            else {
+                return None;
+            };
+            let mapped = params
+                .receiver
+                .iter()
+                .zip(receiver)
+                .chain(params.args.iter().zip(args))
+                .find_map(|(&param, binding)| (param == loc).then_some(binding.loc))?;
+            Some(types.cell(mapped, CellKind::Array))
+        })
     }
 
     pub(super) fn shared_array_argument(&mut self, ty: Ty) -> Ty {

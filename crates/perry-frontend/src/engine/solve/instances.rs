@@ -439,6 +439,18 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn request_instance(&mut self, req: InstanceReq<'_>) -> Result<InstanceId> {
+        self.request_instance_inner(req, false).map(|(id, _)| id)
+    }
+
+    pub(super) fn request_call(&mut self, req: InstanceReq<'_>) -> Result<(InstanceId, Ty)> {
+        self.request_instance_inner(req, true)
+    }
+
+    fn request_instance_inner(
+        &mut self,
+        req: InstanceReq<'_>,
+        read_result: bool,
+    ) -> Result<(InstanceId, Ty)> {
         let InstanceReq {
             witness,
             template,
@@ -562,7 +574,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             args
         };
         let inputs = self.types.tuple(args);
-        let args_key = self.array_argument_key(inputs, caller);
+        let (mut args_key, mut args_bindings, args_open) = self.array_argument_key(inputs, caller);
         let list_result =
             if self.index.returns_empty_list.contains(template.index()) && !view.explicit_return {
                 let result = match witness {
@@ -580,10 +592,28 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else {
                 None
             };
-        let receiver_key = receiver.map(|receiver| match receiver {
-            Receiver::Object(ty) => Receiver::Object(self.array_argument_key(ty, caller)),
+        let mut recv_bindings = Vec::new();
+        let mut recv_open = false;
+        let mut receiver_key = receiver.map(|receiver| match receiver {
+            Receiver::Object(ty) => {
+                let (key, bindings, open) = self.array_argument_key(ty, caller);
+                recv_bindings = bindings;
+                recv_open = open;
+                Receiver::Object(key)
+            }
             Receiver::Class(class) => Receiver::Class(class),
         });
+        // While any array input is still unresolved, keep all caller array cells directly so
+        // transitional instances cannot write temporary parameter cells into the open array.
+        if args_open || recv_open {
+            args_key = ArgumentKey(inputs);
+            args_bindings.clear();
+            receiver_key = receiver.map(|receiver| match receiver {
+                Receiver::Object(ty) => Receiver::Object(ArgumentKey(ty)),
+                Receiver::Class(class) => Receiver::Class(class),
+            });
+            recv_bindings.clear();
+        }
         let declaration = GenericOwner::Function(template);
         let mut arguments = vec![Ty::OPEN; view.type_params.len()];
         for (slot, &ty) in arguments.iter_mut().zip(explicit_type_args) {
@@ -608,29 +638,38 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let type_arguments = self.types.tuple(&arguments);
+        let type_arguments_key =
+            self.array_type_arguments_key(type_arguments, &args_bindings, &recv_bindings);
         let key: InstanceKey = (
             template,
             receiver_key,
             capture_owner,
             args_key,
-            type_arguments,
+            type_arguments_key,
             list_result,
             argc,
             invocation,
         );
         if let Some(&id) = self.instance_index.get(&key) {
-            self.share_array_layouts(inputs, self.instances[id].args);
-            if let (Some(Receiver::Object(actual)), Some(Receiver::Object(original))) =
-                (receiver, self.instances[id].receiver)
-            {
-                self.share_array_layouts(actual, original);
+            if let Some(caller) = caller {
+                self.propagate_instance_arrays(caller, id, &args_bindings, &recv_bindings);
+            } else {
+                self.share_array_layouts(inputs, self.instances[id].args);
+                if let (Some(Receiver::Object(actual)), Some(Receiver::Object(original))) =
+                    (receiver, self.instances[id].receiver)
+                {
+                    self.share_array_layouts(actual, original);
+                }
             }
             self.instances[id].is_witness |= witness.is_some();
             if self.inst_superseded.remove(id.index()) {
                 bump_count(&mut self.template_counts, template);
                 self.enqueue(id);
             }
-            return Ok(id);
+            let result = caller.filter(|_| read_result).map_or(Ty::BOTTOM, |reader| {
+                self.read_instance_result(reader, id, &args_bindings, &recv_bindings)
+            });
+            return Ok((id, result));
         }
 
         if self.template_counts[template] >= INSTANCE_BUDGET {
@@ -664,11 +703,28 @@ impl<'h, 'a> Solver<'h, 'a> {
                 caller,
             ));
         }
+        let (param_inputs, param_args_locs) = self.parameterize_array_cells(inputs, &args_bindings);
+        let (param_receiver, param_recv_locs) = match receiver {
+            Some(Receiver::Object(ty)) => {
+                let (rewritten, params) = self.parameterize_array_cells(ty, &recv_bindings);
+                (Some(Receiver::Object(rewritten)), params)
+            }
+            other => (other, Box::default()),
+        };
+        let param_args_buf: Vec<Ty>;
+        let args = if param_args_locs.is_empty() {
+            args
+        } else {
+            param_args_buf = self.types.tuple_slice(param_inputs).to_vec();
+            param_args_buf.as_slice()
+        };
         let mut type_bindings = Vec::new();
         if !arguments.is_empty() {
+            let bound = self.rewrite_array_cells(type_arguments, &args_bindings, &param_args_locs);
+            let bound = self.rewrite_array_cells(bound, &recv_bindings, &param_recv_locs);
             type_bindings.push(TypeScope {
                 declaration,
-                arguments: type_arguments,
+                arguments: bound,
             });
         }
         if let Some(class) = receiver.and_then(Receiver::class) {
@@ -823,9 +879,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             is_witness: witness.is_some(),
             list_result,
             template,
-            receiver,
+            receiver: param_receiver,
             capture_owner,
-            args: inputs,
+            args: param_inputs,
             return_loc,
             reject_payload: None,
             throw_loc: self.facts.alloc(Ty::BOTTOM),
@@ -837,6 +893,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             emitted_func_id,
             emitted_name,
         });
+        self.record_instance_array_params(inst_id, param_args_locs, param_recv_locs);
+        if let Some(caller) = caller {
+            self.propagate_instance_arrays(caller, inst_id, &args_bindings, &recv_bindings);
+        }
         self.type_bindings.push(type_bindings.into_boxed_slice());
         self.instance_index.insert(key, inst_id);
         self.inst_written.push(BitSet::default());
@@ -862,7 +922,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.generated_calls.push(GeneratedCalls::default());
         self.subscriptions.inputs.push(Vec::new());
         self.enqueue(inst_id);
-        Ok(inst_id)
+        let result = caller.filter(|_| read_result).map_or(Ty::BOTTOM, |reader| {
+            self.read_instance_result(reader, inst_id, &args_bindings, &recv_bindings)
+        });
+        Ok((inst_id, result))
     }
 
     pub(super) fn unify_params(
