@@ -110,7 +110,6 @@ impl<'h> ModuleIndex<'h> {
                     then_branch,
                     else_branch,
                 } => {
-                    self.mark_parameter(condition, owner, LocalFlags::TEST_PARAMETER);
                     self.expressions.control(condition);
                     self.scan_test(scan, condition, owner);
                     self.scan_stmts(scan, then_branch, owner);
@@ -164,7 +163,14 @@ impl<'h> ModuleIndex<'h> {
                     cases,
                     ..
                 } => {
-                    self.mark_parameter(discriminant, owner, LocalFlags::SWITCH_PARAMETER);
+                    if let Expr::LocalGet(id) = discriminant
+                        && let Some(local) = self.local_idx(*id)
+                    {
+                        let local = &mut self.locals.rows[local];
+                        if local.owner == owner && local.flags.contains(LocalFlags::PARAM) {
+                            local.flags.insert(LocalFlags::SWITCH_PARAMETER);
+                        }
+                    }
                     self.scan_expr(scan, discriminant, owner);
                     for case in cases {
                         if let Some(test) = &case.test {
@@ -197,17 +203,6 @@ impl<'h> ModuleIndex<'h> {
             self.regions
                 .bodies
                 .push(((stmts.as_ptr(), stmts.len()), region));
-        }
-    }
-
-    fn mark_parameter(&mut self, expr: &Expr, owner: TemplateId, flag: LocalFlags) {
-        if let Expr::LocalGet(id) = expr
-            && let Some(local) = self.local_idx(*id)
-        {
-            let row = &mut self.locals.rows[local];
-            if row.owner == owner && row.flags.contains(LocalFlags::PARAM) {
-                row.flags.insert(flag);
-            }
         }
     }
 

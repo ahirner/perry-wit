@@ -297,12 +297,11 @@ function foldFrom<A, F, V>(array: A, visit: F, accumulator: V, index: number, st
   }
   return accumulator;
 }
-function foldElements<A, F, V>(array: A, callback: F, seed: V, seeded: boolean, backwards: boolean) {
+function foldElements<A, F, V = undefined>(array: A, callback: F, step: number, seed?: V) {
   const length = lengthOf(array);
   const visit = callable(callback);
-  const step = backwards ? -1 : 1;
-  let index = backwards ? length - 1 : 0;
-  if (seeded) { return foldFrom(array, visit, seed, index, step, length); }
+  let index = step < 0 ? length - 1 : 0;
+  if (arguments.length > 3) { return foldFrom(array, visit, seed, index, step, length); }
   for (; index >= 0 && index < length; index += step) {
     if (index in array) {
       const first = array[index];
@@ -312,10 +311,12 @@ function foldElements<A, F, V>(array: A, callback: F, seed: V, seeded: boolean, 
   throw new TypeError("Reduce of empty array with no initial value");
 }
 export function arrayReduce<F, V>(this: unknown, callback: F, initial: V) {
-  return foldElements(objectThis(this, "reduce"), callback, initial, arguments.length > 1, false);
+  const array = objectThis(this, "reduce");
+  return arguments.length > 1 ? foldElements(array, callback, 1, initial) : foldElements(array, callback, 1);
 }
 export function arrayReduceRight<F, V>(this: unknown, callback: F, initial: V) {
-  return foldElements(objectThis(this, "reduceRight"), callback, initial, arguments.length > 1, true);
+  const array = objectThis(this, "reduceRight");
+  return arguments.length > 1 ? foldElements(array, callback, -1, initial) : foldElements(array, callback, -1);
 }
 export function arrayWith<I, V>(this: unknown, index: I, value: V) {
   const array = objectThis(this, "with");
