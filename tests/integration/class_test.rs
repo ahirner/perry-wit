@@ -67,6 +67,7 @@ class Counter {
     optional?:number;
     uninitialized:number|undefined;
     initialized?:number=9;
+    callback!:()=>number;
     field:number=next();
     arg:number;
     constructor(arg:number=next()) { this.arg=arg; }
@@ -134,10 +135,13 @@ export function constructorOrder() {
     step=0;
     const explicit=new Counter(next());
     if(explicit.field!==2 || explicit.arg!==1 || step!==2)return 1;
-    if(Object.keys(explicit).join(',')!=='optional,uninitialized,initialized,field,arg')return 6;
+    if(Object.keys(explicit).join(',')!=='optional,uninitialized,initialized,callback,field,arg')return 6;
     if(explicit.optional!==undefined || !explicit.assign())return 7;
     if(explicit.uninitialized!==undefined)return 8;
     if(explicit.initialized!==9)return 9;
+    const callbacks:unknown[]=[];
+    callbacks.push(explicit.callback);
+    if(callbacks.length!==1 || callbacks[0]!==undefined)return 15;
     if(!checkOmitted())return 10;
     step=0;
     const omitted=new Counter();

@@ -246,7 +246,7 @@ pub(crate) fn solve<'h, 'r: 'h>(
         }
         solver.run_worklist()?;
     }
-    while solver.settle_empty_arrays() {
+    while solver.settle_empty_storage() {
         solver.run_worklist()?;
     }
     solver.verify_fixed_point()?;
@@ -693,9 +693,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.facts.dirty.iter_mut().for_each(BitSet::make_empty);
     }
 
-    /// An array that no element reached at the fixed point holds nothing: its element becomes
-    /// `never`, which code reading it then settles on. Whether it changed any array.
-    fn settle_empty_arrays(&mut self) -> bool {
+    /// At the fixed point, an empty array has element type `never`, and an uninitialized
+    /// declared field that no assignment reached holds `undefined`.
+    fn settle_empty_storage(&mut self) -> bool {
         let empty: Vec<LocId> = (self.types.ids())
             .filter_map(|ty| match self.types.kind(ty) {
                 TyKind::Cell { loc, kind } if kind.is_array() => Some(loc),
@@ -706,8 +706,21 @@ impl<'h, 'a> Solver<'h, 'a> {
         for &loc in &empty {
             self.write_cell(loc, Ty::NEVER);
         }
+        let mut changed = !empty.is_empty();
+        for instance in self.class_insts.iter() {
+            let fields = &self.index.class(instance.class).fields;
+            for (&(field, _), &loc) in fields.iter().zip(&self.field_locs[instance.field_locs]) {
+                if field.init.is_none()
+                    && !matches!(field.ty, HirType::Any | HirType::Unknown)
+                    && self.facts.resolve(loc).1 == Ty::BOTTOM
+                {
+                    self.facts.write(self.types, loc, Ty::VOID);
+                    changed = true;
+                }
+            }
+        }
         self.enqueue_affected();
-        !empty.is_empty()
+        changed
     }
 
     fn verify_fixed_point(&mut self) -> Result<()> {
