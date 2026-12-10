@@ -257,6 +257,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn boxed_members(&self, ty: Ty) -> bool {
         match self.types.kind(ty) {
             TyKind::Dynamic | TyKind::Symbol | TyKind::ClassConstructor(_) => true,
+            TyKind::Generic { .. }
+                if builtins::generator_element(self.ctx, self.decls, self.types, ty).is_some() =>
+            {
+                true
+            }
             TyKind::ClassInst(id) => self.class_insts[id].prototype.is_some(),
             TyKind::Union(span) => {
                 let members = self.types.ty_slice(span);

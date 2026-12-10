@@ -200,6 +200,7 @@ impl Home {
             "Number" => &[Self::NumberPrototype],
             "BigInt" => &[Self::BigIntPrototype],
             "RegExp" => &[Self::RegExpPrototype],
+            "Generator" => &[Self::GeneratorPrototype, Self::IteratorPrototype],
             "Date" => &[Self::DatePrototype],
             name if crate::collections::IteratorMethod::from_array_name(name).is_some() => {
                 &[Self::ArrayIteratorPrototype]

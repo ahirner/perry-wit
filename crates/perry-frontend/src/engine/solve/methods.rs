@@ -440,6 +440,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
 
         if matches!(stripped, Ty::DYNAMIC | Ty::OPEN)
+            || self.boxed_members(stripped)
             || self.types.closed_record(stripped).is_some()
             || matches!(self.types.kind(stripped), TyKind::Union(_))
         {
