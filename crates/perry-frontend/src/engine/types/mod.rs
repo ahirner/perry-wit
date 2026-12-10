@@ -384,7 +384,7 @@ impl TypeTable {
             return (Ty::OPEN, true);
         }
         let joined = self.join(old, value);
-        if self.meta[joined].depth > MAX_TYPE_DEPTH {
+        if joined != value && self.meta[joined].depth > MAX_TYPE_DEPTH {
             (Ty::OPEN, false)
         } else {
             (joined, false)

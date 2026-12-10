@@ -222,7 +222,9 @@ fn generic_specialization_budget_is_per_function() -> anyhow::Result<()> {
     // The first recursive call changes the key; the second reuses it.
     api::compile_core(&program_with(
         "finite.ts",
-        "function again<T>(value:T, n:number):number { return n<=0 ? 0 : again([0], n-1); } export function run():number {return again(0, 2);}",
+        "function again<T>(value:T, n:number):number { return n<=0 ? 0 : again([0], n-1); }
+         function len(xs) { return xs.length === 0 ? 0 : 1 + len(xs.slice(1)); }
+         export function run():number {return again(0, 2) + len([1, 2, 3]) + len('abcd');}",
         &[],
     ))?;
     let mut finite = String::from(
@@ -346,6 +348,13 @@ fn inference_engine_diagnostics_strip_internal_names_and_bound_recursion() -> an
             .contains("generic specialization limit"),
         "{poly}"
     );
+
+    let nested = format!("{}1{}", "[".repeat(17), "]".repeat(17));
+    api::compile_core(&program_with(
+        "nested-literal.ts",
+        &format!("export function run():string {{ return JSON.stringify({nested}); }}"),
+        &[],
+    ))?;
 
     // Self-nesting composites (empty arrays, recursive unions, and loops) widen cleanly and explain why.
     for (source, file, expected_code) in [

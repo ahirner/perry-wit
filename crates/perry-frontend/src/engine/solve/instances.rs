@@ -526,7 +526,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             args
         };
         let inputs = self.types.tuple(args);
-        let args_key = self.arrays.argument_key(self.types, inputs);
+        let args_key = self.array_argument_key(inputs, caller);
         let list_result =
             if self.index.returns_empty_list.contains(template.index()) && !view.explicit_return {
                 let result = match witness {
@@ -545,7 +545,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 None
             };
         let receiver_key = receiver.map(|receiver| match receiver {
-            Receiver::Object(ty) => Receiver::Object(self.arrays.argument_key(self.types, ty)),
+            Receiver::Object(ty) => Receiver::Object(self.array_argument_key(ty, caller)),
             Receiver::Class(class) => Receiver::Class(class),
         });
         let declaration = GenericOwner::Function(template);
