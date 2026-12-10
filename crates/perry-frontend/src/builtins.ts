@@ -190,6 +190,25 @@ export function values<T>(object: T) {
   return result;
 }
 
+export function fromCharCode<T>(...codes: T[]): string {
+  let result = "";
+  let high = 0;
+  for (let i = 0; i < codes.length; i++) {
+    const unit = toNumber(codes[i]) & 65535;
+    if (high !== 0) {
+      if (unit < 0xdc00 || unit > 0xdfff) throw new RangeError("Unpaired UTF-16 surrogate");
+      result += string_from_code_point(0x10000 + (high - 0xd800) * 1024 + unit - 0xdc00);
+      high = 0;
+    } else if (unit >= 0xd800 && unit <= 0xdbff) {
+      high = unit;
+    } else {
+      result += string_from_code_point(unit);
+    }
+  }
+  if (high !== 0) throw new RangeError("Unpaired UTF-16 surrogate");
+  return result;
+}
+
 /**
  * String.fromCodePoint of `points`, each converted with ToNumber and checked. A surrogate code
  * point throws, since Perry strings hold Unicode scalars.

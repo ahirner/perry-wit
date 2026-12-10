@@ -33,7 +33,7 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 ## Strings
 
 - Strings are UTF-8. Length and indexing count Unicode scalar values and agree with Node.js for text in the Basic Multilingual Plane. Only `charCodeAt` indexes UTF-16 code units, so past a character outside that plane its positions differ from `length` and `indexOf`: `'😀x'.length` is 2, yet `'😀x'.charCodeAt(2)` reads the `x`.
-- `String.fromCharCode` and lone surrogate escapes (`\uD800` to `\uDFFF`) are compile errors. Use `String.fromCodePoint`.
+- `String.fromCharCode` converts arguments to UTF-16 code units and decodes each surrogate pair within the call. An unpaired surrogate raises `RangeError`. Lone surrogate escapes in source literals are compile errors.
 - Text arriving through the Canonical ABI, `JSON.parse` or `TextDecoder` is validated as UTF-8.
 
 ## Regular Expressions

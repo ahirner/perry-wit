@@ -113,6 +113,9 @@ console.log("x$", searchInputs.map((s) => `${s.search(/x$/)}${/x$/.test(s)}`).jo
 console.log("[\\d\\s]+", searchInputs.map((s) => `${s.search(/[\d\s]+/)}${/[\d\s]+/.test(s)}`).join(" "));
 console.log("a.b", searchInputs.map((s) => `${s.search(/a.b/)}${/a.b/.test(s)}`).join(" "));
 
+console.log("from-char-code", String.fromCharCode(-1).charCodeAt(0),
+  String.fromCharCode(0xd83d, 0xde00, 65), String.fromCharCode(...[66, 0x10043]));
+
 // Unicode casing across final-sigma contexts and every ASCII neighbour.
 const casing = ["", "AbC", "Straße", "ﬀﬁﬂ", "İIıi", "ΣΑΣ", "AΣ", "AΣ́", "AΣ́A", "aͅΣ", "𐐀𐐨🙂", "\0aΣ\0", "漢É雪"];
 for (let byte = 0; byte < 128; byte++) {

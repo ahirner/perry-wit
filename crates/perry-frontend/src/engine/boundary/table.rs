@@ -644,7 +644,7 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     ErrorConstructor, Name("prepareStackTrace"), 0, false, Data(Constant::Undefined);
     ErrorConstructor, Name("isError"), 1, false, Script("errorIsError");
     ErrorConstructor, Name("stackTraceLimit"), 0, false, Data(Constant::StackTraceLimit);
-    StringConstructor, Name("fromCharCode"), 1, false, Throws("String.fromCharCode makes UTF-16 code units; Perry strings hold Unicode scalars");
+    StringConstructor, Name("fromCharCode"), 1, false, Script("fromCharCode");
     StringConstructor, Name("fromCodePoint"), 1, false, Script("fromCodePoint");
     StringConstructor, Name("raw"), 1, false, Throws("String.raw is not supported");
     Uint8ArrayConstructor, Name("BYTES_PER_ELEMENT"), 0, false, Data(Constant::BytesPerElement);
