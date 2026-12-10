@@ -275,6 +275,7 @@ pub(crate) struct ModuleIndex<'h> {
     external_uses: Vec<(TemplateId, LocalId)>,
     pub(super) expressions: super::plans::Expressions<'h>,
     pub(crate) views: IdxVec<TemplateId, TemplateView<'h>>,
+    builtin_templates_end: usize,
     pub(super) functions: Vec<Option<TemplateId>>,
     layouts: IdxVec<TemplateId, TemplateLayout>,
     pub(super) events: Vec<((TemplateId, ExprIdx), &'h Expr)>,
@@ -296,8 +297,8 @@ impl<'h> ModuleIndex<'h> {
     pub(super) fn builtins(&self) -> impl Iterator<Item = TemplateId> + use<'h> {
         self.views
             .ids()
+            .take(self.builtin_templates_end)
             .skip(TemplateId::INIT.index() + 1)
-            .take(BUILTINS.len())
     }
 
     pub(super) fn builtin(&self, expr: &Expr) -> Option<TemplateId> {
@@ -317,7 +318,7 @@ impl<'h> ModuleIndex<'h> {
     /// [Self::build] adds after the rows.
     pub(super) fn call_template(&self, row: &Builtin) -> Option<TemplateId> {
         row.call?;
-        (self.views.ids().skip(TemplateId::INIT.index() + 1 + BUILTINS.len())).find(|&id| {
+        (self.views.ids().skip(self.builtin_templates_end)).find(|&id| {
             matches!(self.views[id].kind, TemplateKind::BuiltinCall(call) if call.key == row.key)
         })
     }

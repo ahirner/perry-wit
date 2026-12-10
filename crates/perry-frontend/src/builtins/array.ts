@@ -354,7 +354,7 @@ export function arrayShift(this: unknown) {
   array.length = length - 1;
   return first;
 }
-export function arraySplice<S, D, V>(this: unknown, start: S, deleteCount: D, ...items: V[]) {
+export function arraySplice<S, D, V = never>(this: unknown, start: S, deleteCount: D, ...items: V[]) {
   const array = objectThis(this, "splice");
   const length = lengthOf(array);
   const from = sliceBound(start, length);

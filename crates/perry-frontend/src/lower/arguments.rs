@@ -139,8 +139,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                             let start = self.intrinsic(ctx, Intrinsic::MathMin, vec![start, len]);
                             self.slice_between(ctx, source, start, len, Some(element))?
                         };
-                        let ty = array.get_type(ctx);
-                        let tail = self.fit(ctx, tail, ty)?;
+                        let tail = self.array_of(ctx, tail, element)?;
                         self.emit(perry_mir::ArrayExtendOp::new(ctx, array, tail), ctx);
                     }
                     if argc {

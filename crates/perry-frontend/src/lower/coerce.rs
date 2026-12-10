@@ -393,18 +393,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         }) {
             let value = self.defined(ctx, value)?;
             self.fit(ctx, value, target)
-        } else if ty.deref(ctx).is::<JsonType>() && target.deref(ctx).is::<FP64Type>() {
-            // A dynamic value is the number it holds.
-            Ok(self.intrinsic(ctx, Intrinsic::JsonToNumber, vec![value]))
-        } else if let (Some(from), Some(to)) = (
-            perry_mir::typed::<ArrayType>(ctx, ty),
-            perry_mir::typed::<ArrayType>(ctx, target),
-        ) && from.deref(ctx).element() != to.deref(ctx).element()
-            && !perry_mir::can_widen(ctx, ty, target)
-        {
-            // An array converts to another array element by element.
-            let element = to.deref(ctx).element();
-            Ok(self.array_of(ctx, value, element)?)
         } else if perry_mir::can_widen(ctx, ty, target) {
             Ok(self.emit_value(perry_mir::AggregateViewOp::new(ctx, value, target), ctx))
         } else {

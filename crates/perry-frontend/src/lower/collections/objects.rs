@@ -209,6 +209,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         let key = self.expression(ctx, prop_expr)?;
         let key = self.primitive_operand(ctx, key, "string")?;
         let object = self.defined_operand(ctx, obj_expr)?;
+        let ty = object.get_type(ctx);
+        if ty.deref(ctx).is::<ArrayType>()
+            && dict_entry_types(ctx, ty).is_none()
+            && key.get_type(ctx).deref(ctx).is::<FP64Type>()
+        {
+            return Ok(self.emit_value(perry_mir::ArrayPresentOp::new(ctx, object, key), ctx));
+        }
         let inherited = self.boolean(ctx, true);
         Ok(self.intrinsic(
             ctx,

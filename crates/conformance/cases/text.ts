@@ -35,7 +35,8 @@ const optional: Array<string | null | undefined> = ["a", null, undefined, "b"];
 console.log("join", words.join("-"), words.join(""), words.join(), nums.join(":"), empty.join(","), optional.join("-"));
 console.log("replace", "a-b-c".replace("-", "_"), "a-b-c".replaceAll("-", "_"), "ab".replaceAll("", "-"));
 console.log("replace-regex", "hello   world\tfoo".replace(/\s+/, " "), "hello   world\tfoo".replace(/\s+/g, " "), "hello   world\tfoo".replaceAll(/\s+/g, "_"));
-try { "a".replaceAll(/a/, "b"); } catch (error) { console.log("replaceAll-nonglobal", error.name); }
+try { "a".replaceAll(/a/, "b"); }
+catch (error) { console.log("replaceAll-nonglobal", error instanceof Error && error.name); }
 function captureLayout(pattern: RegExp) {
   return "a".replace(pattern, (...args) => args.map(value => String(value)).join("|"));
 }
