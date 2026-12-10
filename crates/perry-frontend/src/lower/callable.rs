@@ -113,7 +113,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let template = &self.shapes.specialization.templates[identity.template];
         if matches!(template.kind, TemplateKind::Builtin(_)) {
             let slot = self.builtin_slot(ctx, arm)?;
-            return self.load(ctx, slot);
+            return self.load_initialized(ctx, slot);
         }
         let kind = u64::from(template.constructible);
         let create = |b: &mut Self, ctx: &mut Context| {
@@ -202,6 +202,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.emit(perry_mir::InstallCallableMetaOp::new(ctx, meta), ctx);
     }
 
+    fn load_initialized(&mut self, ctx: &mut Context, slot: Value) -> Result<Value> {
+        let load = perry_mir::GlobalLoadOp::initialized(ctx, slot).to_diag(ctx)?;
+        Ok(self.emit_value(load, ctx))
+    }
+
     pub(super) fn cached_json(
         &mut self,
         ctx: &mut Context,
@@ -224,7 +229,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             ctx,
             ty,
             ready,
-            |b, ctx| b.load(ctx, slot),
+            |b, ctx| b.load_initialized(ctx, slot),
             |b, ctx| {
                 let value = create(b, ctx)?;
                 b.store(ctx, slot, value);

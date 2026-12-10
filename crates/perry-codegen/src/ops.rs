@@ -75,11 +75,13 @@ impl FunctionLowering<'_, '_> {
             self.define(ctx, op, initialized);
             return Ok(());
         }
-        if Operation::get_op::<perry_mir::GlobalLoadOp>(op, ctx).is_some() {
+        if let Some(load) = Operation::get_op::<perry_mir::GlobalLoadOp>(op, ctx) {
             let slot = self.operand(ctx, op, 0)?;
-            let initialized = self.load(ctx, MemKind::I32, slot, cell::INITIALIZED);
-            let missing = self.num(ctx, NumOpcode::I32Eqz, vec![initialized]);
-            self.throw_if(ctx, missing, ErrorKind::ReferenceError);
+            if load.get_attr_perry_initialized(ctx).is_none() {
+                let initialized = self.load(ctx, MemKind::I32, slot, cell::INITIALIZED);
+                let missing = self.num(ctx, NumOpcode::I32Eqz, vec![initialized]);
+                self.throw_if(ctx, missing, ErrorKind::ReferenceError);
+            }
             let kind = slot_kind(ctx, op.deref(ctx).get_result(0).get_type(ctx))?;
             let value = self.load(ctx, kind, slot, 0);
             self.define(ctx, op, value);

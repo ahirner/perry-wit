@@ -3,7 +3,10 @@ use crate::operation_schema::op_schema;
 use crate::signatures::Ty;
 use crate::types::SlotType;
 use pliron::{
-    builtin::{attributes::IdentifierAttr, op_interfaces::OneResultInterface},
+    builtin::{
+        attributes::{IdentifierAttr, UnitAttr},
+        op_interfaces::OneResultInterface,
+    },
     common_traits::Verify,
     context::Context,
     identifier::Identifier,
@@ -48,10 +51,11 @@ op_schema! {
 }
 
 op_schema! {
-    /// Checked load that raises a `TypeError` if the module binding is read before its initializer runs.
+    /// Read a module binding, raising a `ReferenceError` unless initialization is established.
     pub GlobalLoadOp(slot) -> fallible;
     name = "perry.global_load";
-    format = "$0 ` : ` type($0)";
+    format = "$0 ` : ` type($0) opt_attr($perry_initialized, $UnitAttr, label($initialized))";
+    attributes = (perry_initialized: UnitAttr);
     constructors { pub new(slot: Value) => infer(slot); }
     result(ctx, slot: Value): TypeHandle = Ok(
         TypedHandle::<SlotType>::from_handle(slot.get_type(ctx), ctx)?
@@ -59,4 +63,13 @@ op_schema! {
             .value(),
     );
     error = crate::locals::LocalErr::Type("perry.global_load");
+}
+
+impl GlobalLoadOp {
+    /// Read a cell on a path that has established its initialization.
+    pub fn initialized(ctx: &mut Context, slot: Value) -> Result<Self> {
+        let load = Self::new(ctx, slot)?;
+        load.set_attr_perry_initialized(ctx, UnitAttr::new());
+        Ok(load)
+    }
 }
