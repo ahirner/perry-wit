@@ -451,9 +451,17 @@ impl<'h, 'a> Solver<'h, 'a> {
             .map(|(i, &ty)| {
                 if witness.is_none()
                     && let Some(param) = view.params.get(i)
-                    && index.ignores_parameter(template, param)
                 {
-                    return Ty::DYNAMIC;
+                    use crate::engine::boundary::ParameterUse;
+                    match index.parameter_use(template, param) {
+                        ParameterUse::Unused => return Ty::DYNAMIC,
+                        ParameterUse::Dynamic => {
+                            self.constrain_array_element(ty, Ty::DYNAMIC);
+                            self.make_dynamic(ty);
+                            return Ty::DYNAMIC;
+                        }
+                        ParameterUse::Typed => {}
+                    }
                 }
                 let value = self.shared_array_argument(ty);
                 let local = view

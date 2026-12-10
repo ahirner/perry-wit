@@ -236,6 +236,12 @@ fn generic_specialization_budget_is_per_function() -> anyhow::Result<()> {
     finite.push_str("const a=[inc], b=[inc]; return n + count({x:a,y:a}) + count({x:a,y:b});}");
     let ignored = finite.replace("count<T>(v:T)", "count(v)");
     api::compile_core(&program_with("unused-parameter.ts", &ignored, &[]))?;
+    let forwarded = ignored.replace(
+        "function count(v):number {return 1;}",
+        "function consume(v:unknown):number {return 1;}
+         function count(v):number {return consume(v);}",
+    );
+    api::compile_core(&program_with("dynamic-parameter.ts", &forwarded, &[]))?;
     for (source, function, grows) in [
         (finite.as_str(), "count", false),
         (

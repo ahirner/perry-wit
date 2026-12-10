@@ -50,6 +50,13 @@ impl TemplateKind {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ParameterUse {
+    Typed,
+    Dynamic,
+    Unused,
+}
+
 pub(crate) struct TemplateView<'h> {
     pub(crate) kind: TemplateKind,
     pub(super) freezes_objects: bool,
@@ -353,21 +360,30 @@ impl<'h> ModuleIndex<'h> {
         }
         crate::modules::in_runtime(&self.views[outer].name)
     }
-    pub(super) fn ignores_parameter(&self, template: TemplateId, param: &Param) -> bool {
+    pub(super) fn parameter_use(&self, template: TemplateId, param: &Param) -> ParameterUse {
         let view = self.view(template);
-        matches!(view.kind, TemplateKind::Function | TemplateKind::Closure(_))
+        if matches!(view.kind, TemplateKind::Function | TemplateKind::Closure(_))
             && !param.is_rest
             && param.default.is_none()
             && !view
                 .params
                 .last()
                 .is_some_and(|last| last.arguments_object.is_some())
-            && self.local_idx(param.id).is_some_and(|local| {
-                let flags = self.locals.rows[local].flags;
-                flags.implicit_parameter(param)
-                    && !flags.contains(LocalFlags::REFERENCED)
-                    && !flags.contains(LocalFlags::CAPTURED)
-            })
+            && let Some(local) = self.local_idx(param.id)
+        {
+            let flags = self.locals.rows[local].flags;
+            if flags.implicit_parameter(param)
+                && !flags.contains(LocalFlags::TYPED_USE)
+                && !flags.contains(LocalFlags::CAPTURED)
+            {
+                return if flags.contains(LocalFlags::DYNAMIC_USE) {
+                    ParameterUse::Dynamic
+                } else {
+                    ParameterUse::Unused
+                };
+            }
+        }
+        ParameterUse::Typed
     }
 
     pub(super) fn promises(&self, template: TemplateId) -> &[(ExprIdx, TemplateId, TemplateId)] {

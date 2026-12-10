@@ -405,7 +405,8 @@ impl LocalFlags {
     pub(crate) const INFERRED: Self = Self(1 << 0);
     pub(crate) const DEFERRED: Self = Self(1 << 1);
     pub(in crate::engine) const SWITCH_PARAMETER: Self = Self(1 << 17);
-    pub(in crate::engine) const REFERENCED: Self = Self(1 << 18);
+    pub(in crate::engine) const TYPED_USE: Self = Self(1 << 18);
+    pub(in crate::engine) const DYNAMIC_USE: Self = Self(1 << 19);
     pub(crate) const FOR_HEAD: Self = Self(1 << 2);
     pub(crate) const NULLISH_INIT: Self = Self(1 << 3);
     pub(crate) const REASSIGNED: Self = Self(1 << 4);
