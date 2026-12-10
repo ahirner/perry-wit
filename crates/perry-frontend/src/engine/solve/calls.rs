@@ -990,8 +990,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             )?;
             (FunctionTarget::Dispatcher(helper).call(receiver), result)
         } else if let TyKind::Func(identity) = self.types.kind(callee) {
-            for &input in inputs {
-                self.invalidate_conservative_cell(input);
+            if !self.index.in_runtime(identity.template) {
+                for &input in inputs {
+                    self.invalidate_conservative_cell(input);
+                }
             }
             let (arm, result, _) =
                 self.select_call_arm(s, identity, receiver, inputs, invocation)?;
@@ -1103,10 +1105,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 TyKind::Tuple(span) => expanded.extend_from_slice(self.types.ty_slice(span)),
                 _ => {
                     first_spread.get_or_insert(expanded.len());
-                    expanded.push(
-                        self.iterated_element_of(s.inst, present)?
-                            .unwrap_or(Ty::OPEN),
-                    );
+                    let element = self
+                        .iterated_element_of(s.inst, present)?
+                        .unwrap_or(Ty::OPEN);
+                    expanded.push(self.element_read(s.inst, present, element));
                 }
             }
         } else {

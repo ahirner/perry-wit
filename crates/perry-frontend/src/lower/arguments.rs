@@ -93,7 +93,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             .chain(items.map(|(position, source)| Supplied::Items(position, source)))
             .peekable();
         while let Some(argument) = args.next() {
-            let hint = rest_element.filter(|_| fixed.len() == 0);
+            let hint = rest_element.or_else(|| fixed.peek().map(|param| param.binding.carrier));
             let operand = match argument {
                 Supplied::Source(expr, true) => self.call_spread_input(ctx, expr, hint)?,
                 Supplied::Source(expr, false) => Operand::Expr(expr),
