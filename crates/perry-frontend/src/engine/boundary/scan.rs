@@ -463,6 +463,11 @@ impl<'h> ModuleIndex<'h> {
                 ..
             } => {
                 self.max_func_id = self.max_func_id.max(*func_id);
+                let return_type = scan
+                    .declarations
+                    .arrow_results
+                    .get(byte_offset)
+                    .unwrap_or(return_type);
                 let exp_ret = !matches!(
                     return_type,
                     perry_hir::types::Type::Any | perry_hir::types::Type::Unknown

@@ -47,6 +47,7 @@ pub(crate) use witnesses::{
 
 struct Prepare<'a> {
     analysis: &'a mut crate::source::Analysis,
+    result_aliases: Vec<ast::ModuleItem>,
     unresolved: SyntaxContext,
     error: Option<Diagnostic>,
     generators: bool,
@@ -133,6 +134,20 @@ impl VisitMut for Prepare<'_> {
     fn visit_mut_arrow_expr(&mut self, arrow: &mut ast::ArrowExpr) {
         let outer = std::mem::take(&mut self.in_generator);
         arrow.visit_mut_children_with(self);
+        if let Some(result) = &arrow.return_type {
+            // Lower the annotation in the same type environment. Perry's arrow closure drops it.
+            let name = format!("{ARROW_RESULT}{}", arrow.span.lo.0);
+            self.result_aliases.push(
+                ast::TsTypeAliasDecl {
+                    span: result.span,
+                    declare: false,
+                    id: ast::Ident::new_no_ctxt(name.into(), result.span),
+                    type_params: arrow.type_params.clone(),
+                    type_ann: result.type_ann.clone(),
+                }
+                .into(),
+            );
+        }
         self.in_generator = outer;
     }
 
@@ -230,6 +245,7 @@ pub(crate) fn lower<'s, 'r>(
     let mut analysis = crate::source::analyze(&mut ast, &mut locations, top_level);
     let mut prepare = Prepare {
         analysis: &mut analysis,
+        result_aliases: Vec::new(),
         unresolved,
         error: None,
         generators: false,
@@ -241,6 +257,7 @@ pub(crate) fn lower<'s, 'r>(
         return Err(error);
     }
     let generators = prepare.generators;
+    ast.body.extend(prepare.result_aliases);
     perry_hir::ir::set_current_module_source(locations.module_text());
     let result = perry_hir::lower_module(&ast, "main", identity);
     perry_hir::ir::clear_current_module_source();
@@ -289,6 +306,8 @@ pub(crate) fn lower<'s, 'r>(
         witnesses.functions,
     ))
 }
+
+pub(crate) const ARROW_RESULT: &str = "perry:arrow-result:";
 
 /// Perry supplies source spans for authored declarations and omits them for its temporaries.
 pub(crate) fn declaration_flags(

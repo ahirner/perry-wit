@@ -257,6 +257,7 @@ pub(crate) struct ModuleDeclarations {
     pub(crate) imports: Vec<Import>,
     pub(crate) interfaces: Vec<Interface>,
     pub(crate) type_aliases: Vec<TypeAlias>,
+    pub(crate) arrow_results: std::collections::HashMap<u32, perry_hir::types::Type>,
     /// Indexed by `LocalId`. Perry records source spans for authored declarations only.
     pub(crate) locals: Vec<Option<LocalDeclaration>>,
     /// Indexed by `FuncId`. Anonymous closures have no name, and neither does one that no
@@ -376,6 +377,32 @@ impl<'s> SourceModule<'s> {
                 class_names.insert(id, name.unwrap_or_default());
             }
         }
+        let mut arrow_results = std::collections::HashMap::new();
+        module.type_aliases.retain_mut(|alias| {
+            if let Some(offset) = alias
+                .name
+                .strip_prefix(crate::hir_compat::ARROW_RESULT)
+                .and_then(|offset| offset.parse().ok())
+            {
+                arrow_results.insert(
+                    offset,
+                    std::mem::replace(&mut alias.ty, perry_hir::types::Type::Any),
+                );
+                false
+            } else {
+                true
+            }
+        });
+        for function in &mut module.functions {
+            if let Some(ty) = module
+                .closure_source_text
+                .get(&function.id)
+                .and_then(|source| source.source_span)
+                .and_then(|(lo, _)| arrow_results.get(&lo))
+            {
+                function.return_type = ty.clone();
+            }
+        }
         Self {
             locations,
             resources,
@@ -387,6 +414,7 @@ impl<'s> SourceModule<'s> {
                 imports: module.imports,
                 interfaces: module.interfaces,
                 type_aliases: module.type_aliases,
+                arrow_results,
                 locals,
                 closure_names: dense(closure_names),
                 closure_methods,
