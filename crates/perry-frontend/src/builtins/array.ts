@@ -41,11 +41,7 @@ function searchStart<F>(from: F, length: number): number {
 function sliceBound<V>(value: V, length: number): number {
   return Math.min(searchStart(value, length), length);
 }
-export function arraySlice<S, E>(this: unknown, start: S, end: E) {
-  const array = objectThis(this, "slice");
-  const length = lengthOf(array);
-  const from = sliceBound(start, length);
-  const until = end === undefined ? length : sliceBound(end, length);
+function copyRange<A>(array: A, from: number, until: number) {
   const result = [];
   let count = 0;
   for (let i = from; i < until; i++) {
@@ -57,6 +53,13 @@ export function arraySlice<S, E>(this: unknown, start: S, end: E) {
   }
   result.length = count;
   return result;
+}
+export function arraySlice<S, E>(this: unknown, start: S, end: E) {
+  const array = objectThis(this, "slice");
+  const length = lengthOf(array);
+  const from = sliceBound(start, length);
+  const until = end === undefined ? length : sliceBound(end, length);
+  return copyRange(array, from, until);
 }
 function concatSpread<R, A>(result: R, array: A, count: number): number {
   const length = lengthOf(array);
@@ -387,6 +390,14 @@ export function arrayShift(this: unknown) {
   array.length = length - 1;
   return first;
 }
+function moveSuffix<A>(array: A, first: number, length: number, delta: number): void {
+  if (delta < 0) {
+    for (let i = first; i < length; i++) { moveIndex(array, i, i + delta); }
+    for (let i = length - 1; i >= length + delta; i--) { delete array[i]; }
+  } else if (delta > 0) {
+    for (let i = length - 1; i >= first; i--) { moveIndex(array, i, i + delta); }
+  }
+}
 export function arraySplice<S, D, V = never>(this: unknown, start: S, deleteCount: D, ...items: V[]) {
   const array = objectThis(this, "splice");
   const length = lengthOf(array);
@@ -395,20 +406,8 @@ export function arraySplice<S, D, V = never>(this: unknown, start: S, deleteCoun
     : Math.min(Math.max(integerOf(deleteCount), 0), length - from);
   const delta = items.length - removed;
   if (length + delta > 9007199254740991) { throw new TypeError("Invalid array length"); }
-  const result = [];
-  for (let i = from; i < from + removed; i++) {
-    if (i in array) {
-      const value = array[i];
-      result[i - from] = value;
-    }
-  }
-  result.length = removed;
-  if (delta < 0) {
-    for (let i = from + removed; i < length; i++) { moveIndex(array, i, i + delta); }
-    for (let i = length - 1; i >= length + delta; i--) { delete array[i]; }
-  } else if (delta > 0) {
-    for (let i = length - 1; i >= from + removed; i--) { moveIndex(array, i, i + delta); }
-  }
+  const result = copyRange(array, from, from + removed);
+  moveSuffix(array, from + removed, length, delta);
   if (arguments.length > 2) {
     for (let i = 0; i < items.length; i++) { array[from + i] = items[i]; }
   }
