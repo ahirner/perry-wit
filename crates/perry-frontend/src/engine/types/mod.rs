@@ -1052,37 +1052,6 @@ impl TypeTable {
         }
     }
 
-    fn has_nested_unresolved_walk(&self, ty: Ty, nested: bool, seen: &mut [BitSet; 2]) -> bool {
-        if !seen[usize::from(nested)].insert(ty.index()) {
-            return false;
-        }
-        match self.kind(ty) {
-            TyKind::Bottom | TyKind::Open | TyKind::TypeVar(_) => true,
-            TyKind::Tuple(s) => {
-                let items = self.ty_slice(s);
-                (nested && items.windows(2).any(|w| matches!(w, [a, b] if a != b)))
-                    || items
-                        .iter()
-                        .any(|&t| self.has_nested_unresolved_walk(t, true, seen))
-            }
-            TyKind::Union(s) => {
-                let ms = self.ty_slice(s);
-                let mut defined = ms.iter().filter(|&&m| m != Ty::NULL && m != Ty::VOID);
-                (nested
-                    && defined.clone().nth(1).is_some()
-                    && !defined.all(|&m| matches!(self.kind(m), TyKind::Func(_))))
-                    || ms
-                        .iter()
-                        .any(|&t| self.has_nested_unresolved_walk(t, nested, seen))
-            }
-            _ => self.any_child(ty, &mut |c| self.has_nested_unresolved_walk(c, true, seen)),
-        }
-    }
-
-    pub(crate) fn has_nested_unresolved(&self, ty: Ty, nested: bool) -> bool {
-        self.has_nested_unresolved_walk(ty, nested, &mut [BitSet::default(), BitSet::default()])
-    }
-
     fn any_descendant(
         &self,
         ty: Ty,
