@@ -1,6 +1,25 @@
 use crate::node_oracle::assert_numbers;
 
 #[test]
+fn recursive_union_stabilizes_a_fold_accumulator() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+type Tree = { kind: 'leaf', value: number } | { kind: 'pair', left: Tree, right: Tree };
+function fold(xs: Tree[]): Tree {
+    return xs.reduce((left, right) => ({ kind: 'pair', left, right }));
+}
+export function run(n: number): number {
+    const leaf: Tree = { kind: 'leaf', value: n };
+    const t = fold([leaf, leaf, leaf]);
+    if (t.kind !== 'pair' || t.left.kind !== 'pair' || t.right.kind !== 'leaf') return -1;
+    return Number(t.right.value);
+}
+"#,
+        &[("run", &[7.0], 7.0)],
+    )
+}
+
+#[test]
 fn structural_union_keeps_discriminant_and_payload() -> anyhow::Result<()> {
     assert_numbers(
         r#"

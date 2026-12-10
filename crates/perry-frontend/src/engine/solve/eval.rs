@@ -3,6 +3,57 @@ use super::*;
 use crate::completion::FALLTHROUGH;
 
 impl<'h, 'a> Solver<'h, 'a> {
+    /// Tie a fresh record back to a recursive union carried by one of its fields.
+    fn recursive_result(&mut self, expr: &'h Expr, stored: Ty) -> Option<Ty> {
+        let props = self.types.closed_record(stored)?;
+        let candidates: Vec<_> = self
+            .types
+            .object_slice(props)
+            .iter()
+            .filter_map(|field| {
+                let TyKind::Union(arms) = self.types.kind(field.ty) else {
+                    return None;
+                };
+                Some((field.name, field.ty, arms))
+            })
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        let fresh = self.fresh_result_type(expr, stored);
+        if fresh == stored {
+            return None;
+        }
+        for (name, union, arms) in candidates {
+            let mut resolver = shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
+            for arm in resolver.types.ty_slice(arms).to_vec() {
+                let Some(fields) = resolver.record(arm, 0) else {
+                    continue;
+                };
+                let expected = resolver.types.object_slice(fields);
+                let actual = resolver.types.object_slice(props);
+                if expected.len() != actual.len()
+                    || !actual
+                        .iter()
+                        .all(|field| expected.iter().any(|decl| field.name == decl.name))
+                {
+                    continue;
+                }
+                let Some(child) = expected.iter().find(|f| f.name == name) else {
+                    continue;
+                };
+                if resolver.structure(child.ty) == Some(union)
+                    && resolver
+                        .types
+                        .accepts_result(self.ctx, self.decls, arm, fresh, |_| Ty::BOTTOM)
+                {
+                    return Some(arm);
+                }
+            }
+        }
+        None
+    }
+
     pub(super) fn callee_throws(&mut self, reader: InstanceId, target: InstanceId) -> Ty {
         self.read_loc(self.instances[target].throw_loc, reader)
     }
@@ -818,6 +869,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                         returned
                     };
                     s.contract_result = Some(self.types.union(&[inferred, returned]));
+                }
+                if let Some(expr) = value {
+                    ty = self.recursive_result(expr, ty).unwrap_or(ty);
                 }
                 let norm = self.types.normalize_for_storage(self.ctx, self.decls, ty);
                 let norm = self.escaping_type(s.inst, norm);
