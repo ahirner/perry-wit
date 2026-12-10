@@ -108,7 +108,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Some(ReadMember(id)) => (Some(id), None),
             Some(WriteMember(id)) => (None, Some(id)),
             Some(UpdateMember { get, set }) => (get, set),
-            None | Some(Cell(_) | DynamicMember(_)) => (None, None),
+            None | Some(Cell(_) | DynamicMember(_) | DeferredThrow(_)) => (None, None),
             Some(site) => {
                 return self
                     .solved_value(ctx, expr, expected, site, required)

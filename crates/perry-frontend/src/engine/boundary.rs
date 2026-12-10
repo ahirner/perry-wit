@@ -285,6 +285,7 @@ pub(crate) struct ModuleIndex<'h> {
     pub(super) source_regions: IdxVec<RegionId, SourceRegion>,
     pub(super) type_slots: HashMap<(GenericOwner, crate::shapes::TypeName), usize>,
     external_uses: Vec<(TemplateId, LocalId)>,
+    local_records: HashMap<LocalId, &'h Expr>,
     pub(super) expressions: super::plans::Expressions<'h>,
     pub(crate) views: IdxVec<TemplateId, TemplateView<'h>>,
     builtin_templates_end: usize,
@@ -386,6 +387,8 @@ impl<'h> ModuleIndex<'h> {
             let flags = self.locals.rows[local].flags;
             if flags.implicit_parameter(param)
                 && !flags.contains(LocalFlags::TYPED_USE)
+                && !flags.contains(LocalFlags::CONVERT)
+                && !flags.contains(LocalFlags::RETHROW)
                 && !flags.contains(LocalFlags::CAPTURED)
             {
                 return if flags.contains(LocalFlags::DYNAMIC_USE) {
@@ -413,6 +416,20 @@ impl<'h> ModuleIndex<'h> {
     pub(crate) fn class(&self, id: ClassId) -> &ClassInfo<'h> {
         &self.classes[&id]
     }
+    pub(super) fn private_record_literal(&self, expr: &'h Expr) -> Option<&'h Expr> {
+        match expr {
+            Expr::LocalGet(id) => {
+                let flags = self.locals.rows[self.local_idx(*id)?].flags;
+                self.local_records
+                    .get(id)
+                    .copied()
+                    .filter(|_| !flags.intersects(LocalFlags::OBSERVES_RECORD))
+            }
+            Expr::Object(_) => Some(expr),
+            _ => self.expressions.literal(expr).map(|_| expr),
+        }
+    }
+
     pub(crate) fn is_empty_object_expr(&self, expr: &Expr) -> bool {
         match expr {
             Expr::Object(fields) => fields.is_empty(),

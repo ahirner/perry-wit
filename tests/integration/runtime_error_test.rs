@@ -88,6 +88,25 @@ export function json() {
 }
 
 #[test]
+fn string_conversion_observes_an_own_tag_on_records_and_rejections() {
+    let source = r#"
+async function reject(value) { throw { ...value, id: 1 }; }
+export async function run() {
+  const key = Symbol.toStringTag;
+  const tagged = { [key]: "Tagged" };
+  if (String(tagged) !== "[object Tagged]") return 1;
+  try { await reject(tagged); }
+  catch (reason) { return String(reason) === "[object Tagged]" ? 0 : 2; }
+  return 3;
+}
+"#;
+    assert_eq!(
+        Program::checked(source, "record-tag.ts").outcome("run", &[]),
+        (0.0, 0)
+    );
+}
+
+#[test]
 fn string_describes_a_rejected_symbol_without_guest_conversion_methods() {
     let source = r#"
 export async function run() {
@@ -101,6 +120,57 @@ export async function run() {
 "#;
     assert_eq!(
         Program::checked(source, "symbol.ts").outcome("run", &[]),
+        (0.0, 0)
+    );
+}
+
+#[test]
+fn caught_record_converts_its_original_receiver_and_environment_after_rejection() {
+    let source = r#"
+async function fail(suffix: string[]) {
+  await Promise.resolve(0);
+  const reason = {
+    prefix: "before",
+    toString() { return this.prefix + suffix[0]; }
+  };
+  try { throw reason; } finally { reason.prefix = "caught"; }
+}
+export async function run() {
+  const suffix = ["old"];
+  let valueOfCalls = 0;
+  try { throw { valueOf() { valueOfCalls++; return 7; } }; }
+  catch (reason) {
+    if (String(reason) !== "[object Object]" || valueOfCalls !== 0) return 3;
+  }
+  try {
+    try { await fail(suffix); } catch (reason) { throw reason; }
+  } catch (reason) {
+    suffix[0] = "-first";
+    const first = String(reason);
+    suffix[0] = "-again";
+    return first === "caught-first" && String(reason) === "caught-again" ? 0 : 1;
+  }
+  return 2;
+}
+"#;
+    let mut program = Program::checked(source, "deferred-throw.ts");
+    program.stress_collection(true);
+    assert_eq!(program.outcome("run", &[]), (0.0, 0));
+}
+
+#[test]
+fn caught_record_uses_boxed_conversion_when_its_method_needs_dynamic_reads() {
+    let source = r#"
+export function run() {
+  try {
+    try { throw { value: 1, toString() { return this.value[0].length; } }; }
+    catch (reason) { String(reason); }
+  } catch { return 0; }
+  return 1;
+}
+"#;
+    assert_eq!(
+        Program::checked(source, "dynamic-throw.ts").outcome("run", &[]),
         (0.0, 0)
     );
 }

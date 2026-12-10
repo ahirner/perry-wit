@@ -44,7 +44,7 @@ pub extern "C" fn perry_exception_new(kind: u32, tag: u32, value: u64) -> *mut u
             tag,
             value,
             cause: ptr::null_mut(),
-            owner: if matches!(tag, TAG_STRING | TAG_BIGINT | TAG_JSON) {
+            owner: if matches!(tag, TAG_STRING | TAG_BIGINT | TAG_JSON..) {
                 value as usize as *mut u8
             } else {
                 ptr::null_mut()

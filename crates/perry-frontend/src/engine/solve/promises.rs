@@ -29,6 +29,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Ty::NEVER
             }
             Combine(combinator) => {
+                self.observes_rejections |= matches!(combinator, perry_mir::Combinator::AllSettled);
                 let source = self.resolve_cell_read(s.inst, first);
                 let element = match args {
                     [Expr::Array(items, _)] if items.is_empty() => Ty::VOID,
@@ -640,6 +641,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         );
         let (site, result, cell) = self.storage_site(s.inst, expr, CellKind::Promise)?;
         site.resolution = Some(SiteResolution::PromiseReaction { result, helper });
+        self.observes_rejections |= on_rejected.is_some();
         self.write_loc(result, ret_settled);
         Ok(cell)
     }

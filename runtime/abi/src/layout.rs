@@ -217,6 +217,8 @@ pub mod exception {
     pub const TAG_UNDEFINED: u32 = 5;
     pub const TAG_NULL: u32 = 6;
     pub const TAG_JSON: u32 = 7;
+    /// Object tags start at TAG_JSON; each compiled (source, record layout) gets a subsequent tag.
+    pub const FIRST_TYPED_RECEIVER: u32 = TAG_JSON + 1;
     pub const THROWN_VALUE: u32 = 4;
     pub const TAG_NUMBER: u32 = 1;
     pub const TAG_BOOLEAN: u32 = 2;
@@ -390,6 +392,7 @@ pub mod descriptor {
     pub const OMITTED_BITS: u64 = 0x7ff0_0000_0000_0003;
     pub const UNDEFINED_BOOL: i32 = 2;
     pub const OMITTED_BOOL: i32 = 4;
+    pub const NULL_REF: i32 = 1;
     pub const OMITTED_REF: i32 = 2;
     pub const COPY_UNDEFINED: i32 = -1;
     pub const COPY_ABSENT: i32 = -2;

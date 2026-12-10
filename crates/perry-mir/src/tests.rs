@@ -650,6 +650,21 @@ fn verifier_rejects_malformed_operation_contracts() {
         "catch must produce an exception"
     );
 
+    let record = "perry.record <Receiver { field: builtin.fp64 }>";
+    let input = format!("r = perry.alloc Unassigned (v) : {record};");
+    let typed = "e = perry.typed_exception 4 r : perry.exception;";
+    let output = format!("perry.optional <{record},Null>");
+    let roundtrip = format!("{input} {typed} p = perry.exception_receiver 4 e : {output};");
+    verify_text(&single_block(&roundtrip)).expect("typed exception round trip");
+    for invalid in [
+        roundtrip.replace("4 r :", "4 v :"),
+        roundtrip.replace("4 e :", "4 r :"),
+        roundtrip.replace(&output, &format!("perry.optional <{record},Undefined>")),
+        roundtrip.replace(&output, "perry.optional <builtin.fp64,Null>"),
+    ] {
+        assert!(verify_text(&single_block(&invalid)).is_err(), "{invalid}");
+    }
+
     let wrong_push = RETAINED_RECORDS.replace(
         "perry.array_push items <- point;",
         "perry.array_push items <- i;",

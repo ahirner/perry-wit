@@ -17,9 +17,9 @@
 //!   runtime, such as the `TypeError` from `perry.unwrap`.
 //! - [ErrorNewOp] and [ExceptionIsOp] implement `new Error(...)` and `instanceof`; the
 //!   runtime reads an error's properties, which its first dynamic view moves.
-use crate::attrs::{ErrorKind, ErrorStatuses};
+use crate::attrs::{Absence, ErrorKind, ErrorStatuses, ExceptionSite};
 use crate::operation_schema::op_schema;
-use crate::signatures::{ResultType, Ty};
+use crate::signatures::{Accepts, OutputContract, ResultType, Ty};
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
@@ -34,7 +34,7 @@ use pliron::{
     op::Op,
     operation::Operation,
     result::Result,
-    r#type::Typed,
+    r#type::{TypeHandle, Typed},
     utils::apint::{APInt, bw},
     value::Value,
 };
@@ -49,6 +49,8 @@ enum ExceptionErr {
     Caught,
     #[error("perry.error_new takes a perry.string message or an optional one")]
     Message,
+    #[error("perry.typed_exception expects a record receiver")]
+    Receiver,
     #[error("{0} has a wrong result type")]
     Result(&'static str),
 }
@@ -68,6 +70,37 @@ op_schema! {
         let ty = message.get_type(ctx);
         Ty::String.matches(ctx, ty) || Ty::OptString.matches(ctx, ty)
     } => ExceptionErr::Message;
+}
+
+op_schema! {
+    /// Retain the original thrown record across propagation through a catch or rejected promise.
+    pub TypedExceptionOp(receiver) -> infallible;
+    name = "perry.typed_exception";
+    format = "attr($perry_exception_site, $ExceptionSite) ` ` $0 ` : ` type($0)";
+    attributes = (perry_exception_site: ExceptionSite);
+    constructors { pub new(receiver: Value, site: u32) => infer(); }
+    attribute(site: ExceptionSite, get_attr_perry_exception_site, set_attr_perry_exception_site) = ExceptionSite(site);
+    result(ctx): Ty = Ty::Exception;
+    error = ExceptionErr::Result("perry.typed_exception");
+    check_before receiver.get_type(ctx).deref(ctx).is::<crate::RecordType>() => ExceptionErr::Receiver;
+}
+
+op_schema! {
+    /// Recover the original record only for this source and layout. All other exceptions yield null.
+    pub ExceptionReceiverOp(exception) -> infallible;
+    name = "perry.exception_receiver";
+    format = "attr($perry_receiver_site, $ExceptionSite) ` ` $0 ` : ` type($0)";
+    attributes = (perry_receiver_site: ExceptionSite);
+    constructors { pub new(exception: Value, site: u32, receiver: TypeHandle)
+        => explicit(crate::OptionalType::get_with(ctx, receiver, Absence::Null).into()); }
+    attribute(site: ExceptionSite, get_attr_perry_receiver_site, set_attr_perry_receiver_site) = ExceptionSite(site);
+    result(ctx): impl OutputContract = Accepts(|ctx: &Context, ty| {
+        crate::optional_parts(ctx, ty).is_some_and(|(inner, absence)| {
+            absence == Absence::Null && inner.deref(ctx).is::<crate::RecordType>()
+        })
+    });
+    error = ExceptionErr::Result("perry.exception_receiver");
+    check_before Ty::Exception.matches(ctx, exception.get_type(ctx)) => ExceptionErr::Exception("perry.exception_receiver");
 }
 
 op_schema! {

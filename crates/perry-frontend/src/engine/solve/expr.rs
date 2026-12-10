@@ -280,6 +280,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.eval_member_assignment(s, expr, object, key, value);
         }
         match expr {
+            Expr::WellKnownSymbol("toStringTag") => {
+                self.facts.reads_to_string_tag = true;
+                Ok(Ty::SYMBOL)
+            }
             Expr::LocalGet(id) => {
                 self.clear_site(s.inst, expr);
                 self.eval_local_get(s, *id, Some(expr))

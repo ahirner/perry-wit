@@ -665,7 +665,7 @@ unsafe fn describe(text: &mut Bytes, status: u32, exception: *mut u8) {
         }
         TAG_UNDEFINED => text.push_str("undefined"),
         TAG_NULL => text.push_str("null"),
-        TAG_JSON => text.push_str("[object Object]"),
+        TAG_JSON.. => text.push_str("[object Object]"),
         TAG_BOOLEAN => text.push_str(if value != 0 { "true" } else { "false" }),
         TAG_STRING => {
             text.extend_from_slice(unsafe { crate::string::bytes(value as usize as *mut u8) })

@@ -612,6 +612,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                 // `reason` receive a native error as an `Error`, which becomes dynamic only where
                 // a coercion makes it so.
                 let thrown = self.eval_expr(s, e)?;
+                if self.defer_throw(s, e, thrown)? {
+                    return Ok(0);
+                }
+                if let Some(site) = self.index.expressions.index(e)
+                    && let Some(entry) = self.inst_sites[s.inst].get_mut(site)
+                    && matches!(entry.resolution, Some(SiteResolution::DeferredThrow(_)))
+                {
+                    entry.resolution = None;
+                }
                 self.escape_thrown(thrown);
                 return Ok(0);
             }
@@ -768,6 +777,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if let Some((id, _)) = &catch.param {
                         s.guards.assign(*id);
                         if let Some(lidx) = self.index.local_idx(*id) {
+                            let flags = self.index.locals.rows[lidx].flags;
+                            self.displays_catch |= flags.contains(LocalFlags::CONVERT);
+                            self.observes_rejections |= flags.contains(LocalFlags::TYPED_USE)
+                                || flags.contains(LocalFlags::DYNAMIC_USE)
+                                || flags.contains(LocalFlags::CAPTURED);
                             let err_ty = self.types.named(self.ctx, "Error");
                             self.write_local_value(s, lidx, err_ty)?;
                         }
@@ -854,6 +868,103 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(FALLTHROUGH)
     }
 
+    fn defer_throw(&mut self, s: &mut EvalState<'h>, expr: &'h Expr, receiver: Ty) -> Result<bool> {
+        let Some(attempted) = self.speculation else {
+            return Ok(false);
+        };
+        if self.observes_thrown_objects() {
+            return Ok(false);
+        }
+        if self.index.private_record_literal(expr).is_none() {
+            return Ok(false);
+        }
+        let TyKind::Object { props, index: None } = self.types.kind(receiver) else {
+            return Ok(false);
+        };
+        let fields = self.types.object_slice(props);
+        if fields
+            .iter()
+            .any(|f| self.types.name_str(f.name) == "__proto__")
+        {
+            return Ok(false);
+        }
+        let hook = fields
+            .iter()
+            .find(|f| self.types.name_str(f.name) == "toString")
+            .map(|f| f.ty);
+        if !self.displays_catch {
+            self.pending_throws.insert(s.inst);
+            return Ok(true);
+        }
+        let own_to_string = if let Some(callee) = hook {
+            let TyKind::Func(identity) = self.types.kind(callee) else {
+                return Ok(false);
+            };
+            let view = self.index.view(identity.template);
+            if view.uses_this && !view.captures_this {
+                let mut observes = |e: &Expr| self.observes_receiver(e, props);
+                if view
+                    .params
+                    .iter()
+                    .filter_map(|p| p.default.as_ref())
+                    .any(&mut observes)
+                    || view
+                        .body
+                        .iter()
+                        .any(|stmt| perry_hir::walker::stmt_any_expr(stmt, &mut observes))
+                {
+                    return Ok(false);
+                }
+            }
+            let origin =
+                super::calls::CallOrigin::Callback(expr.byte_offset().unwrap_or_default(), &[]);
+            attempted.set(true);
+            let (result, call) = self.resolve_invocation(s, callee, Some(receiver), &[], origin)?;
+            let Some(call) = call.filter(|_| !self.may_be_object(result)) else {
+                return Ok(false);
+            };
+            Some(call)
+        } else {
+            None
+        };
+        self.deferred_throwers.insert(s.inst);
+        self.record_site(
+            s.inst,
+            expr,
+            SiteResolution::DeferredThrow(DeferredThrow {
+                receiver,
+                own_to_string,
+            }),
+        );
+        Ok(true)
+    }
+
+    /// The original receiver stays private when the method only reads its own scalar fields.
+    fn observes_receiver(&self, expr: &Expr, props: crate::engine::types::PropertiesId) -> bool {
+        if let Expr::PropertyGet {
+            object, property, ..
+        } = expr
+            && matches!(object.as_ref(), Expr::This)
+            && self
+                .types
+                .object_slice(props)
+                .iter()
+                .any(|f| self.types.name_str(f.name) == property && !self.may_be_object(f.ty))
+        {
+            return false;
+        }
+        if matches!(expr, Expr::This | Expr::SuperMethodCall { .. })
+            || matches!(expr, Expr::Closure{func_id,..} if self.index.template_of_func(*func_id).is_some_and(|id| self.index.view(id).captures_this))
+        {
+            return true;
+        }
+        let mut observed = false;
+        perry_hir::walker::walk_expr_children(expr, &mut |e| {
+            observed |= self.observes_receiver(e, props)
+        });
+        observed
+    }
+
     pub(super) fn finish(self, init_inst: InstanceId) -> Solved {
         let mut live_helpers = BitSet::default();
         let live_instances = self.live_instances(|id| {
@@ -862,8 +973,26 @@ impl<'h, 'a> Solver<'h, 'a> {
         let writes = self.write_effects(init_inst, &live_instances);
         let present_builtins = self.present_builtins(&live_instances);
         let present_methods = self.present_methods();
+        let deferred_throws = self
+            .deferred_throwers
+            .iter()
+            .copied()
+            .filter(|id| live_instances.contains(id.index()))
+            .flat_map(|id| {
+                self.inst_sites[id]
+                    .0
+                    .iter()
+                    .filter_map(|(_, s)| match s.resolution {
+                        Some(SiteResolution::DeferredThrow(plan)) => Some(plan),
+                        _ => None,
+                    })
+            })
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
         let facts = self.facts.finish();
         Solved {
+            deferred_throws,
             writes,
             resources: self.resources,
             init_inst,

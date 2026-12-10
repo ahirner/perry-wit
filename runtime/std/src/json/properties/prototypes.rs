@@ -11,7 +11,7 @@ static TYPED_ARRAY_TAG_GETTER: AtomicPtr<u8> = AtomicPtr::new(null_mut());
 /// The class name of `value`. Not inlined: each inlined copy of its name table lands in the
 /// data section, which every program copies whole.
 #[inline(never)]
-pub(in crate::json) fn brand(value: Json) -> &'static [u8] {
+fn brand(value: Json) -> &'static [u8] {
     unsafe {
         match word(value, 0) {
             VIEW => match word(pointer(value, 12), 0) {

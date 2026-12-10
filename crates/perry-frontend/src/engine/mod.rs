@@ -175,6 +175,7 @@ pub(crate) struct InstancePlans<'s> {
 }
 
 pub(crate) struct Specialization<'s> {
+    pub(crate) deferred_throws: Vec<solve::DeferredThrow>,
     pub(crate) templates: types::IdxVec<types::TemplateId, boundary::TemplateView<'s>>,
     function_templates: Vec<Option<types::TemplateId>>,
     regions: boundary::Regions,
@@ -291,6 +292,7 @@ pub(crate) fn lower_module<'r>(
     mut source: SourceModule<'_>,
     exports: Vec<crate::hir_compat::SourceWitness<'r>>,
     world: &crate::wit::WorldTypes<'_>,
+    speculation: Option<&std::cell::Cell<bool>>,
 ) -> Result<crate::LoweredProgram<'r>> {
     let mut types = TypeTable::new();
     let decls = crate::shapes::Declarations::new(
@@ -316,10 +318,10 @@ pub(crate) fn lower_module<'r>(
         ctx,
         &source,
         (exports, resources),
-        &index,
-        location_types,
+        (&index, location_types),
         &decls,
         &mut types,
+        speculation,
     )?;
     let mut records = perry_mir::RecordLayouts::default();
     let (bodies, mut instances, exports) = instances::build(
@@ -347,6 +349,7 @@ pub(crate) fn lower_module<'r>(
     instances.dispatch_arms = solved.dispatch_arms;
     let capture_free = index.capture_free_templates;
     let specialization = Specialization {
+        deferred_throws: solved.deferred_throws,
         resources: solved.resources,
         freezes_objects: solved.instances.iter_enumerated().any(|(id, inst)| {
             solved.live_instances.contains(id.index()) && index.views[inst.template].freezes_objects

@@ -211,12 +211,13 @@ pub(crate) fn solve<'h, 'r: 'h>(
         Vec<hir_compat::SourceWitness<'r>>,
         hir_compat::ResourceClasses<ClassId>,
     ),
-    index: &ModuleIndex<'h>,
-    location_types: IdxVec<LocId, Ty>,
+    (index, location_types): (&ModuleIndex<'h>, IdxVec<LocId, Ty>),
     decls: &Declarations,
     types: &mut TypeTable,
+    speculation: Option<&std::cell::Cell<bool>>,
 ) -> Result<(Solved, hir_compat::Witnesses<'r, ExportRoot>)> {
     let mut solver = Solver::new(ctx, hir, index, location_types, decls, types);
+    solver.speculation = speculation;
     let (init_inst, exports) = solver.seed_roots(witnesses, resources)?;
     solver.run_worklist()?;
     let live = solver.live_instances(|_| {});
@@ -246,7 +247,7 @@ pub(crate) fn solve<'h, 'r: 'h>(
         }
         solver.run_worklist()?;
     }
-    while solver.settle_empty_storage() {
+    while solver.settle_empty_storage() || solver.revisit_observed_throws() {
         solver.run_worklist()?;
     }
     solver.verify_fixed_point()?;
@@ -305,6 +306,11 @@ struct Solver<'h, 'a> {
     active_site: Option<(InstanceId, super::types::ExprIdx)>,
     /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
     places_dynamic: bool,
+    deferred_throwers: std::collections::BTreeSet<InstanceId>,
+    observes_rejections: bool,
+    displays_catch: bool,
+    pending_throws: std::collections::BTreeSet<InstanceId>,
+    speculation: Option<&'a std::cell::Cell<bool>>,
 }
 
 pub(crate) fn attach_inst_chain(
@@ -414,6 +420,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             init_calls: Default::default(),
             active_site: None,
             places_dynamic: false,
+            deferred_throwers: Default::default(),
+            observes_rejections: false,
+            displays_catch: false,
+            pending_throws: Default::default(),
+            speculation: None,
         }
     }
 
@@ -515,9 +526,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             return;
         };
         match resolution {
-            SiteResolution::Call(target) | SiteResolution::Forward { target, .. } => {
-                callback(target)
-            }
+            SiteResolution::Call(target)
+            | SiteResolution::Forward { target, .. }
+            | SiteResolution::DeferredThrow(DeferredThrow {
+                own_to_string: Some(target),
+                ..
+            }) => callback(target),
             SiteResolution::Boxed { arm, .. } => instance(self.boxed[arm].target),
             SiteResolution::ClassValue(class, member) => {
                 if let Some(arm) = self.class_insts[class].boxed {
@@ -695,6 +709,24 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         self.facts.dirty.iter_mut().for_each(BitSet::make_empty);
+    }
+
+    fn observes_thrown_objects(&self) -> bool {
+        self.observes_rejections
+            || self.facts.has_boxed_call
+            || self.facts.reads_prototype
+            || self.facts.uses_global_this
+    }
+
+    fn revisit_observed_throws(&mut self) -> bool {
+        if !self.displays_catch || self.observes_thrown_objects() {
+            self.speculation = None;
+            self.pending_throws.append(&mut self.deferred_throwers);
+        }
+        for inst in std::mem::take(&mut self.pending_throws) {
+            self.enqueue(inst);
+        }
+        !self.worklist.is_empty()
     }
 
     /// At the fixed point, an empty array has element type `never`, and an uninitialized

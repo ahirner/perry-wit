@@ -132,7 +132,7 @@ pub(crate) enum ReactionKind {
     Finally,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) enum FunctionTarget {
     Direct(InstanceId),
     Closure(InstanceId),
@@ -150,7 +150,7 @@ impl FunctionTarget {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub(crate) enum CallTarget {
     Function(FunctionTarget),
     Method(FunctionTarget),
@@ -330,6 +330,7 @@ pub(crate) enum SiteResolution {
     Static(crate::source::StaticMethod),
     Regex(Option<perry_mir::RegexLiteral>),
     ReadMember(InstanceId),
+    DeferredThrow(DeferredThrow),
     /// The `valueOf` or `toString` that converts each built-in object operand of an operator
     /// with ToPrimitive.
     Primitive([Option<InstanceId>; 2]),
@@ -446,7 +447,24 @@ pub(crate) enum ExportRoot {
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub(crate) struct DeferredThrow {
+    pub(crate) receiver: Ty,
+    pub(crate) own_to_string: Option<CallTarget>,
+}
+
+impl DeferredThrow {
+    pub(crate) fn tag(self, cases: &[Self]) -> Result<u32> {
+        let index = cases
+            .binary_search(&self)
+            .map_err(|_| perry_wit_diagnostics::internal!("missing deferred exception target"))?;
+        u32::try_from(index)
+            .map_err(|_| perry_wit_diagnostics::internal!("too many deferred exception targets"))
+    }
+}
+
 pub(crate) struct Solved {
+    pub(crate) deferred_throws: Vec<DeferredThrow>,
     pub(crate) writes: super::WriteEffects,
     pub(crate) resources: crate::hir_compat::ResourceClasses<ClassInstId>,
     pub(crate) init_inst: InstanceId,

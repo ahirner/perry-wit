@@ -93,8 +93,18 @@ impl<'h> ModuleIndex<'h> {
                             scan.strings.bind(local, init);
                         }
                         self.scan_expr(scan, init, owner);
+                        if !mutable
+                            && owner != TemplateId::INIT
+                            && (matches!(init, Expr::Object(_))
+                                || self.expressions.literal(init).is_some())
+                        {
+                            self.local_records.insert(*id, init);
+                        }
                     }
                     scan.defined_locals.insert(*id as usize);
+                }
+                Stmt::Throw(value @ Expr::LocalGet(_)) => {
+                    self.scan_operand(scan, value, owner, LocalFlags::RETHROW);
                 }
                 Stmt::Return(Some(val), _) => {
                     if matches!(val, Expr::Array(items, _) if items.is_empty()) {
@@ -534,10 +544,32 @@ impl<'h> ModuleIndex<'h> {
                     },
                 );
             }
+        } else if let Some((Expr::LocalGet(id), hir_compat::MemberKey::Named(key, _), value)) =
+            hir_compat::member_assignment(expr)
+            && !matches!(expr, Expr::PutValueSet {receiver, ..} if !matches!(receiver.as_ref(), Expr::LocalGet(other) if other == id))
+            && !matches!(key, "__proto__" | "toString" | "valueOf")
+            && let Some(&literal) = self.local_records.get(id)
+            && hir_compat::object_literal_pairs(literal, self.expressions.literal(literal))
+                .is_some_and(|mut fields| fields.any(|(name, _)| name == key))
+        {
+            // Updating existing own data leaves the record's identity and conversion hooks intact.
+            walk_expr_children(expr, &mut |child| {
+                if matches!(child, Expr::LocalGet(other) if other == id)
+                    && !std::ptr::eq(child, value)
+                {
+                    self.scan_operand(scan, child, owner, LocalFlags::default());
+                } else {
+                    self.scan_expr(scan, child, owner);
+                }
+            });
         } else if let Expr::IndexGet { object, index, .. } = expr
             && self.expressions.is_dispose_key(index)
         {
             self.scan_expr(scan, object, owner);
+        } else if let Expr::StringCoerce(value) | Expr::TemplateStringCoerce(value) = expr
+            && matches!(value.as_ref(), Expr::LocalGet(_))
+        {
+            self.scan_operand(scan, value, owner, LocalFlags::CONVERT);
         } else {
             walk_expr_children(expr, &mut |child| self.scan_expr(scan, child, owner));
         }

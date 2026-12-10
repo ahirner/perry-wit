@@ -712,6 +712,76 @@ impl<'s> FunctionBuilder<'s, '_> {
                 |b, ctx, defined| b.display_as(ctx, defined, mode),
             );
         }
+        if kind(ctx, value)? == Kind::Exception
+            && !matches!(mode, DisplayMode::Console)
+            && !self.shapes.specialization.deferred_throws.is_empty()
+        {
+            return self.display_exception(
+                ctx,
+                value,
+                mode,
+                &self.shapes.specialization.deferred_throws,
+            );
+        }
+        self.display_uncached(ctx, value, mode)
+    }
+
+    fn display_exception(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        mode: DisplayMode,
+        cases: &[crate::engine::solve::DeferredThrow],
+    ) -> Result<Value> {
+        let Some((case, rest)) = cases.split_first() else {
+            return self.display_uncached(ctx, value, mode);
+        };
+        let ty = self.shapes.resolved_binding(case.receiver)?.carrier;
+        let receiver = self.emit_value(
+            perry_mir::ExceptionReceiverOp::new(
+                ctx,
+                value,
+                case.tag(&self.shapes.specialization.deferred_throws)?,
+                ty,
+            ),
+            ctx,
+        );
+        let absent = self.is_null(ctx, receiver)?;
+        self.choose(
+            ctx,
+            StringType::get(ctx).into(),
+            absent,
+            |b, ctx| b.display_exception(ctx, value, mode, rest),
+            |b, ctx| {
+                let Some(call) = case.own_to_string else {
+                    return Ok(b.string(ctx, "[object Object]"));
+                };
+                let owner = b.defined(ctx, receiver)?;
+                let callee = call
+                    .needs_value()
+                    .then(|| b.record_field(ctx, owner, "toString"))
+                    .transpose()?;
+                let primitive = call.invoke(
+                    b,
+                    ctx,
+                    callee,
+                    Some(owner),
+                    super::calls::CallArguments::Values(&[]),
+                )?;
+                match primitive {
+                    Some(value) => b.display_as(ctx, value, DisplayMode::String),
+                    None => Ok(b.string(ctx, "undefined")),
+                }
+            },
+        )
+    }
+
+    fn display_uncached(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        mode: DisplayMode,
+    ) -> Result<Value> {
         Ok(match kind(ctx, value)? {
             Kind::BigInt => {
                 let value = self.bigint_view(ctx, value);

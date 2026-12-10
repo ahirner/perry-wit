@@ -356,7 +356,27 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             }
             Stmt::Throw(value) => {
-                let value = self.expression(ctx, value)?;
+                let site = self
+                    .shapes
+                    .specialization
+                    .instances
+                    .site(self.frame.owner, value)?;
+                let value = if let Some(crate::engine::solve::SiteResolution::DeferredThrow(plan)) =
+                    site.resolution
+                {
+                    let ty = self.shapes.resolved_binding(plan.receiver)?.carrier;
+                    let receiver = self.expression_with(ctx, value, Some(ty))?;
+                    self.emit_value(
+                        perry_mir::TypedExceptionOp::new(
+                            ctx,
+                            receiver,
+                            plan.tag(&self.shapes.specialization.deferred_throws)?,
+                        ),
+                        ctx,
+                    )
+                } else {
+                    self.expression(ctx, value)?
+                };
                 self.throw_value(ctx, value)?;
             }
             Stmt::Try {

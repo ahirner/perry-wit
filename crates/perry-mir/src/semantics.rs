@@ -10,7 +10,10 @@ use crate::{
     },
     control::ReturnOp,
     effects::{Allocation, Mutation},
-    exceptions::{CatchOp, CaughtOp, ErrorNewOp, ExceptionIsOp, ExitOp, RaiseOp, RethrowOp},
+    exceptions::{
+        CatchOp, CaughtOp, ErrorNewOp, ExceptionIsOp, ExceptionReceiverOp, ExitOp, RaiseOp,
+        RethrowOp, TypedExceptionOp,
+    },
     foreign::{ForeignOp, Phase},
     globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp},
     heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp},
@@ -183,7 +186,7 @@ primitive_semantics! { _ctx, _this;
         ArrayGetOp, ArrayAtOp => OperationKind::Read { slot: 0 };
         ArrayLenOp, StringLenOp => OperationKind::Length;
         UndefinedOp, OmittedOp, NullOp, FieldPresentOp, ArrayPresentOp, ArrayIsDenseOp, IsNullOp, IsUndefinedOp => OperationKind::None;
-        BigIntConstOp, CompareOp, ExceptionIsOp, GlobalInitializedOp, GlobalOp,
+        BigIntConstOp, CompareOp, ExceptionIsOp, ExceptionReceiverOp, GlobalInitializedOp, GlobalOp,
         LoadOp, RegexConstOp, SettledFieldOp, StringConstOp, ToStringOp, UndefOp,
         VariantTagOp => OperationKind::Unknown;
     }
@@ -231,7 +234,7 @@ primitive_semantics! { _ctx, _this;
         InstallCallableMetaOp => OperationKind::Unknown;
     }
     (Allocation::Conservative, None, false) {
-        ErrorNewOp => OperationKind::Unknown;
+        ErrorNewOp, TypedExceptionOp => OperationKind::Unknown;
     }
 }
 

@@ -402,6 +402,8 @@ impl Ty {
 pub(crate) struct LocalFlags(u32);
 
 impl LocalFlags {
+    pub(in crate::engine) const CONVERT: Self = Self(1 << 20);
+    pub(in crate::engine) const RETHROW: Self = Self(1 << 21);
     pub(crate) const INFERRED: Self = Self(1 << 0);
     pub(crate) const DEFERRED: Self = Self(1 << 1);
     pub(in crate::engine) const SWITCH_PARAMETER: Self = Self(1 << 17);
@@ -435,6 +437,13 @@ impl LocalFlags {
     pub(crate) const INFERRED_DEFERRED: Self = Self(Self::INFERRED.0 | Self::DEFERRED.0);
     pub(crate) const MODULE_OR_PARAM: Self = Self(Self::MODULE.0 | Self::PARAM.0);
     pub(in crate::engine) const SHARED: Self = Self(Self::MODULE_OR_PARAM.0 | Self::CAPTURED.0);
+    pub(in crate::engine) const OBSERVES_RECORD: Self = Self(
+        Self::SHARED.0
+            | Self::REASSIGNED.0
+            | Self::TYPED_USE.0
+            | Self::DYNAMIC_USE.0
+            | Self::CONVERT.0,
+    );
     pub(crate) const WRITTEN: Self = Self(Self::REASSIGNED.0 | Self::WRITTEN_FROM_CLOSURE.0);
     pub(crate) const BOXED_TRIGGER: Self =
         Self(Self::WRITTEN.0 | Self::DEFERRED.0 | Self::FOR_HEAD.0 | Self::FORWARD_CAPTURED.0);

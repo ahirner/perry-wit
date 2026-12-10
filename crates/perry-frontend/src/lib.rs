@@ -35,9 +35,17 @@ pub fn lower_world<'r>(
     types: &wit::WorldTypes,
     world: Option<(&'r wit_parser::Resolve, wit_parser::WorldId)>,
 ) -> Result<LoweredProgram<'r>> {
-    let loaded = modules::load(source, identity, sources, types.foreign())?;
-    let (source, exports) = hir_compat::lower(loaded, identity, world)?;
-    engine::lower_module(ctx, source, exports, types)
+    let attempted = std::cell::Cell::new(false);
+    let mut lower = |speculation: Option<&std::cell::Cell<bool>>| {
+        let loaded = modules::load(source, identity, sources, types.foreign())?;
+        let (source, exports) = hir_compat::lower(loaded, identity, world)?;
+        engine::lower_module(ctx, source, exports, types, speculation)
+    };
+    // A precise call to a conversion method can reveal a property read only its boxed body supports.
+    match lower(Some(&attempted)) {
+        Err(_) if attempted.get() => lower(None),
+        result => result,
+    }
 }
 
 pub(crate) fn is_identifier(name: &str) -> bool {
