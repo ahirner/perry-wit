@@ -324,7 +324,9 @@ function everyElement<A, F, S>(array: A, predicate: F, self: S): boolean {
 }
 export function arrayIteratorNext(this: unknown) { if (instanceOf(this, "Array Iterator")) { return nativeIteratorNext(this); } const source = json_iter_begin(this); return arrayIterValue(source, json_iter_advance(this, arrayIterLength(source))); }
 
-function foldFrom<A, F, V>(array: A, visit: F, accumulator: V, index: number, step: number, length: number) {
+function foldFrom<A, F, V>(array: A, visit: F, seed: V, index: number, step: number, length: number) {
+  let accumulator;
+  accumulator = seed;
   for (; index >= 0 && index < length; index += step) {
     if (index in array) {
       const value = array[index];

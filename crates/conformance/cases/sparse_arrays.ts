@@ -27,6 +27,16 @@ console.log('reverse', JSON.stringify(sparse.toReversed()), Object.keys(sparse.t
 console.log('sorted', JSON.stringify(sparse.toSorted((a, b) => (a ?? 0) - (b ?? 0))), Object.keys(sparse.toSorted()).join(','));
 console.log('replace', JSON.stringify(sparse.with(0, 7)), Object.keys(sparse.with(0, 7)).join(','));
 console.log('reduce', [, 4, , 2].reduce((a, b) => (a ?? 0) + (b ?? 0)), [, 4, , 2].reduceRight((a, b) => (a ?? 0) - (b ?? 0)));
+{
+  const holes: (number | undefined)[] = [1, 2];
+  delete holes[0];
+  delete holes[1];
+  const visit = () => undefined;
+  try { holes.reduce(visit); } catch (error) { console.log("holes-reduce", (error as Error).name); }
+  try { holes.reduceRight(visit); } catch (error) { console.log("holes-reduce-right", (error as Error).name); }
+  const numbers = [1, 2, 3];
+  console.log("changing-accumulator", numbers.reduce<number | undefined>((total, value) => value === 2 ? undefined : (total ?? 0) + value, 0));
+}
 let visited = 0;
 [, ,].findLast(value => { if (value === undefined) visited++; return false; });
 console.log('visit', visited);
