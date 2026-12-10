@@ -9,7 +9,7 @@ use crate::{
     host::Host,
     lease, memory,
     repr::{Repr, i32_type, repr, slot_kind, wasm_type},
-    runtime::Runtime,
+    runtime::{Runtime, ThrownNumber},
 };
 use perry_mir::{PlironResultExt as _, RecordType, RegexLiteral, is_exported};
 use perry_wit_diagnostics::{Diagnostic, Result, bail_internal, codes, diag, ensure_unsupported};
@@ -176,9 +176,8 @@ pub(crate) struct ModuleState<'e> {
     pub(crate) bigint_values: bool,
     /// Whether an error can become a dynamic value ([perry_mir::error_views]).
     pub(crate) error_views: bool,
-    /// Whether any function throws a JSON, Number, or BigInt value. Without one, `String(err)`
-    /// can display a plain error without JSON or Number formatting.
-    pub(crate) thrown_rich_values: bool,
+    pub(crate) thrown_numbers: ThrownNumber,
+    pub(crate) thrown_bigints: bool,
     /// Whether any safe point called the combined `perry_gc_poll` helper (`GcCheck` + `drain`).
     pub(crate) uses_gc_poll: bool,
     /// Outlined memory-based sum lifters deduplicated by `(AbiType, mir_ty)`.
@@ -353,7 +352,8 @@ pub(crate) fn lower(
         uses_json_bodies: false,
         bigint_values: false,
         error_views: perry_mir::error_views(ctx, root),
-        thrown_rich_values: false,
+        thrown_numbers: ThrownNumber::None,
+        thrown_bigints: false,
         uses_gc_poll: false,
         sum_lifters: Vec::new(),
         read_record_fields: HashSet::new(),
@@ -481,10 +481,12 @@ pub(crate) fn lower(
                 })
             });
     // The imports come last: every function above may still add to them.
+    let scalar_throws = (!state.runtime.contains(&Runtime::StdJsonToException))
+        .then_some((state.thrown_numbers, state.thrown_bigints));
     for runtime in std::mem::take(&mut state.runtime) {
         let (params, results) = runtime.signature(ctx);
         let ty = FunctionType::get(ctx, params, results);
-        let name = runtime.export(state.bigint_values, state.thrown_rich_values);
+        let name = runtime.export(state.bigint_values, scalar_throws);
         let import = ImportFuncOp::new(ctx, runtime.symbol(), ty, HELPER_MODULE, name);
         state.wasm.append_operation(ctx, import.get_operation(), 0);
     }

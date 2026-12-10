@@ -99,6 +99,20 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.facts.identified.contains(template.index())
     }
 
+    pub(super) fn escape_thrown(&mut self, thrown: Ty) {
+        self.facts.throws_symbol |= self.types.alternatives(&thrown).iter().any(|&a| {
+            matches!(
+                self.types.kind(a),
+                TyKind::Symbol | TyKind::Dynamic | TyKind::Open | TyKind::TypeVar(_)
+            )
+        });
+        let others: Vec<_> = (self.types.alternatives(&thrown).iter().copied())
+            .filter(|&alternative| !self.native_error(alternative))
+            .collect();
+        let others = self.types.union(&others);
+        self.make_dynamic(others);
+    }
+
     /// Give each evaluation of the closure `template` an environment that identifies it.
     pub(super) fn identify(&mut self, template: TemplateId) {
         if self.facts.identified.insert(template.index()) {

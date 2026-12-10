@@ -24,7 +24,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         let first = args_ty.first().copied().unwrap_or(Ty::VOID);
         let settled = match method {
             Resolve => self.awaited_type(s.inst, first),
-            Reject => Ty::NEVER,
+            Reject => {
+                self.escape_thrown(first);
+                Ty::NEVER
+            }
             Combine(combinator) => {
                 let source = self.resolve_cell_read(s.inst, first);
                 let element = match args {
@@ -94,7 +97,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 Ok(true)
             }
-            TemplateKind::PromiseReject(_) => Ok(true),
+            TemplateKind::PromiseReject(_) => {
+                self.escape_thrown(arg_tys.first().copied().unwrap_or(Ty::VOID));
+                Ok(true)
+            }
             _ => Ok(false),
         }
     }

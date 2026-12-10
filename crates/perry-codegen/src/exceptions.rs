@@ -3,7 +3,7 @@
 use crate::{
     function::FunctionLowering,
     repr::{Repr, i32_type, repr},
-    runtime::Runtime,
+    runtime::{Runtime, ThrownNumber},
 };
 use perry_abi::layout::exception::{
     KIND, TAG_BIGINT, TAG_BOOLEAN, TAG_NUMBER, TAG_STRING, TAG_UNDEFINED,
@@ -109,12 +109,12 @@ impl FunctionLowering<'_, '_> {
         operand_index: usize,
     ) -> Result<Value> {
         let value = self.operand(ctx, op, operand_index)?;
-        let ty = op.deref(ctx).get_operand(operand_index).get_type(ctx);
+        let source = op.deref(ctx).get_operand(operand_index);
+        let ty = source.get_type(ctx);
         if ty.deref(ctx).is::<ExceptionType>() {
             return Ok(value);
         }
         if ty.deref(ctx).is::<perry_mir::JsonType>() {
-            self.state.thrown_rich_values = true;
             return Ok(self.runtime(ctx, Runtime::StdJsonToException, vec![value]));
         }
         let inner = crate::repr::optional_inner(ctx, ty).unwrap_or(ty);
@@ -126,7 +126,17 @@ impl FunctionLowering<'_, '_> {
             _ => bail_unsupported!("this value cannot be thrown yet"),
         };
         self.state.bigint_values |= tag == TAG_BIGINT;
-        self.state.thrown_rich_values |= matches!(tag, TAG_NUMBER | TAG_BIGINT);
+        if !self.state.program_facts.definitely_absent(ctx, source) {
+            if tag == TAG_NUMBER {
+                let number = if self.state.program_facts.exact_integer(ctx, source) {
+                    ThrownNumber::Integer
+                } else {
+                    ThrownNumber::Any
+                };
+                self.state.thrown_numbers = self.state.thrown_numbers.max(number);
+            }
+            self.state.thrown_bigints |= tag == TAG_BIGINT;
+        }
         let kind = self.i32_const(ctx, status_code(ErrorKind::Value));
         let mut tag = self.i32_const(ctx, tag as i32);
         if inner != ty {

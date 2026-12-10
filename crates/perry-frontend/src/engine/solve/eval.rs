@@ -16,12 +16,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             inst.args,
         );
         let view = self.index.view(template);
-        if matches!(
-            view.kind,
-            TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_)
-        ) {
+        if matches!(view.kind, TemplateKind::PromiseReject(_)) {
+            let reason = self
+                .types
+                .tuple_slice(args_ty)
+                .first()
+                .copied()
+                .unwrap_or(Ty::VOID);
+            self.escape_thrown(reason);
             return Ok(());
         }
+        if matches!(view.kind, TemplateKind::PromiseResolve(_)) {
+            return Ok(());
+        }
+        // Generator.throw forwards its boxed argument to the suspended generator.
+        self.facts.throws_symbol |= view.generator_controls.is_some();
         if let TemplateKind::Builtin(builtin) = view.kind {
             self.subscriptions.read(inst_id, Fact::HasBoxedCall);
             if !self.facts.has_boxed_call {
@@ -603,11 +612,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 // `reason` receive a native error as an `Error`, which becomes dynamic only where
                 // a coercion makes it so.
                 let thrown = self.eval_expr(s, e)?;
-                let others: Vec<_> = (self.types.alternatives(&thrown).iter().copied())
-                    .filter(|&alternative| !self.native_error(alternative))
-                    .collect();
-                let others = self.types.union(&others);
-                self.make_dynamic(others);
+                self.escape_thrown(thrown);
                 return Ok(0);
             }
             Stmt::Break => return Ok(BREAK),

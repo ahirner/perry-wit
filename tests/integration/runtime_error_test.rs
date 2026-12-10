@@ -14,6 +14,7 @@ fn error_classes_causes_rethrows_primitives_and_rejections_preserve_values() {
 interface Detail { code:string }
 interface Nested { pair:[Detail,string]; table:Record<string,Detail> }
 async function fail() {const values:number[]=[];return values[0];}
+async function rejectLater<T>(value:T) {await Promise.resolve(0);throw value;}
 export async function run() {
  const original=new ReferenceError('original');
  const detail:Detail={code:'E_TEST'};
@@ -54,6 +55,19 @@ export async function run() {
  if(rows[0][1]!==2)return 22;
  try{const missing=rows[2][0];return 23;}
  catch(e){if(e===error || !(e instanceof TypeError))return 24;}
+ const symbol=Symbol("caught");
+ try{await Promise.reject(symbol);}catch(e){if(String(e)!=="Symbol(caught)")return 25;}
+ const thrown={text:"before",toString(){return this.text;}};
+ try{await rejectLater(thrown);}catch(e){thrown.text="after";if(e!==thrown || String(e)!=="after")return 26;}
+ try{await Promise.all([Promise.reject(thrown)]);}catch(e){if(String(e)!=="after")return 29;}
+ try{await new Promise<void>((ok,reject)=>reject(thrown));}catch(e){if(e!==thrown)return 30;}
+ let reads=0;
+ const accessor={};
+ Object.defineProperty(accessor,"toString",{get(){reads++;return ()=>String(reads);}});
+ try{await Promise.reject(accessor);}catch(e){if(reads!==0 || String(e)!=="1" || reads!==1)return 31;}
+ try{throw {toString(){return symbol;}};}catch(e){
+  try{String(e);return 27;}catch(conversion){if(!(conversion instanceof TypeError))return 28;}
+ }
  try{try{throw error;}finally{return 0;}}catch(e){return 8;}
 }
 export function json() {
@@ -71,6 +85,24 @@ export function json() {
     program.stress_collection(true);
     assert_eq!(program.outcome("run", &[]), (0.0, 0));
     assert_eq!(program.outcome("json", &[]), (0.0, 0));
+}
+
+#[test]
+fn string_describes_a_rejected_symbol_without_guest_conversion_methods() {
+    let source = r#"
+export async function run() {
+  try {
+    await Promise.reject(Symbol("reason"));
+  } catch (e) {
+    return String(e) === "Symbol(reason)" ? 0 : 1;
+  }
+  return 2;
+}
+"#;
+    assert_eq!(
+        Program::checked(source, "symbol.ts").outcome("run", &[]),
+        (0.0, 0)
+    );
 }
 
 #[derive(ComponentType, Lift, Debug, PartialEq, Eq)]

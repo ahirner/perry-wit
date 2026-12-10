@@ -29,7 +29,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let value = match expected {
             Some(ty) => self.fit(ctx, value, ty)?,
-            None => value,
+            None => self.rejection_reason(ctx, value)?,
         };
         self.emit(PromiseSettleOp::new(ctx, kind, promise, value), ctx);
         self.emit(ReturnOp::new(ctx, Vec::new()), ctx);

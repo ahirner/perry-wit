@@ -98,12 +98,24 @@ impl<'s> FunctionBuilder<'s, '_> {
             _ if value.get_type(ctx).deref(ctx).is::<JsonType>() => value,
             _ => return Ok(value),
         };
-        let Some(target) = self.runtime_target(crate::engine::solve::Runtime::ToPrimitive) else {
-            return Ok(value);
+        Ok(self.guest_primitive(ctx, value, hint)?.unwrap_or(value))
+    }
+
+    /// The primitive returned by guest conversion, when the operand's hooks are reachable.
+    fn guest_primitive(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        hint: &str,
+    ) -> Result<Option<Value>> {
+        let Some(target) = self
+            .runtime_target(crate::engine::solve::Runtime::ToPrimitive)
+            .filter(|target| target.hooks == Some(true))
+        else {
+            return Ok(None);
         };
         let hint = self.string(ctx, hint);
-        let primitive = self.invoke_runtime(ctx, target, (&[value, hint]).into())?;
-        Ok(primitive.unwrap_or(value))
+        self.invoke_runtime(ctx, target, (&[value, hint]).into())
     }
 
     /// ToPropertyKey of a dynamic `key`: ToPrimitive with the string hint, then a symbol or
@@ -709,7 +721,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             // ToString of an error with a dynamic view calls its own `toString` or getters.
             Kind::Exception
                 if !matches!(mode, DisplayMode::Console)
-                    && self.shapes.specialization.instances.dispatcher.is_some() =>
+                    && (self.shapes.specialization.instances.dispatcher.is_some()
+                        || self.shapes.specialization.flags.throws_symbol) =>
             {
                 let view = self.intrinsic(ctx, Intrinsic::ExceptionView, vec![value]);
                 let plain = self.is_undefined(ctx, view)?;
@@ -736,15 +749,18 @@ impl<'s> FunctionBuilder<'s, '_> {
                 |b, ctx| Ok(b.string(ctx, "true")),
                 |b, ctx| Ok(b.string(ctx, "false")),
             )?,
-            _ if matches!(mode, DisplayMode::String) => {
+            _ if !matches!(mode, DisplayMode::Console) => {
                 let value = self.box_json(ctx, value)?;
-                let primitive = self.primitive_operand(ctx, value, "string")?;
-                self.intrinsic(ctx, Intrinsic::JsonDisplay, vec![primitive])
-            }
-            _ if matches!(mode, DisplayMode::StringCall) => {
-                let value = self.box_json(ctx, value)?;
-                let primitive = self.primitive_operand(ctx, value, "string")?;
-                self.intrinsic(ctx, Intrinsic::JsonString, vec![value, primitive])
+                let primitive = self.guest_primitive(ctx, value, "string")?;
+                let (display, args) = match (mode, primitive) {
+                    (DisplayMode::StringCall, Some(p)) => {
+                        (Intrinsic::JsonPrimitiveString, vec![value, p])
+                    }
+                    (DisplayMode::StringCall, None) => (Intrinsic::JsonString, vec![value, value]),
+                    (_, Some(p)) => (Intrinsic::JsonPrimitiveDisplay, vec![p]),
+                    (_, None) => (Intrinsic::JsonDisplay, vec![value]),
+                };
+                self.intrinsic(ctx, display, args)
             }
             // Node inspects a Temporal value, which has no own properties, by its tag.
             kind @ (Kind::Instant | Kind::PlainDate | Kind::PlainDateTime) => {

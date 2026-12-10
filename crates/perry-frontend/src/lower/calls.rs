@@ -909,7 +909,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 } else {
                     let value = self.expression(ctx, value)?;
                     let settled = expected_settled.unwrap_or_else(|| void_type(ctx));
-                    Ok(self.emit_value(PromiseRejectedOp::new(ctx, value, settled), ctx))
+                    let reason = self.rejection_reason(ctx, value)?;
+                    Ok(self.emit_value(PromiseRejectedOp::new(ctx, reason, settled), ctx))
                 }
             }
             Combine(combinator) => {
@@ -1014,6 +1015,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let value = match input {
                 CombinatorInput::Lowered(value) => value,
                 CombinatorInput::Reject(reason) => {
+                    let reason = self.rejection_reason(ctx, reason)?;
                     self.emit_value(PromiseRejectedOp::new(ctx, reason, settled), ctx)
                 }
             };

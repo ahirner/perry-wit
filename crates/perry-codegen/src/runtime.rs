@@ -89,6 +89,14 @@ macro_rules! runtime_functions {
 
 perry_mir::intrinsic_catalog!(runtime_functions);
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum ThrownNumber {
+    #[default]
+    None,
+    Integer,
+    Any,
+}
+
 impl Runtime {
     /// The symbol of the import in the compiled module.
     pub(crate) fn symbol(self) -> Identifier {
@@ -100,11 +108,23 @@ impl Runtime {
 
     /// The standard-library function the import binds. A JSON operator binds its variant without
     /// BigInt support when no JSON value can be a BigInt.
-    pub(crate) fn export(self, bigint_values: bool, thrown_rich_values: bool) -> &'static str {
+    pub(crate) fn export(
+        self,
+        bigint_values: bool,
+        scalars: Option<(ThrownNumber, bool)>,
+    ) -> &'static str {
+        if self == Self::StdExceptionDisplayPlain
+            && let Some(scalars) = scalars
+        {
+            return match scalars {
+                (ThrownNumber::Any, true) => "std_exception_display_numeric",
+                (_, true) => "std_exception_display_bigint",
+                (ThrownNumber::Any, false) => "number_exception_display",
+                (ThrownNumber::Integer, false) => "integer_exception_display",
+                (ThrownNumber::None, false) => "perry_exception_display_plain",
+            };
+        }
         match self {
-            Self::StdExceptionDisplayPlain if !thrown_rich_values => {
-                "perry_exception_display_plain"
-            }
             Self::JsonOrder if !bigint_values => "std_json_order_numeric",
             Self::JsonAdd if !bigint_values => "std_json_add_numeric",
             Self::JsonSub if !bigint_values => "std_json_sub_numeric",

@@ -437,6 +437,8 @@ macro_rules! intrinsic_catalog {
                 StdJsonNumberCall = "std_json_number_call" [JsonNumberCall = "json_number_call" (Json) -> (Number), Throws, Conservative;];
                 StdJsonTruthy = "std_json_truthy" [JsonTruthy = "json_truthy" (Json) -> (Bool), Pure, None;];
                 StdJsonDisplay = "std_json_display" [JsonDisplay = "json_display" (Json) -> (String), Throws, Conservative;];
+                StdJsonPrimitiveDisplay = "std_json_primitive_display" [JsonPrimitiveDisplay = "json_primitive_display" (Json) -> (String), Throws, Conservative;];
+                StdJsonPrimitiveString = "std_json_primitive_string" [JsonPrimitiveString = "json_primitive_string" (Json, Json) -> (String), Throws, Conservative;];
                 StdJsonString = "std_json_string" [JsonString = "json_string" (Json, Json) -> (String), Throws, Conservative;];
                 StdJsonTypeOf = "std_json_type_of" [JsonTypeOf = "json_type_of" (Json) -> (String), Pure, Atomic;];
                 StdMathRandom = "std_math_random" [MathRandom = "math_random" () -> (Number), Effectful, None;];

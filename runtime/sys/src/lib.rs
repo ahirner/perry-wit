@@ -34,6 +34,7 @@ mod imports {
     );
     crate::wasm_imports!("__perry_helper" => perry_runtime::exception;
         fn perry_exception_message(exception: *mut u8) -> *mut u8;
+        fn perry_exception_display_plain(exception: *mut u8) -> *mut u8;
         fn perry_exception_new(kind: u32, tag: u32, value: u64) -> *mut u8;
         fn perry_raise(kind: u32, message: *mut u8);
         fn perry_raise_with_cause(kind: u32, message: *mut u8, cause: *mut u8);
@@ -667,6 +668,28 @@ pub fn json_syntax_message(input: &[u8], offset: u32) -> *mut u8 {
 #[allow(clippy::not_unsafe_ptr_arg_deref, unused_unsafe)]
 pub fn exception_message(exception: *mut u8) -> *mut u8 {
     unsafe { imports::perry_exception_message(exception) }
+}
+
+/// Display a live scalar or native error. Without `FLOAT`, every thrown number is an exact integer.
+#[allow(clippy::not_unsafe_ptr_arg_deref)]
+pub fn exception_display<const FLOAT: bool>(exception: *mut u8) -> *mut u8 {
+    use layout::exception::{Exception, TAG_NUMBER, THROWN_VALUE};
+    // SAFETY: compiled code supplies a live exception with payload matching its tag.
+    let thrown = unsafe { &*exception.cast::<Exception>() };
+    if thrown.kind == THROWN_VALUE && thrown.tag == TAG_NUMBER {
+        let value = f64::from_bits(thrown.value);
+        if FLOAT {
+            return from_bytes(number_format(value, &mut [0; 40]));
+        }
+        let integer = value as i64;
+        return from_bytes(number::format_integer(
+            integer.unsigned_abs(),
+            integer < 0,
+            10,
+            &mut [0; 66],
+        ));
+    }
+    unsafe { imports::perry_exception_display_plain(exception) }
 }
 
 /// A new native error of `kind` with the string `message`, or without a message of its own for

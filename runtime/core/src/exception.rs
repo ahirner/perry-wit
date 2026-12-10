@@ -133,7 +133,7 @@ pub(crate) extern "C" fn perry_exception_implicit(status: u32) -> u32 {
 /// # Safety
 /// `exception` must be a live exception object of the current task.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn perry_exception_display_plain(exception: *mut u8) -> *mut u8 {
+pub unsafe extern "C" fn perry_exception_display_plain(exception: *mut u8) -> *mut u8 {
     use crate::layout::exception::{THROWN_VALUE, error_stem};
     // SAFETY: guaranteed by the caller.
     let ex = unsafe { &*(exception as *const Exception) };

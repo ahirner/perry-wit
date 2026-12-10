@@ -833,9 +833,9 @@ pub(crate) extern "C" fn std_json_display_plain(value: Json) -> *mut u8 {
 /// `String(value)`, given `primitive`, ToPrimitive of `value` with the string hint: the
 /// descriptive string of a symbol, otherwise ToString of `primitive`.
 #[inline(always)]
-fn json_string(value: Json, primitive: Json, inherited: bool) -> *mut u8 {
+fn json_string(value: Json, display: impl FnOnce() -> *mut u8) -> *mut u8 {
     if tag(value) != SYMBOL {
-        return json_display(primitive, inherited);
+        return display();
     }
     unsafe { symbol_descriptive(value).into_string() }
 }
@@ -843,9 +843,7 @@ fn json_string(value: Json, primitive: Json, inherited: bool) -> *mut u8 {
 /// The descriptive string of `symbol`: `Symbol(description)`.
 pub(super) fn symbol_descriptive(symbol: Json) -> crate::runtime::Buffer {
     let mut text = crate::runtime::Buffer::new();
-    // A symbol's class name is "Symbol".
-    text.extend_from_slice(properties::brand(symbol));
-    text.push(b'(');
+    text.extend_from_slice(b"Symbol(");
     let description = std_symbol_description(symbol);
     if !description.is_null() {
         text.extend_from_slice(unsafe { crate::runtime::bytes(description) });
@@ -856,12 +854,26 @@ pub(super) fn symbol_descriptive(symbol: Json) -> crate::runtime::Buffer {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_string(value: Json, primitive: Json) -> *mut u8 {
-    json_string(value, primitive, true)
+    json_string(value, || json_display(primitive, true))
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_string_plain(value: Json, primitive: Json) -> *mut u8 {
-    json_string(value, primitive, false)
+    json_string(value, || json_display(primitive, false))
+}
+
+/// ToString after a guest ToPrimitive call has returned a primitive.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_primitive_display(value: Json) -> *mut u8 {
+    primitive_text(value).unwrap_or_else(|| {
+        perry_rt_sys::raise_static!(TYPE_ERROR, "Cannot convert a Symbol value to a string");
+        null_mut()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_primitive_string(value: Json, primitive: Json) -> *mut u8 {
+    json_string(value, || std_json_primitive_display(primitive))
 }
 
 /// ToString of a primitive other than a symbol; `None` for a symbol or an object.

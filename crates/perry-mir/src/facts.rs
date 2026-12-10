@@ -434,6 +434,12 @@ impl ProgramFacts {
         }
     }
 
+    /// Whether every observed value is an integer exactly representable as a number.
+    pub fn exact_integer(&self, ctx: &Context, value: Value) -> bool {
+        let range = self.range(ctx, value);
+        matches!(range, Range::Bounds(_)) && range.fits_exact_number()
+    }
+
     fn range(&self, ctx: &Context, value: Value) -> Range {
         self.value_facts(ctx, value)
             .map_or(Range::Unknown, |facts| facts.range)
@@ -449,6 +455,12 @@ impl ProgramFacts {
     pub(crate) fn regex_origin(&self, ctx: &Context, value: Value) -> RegexOrigin {
         self.value_facts(ctx, value)
             .map_or(RegexOrigin::Other, |facts| facts.regex)
+    }
+
+    /// Whether a reachable value can only be null or undefined.
+    pub fn definitely_absent(&self, ctx: &Context, value: Value) -> bool {
+        let states = self.presence(ctx, value);
+        !states.is_empty() && states.intersect(Presence::PRESENT).is_empty()
     }
 
     fn presence(&self, ctx: &Context, value: Value) -> Presence {

@@ -371,18 +371,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(())
     }
 
+    pub(super) fn rejection_reason(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
+        let ty = value.get_type(ctx);
+        match Kind::of(ctx, present_type(ctx, ty)) {
+            Some(Kind::Number | Kind::Boolean | Kind::String | Kind::BigInt) => Ok(value),
+            Some(Kind::Exception | Kind::Json) if absence(ctx, ty).is_none() => Ok(value),
+            _ => self.box_json(ctx, value),
+        }
+    }
+
     pub(super) fn throw_value(&mut self, ctx: &mut Context, value: Value) -> Result<()> {
-        let value = match kind(ctx, value) {
-            Ok(
-                Kind::Exception
-                | Kind::Json
-                | Kind::Number
-                | Kind::Boolean
-                | Kind::String
-                | Kind::BigInt,
-            ) => value,
-            _ => self.box_json(ctx, value)?,
-        };
+        let value = self.rejection_reason(ctx, value)?;
         let status = self.emit_value(RaiseOp::new(ctx, value), ctx);
         self.propagate(ctx, status);
         self.after_terminator(ctx);

@@ -72,6 +72,7 @@ pub(super) struct Facts {
     pub(super) dynamic_arrays: bool,
     /// Whether any reachable read can observe `Function.prototype.name`.
     pub(super) reads_function_name: bool,
+    pub(super) throws_symbol: bool,
     /// Whether any reachable read can observe `Function.prototype.length`.
     pub(super) reads_function_length: bool,
     /// Whether any reachable dynamic read can observe `.constructor` on an instance.
@@ -111,6 +112,8 @@ pub(super) struct ResolvedFacts {
 pub(crate) struct ProgramFlags {
     pub(crate) homes: Homes,
     pub(crate) reads_function_name: bool,
+    /// A thrown value or rejection can be a symbol; String must describe the original node.
+    pub(crate) throws_symbol: bool,
     pub(crate) reads_function_length: bool,
     pub(crate) uses_global_this: bool,
     /// Whether code can hold a built-in prototype ([Facts::reads_prototype]).
@@ -269,6 +272,7 @@ impl Facts {
             flags: ProgramFlags {
                 homes: self.homes,
                 reads_function_name: self.reads_function_name,
+                throws_symbol: self.throws_symbol,
                 reads_function_length: self.reads_function_length,
                 uses_global_this: self.uses_global_this,
                 reads_prototype: self.reads_prototype,

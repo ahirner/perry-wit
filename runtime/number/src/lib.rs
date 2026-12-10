@@ -31,6 +31,16 @@ pub(crate) unsafe extern "C" fn number_format(value: f64, output: *mut u8) -> u3
     text.len() as u32
 }
 
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn number_exception_display(exception: *mut u8) -> *mut u8 {
+    perry_rt_sys::exception_display::<true>(exception)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn integer_exception_display(exception: *mut u8) -> *mut u8 {
+    perry_rt_sys::exception_display::<false>(exception)
+}
+
 /// `Number.prototype.toFixed`: `value` with `digits` fraction digits, or null after raising a
 /// `RangeError` when `digits` is not between 0 and 100.
 #[unsafe(no_mangle)]
