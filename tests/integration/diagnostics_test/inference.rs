@@ -334,6 +334,21 @@ fn deferred_local_reports_incompatible_native_writes_at_its_declaration() -> any
 
 #[test]
 fn inference_engine_diagnostics_strip_internal_names_and_bound_recursion() -> anyhow::Result<()> {
+    for call in [
+        "Object.keys(host)",
+        "new Uint8Array(host)",
+        "JSON.stringify({host})",
+    ] {
+        let source = format!(
+            "import host from 'node:dgram';\nexport function run():number {{ {call}; return 0; }}"
+        );
+        let err = perry_wit::compile_core(&source, "host.ts")
+            .expect_err("the opaque host module cannot be used as a value");
+        assert_eq!(err.primary().code(), codes::UNSUPPORTED_CONSTRUCT, "{err}");
+        let span = err.primary().span().context("host module use")?;
+        assert_eq!(span.file.to_string_lossy(), "host.ts", "{err}");
+    }
+
     // Polymorphic recursion hits the explicit specialization budget instead of diverging.
     let poly = perry_wit::compile_core(
         "function wrap(x, n) { return n <= 0 ? x : wrap([x], n - 1); }\nexport function run(): number { wrap(1, 3); return 0; }\n",

@@ -418,6 +418,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    /// The runtime accepts a boxed operand when the source has no concrete native layout.
+    /// The source expression is still checked when it is lowered at the call site.
+    fn runtime_argument(&mut self, ty: Ty) -> Ty {
+        if ty != Ty::BOTTOM && self.types.is_open(ty) {
+            self.make_dynamic(ty);
+            Ty::DYNAMIC
+        } else {
+            ty
+        }
+    }
+
     pub(super) fn request_instance(&mut self, req: InstanceReq<'_>) -> Result<InstanceId> {
         let InstanceReq {
             witness,
@@ -432,8 +443,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             given,
         } = req;
         let view = self.index.view(template);
+        let runtime = self.index.in_runtime(template);
         let receiver = if view.captures_this {
             capture_owner.receiver(&self.instances)
+        } else if let Some(Receiver::Object(ty)) = receiver
+            && runtime
+        {
+            Some(Receiver::Object(self.runtime_argument(ty)))
         } else {
             receiver
         };
@@ -463,6 +479,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                         ParameterUse::Typed => {}
                     }
                 }
+                let ty = if runtime {
+                    self.runtime_argument(ty)
+                } else {
+                    ty
+                };
                 let value = self.shared_array_argument(ty);
                 let local = view
                     .params
