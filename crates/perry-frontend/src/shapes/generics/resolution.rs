@@ -251,8 +251,12 @@ impl<'a, 'h> Resolver<'a, 'h> {
             match self.types.kind(layout) {
                 TyKind::Array(_) | TyKind::Tuple(_) => array = true,
                 TyKind::Cell { kind, .. } if kind.is_array() => array = true,
+                TyKind::Cell {
+                    kind: crate::engine::types::CellKind::Dict,
+                    ..
+                } => dictionary = true,
                 TyKind::Object { index, .. } => {
-                    record = true;
+                    record |= index.is_none();
                     dictionary |= index.is_some();
                 }
                 TyKind::Number | TyKind::BigInt | TyKind::String | TyKind::Boolean => scalar = true,
@@ -264,7 +268,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
                 }
             }
         }
-        if array && (scalar || record) || scalar && dictionary {
+        if (array || dictionary) && (scalar || record) || array && dictionary {
             UnionFamily::Boxed
         } else if scalar {
             UnionFamily::Scalar
@@ -401,8 +405,9 @@ impl<'a, 'h> Resolver<'a, 'h> {
             return None;
         }
         if base == "Record"
-            && let &[_, value] = arguments
-            && matches!(query, Query::Property | Query::Dictionary)
+            && let &[key, value] = arguments
+            && (matches!(query, Query::Property | Query::Dictionary)
+                || query == Query::Record && key == Ty::STRING)
         {
             return Some((self.types.object(&[], Some(value)), depth));
         }
