@@ -505,44 +505,24 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn record_site(&mut self, inst: InstanceId, expr: &Expr, res: SiteResolution) {
-        match res {
-            SiteResolution::Call(call) | SiteResolution::Forward { target: call, .. } => {
-                let reason = self.call_throws(inst, call);
-                self.raise_type(reason);
-            }
-            SiteResolution::ReadMember(target)
-            | SiteResolution::WriteMember(target)
-            | SiteResolution::RuntimeCall { target, .. } => {
-                let reason = self.sync_throws(inst, target);
-                self.raise_type(reason);
-            }
-            SiteResolution::UpdateMember { get, set } | SiteResolution::Primitive([get, set]) => {
-                for target in get.into_iter().chain(set) {
-                    let reason = self.sync_throws(inst, target);
-                    self.raise_type(reason);
-                }
-            }
-            SiteResolution::ClassNew(mut id) => loop {
-                let class = &self.class_insts[id];
-                let (initializer, constructor, prototype, parent) = (
-                    class.initializer,
-                    class.ctor_inst,
-                    class.prototype,
-                    class.parent,
-                );
-                if let Some(target) = prototype {
+        for call in res.immediate_calls() {
+            let reason = self.call_throws(inst, call);
+            self.raise_type(reason);
+        }
+        if let SiteResolution::ClassNew(mut id) = res {
+            loop {
+                for target in self.class_insts[id].constructor_calls() {
                     let reason = self.call_throws(inst, target.call(true));
                     self.raise_type(reason);
                 }
-                for target in initializer.into_iter().chain(constructor) {
-                    let reason = self.sync_throws(inst, target);
-                    self.raise_type(reason);
-                }
-                let Some(next) = parent else { break };
-                id = next;
-            },
-            SiteResolution::DynamicMember(_) => self.raise_type(Ty::BOXED_REASON),
-            _ => {}
+                let Some(parent) = self.class_insts[id].parent else {
+                    break;
+                };
+                id = parent;
+            }
+        }
+        if matches!(res, SiteResolution::DynamicMember(_)) {
+            self.raise_type(Ty::BOXED_REASON);
         }
         let Some(site) = self.index.expressions.index(expr) else {
             panic!("a resolved expression outside the lexical site index");

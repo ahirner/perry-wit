@@ -298,9 +298,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if let Some((executor, _)) =
             self.resolve_callback_call(s, exec_ty, None, &handles, byte_offset)?
         {
-            let reason = self.call_throws(s.inst, executor);
-            self.reject_cell(value_loc, reason);
-            self.record_executor(s.inst, expr, executor, settlers)?;
+            self.record_executor(s.inst, expr, value_loc, executor, settlers)?;
         }
         Ok(promise_cell)
     }
@@ -335,9 +333,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         inst: InstanceId,
         expr: &Expr,
+        value_loc: LocId,
         call: CallTarget,
         settlers: [FuncIdentity; 2],
     ) -> Result<()> {
+        let reason = self.call_throws(inst, call);
+        self.reject_cell(value_loc, reason);
         let arity = match call.callee() {
             Some(FunctionTarget::Direct(target) | FunctionTarget::Closure(target)) => {
                 let view = self.index.view(self.instances[target].template);
@@ -541,9 +542,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.eval_dynamic_await_thenable(s, expr, operand, raw, ty);
         }
         if let Some(call) = call {
-            let reason = self.call_throws(s.inst, call);
-            self.reject_cell(value_loc, reason);
-            self.record_executor(s.inst, expr, call, settlers)?;
+            self.record_executor(s.inst, expr, value_loc, call, settlers)?;
         }
         let promise_cell = self.types.cell(value_loc, CellKind::Promise);
         let reason = self.promise_reason(s.inst, promise_cell);
@@ -646,29 +645,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         let (on_fulfilled, f_ret) = handler(f_present, fulfilled_args)?;
         let (on_rejected, g_ret) = handler(g_present, Some(caught.as_slice()))?;
 
-        let ret_settled = match kind {
-            ReactionKind::Then => {
-                let ful = match f_present {
-                    Some(ty) if self.types.strip_nullish(ty).1.is_some() => {
-                        self.types.join(inner_raw, f_ret)
-                    }
-                    Some(_) => f_ret,
-                    None => inner_raw,
-                };
-                if g_present.is_some() {
-                    self.types.join(ful, g_ret)
-                } else {
-                    ful
+        let ret_settled = if kind == ReactionKind::Finally {
+            inner_raw
+        } else {
+            let fulfilled = match f_present {
+                None => inner_raw,
+                Some(ty) if self.types.strip_nullish(ty).1.is_some() => {
+                    self.types.join(inner_raw, f_ret)
                 }
-            }
-            ReactionKind::Catch => {
-                if g_present.is_some() {
-                    self.types.join(inner_raw, g_ret)
-                } else {
-                    inner_raw
-                }
-            }
-            ReactionKind::Finally => inner_raw,
+                Some(_) => f_ret,
+            };
+            self.types.join(fulfilled, g_ret)
         };
 
         let helper = self.intern_helper(

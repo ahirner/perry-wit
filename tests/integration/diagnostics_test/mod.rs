@@ -74,7 +74,10 @@ fn diagnostics_locate_imported_modules_and_multibyte_columns() -> anyhow::Result
         assert_eq!((span.start_line, span.start_column), (3, 9));
     }
 
-    for expression in ["(value as any).byteLength", "(value as any)[0]"] {
+    for expression in [
+        "(value as any).byteLength",
+        r#"(value as any)["byteLength"]"#,
+    ] {
         let helper = format!(
             "export function helper(value:number):number {{\r\n 'é🙂'; return {expression};\r\n}}"
         );

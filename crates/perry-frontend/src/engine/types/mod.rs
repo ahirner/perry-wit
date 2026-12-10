@@ -335,39 +335,49 @@ impl TypeTable {
             Ty::OPEN
         } else if a == Ty::DYNAMIC || b == Ty::DYNAMIC {
             Ty::DYNAMIC
+        } else if matches!(self.kind(a), TyKind::Union(_))
+            || matches!(self.kind(b), TyKind::Union(_))
+        {
+            let mut members = std::mem::take(&mut self.scratch);
+            members.clear();
+            members.extend_from_slice(self.alternatives(&a));
+            for index in 0..self.alternatives(&b).len() {
+                let other = self.alternatives(&b)[index];
+                if let Some(member) = members
+                    .iter_mut()
+                    .find(|ty| self.same_shape(**ty, other, false))
+                {
+                    *member = self.join(*member, other);
+                } else {
+                    members.push(other);
+                }
+            }
+            let joined = self.finish_union(&mut members);
+            self.scratch = members;
+            joined
         } else if let (Some(left), Some(right)) = (self.caught_reason(a), self.caught_reason(b)) {
             let reason = self.join_reasons(left, right);
             self.caught_value(reason)
         } else if let (TyKind::Promise(value, left), TyKind::Promise(other, right)) =
             (self.kind(a), self.kind(b))
-            && value == other
+            && self.same_shape(value, other, false)
         {
+            let value = self.join(value, other);
             let reason = self.join_reasons(left, right);
             self.promise_rejecting(value, reason)
-        } else if let (Some(left), Some(right)) = (self.closed_record(a), self.closed_record(b))
-            && self.same_shape(a, b)
+        } else if let (TyKind::Array(left), TyKind::Array(right)) = (self.kind(a), self.kind(b))
+            && left != right
+            && self.same_shape(left, right, false)
         {
-            // Which function a field holds does not distinguish shapes: the field joins the
-            // identities, and a call through it dispatches over them. A field of a record of
-            // the same shape joins as the record does.
-            let pairs = (self.object_slice(left).iter().copied())
-                .zip(self.object_slice(right).iter().copied())
-                .collect::<Vec<_>>();
-            let props = pairs
-                .into_iter()
-                .map(|(l, r)| match (l.ty, r.ty) {
-                    (Ty::DYNAMIC, _) => l,
-                    (_, Ty::DYNAMIC) => r,
-                    (left, right) if self.closed_record(left).is_some() => ObjectProp {
-                        ty: self.join(left, right),
-                        ..l
-                    },
-                    (left, right) => ObjectProp {
-                        ty: self.union(&[left, right]),
-                        ..l
-                    },
-                })
-                .collect::<Vec<_>>();
+            let element = self.join(left, right);
+            self.array(element)
+        } else if let (Some(left), Some(right)) = (self.closed_record(a), self.closed_record(b))
+            && self.same_shape(a, b, true)
+        {
+            let mut props = self.object_slice(left).to_vec();
+            for (index, field) in props.iter_mut().enumerate() {
+                field.ty = self.join(field.ty, self.object_slice(right)[index].ty);
+            }
             self.object(&props, None)
         } else if let (Some(left), Some(right)) = (self.listed(a), self.listed(b))
             && matches!(
@@ -393,9 +403,32 @@ impl TypeTable {
         }
     }
 
-    /// Whether the closed records `a` and `b` have the same keys, and fields that hold the same
-    /// type, a dynamic value, functions, or records of the same shape.
-    fn same_shape(&self, a: Ty, b: Ty) -> bool {
+    /// Rejection and catch summaries share storage. A record field can also widen to a
+    /// dynamic value or a set of callable identities; mutable array elements keep that distinction.
+    fn same_shape(&self, a: Ty, b: Ty, widen_fields: bool) -> bool {
+        if a == b
+            || widen_fields
+                && (a == Ty::DYNAMIC
+                    || b == Ty::DYNAMIC
+                    || self.is_function_set(a) && self.is_function_set(b))
+        {
+            return true;
+        }
+        match (self.kind(a), self.kind(b)) {
+            (TyKind::Caught(_), TyKind::Caught(_)) => return true,
+            (TyKind::Union(l), TyKind::Union(r)) => {
+                return [(l, r), (r, l)].into_iter().all(|(from, to)| {
+                    self.ty_slice(from).iter().all(|&value| {
+                        self.ty_slice(to)
+                            .iter()
+                            .any(|&other| self.same_shape(value, other, false))
+                    })
+                });
+            }
+            (TyKind::Promise(l, _), TyKind::Promise(r, _)) => return self.same_shape(l, r, false),
+            (TyKind::Array(l), TyKind::Array(r)) => return l != r && self.same_shape(l, r, false),
+            _ => {}
+        }
         let (Some(left), Some(right)) = (self.closed_record(a), self.closed_record(b)) else {
             return false;
         };
@@ -405,11 +438,7 @@ impl TypeTable {
                 l.name == r.name
                     && l.optional == r.optional
                     && l.readonly == r.readonly
-                    && (l.ty == r.ty
-                        || l.ty == Ty::DYNAMIC
-                        || r.ty == Ty::DYNAMIC
-                        || self.is_function_set(l.ty) && self.is_function_set(r.ty)
-                        || self.same_shape(l.ty, r.ty))
+                    && self.same_shape(l.ty, r.ty, widen_fields)
             })
     }
 

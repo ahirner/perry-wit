@@ -525,10 +525,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(resolution) = entry.resolution else {
             return;
         };
+        resolution.immediate_calls().for_each(&mut callback);
         match resolution {
-            SiteResolution::Call(target) | SiteResolution::Forward { target, .. } => {
-                callback(target)
-            }
             SiteResolution::DisplayException { cases, .. } => {
                 for case in &self.exception_displays[cases] {
                     if let Some(target) = case.method {
@@ -545,23 +543,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     instance(self.boxed[arm].target);
                 }
             }
-            SiteResolution::DynamicMember(Some(target)) => function(target),
-            SiteResolution::RuntimeCall { target, .. }
-            | SiteResolution::ReadMember(target)
-            | SiteResolution::WriteMember(target) => instance(target),
-            SiteResolution::UpdateMember { get, set } | SiteResolution::Primitive([get, set]) => {
-                get.into_iter().chain(set).for_each(instance);
-            }
             SiteResolution::ClassNew(class_inst) => {
-                let class = &self.class_insts[class_inst];
-                if let Some(target) = class.prototype {
-                    function(target);
-                }
-                class
-                    .initializer
-                    .into_iter()
-                    .chain(class.ctor_inst)
-                    .for_each(instance);
+                self.class_insts[class_inst]
+                    .constructor_calls()
+                    .for_each(function);
             }
             SiteResolution::Promise {
                 plan: PromisePlan::Invoke(executor),

@@ -48,6 +48,11 @@ export async function run() {
  try{throw 'value';}catch(e){if(e!=='value')return 14;}
  try{throw 9007199254740993n;}catch(e){first=e;if(e!==9007199254740993n || 1n===e)return 15;}
  try{throw 9007199254740993n;}catch(e){if(e!==first)return 16;}
+ try { throw 0; } catch (reason) {
+   if (reason.message !== undefined) return 34;
+   try { return reason.message.length > 0 ? 35 : 36; }
+   catch (error) { if (!(error instanceof TypeError)) return 37; }
+ }
  const a=new Error('same');const b=new Error('same');if(a===b)return 17;
  const nanPending=Promise.reject(NaN);
  try{await nanPending;}catch(e){first=e;}
@@ -120,7 +125,14 @@ export async function run() {
 #[test]
 fn string_describes_a_rejected_symbol_without_guest_conversion_methods() {
     let source = r#"
+function throwSymbol() { throw Symbol("nested"); }
+function capture() {
+  try { throwSymbol(); }
+  catch (reason) { return { reason, inner: [{ reason }] }; }
+}
 export async function run() {
+  const captured = capture();
+  if (typeof captured.reason !== "symbol" || String(captured.inner[0].reason) !== "Symbol(nested)") return 5;
   try {
     await Promise.reject(Symbol("reason"));
   } catch (e) {

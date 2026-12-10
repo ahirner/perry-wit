@@ -128,6 +128,18 @@ pub(crate) struct ClassInst {
     pub(crate) emitted_name: String,
 }
 
+impl ClassInst {
+    pub(super) fn constructor_calls(&self) -> impl Iterator<Item = FunctionTarget> + use<> {
+        [
+            self.prototype,
+            self.initializer.map(FunctionTarget::Direct),
+            self.ctor_inst.map(FunctionTarget::Direct),
+        ]
+        .into_iter()
+        .flatten()
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum ReactionKind {
     Then,
@@ -391,6 +403,25 @@ pub(crate) enum SiteResolution {
     TimerClear {
         arg_ty: Option<Ty>,
     },
+}
+
+impl SiteResolution {
+    /// Calls made while evaluating this expression, excluding class construction and async callbacks.
+    pub(super) fn immediate_calls(self) -> impl Iterator<Item = CallTarget> {
+        let direct = |id| CallTarget::Function(FunctionTarget::Direct(id));
+        let calls = match self {
+            Self::Call(call) | Self::Forward { target: call, .. } => [Some(call), None],
+            Self::RuntimeCall { target, .. }
+            | Self::ReadMember(target)
+            | Self::WriteMember(target) => [Some(direct(target)), None],
+            Self::UpdateMember { get, set } | Self::Primitive([get, set]) => {
+                [get, set].map(|id| id.map(direct))
+            }
+            Self::DynamicMember(target) => [target.map(CallTarget::Method), None],
+            _ => [None, None],
+        };
+        calls.into_iter().flatten()
+    }
 }
 
 #[derive(Clone, Copy, Default, Debug)]
