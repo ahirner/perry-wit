@@ -28,16 +28,29 @@ pub(in crate::json) fn brand(value: Json) -> &'static [u8] {
                     }
                 }
                 descriptor::JSON_REGEX => b"RegExp",
-                descriptor::JSON_ARRAY_VALUES..=descriptor::JSON_ARRAY_ENTRIES => {
-                    b"%ArrayIterator%"
-                }
+                descriptor::JSON_ARRAY_VALUES..=descriptor::JSON_ARRAY_ENTRIES => b"Array Iterator",
                 descriptor::JSON_COLLECTION_VALUES..=descriptor::JSON_COLLECTION_ENTRIES => {
-                    b"%CollectionIterator%"
+                    let schema = pointer(value, 12);
+                    let source = pointer(
+                        schema,
+                        (descriptor::FIELDS + descriptor::FIELD_SCHEMA) as usize,
+                    );
+                    if word(source, 0) == descriptor::JSON_SET {
+                        b"Set Iterator"
+                    } else {
+                        b"Map Iterator"
+                    }
                 }
                 descriptor::JSON_MAP => b"Map",
                 descriptor::JSON_SET => b"Set",
                 descriptor::ARRAY | descriptor::JSON_TUPLE => b"Array",
                 _ => b"Object",
+            },
+            ITERATOR => match word(value, 4) {
+                0..=2 => b"Array Iterator",
+                3 => b"String Iterator",
+                4..=6 => b"Map Iterator",
+                _ => b"Set Iterator",
             },
             STRING => b"String",
             SYMBOL => b"Symbol",
@@ -124,15 +137,18 @@ pub(in crate::json) fn object_to_string(value: Json, check_proto: bool) -> *mut 
         // through here means the tag was deleted, shadowed by a non-string, or detached.
         let es6_tag_only = has_tag_registry
             && unsafe {
-                word(value, 0) == VIEW
-                    && matches!(
-                        word(pointer(value, 12), 0),
-                        descriptor::JSON_BYTES
-                            | descriptor::JSON_BUFFER
-                            | descriptor::JSON_DATA_VIEW
-                            | descriptor::JSON_MAP
-                            | descriptor::JSON_SET
-                    )
+                word(value, 0) == ITERATOR
+                    || word(value, 0) == VIEW
+                        && matches!(
+                            word(pointer(value, 12), 0),
+                            descriptor::JSON_BYTES
+                                | descriptor::JSON_BUFFER
+                                | descriptor::JSON_DATA_VIEW
+                                | descriptor::JSON_MAP
+                                | descriptor::JSON_SET
+                                | descriptor::JSON_ARRAY_VALUES
+                                ..=descriptor::JSON_WEAK_COLLECTION
+                        )
             };
         if es6_tag_only {
             b"Object".as_slice()

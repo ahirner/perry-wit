@@ -247,12 +247,18 @@ pub(crate) unsafe extern "C" fn std_json_new_error(
 }
 
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_iter_new(source: Json, subkind: u32, proto: Json) -> Json {
+pub(crate) extern "C" fn std_json_iter_new(source: Json, subkind: u32) -> Json {
+    let subkind = if subkind >= 4 && view::native_schema(source, &[descriptor::JSON_SET]).is_some()
+    {
+        subkind + 4
+    } else {
+        subkind
+    };
     let iter = new_node(ITERATOR);
     unsafe {
         set_word(iter, 4, subkind);
         set_word(iter, 8, address(source));
-        set_word(iter, 16, address(object::new_object(proto)));
+        set_word(iter, 16, address(object::new_object(null_mut())));
     }
     iter
 }
@@ -333,14 +339,14 @@ pub(crate) extern "C" fn std_json_iter_advance(iter: Json, len: f64) -> f64 {
     f64::from(index) * 4.0 + f64::from(subkind)
 }
 
-/// Advance a built-in Map or Set iterator (`subkind` 4 through 6). Linked separately from
-/// [std_json_iter_next] so components without Map/Set do not pull in the native collection traversal.
+/// Advance a built-in Map or Set iterator. The low two bits of a collection subkind encode
+/// its projection, and higher bits distinguish the Map and Set prototypes.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_collection_iter_next(iter: Json, done_key: Json) -> Json {
     if let Some(item) = view::collections::advance_cursor(iter) {
         return iter_result(item.unwrap_or(null_mut()), item.is_none(), done_key);
     }
-    if tag(iter) != ITERATOR || !(4..=6).contains(&unsafe { word(iter, 4) }) {
+    if tag(iter) != ITERATOR || !matches!(unsafe { word(iter, 4) }, 4..=6 | 8..=10) {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Expected an object");
         return null_mut();
     }
@@ -349,7 +355,7 @@ pub(crate) extern "C" fn std_json_collection_iter_next(iter: Json, done_key: Jso
     let (value, done) = if source.is_null() {
         (null_mut(), true)
     } else {
-        match view::collections::next(source, f64::from(index), Some(unsafe { word(iter, 4) } - 4))
+        match view::collections::next(source, f64::from(index), Some(unsafe { word(iter, 4) } & 3))
         {
             Some((_, seq, item)) => {
                 unsafe { set_word(iter, 12, seq as u32 + 1) };

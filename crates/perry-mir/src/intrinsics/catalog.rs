@@ -398,7 +398,7 @@ macro_rules! intrinsic_catalog {
                 JsonInstallBuiltin = "std_json_install_builtin" [JsonInstallBuiltin = "json_install_builtin" (Json, String, Json, Json, Index) -> (), Effectful, Conservative;];
                 JsonGenerator = "std_json_generator" [JsonGenerator = "json_generator" (WeakCollection, Json, Json) -> (Json), Effectful, Conservative;];
                 JsonGeneratorProperties = "std_json_generator_properties" [JsonGeneratorProperties = "json_generator_properties" (Index) -> (Json), Effectful, Atomic;];
-                JsonIterNew = "std_json_iter_new" [JsonIterNew = "json_iter_new" (Json, Index, Json) -> (Json), Effectful, Conservative;];
+                JsonIterNew = "std_json_iter_new" [JsonIterNew = "json_iter_new" (Json, Index) -> (Json), Effectful, Conservative;];
                 JsonIterBegin = "std_json_iter_begin" [JsonIterBegin = "json_iter_begin" (Json) -> (Json), Throws, Conservative;];
                 JsonIterAdvance = "std_json_iter_advance" [JsonIterAdvance = "json_iter_advance" (Json, Number) -> (Number), Effectful, None;];
                 JsonIterNext = "std_json_iter_next" [JsonIterNext = "json_iter_next" (Json, Json) -> (Json), Throws, Conservative;];

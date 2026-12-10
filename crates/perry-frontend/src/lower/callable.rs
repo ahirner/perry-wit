@@ -2,7 +2,7 @@
 use super::*;
 use crate::engine::ClosureValue;
 use crate::engine::boundary::{
-    BoxedBuiltin, BuiltinKey, Constant, Home, TYPED_ARRAY_CHAIN, TemplateKind,
+    BoxedBuiltin, BuiltinKey, Constant, Home, Homes, TYPED_ARRAY_CHAIN, TemplateKind,
 };
 use crate::engine::solve::{CallTarget, Runtime, ValueCoercion};
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, Ty, func_tag};
@@ -210,7 +210,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let slot = self.named_global_slot(ctx, name.into(), value.get_type(ctx))?;
             self.store(ctx, slot, value);
         }
-        let mut iter_protos = [false; 4];
+        let mut installed = Homes::default();
         let mut install_to_string_tags = spec.flags.reads_to_string_tag;
         let mut typed_array_tag_getter = None;
         let mut boxed = Vec::new();
@@ -274,13 +274,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     );
                 }
             }
-            match builtin.home {
-                Home::GeneratorPrototype => iter_protos[0] = true,
-                Home::ArrayIteratorPrototype => iter_protos[1] = true,
-                Home::StringIteratorPrototype => iter_protos[2] = true,
-                Home::CollectionIteratorPrototype => iter_protos[3] = true,
-                _ => {}
-            }
+            installed.insert(Homes::of(&[builtin.home]));
         }
         // The solver boxes the parent of each boxed constructor that has one.
         for &(builtin, value) in &boxed {
@@ -292,8 +286,26 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .ok_or_else(|| internal!("built-in `{name}` is not boxed with its child"))?;
             self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![value, parent.1]);
         }
-        let need_sym_tag = install_to_string_tags || iter_protos[1] || iter_protos[2];
-        let sym_tag = if need_sym_tag {
+        let iterators = [
+            Home::GeneratorPrototype,
+            Home::ArrayIteratorPrototype,
+            Home::StringIteratorPrototype,
+            Home::MapIteratorPrototype,
+            Home::SetIteratorPrototype,
+        ]
+        .into_iter()
+        .filter(|&home| {
+            let homes = Homes::of(&[home]);
+            installed.intersects(homes)
+                || (home != Home::GeneratorPrototype
+                    && install_to_string_tags
+                    && spec.flags.homes.intersects(homes))
+        });
+        let sym_tag = if install_to_string_tags
+            || iterators
+                .clone()
+                .any(|home| home != Home::GeneratorPrototype)
+        {
             let sym = self.well_known_symbol(ctx, "toStringTag")?;
             let getter = typed_array_tag_getter
                 .unwrap_or_else(|| self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]));
@@ -325,26 +337,23 @@ impl<'s> FunctionBuilder<'s, '_> {
                 );
             }
         }
-        if iter_protos.iter().any(|&used| used) {
+        if iterators.clone().next().is_some() {
             let iter_name = self.string(ctx, "%Iterator%");
             let iter_proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![iter_name]);
             let absent = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
             let read_only = self.i32(ctx, u64::from(perry_mir::property_flags::READ_ONLY));
-            for (used, name, tag) in [
-                (iter_protos[0], "Generator", None),
-                (iter_protos[1], "%ArrayIterator%", Some("Array Iterator")),
-                (iter_protos[2], "%StringIterator%", Some("String Iterator")),
-                (iter_protos[3], "%CollectionIterator%", None),
-            ] {
-                if !used {
-                    continue;
-                }
+            for home in iterators {
+                let name = home
+                    .path()
+                    .strip_suffix(".prototype")
+                    .expect("iterator prototype");
                 let name = self.string(ctx, name);
                 let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
                 self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![proto, iter_proto]);
-                if let (Some(sym), Some(tag)) = (sym_tag, tag) {
-                    let tag = self.string(ctx, tag);
-                    let tag = self.box_json(ctx, tag)?;
+                if home != Home::GeneratorPrototype
+                    && let Some(sym) = sym_tag
+                {
+                    let tag = self.box_json(ctx, name)?;
                     self.intrinsic_void(
                         ctx,
                         Intrinsic::JsonDefine,

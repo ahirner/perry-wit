@@ -2,6 +2,37 @@
 use crate::node_oracle::assert_numbers;
 
 #[test]
+fn iterator_prototypes_preserve_their_receiver_brand() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+function tag(value: any) { return Object.prototype.toString.call(value); }
+export function iteratorBrands() {
+  const map: any = new Map<number, number>().entries();
+  const set: any = new Set<number>().keys();
+  const array: any = [1].values();
+  if (tag(map) !== "[object Map Iterator]" || tag(set) !== "[object Set Iterator]" || tag(array) !== "[object Array Iterator]") return 1;
+  if (map[Symbol.toStringTag] !== "Map Iterator" || set[Symbol.toStringTag] !== "Set Iterator" || array[Symbol.toStringTag] !== "Array Iterator") return 2;
+  if (Object.getPrototypeOf(map) === Object.getPrototypeOf(set)) return 3;
+  map.next();
+  if (tag(map) !== "[object Map Iterator]") return 4;
+  const next = Object.getPrototypeOf(map).next;
+  try { Reflect.apply(next, set, []); return 5; } catch (e) { if (!(e instanceof TypeError)) return 6; }
+  const imitation = { [Symbol.toStringTag]: "Map Iterator" };
+  try { Reflect.apply(next, imitation, []); return 7; } catch (e) { if (!(e instanceof TypeError)) return 8; }
+  const source = new Set<number>([8]);
+  const boxed: any = Reflect.apply(Object.getPrototypeOf(source).entries, source, []);
+  const advance = boxed.next;
+  Object.setPrototypeOf(boxed, null);
+  if (tag(boxed) !== "[object Object]" || boxed[Symbol.toStringTag] !== undefined) return 9;
+  if (Reflect.apply(advance, boxed, []).value[0] !== 8) return 10;
+  return 0;
+}
+"#,
+        &[("iteratorBrands", &[], 0.0)],
+    )
+}
+
+#[test]
 fn collections_preserve_evaluation_order_and_key_semantics() -> anyhow::Result<()> {
     perry_wit::compile_core(
         "function unused(): number { return new Map<string, boolean>().size + new Set<string>().size; }",

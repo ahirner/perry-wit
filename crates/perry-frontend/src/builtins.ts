@@ -212,7 +212,6 @@ export function objectHasOwnProperty(this: unknown, key: unknown): boolean { ret
 export function objectPropertyIsEnumerable(this: unknown, key: unknown): boolean { return json_enumerable_property(this, key); }
 export function errorPrototypeToString(this: unknown): string { return json_error_to_string(this); }
 export function stringIteratorNext(this: unknown): unknown { return json_iter_next(this, "done"); }
-export function collectionIteratorNext(this: unknown) { if (instanceOf(this, "NativeCursor")) { return nativeIteratorNext(this); } return json_collection_iter_next(this, "done"); }
 
 /** The byte view a `%TypedArray%.prototype` method is called on, which Node's error names as `name`. */
 function bytesThis<T>(receiver: T, name?: string): Uint8Array {

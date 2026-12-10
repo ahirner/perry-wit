@@ -140,7 +140,8 @@ pub(crate) enum Home {
     IteratorPrototype,
     ArrayIteratorPrototype,
     StringIteratorPrototype,
-    CollectionIteratorPrototype,
+    MapIteratorPrototype,
+    SetIteratorPrototype,
     MapPrototype,
     SetPrototype,
     WeakMapPrototype,
@@ -203,9 +204,6 @@ impl Home {
             name if crate::collections::IteratorMethod::from_array_name(name).is_some() => {
                 &[Self::ArrayIteratorPrototype]
             }
-            name if crate::collections::CollectionViewKind::from_type_name(name).is_some() => {
-                &[Self::CollectionIteratorPrototype]
-            }
             "WeakMap" => &[Self::WeakMapPrototype],
             "WeakSet" => &[Self::WeakSetPrototype],
             "Map" | "ReadonlyMap" => &[Self::MapPrototype],
@@ -218,7 +216,13 @@ impl Home {
             "Temporal.PlainDate" => &[Self::PlainDatePrototype],
             "Temporal.PlainDateTime" => &[Self::PlainDateTimePrototype],
             name if NATIVE_ERRORS.contains(&name) => &[Self::ErrorPrototype],
-            _ => &[],
+            _ => match crate::collections::CollectionViewKind::from_type_name(name)
+                .map(|view| view.source())
+            {
+                Some(crate::source::CollectionKind::Map) => &[Self::MapIteratorPrototype],
+                Some(crate::source::CollectionKind::Set) => &[Self::SetIteratorPrototype],
+                None => &[],
+            },
         }
     }
 
@@ -299,9 +303,10 @@ impl Home {
             Self::FunctionPrototype => "Function.prototype",
             Self::GeneratorPrototype => "Generator.prototype",
             Self::IteratorPrototype => "%Iterator%.prototype",
-            Self::ArrayIteratorPrototype => "%ArrayIterator%.prototype",
-            Self::StringIteratorPrototype => "%StringIterator%.prototype",
-            Self::CollectionIteratorPrototype => "%CollectionIterator%.prototype",
+            Self::ArrayIteratorPrototype => "Array Iterator.prototype",
+            Self::StringIteratorPrototype => "String Iterator.prototype",
+            Self::MapIteratorPrototype => "Map Iterator.prototype",
+            Self::SetIteratorPrototype => "Set Iterator.prototype",
             Self::MapPrototype => "Map.prototype",
             Self::SetPrototype => "Set.prototype",
             Self::WeakMapPrototype => "WeakMap.prototype",
@@ -897,7 +902,8 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     IteratorPrototype, Symbol("iterator"), 0, false, Script("receiverOf");
     ArrayIteratorPrototype, Name("next"), 0, false, Script("arrayIteratorNext");
     StringIteratorPrototype, Name("next"), 0, false, Script("stringIteratorNext");
-    CollectionIteratorPrototype, Name("next"), 0, false, Script("collectionIteratorNext");
+    MapIteratorPrototype, Name("next"), 0, false, Script("mapIteratorNext");
+    SetIteratorPrototype, Name("next"), 0, false, Script("setIteratorNext");
     GeneratorPrototype, Name("next"), 1, false, BoxedBuiltin::Resume(0);
     GeneratorPrototype, Name("return"), 1, false, BoxedBuiltin::Resume(1);
     GeneratorPrototype, Name("throw"), 1, false, BoxedBuiltin::Resume(2);

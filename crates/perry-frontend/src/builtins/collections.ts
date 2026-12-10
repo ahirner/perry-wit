@@ -62,6 +62,21 @@ function nativeIteratorNext<T>(iterator: T) {
   return { value: undefined, done: true };
 }
 
+function collectionIteratorNext<T>(iterator: T, brand: string) {
+  if (!json_has_brand(iterator, brand)) { return incompatibleCollection(iterator, brand + ".prototype.next"); }
+  return json_collection_iter_next(iterator, "done");
+}
+
+export function mapIteratorNext(this: unknown) {
+  if (instanceOf(this, "Map Iterator")) { return nativeIteratorNext(this); }
+  return collectionIteratorNext(this, "Map Iterator");
+}
+
+export function setIteratorNext(this: unknown) {
+  if (instanceOf(this, "Set Iterator")) { return nativeIteratorNext(this); }
+  return collectionIteratorNext(this, "Set Iterator");
+}
+
 export function mapKeys(this: unknown) {
   if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.keys"); }
   return makeIterator(this, "keys", false);

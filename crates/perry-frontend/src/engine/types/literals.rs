@@ -133,12 +133,27 @@ impl TypeTable {
     /// type is an instance of its own class only, and a primitive, a function or a plain object
     /// of none. An instance of a source class may extend `class`, which leaves the test open.
     pub(crate) fn instance_test(&self, ctx: &Context, ty: Ty, class: &str) -> Option<bool> {
-        if class == "NativeCursor" {
+        if matches!(
+            class,
+            "NativeCursor" | "Array Iterator" | "Map Iterator" | "Set Iterator"
+        ) {
             return Some(self.alternatives(&ty).iter().all(|&alternative| {
                 self.kind(alternative).nominal().is_some_and(|(name, _)| {
                     let name = name.get(ctx);
-                    crate::collections::IteratorMethod::from_array_name(name).is_some()
-                        || crate::collections::CollectionViewKind::from_type_name(name).is_some()
+                    let family =
+                        if crate::collections::IteratorMethod::from_array_name(name).is_some() {
+                            "Array Iterator"
+                        } else if let Some(view) =
+                            crate::collections::CollectionViewKind::from_type_name(name)
+                        {
+                            match view.source() {
+                                crate::source::CollectionKind::Map => "Map Iterator",
+                                crate::source::CollectionKind::Set => "Set Iterator",
+                            }
+                        } else {
+                            return false;
+                        };
+                    class == "NativeCursor" || class == family
                 })
             }));
         }

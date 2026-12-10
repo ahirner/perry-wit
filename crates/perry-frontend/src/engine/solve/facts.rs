@@ -104,6 +104,7 @@ pub(super) struct ResolvedFacts {
 /// What reachable code observes of built-in objects and function metadata, program-wide.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct ProgramFlags {
+    pub(crate) homes: Homes,
     pub(crate) reads_function_name: bool,
     pub(crate) reads_function_length: bool,
     pub(crate) uses_global_this: bool,
@@ -261,6 +262,7 @@ impl Facts {
             escaping_env_templates: self.escaping,
             boxed_locals: self.boxed_locals,
             flags: ProgramFlags {
+                homes: self.homes,
                 reads_function_name: self.reads_function_name,
                 reads_function_length: self.reads_function_length,
                 uses_global_this: self.uses_global_this,

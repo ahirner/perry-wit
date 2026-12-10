@@ -319,7 +319,7 @@ function everyElement<A, F, S>(array: A, predicate: F, self: S): boolean {
   }
   return true;
 }
-export function arrayIteratorNext(this: unknown) { if (instanceOf(this, "NativeCursor")) { return nativeIteratorNext(this); } const source = json_iter_begin(this); return arrayIterValue(source, json_iter_advance(this, arrayIterLength(source))); }
+export function arrayIteratorNext(this: unknown) { if (instanceOf(this, "Array Iterator")) { return nativeIteratorNext(this); } const source = json_iter_begin(this); return arrayIterValue(source, json_iter_advance(this, arrayIterLength(source))); }
 
 function foldFrom<A, F, V>(array: A, visit: F, accumulator: V, index: number, step: number, length: number) {
   for (; index >= 0 && index < length; index += step) {

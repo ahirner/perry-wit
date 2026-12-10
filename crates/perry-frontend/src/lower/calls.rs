@@ -586,15 +586,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                         return self.iterator_method(ctx, source, method).map(Some);
                     }
                     let source = self.box_json(ctx, source)?;
-                    let proto = self.string(
-                        ctx,
-                        if array {
-                            "%ArrayIterator%"
-                        } else {
-                            "%CollectionIterator%"
-                        },
-                    );
-                    let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![proto]);
                     use crate::collections::IteratorMethod::*;
                     let index = match method {
                         Values => 0,
@@ -605,7 +596,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Ok(Some(self.intrinsic(
                         ctx,
                         Intrinsic::JsonIterNew,
-                        vec![source, index, proto],
+                        vec![source, index],
                     )))
                 }
                 RuntimeCall::CollectionEpoch => Ok(Some(self.number(ctx, 0.0))),

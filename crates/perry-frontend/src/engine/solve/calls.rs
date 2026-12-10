@@ -349,12 +349,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Some(view) = builtins::iterator_view(self.ctx, self.types, source, method) {
                     return Ok(view);
                 }
-                let home = if array {
-                    Home::ArrayIteratorPrototype
+                if array {
+                    self.read_home(s.inst, Home::ArrayIteratorPrototype);
                 } else {
-                    Home::CollectionIteratorPrototype
-                };
-                self.record_home_read(s.inst, BuiltinRead::Exact, home);
+                    self.read_home(s.inst, Home::MapIteratorPrototype);
+                    self.read_home(s.inst, Home::SetIteratorPrototype);
+                }
                 self.record_home_read(s.inst, BuiltinRead::Exact, Home::IteratorPrototype);
                 self.record_coercion(s.inst, &args[0], source, Ty::DYNAMIC);
                 return Ok(Ty::DYNAMIC);

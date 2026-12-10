@@ -354,13 +354,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         let array = packed.get_type(ctx);
         let first = self.packed_argument(ctx, packed, 0.0)?;
         let builtin = row.action;
-        // An iterator of `subkind` over `source` that inherits from the built-in prototype `name`.
-        let iterator = |b: &mut Self, ctx: &mut Context, source, name: &str, subkind: u32| {
-            let name = b.string(ctx, name);
-            let proto = b.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
-            let subkind = b.i32(ctx, u64::from(subkind));
-            b.intrinsic(ctx, Intrinsic::JsonIterNew, vec![source, subkind, proto])
-        };
         Ok(match builtin {
             BoxedBuiltin::Throws(message) => {
                 self.raise_error(ctx, ErrorKind::TypeError, message);
@@ -372,7 +365,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let receiver = self.defined(ctx, receiver)?;
                 let text = self.display(ctx, receiver)?;
                 let text = self.box_json(ctx, text)?;
-                iterator(self, ctx, text, "%StringIterator%", 3)
+                let subkind = self.i32(ctx, 3);
+                self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![text, subkind])
             }
             BoxedBuiltin::Resume(mode) => {
                 let table = self.weak_table(ctx, "generator_records")?;
