@@ -184,13 +184,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.facts.reads_to_string_tag = true;
         }
         let reads_to_string = read(BuiltinKey::Name("toString"));
-        for (template, first) in self.index.builtins().zip(&mut self.builtin_readers) {
+        for (template, readers) in self.index.builtins().zip(&mut self.builtin_readers) {
             if let TemplateKind::Builtin(builtin) = self.index.view(template).kind
                 && builtin.homes().intersects(homes)
                 && (builtin.matches(&read)
                     || (reads_to_string && builtin.key.symbol_named("toStringTag")))
             {
-                observe(first, reader, observed);
+                readers.observe(reader, observed);
             }
         }
         self.record_class_reads(reader, observed, |name| read(BuiltinKey::Name(name)));
@@ -388,11 +388,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         home: Home,
     ) {
         self.facts.homes.insert(Homes::of(&[home]));
-        for (template, first) in self.index.builtins().zip(&mut self.builtin_readers) {
+        for (template, readers) in self.index.builtins().zip(&mut self.builtin_readers) {
             if let TemplateKind::Builtin(builtin) = self.index.view(template).kind
                 && builtin.home == home
             {
-                observe(first, reader, observed);
+                readers.observe(reader, observed);
             }
         }
     }
@@ -590,17 +590,24 @@ impl<'h, 'a> Solver<'h, 'a> {
             })
         };
         (self.index.builtins().zip(&self.builtin_readers))
-            .filter_map(
-                |(template, reader)| match (self.index.view(template).kind, reader) {
-                    (TemplateKind::Builtin(builtin), Some((_, observed)))
-                        if builtin.homes().intersects(homes)
-                            && (*observed == BuiltinRead::Presence || builtin.data().is_some()) =>
-                    {
-                        Some(builtin)
-                    }
-                    _ => None,
-                },
-            )
+            .filter_map(|(template, readers)| {
+                let TemplateKind::Builtin(builtin) = self.index.view(template).kind else {
+                    return None;
+                };
+                if !builtin.homes().intersects(homes) {
+                    return None;
+                }
+                let active = |reader: InstanceId| live.contains(reader.index());
+                let present = if builtin.data().is_some() {
+                    readers.strongest(active).is_some()
+                } else {
+                    readers.by_kind[BuiltinRead::Presence as usize]
+                        .iter()
+                        .copied()
+                        .any(active)
+                };
+                present.then_some(builtin)
+            })
             .filter(|&present| {
                 !valued.iter().any(|&b| std::ptr::eq(b, present))
                     && std::iter::once(present.home)
@@ -652,9 +659,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .index
                 .builtins()
                 .zip(&self.builtin_readers)
-                .filter_map(|(template, &reader)| match self.index.view(template).kind {
+                .filter_map(|(template, readers)| match self.index.view(template).kind {
                     TemplateKind::Builtin(builtin) if builtin.homes().intersects(homes) => {
-                        let (reader, observed) = reader?;
+                        let (reader, observed) = readers.strongest(|_| true)?;
                         // A wildcard reaches a method body through a boxed call. Evaluating it
                         // earlier would let its own callback calls activate the whole dispatcher.
                         let callable = observed == BuiltinRead::Exact
@@ -686,8 +693,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             let before = self.facts.homes;
-            let mut extra = Vec::new();
-            for &(template, reader, observed) in &rows {
+            for (template, reader, observed) in rows {
+                let arm = self.boxed_arm(template.uncaptured(), reader)?;
                 if let TemplateKind::Builtin(builtin) = self.index.view(template).kind {
                     use crate::engine::boundary::BoxedBuiltin::*;
                     let needed: &[Home] = match builtin.action {
@@ -696,21 +703,42 @@ impl<'h, 'a> Solver<'h, 'a> {
                         _ => &[],
                     };
                     for &home in needed {
-                        extra.push((reader, observed, home));
+                        self.record_home_read(self.boxed[arm].target, observed, home);
                     }
                 }
-            }
-            for (reader, observed, home) in extra {
-                self.record_home_read(reader, observed, home);
-            }
-            for (template, reader, _) in rows {
-                self.boxed_arm(template.uncaptured(), reader)?;
             }
             if self.facts.homes == before {
                 break;
             }
         }
         Ok(())
+    }
+}
+
+impl BuiltinReaders {
+    fn observe(&mut self, reader: InstanceId, observed: BuiltinRead) {
+        let readers = &mut self.by_kind[observed as usize];
+        if let Err(at) = readers.binary_search(&reader) {
+            readers.insert(at, reader);
+        }
+    }
+
+    fn strongest(
+        &self,
+        included: impl Fn(InstanceId) -> bool,
+    ) -> Option<(InstanceId, BuiltinRead)> {
+        [
+            BuiltinRead::Exact,
+            BuiltinRead::Wildcard,
+            BuiltinRead::Presence,
+        ]
+        .into_iter()
+        .find_map(|kind| {
+            let &reader = self.by_kind[kind as usize]
+                .iter()
+                .find(|&&id| included(id))?;
+            Some((reader, kind))
+        })
     }
 }
 

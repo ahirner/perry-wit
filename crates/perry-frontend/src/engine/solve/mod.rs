@@ -89,6 +89,11 @@ enum BuiltinRead {
     Exact,
 }
 
+#[derive(Clone, Default)]
+struct BuiltinReaders {
+    by_kind: [Vec<InstanceId>; BuiltinRead::Exact as usize + 1],
+}
+
 #[derive(Clone, Copy)]
 struct TypeScope {
     declaration: GenericOwner,
@@ -223,7 +228,7 @@ pub(crate) fn solve<'h, 'r: 'h>(
     let mut solver = Solver::new(ctx, hir, index, location_types, decls, types);
     let (init_inst, exports) = solver.seed_roots(witnesses, resources)?;
     solver.run_worklist()?;
-    let live = solver.live_instances(|_| {});
+    let live = solver.analysis_instances();
     if !solver.instances.iter_enumerated().any(|(id, inst)| {
         live.contains(id.index())
             && matches!(
@@ -293,9 +298,8 @@ struct Solver<'h, 'a> {
     collapsed_closures: BitSet,
 
     dict_reads: BitSet,
-    /// For each built-in function, and for each static method template, the first instance that
-    /// reads its name from a dynamic value, with the most it observes.
-    builtin_readers: Vec<Option<(InstanceId, BuiltinRead)>>,
+    builtin_readers: Vec<BuiltinReaders>,
+    /// For each static method, the first instance that makes its strongest observation.
     static_readers: IdxVec<TemplateId, Option<(InstanceId, BuiltinRead)>>,
     class_insts: IdxVec<ClassInstId, ClassInst>,
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
@@ -414,7 +418,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             collapsed_closures: BitSet::default(),
 
             dict_reads: BitSet::default(),
-            builtin_readers: vec![None; index.builtins().count()],
+            builtin_readers: vec![BuiltinReaders::default(); index.builtins().count()],
             static_readers: index.views.filled(None),
             class_insts: IdxVec::default(),
             class_index: HashMap::with_capacity(16),
@@ -575,7 +579,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    fn live_instances(&self, mut helper: impl FnMut(HelperId)) -> BitSet {
+    fn analysis_instances(&self) -> BitSet {
+        self.live_instances(
+            self.result_contracts.iter().map(|contract| contract.inst),
+            |_| {},
+        )
+    }
+
+    fn live_instances(
+        &self,
+        additional_roots: impl Iterator<Item = InstanceId>,
+        mut helper: impl FnMut(HelperId),
+    ) -> BitSet {
         let mut live = BitSet::default();
         let mut queue = Vec::new();
         let roots = self
@@ -593,7 +608,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     })
                     .map(|arm| arm.target),
             )
-            .chain(self.result_contracts.iter().map(|contract| contract.inst));
+            .chain(additional_roots);
         for id in roots {
             let idx = id.index();
             if !self.inst_superseded.contains(idx) && live.insert(idx) {
@@ -601,11 +616,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let mut builtin_by_reader = self.instances.filled(Vec::new());
-        for (template, reader) in self.index.builtins().zip(&self.builtin_readers) {
-            if let Some((reader, BuiltinRead::Exact)) = *reader
-                && let Some(arm) = self.boxed_templates[template]
-            {
-                builtin_by_reader[reader].push(self.boxed[arm].target);
+        for (template, readers) in self.index.builtins().zip(&self.builtin_readers) {
+            if let Some(arm) = self.boxed_templates[template] {
+                for kind in [BuiltinRead::Exact, BuiltinRead::Wildcard] {
+                    for &reader in &readers.by_kind[kind as usize] {
+                        builtin_by_reader[reader].push(self.boxed[arm].target);
+                    }
+                }
             }
         }
         // A live constructor links its parent constructor as its prototype.
@@ -645,7 +662,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn prune_unreachable(&mut self) {
-        let live = self.live_instances(|_| {});
+        let live = self.analysis_instances();
         self.template_counts.as_mut_slice().fill(0);
         for (id, inst) in self.instances.iter_enumerated() {
             let idx = id.index();
@@ -733,7 +750,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if !cfg!(any(test, debug_assertions)) {
             return Ok(());
         }
-        let live = self.live_instances(|_| {});
+        let live = self.analysis_instances();
         let live_ids: Vec<InstanceId> = self
             .instances
             .iter_enumerated()

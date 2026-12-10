@@ -1031,7 +1031,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn finish(self, init_inst: InstanceId) -> Solved {
         let mut live_helpers = BitSet::default();
-        let live_instances = self.live_instances(|id| {
+        let live_instances = self.live_instances(std::iter::empty(), |id| {
             live_helpers.insert(id.index());
         });
         let writes = self.write_effects(init_inst, &live_instances);
