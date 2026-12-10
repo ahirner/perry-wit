@@ -250,10 +250,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return Ok(array);
         }
-        if matches!(class_name, "ArrayBuffer" | "DataView") {
-            if arg_tys.iter().any(|&ty| self.may_invoke_to_primitive(ty)) {
-                self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
-            }
+        if matches!(class_name, "ArrayBuffer" | "DataView")
+            && arg_tys.iter().any(|&ty| self.may_invoke_to_primitive(ty))
+        {
+            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
         }
         if class_name == "Response"
             && let Some(&init_ty) = arg_tys.get(1)

@@ -148,6 +148,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(None)
     }
 
+    pub(super) fn concat_strings(
+        &mut self,
+        ctx: &mut Context,
+        text: Value,
+        args: Arguments<'s>,
+    ) -> Result<Value> {
+        self.fold_arguments(ctx, args, text, |b, ctx, previous, item| {
+            let text = b.display(ctx, item)?;
+            Ok(b.emit_value(ConcatOp::new(ctx, previous, text), ctx))
+        })
+    }
+
     fn writer_write(
         &mut self,
         ctx: &mut Context,

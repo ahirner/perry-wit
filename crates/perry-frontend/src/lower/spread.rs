@@ -1,7 +1,7 @@
 //! Array and string spread and `concat` lowering.
 use super::*;
 use crate::lower::control_flow::{ArrayOutput, Holes};
-use perry_mir::{ArrayExtendOp, StringType};
+use perry_mir::{ArrayExtendOp, ConcatSegmentsOp, StringType};
 
 impl<'s> FunctionBuilder<'s, '_> {
     /// `[...text]` and `Array.from(text)`: one string per Unicode scalar value.
@@ -67,6 +67,22 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.without_holes(ctx, val, Holes::Dense, false)
     }
 
+    pub(super) fn concat_values(
+        &mut self,
+        ctx: &mut Context,
+        receiver: Value,
+        args: &'s [Expr],
+    ) -> Result<Value> {
+        let element = self.array_element(ctx, receiver)?;
+        let mut operands = Vec::with_capacity(args.len() + 1);
+        operands.push(receiver);
+        for arg in args {
+            let value = self.expression(ctx, arg)?;
+            operands.push(self.concat_segment(ctx, value, element)?);
+        }
+        Ok(self.emit_value(ConcatOp::from_sources(ctx, operands), ctx))
+    }
+
     /// `value` as an array of `element`: an array whose element cannot widen to it is copied,
     /// each element converted.
     pub(super) fn array_of(
@@ -88,6 +104,52 @@ impl<'s> FunctionBuilder<'s, '_> {
             })
         } else {
             self.fit(ctx, value, target)
+        }
+    }
+
+    fn concat_segment(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        element: TypeHandle,
+    ) -> Result<Value> {
+        let ty = value.get_type(ctx);
+        let target = ArrayType::get(ctx, element).into();
+        if ty.deref(ctx).is::<ArrayType>() {
+            // `concat` copies the elements of an array argument.
+            self.array_of(ctx, value, element)
+        } else if present_type(ctx, ty).deref(ctx).is::<ArrayType>() {
+            // An absent array argument, such as a spread hole, is appended as one element.
+            let states = absence(ctx, element);
+            let absent = |null: bool| {
+                move |b: &mut Self, ctx: &mut Context| {
+                    let item = match states {
+                        Some(s) if null && s.admits_null() => {
+                            b.emit_value(NullOp::new(ctx, element), ctx)
+                        }
+                        Some(s) if !null && s.admits_undefined() => {
+                            b.emit_value(UndefinedOp::with_type(ctx, element), ctx)
+                        }
+                        // The element type excludes it, so `defined` throws `TypeError`.
+                        _ => {
+                            let array = b.defined(ctx, value)?;
+                            return b.fit(ctx, array, target);
+                        }
+                    };
+                    Ok(b.emit_value(ArrayNewOp::new(ctx, element, vec![item]), ctx))
+                }
+            };
+            self.match_optional(
+                ctx,
+                value,
+                target,
+                absent(false),
+                absent(true),
+                |b, ctx, array| b.fit(ctx, array, target),
+            )
+        } else {
+            let value = self.fit(ctx, value, element)?;
+            Ok(self.emit_value(ArrayNewOp::new(ctx, element, vec![value]), ctx))
         }
     }
 
@@ -167,9 +229,12 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.math_extremum(ctx, method_name == "max", Arguments::Spread(args));
         }
         ensure_unsupported!(
-            method_name == "push",
+            matches!(method_name, "push" | "concat"),
             "spread calls are supported for dense array push"
         );
+        if method_name == "concat" {
+            return self.concat_call_spread(ctx, object, args);
+        }
         let receiver = self.defined_operand(ctx, object)?;
         ensure_unsupported!(
             kind(ctx, receiver)? == Kind::Array,
@@ -263,6 +328,27 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
         }
         Ok(())
+    }
+
+    fn concat_call_spread(
+        &mut self,
+        ctx: &mut Context,
+        object: &'s Expr,
+        args: &'s [perry_hir::CallArg],
+    ) -> Result<Value> {
+        let receiver = self.defined_operand(ctx, object)?;
+        if receiver.get_type(ctx).deref(ctx).is::<StringType>() {
+            return self.concat_strings(ctx, receiver, Arguments::Spread(args));
+        }
+        let element = self.array_element(ctx, receiver)?;
+        let array = ArrayType::get(ctx, element).into();
+        let sources = self.emit_value(ArrayNewOp::new(ctx, array, vec![receiver]), ctx);
+        self.for_each_spread_arg(ctx, Arguments::Spread(args), element, |b, ctx, value| {
+            let segment = b.concat_segment(ctx, value, element)?;
+            b.emit(ArrayPushOp::new(ctx, sources, segment), ctx);
+            Ok(())
+        })?;
+        Ok(self.emit_value(ConcatSegmentsOp::new(ctx, sources), ctx))
     }
 
     pub(super) fn array_argument(

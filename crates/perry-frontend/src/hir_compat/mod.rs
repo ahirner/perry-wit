@@ -361,6 +361,7 @@ function walk<T>(items: T[]) {
                 local
                     .flags
                     .contains(crate::engine::types::LocalFlags::FOR_OF)
+                    && lowered.locations.is_entry_span(local.span)
             })
             .map(|local| lowered.locations.source_text(local.span).unwrap())
             .collect();

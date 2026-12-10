@@ -235,6 +235,14 @@ impl<'s> Locations<'s> {
         self.files.len() > 1
     }
 
+    /// Whether a span belongs to the entry file, which is the first file added.
+    #[cfg(test)]
+    pub(crate) fn is_entry_span(&self, span: Span) -> bool {
+        self.files
+            .first()
+            .is_some_and(|file| file.positions.contains(&span.lo.0))
+    }
+
     pub(crate) fn record_cross_file_call(
         &mut self,
         (callee, declaration): (&str, &str),

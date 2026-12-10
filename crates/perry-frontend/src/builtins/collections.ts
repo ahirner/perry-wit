@@ -36,8 +36,8 @@ export function mapForEach<F, S>(this: unknown, callback: F, self: S): void {
   const visit = callable(callback);
   const cursor = makeIterator(this, "entries", false);
   for (let step = cursor.next(); !step.done; step = cursor.next()) {
-    const [key, value] = step.value;
-    Reflect.apply(visit, self, [value, key, this]);
+    const kv = step.value;
+    Reflect.apply(visit, self, [kv[1], kv[0], this]);
   }
 }
 

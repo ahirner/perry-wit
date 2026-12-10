@@ -407,7 +407,7 @@ fn group_by_emits_one_key_search_per_input_item() {
 fn map_iteration_materializes_only_observable_pairs() -> perry_wit_diagnostics::Result<()> {
     use pliron::operation::Operation;
     for (body, pairs) in [
-        ("entries.forEach(observe);", 0),
+        ("entries.forEach(observe);", 4),
         (
             "for (const pair of entries) { observe(pair[1], pair[0]); }",
             1,
@@ -426,7 +426,8 @@ fn map_iteration_materializes_only_observable_pairs() -> perry_wit_diagnostics::
                 Operation::is_op::<perry_mir::AllocOp>(op, ctx)
                     && op.deref(ctx).get_num_operands() == 2
             });
-        // Both loops need a three-field cursor. Only the for-of body receives a pair.
+        // forEach allocates the shared entries box once; each iterator step materializes
+        // the entry pair plus the two protocol records. The for-of body allocates one pair.
         assert_eq!(allocations.count(), pairs, "{body}");
     }
     Ok(())
