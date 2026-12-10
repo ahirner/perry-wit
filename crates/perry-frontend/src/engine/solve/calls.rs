@@ -164,6 +164,20 @@ impl<'h, 'a> Solver<'h, 'a> {
         receiver: Ty,
         key: BuiltinKey,
     ) -> Result<Option<TemplateId>> {
+        if let TyKind::Union(span) = self.types.kind(receiver) {
+            let Some((&first, others)) = self.types.ty_slice(span).split_first() else {
+                return Ok(None);
+            };
+            let Some(target) = self.member_function(first, key)? else {
+                return Ok(None);
+            };
+            for &member in others {
+                if self.member_function(member, key)? != Some(target) {
+                    return Ok(None);
+                }
+            }
+            return Ok(Some(target));
+        }
         let homes = match self.types.kind(receiver) {
             TyKind::String | TyKind::Literal(_) => &[Home::StringPrototype],
             TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 | TyKind::Integer(_) => {
