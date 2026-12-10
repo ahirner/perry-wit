@@ -485,12 +485,14 @@ impl FunctionLowering<'_, '_> {
         let Some(base) = self.root_base else {
             return;
         };
-        let stale = self.root_frame.flush();
-        if !stale.is_empty() {
-            let null = self.i32_const(ctx, 0);
-            for slot in stale {
-                self.store(ctx, MemKind::I32, base, slot * 4, null);
-            }
+        let mut slots = self.root_frame.flush().into_iter().peekable();
+        while let Some(slot) = slots.next() {
+            let (kind, zero) = if slots.next_if_eq(&(slot + 1)).is_some() {
+                (MemKind::I64, self.i64_const(ctx, 0))
+            } else {
+                (MemKind::I32, self.i32_const(ctx, 0))
+            };
+            self.store(ctx, kind, base, slot * 4, zero);
         }
     }
 
