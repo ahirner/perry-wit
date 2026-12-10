@@ -1031,7 +1031,16 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn finish(self, init_inst: InstanceId) -> Solved {
         let mut live_helpers = BitSet::default();
-        let live_instances = self.live_instances(std::iter::empty(), |id| {
+        // Builtins installed on shared prototypes can be observed through a computed key.
+        let analyzed = if self.result_contracts.is_empty() {
+            BitSet::default()
+        } else {
+            self.analysis_instances()
+        };
+        let installed = self
+            .boxed_builtin_targets()
+            .filter(|id| analyzed.contains(id.index()));
+        let live_instances = self.live_instances(installed, |id| {
             live_helpers.insert(id.index());
         });
         let writes = self.write_effects(init_inst, &live_instances);

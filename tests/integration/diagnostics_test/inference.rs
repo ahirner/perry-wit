@@ -276,7 +276,7 @@ fn callback_contracts_keep_runtime_builtin_observations() {
             return invoke(read, 'hi') + ('filter' in JSON.parse('[]') ? 100 : 0);
         }
         export function wildcard(code:number):number {
-            const key = String.fromCharCode(code) + 'ilter';
+            const key = String.fromCodePoint(code) + 'ilter';
             return typeof JSON.parse('[]')[key] === 'function' ? 1 : 0;
         }"#;
     let mut program = crate::core_program::Program::new(source);

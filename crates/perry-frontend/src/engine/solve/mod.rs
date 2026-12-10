@@ -89,11 +89,6 @@ enum BuiltinRead {
     Exact,
 }
 
-#[derive(Clone, Default)]
-struct BuiltinReaders {
-    by_kind: [Vec<InstanceId>; BuiltinRead::Exact as usize + 1],
-}
-
 #[derive(Clone, Copy)]
 struct TypeScope {
     declaration: GenericOwner,
@@ -298,8 +293,9 @@ struct Solver<'h, 'a> {
     collapsed_closures: BitSet,
 
     dict_reads: BitSet,
-    builtin_readers: Vec<BuiltinReaders>,
-    /// For each static method, the first instance that makes its strongest observation.
+    /// For each built-in function, and for each static method template, the first instance that
+    /// reads its name from a dynamic value, with the most it observes.
+    builtin_readers: Vec<Option<(InstanceId, BuiltinRead)>>,
     static_readers: IdxVec<TemplateId, Option<(InstanceId, BuiltinRead)>>,
     class_insts: IdxVec<ClassInstId, ClassInst>,
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
@@ -418,7 +414,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             collapsed_closures: BitSet::default(),
 
             dict_reads: BitSet::default(),
-            builtin_readers: vec![BuiltinReaders::default(); index.builtins().count()],
+            builtin_readers: vec![None; index.builtins().count()],
             static_readers: index.views.filled(None),
             class_insts: IdxVec::default(),
             class_index: HashMap::with_capacity(16),
@@ -502,6 +498,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             )
     }
 
+    fn boxed_builtin_targets(&self) -> impl Iterator<Item = InstanceId> + '_ {
+        self.boxed.iter().filter_map(|arm| {
+            matches!(
+                self.index.view(arm.identity.template).kind,
+                TemplateKind::Builtin(..) | TemplateKind::BuiltinCall(..)
+            )
+            .then_some(arm.target)
+        })
+    }
+
     fn for_each_site_target(
         &self,
         entry: &SiteEntry,
@@ -512,14 +518,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             FunctionTarget::Direct(target) | FunctionTarget::Closure(target) => instance(target),
             FunctionTarget::Boxed(id) => {
                 helper(id);
-                for arm in self.boxed.iter().filter(|arm| {
-                    matches!(
-                        self.index.view(arm.identity.template).kind,
-                        TemplateKind::Builtin(..) | TemplateKind::BuiltinCall(..)
-                    )
-                }) {
-                    instance(arm.target);
-                }
+                self.boxed_builtin_targets().for_each(&mut instance);
             }
             FunctionTarget::Dispatcher(id) => {
                 helper(id);
@@ -616,13 +615,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let mut builtin_by_reader = self.instances.filled(Vec::new());
-        for (template, readers) in self.index.builtins().zip(&self.builtin_readers) {
-            if let Some(arm) = self.boxed_templates[template] {
-                for kind in [BuiltinRead::Exact, BuiltinRead::Wildcard] {
-                    for &reader in &readers.by_kind[kind as usize] {
-                        builtin_by_reader[reader].push(self.boxed[arm].target);
-                    }
-                }
+        for (template, reader) in self.index.builtins().zip(&self.builtin_readers) {
+            if let Some((reader, BuiltinRead::Exact)) = *reader
+                && let Some(arm) = self.boxed_templates[template]
+            {
+                builtin_by_reader[reader].push(self.boxed[arm].target);
             }
         }
         // A live constructor links its parent constructor as its prototype.

@@ -215,7 +215,9 @@ impl TypeTable {
                 }
             }),
             (TyKind::Array(wanted), TyKind::Array(element))
-            | (TyKind::Promise(wanted, _), TyKind::Promise(element, _)) => accepts(self, wanted, element),
+            | (TyKind::Promise(wanted, _), TyKind::Promise(element, _)) => {
+                accepts(self, wanted, element)
+            }
             (TyKind::Array(wanted), TyKind::Cell { loc, kind }) if kind.is_array() => {
                 context.is_some_and(|c| accepts(self, wanted, (c.storage)(loc)))
             }
