@@ -2,6 +2,22 @@
 use crate::node_oracle::assert_numbers;
 
 #[test]
+fn generator_callback_yields_through_its_declared_type() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+function* values(n: number): Generator<number, void, undefined> { yield n; yield n + 1; }
+function sum(input: number, make: (n: number) => Generator<number, void, undefined>) {
+    let total = 0;
+    for (const n of make(input)) total += n;
+    return total;
+}
+export function run(n: number) { return sum(n, x => values(x)); }
+"#,
+        &[("run", &[7.0], 15.0)],
+    )
+}
+
+#[test]
 fn typed_record_fields_constrain_empty_arrays_through_aliases() -> anyhow::Result<()> {
     assert_numbers(
         r#"

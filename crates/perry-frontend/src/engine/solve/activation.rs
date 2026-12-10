@@ -74,7 +74,9 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// follows the iterator protocol of `runtime.ts` once guest hooks are reachable.
     pub(super) fn iterated_element_of(&mut self, reader: InstanceId, ty: Ty) -> Result<Option<Ty>> {
         self.iterator_protocol(reader, ty)?;
-        Ok(builtins::iterated_element(self.ctx, self.types, ty))
+        Ok(builtins::iterated_element(
+            self.ctx, self.decls, self.types, ty,
+        ))
     }
 
     /// Records that a property read or write touches function `name` or `length` metadata.

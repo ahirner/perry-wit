@@ -367,8 +367,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     MapStorage(_) => {
                         let storage = self.resolve_cell_read(s.inst, arg_tys[0]);
-                        let row = builtins::iterated_element(self.ctx, self.types, storage)
-                            .unwrap_or(Ty::BOTTOM);
+                        let row =
+                            builtins::iterated_element(self.ctx, self.decls, self.types, storage)
+                                .unwrap_or(Ty::BOTTOM);
                         // A classifier that never returns needs a concrete representation for the empty Map.
                         let row = if row == Ty::NEVER {
                             let values = self.types.array(Ty::DYNAMIC);

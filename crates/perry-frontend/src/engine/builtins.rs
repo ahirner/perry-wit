@@ -18,7 +18,25 @@ pub(crate) const URL_STRING_FIELDS: &[&str] = &[
 
 pub(crate) const SETTLED: &str = "PromiseSettledResult";
 
-pub(crate) fn iterated_element(ctx: &Context, types: &mut TypeTable, ty: Ty) -> Option<Ty> {
+pub(crate) fn generator_element(
+    ctx: &Context,
+    decls: &Declarations<'_>,
+    types: &TypeTable,
+    ty: Ty,
+) -> Option<Ty> {
+    let TyKind::Generic { base, args } = types.kind(ty) else {
+        return None;
+    };
+    (base.get(ctx) == "Generator" && decls.unshadowed(base))
+        .then(|| types.ty_slice(args).first().copied().unwrap_or(Ty::DYNAMIC))
+}
+
+pub(crate) fn iterated_element(
+    ctx: &Context,
+    decls: &Declarations<'_>,
+    types: &mut TypeTable,
+    ty: Ty,
+) -> Option<Ty> {
     let (ty, _) = types.strip_nullish(ty);
     match types.kind(ty) {
         TyKind::Dynamic => Some(Ty::DYNAMIC),
@@ -28,7 +46,7 @@ pub(crate) fn iterated_element(ctx: &Context, types: &mut TypeTable, ty: Ty) -> 
         TyKind::Union(span) => {
             let mut elems = Vec::new();
             for m in types.ty_slice(span).to_vec() {
-                elems.push(iterated_element(ctx, types, m)?);
+                elems.push(iterated_element(ctx, decls, types, m)?);
             }
             (!elems.is_empty()).then(|| types.union(&elems))
         }
@@ -37,6 +55,9 @@ pub(crate) fn iterated_element(ctx: &Context, types: &mut TypeTable, ty: Ty) -> 
         TyKind::Generic { base, args } => {
             let name = base.get(ctx);
             let arguments = types.ty_slice(args);
+            if let Some(yielded) = generator_element(ctx, decls, types, ty) {
+                return Some(yielded);
+            }
             if matches!(name.as_str(), "Array" | "ReadonlyArray") {
                 return match arguments {
                     &[element] => Some(element),
@@ -575,8 +596,10 @@ pub(crate) fn index_type(
                 types.union(&items)
             })
         }
-        TyKind::Generic { .. } => iterated_element(ctx, types, stripped)
-            .or_else(|| dict_value_ty(ctx, decls, types, stripped)),
+        TyKind::Generic { .. } if generator_element(ctx, decls, types, stripped).is_none() => {
+            iterated_element(ctx, decls, types, stripped)
+                .or_else(|| dict_value_ty(ctx, decls, types, stripped))
+        }
         _ => None,
     }
 }

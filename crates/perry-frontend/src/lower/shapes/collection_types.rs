@@ -99,6 +99,7 @@ impl Shapes<'_, Preparing<'_>> {
             }));
         }
         Ok(Some(match (name, arguments) {
+            ("Generator", _) => perry_mir::JsonType::get(ctx).into(),
             ("ReadableStream", &[arg]) if matches!(self.types.source.kind(arg), TyKind::Named(id) if id.get(ctx) == "Uint8Array") => {
                 perry_mir::ReadableType::get(ctx).into()
             }

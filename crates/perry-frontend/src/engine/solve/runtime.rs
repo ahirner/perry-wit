@@ -194,10 +194,13 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn iterator_protocol(&mut self, caller: InstanceId, source: Ty) -> Result<()> {
-        if self.runs_natively(caller) || !matches!(source, Ty::DYNAMIC | Ty::OPEN) {
+        let generator =
+            builtins::generator_element(self.ctx, self.decls, self.types, source).is_some();
+        if self.runs_natively(caller) || !generator && !matches!(source, Ty::DYNAMIC | Ty::OPEN) {
             return Ok(());
         }
-        if self.dynamic_source(caller, DynamicSource::CallableProperty)
+        if generator
+            || self.dynamic_source(caller, DynamicSource::CallableProperty)
             || self.dynamic_source(caller, DynamicSource::IteratorMutation)
         {
             for function in [
