@@ -1,7 +1,7 @@
 //! Optional, scalar, and discriminated union layouts shared by declarations and solver types.
 use super::*;
 use crate::engine::types::{LocId, Ty, TyKind, VariantCase};
-use crate::shapes::generics::Resolver;
+use crate::shapes::generics::{Resolver, UnionFamily};
 
 impl Shapes<'_, Preparing<'_>> {
     fn runtime_properties(&self, props: PropertiesId) -> impl Iterator<Item = (&str, Ty)> {
@@ -62,31 +62,12 @@ impl Shapes<'_, Preparing<'_>> {
         }) {
             return Ok(perry_mir::JsonType::get(ctx).into());
         }
-        let scalar = members.iter().any(|&member| {
-            matches!(
-                types.kind(member),
-                TyKind::Number | TyKind::BigInt | TyKind::String | TyKind::Boolean
-            ) || types
-                .integer_domain(ctx, self.decls, member)
-                .is_some_and(|domain| domain.deref(ctx).width() <= 32)
-        });
-        let mut resolver = Resolver::new(ctx, self.decls, self.types.source);
-        let mut has_array = false;
-        let mut has_object = false;
-        for &member in members {
-            let layout = resolver.structure(member).unwrap_or(member);
-            match resolver.types.kind(layout) {
-                TyKind::Array(_) | TyKind::Tuple(_) => has_array = true,
-                TyKind::Cell { kind, .. } if kind.is_array() => has_array = true,
-                TyKind::Object { .. } => has_object = true,
-                _ => {}
-            }
-        }
-        if has_array && (scalar || has_object) {
+        let family = Resolver::new(ctx, self.decls, self.types.source).union_family(members);
+        if family == UnionFamily::Boxed {
             return Ok(perry_mir::JsonType::get(ctx).into());
         }
         let types = &self.types.source;
-        if scalar {
+        if family == UnionFamily::Scalar {
             let mut cases = Vec::with_capacity(members.len());
             for member in members {
                 let ty = self.project_view(ctx, *member, visiting, false)?;

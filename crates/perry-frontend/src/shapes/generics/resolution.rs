@@ -3,6 +3,13 @@ use super::*;
 use crate::engine::types::{ObjectProp, PropertiesId};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum UnionFamily {
+    Aggregate,
+    Scalar,
+    Boxed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Query {
     Union,
     Keys,
@@ -232,6 +239,38 @@ impl<'a, 'h> Resolver<'a, 'h> {
 
     pub(crate) fn structure(&mut self, ty: Ty) -> Option<Ty> {
         Some(self.resolve(ty, Query::Record, 0)?.0)
+    }
+
+    pub(crate) fn union_family(&mut self, members: &[Ty]) -> UnionFamily {
+        let mut scalar = false;
+        let mut array = false;
+        let mut record = false;
+        let mut dictionary = false;
+        for &member in members {
+            let layout = self.structure(member).unwrap_or(member);
+            match self.types.kind(layout) {
+                TyKind::Array(_) | TyKind::Tuple(_) => array = true,
+                TyKind::Cell { kind, .. } if kind.is_array() => array = true,
+                TyKind::Object { index, .. } => {
+                    record = true;
+                    dictionary |= index.is_some();
+                }
+                TyKind::Number | TyKind::BigInt | TyKind::String | TyKind::Boolean => scalar = true,
+                _ => {
+                    scalar |= self
+                        .types
+                        .integer_domain(self.ctx, self.decls, member)
+                        .is_some_and(|domain| domain.deref(self.ctx).width() <= 32)
+                }
+            }
+        }
+        if array && (scalar || record) || scalar && dictionary {
+            UnionFamily::Boxed
+        } else if scalar {
+            UnionFamily::Scalar
+        } else {
+            UnionFamily::Aggregate
+        }
     }
 
     pub(crate) fn record(&mut self, ty: Ty, depth: usize) -> Option<PropertiesId> {

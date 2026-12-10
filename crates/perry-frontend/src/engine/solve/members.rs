@@ -257,7 +257,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(())
     }
 
-    pub(super) fn boxed_members(&self, ty: Ty) -> bool {
+    pub(super) fn boxed_members(&mut self, ty: Ty) -> bool {
+        use crate::shapes::generics::{Resolver, UnionFamily};
+        let ty = if matches!(self.types.kind(ty), TyKind::Named(_)) {
+            Resolver::new(self.ctx, self.decls, self.types)
+                .structure(ty)
+                .unwrap_or(ty)
+        } else {
+            ty
+        };
         match self.types.kind(ty) {
             TyKind::Dynamic | TyKind::Symbol | TyKind::ClassConstructor(_) => true,
             TyKind::Generic { .. }
@@ -267,15 +275,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             TyKind::ClassInst(id) => self.class_insts[id].prototype.is_some(),
             TyKind::Union(span) => {
-                let members = self.types.ty_slice(span);
-                members.iter().any(|&m| self.boxed_members(m))
-                    || members.iter().any(|&m| self.type_may_be_array(m))
-                        && members.iter().any(|&m| {
-                            matches!(
-                                self.types.widened(m),
-                                Ty::STRING | Ty::NUMBER | Ty::INT32 | Ty::BIGINT | Ty::BOOLEAN
-                            )
-                        })
+                let members = self.types.ty_slice(span).to_vec();
+                Resolver::new(self.ctx, self.decls, self.types).union_family(&members)
+                    == UnionFamily::Boxed
+                    || members.iter().any(|&m| self.boxed_members(m))
                     || members.iter().all(|&m| {
                         self.types.instance_test(self.ctx, m, "Array") == Some(true)
                             || self.types.kind(m).nominal().is_some_and(|(name, _)| {
@@ -437,7 +440,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 TyKind::ClassInst(_) | TyKind::ClassConstructor(_)
             )
         });
-        if receiver == Ty::DYNAMIC || self.boxed_members(receiver) || is_class {
+        let boxed = self.boxed_members(receiver);
+        if boxed || is_class {
             if self.is_index(idx_ty) {
                 self.record_numeric_class_reads(s.inst, BuiltinRead::Exact);
             } else {
@@ -451,7 +455,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
         }
-        if self.boxed_members(receiver)
+        if boxed
             || receiver == Ty::OPEN && self.dict_cell(obj_def)
             || self.empty_record(receiver)
             || is_class
@@ -479,13 +483,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.make_dynamic(obj_def);
             return Ok(Ty::DYNAMIC);
         }
-        let result = indexed.unwrap_or_else(|| {
-            if self.boxed_members(receiver) {
-                Ty::DYNAMIC
-            } else {
-                Ty::OPEN
-            }
-        });
+        let result = indexed.unwrap_or(if boxed { Ty::DYNAMIC } else { Ty::OPEN });
         let result = match position {
             Some(_) => result,
             None => self.element_read(s.inst, receiver, result),
