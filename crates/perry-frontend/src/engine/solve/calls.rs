@@ -171,7 +171,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let Some((arg_tys, _)) = self.reachable_call_inputs(s, call, None)? else {
                     return Ok(Ty::NEVER);
                 };
-                let template = self.runtime_template(function)?;
+                let template = self.index.runtime_template(function)?;
                 return self.member_call(s.inst, call.site, template, None, arg_tys);
             }
             crate::source::Callee::Static { method, .. } => {
@@ -636,7 +636,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             })
             | TemplateKind::BuiltinCall(Builtin {
                 call: Some(name), ..
-            }) => (self.runtime_template(name)?, Invocation::Builtin),
+            }) => (self.index.runtime_template(name)?, Invocation::Builtin),
             _ => (identity.template, Invocation::Boxed),
         };
         let function = self.index.view(template);

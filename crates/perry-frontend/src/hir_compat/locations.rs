@@ -327,7 +327,7 @@ impl<'s> Locations<'s> {
         function: &pliron::builtin::ops::FuncOp,
         name: &str,
     ) {
-        if crate::modules::in_runtime(self.template_name(name))
+        if crate::modules::runtime_member(self.template_name(name)).is_some()
             && let Some(origin) = self.origins.get(name)
             && let CallSite::Instantiation { offset, .. } = origin.site
             && let Some(span) = self.member_span(offset)

@@ -67,7 +67,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     list != Ty::VOID || self.operand_may_call(s.inst, value, value_ty, true);
                 let boxed = self.reflective_argument(value_ty, hooks);
                 let args = [boxed, list, self.types.boolean_literal(hooks)];
-                let template = self.runtime_template("stringify")?;
+                let template = self.index.runtime_template("stringify")?;
                 let target =
                     self.request_instance(InstanceReq::new(template, &args, Some(s.inst)))?;
                 self.record_site(s.inst, expr, SiteResolution::RuntimeCall { target, hooks });

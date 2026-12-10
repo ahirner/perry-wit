@@ -107,14 +107,14 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn demand_runtime(&mut self, caller: InstanceId, function: Runtime) -> Result<()> {
-        self.record_runtime_call(caller, function, &[], None)
+        self.record_runtime_call(caller, function, [], None)
     }
 
-    pub(super) fn record_runtime_call(
+    fn record_runtime_call(
         &mut self,
         caller: InstanceId,
         function: Runtime,
-        operands: &[Ty],
+        operands: impl IntoIterator<Item = Ty>,
         hooks: Option<bool>,
     ) -> Result<()> {
         if self.runs_natively(caller) {
@@ -131,7 +131,7 @@ impl<'h> Solver<'h, '_> {
 
     pub(super) fn request_init_runtime(&mut self, function: Runtime) -> Result<()> {
         if !self.init_calls.contains_key(&function) {
-            let target = self.runtime_instance(function, None, &[], None)?;
+            let target = self.runtime_instance(function, None, [], None)?;
             self.init_calls.insert(function, target);
         }
         Ok(())
@@ -141,17 +141,17 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         function: Runtime,
         caller: Option<InstanceId>,
-        operands: &[Ty],
+        operands: impl IntoIterator<Item = Ty>,
         hooks: Option<bool>,
     ) -> Result<InstanceId> {
-        let template = self.runtime_template(function.name())?;
+        let template = self.index.runtime_template(function.name())?;
         let mut args = self.declared_arguments(template)?;
         for ty in &mut args {
             if *ty == Ty::OPEN {
                 *ty = Ty::DYNAMIC;
             }
         }
-        for (parameter, &operand) in args.iter_mut().zip(operands) {
+        for (parameter, operand) in args.iter_mut().zip(operands) {
             *parameter = self.reflective_argument(operand, hooks.unwrap_or(false));
         }
         if let Some(hooks) = hooks {
@@ -161,15 +161,6 @@ impl<'h> Solver<'h, '_> {
             *flag = self.types.boolean_literal(hooks);
         }
         self.request_instance(InstanceReq::new(template, &args, caller))
-    }
-
-    /// The template of the `runtime.ts` function `name`.
-    pub(super) fn runtime_template(&self, name: &str) -> Result<TemplateId> {
-        let binding = crate::modules::runtime_function(name);
-        (self.index.views.iter_enumerated())
-            .find(|(_, view)| view.kind == TemplateKind::Function && view.name == binding)
-            .map(|(id, _)| id)
-            .ok_or_else(|| Diagnostic::internal(format!("runtime.ts has no {name}")))
     }
 
     pub(super) fn reflective_call(
@@ -188,13 +179,15 @@ impl<'h> Solver<'h, '_> {
                 .any(|&(expr, ty)| self.operand_may_call(caller, expr, ty, date)),
             None => self.reflective_sources(caller, date),
         };
-        let mut operands = operands.unwrap_or_default();
-        if matches!(function, Runtime::ToPrimitive | Runtime::Assign) {
-            // Conversion supplies its hint and assignment packs its sources.
-            operands = operands.get(..1).unwrap_or_default();
-        }
-        let types: Vec<_> = operands.iter().map(|&(_, ty)| ty).collect();
-        self.record_runtime_call(caller, function, &types, Some(hooks))
+        let operands = operands.unwrap_or_default();
+        // Conversion supplies its hint and assignment packs its sources.
+        let count = if matches!(function, Runtime::ToPrimitive | Runtime::Assign) {
+            1
+        } else {
+            operands.len()
+        };
+        let types = operands.iter().take(count).map(|&(_, ty)| ty);
+        self.record_runtime_call(caller, function, types, Some(hooks))
     }
 
     pub(super) fn iterator_protocol(&mut self, caller: InstanceId, source: Ty) -> Result<()> {

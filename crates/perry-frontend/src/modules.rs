@@ -141,27 +141,10 @@ const RUNTIME: (&str, &str) = (
     ),
 );
 
-/// The name of the runtime module's function `name` in the flattened program.
-pub(crate) fn runtime_function(name: &str) -> String {
-    crate::source::module_binding_name(0, name)
-}
-
-/// The intrinsic that the runtime module declares as the ambient function `name`, which
-/// takes the intrinsic's name: `runtime.ts` calls perry-std through it.
-pub(crate) fn runtime_intrinsic(name: &str) -> Option<perry_mir::Intrinsic> {
-    perry_mir::Intrinsic::named(runtime_native(name)?)
-}
-
-/// The name of the ambient function of the runtime module that the flattened `name` names.
-pub(crate) fn runtime_native(name: &str) -> Option<&str> {
+/// The source name of a binding in the flattened runtime module.
+pub(crate) fn runtime_member(name: &str) -> Option<&str> {
     name.strip_prefix(crate::source::MODULE_PREFIX)?
         .strip_prefix("0_")
-}
-
-/// Whether the flattened `name` names a function of the runtime module.
-pub(crate) fn in_runtime(name: &str) -> bool {
-    name.strip_prefix(crate::source::MODULE_PREFIX)
-        .is_some_and(|rest| rest.starts_with("0_"))
 }
 
 /// The `node:` specifier of a built-in module, imported with or without the scheme.

@@ -281,6 +281,7 @@ pub(crate) struct ModuleIndex<'h> {
     pub(super) expressions: super::plans::Expressions<'h>,
     pub(crate) views: IdxVec<TemplateId, TemplateView<'h>>,
     builtin_templates_end: usize,
+    runtime_functions: HashMap<&'h str, TemplateId>,
     pub(super) functions: Vec<Option<TemplateId>>,
     layouts: IdxVec<TemplateId, TemplateLayout>,
     pub(super) events: Vec<((TemplateId, ExprIdx), &'h Expr)>,
@@ -299,6 +300,12 @@ mod build;
 mod scan;
 
 impl<'h> ModuleIndex<'h> {
+    pub(super) fn runtime_template(&self, name: &str) -> perry_wit_diagnostics::Result<TemplateId> {
+        self.runtime_functions.get(name).copied().ok_or_else(|| {
+            perry_wit_diagnostics::Diagnostic::internal(format!("runtime.ts has no {name}"))
+        })
+    }
+
     pub(super) fn builtins(&self) -> impl Iterator<Item = TemplateId> + use<'h> {
         self.views
             .ids()
@@ -356,7 +363,7 @@ impl<'h> ModuleIndex<'h> {
         while let Some(owner) = self.closure_owner(outer) {
             outer = owner;
         }
-        crate::modules::in_runtime(&self.views[outer].name)
+        crate::modules::runtime_member(&self.views[outer].name).is_some()
     }
     pub(super) fn parameter_use(&self, template: TemplateId, param: &Param) -> ParameterUse {
         let view = self.view(template);

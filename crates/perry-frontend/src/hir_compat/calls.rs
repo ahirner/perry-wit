@@ -239,44 +239,27 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
     let Expr::ExternFuncRef { name, .. } = callee else {
         return None;
     };
-    if let (Some("mapWithStorage"), [rows]) = (crate::modules::runtime_native(name), args) {
-        return Some(RuntimeCall::MapStorage(rows));
-    }
-    if let (Some("makeIterator"), [source, Expr::String(method), Expr::Bool(array)]) =
-        (crate::modules::runtime_native(name), args)
-    {
-        return Some(RuntimeCall::Iterator(
-            source,
-            crate::collections::IteratorMethod::named(method)?,
-            *array,
-        ));
-    }
-    if let [first, rest @ ..] = args {
-        match crate::modules::runtime_native(name) {
-            Some("appendArraySlot") if let [value] = rest => {
-                return Some(RuntimeCall::AppendArraySlot(first, value));
+    if let Some(member) = crate::modules::runtime_member(name) {
+        return Some(match (member, args) {
+            ("mapWithStorage", [rows]) => RuntimeCall::MapStorage(rows),
+            ("makeIterator", [source, Expr::String(method), Expr::Bool(array)]) => {
+                RuntimeCall::Iterator(
+                    source,
+                    crate::collections::IteratorMethod::named(method)?,
+                    *array,
+                )
             }
-            Some("matchingArrayLayouts") => return Some(RuntimeCall::MatchingArrays),
-            Some("copyArraySlots") => return Some(RuntimeCall::CopyArraySlots(first, rest)),
-            _ => {}
-        }
+            ("appendArraySlot", [array, value]) => RuntimeCall::AppendArraySlot(array, value),
+            ("matchingArrayLayouts", [_, ..]) => RuntimeCall::MatchingArrays,
+            ("copyArraySlots", [first, rest @ ..]) => RuntimeCall::CopyArraySlots(first, rest),
+            ("captureFree", [_]) => RuntimeCall::CaptureFree,
+            ("representedAs", [_]) => RuntimeCall::RepresentedAs,
+            ("instanceOf", [_, Expr::String(class)]) => RuntimeCall::Is(class),
+            _ => RuntimeCall::Intrinsic(perry_mir::Intrinsic::named(member)?, args),
+        });
     }
     if let Some(op) = LiteralOp::of(name) {
         return Some(RuntimeCall::Literal(op, args));
-    }
-    if let Some(op) = crate::modules::runtime_intrinsic(name) {
-        return Some(RuntimeCall::Intrinsic(op, args));
-    }
-    if crate::modules::runtime_native(name) == Some("captureFree") && args.len() == 1 {
-        return Some(RuntimeCall::CaptureFree);
-    }
-    if crate::modules::runtime_native(name) == Some("representedAs") && args.len() == 1 {
-        return Some(RuntimeCall::RepresentedAs);
-    }
-    if let (Some("instanceOf"), [_, Expr::String(class)]) =
-        (crate::modules::runtime_native(name), args)
-    {
-        return Some(RuntimeCall::Is(class));
     }
     Some(match (name.as_str(), args) {
         ("js_iterator_delegate_kind", [iter, kind]) => {

@@ -71,6 +71,9 @@ impl<'h> ModuleIndex<'h> {
                 f,
                 locations.has_explicit_return(&f.name),
             );
+            if let Some(name) = crate::modules::runtime_member(&f.name) {
+                idx.runtime_functions.entry(name).or_insert(tid);
+            }
             let stripped = hir_compat::strip_module_prefix(&f.name);
             let js_name = if !locations.has_authored_function(&f.name)
                 && let Some(rest) = stripped.strip_prefix("__obj_method_")

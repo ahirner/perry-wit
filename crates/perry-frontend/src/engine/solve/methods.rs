@@ -41,7 +41,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .map_or(&[][..], |(name, _)| Home::prototype(name.get(self.ctx))),
         };
         (crate::engine::boundary::script_member(homes, key))
-            .map(|function| self.runtime_template(function))
+            .map(|function| self.index.runtime_template(function))
             .transpose()
     }
 

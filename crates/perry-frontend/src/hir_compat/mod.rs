@@ -317,7 +317,9 @@ function builtin() { return new Set<string>(); }
         let loaded = modules::load(source, "shadow.ts", &modules, &HashMap::new()).unwrap();
         let (lowered, _) = lower(loaded, "shadow.ts", None).unwrap();
         let functions = lowered.bodies.functions.iter();
-        for function in functions.filter(|function| !modules::in_runtime(&function.name)) {
+        for function in
+            functions.filter(|function| !modules::runtime_member(&function.name).is_some())
+        {
             let Stmt::Return(Some(expr), _) = &function.body[0] else {
                 panic!("expected constructor return");
             };
