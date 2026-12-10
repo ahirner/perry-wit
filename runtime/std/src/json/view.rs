@@ -548,6 +548,18 @@ pub(crate) extern "C" fn std_collection_slot(value: Json, index: f64) -> Json {
     }
 }
 
+/// Write an internal collection slot using its compiled storage representation.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_set_collection_slot(receiver: Json, index: f64, value: Json) {
+    if let Some(schema) = native_schema(receiver, &[d::JSON_MAP, d::JSON_SET])
+        && (index as u32) < unsafe { word(schema, 4) }
+        && store_field(receiver, index as u32, value)
+    {
+        return;
+    }
+    perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid collection storage slot");
+}
+
 /// Next live entry of a boxed `Map` or `Set` at or after insertion sequence `from`.
 pub(super) fn collection_next(
     value: Json,

@@ -437,19 +437,4 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.array_length(ctx, arr))
     }
 
-    /// Empty a collection box and invalidate its cursors' cached positions.
-    pub(crate) fn collection_clear(&mut self, ctx: &mut Context, coll: Value) -> Result<Value> {
-        let (_, box_val) = self.collection_storage(ctx, coll)?.ok_or_else(|| {
-            Diagnostic::new(codes::TYPE_MISMATCH, "clear() requires a Map or Set")
-        })?;
-        let entries = self.storage_field(ctx, box_val, Field::BoxEntries)?;
-        let zero = self.number(ctx, 0.0);
-        let u32_ty = IntegerType::get(ctx, 32, Signedness::Signless).into();
-        let zero_u32 = self.emit_value(NumericCastOp::new(ctx, zero, u32_ty), ctx);
-        self.emit(ArrayTruncateOp::new(ctx, entries, zero_u32), ctx);
-        self.set_storage_field(ctx, box_val, Field::BoxLength, zero);
-        self.update_counter(ctx, box_val, Field::BoxEpoch, BinaryKind::Add)?;
-        let ty = void_type(ctx);
-        Ok(self.emit_value(UndefinedOp::with_type(ctx, ty), ctx))
-    }
 }

@@ -188,6 +188,12 @@ console.log("set-relations", new Set(["a", "b"]).isSubsetOf(sA), sB.isSubsetOf(s
   console.log("collection-cursors", first, cursor.next().value, cursor.next().done,
     box.owner.keys().next().value, box.set.entries().next().value.join(","),
     box.owner.entries === box.owner[Symbol.iterator], box.set.keys === box.set.values);
+  const active = owner.keys();
+  active.next();
+  box.owner.clear();
+  owner.set(4, "four");
+  box.set.clear();
+  console.log("clear-collection", active.next().value, box.owner.size, owner.get(4), box.set.size);
 }
 const grouped = Map.groupBy(items, (entry) => (entry.score >= 20 ? "high" : "low"));
 console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length);

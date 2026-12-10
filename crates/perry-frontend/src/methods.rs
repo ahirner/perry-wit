@@ -221,9 +221,6 @@ impl<'s> Call<'s> {
                 Expr::UrlSearchParamsAppend { params, name, value } => {
                     (params, Self::SearchParamsAppend(name, value))
                 }
-
-                Expr::MapClear(source) => (source, Self::MapClear()),
-                Expr::SetClear(source) => (source, Self::SetClear()),
                 Expr::MapSet { map, key, value } => (map, Self::MapSet(key, value)),
                 _ => return None,
             }

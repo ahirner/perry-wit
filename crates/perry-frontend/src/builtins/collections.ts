@@ -128,6 +128,23 @@ export function setSize(this: unknown): number {
   return +collection_slot(this, 1);
 }
 
+declare function set_collection_slot(receiver: unknown, index: number, value: unknown): void;
+
+function clearCollection<C>(collection: C): void {
+  const entries = collection_slot(collection, 0);
+  entries.length = 0;
+  set_collection_slot(collection, 1, 0);
+  set_collection_slot(collection, 3, +collection_slot(collection, 3) + 1);
+}
+export function mapClear(this: unknown): void {
+  if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.clear"); }
+  clearCollection(this);
+}
+export function setClear(this: unknown): void {
+  if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.clear"); }
+  clearCollection(this);
+}
+
 function setRecord<O>(other: O, method: string) {
   if (!isObject(other)) { throw new TypeError("Set.prototype." + method + " argument must be an object"); }
   const number = toNumber(other.size);

@@ -26,12 +26,10 @@ macro_rules! method_catalog {
             Receiver::Collection($crate::source::CollectionKind::Map), "Map" {
                 MapSet "set" -> Receiver Upstream Method [key, value] => value(map_set(key, value)), "requires key and value arguments";
                 MapDelete "delete" -> [Bool] Upstream Method [key] => keyed(Map, key, kv_delete), "requires one key argument";
-                MapClear "clear" -> [] Upstream Method [] => value(collection_clear()), "takes no arguments";
             }
             Receiver::Collection($crate::source::CollectionKind::Set), "Set" {
                 SetAdd "add" -> Receiver Upstream Method [value] => keyed(Set, value, set_add), "requires one value argument";
                 SetDelete "delete" -> [Bool] Upstream Method [value] => keyed(Set, value, kv_delete), "requires one value argument";
-                SetClear "clear" -> [] Upstream Method [] => value(collection_clear()), "takes no arguments";
             }
             Receiver::Value(Kind::Bytes), "Bytes" {
                 BytesCryptoFillRandom "$$cryptoFillRandom" -> Receiver Upstream Method [args:rest] => intrinsic(BytesFillRandom, args, [], Value), "accepts method arguments";
