@@ -22,6 +22,8 @@ for (const x of [0, 1, -0.5, 2.5, -2.5, 7, NaN]) {
   console.log("bytes", joined, bytes[9] === undefined, sub.byteLength, copy.join("-"), `${copy}`, copy + "");
 }
 const textBytes: any = JSON.parse("[]");
+console.log("transcendentals", Math.exp(0), Math.log1p(0), Math.cbrt(-8),
+  Math.atan2(-0, -1), Math.pow(2, -3), Math.pow(-1, Infinity));
 textBytes.push(new Uint8Array([0, 9, 10, 99, 100, 255]));
 console.log("bytes-text", `${textBytes[0]}`, textBytes[0].join(undefined), textBytes[0].join(null),
   Array.prototype.toString.call(textBytes[0]), Uint8Array.prototype.toString === Array.prototype.toString);

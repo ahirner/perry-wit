@@ -666,7 +666,7 @@ arithmetic! {
     std_json_mul, std_json_mul_numeric, |a, b| a * b, integers::std_bigint_mul, false;
     std_json_div, std_json_div_numeric, |a, b| a / b, integers::std_bigint_div, false;
     std_json_rem, std_json_rem_numeric, |a, b| a % b, integers::std_bigint_rem, false;
-    std_json_pow, std_json_pow_numeric, crate::math::pow, integers::std_bigint_pow, false;
+    std_json_pow, std_json_pow_numeric, |base, exponent| crate::math::pow(base, exponent), integers::std_bigint_pow, false;
 }
 
 #[unsafe(no_mangle)]

@@ -1,16 +1,47 @@
-//! The `Math` functions that V8 computes without a platform library, reproduced bit for bit:
-//! `hypot` as V8 sums, the roundings to narrower formats and `clz32`. V8 takes the other
-//! transcendental functions from fdlibm and glibc, which `libm` does not match.
+//! ECMAScript Math operations over binary64 numbers.
 use perry_rt_sys::layout::array;
 
 /// `base ** exponent` of two numbers: IEEE pow, except that a NaN exponent, or an infinite one
 /// on a base of magnitude 1, gives NaN.
-pub(crate) fn pow(base: f64, exponent: f64) -> f64 {
+#[unsafe(export_name = "std_math_pow")]
+pub(crate) extern "C" fn pow(base: f64, exponent: f64) -> f64 {
     if exponent.is_nan() || base.abs() == 1.0 && exponent.is_infinite() {
         f64::NAN
     } else {
         libm::pow(base, exponent)
     }
+}
+
+macro_rules! math_exports {
+    ($($name:ident($($arg:ident),+)),+ $(,)?) => {$(
+        #[unsafe(export_name = concat!("std_math_", stringify!($name)))]
+        pub(crate) extern "C" fn $name($($arg: f64),+) -> f64 {
+            libm::$name($($arg),+)
+        }
+    )+};
+}
+
+math_exports! {
+    exp(x),
+    expm1(x),
+    log(x),
+    log1p(x),
+    log2(x),
+    log10(x),
+    cbrt(x),
+    sin(x),
+    cos(x),
+    tan(x),
+    asin(x),
+    acos(x),
+    atan(x),
+    sinh(x),
+    cosh(x),
+    tanh(x),
+    asinh(x),
+    acosh(x),
+    atanh(x),
+    atan2(y, x),
 }
 
 /// `Math.hypot` of the numbers in `values`, which V8 scales by the largest magnitude and sums
