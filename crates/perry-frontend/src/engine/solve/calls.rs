@@ -989,7 +989,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let required = cb_view
                     .params
                     .iter()
-                    .filter(|p| p.default.is_none() && !p.is_rest)
+                    .filter(|p| p.default.is_none() && !p.is_rest && Some(p.id) != cb_view.argc)
                     .count();
                 if (!cb_view.is_async && expected.is_async)
                     || cb_view.is_generator != expected.is_generator
@@ -997,21 +997,37 @@ impl<'h, 'a> Solver<'h, 'a> {
                 {
                     return Err(mismatch());
                 }
-                let mut expected_param_tys = Vec::with_capacity(expected.params.len());
-                for (cb_p, (_, exp_p, _)) in cb_view.params.iter().zip(&expected.params) {
-                    let (exp_ty, cb_ty) = (
-                        self.types.intern_hir(self.ctx, exp_p, true),
-                        self.types.intern_hir(self.ctx, &cb_p.ty, true),
-                    );
-                    if !self.types.is_open(cb_ty) && !self.types.accepts(cb_ty, exp_ty) {
+                let expected_inputs = expected
+                    .params
+                    .iter()
+                    .map(|(_, ty, _)| self.types.intern_hir(self.ctx, ty, true))
+                    .collect::<Vec<_>>();
+                let mut inputs = expected_inputs.iter().copied();
+                for cb_p in cb_view.params.iter().filter(|p| Some(p.id) != cb_view.argc) {
+                    let declared = self.types.intern_hir(self.ctx, &cb_p.ty, true);
+                    if cb_p.is_rest {
+                        for value in inputs.by_ref() {
+                            let array = self.types.array(value);
+                            if !self.types.is_open(declared) && !self.types.accepts(declared, array)
+                            {
+                                return Err(mismatch());
+                            }
+                        }
+                    } else if let Some(value) = inputs.next()
+                        && !self.types.is_open(declared)
+                        && !self.types.accepts(declared, value)
+                    {
                         return Err(mismatch());
                     }
-                    expected_param_tys.push(exp_ty);
                 }
                 let bound_cb = self.request_instance(
-                    InstanceReq::new(ident.template, &expected_param_tys, Some(caller))
-                        .owner(ident.capture_owner)
-                        .at(byte_offset),
+                    InstanceReq::new(
+                        ident.template,
+                        cb_view.accepted_inputs(&expected_inputs),
+                        Some(caller),
+                    )
+                    .owner(ident.capture_owner)
+                    .at(byte_offset),
                 )?;
                 let exp_ret = self.types.intern_hir(self.ctx, &expected.return_type, true);
                 if exp_ret != Ty::VOID {
