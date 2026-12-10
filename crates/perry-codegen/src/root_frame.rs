@@ -4,7 +4,7 @@
 //! definitions of the values live there, so a new value takes the lowest slot no live value
 //! holds. A reference is stored where it is defined. Its slot turns stale where the reference
 //! dies: after its last use in a block, or on an edge into a block where it is not live. A stale
-//! slot is zeroed at the next safe point of its block, or before the block's terminator, unless
+//! slot is zeroed at the next safe point of its block, or as control leaves for another block, unless
 //! a later definition takes it over first; so at a safe point every slot is zero or holds a
 //! reference defined on the path taken and still live. Two values live at one point never share
 //! a slot, so zeroing a stale slot never drops a live reference.
