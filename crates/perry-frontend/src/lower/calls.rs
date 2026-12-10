@@ -871,8 +871,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Ok(self.intrinsic(ctx, Intrinsic::PerformanceNow, vec![]))
             }
             Resolve if args.is_empty() => {
-                let target = expected_settled.unwrap_or_else(|| FP64Type::get(ctx).into());
-                let undef = self.absent_literal(ctx, false, Some(target))?;
+                let undef = self.absent_literal(ctx, false, expected_settled)?;
                 Ok(self.emit_value(PromiseResolvedOp::new(ctx, undef), ctx))
             }
             Resolve | Reject => {

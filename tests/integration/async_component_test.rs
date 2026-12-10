@@ -66,6 +66,7 @@ export async function adopt(a:string,b:string,c:string,d:string,e:string,f:strin
 }
 export async function completion(fail: boolean) {
   await setTimeout(1);
+  if (await Promise.resolve() !== undefined) throw "expected undefined";
   if (fail) throw "failed";
   return "done";
 }
