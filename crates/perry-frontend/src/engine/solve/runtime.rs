@@ -3,21 +3,18 @@
 //! runtime cannot make such calls, since the collector runs only at guest safe points.
 use super::*;
 
-/// Declares [Runtime], each function with its name in `runtime.ts` and its parameter count.
+/// Declares [Runtime], each function by its name in `runtime.ts`.
 macro_rules! runtime_functions {
-    ($($(#[doc = $doc:literal])* $function:ident = $name:literal / $arity:literal,)*) => {
+    ($($(#[doc = $doc:literal])* $function:ident = $name:literal,)*) => {
         #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
         pub(crate) enum Runtime {
             $($(#[doc = $doc])* $function,)*
         }
 
         impl Runtime {
-
-
-            /// The function's name in `runtime.ts` and its parameter count.
-            fn signature(self) -> (&'static str, usize) {
+            fn name(self) -> &'static str {
                 match self {
-                    $(Self::$function => ($name, $arity),)*
+                    $(Self::$function => $name,)*
                 }
             }
         }
@@ -26,46 +23,46 @@ macro_rules! runtime_functions {
 
 runtime_functions! {
     /// `toPrimitive(value, hint)`, ToPrimitive with hint `"default"`, `"number"` or `"string"`.
-    ToPrimitive = "toPrimitive" / 2,
+    ToPrimitive = "toPrimitive",
     /// `join(array, separator)`, Array.prototype.join.
-    Join = "join" / 2,
+    Join = "join",
     /// `defineProperty(target, key, attributes)`.
-    DefineProperty = "defineProperty" / 3,
+    DefineProperty = "defineProperty",
     /// `defineProperties(target, properties)`.
-    DefineProperties = "defineProperties" / 2,
+    DefineProperties = "defineProperties",
     /// `create(prototype, properties)`, Object.create.
-    Create = "create" / 2,
+    Create = "create",
     /// `assign(target, sources)`, Object.assign with its sources in an array.
-    Assign = "assign" / 2,
+    Assign = "assign",
     /// `argumentList(target, list)`, the callable check and CreateListFromArrayLike of
     /// `Function.prototype.apply`.
-    ArgumentList = "argumentList" / 2,
+    ArgumentList = "argumentList",
     /// `openIterator(source, arrayLike)`, open a dynamic iterable or array-like.
-    OpenIterator = "openIterator" / 2,
+    OpenIterator = "openIterator",
     /// `stepIterator(state, position)`, advance a dynamic iterator opened by `openIterator`.
-    StepIterator = "stepIterator" / 2,
+    StepIterator = "stepIterator",
     /// `iteratorValue(state)`, read the current element from a dynamic iterator state.
-    IteratorValue = "iteratorValue" / 1,
+    IteratorValue = "iteratorValue",
     /// `closeIterator(state, abrupt)`, close a dynamic iterator on early loop exit.
-    CloseIterator = "closeIterator" / 2,
+    CloseIterator = "closeIterator",
     /// `toStringTag(value)`, accessor-aware `Symbol.toStringTag` read for
     /// `Object.prototype.toString`.
-    ToStringTag = "toStringTag" / 1,
+    ToStringTag = "toStringTag",
     /// `errorToString(error)`, Error.prototype.toString.
-    ErrorToString = "errorToString" / 1,
+    ErrorToString = "errorToString",
     /// `stackAccessors()`, the getter and setter of an error's `stack`. The initializer calls it.
-    StackAccessors = "stackAccessors" / 0,
+    StackAccessors = "stackAccessors",
     /// `overrides(members)`, the getters and setters `node --frozen-intrinsics` shows for the
     /// built-in prototypes' configurable data properties, which `members` lists. The initializer
     /// calls it, not guest code.
-    Overrides = "overrides" / 1,
+    Overrides = "overrides",
     /// `fromEntries(entries)`, Object.fromEntries.
-    FromEntries = "fromEntries" / 1,
+    FromEntries = "fromEntries",
     /// `groupBy(items, callback)`, Object.groupBy.
-    GroupBy = "groupBy" / 2,
+    GroupBy = "groupBy",
     /// `heritage(parent, constructor)`, the prototype that a class whose `extends` clause gives
     /// `parent` inherits, after ClassDefinitionEvaluation's checks.
-    Heritage = "heritage" / 2,
+    Heritage = "heritage",
 }
 
 impl Runtime {
@@ -96,14 +93,7 @@ impl<'h> Solver<'h, '_> {
         self.index.in_runtime(instance.template) && instance.invocation != Invocation::Builtin
     }
 
-    /// Record the call target at the operation that invokes it. Synthetic operations without a
-    /// source expression, including a boxed built-in's dispatcher arm, belong to their body.
-    pub(super) fn request_runtime(
-        &mut self,
-        caller: InstanceId,
-        function: Runtime,
-        args: &[Ty],
-    ) -> Result<()> {
+    pub(super) fn demand_runtime(&mut self, caller: InstanceId, function: Runtime) -> Result<()> {
         if self.runs_natively(caller) {
             return Ok(());
         }
@@ -111,29 +101,27 @@ impl<'h> Solver<'h, '_> {
             .active_site
             .filter(|&(owner, _)| owner == caller)
             .map(|(_, site)| site);
-        let template = self.runtime_template(function.signature().0)?;
-        let target = self.request_instance(InstanceReq::new(template, args, Some(caller)))?;
+        let target = self.runtime_instance(function, Some(caller))?;
         self.generated_calls[caller].insert((site, function), target);
         Ok(())
     }
 
-    pub(super) fn demand_runtime(&mut self, caller: InstanceId, function: Runtime) -> Result<()> {
-        let (_, arity) = function.signature();
-        self.request_runtime(caller, function, &[Ty::DYNAMIC; 3][..arity])
-    }
-
     pub(super) fn request_init_runtime(&mut self, function: Runtime) -> Result<()> {
         if !self.init_calls.contains_key(&function) {
-            let (name, arity) = function.signature();
-            let template = self.runtime_template(name)?;
-            let target = self.request_instance(InstanceReq::new(
-                template,
-                &[Ty::DYNAMIC; 3][..arity],
-                None,
-            ))?;
+            let target = self.runtime_instance(function, None)?;
             self.init_calls.insert(function, target);
         }
         Ok(())
+    }
+
+    fn runtime_instance(
+        &mut self,
+        function: Runtime,
+        caller: Option<InstanceId>,
+    ) -> Result<InstanceId> {
+        let template = self.runtime_template(function.name())?;
+        let args = self.declared_arguments(template)?;
+        self.request_instance(InstanceReq::new(template, &args, caller))
     }
 
     /// The template of the `runtime.ts` function `name`.

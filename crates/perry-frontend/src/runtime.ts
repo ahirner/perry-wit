@@ -29,8 +29,8 @@ function enumerable(object: unknown, key: unknown): boolean {
  * ToPrimitive of `value` with `hint`: "default", "number" or "string". A string hint, as the
  * module's own calls pass, shares their instance of `primitive`.
  */
-export function toPrimitive(value: unknown, hint: unknown): any {
-  return primitive(value, String(hint), []);
+export function toPrimitive(value: unknown, hint: string): any {
+  return primitive(value, hint, []);
 }
 
 /** ToPrimitive, while the arrays of `joining` are being joined. */
@@ -141,7 +141,7 @@ function openWithMethod(source: unknown, method: unknown): any {
  * a present method opens the iterator protocol, while a nullish method snapshots `length` in
  * array-like mode or throws `TypeError`.
  */
-export function openIterator(source: unknown, arrayLike: unknown): any {
+export function openIterator(source: unknown, arrayLike: boolean): any {
   const method: any = source[Symbol.iterator];
   if (method !== undefined && method !== null) {
     return openWithMethod(source, method);
@@ -164,7 +164,7 @@ function arrayLikeState(source: unknown): any {
  * Advance an iterator state from `openIterator`, storing the yielded value in `state.v` and
  * returning `position`, or `Infinity` once exhausted.
  */
-export function stepIterator(state: unknown, position: unknown): number {
+export function stepIterator(state: unknown, position: number): number {
   if (state.l < 0) {
     const step: any = Reflect.apply(state.n, state.i, []);
     if (!isObject(step)) {
@@ -176,12 +176,11 @@ export function stepIterator(state: unknown, position: unknown): number {
     state.v = step;
     return +position;
   }
-  const i = +position;
-  if (i >= state.l) {
+  if (position >= state.l) {
     return Infinity;
   }
-  state.v = state.i[i];
-  return i;
+  state.v = state.i[position];
+  return position;
 }
 
 /** Read the current element from a dynamic iterator state (honoring step.value getters lazily). */
@@ -190,7 +189,7 @@ export function iteratorValue(state: unknown): unknown {
 }
 
 /** Close a dynamic iterator on early exit (`break`/`return`/`throw`), per IteratorClose. */
-export function closeIterator(state: unknown, abrupt: unknown): number {
+export function closeIterator(state: unknown, abrupt: boolean): number {
   if (state.l < 0) {
     if (abrupt) {
       try {
@@ -721,7 +720,7 @@ export function typedArrayOf(receiver: unknown, constructor: unknown, items: unk
  * The prototype that a class whose `extends` clause gives `parent` inherits, with `constructor`
  * telling whether `parent` is one: ClassDefinitionEvaluation's checks of the parent.
  */
-export function heritage(parent: unknown, constructor: unknown): unknown {
+export function heritage(parent: unknown, constructor: boolean): unknown {
   if (parent === null) {
     return null;
   }
