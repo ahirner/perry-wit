@@ -120,7 +120,12 @@ impl<'h> Solver<'h, '_> {
         caller: Option<InstanceId>,
     ) -> Result<InstanceId> {
         let template = self.runtime_template(function.name())?;
-        let args = self.declared_arguments(template)?;
+        let mut args = self.declared_arguments(template)?;
+        for ty in &mut args {
+            if *ty == Ty::OPEN {
+                *ty = Ty::DYNAMIC;
+            }
+        }
         self.request_instance(InstanceReq::new(template, &args, caller))
     }
 
