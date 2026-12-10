@@ -32,7 +32,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         if boxed.iter().any(|&operand| std::ptr::eq(operand, child)) {
                             self.make_dynamic(ty);
                         }
-                        *may_hook |= self.may_invoke_to_primitive(ty);
+                        *may_hook |= self.may_be_object(ty);
                     }
                     Err(err) => result = Err(err),
                 }
@@ -57,8 +57,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             // properties, so its function fields are boxed for generated code to call.
             if let Some(target) = self.primitive_member(s.inst, ty, "string")? {
                 self.record_site(s.inst, expr, SiteResolution::ReadMember(target));
-            } else if self.may_invoke_to_primitive(ty) {
-                self.read_dynamic(s.inst, object, ty);
+            } else if self.may_be_object(ty) {
+                if !self.native_error(receiver) {
+                    self.read_dynamic(s.inst, object, ty);
+                }
                 self.reflective_call(s.inst, Runtime::ToPrimitive, Some(&[(object, ty)]))?;
             }
             return Ok(Ty::STRING);
@@ -870,7 +872,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(loc) = self.class_field_loc(class, property) {
                 let field_ty = self.read_loc(loc, s.inst);
                 previous = field_ty;
-                if self.may_invoke_to_primitive(field_ty) {
+                if self.may_be_object(field_ty) {
                     self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
                 }
             } else {
@@ -878,7 +880,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let set = self.request_accessor(s.inst, class, property, Some(Ty::NUMBER))?;
                 if let Some(getter) = get {
                     let get_ty = self.read_loc(self.instances[getter].return_loc, s.inst);
-                    if self.may_invoke_to_primitive(get_ty) {
+                    if self.may_be_object(get_ty) {
                         self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
                     }
                 }
@@ -893,7 +895,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .into_iter())
             .find(|p| self.types.name_str(p.name) == property);
             match field {
-                Some(field) if !self.may_invoke_to_primitive(field.ty) => previous = field.ty,
+                Some(field) if !self.may_be_object(field.ty) => previous = field.ty,
                 _ => self.reflective_call(s.inst, Runtime::ToPrimitive, None)?,
             }
         }

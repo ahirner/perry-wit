@@ -2,7 +2,7 @@
 use super::super::BitSet;
 use super::super::plans::ExprIdx;
 use super::super::types::{
-    ActivationSpan, BoxedId, CaptureOwner, ClassId, ClassInstId, DispatchArmSpan, FieldLocSpan,
+    ActivationSpan, CaptureOwner, ClassId, ClassInstId, DispatchArmSpan, FieldLocSpan,
     FuncIdentity, HelperId, Idx, IdxVec, InstanceId, LocId, Pool, TemplateId, Ty, TyKind,
     TypeTable,
 };
@@ -298,11 +298,7 @@ pub(crate) struct PromiseExecutor {
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum AwaitThenablePlan {
     Static(PromiseExecutor),
-    Dynamic {
-        resolve: BoxedId,
-        reject: BoxedId,
-        handles: [FuncIdentity; 2],
-    },
+    Dynamic,
 }
 
 #[derive(Clone, Copy, Debug)]

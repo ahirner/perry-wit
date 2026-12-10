@@ -73,11 +73,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                                 self.environment(handle)?;
                             }
                         }
-                        Some(AwaitThenablePlan::Dynamic { handles, .. }) => {
-                            for handle in handles {
-                                self.environment(handle)?;
-                            }
-                        }
+                        Some(AwaitThenablePlan::Dynamic) => {}
                         None => {
                             site.resolution = None;
                         }

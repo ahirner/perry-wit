@@ -24,6 +24,7 @@ macro_rules! runtime_functions {
 runtime_functions! {
     /// `toPrimitive(value, hint)`, ToPrimitive with hint `"default"`, `"number"` or `"string"`.
     ToPrimitive = "toPrimitive",
+    AssimilateThenable = "assimilateThenable",
     /// `join(array, separator)`, Array.prototype.join.
     Join = "join",
     /// `defineProperty(target, key, attributes)`.
@@ -227,9 +228,7 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    /// Whether a value of type `ty` may be an object or dynamic value whose primitive conversion
-    /// can invoke a guest `valueOf`, `toString`, or `Symbol.toPrimitive` hook.
-    pub(super) fn may_invoke_to_primitive(&self, ty: Ty) -> bool {
+    pub(super) fn may_be_object(&self, ty: Ty) -> bool {
         self.types.alternatives(&ty).iter().any(|&a| {
             !matches!(
                 self.types.kind(a),
@@ -271,7 +270,7 @@ impl<'h> Solver<'h, '_> {
         ty: Ty,
         date: bool,
     ) -> bool {
-        if !self.may_invoke_to_primitive(ty) {
+        if !self.may_be_object(ty) {
             return false;
         }
         if let TyKind::Object { props, index: None } = self.types.kind(ty)
@@ -324,7 +323,7 @@ impl<'h> Solver<'h, '_> {
     /// an object's conversion methods: they become reachable from dynamic code, and `reader`
     /// calls `toPrimitive` of `runtime.ts` once guest hooks are reachable.
     pub(super) fn convert_to_primitive(&mut self, reader: InstanceId, ty: Ty) -> Result<()> {
-        if !self.may_invoke_to_primitive(ty) {
+        if !self.may_be_object(ty) {
             return Ok(());
         }
         self.make_dynamic(ty);
@@ -370,7 +369,7 @@ impl<'h> Solver<'h, '_> {
         ty: Ty,
         hint: &str,
     ) -> Result<Option<InstanceId>> {
-        if !self.may_invoke_to_primitive(ty) || self.native_error(ty) {
+        if !self.may_be_object(ty) || self.native_error(ty) {
             return Ok(None);
         }
         let date = self.types.instance_test(self.ctx, ty, "Date") == Some(true);
@@ -405,7 +404,7 @@ impl<'h> Solver<'h, '_> {
             props
                 .iter()
                 .find(|p| self.types.name_str(p.name) == "status")
-                .is_some_and(|p| self.may_invoke_to_primitive(p.ty))
+                .is_some_and(|p| self.may_be_object(p.ty))
         });
         if needs_hook {
             self.reflective_call(caller, Runtime::ToPrimitive, None)?;

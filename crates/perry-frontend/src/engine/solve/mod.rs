@@ -555,16 +555,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             } => {
                 callback(executor.call);
             }
-            SiteResolution::AwaitThenable {
-                plan:
-                    Some(AwaitThenablePlan::Dynamic {
-                        resolve, reject, ..
-                    }),
-                ..
-            } => {
-                instance(self.boxed[resolve].target);
-                instance(self.boxed[reject].target);
-            }
             SiteResolution::PromiseReaction { helper: id, .. } => {
                 if let HelperSpec::PromiseReaction(reaction) = self.helpers[id].spec {
                     for (call, _) in reaction.arguments().into_iter().flatten() {

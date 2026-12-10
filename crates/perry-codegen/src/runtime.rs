@@ -102,7 +102,9 @@ impl Runtime {
     /// BigInt support when no JSON value can be a BigInt.
     pub(crate) fn export(self, bigint_values: bool, thrown_rich_values: bool) -> &'static str {
         match self {
-            Self::StdExceptionDisplay if !thrown_rich_values => "perry_exception_display_plain",
+            Self::StdExceptionDisplayPlain if !thrown_rich_values => {
+                "perry_exception_display_plain"
+            }
             Self::JsonOrder if !bigint_values => "std_json_order_numeric",
             Self::JsonAdd if !bigint_values => "std_json_add_numeric",
             Self::JsonSub if !bigint_values => "std_json_sub_numeric",

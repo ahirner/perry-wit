@@ -98,7 +98,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(array);
         }
         if matches!(class_name, "ArrayBuffer" | "DataView")
-            && arg_tys.iter().any(|&ty| self.may_invoke_to_primitive(ty))
+            && arg_tys.iter().any(|&ty| self.may_be_object(ty))
         {
             self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
         }

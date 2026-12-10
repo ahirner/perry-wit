@@ -177,7 +177,7 @@ pub(crate) struct ModuleState<'e> {
     /// Whether an error can become a dynamic value ([perry_mir::error_views]).
     pub(crate) error_views: bool,
     /// Whether any function throws a JSON, Number, or BigInt value. Without one, `String(err)`
-    /// imports the lightweight `std_exception_display_plain` helper without JSON/Number formatting.
+    /// can display a plain error without JSON or Number formatting.
     pub(crate) thrown_rich_values: bool,
     /// Whether any safe point called the combined `perry_gc_poll` helper (`GcCheck` + `drain`).
     pub(crate) uses_gc_poll: bool,

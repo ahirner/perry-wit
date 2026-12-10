@@ -1,6 +1,6 @@
 //! Lower a solved operation at its lexical expression.
 use super::*;
-use crate::engine::solve::{SiteEntry, SiteResolution, ValueCoercion};
+use crate::engine::solve::{Runtime, SiteEntry, SiteResolution, ValueCoercion};
 use crate::engine::types::Ty;
 use crate::lower::classes::Heritage;
 use crate::source::constructors;
@@ -491,11 +491,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                 crate::engine::solve::AwaitThenablePlan::Static(executor) => {
                     self.await_thenable(ctx, value_loc, executor, operand, *byte_offset)?
                 }
-                crate::engine::solve::AwaitThenablePlan::Dynamic {
-                    resolve,
-                    reject,
-                    handles,
-                } => self.await_dynamic_thenable(ctx, resolve, reject, handles, operand)?,
+                crate::engine::solve::AwaitThenablePlan::Dynamic => {
+                    let value = self.expression(ctx, operand)?;
+                    let promise = self
+                        .runtime_call(ctx, Runtime::AssimilateThenable, &[value])?
+                        .ok_or_else(|| internal!("missing thenable assimilation function"))?;
+                    self.emit_value(AwaitOp::new(ctx, promise).to_diag(ctx)?, ctx)
+                }
             },
             (ReadFile { text }, Expr::Call { args, .. }) => self.read_file(ctx, args, text)?,
             (CollectionNew(ty), _) => {

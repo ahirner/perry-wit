@@ -241,60 +241,36 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    fn is_primitive_ty(&self, ty: Ty) -> bool {
-        self.types.alternatives(&ty).iter().all(|&a| {
-            matches!(
-                self.types.kind(a),
-                TyKind::Number
-                    | TyKind::NumberLiteral(_)
-                    | TyKind::Int32
-                    | TyKind::Integer(_)
-                    | TyKind::String
-                    | TyKind::Literal(_)
-                    | TyKind::Boolean
-                    | TyKind::BooleanLiteral(_)
-                    | TyKind::BigInt
-                    | TyKind::Symbol
-                    | TyKind::Null
-                    | TyKind::Void
-                    | TyKind::Never
-                    | TyKind::Bottom
-            )
-        })
-    }
-
     fn lookup_then(&mut self, s: &EvalState<'h>, ty: Ty, byte_offset: u32) -> Result<ThenLookup> {
-        if ty == Ty::BOTTOM || self.is_primitive_ty(ty) {
+        if !self.may_be_object(ty) {
             return Ok(ThenLookup::None);
         }
         if ty == Ty::DYNAMIC || self.types.is_open(ty) {
             return Ok(ThenLookup::Dynamic);
         }
+        let missing = if self.facts.mutates_then {
+            ThenLookup::Dynamic
+        } else {
+            ThenLookup::None
+        };
         if let Some(class) = self.resolve_class_inst(s.inst, ty, byte_offset)? {
             let cid = self.class_insts[class].class;
-            if self
-                .index
-                .prototype_member(cid, "then", MemberKind::Getter)
-                .is_some()
+            if self.facts.mutates_then
+                || self
+                    .index
+                    .prototype_member(cid, "then", MemberKind::Getter)
+                    .is_some()
             {
                 return Ok(ThenLookup::Dynamic);
             }
-            if let Some(method_tid) = self.index.prototype_member(cid, "then", MemberKind::Method) {
-                return Ok(if self.facts.mutates_then {
-                    ThenLookup::Dynamic
-                } else {
-                    ThenLookup::Static(ThenMember::Method(class, method_tid))
-                });
+            if let Some(method) = self.index.prototype_member(cid, "then", MemberKind::Method) {
+                return Ok(ThenLookup::Static(ThenMember::Method(class, method)));
             }
             if let Some(loc) = self.class_field_loc(class, "then") {
                 let field_ty = self.read_loc(loc, s.inst);
                 return Ok(self.classify_then_field(field_ty, false));
             }
-            return Ok(if self.facts.mutates_then {
-                ThenLookup::Dynamic
-            } else {
-                ThenLookup::None
-            });
+            return Ok(ThenLookup::None);
         }
         if let Some(props) = self.object_props_of(ty) {
             if let Some(prop) = props
@@ -303,11 +279,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             {
                 return Ok(self.classify_then_field(prop.ty, prop.optional));
             }
-            return Ok(if self.facts.mutates_then {
-                ThenLookup::Dynamic
-            } else {
-                ThenLookup::None
-            });
+            return Ok(missing);
         }
         match self.types.kind(ty) {
             TyKind::Cell {
@@ -334,34 +306,17 @@ impl<'h, 'a> Solver<'h, 'a> {
             | TyKind::Cell {
                 kind: CellKind::Array | CellKind::LocalArray,
                 ..
-            } => Ok(if self.facts.mutates_then {
-                ThenLookup::Dynamic
-            } else {
-                ThenLookup::None
-            }),
+            } => Ok(missing),
             _ => Ok(ThenLookup::None),
         }
     }
 
     fn classify_then_field(&self, field_ty: Ty, optional: bool) -> ThenLookup {
-        if field_ty == Ty::BOTTOM {
-            return if self.facts.mutates_then {
-                ThenLookup::Dynamic
-            } else {
-                ThenLookup::None
-            };
-        }
-        if !self.types.has_func(field_ty) {
-            return if field_ty == Ty::DYNAMIC
-                || self.types.is_open(field_ty)
-                || self.facts.mutates_then
-            {
-                ThenLookup::Dynamic
-            } else {
-                ThenLookup::None
-            };
-        }
-        if optional || self.facts.mutates_then || !self.types.is_function_set(field_ty) {
+        if self.facts.mutates_then || self.types.is_open(field_ty) || field_ty == Ty::DYNAMIC {
+            ThenLookup::Dynamic
+        } else if !self.types.has_func(field_ty) {
+            ThenLookup::None
+        } else if optional || !self.types.is_function_set(field_ty) {
             ThenLookup::Dynamic
         } else {
             ThenLookup::Static(ThenMember::Field(field_ty))
@@ -393,58 +348,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         operand: &'h Expr,
         raw: Ty,
         ty: Ty,
-        byte_offset: u32,
     ) -> Result<Ty> {
-        let owner = CaptureOwner::Instance(s.inst);
-        let site = self
-            .index
-            .expressions
-            .index(expr)
-            .ok_or_else(|| Diagnostic::internal("missing await site"))?;
-        let Some(SiteResolution::AwaitThenable {
-            value_loc,
-            resolve_tid,
-            reject_tid,
-            ..
-        }) = self.inst_sites[s.inst]
-            .get(site)
-            .and_then(|entry| entry.resolution.as_ref())
-        else {
-            return Err(Diagnostic::internal("missing await thenable resolution"));
-        };
-        let (value_loc, resolve_tid, reject_tid) = (*value_loc, *resolve_tid, *reject_tid);
         self.make_dynamic(ty);
         self.record_coercion(s.inst, operand, raw, Ty::DYNAMIC);
-        self.read_builtins(s.inst, |key| key.named("then"));
-        self.write_loc(value_loc, Ty::DYNAMIC);
-        let resolve_ident = FuncIdentity {
-            template: resolve_tid,
-            capture_owner: owner,
+        self.demand_runtime(s.inst, Runtime::AssimilateThenable)?;
+        let entry = self.site_mut(s.inst, expr)?;
+        let Some(SiteResolution::AwaitThenable { plan, .. }) = &mut entry.resolution else {
+            return Err(Diagnostic::internal("missing await thenable resolution"));
         };
-        let reject_ident = FuncIdentity {
-            template: reject_tid,
-            capture_owner: owner,
-        };
-        let resolve_ty = self.types.func(resolve_ident);
-        let reject_ty = self.types.func(reject_ident);
-        self.mark_escaping_env(resolve_ty);
-        self.mark_escaping_env(reject_ty);
-        let resolve = self.boxed_arm(resolve_ident, s.inst)?;
-        let reject = self.boxed_arm(reject_ident, s.inst)?;
-        let _ = self.boxed_dispatcher(byte_offset);
-        let entry = self.inst_sites[s.inst]
-            .get_mut(site)
-            .ok_or_else(|| Diagnostic::internal("missing await site"))?;
-        entry.resolution = Some(SiteResolution::AwaitThenable {
-            value_loc,
-            resolve_tid,
-            reject_tid,
-            plan: Some(AwaitThenablePlan::Dynamic {
-                resolve,
-                reject,
-                handles: [resolve_ident, reject_ident],
-            }),
-        });
+        *plan = Some(AwaitThenablePlan::Dynamic);
         Ok(Ty::DYNAMIC)
     }
 
@@ -473,7 +385,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(self.awaited_type(s.inst, ty));
         }
         self.subscriptions.read(s.inst, Fact::MutatesThen);
-        if self.is_primitive_ty(stripped) {
+        if !self.may_be_object(stripped) {
             self.clear_await_thenable(s.inst, expr);
             return Ok(self.awaited_type(s.inst, ty));
         }
@@ -482,7 +394,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let has_promise = alts.iter().any(|&alt| self.types.is_promise_ty(alt));
             let mut may_be_thenable = false;
             for alt in alts {
-                if self.types.is_promise_ty(alt) || self.is_primitive_ty(alt) {
+                if self.types.is_promise_ty(alt) || !self.may_be_object(alt) {
                     continue;
                 }
                 if !matches!(self.lookup_then(s, alt, byte_offset)?, ThenLookup::None) {
@@ -502,7 +414,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     byte_offset,
                 ));
             }
-            return self.eval_dynamic_await_thenable(s, expr, operand, raw, ty, byte_offset);
+            return self.eval_dynamic_await_thenable(s, expr, operand, raw, ty);
         }
         let then_member = match self.lookup_then(s, stripped, byte_offset)? {
             ThenLookup::None => {
@@ -510,18 +422,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(self.awaited_type(s.inst, ty));
             }
             ThenLookup::Dynamic => {
-                return self.eval_dynamic_await_thenable(s, expr, operand, raw, ty, byte_offset);
+                return self.eval_dynamic_await_thenable(s, expr, operand, raw, ty);
             }
             ThenLookup::Static(member) => {
                 if abs.is_some() {
-                    return self.eval_dynamic_await_thenable(
-                        s,
-                        expr,
-                        operand,
-                        raw,
-                        ty,
-                        byte_offset,
-                    );
+                    return self.eval_dynamic_await_thenable(s, expr, operand, raw, ty);
                 }
                 member
             }
@@ -546,7 +451,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let (value_loc, resolve_tid, reject_tid) = (*value_loc, *resolve_tid, *reject_tid);
         let settled = self.read_loc(value_loc, s.inst);
         if settled != Ty::BOTTOM && self.may_be_thenable_value(s, settled, byte_offset)? {
-            return self.eval_dynamic_await_thenable(s, expr, operand, raw, ty, byte_offset);
+            return self.eval_dynamic_await_thenable(s, expr, operand, raw, ty);
         }
         let resolve_ty = self.types.func(FuncIdentity {
             template: resolve_tid,
@@ -579,7 +484,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let settled = self.read_loc(value_loc, s.inst);
         if settled != Ty::BOTTOM && self.may_be_thenable_value(s, settled, byte_offset)? {
-            return self.eval_dynamic_await_thenable(s, expr, operand, raw, ty, byte_offset);
+            return self.eval_dynamic_await_thenable(s, expr, operand, raw, ty);
         }
         if let Some(call) = call {
             let handles = self.executor_handles(call, owner, resolve_tid, reject_tid);

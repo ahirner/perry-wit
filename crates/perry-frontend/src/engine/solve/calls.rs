@@ -426,11 +426,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(op) = hir_compat::LiteralOp::of(name) {
                 use hir_compat::LiteralOp::*;
                 self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
-                if op == Key
-                    && arg_tys
-                        .first()
-                        .is_some_and(|&ty| self.may_invoke_to_primitive(ty))
-                {
+                if op == Key && arg_tys.first().is_some_and(|&ty| self.may_be_object(ty)) {
                     self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
                 }
                 if matches!(op, Data | Accessor | Prototype) {

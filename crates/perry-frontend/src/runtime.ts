@@ -13,6 +13,24 @@ export function isObject(value: unknown): boolean {
   return (typeof value === "object" && value !== null) || typeof value === "function";
 }
 
+declare function promise_yield(): Promise<void>;
+
+export async function assimilateThenable(value: any): Promise<unknown> {
+  while (isObject(value)) {
+    const receiver = value;
+    const then = receiver.then;
+    if (typeof then !== "function") break;
+    await promise_yield();
+    value = await new Promise<unknown>((resolve, reject) => {
+      Reflect.apply(then, receiver, [
+        (next: unknown) => resolve(next),
+        (error: unknown) => reject(error),
+      ]);
+    });
+  }
+  return value;
+}
+
 /** Whether `object` has an own enumerable property `key`, as [[GetOwnProperty]] reports it now. */
 function enumerable(object: unknown, key: unknown): boolean {
   return Object.prototype.propertyIsEnumerable.call(object, key);

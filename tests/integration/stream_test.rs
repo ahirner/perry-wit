@@ -902,6 +902,7 @@ export async function readAsyncFuture(): Promise<number> {
   return n + 1;
 }
 let thenableLog = "";
+async function consumeDynamic(x: unknown) { return await x; }
 async function consumeThenable() {
   await { then(resolve: (x: number) => void) { thenableLog += "t"; resolve(1); } };
 }
@@ -915,13 +916,28 @@ export async function awaitThenable(): Promise<string> {
       resolve({ then(f: (n: number) => void) { f(3); } });
     }
   };
-  let calls = 0;
-  const x = { v: 2 };
+  const x = { v: 9 };
   Object.defineProperty(x, "then", {
-    value(resolve: (n: number) => void) { calls++; resolve(9); }
+    get() {
+      thenableLog += "g";
+      return function(resolve: (n: number) => void, reject: (e: string) => void) {
+        thenableLog += "i";
+        resolve(this.v);
+        reject("too late");
+        throw "also too late";
+      };
+    }
   });
-  const dyn = await x;
-  return thenableLog + ":" + String(nested) + ":" + String(calls) + ":" + String(dyn);
+  const pending = consumeDynamic(x);
+  thenableLog += "c";
+  const dyn = await pending;
+  const failed = {};
+  Object.defineProperty(failed, "then", {
+    get() { thenableLog += "e"; throw "getter"; }
+  });
+  let reason = "";
+  try { await failed; } catch (e) { reason = String(e); }
+  return thenableLog + ":" + String(nested) + ":" + String(dyn) + ":" + reason;
 }
 export async function responseStreamErrors(): Promise<string> {
   const s1 = new Response(new Uint8Array([7])).body;
@@ -929,7 +945,7 @@ export async function responseStreamErrors(): Promise<string> {
   const r1 = s1.getReader();
   let lockedErr = "ok";
   try {
-    const _p = new Response(s1).bytes();
+    new Response(s1);
   } catch (e) {
     lockedErr = "sync:" + e.name;
   }
@@ -941,11 +957,14 @@ export async function responseStreamErrors(): Promise<string> {
   r2.releaseLock();
   let disturbedErr = "ok";
   try {
-    const _p = new Response(s2).bytes();
+    new Response(s2);
   } catch (e) {
     disturbedErr = "sync:" + e.name;
   }
-  return lockedErr + ":" + disturbedErr;
+  const response = new Response(s1);
+  const alias = response;
+  const bytes = await alias.bytes();
+  return lockedErr + ":" + disturbedErr + ":" + String(bytes[0]);
 }
 export function discardPayload(x: { ok: true; value: string } | { ok: false; error: string }): boolean {
   return x.ok;
@@ -1023,7 +1042,7 @@ export async function emptyDetached(): Promise<ReadableStream<Uint8Array> | null
         "await-thenable",
     )?;
     let (val,) = await_thenable.call_async(&mut extra_store, ()).await?;
-    assert_eq!(val.as_deref(), Ok("ct:3:1:9"));
+    assert_eq!(val.as_deref(), Ok("ctgcie:3:9:getter"));
 
     let response_stream_errors = extra_inst
         .get_typed_func::<(), (std::result::Result<String, String>,)>(
@@ -1033,7 +1052,7 @@ export async function emptyDetached(): Promise<ReadableStream<Uint8Array> | null
     let (val,) = response_stream_errors
         .call_async(&mut extra_store, ())
         .await?;
-    assert_eq!(val.as_deref(), Ok("sync:TypeError:sync:TypeError"));
+    assert_eq!(val.as_deref(), Ok("sync:TypeError:sync:TypeError:7"));
 
     let discard_payload = extra_inst
         .get_typed_func::<(std::result::Result<String, String>,), (bool,)>(
