@@ -114,10 +114,12 @@ async function later(prefix: string): Promise<Op> {
 }
 function invoke(op: Op, x: string) { return op.apply(x, s => s + "!"); }
 const left = decorate("a"), right = decorate("bc");
+const ops: Op[] = [{ apply: (x, f) => f(x) }, { apply: (x, f) => f(x + x) }];
+console.log(ops.map(op => invoke(op, "z")).join(" "));
 console.log(invoke(make(), "x"), invoke(left.op, "x"), invoke(right.op, "x"),
     left.count, right.count, left.label, invoke(await later("c"), "x"));
 "#,
-            "x! ax! bcx! 1 2 undefined cx!\n",
+            "z! zz!\nx! ax! bcx! 1 2 undefined cx!\n",
         ),
         (
             "empty_array_aliases_take_the_writers_element_type",

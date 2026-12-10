@@ -674,9 +674,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 // annotation does not tell apart: the binding holds what it stores.
                 let evaluated_class = matches!(self.types.kind(declared), TyKind::ClassInst(id)
                     if self.index.class(self.class_insts[id].class).declaration.is_nested);
+                let annotated_array = matches!(self.types.kind(declared), TyKind::Array(_));
                 let needs_context = is_inferred
                     || self.types.is_open(declared)
-                    || self.types.annotates_function(declared)
+                    || !annotated_array && self.types.annotates_function(declared)
                     || evaluated_class
                     || regex && init.is_some();
                 if !needs_context {

@@ -173,10 +173,7 @@ impl Shapes<'_, Preparing<'_>> {
             }
             TyKind::NumberLiteral(_) => FP64Type::get(ctx).into(),
             TyKind::Literal(_) => StringType::get(ctx).into(),
-            TyKind::Signature { .. } => bail_diag!(
-                codes::UNSUPPORTED_TYPE,
-                "unresolved function value type reached lowering"
-            ),
+            TyKind::Signature { .. } => perry_mir::JsonType::get(ctx).into(),
             TyKind::TypeVar(id) => bail_diag!(
                 codes::UNSUPPORTED_TYPE,
                 "type TypeVar({:?}) is not supported yet",
