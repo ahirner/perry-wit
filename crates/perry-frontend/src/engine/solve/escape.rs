@@ -216,7 +216,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         // A dynamic date converts to a string only through its `builtins.ts` `toString`.
         if dated {
-            self.mark_guest_hooks();
+            self.facts.observe_dynamic_source(DynamicSource::DateValue);
         }
         if self.facts.dynamic_arrays && self.dynamic_element_writes {
             self.mark_sparse_writes();

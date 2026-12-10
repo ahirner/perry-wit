@@ -171,7 +171,7 @@ impl<'h> Solver<'h, '_> {
                     .is_none_or(|p| self.may_invoke_to_primitive(p.ty))
             });
             if needs_hook {
-                self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
             }
             return Ok(self.types.array(Ty::OPEN));
         }

@@ -45,9 +45,6 @@ runtime_functions! {
     IteratorValue = "iteratorValue",
     /// `closeIterator(state, abrupt)`, close a dynamic iterator on early loop exit.
     CloseIterator = "closeIterator",
-    /// `toStringTag(value)`, accessor-aware `Symbol.toStringTag` read for
-    /// `Object.prototype.toString`.
-    ToStringTag = "toStringTag",
     /// `errorToString(error)`, Error.prototype.toString.
     ErrorToString = "errorToString",
     /// `stackAccessors()`, the getter and setter of an error's `stack`. The initializer calls it.
@@ -62,19 +59,14 @@ runtime_functions! {
 }
 
 impl Runtime {
-    pub(super) const fn has_hook_parameter(self) -> bool {
+    fn needs_date_conversion(self) -> bool {
         matches!(
             self,
-            Self::ToPrimitive
-                | Self::Join
-                | Self::DefineProperty
-                | Self::DefineProperties
-                | Self::Create
-                | Self::ErrorToString
+            Self::ToPrimitive | Self::Join | Self::DefineProperty | Self::ErrorToString
         )
     }
 
-    pub(crate) const fn implements(op: perry_mir::Intrinsic) -> Option<Self> {
+    pub(crate) const fn implementation(op: perry_mir::Intrinsic) -> Option<Self> {
         use perry_mir::Intrinsic::*;
         match op {
             JsonDefineProperty => Some(Self::DefineProperty),
@@ -90,8 +82,7 @@ impl Runtime {
         use perry_mir::Intrinsic::*;
         match op {
             JsonString | JsonDisplay | JsonToNumber | JsonNumberCall => Some(Self::ToPrimitive),
-            JsonObjectToString => Some(Self::ToStringTag),
-            _ => Self::implements(op),
+            _ => Self::implementation(op),
         }
     }
 }
@@ -181,51 +172,58 @@ impl<'h> Solver<'h, '_> {
             .ok_or_else(|| Diagnostic::internal(format!("runtime.ts has no {name}")))
     }
 
-    /// Demand `function` for `caller` once guest hooks are reachable.
-    pub(super) fn demand_guest_runtime(
+    pub(super) fn reflective_call(
         &mut self,
         caller: InstanceId,
         function: Runtime,
+        operands: Option<&[(&Expr, Ty)]>,
     ) -> Result<()> {
         if self.runs_natively(caller) {
             return Ok(());
         }
-        self.subscriptions.read(caller, Fact::GuestHooks);
-        let hooks = self.facts.guest_hooks;
-        if function.has_hook_parameter() {
-            self.record_runtime_call(caller, function, &[], Some(hooks))?;
-        } else if hooks {
-            self.demand_runtime(caller, function)?;
+        let date = function.needs_date_conversion();
+        let hooks = match operands {
+            Some(operands) => operands
+                .iter()
+                .any(|&(expr, ty)| self.operand_may_call(caller, expr, ty, date)),
+            None => self.reflective_sources(caller, date),
+        };
+        let mut operands = operands.unwrap_or_default();
+        if matches!(function, Runtime::ToPrimitive | Runtime::Assign) {
+            // Conversion supplies its hint and assignment packs its sources.
+            operands = operands.get(..1).unwrap_or_default();
         }
-        Ok(())
+        let types: Vec<_> = operands.iter().map(|&(_, ty)| ty).collect();
+        self.record_runtime_call(caller, function, &types, Some(hooks))
     }
 
-    /// Demand the dynamic iterator helpers for `caller` once guest hooks are reachable.
-    pub(super) fn demand_iter_runtime(&mut self, caller: InstanceId) -> Result<()> {
-        if self.runs_natively(caller) {
+    pub(super) fn iterator_protocol(&mut self, caller: InstanceId, source: Ty) -> Result<()> {
+        if self.runs_natively(caller) || !matches!(source, Ty::DYNAMIC | Ty::OPEN) {
             return Ok(());
         }
-        self.subscriptions.read(caller, Fact::GuestHooks);
-        if self.facts.guest_hooks {
-            for func in [
+        if self.dynamic_source(caller, DynamicSource::CallableProperty)
+            || self.dynamic_source(caller, DynamicSource::IteratorMutation)
+        {
+            for function in [
                 Runtime::OpenIterator,
                 Runtime::StepIterator,
                 Runtime::IteratorValue,
                 Runtime::CloseIterator,
             ] {
-                self.demand_runtime(caller, func)?;
+                self.demand_runtime(caller, function)?;
             }
         }
         Ok(())
     }
 
-    /// Mark that dynamic values can reach guest code (a boxed guest function, or a boxed built-in
-    /// once dynamic values are placed in properties/descriptors/prototypes).
-    pub(super) fn mark_guest_hooks(&mut self) {
-        if !self.facts.guest_hooks {
-            self.facts.guest_hooks = true;
-            self.facts.mark(Fact::GuestHooks);
-        }
+    fn reflective_sources(&mut self, caller: InstanceId, date: bool) -> bool {
+        self.dynamic_source(caller, DynamicSource::CallableProperty)
+            || date && self.dynamic_source(caller, DynamicSource::DateValue)
+    }
+
+    fn dynamic_source(&mut self, caller: InstanceId, source: DynamicSource) -> bool {
+        self.subscriptions.read(caller, Fact::DynamicSource(source));
+        self.facts.dynamic_sources.contains(source as usize)
     }
 
     /// Mark that an array element may have been deleted or written sparsely.
@@ -273,7 +271,13 @@ impl<'h> Solver<'h, '_> {
     /// Whether a reflective read of `expr` or one of its members can reach guest code.
     /// An object literal has only the property values evaluated here. Other references can
     /// already have accessors installed through an alias.
-    pub(super) fn operand_may_call(&mut self, caller: InstanceId, expr: &Expr, ty: Ty) -> bool {
+    pub(super) fn operand_may_call(
+        &mut self,
+        caller: InstanceId,
+        expr: &Expr,
+        ty: Ty,
+        date: bool,
+    ) -> bool {
         if !self.may_invoke_to_primitive(ty) {
             return false;
         }
@@ -287,11 +291,10 @@ impl<'h> Solver<'h, '_> {
                     .iter()
                     .find(|p| self.types.name_str(p.name) == name)
                     .map(|p| p.ty)
-                    .is_none_or(|ty| self.operand_may_call(caller, value, ty))
+                    .is_none_or(|ty| self.operand_may_call(caller, value, ty, date))
             });
         }
-        self.subscriptions.read(caller, Fact::GuestHooks);
-        self.facts.guest_hooks
+        self.reflective_sources(caller, date)
     }
 
     /// The intrinsic `op` that `runtime.ts` calls as an ambient function with `args`, analyzed
@@ -332,19 +335,7 @@ impl<'h> Solver<'h, '_> {
             return Ok(());
         }
         self.make_dynamic(ty);
-        self.demand_guest_runtime(reader, Runtime::ToPrimitive)
-    }
-
-    /// Request the conversion of a specific operand, whose fresh properties are known before
-    /// aliases can install conversion methods.
-    pub(super) fn primitive_operand_runtime(
-        &mut self,
-        caller: InstanceId,
-        expr: &Expr,
-        ty: Ty,
-    ) -> Result<()> {
-        let hooks = self.operand_may_call(caller, expr, ty);
-        self.record_runtime_call(caller, Runtime::ToPrimitive, &[ty], Some(hooks))
+        self.reflective_call(reader, Runtime::ToPrimitive, None)
     }
 
     /// ToPrimitive of `operands`, the operand types of the operator `expr`, with `hint`
@@ -424,7 +415,7 @@ impl<'h> Solver<'h, '_> {
                 .is_some_and(|p| self.may_invoke_to_primitive(p.ty))
         });
         if needs_hook {
-            self.demand_guest_runtime(caller, Runtime::ToPrimitive)?;
+            self.reflective_call(caller, Runtime::ToPrimitive, None)?;
         }
         Ok(())
     }
@@ -437,7 +428,8 @@ impl<'h> Solver<'h, '_> {
         }
         self.places_dynamic = true;
         if !self.boxed.is_empty() {
-            self.mark_guest_hooks();
+            self.facts
+                .observe_dynamic_source(DynamicSource::CallableProperty);
         }
         Ok(())
     }

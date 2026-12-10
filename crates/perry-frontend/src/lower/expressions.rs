@@ -255,29 +255,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::ObjectAssign { target, sources } => {
                 let target = self.dynamic_operand(ctx, target)?;
                 let sources = self.dynamic_arguments(ctx, sources)?;
-                if self
-                    .runtime_target(crate::engine::solve::Runtime::Assign)
-                    .is_some()
-                {
-                    let packed = self.packed_values(ctx, &sources)?;
-                    self.runtime_call(
-                        ctx,
-                        crate::engine::solve::Runtime::Assign,
-                        &[target, packed],
-                    )?
-                    .ok_or_else(|| internal!("missing runtime assign"))?
-                } else {
-                    // Each call checks the target, so without sources one skipped `undefined`
-                    // source checks it.
-                    let sources = match sources.is_empty() {
-                        true => vec![self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![])],
-                        false => sources,
-                    };
-                    for source in sources {
-                        self.intrinsic_void(ctx, Intrinsic::JsonAssign, vec![target, source]);
-                    }
-                    target
-                }
+                let packed = self.packed_values(ctx, &sources)?;
+                self.runtime_call(
+                    ctx,
+                    crate::engine::solve::Runtime::Assign,
+                    &[target, packed],
+                )?
+                .ok_or_else(|| internal!("missing runtime assign"))?
             }
             Expr::Number(value) => self.number(ctx, *value),
             Expr::Integer(value) => self.number(ctx, *value as f64),

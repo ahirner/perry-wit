@@ -59,7 +59,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.record_site(s.inst, expr, SiteResolution::ReadMember(target));
             } else if self.may_invoke_to_primitive(ty) {
                 self.read_dynamic(s.inst, object, ty);
-                self.primitive_operand_runtime(s.inst, object, ty)?;
+                self.reflective_call(s.inst, Runtime::ToPrimitive, Some(&[(object, ty)]))?;
             }
             return Ok(Ty::STRING);
         };
@@ -848,7 +848,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let ty = self.eval_object(s, object, key)?;
         let receiver = self.types.strip_nullish(ty).0;
         if receiver == Ty::DYNAMIC {
-            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+            self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
             self.note_dynamic_mutation(s.inst);
         }
         if property == "length" {
@@ -864,7 +864,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 || self.index.expressions.static_field(object).is_none())
         {
             self.make_dynamic(receiver);
-            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+            self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
         }
         let mut previous = Ty::NUMBER;
         if let Some(class) = self.resolve_class_inst(s.inst, receiver, byte_offset)? {
@@ -872,7 +872,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let field_ty = self.read_loc(loc, s.inst);
                 previous = field_ty;
                 if self.may_invoke_to_primitive(field_ty) {
-                    self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                    self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
                 }
             } else {
                 let get = self.request_accessor(s.inst, class, property, None)?;
@@ -880,7 +880,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Some(getter) = get {
                     let get_ty = self.read_loc(self.instances[getter].return_loc, s.inst);
                     if self.may_invoke_to_primitive(get_ty) {
-                        self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                        self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
                     }
                 }
                 if get.is_some() || set.is_some() {
@@ -895,7 +895,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .find(|p| self.types.name_str(p.name) == property);
             match field {
                 Some(field) if !self.may_invoke_to_primitive(field.ty) => previous = field.ty,
-                _ => self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?,
+                _ => self.reflective_call(s.inst, Runtime::ToPrimitive, None)?,
             }
         }
         Ok(self.updated(previous))
@@ -939,7 +939,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .iter()
             .any(|part| part.defines_key() && hir_compat::static_property(part).is_none())
         {
-            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+            self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
             for operand in parts.iter().flatten() {
                 self.eval_coerced(s, operand, Ty::DYNAMIC)?;
             }

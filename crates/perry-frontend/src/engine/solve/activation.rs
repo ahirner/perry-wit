@@ -35,9 +35,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// The element type produced by iterating `ty` in `reader`. Iterating a dynamic value
     /// follows the iterator protocol of `runtime.ts` once guest hooks are reachable.
     pub(super) fn iterated_element_of(&mut self, reader: InstanceId, ty: Ty) -> Result<Option<Ty>> {
-        if ty == Ty::DYNAMIC || ty == Ty::OPEN {
-            self.demand_iter_runtime(reader)?;
-        }
+        self.iterator_protocol(reader, ty)?;
         Ok(builtins::iterated_element(self.ctx, self.types, ty))
     }
 
@@ -320,7 +318,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             }),
         };
         if iterator_key {
-            self.mark_guest_hooks();
+            self.facts
+                .observe_dynamic_source(DynamicSource::IteratorMutation);
         }
     }
 
@@ -458,7 +457,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         if op == JsonSetPrototype {
             // A user object's new prototype can replace or remove `Symbol.iterator`, which only
             // the iterator protocol of `runtime.ts` follows.
-            self.mark_guest_hooks();
+            self.facts
+                .observe_dynamic_source(DynamicSource::IteratorMutation);
         }
         if matches!(
             op,
@@ -499,22 +499,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.place(Ty::DYNAMIC)?;
         }
         if let Some(function) = Runtime::for_intrinsic(op) {
-            if let Some(operands) = operands
-                && function.has_hook_parameter()
-            {
-                let hooks = operands
-                    .iter()
-                    .any(|&(expr, ty)| self.operand_may_call(reader, expr, ty));
-                let arguments: Vec<_> = operands.iter().map(|&(_, ty)| ty).collect();
-                let arguments = if function == Runtime::ToPrimitive {
-                    arguments.get(..1).unwrap_or_default()
-                } else {
-                    &arguments
-                };
-                self.record_runtime_call(reader, function, arguments, Some(hooks))?;
-            } else {
-                self.demand_guest_runtime(reader, function)?;
-            }
+            self.reflective_call(reader, function, operands)?;
         }
         Ok(())
     }

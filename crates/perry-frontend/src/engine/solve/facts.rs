@@ -1,6 +1,14 @@
 use super::*;
 use std::ops::Index;
 
+/// Dynamic values and writes that can change the protocol used by reflective reads.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) enum DynamicSource {
+    CallableProperty,
+    DateValue,
+    IteratorMutation,
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(super) enum Fact {
     Escape(TemplateId),
@@ -14,8 +22,7 @@ pub(super) enum Fact {
     Identity(TemplateId),
     /// A function may have an own `.call` or `.apply` property, which replaces the frozen built-in.
     MutatesCallOrApply,
-    /// Dynamic values can invoke guest hooks (getters, `toJSON`, `toString`, `valueOf`, iterators).
-    GuestHooks,
+    DynamicSource(DynamicSource),
     /// An array element may have been deleted or written sparsely.
     SparseWrites,
     /// A boxed callable dispatcher (`BoxedDispatcher`) has been requested.
@@ -34,7 +41,7 @@ impl Fact {
             Self::EscapedConstructor(id) => (3, id.0 as usize),
             Self::Identity(id) => (4, id.index()),
             Self::MutatesCallOrApply => (5, 0),
-            Self::GuestHooks => (6, 0),
+            Self::DynamicSource(source) => (6, source as usize),
             Self::SparseWrites => (7, 0),
             Self::HasBoxedCall => (8, 0),
         }
@@ -81,8 +88,7 @@ pub(super) struct Facts {
     pub(super) tests_integrity: bool,
     /// Whether any reachable expression may mutate a `.call` or `.apply` property on a function.
     pub(super) mutates_call_or_apply: bool,
-    /// Whether dynamic values can reach guest hooks (getters, `toJSON`, conversion methods).
-    pub(super) guest_hooks: bool,
+    pub(super) dynamic_sources: BitSet,
     /// Whether a boxed callable dispatcher has been requested.
     pub(super) has_boxed_call: bool,
 }
@@ -129,6 +135,12 @@ impl Facts {
                 Home::StringPrototype,
             ]),
             ..Self::default()
+        }
+    }
+
+    pub(super) fn observe_dynamic_source(&mut self, source: DynamicSource) {
+        if self.dynamic_sources.insert(source as usize) {
+            self.mark(Fact::DynamicSource(source));
         }
     }
 

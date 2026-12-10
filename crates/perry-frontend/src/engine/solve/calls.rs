@@ -328,7 +328,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if matches!(class_name, "ArrayBuffer" | "DataView")
             && arg_tys.iter().any(|&ty| self.may_invoke_to_primitive(ty))
         {
-            self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+            self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
         }
         if class_name == "Response"
             && let Some(&init_ty) = arg_tys.get(1)
@@ -677,7 +677,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         .first()
                         .is_some_and(|&ty| self.may_invoke_to_primitive(ty))
                 {
-                    self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                    self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
                 }
                 if matches!(op, Data | Accessor | Prototype) {
                     for &ty in arg_tys.iter().skip(1) {
@@ -947,7 +947,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             TemplateKind::Builtin(_) | TemplateKind::BuiltinCall(_)
         ) && !self.index.in_runtime(identity.template);
         if guest || self.places_dynamic {
-            self.mark_guest_hooks();
+            self.facts
+                .observe_dynamic_source(DynamicSource::CallableProperty);
         }
         Ok(index)
     }

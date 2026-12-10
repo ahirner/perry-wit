@@ -1,19 +1,12 @@
-// Operations whose ECMAScript definitions call guest functions: getters, `toJSON`, `toString`,
-// `valueOf` and `Symbol.toPrimitive` methods, and JSON.stringify replacers. Once a program has a
-// function value, generated code calls the exported functions with dynamic values wherever it
-// would run these operations; the Rust runtime cannot call guest code.
+// ECMAScript operations that invoke guest methods, accessors or callbacks. Generated calls
+// specialize on their operands and on whether those values can reach guest code.
 //
-// In this module, `String`, unary `+`, `JSON.stringify`, `Object.defineProperty`,
-// `Object.defineProperties`, `Object.create` and `Object.assign` are the native operations,
-// which call no guest code. Guest functions are called with `Reflect.apply`, which reads no
-// `call` property. Nothing runs at the top level, so a program that does not call this module
-// compiles none of it.
-//
-// Parameters and object locals are `unknown`, which this compiler types as a dynamic value, so
-// each function has one instance whatever its callers pass. Only perry-wit compiles this module,
-// and it allows member access on such values.
+// Ambient intrinsics and built-in operations inside this module supply the native operations.
+// Reflect.apply calls a guest function without reading its "call" property.
 
 import { isUint8Array } from "node:util/types";
+
+declare function json_assign(target: unknown, source: unknown): void;
 
 /** Whether `value` is an object, as ECMAScript's Type(value) is Object. */
 export function isObject(value: unknown): boolean {
@@ -448,7 +441,14 @@ export function create(prototype, properties, hooks): any {
  * reached, symbols after strings, read through its getter and written through the target's
  * setter. A string's own enumerable properties are its indices; other primitives have none.
  */
-export function assign(target: unknown, sources: unknown): any {
+export function assign(target: unknown, sources: unknown, hooks): any {
+  switch (hooks) {
+    case false: {
+      if (sources.length === 0) { json_assign(target, undefined); }
+      for (let i = 0; i < sources.length; i++) { json_assign(target, sources[i]); }
+      return target;
+    }
+  }
   if (target === undefined || target === null) {
     throw new TypeError("Cannot convert undefined or null to object");
   }

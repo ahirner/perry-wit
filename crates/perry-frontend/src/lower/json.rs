@@ -87,13 +87,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let key = self.property_key(ctx, key)?;
                 return Ok(self.intrinsic(ctx, op, vec![target, key]));
             }
-            _ if let Some(function) = Runtime::implements(op) => function,
+            _ if let Some(function) = Runtime::implementation(op) => function,
             _ => return Ok(self.intrinsic(ctx, op, values)),
         };
-        match self.runtime_call(ctx, function, &values)? {
-            Some(value) => Ok(value),
-            None => Ok(self.intrinsic(ctx, op, values)),
+        if self.runtime {
+            return Ok(self.intrinsic(ctx, op, values));
         }
+        self.runtime_call(ctx, function, &values)?
+            .ok_or_else(|| internal!("missing runtime target for {op:?}"))
     }
 
     /// The intrinsic `op` that `runtime.ts` calls as an ambient function with `args`, run as
@@ -175,7 +176,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.intrinsic_void(ctx, op, vec![receiver, index, value]);
             return Ok(None);
         }
-        if let Some(function) = Runtime::implements(op)
+        if let Some(function) = Runtime::implementation(op)
             && self.runtime_target(function).is_some()
         {
             let values = args

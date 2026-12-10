@@ -147,9 +147,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 hir_compat::RecordExpr::Payload(_, inner) => {
                     let ty = self.eval_expr(s, inner)?;
                     let resolved = self.resolve_cell_read(s.inst, ty);
-                    if resolved == Ty::DYNAMIC || resolved == Ty::OPEN {
-                        self.demand_iter_runtime(s.inst)?;
-                    }
+                    self.iterator_protocol(s.inst, resolved)?;
                     Ok(ty)
                 }
                 hir_compat::RecordExpr::RequireObject(inner) => {
@@ -163,9 +161,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 hir_compat::RecordExpr::Close { source, done, .. } => {
                     let src_ty = self.eval_expr(s, source)?;
                     let resolved = self.resolve_cell_read(s.inst, src_ty);
-                    if resolved == Ty::DYNAMIC || resolved == Ty::OPEN {
-                        self.demand_iter_runtime(s.inst)?;
-                    }
+                    self.iterator_protocol(s.inst, resolved)?;
                     self.eval_expr(s, done)?;
                     Ok(Ty::VOID)
                 }
@@ -274,9 +270,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         })
                     {
                         let resolved = self.resolve_cell_read(s.inst, receiver);
-                        if resolved == Ty::DYNAMIC || resolved == Ty::OPEN {
-                            self.demand_iter_runtime(s.inst)?;
-                        }
+                        self.iterator_protocol(s.inst, resolved)?;
                     }
                     self.eval_index(s, expr, receiver, index, offset)
                 }
@@ -862,12 +856,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             Expr::ObjectAssign { target, sources } => {
                 self.note_dynamic_mutation(s.inst);
-                self.demand_guest_runtime(s.inst, Runtime::Assign)?;
                 // The target is dynamic where the sources' keys are written.
                 self.note_element_write(Ty::DYNAMIC);
+                let mut arguments = Vec::with_capacity(sources.len() + 1);
                 for expr in std::iter::once(target.as_ref()).chain(sources) {
-                    self.eval_coerced(s, expr, Ty::DYNAMIC)?;
+                    arguments.push((expr, self.eval_coerced(s, expr, Ty::DYNAMIC)?));
                 }
+                self.reflective_call(s.inst, Runtime::Assign, Some(&arguments))?;
                 Ok(Ty::DYNAMIC)
             }
             Expr::Compare {
@@ -933,7 +928,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 | Expr::Uint8ArraySet { .. }
                         )
                     {
-                        self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                        self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
                     }
                 }
                 let ty = builtins::leaf_expr_type(self.ctx, self.types, expr);

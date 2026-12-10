@@ -33,7 +33,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.demand_runtime(inst_id, Runtime::ArgumentList)?;
                 }
                 B::StringIterator => {
-                    self.demand_guest_runtime(inst_id, Runtime::ToPrimitive)?;
+                    self.reflective_call(inst_id, Runtime::ToPrimitive, None)?;
                 }
                 _ => {}
             }

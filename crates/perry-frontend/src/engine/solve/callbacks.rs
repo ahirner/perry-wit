@@ -70,7 +70,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             if !self.runs_natively(s.inst) && value_ty != Ty::BOTTOM && list != Ty::BOTTOM {
-                let hooks = list != Ty::VOID || self.operand_may_call(s.inst, value, value_ty);
+                let hooks =
+                    list != Ty::VOID || self.operand_may_call(s.inst, value, value_ty, true);
                 let boxed = self.reflective_argument(value_ty, hooks);
                 let args = [boxed, list, self.types.boolean_literal(hooks)];
                 let template = self.runtime_template("stringify")?;
@@ -144,7 +145,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         .is_none_or(|p| self.may_invoke_to_primitive(p.ty))
                 });
                 if needs_hook {
-                    self.demand_guest_runtime(s.inst, Runtime::ToPrimitive)?;
+                    self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
                 }
                 Ty::VOID
             } else {

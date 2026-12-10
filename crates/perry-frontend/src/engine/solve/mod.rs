@@ -38,7 +38,7 @@ use crate::{
 use array_layouts::{ArgumentKey, ArrayLayouts};
 use eval::first_type_var_name;
 pub(crate) use facts::ProgramFlags;
-use facts::{Fact, Facts, Subscriptions};
+use facts::{DynamicSource, Fact, Facts, Subscriptions};
 pub(crate) use ir::*;
 use perry_hir::{
     ir::{CompareOp, Expr, LogicalOp, Stmt},
