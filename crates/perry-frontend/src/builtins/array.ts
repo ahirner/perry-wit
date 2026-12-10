@@ -376,7 +376,9 @@ export function arraySplice<S, D, V = never>(this: unknown, start: S, deleteCoun
   } else if (delta > 0) {
     for (let i = length - 1; i >= from + removed; i--) { moveIndex(array, i, i + delta); }
   }
-  for (let i = 0; i < items.length; i++) { array[from + i] = items[i]; }
+  if (arguments.length > 2) {
+    for (let i = 0; i < items.length; i++) { array[from + i] = items[i]; }
+  }
   array.length = length + delta;
   return result;
 }

@@ -85,8 +85,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             _ => None,
         };
         let close = match input {
-            Input::Dynamic(super::DynamicInput::Runtime(state)) => Some((
-                state,
+            Input::Dynamic(super::DynamicInput::Runtime(iterator)) => Some((
+                iterator,
                 self.new_block(ctx, "iter_close"),
                 self.catch_handler(ctx),
             )),
@@ -142,11 +142,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                         b.emit_value(UndefinedOp::with_type(ctx, ty), ctx)
                     }
                 };
-                if let Some((state, break_close, rethrow)) = close {
+                if let Some((iterator, break_close, rethrow)) = close {
                     let outer = b.handler.replace(rethrow);
                     let depth = b.frame.controls.len();
                     b.frame.controls.push(Control::IteratorClose {
-                        state,
+                        iterator,
                         handler: outer,
                     });
                     let result = body(b, ctx, Yield::Item(item), current, next, break_close);
@@ -158,22 +158,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 }
             },
         )?;
-        if let (Some((state, break_close, rethrow)), Some(done)) = (close, loop_done) {
+        if let (Some((iterator, break_close, rethrow)), Some(done)) = (close, loop_done) {
             self.switch_to(break_close);
-            let normal = self.boolean(ctx, false);
-            self.runtime_call(
-                ctx,
-                crate::engine::solve::Runtime::CloseIterator,
-                &[state, normal],
-            )?;
+            iterator.close(self, ctx, false)?;
             self.jump(ctx, done);
             let exception = self.catch_exception(ctx, rethrow);
-            let abrupt = self.boolean(ctx, true);
-            self.runtime_call(
-                ctx,
-                crate::engine::solve::Runtime::CloseIterator,
-                &[state, abrupt],
-            )?;
+            iterator.close(self, ctx, true)?;
             let again = self.emit_value(RaiseOp::new(ctx, exception), ctx);
             self.propagate(ctx, again);
             self.switch_to(done);

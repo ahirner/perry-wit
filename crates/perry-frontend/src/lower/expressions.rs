@@ -112,7 +112,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     abrupt,
                 } => {
                     if let Some(pattern) = self.frame.pattern(source)
-                        && let control_flow::DynamicInput::Runtime(state) = pattern.input
+                        && let control_flow::DynamicInput::Runtime(iterator) = pattern.input
                     {
                         let done = self.expression(ctx, done)?;
                         let done = self.truthy(ctx, done)?;
@@ -120,12 +120,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                         let after = self.new_block(ctx, "pattern_close_done");
                         self.emit(CondBrOp::new(ctx, done, after, vec![], close, vec![]), ctx);
                         self.switch_to(close);
-                        let flag = self.boolean(ctx, abrupt);
-                        self.runtime_call(
-                            ctx,
-                            crate::engine::solve::Runtime::CloseIterator,
-                            &[state, flag],
-                        )?;
+                        iterator.close(self, ctx, abrupt)?;
                         self.jump(ctx, after);
                         self.switch_to(after);
                     }
