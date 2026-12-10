@@ -135,7 +135,8 @@ const RUNTIME: (&str, &str) = (
         include_str!("builtins.ts"),
         include_str!("builtins/array.ts"),
         include_str!("builtins/collections.ts"),
-        include_str!("builtins/regex.ts")
+        include_str!("builtins/regex.ts"),
+        include_str!("builtins/host.ts")
     ),
 );
 

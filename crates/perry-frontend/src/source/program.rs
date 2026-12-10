@@ -9,6 +9,7 @@ use perry_wit_diagnostics::Result;
 #[derive(Clone, Copy)]
 pub(crate) enum Arguments<'s> {
     Plain(&'s [Expr]),
+    Pair(&'s Expr, &'s Expr),
     Spread(&'s [perry_hir::CallArg]),
     OneSpread(&'s Expr),
 }
@@ -31,7 +32,7 @@ impl<'s> Arguments<'s> {
                 (Some(receiver), Self::Spread(rest))
             }
             Self::Plain([]) | Self::Spread([]) => (None, Self::Plain(&[])),
-            Self::Spread(_) | Self::OneSpread(_) => return None,
+            Self::Pair(_, _) | Self::Spread(_) | Self::OneSpread(_) => return None,
         };
         Some((
             receiver,
@@ -151,6 +152,30 @@ impl<'s> SourceCall<'s> {
                 &[][..],
                 *byte_offset,
             ),
+            Expr::ObjectKeys(object) if !matches!(&**object, Expr::ProcessEnv) => (
+                Callee::Builtin("keys"),
+                Arguments::Plain(std::slice::from_ref(object)),
+                &[][..],
+                0,
+            ),
+            Expr::ObjectValues(object)
+            | Expr::ObjectEntries(object)
+            | Expr::ObjectFromEntries(object) => (
+                Callee::Builtin(match site {
+                    Expr::ObjectValues(_) => "values",
+                    Expr::ObjectEntries(_) => "entries",
+                    _ => "fromEntries",
+                }),
+                Arguments::Plain(std::slice::from_ref(object)),
+                &[][..],
+                0,
+            ),
+            Expr::ObjectGroupBy { items, key_fn } => (
+                Callee::Builtin("groupBy"),
+                Arguments::Pair(items, key_fn),
+                &[][..],
+                0,
+            ),
             Expr::DateNew(args) => (
                 Callee::Builtin("dateNew"),
                 Arguments::Plain(args),
@@ -185,6 +210,11 @@ impl<'s> Iterator for Arguments<'s> {
                 perry_hir::CallArg::Expr(expr) => (expr, false),
                 perry_hir::CallArg::Spread(expr) => (expr, true),
             }),
+            Self::Pair(first, second) => {
+                let item = *first;
+                *self = Self::Plain(std::slice::from_ref(*second));
+                Some((item, false))
+            }
             Self::OneSpread(expr) => {
                 let arg = (*expr, true);
                 *self = Self::Plain(&[]);

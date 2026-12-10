@@ -198,7 +198,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn member_call(
         &mut self,
         inst_id: InstanceId,
-        call: SourceCall<'h>,
+        site: &'h Expr,
         template: TemplateId,
         receiver: Option<Ty>,
         mut inputs: Vec<Ty>,
@@ -214,10 +214,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             InstanceReq::new(template, &inputs, Some(inst_id))
                 .given(given)
                 .receiver(receiver.map(|ty| Receiver::Object(self.types.widened(ty))))
-                .at(call.offset),
+                .at(site.byte_offset().unwrap_or(0)),
         )?;
         let call_target = FunctionTarget::Direct(target).call(receiver.is_some());
-        self.record_site(inst_id, call.site, SiteResolution::Call(call_target));
+        self.record_site(inst_id, site, SiteResolution::Call(call_target));
         let return_loc = self.instances[target].return_loc;
         Ok(self.read_loc(return_loc, inst_id))
     }
@@ -457,7 +457,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Ok(Ty::NEVER);
                 };
                 let template = self.runtime_template(function)?;
-                return self.member_call(s.inst, call, template, None, arg_tys);
+                return self.member_call(s.inst, call.site, template, None, arg_tys);
             }
             crate::source::Callee::Static { method, .. } => {
                 let arg_tys = self.call_argument_types(s, call.args)?;
@@ -636,7 +636,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                     return Ok(self.types.boolean_literal(known));
                 }
-                return self.eval_bridged_intrinsic(s, op, args, &arg_tys);
+                let result = self.eval_bridged_intrinsic(s, op, args, &arg_tys)?;
+                if matches!(
+                    op,
+                    perry_mir::Intrinsic::JsonKeys
+                        | perry_mir::Intrinsic::JsonNames
+                        | perry_mir::Intrinsic::JsonSymbols
+                ) {
+                    return self.fresh_array(s.inst, expr, result);
+                }
+                return Ok(result);
             }
             if let Some(hir_compat::RuntimeCall::Delegate(_, op)) =
                 hir_compat::runtime_call(callee, args)
@@ -755,7 +764,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.member_function(receiver, BuiltinKey::Symbol("iterator"))?
                 {
                     let inputs = self.call_argument_types(s, call.args)?;
-                    return self.member_call(s.inst, call, template, Some(receiver), inputs);
+                    return self.member_call(s.inst, call.site, template, Some(receiver), inputs);
                 }
                 if self.index.expressions.is_dispose_key(index)
                     && let Some(class) = self.resolve_class_inst(s.inst, receiver, offset)?

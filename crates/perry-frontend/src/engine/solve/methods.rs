@@ -51,7 +51,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.method_result(
             inst,
             builtin.result(),
-            MethodResultArgs::call(receiver, args, types, self.hir.sparse_arrays),
+            MethodResultArgs {
+                sparse_arrays: self.hir.sparse_arrays,
+                ..MethodResultArgs::receiver_only(receiver)
+            },
         )
     }
 
@@ -126,7 +129,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         inst: InstanceId,
         rule: MethodResult,
-        mut call: MethodResultArgs<'_>,
+        mut call: MethodResultArgs,
     ) -> Ty {
         if rule == MethodResult::Receiver && self.arrays.contains(self.types, call.receiver) {
             return call.receiver;
@@ -179,7 +182,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         if non_sequence_apply {
-            return self.eval_dynamic_function_method(s, call, function, callee, method);
+            return self.eval_dynamic_method(s, call, function, callee, method);
         }
         let (inputs, spread) = inputs;
         let forwarded = SourceCall {
@@ -198,7 +201,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(result)
     }
 
-    fn eval_dynamic_function_method(
+    fn eval_dynamic_method(
         &mut self,
         s: &mut EvalState<'h>,
         call: SourceCall<'h>,
@@ -371,7 +374,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if (functions.into_iter()).fold(false, |dynamic, f| {
                     self.is_dynamic(f.template, s.inst) | dynamic
                 }) {
-                    return self.eval_dynamic_function_method(s, call, object, obj_ty, name);
+                    return self.eval_dynamic_method(s, call, object, obj_ty, name);
                 }
             }
             return self.eval_forwarded_call(s, call, object, obj_ty, name == "apply");
@@ -399,6 +402,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::NUMBER);
         }
         if let Some(template) = self.member_function(stripped, BuiltinKey::Name(name))? {
+            if self.native_error(stripped) {
+                return self.eval_dynamic_method(s, call, object, stripped, name);
+            }
             let Some((arg_tys, spread)) = self.reachable_call_inputs(s, call)? else {
                 return Ok(Ty::NEVER);
             };
@@ -418,7 +424,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let callee = self.types.func(template.uncaptured());
                 return self.eval_callable(s, call, callee, Some(stripped), &arg_tys, spread);
             }
-            return self.member_call(s.inst, call, template, Some(stripped), arg_tys);
+            return self.member_call(s.inst, call.site, template, Some(stripped), arg_tys);
         }
         let builtin = call
             .args

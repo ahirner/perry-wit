@@ -734,12 +734,14 @@ export function heritage(parent: unknown, constructor: boolean): unknown {
   return prototype;
 }
 
+declare function json_object(): any;
+
 /** Object.fromEntries: each entry of the iterable `entries` defines an own data property. */
 export function fromEntries(entries: unknown): any {
   if (entries === undefined || entries === null) {
     throw new TypeError("undefined is not iterable");
   }
-  const result: any = {};
+  const result = json_object();
   const state: any = openIterator(entries, false);
   for (let k = 0; stepIterator(state, k) !== Infinity; k++) {
     const entry: any = iteratorValue(state);

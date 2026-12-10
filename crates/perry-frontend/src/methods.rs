@@ -27,7 +27,6 @@ pub(crate) enum MethodResult {
     Signature(&'static [perry_mir::SignatureType]),
     Mapped,
     Receiver,
-    StreamReader,
 }
 
 macro_rules! bind_arguments {
@@ -108,8 +107,8 @@ macro_rules! registry {
                 result
             }
 
-            pub(crate) fn preserve_arguments(name: &str, count: usize) -> bool {
-                false $($(|| (matches!(name, $($name)|+) && Preservation::$preserve.needed(count)))*)*
+            pub(crate) fn preserve_arguments(name: &str) -> bool {
+                false $($(|| (matches!(name, $($name)|+) && matches!(Preservation::$preserve, Preservation::Always)))*)*
             }
 
             /// Whether the call converts its argument at `position` with ToString or passes it to
@@ -193,14 +192,6 @@ impl<'s> Call<'s> {
                 size,
             } if matches!((&**offset, &**size), (Expr::Undefined, Expr::Undefined)) => {
                 (buffer, Self::BytesCryptoFillRandom(&[]))
-            }
-            Expr::UrlInstanceToString(url) | Expr::UrlInstanceToJSON(url) => {
-                (url, Self::UrlString(&[]))
-            }
-            Expr::UrlSearchParamsGet { params, name } => (params, Self::SearchParamsGet(name)),
-            Expr::UrlSearchParamsGetAll { params, name } => (params, Self::SearchParamsGetAll(name)),
-            Expr::UrlSearchParamsAppend { params, name, value } => {
-                (params, Self::SearchParamsAppend(name, value))
             }
             _ => return None,
         };

@@ -2,9 +2,6 @@
 
 use super::*;
 
-/// Node's TypeError for ToObject of `undefined` or `null`.
-const CONVERT_NULLISH: &str = "Cannot convert undefined or null to object";
-
 impl<'s> FunctionBuilder<'s, '_> {
     /// Lower an object literal `{ k1: v1, ... }` when expected type is `Record<K, V>`.
     pub(crate) fn dict_literal(
@@ -45,31 +42,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.fit(ctx, value, opt_ty)
     }
 
-    /// Closed-record enumeration shares presence checks and value normalization. The keys of
-    /// `for_in` also include inherited enumerable keys, and none for `undefined` or `null`.
-    pub(super) fn object_members(
-        &mut self,
-        ctx: &mut Context,
-        obj_expr: &'s Expr,
-        method: IteratorMethod,
-        for_in: bool,
-    ) -> Result<Value> {
-        let value = self.expression(ctx, obj_expr)?;
+    pub(super) fn for_in_keys(&mut self, ctx: &mut Context, object: &'s Expr) -> Result<Value> {
+        use crate::lower::control_flow::{ArrayOutput, Holes};
+
+        let value = self.expression(ctx, object)?;
         if self.never_values.contains(&value) {
             return Ok(value);
         }
         let ty = perry_mir::present_type(ctx, value.get_type(ctx));
-        let array = ty.deref(ctx).is::<ArrayType>();
-        // ToObject of `undefined` or `null` throws, and a for-in over either visits no key; the
-        // runtime does both for a JSON value, and a for-in over an empty array visits none.
-        let obj = match self.is_optional(ctx, value) {
-            true if !array => self.fit(ctx, value, JsonType::get(ctx).into())?,
-            true if for_in => {
+        if let Some(array) = perry_mir::typed::<ArrayType>(ctx, ty) {
+            let array = if self.is_optional(ctx, value) {
                 let nullish = self.is_nullish(ctx, value)?;
-                let element = TypedHandle::<ArrayType>::from_handle(ty, ctx)
-                    .to_diag(ctx)?
-                    .deref(ctx)
-                    .element();
+                let element = array.deref(ctx).element();
                 self.choose(
                     ctx,
                     ty,
@@ -77,126 +61,25 @@ impl<'s> FunctionBuilder<'s, '_> {
                     |b, ctx| Ok(b.emit_value(ArrayNewOp::new(ctx, element, vec![]), ctx)),
                     |b, ctx| b.defined(ctx, value),
                 )?
-            }
-            true => {
-                let nullish = self.is_nullish(ctx, value)?;
-                let present = self.enter_case(ctx, nullish);
-                self.raise_error(ctx, ErrorKind::TypeError, CONVERT_NULLISH);
-                self.switch_to(present);
-                self.defined(ctx, value)?
-            }
-            false => value,
-        };
-        use crate::lower::control_flow::{ArrayOutput, Holes};
-        if obj.get_type(ctx).deref(ctx).is::<ArrayType>() {
+            } else {
+                value
+            };
             let dictionary = dict_entry_types(ctx, ty).is_some();
             return self.collect_items(
                 ctx,
-                Input::Array(obj, Holes::Skip),
+                Input::Array(array, Holes::Skip),
                 |b, ctx, item, index, _| {
-                    let fields = if dictionary {
-                        b.entry_fields(ctx, item)?
+                    let key = if dictionary {
+                        b.entry_fields(ctx, item)?[0]
                     } else {
-                        [b.display(ctx, index)?, item]
+                        b.display(ctx, index)?
                     };
-                    method
-                        .project(fields)
-                        .into_value(b, ctx)
-                        .map(ArrayOutput::Item)
+                    Ok(ArrayOutput::Item(key))
                 },
             );
         }
-        let record = perry_mir::typed::<RecordType>(ctx, ty);
-        if !ty.deref(ctx).is::<JsonType>()
-            && !ty.deref(ctx).is::<perry_mir::DataViewType>()
-            && record.is_none()
-        {
-            bail_unsupported!(
-                "Object.{} requires a Record, object shape, or JSON value",
-                method.name()
-            );
-        }
-        let view = self.fit(ctx, obj, JsonType::get(ctx).into())?;
-        if method == IteratorMethod::Keys {
-            let keys = match for_in {
-                true => Intrinsic::JsonForInKeys,
-                false => Intrinsic::JsonKeys,
-            };
-            return Ok(self.intrinsic(ctx, keys, vec![view]));
-        }
-        // Snapshot all own string keys per ECMAScript EnumerableOwnProperties so a getter that
-        // flips a later property's enumerability (in either direction) is observed accurately.
-        let keys = self.intrinsic(ctx, Intrinsic::JsonNames, vec![view]);
-        // A record without fields has no values to convert.
-        let fields = |rec: TypedHandle<RecordType>| {
-            rec.deref(ctx)
-                .fields()
-                .is_ok_and(|fields| !fields.is_empty())
-        };
-        let element = record.filter(|&rec| fields(rec)).map(|rec| record_uniform_field_type(ctx, rec).ok_or_else(|| unsupported!(
-            "Object.{} on a closed record requires all fields to share a uniform value type", method.name()
-        ))).transpose()?;
-        self.collect_items(
-            ctx,
-            Input::Array(keys, Holes::Skip),
-            |b, ctx, key, _, next| {
-                let boxed_key = b.box_json(ctx, key)?;
-                let still_enum = b.intrinsic(
-                    ctx,
-                    Intrinsic::JsonEnumerableProperty,
-                    vec![view, boxed_key],
-                );
-                let read = b.new_block(ctx, "own_enumerable");
-                b.branch(ctx, still_enum, read, next);
-                b.switch_to(read);
-                let mut value = b.dynamic_property(ctx, view, key, None)?;
-                if let Some(ty) = element {
-                    value = b.fit(ctx, value, ty)?;
-                }
-                method
-                    .project([key, value])
-                    .into_value(b, ctx)
-                    .map(ArrayOutput::Item)
-            },
-        )
-    }
-
-    /// `Object.fromEntries(entries)`.
-    pub(super) fn object_from_entries(
-        &mut self,
-        ctx: &mut Context,
-        entries_expr: &'s Expr,
-        expected: Option<TypeHandle>,
-    ) -> Result<Value> {
-        let entries_val = self.expression(ctx, entries_expr)?;
-        let tuple = perry_mir::typed::<RecordType>(ctx, entries_val.get_type(ctx))
-            .is_some_and(|record| record.deref(ctx).kind() == RecordKind::Tuple);
-        if tuple || kind(ctx, entries_val)? == Kind::Json {
-            let entries = self.box_json(ctx, entries_val)?;
-            let object =
-                self.runtime_call(ctx, crate::engine::solve::Runtime::FromEntries, &[entries])?;
-            return object.ok_or_else(|| internal!("Object.fromEntries without `fromEntries`"));
-        }
-        let entries_val = self.defined(ctx, entries_val)?;
-        let (k_ty, v_ty) = self
-            .shapes
-            .iterable_kv_types(ctx, entries_val.get_type(ctx))
-            .or_else(|| expected.and_then(|e| self.shapes.iterable_kv_types(ctx, e)))
-            .ok_or_else(|| {
-                Diagnostic::new(
-                    codes::TYPE_MISMATCH,
-                    "Object.fromEntries requires an iterable of [key, value] pairs",
-                )
-            })?;
-        let dict_tuple = match expected.and_then(|e| dict_entry_types(ctx, e).map(|(_, _, r)| r)) {
-            Some(r) => r,
-            None => {
-                self.shapes
-                    .positional_record(ctx, RecordKind::DictionaryEntry, [k_ty, v_ty])?
-            }
-        };
-        let dict = self.emit_value(ArrayNewOp::new(ctx, dict_tuple.into(), vec![]), ctx);
-        self.populate_from_entries(ctx, entries_val, dict)
+        let view = self.box_json(ctx, value)?;
+        Ok(self.intrinsic(ctx, Intrinsic::JsonForInKeys, vec![view]))
     }
 
     /// `key in obj`.

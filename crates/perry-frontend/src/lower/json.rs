@@ -201,7 +201,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let ty = (op.operand_type(ctx, index))
                     .ok_or_else(|| internal!("{op:?} takes no value as operand {index}"))?;
                 let value = self.expression_with(ctx, arg, Some(ty))?;
-                self.fit(ctx, value, ty)?
+                if op.accepts_operand(ctx, index, value.get_type(ctx)) {
+                    value
+                } else {
+                    self.fit(ctx, value, ty)?
+                }
             };
             values.push(value);
         }

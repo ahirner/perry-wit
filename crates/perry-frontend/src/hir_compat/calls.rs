@@ -89,6 +89,9 @@ impl<'h> MemberKey<'h> {
 
 pub(crate) fn member(callee: &Expr) -> Option<(&Expr, MemberKey<'_>)> {
     match callee {
+        Expr::TextDecoderEncoding(value) => Some((value, MemberKey::Named("encoding", 0))),
+        Expr::TextDecoderFatal(value) => Some((value, MemberKey::Named("fatal", 0))),
+        Expr::TextDecoderIgnoreBom(value) => Some((value, MemberKey::Named("ignoreBOM", 0))),
         Expr::PropertyGet {
             object,
             property,

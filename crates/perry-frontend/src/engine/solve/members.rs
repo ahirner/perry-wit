@@ -387,7 +387,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let receiver = self.types.strip_nullish(obj_ty).0;
         let named_array_key = matches!(self.types.kind(receiver), TyKind::Array(_))
-            && matches!(self.types.kind(idx_ty), TyKind::Literal(_) | TyKind::String);
+            && self
+                .types
+                .alternatives(&idx_ty)
+                .iter()
+                .any(|&item| self.types.widened(item) == Ty::STRING);
         if named_array_key
             || idx_ty == Ty::SYMBOL
             || matches!(index, Expr::WellKnownSymbol(_))
@@ -707,87 +711,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             .rev()
             .find(|m| hir_compat::dispose_method(m))?;
         self.index.template_of_func(method.function.id)
-    }
-
-    /// `Object.values(object)` or `Object.entries(object)`: an array of the values, or of
-    /// `[key, value]` tuples. A dynamic object's or a `DataView`'s values are dynamic.
-    pub(super) fn eval_object_values(
-        &mut self,
-        s: &mut EvalState<'h>,
-        object: &'h Expr,
-        entries: bool,
-    ) -> Result<Ty> {
-        let obj_ty = self.eval_expr(s, object)?;
-        if matches!(obj_ty, Ty::BOTTOM | Ty::NEVER) {
-            return Ok(obj_ty);
-        }
-        let obj_ty = self.resolve_cell_read(s.inst, obj_ty);
-        let stripped = self.types.strip_nullish(obj_ty).0;
-        self.box_own_methods(stripped);
-        let pair = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-            .dictionary(stripped)
-            .or_else(|| {
-                (stripped == Ty::DYNAMIC || stripped == self.types.named(self.ctx, "DataView"))
-                    .then_some((Ty::STRING, Ty::DYNAMIC))
-            });
-        Ok(pair.map_or(Ty::OPEN, |(k, v)| {
-            let elem = if entries {
-                self.types.tuple(&[k, v])
-            } else {
-                v
-            };
-            self.types.array(elem)
-        }))
-    }
-
-    /// `Object.fromEntries(entries)`: a `Record<string, V>` for an array of `[key, V]` pairs.
-    /// Its keys are arbitrary, so it stores a dynamic value as a property does. `runtime.ts`
-    /// reads the entries of a dynamic iterable or a tuple into a dynamic object.
-    pub(super) fn eval_from_entries(
-        &mut self,
-        s: &mut EvalState<'h>,
-        entries: &'h Expr,
-    ) -> Result<Ty> {
-        self.place(Ty::DYNAMIC)?;
-        let ent_ty = self.eval_expr(s, entries)?;
-        if ent_ty == Ty::BOTTOM {
-            return Ok(Ty::BOTTOM);
-        }
-        let stripped = self.types.strip_nullish(ent_ty).0;
-        // A tuple's entries may differ in type.
-        if stripped == Ty::DYNAMIC || matches!(self.types.kind(stripped), TyKind::Tuple(_)) {
-            self.record_coercion(s.inst, entries, ent_ty, Ty::DYNAMIC);
-            self.demand_runtime(s.inst, Runtime::FromEntries)?;
-            return Ok(Ty::DYNAMIC);
-        }
-        if let TyKind::Array(inner) = self.types.kind(stripped)
-            && let TyKind::Tuple(span) = self.types.kind(inner)
-            && let [_, val] = self.types.ty_slice(span)
-        {
-            let val = *val;
-            return Ok(self.types.generic(
-                shapes::TypeName::new(self.ctx, "Record".into()),
-                &[Ty::STRING, val],
-            ));
-        }
-        Ok(Ty::OPEN)
-    }
-
-    /// `Object.groupBy(items, callback)`, which `runtime.ts` runs on dynamic values: the groups
-    /// object has no prototype, and the keys the callback returns become property keys.
-    pub(super) fn eval_object_group_by(
-        &mut self,
-        s: &mut EvalState<'h>,
-        items: &'h Expr,
-        callback: &'h Expr,
-    ) -> Result<Ty> {
-        for operand in [items, callback] {
-            if self.eval_coerced(s, operand, Ty::DYNAMIC)? == Ty::BOTTOM {
-                return Ok(Ty::BOTTOM);
-            }
-        }
-        self.demand_runtime(s.inst, Runtime::GroupBy)?;
-        Ok(Ty::DYNAMIC)
     }
 
     /// `key in object` and `Object.hasOwn(object, key)` observe whether a built-in function is

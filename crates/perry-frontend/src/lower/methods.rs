@@ -3,7 +3,7 @@ use super::*;
 
 mod intrinsic;
 use intrinsic::{
-    Argument::{Constant, Dynamic, Missing, Text},
+    Argument::{Dynamic, Missing},
     IntrinsicCall, Return,
 };
 
@@ -30,10 +30,10 @@ macro_rules! lower_calls {
     } )*) => {
         impl<'s> Call<'s> {
             pub(super) fn lower(
-                self, b: &mut FunctionBuilder<'s, '_>, ctx: &mut Context, receiver: Value, byte_offset: Option<u32>,
+                self, b: &mut FunctionBuilder<'s, '_>, ctx: &mut Context, receiver: Value, _byte_offset: Option<u32>,
             ) -> Result<Option<Value>> {
                 match self { $($(
-                    Call::$variant($($argument),*) => lower_calls!(@invoke (b, ctx, receiver, byte_offset) $action $recipe),
+                    Call::$variant($($argument),*) => lower_calls!(@invoke (b, ctx, receiver, _byte_offset) $action $recipe),
                 )*)* }
             }
         }
@@ -68,95 +68,3 @@ macro_rules! lower_calls {
 }
 
 crate::method_catalog!(lower_calls);
-
-impl<'s> FunctionBuilder<'s, '_> {
-    /// `error.toString()`, which ToString of the error matches unless an own `toString` returns
-    /// an object.
-    fn error_to_string(&mut self, ctx: &mut Context, error: Value) -> Result<Value> {
-        self.display_as(ctx, error, super::coerce::DisplayMode::StringCall)
-    }
-
-    fn utf8_encoding(&mut self, ctx: &mut Context, _codec: Value) -> Result<Value> {
-        Ok(self.string(ctx, "utf-8"))
-    }
-
-    fn encode(&mut self, ctx: &mut Context, _encoder: Value, args: &'s [Expr]) -> Result<Value> {
-        let mut args = args.iter();
-        let text = match args.next() {
-            Some(text) => self.string_operand(ctx, text)?,
-            None => self.string(ctx, ""),
-        };
-        for extra in args {
-            self.expression(ctx, extra)?;
-        }
-        Ok(self.intrinsic(ctx, Intrinsic::TextEncode, vec![text]))
-    }
-
-    fn search_params_append(
-        &mut self,
-        ctx: &mut Context,
-        params: Value,
-        name: &'s Expr,
-        value: &'s Expr,
-    ) -> Result<Value> {
-        let name = self.string_operand(ctx, name)?;
-        let value = self.string_operand(ctx, value)?;
-        self.intrinsic_void(ctx, Intrinsic::UrlAppend, vec![params, name, value]);
-        let ty = void_type(ctx);
-        Ok(self.emit_value(UndefinedOp::with_type(ctx, ty), ctx))
-    }
-
-    fn abort_controller(&mut self, ctx: &mut Context, controller: Value) -> Result<Option<Value>> {
-        self.intrinsic_void(ctx, Intrinsic::AbortAbort, vec![controller]);
-        Ok(None)
-    }
-
-    fn writer_write(
-        &mut self,
-        ctx: &mut Context,
-        writer: Value,
-        chunk: &'s Expr,
-    ) -> Result<Option<Value>> {
-        let (chunk, _) = self.body_init(ctx, Some(chunk))?;
-        let chunk = self.defined(ctx, chunk)?;
-        Ok(self.call_intrinsic(ctx, Intrinsic::WriterWrite, vec![writer, chunk]))
-    }
-
-    fn readable_get_reader(
-        &mut self,
-        ctx: &mut Context,
-        readable: Value,
-        options: Option<&'s Expr>,
-    ) -> Result<Option<Value>> {
-        let intrinsic = if let Some(options) = options {
-            let fields = self.init_fields(Some(options))?;
-            ensure_unsupported!(
-                fields.len() == 1
-                    && fields[0].0 == "mode"
-                    && matches!(fields[0].1, Expr::String(mode) if mode == "byob"),
-                "getReader supports only {{mode: 'byob'}}"
-            );
-            Intrinsic::ReadableGetByobReader
-        } else {
-            Intrinsic::ReadableGetReader
-        };
-        Ok(self.call_intrinsic(ctx, intrinsic, vec![readable]))
-    }
-
-    fn reader_read_byob(
-        &mut self,
-        ctx: &mut Context,
-        reader: Value,
-        view: &'s Expr,
-        options: Option<&'s Expr>,
-    ) -> Result<Option<Value>> {
-        let view = self.typed_operand(ctx, view, Kind::Bytes, "a Uint8Array")?;
-        let fields = self.init_fields(options)?;
-        ensure_unsupported!(
-            fields.is_empty() || (fields.len() == 1 && fields[0].0 == "min"),
-            "BYOB read supports only {{min}}"
-        );
-        let minimum = self.number_or(ctx, fields.first().map(|(_, value)| *value), 1.0)?;
-        Ok(self.call_intrinsic(ctx, Intrinsic::ReaderReadByob, vec![reader, view, minimum]))
-    }
-}

@@ -437,6 +437,23 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Arguments::Plain(items),
                 );
             }
+            (
+                Call(target),
+                Expr::NativeMethodCall {
+                    object: Some(object),
+                    args,
+                    ..
+                },
+            ) => {
+                let receiver = self.defined_operand(ctx, object)?;
+                return target.invoke(
+                    self,
+                    ctx,
+                    None,
+                    Some(receiver),
+                    crate::lower::calls::CallArguments::Expressions(Arguments::Plain(args)),
+                );
+            }
             (Call(target), call) => {
                 let call = crate::source::SourceCall::of(call)
                     .ok_or_else(|| internal!("solved call requires a call expression"))?;

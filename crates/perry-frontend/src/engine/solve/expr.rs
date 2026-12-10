@@ -816,6 +816,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                         return Ok(Ty::BOTTOM);
                     }
                     let (stripped, _) = self.types.strip_nullish(obj_ty);
+                    let function = self.member_function(stripped, BuiltinKey::Name(method))?;
+                    let function = match function {
+                        None if args.is_empty() => {
+                            self.member_function(stripped, BuiltinKey::Getter(method))?
+                        }
+                        _ => function,
+                    };
+                    if let Some(template) = function {
+                        return self.member_call(s.inst, expr, template, Some(stripped), arg_tys);
+                    }
                     if hir_compat::is_array_insertion(method)
                         && self.push_values(s.inst, stripped, args, &arg_tys)
                     {
@@ -830,11 +840,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.check_host_arguments(s, method, &arg_tys, 0)?;
                 Ok(Ty::OPEN)
             }
-            Expr::ObjectValues(object) | Expr::ObjectEntries(object) => {
-                self.eval_object_values(s, object, matches!(expr, Expr::ObjectEntries(_)))
-            }
-            Expr::ObjectFromEntries(entries) => self.eval_from_entries(s, entries),
-            Expr::ObjectGroupBy { items, key_fn } => self.eval_object_group_by(s, items, key_fn),
             Expr::CryptoRandomFillSync {
                 buffer,
                 offset,

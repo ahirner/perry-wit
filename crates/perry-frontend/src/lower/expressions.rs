@@ -452,14 +452,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 fatal,
                 ignore_bom,
             } => self.text_decoder(ctx, label, fatal, ignore_bom)?,
-            Expr::TextDecoderDecode { decoder, input } => {
-                let decoder = self.typed_operand(ctx, decoder, Kind::Decoder, "a TextDecoder")?;
-                self.decode(ctx, decoder, Some(input), None)?
-            }
-            Expr::TextDecoderEncoding(decoder) => {
-                self.typed_operand(ctx, decoder, Kind::Decoder, "a TextDecoder")?;
-                self.string(ctx, "utf-8")
-            }
             Expr::StringFromCharCode(_) | Expr::StringFromCharCodeSpread(_) => {
                 bail_unsupported!("fromCharCode uses UTF-16 code units; use fromCodePoint")
             }
@@ -586,11 +578,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.writable_to_web(ctx, args)?
             }
             Expr::NativeMethodCall {
-                object: Some(object),
+                object: Some(_),
                 method,
-                args,
                 ..
-            } => self.web_method(ctx, object, method, args)?,
+            } => {
+                bail_unsupported!("{method} is not supported on this receiver");
+            }
             _ if let Some(args) = hir_compat::super_arguments(expr) => {
                 let BodyOwner::Function(id) = self.frame.owner else {
                     bail_internal!("super outside constructor")

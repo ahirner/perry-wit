@@ -56,10 +56,6 @@ runtime_functions! {
     /// built-in prototypes' configurable data properties, which `members` lists. The initializer
     /// calls it, not guest code.
     Overrides = "overrides",
-    /// `fromEntries(entries)`, Object.fromEntries.
-    FromEntries = "fromEntries",
-    /// `groupBy(items, callback)`, Object.groupBy.
-    GroupBy = "groupBy",
     /// `heritage(parent, constructor)`, the prototype that a class whose `extends` clause gives
     /// `parent` inherits, after ClassDefinitionEvaluation's checks.
     Heritage = "heritage",
@@ -252,7 +248,15 @@ impl<'h> Solver<'h, '_> {
         let mut operands = Vec::new();
         for (index, (arg, &ty)) in args.iter().zip(arg_tys).enumerate() {
             if op.takes_json(index) {
-                self.record_coercion(s.inst, arg, ty, Ty::DYNAMIC);
+                if matches!(
+                    op,
+                    perry_mir::Intrinsic::JsonKeys | perry_mir::Intrinsic::JsonNames
+                ) {
+                    self.reach_homes(ty);
+                    self.box_own_methods(ty);
+                } else {
+                    self.record_coercion(s.inst, arg, ty, Ty::DYNAMIC);
+                }
                 operands.push((arg, ty));
             }
         }

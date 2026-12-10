@@ -49,6 +49,7 @@ pub(crate) use witnesses::{
 
 struct Prepare<'a> {
     analysis: &'a mut crate::source::Analysis,
+    unresolved: SyntaxContext,
     error: Option<Diagnostic>,
     generators: bool,
     /// Whether the statement list visited next is the consequent of a `switch` case, whose
@@ -158,7 +159,7 @@ impl VisitMut for Prepare<'_> {
 
     fn visit_mut_call_expr(&mut self, call: &mut ast::CallExpr) {
         call.visit_mut_children_with(self);
-        methods::preserve_arguments(call, &self.analysis.classes);
+        methods::preserve_arguments(call, self.unresolved, &self.analysis.classes);
     }
 
     fn visit_mut_class_prop(&mut self, prop: &mut ast::ClassProp) {
@@ -174,7 +175,7 @@ pub(crate) fn lower<'s, 'r>(
 ) -> Result<(crate::source::SourceModule<'s>, Vec<SourceWitness<'r>>)> {
     let mut ast = loaded.module;
     let mut locations = loaded.locations;
-    let (witnesses, top_level) = GLOBALS.set(&Globals::new(), || {
+    let (witnesses, top_level, unresolved) = GLOBALS.set(&Globals::new(), || {
         let unresolved = Mark::new();
         let top_level = Mark::new();
         ast.visit_mut_with(&mut resolver(unresolved, top_level, true));
@@ -187,11 +188,13 @@ pub(crate) fn lower<'s, 'r>(
         Ok::<_, Diagnostic>((
             witnesses::resolve(&ast, &loaded.exports, world, &mut locations, unresolved)?,
             SyntaxContext::empty().apply_mark(top_level),
+            unresolved,
         ))
     })?;
     let mut analysis = crate::source::analyze(&mut ast, &mut locations, top_level);
     let mut prepare = Prepare {
         analysis: &mut analysis,
+        unresolved,
         error: None,
         generators: false,
         case: false,

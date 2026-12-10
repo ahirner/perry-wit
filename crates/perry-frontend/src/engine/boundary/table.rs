@@ -156,6 +156,21 @@ pub(crate) enum Home {
     InstantPrototype,
     PlainDatePrototype,
     PlainDateTimePrototype,
+    StatsPrototype,
+    TextEncoderPrototype,
+    TextDecoderPrototype,
+    URLPrototype,
+    URLSearchParamsPrototype,
+    AbortControllerPrototype,
+    HeadersPrototype,
+    RequestPrototype,
+    ResponsePrototype,
+    WritableStreamPrototype,
+    WritableStreamDefaultWriterPrototype,
+    ReadableStreamPrototype,
+    ReadableStreamDefaultReaderPrototype,
+    ReadableStreamBYOBReaderPrototype,
+    ReadableStreamReadResultPrototype,
 }
 
 impl Home {
@@ -163,6 +178,21 @@ impl Home {
     /// from, nearest first.
     pub(crate) fn prototype(name: &str) -> &'static [Self] {
         match name {
+            "Stats" | "fs.Stats" => &[Self::StatsPrototype],
+            "TextEncoder" => &[Self::TextEncoderPrototype],
+            "TextDecoder" => &[Self::TextDecoderPrototype],
+            "URL" => &[Self::URLPrototype],
+            "URLSearchParams" => &[Self::URLSearchParamsPrototype],
+            "AbortController" | "AbortSignal" => &[Self::AbortControllerPrototype],
+            "Headers" => &[Self::HeadersPrototype],
+            "Request" => &[Self::RequestPrototype],
+            "Response" => &[Self::ResponsePrototype],
+            "WritableStream" => &[Self::WritableStreamPrototype],
+            "WritableStreamDefaultWriter" => &[Self::WritableStreamDefaultWriterPrototype],
+            "ReadableStream" => &[Self::ReadableStreamPrototype],
+            "ReadableStreamDefaultReader" => &[Self::ReadableStreamDefaultReaderPrototype],
+            "ReadableStreamBYOBReader" => &[Self::ReadableStreamBYOBReaderPrototype],
+            "ReadableStreamReadResult" => &[Self::ReadableStreamReadResultPrototype],
             "Number" => &[Self::NumberPrototype],
             "BigInt" => &[Self::BigIntPrototype],
             "RegExp" => &[Self::RegExpPrototype],
@@ -228,6 +258,21 @@ impl Home {
     /// `%TypedArray%` is the constructor of its prototype.
     pub(crate) fn path(self) -> &'static str {
         match self {
+            Self::StatsPrototype => "Stats.prototype",
+            Self::TextEncoderPrototype => "TextEncoder.prototype",
+            Self::TextDecoderPrototype => "TextDecoder.prototype",
+            Self::URLPrototype => "URL.prototype",
+            Self::URLSearchParamsPrototype => "URLSearchParams.prototype",
+            Self::AbortControllerPrototype => "AbortController.prototype",
+            Self::HeadersPrototype => "Headers.prototype",
+            Self::RequestPrototype => "Request.prototype",
+            Self::ResponsePrototype => "Response.prototype",
+            Self::WritableStreamPrototype => "WritableStream.prototype",
+            Self::WritableStreamDefaultWriterPrototype => "WritableStreamDefaultWriter.prototype",
+            Self::ReadableStreamPrototype => "ReadableStream.prototype",
+            Self::ReadableStreamDefaultReaderPrototype => "ReadableStreamDefaultReader.prototype",
+            Self::ReadableStreamBYOBReaderPrototype => "ReadableStreamBYOBReader.prototype",
+            Self::ReadableStreamReadResultPrototype => "ReadableStreamReadResult.prototype",
             Self::Global => "",
             Self::NumberConstructor => "Number",
             Self::ArrayConstructor => "Array",
@@ -448,6 +493,7 @@ pub(crate) fn static_function(class: &str, name: &str) -> Option<&'static str> {
     match (class, name) {
         ("Uint8Array", "from") => return Some("bytesFrom"),
         ("Uint8Array", "of") => return Some("bytesOfItems"),
+        ("Object", "groupBy") => return script_member(Home::statics(class), Name(name)),
         _ => {}
     }
     matches!(
@@ -492,6 +538,63 @@ macro_rules! builtins {
     };
 }
 pub(super) const BUILTINS: &[Builtin] = builtins! {
+    StatsPrototype, Field("size"), 0, false, Script("statsSize");
+    StatsPrototype, Name("isFile"), 0, false, Script("statsIsFile");
+    StatsPrototype, Name("isDirectory"), 0, false, Script("statsIsDirectory");
+    TextEncoderPrototype, Getter("encoding"), 0, false, Script("codecEncoding"), also TextDecoderPrototype;
+    TextEncoderPrototype, Name("encode"), 0, false, Script("encoderEncode");
+    TextDecoderPrototype, Getter("fatal"), 0, false, Script("decoderFatal");
+    TextDecoderPrototype, Getter("ignoreBOM"), 0, false, Script("decoderIgnoreBom");
+    TextDecoderPrototype, Name("decode"), 0, false, Script("decoderDecode");
+    URLPrototype, Name("toString"), 0, false, Script("urlString"), alias Name("toJSON");
+    URLSearchParamsPrototype, Name("get"), 1, false, Script("searchParamsGet");
+    URLSearchParamsPrototype, Name("getAll"), 1, false, Script("searchParamsGetAll");
+    URLSearchParamsPrototype, Name("append"), 2, false, Script("searchParamsAppend");
+    AbortControllerPrototype, Getter("signal"), 0, false, Script("abortSignal");
+    AbortControllerPrototype, Getter("aborted"), 0, false, Script("abortAborted");
+    AbortControllerPrototype, Name("abort"), 0, false, Script("abortAbort");
+    ErrorPrototype, Field("error"), 0, false, Script("suppressedError");
+    ErrorPrototype, Field("suppressed"), 0, false, Script("suppressedPrior");
+    ErrorPrototype, Field("cause"), 0, false, Script("exceptionCause");
+    ErrorPrototype, Field("name"), 0, false, Script("exceptionName");
+    ErrorPrototype, Field("message"), 0, false, Script("exceptionMessage");
+    ErrorPrototype, Field("stack"), 0, false, Script("exceptionStack");
+    HeadersPrototype, Name("append"), 2, false, Script("headersAppend");
+    HeadersPrototype, Name("set"), 2, false, Script("headersSet");
+    HeadersPrototype, Name("delete"), 1, false, Script("headersDelete");
+    HeadersPrototype, Name("get"), 1, false, Script("headersGet");
+    HeadersPrototype, Name("has"), 1, false, Script("headersHas");
+    ResponsePrototype, Getter("status"), 0, false, Script("responseStatus");
+    ResponsePrototype, Getter("statusText"), 0, false, Script("responseStatusText");
+    ResponsePrototype, Getter("ok"), 0, false, Script("responseOk");
+    ResponsePrototype, Getter("headers"), 0, false, Script("responseHeaders");
+    ResponsePrototype, Getter("body"), 0, false, Script("responseBody");
+    ResponsePrototype, Getter("bodyUsed"), 0, false, Script("responseBodyUsed");
+    ResponsePrototype, Name("bytes"), 0, false, Script("responseBytes");
+    ResponsePrototype, Name("text"), 0, false, Script("responseText");
+    ResponsePrototype, Name("json"), 0, false, Script("responseJson");
+    RequestPrototype, Getter("method"), 0, false, Script("requestVerb");
+    RequestPrototype, Getter("url"), 0, false, Script("requestUrl");
+    RequestPrototype, Getter("headers"), 0, false, Script("requestHeaders");
+    RequestPrototype, Getter("body"), 0, false, Script("requestBody");
+    RequestPrototype, Getter("bodyUsed"), 0, false, Script("requestBodyUsed");
+    RequestPrototype, Name("bytes"), 0, false, Script("requestBytes");
+    RequestPrototype, Name("text"), 0, false, Script("requestText");
+    RequestPrototype, Name("json"), 0, false, Script("requestJson");
+    WritableStreamPrototype, Getter("locked"), 0, false, Script("writableLocked");
+    WritableStreamPrototype, Name("getWriter"), 0, false, Script("writableGetWriter");
+    WritableStreamDefaultWriterPrototype, Name("write"), 1, false, Script("writerWrite");
+    WritableStreamDefaultWriterPrototype, Name("close"), 0, false, Script("writerClose");
+    WritableStreamDefaultWriterPrototype, Name("releaseLock"), 0, false, Script("writerReleaseLock");
+    ReadableStreamPrototype, Getter("locked"), 0, false, Script("readableLocked");
+    ReadableStreamPrototype, Name("getReader"), 0, false, Script("readableGetReader");
+    ReadableStreamPrototype, Name("cancel"), 0, false, Script("readableCancel");
+    ReadableStreamDefaultReaderPrototype, Name("read"), 0, false, Script("readerRead");
+    ReadableStreamBYOBReaderPrototype, Name("read"), 1, false, Script("readerReadByob");
+    ReadableStreamDefaultReaderPrototype, Name("cancel"), 0, false, Script("readerCancel"), also ReadableStreamBYOBReaderPrototype;
+    ReadableStreamDefaultReaderPrototype, Name("releaseLock"), 0, false, Script("readerReleaseLock"), also ReadableStreamBYOBReaderPrototype;
+    ReadableStreamReadResultPrototype, Field("done"), 0, false, Script("readDone");
+    ReadableStreamReadResultPrototype, Field("value"), 0, false, Script("readValue");
     Global, Name("Number"), 1, false, Script("numberCall");
     Global, Name("String"), 1, false, Script("stringCall");
     Global, Name(NATIVE_ERRORS[0]), 1, true, Script("errorCall");

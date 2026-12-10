@@ -7,20 +7,13 @@ use swc_ecma_utils::ExprFactory;
 pub(crate) enum Preservation {
     Upstream,
     Always,
-    Options,
 }
 
-impl Preservation {
-    pub(crate) fn needed(&self, count: usize) -> bool {
-        match self {
-            Self::Upstream => false,
-            Self::Always => true,
-            Self::Options => count > 1,
-        }
-    }
-}
-
-pub(super) fn preserve_arguments(call: &mut ast::CallExpr, classes: &HashSet<ast::Id>) {
+pub(super) fn preserve_arguments(
+    call: &mut ast::CallExpr,
+    unresolved: swc_common::SyntaxContext,
+    classes: &HashSet<ast::Id>,
+) {
     let ast::Callee::Expr(callee) = &mut call.callee else {
         return;
     };
@@ -30,14 +23,17 @@ pub(super) fn preserve_arguments(call: &mut ast::CallExpr, classes: &HashSet<ast
     if let ast::Expr::Member(member) = &mut **callee
         && let (ast::Expr::Ident(class), ast::MemberProp::Ident(method)) =
             (member.obj.as_ref(), &member.prop)
+        && class.ctxt == unresolved
     {
-        use crate::engine::boundary::{BuiltinKey, Home, script_member, static_function};
-        if static_function(&class.sym, &method.sym).is_some() {
+        if crate::engine::boundary::static_function(&class.sym, &method.sym).is_some() {
             *member.obj = member.obj.take().wrap_with_paren();
             **callee = callee.take().wrap_with_paren();
             return;
         }
-        if script_member(Home::statics(&class.sym), BuiltinKey::Name(&method.sym)).is_some() {
+        // Native statics such as Response.json keep their HIR even when a prototype has the same method.
+        if perry_mir::ValueKind::builtin(&class.sym).is_some()
+            || !crate::engine::boundary::Home::statics(&class.sym).is_empty()
+        {
             return;
         }
     }
@@ -49,7 +45,7 @@ pub(super) fn preserve_arguments(call: &mut ast::CallExpr, classes: &HashSet<ast
                 && !call.args.is_empty()
                 || call.type_args.is_some()
                     && matches!(member.obj.as_ref(), ast::Expr::Ident(id) if classes.contains(&id.to_id()))
-                || crate::methods::Method::preserve_arguments(method.sym.as_ref(), call.args.len())
+                || crate::methods::Method::preserve_arguments(method.sym.as_ref())
                 // A method that `builtins.ts` implements stays a call of the member.
                 || crate::engine::boundary::prototype_method(method.sym.as_ref())
         }

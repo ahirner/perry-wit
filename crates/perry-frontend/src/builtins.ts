@@ -48,7 +48,7 @@ declare function instanceOf<T>(value: T, name: string): boolean;
 declare function json_array_push(array: unknown, items: unknown[]): number;
 declare function json_descriptor(object: unknown, key: unknown): unknown;
 declare function json_descriptors(object: unknown): unknown;
-declare function json_names(object: unknown): unknown;
+declare function json_names(object: unknown): string[];
 declare function json_symbols(object: unknown): unknown;
 declare function json_has_property(object: unknown, key: unknown, inherited: boolean): boolean;
 declare function json_enumerable_property(object: unknown, key: unknown): boolean;
@@ -166,9 +166,26 @@ export function objectSetPrototypeOf(object: unknown, prototype: unknown): unkno
 export function objectIsExtensible(object: unknown): boolean { return json_is_extensible(object); }
 export function objectIsFrozen(object: unknown): boolean { return json_is_frozen(object); }
 export function objectIsSealed(object: unknown): boolean { return json_is_sealed(object); }
-export function keys(object: unknown): any { return Object.keys(object); }
-export function entries(object: unknown): any { return Object.entries(object); }
-export function values(object: unknown): any { return Object.values(object); }
+declare function json_keys(object: unknown): string[];
+export function keys<T>(object: T): string[] { return json_keys(object); }
+
+export function entries<T>(object: T) {
+  const result = [];
+  const names: string[] = json_names(object);
+  for (const key of names) {
+    if (json_enumerable_property(object, key)) { result.push([key, object[key]]); }
+  }
+  return result;
+}
+
+export function values<T>(object: T) {
+  const result = [];
+  const names: string[] = json_names(object);
+  for (const key of names) {
+    if (json_enumerable_property(object, key)) { result.push(object[key]); }
+  }
+  return result;
+}
 
 /**
  * String.fromCodePoint of `points`, each converted with ToNumber and checked. A surrogate code

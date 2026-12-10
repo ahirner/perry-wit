@@ -169,6 +169,13 @@ impl Intrinsic {
         }
     }
 
+    pub fn accepts_operand(self, ctx: &Context, operand: usize, ty: TypeHandle) -> bool {
+        self.types()
+            .0
+            .get(operand)
+            .is_some_and(|kind| kind.accepts_type(ctx, ty))
+    }
+
     pub fn result_kinds(self) -> &'static [Ty] {
         self.types().1
     }

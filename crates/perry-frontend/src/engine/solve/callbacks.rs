@@ -177,7 +177,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         callback: &'h Expr,
         inputs: &[Ty],
         rule: MethodResult,
-        call: MethodResultArgs<'_>,
+        call: MethodResultArgs,
         coerces_result: bool,
     ) -> Result<Option<Ty>> {
         if inputs.contains(&Ty::BOTTOM) {

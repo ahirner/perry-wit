@@ -131,25 +131,15 @@ pub(crate) fn iterator_view(
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct MethodResultArgs<'a> {
+pub(crate) struct MethodResultArgs {
     pub(crate) receiver: Ty,
-    pub(crate) arg0_expr: Option<&'a Expr>,
     pub(crate) callback_result: Option<Ty>,
     pub(crate) sparse_arrays: bool,
 }
-impl<'a> MethodResultArgs<'a> {
-    pub(super) fn call(receiver: Ty, args: &'a [Expr], _types: &[Ty], sparse_arrays: bool) -> Self {
-        Self {
-            arg0_expr: args.first(),
-            sparse_arrays,
-            ..Self::receiver_only(receiver)
-        }
-    }
-
+impl MethodResultArgs {
     pub(crate) fn receiver_only(receiver: Ty) -> Self {
         Self {
             receiver,
-            arg0_expr: None,
             callback_result: None,
             sparse_arrays: false,
         }
@@ -160,11 +150,10 @@ pub(crate) fn apply_method_result(
     ctx: &Context,
     types: &mut TypeTable,
     rule: MethodResult,
-    call: MethodResultArgs<'_>,
+    call: MethodResultArgs,
 ) -> Ty {
     let MethodResultArgs {
         receiver,
-        arg0_expr,
         callback_result,
         sparse_arrays,
     } = call;
@@ -183,22 +172,6 @@ pub(crate) fn apply_method_result(
         },
         MethodResult::Receiver => receiver,
         MethodResult::Signature(kinds) => signature_result(ctx, types, kinds),
-        MethodResult::StreamReader => {
-            let byob = arg0_expr.is_some_and(|arg| match arg {
-                Expr::Object(p) => p
-                    .iter()
-                    .any(|(k, v)| k == "mode" && matches!(v, Expr::String(s) if s == "byob")),
-                Expr::New { args, .. } => args
-                    .iter()
-                    .any(|v| matches!(v, Expr::String(s) if s == "byob")),
-                _ => false,
-            });
-            native_ty(
-                ctx,
-                types,
-                if byob { Kind::ByobReader } else { Kind::Reader },
-            )
-        }
     }
 }
 
@@ -330,7 +303,6 @@ pub(crate) fn hir_intrinsic<'h>(
         None | Some(Expr::Undefined) => Literal(""),
         Some(expr) => string(expr),
     };
-    let decoder = |expr| Required(expr, Kind::Decoder, "a TextDecoder");
     let (op, inputs) = recipes! {
         Expr::NativeMethodCall { module, method, args, .. }
             if module == "util/types" && method == "isArrayBufferView" && args.len() == 1
@@ -393,8 +365,9 @@ pub(crate) fn hir_intrinsic<'h>(
         Expr::EnvGet(name) => EnvGet(Literal(name));
         Expr::UrlSearchParamsNew(v) => ParamsNew(optional_string(v.as_deref()));
         Expr::UrlGetSearchParams(v) => UrlSearchParams(Required(v, Kind::Url, "a URL"));
-        Expr::TextDecoderFatal(v) => DecoderFatal(decoder(v));
-        Expr::TextDecoderIgnoreBom(v) => DecoderIgnoreBom(decoder(v));
+        Expr::CryptoRandomFillSync { buffer, offset, size }
+            if matches!((&**offset, &**size), (Expr::Undefined, Expr::Undefined)) =>
+                BytesFillRandom(Required(buffer, Kind::Bytes, "a Uint8Array"));
         Expr::CryptoRandomUUID => RandomUuid();
         Expr::TextEncoderNew => EncoderNew();
     };

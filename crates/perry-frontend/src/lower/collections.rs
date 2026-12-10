@@ -397,42 +397,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::ObjectKeys(obj) if matches!(**obj, Expr::ProcessEnv) => {
                 Ok(Some(self.intrinsic(ctx, Intrinsic::EnvKeys, vec![])))
             }
-            Expr::ObjectKeys(obj) => Ok(Some(self.object_members(
-                ctx,
-                obj,
-                IteratorMethod::Keys,
-                false,
-            )?)),
-            Expr::ForInKeys(obj) => Ok(Some(self.object_members(
-                ctx,
-                obj,
-                IteratorMethod::Keys,
-                true,
-            )?)),
-            Expr::ObjectValues(obj) => Ok(Some(self.object_members(
-                ctx,
-                obj,
-                IteratorMethod::Values,
-                false,
-            )?)),
-            Expr::ObjectEntries(obj) => Ok(Some(self.object_members(
-                ctx,
-                obj,
-                IteratorMethod::Entries,
-                false,
-            )?)),
-            Expr::ObjectFromEntries(entries) => {
-                Ok(Some(self.object_from_entries(ctx, entries, expected)?))
-            }
-            Expr::ObjectGroupBy { items, key_fn } => {
-                let inputs = [items, key_fn].map(|operand| self.dynamic_operand(ctx, operand));
-                let inputs = inputs.into_iter().collect::<Result<Vec<_>>>()?;
-                let groups =
-                    self.runtime_call(ctx, crate::engine::solve::Runtime::GroupBy, &inputs)?;
-                Ok(Some(groups.ok_or_else(|| {
-                    internal!("Object.groupBy without `groupBy`")
-                })?))
-            }
+            Expr::ForInKeys(obj) => Ok(Some(self.for_in_keys(ctx, obj)?)),
             Expr::ObjectHasOwn(object, key) => {
                 let object = self.dynamic_operand(ctx, object)?;
                 let key = match key.as_ref() {
