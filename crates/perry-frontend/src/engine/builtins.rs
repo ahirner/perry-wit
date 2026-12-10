@@ -123,6 +123,12 @@ pub(crate) fn binary_result(types: &mut TypeTable, op: BinaryOp, left: Ty, right
     {
         return if op == BinaryOp::Add && (is_str(left) || is_str(right)) {
             Ty::STRING
+        } else if op != BinaryOp::Add
+            && [left, right]
+                .into_iter()
+                .any(|ty| matches!(types.widened(ty), Ty::NUMBER | Ty::INT32))
+        {
+            Ty::NUMBER
         } else {
             Ty::DYNAMIC
         };
