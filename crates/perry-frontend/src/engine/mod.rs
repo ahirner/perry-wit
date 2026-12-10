@@ -538,6 +538,10 @@ mod tests {
                 "uncalled_this.ts",
                 "function f(this: any): number { return this.x; } console.log(2);",
             ),
+            (
+                "nullish_record_fields.ts",
+                "function pick<O>(o: O) { const { x } = o; return check(x); } function check<T>(v: T) { return v === undefined ? 1 : 's'; } function mutate<S>(s: S) { if (s.items) s.items.push(2); else s.items = [1]; } const n: number = pick({ x: undefined }); const state = { items: undefined }; mutate(state); const override = { payload: null }; const merged = { payload: { a: 1 }, ...override }; console.log(n, state.items.length, merged.payload);",
+            ),
         ];
         for (name, src) in samples {
             let mut ctx = Context::new();
