@@ -70,14 +70,19 @@ impl Shapes<'_, Preparing<'_>> {
                 .integer_domain(ctx, self.decls, member)
                 .is_some_and(|domain| domain.deref(ctx).width() <= 32)
         });
-        if scalar
-            && members.iter().any(|&member| {
-                let mut resolver = Resolver::new(ctx, self.decls, self.types.source);
-                let layout = resolver.structure(member).unwrap_or(member);
-                matches!(resolver.types.kind(layout), TyKind::Array(_))
-                    || matches!(resolver.types.kind(layout), TyKind::Cell { kind, .. } if kind.is_array())
-            })
-        {
+        let mut resolver = Resolver::new(ctx, self.decls, self.types.source);
+        let mut has_array = false;
+        let mut has_object = false;
+        for &member in members {
+            let layout = resolver.structure(member).unwrap_or(member);
+            match resolver.types.kind(layout) {
+                TyKind::Array(_) | TyKind::Tuple(_) => has_array = true,
+                TyKind::Cell { kind, .. } if kind.is_array() => has_array = true,
+                TyKind::Object { .. } => has_object = true,
+                _ => {}
+            }
+        }
+        if has_array && (scalar || has_object) {
             return Ok(perry_mir::JsonType::get(ctx).into());
         }
         let types = &self.types.source;
