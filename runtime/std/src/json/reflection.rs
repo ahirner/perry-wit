@@ -334,10 +334,10 @@ pub(crate) extern "C" fn std_json_iter_advance(iter: Json, len: f64) -> f64 {
 }
 
 /// Advance a built-in Map or Set iterator (`subkind` 4 through 6). Linked separately from
-/// [std_json_iter_next] so components without Map/Set do not pull in `collection_next`.
+/// [std_json_iter_next] so components without Map/Set do not pull in the native collection traversal.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_collection_iter_next(iter: Json, done_key: Json) -> Json {
-    if let Some(item) = view::advance_collection_cursor(iter) {
+    if let Some(item) = view::collections::advance_cursor(iter) {
         return iter_result(item.unwrap_or(null_mut()), item.is_none(), done_key);
     }
     if tag(iter) != ITERATOR || !(4..=6).contains(&unsafe { word(iter, 4) }) {
@@ -349,7 +349,8 @@ pub(crate) extern "C" fn std_json_collection_iter_next(iter: Json, done_key: Jso
     let (value, done) = if source.is_null() {
         (null_mut(), true)
     } else {
-        match view::collection_next(source, f64::from(index), Some(unsafe { word(iter, 4) } - 4)) {
+        match view::collections::next(source, f64::from(index), Some(unsafe { word(iter, 4) } - 4))
+        {
             Some((_, seq, item)) => {
                 unsafe { set_word(iter, 12, seq as u32 + 1) };
                 (item, false)
