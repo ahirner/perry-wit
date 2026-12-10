@@ -6,13 +6,12 @@ function incompatibleCollection<T>(receiver: T, member: string): never {
 
 export function mapGet<K>(this: unknown, key: K) {
   if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.get"); }
-  const entries = collection_slot(this, 0);
-  const index = findEntry(entries, key);
-  return index < 0 ? undefined : entries[index][1];
+  const entry = findEntry(collection_slot(this, 0), key);
+  return entry === undefined ? undefined : entry[1];
 }
 export function mapHas<K>(this: unknown, key: K): boolean {
   if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.has"); }
-  return findEntry(collection_slot(this, 0), key) >= 0;
+  return findEntry(collection_slot(this, 0), key) !== undefined;
 }
 export function setHas<K>(this: unknown, key: K): boolean {
   if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.has"); }
@@ -20,12 +19,7 @@ export function setHas<K>(this: unknown, key: K): boolean {
 }
 
 function setContains<S, K>(set: S, key: K): boolean {
-  const cursor = makeIterator(set, "values", false);
-  for (let step = cursor.next(); !step.done; step = cursor.next()) {
-    const candidate = step.value;
-    if (candidate === key || (candidate !== candidate && key !== key)) { return true; }
-  }
-  return false;
+  return findEntry(collection_slot(set, 0), key) !== undefined;
 }
 export function mapForEach<F, S>(this: unknown, callback: F, self: S): void {
   if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.forEach"); }
@@ -157,15 +151,15 @@ declare function retire_collection_entry(entry: unknown): void;
 function liveEntry<E>(entry: E): boolean {
   return entry.length === 4 ? !!entry[2] : !!entry[1];
 }
-function findEntry<R, K>(entries: R, key: K): number {
+function findEntry<R, K>(entries: R, key: K) {
   for (let i = 0; i < entries.length; i++) {
     const entry = entries[i];
     if (liveEntry(entry)) {
       const candidate = entry[0];
-      if (candidate === key || (candidate !== candidate && key !== key)) { return i; }
+      if (candidate === key || (candidate !== candidate && key !== key)) { return entry; }
     }
   }
-  return -1;
+  return undefined;
 }
 declare function new_collection_entry(collection: unknown, key: unknown, value: unknown, sequence: number): any;
 
@@ -183,8 +177,8 @@ function appendEntry<C, R, K, V>(collection: C, entries: R, key: K, value: V): v
 export function mapSet<K, V>(this: unknown, key: K, value: V) {
   if (!json_has_brand(this, "Map")) { return incompatibleCollection(this, "Map.prototype.set"); }
   const entries = collection_slot(this, 0);
-  const index = findEntry(entries, key);
-  if (index >= 0) { set_collection_slot(entries[index], 1, value); }
+  const entry = findEntry(entries, key);
+  if (entry !== undefined) { set_collection_slot(entry, 1, value); }
   else { appendEntry(this, entries, key, value); }
   return this;
 }
@@ -192,31 +186,31 @@ export function mapSet<K, V>(this: unknown, key: K, value: V) {
 export function setAdd<K>(this: unknown, key: K) {
   if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.add"); }
   const entries = collection_slot(this, 0);
-  if (findEntry(entries, key) < 0) { appendEntry(this, entries, key, undefined); }
+  if (findEntry(entries, key) === undefined) { appendEntry(this, entries, key, undefined); }
   return this;
 }
 
+function removeEntry<C, R, E>(collection: C, entries: R, entry: E): void {
+  const live = +collection_slot(collection, 1) - 1;
+  if (live === 0) { clearCollection(collection); return; }
+  retire_collection_entry(entry);
+  set_collection_slot(collection, 1, live);
+  const dead = entries.length - live;
+  if (dead >= 32 && dead >= live) {
+    let write = 0;
+    for (let read = 0; read < entries.length; read++) {
+      const row = entries[read];
+      if (liveEntry(row)) { entries[write++] = row; }
+    }
+    entries.length = write;
+    set_collection_slot(collection, 3, +collection_slot(collection, 3) + 1);
+  }
+}
 function deleteKey<C, K>(collection: C, key: K): boolean {
   const entries = collection_slot(collection, 0);
-  const index = findEntry(entries, key);
-  if (index < 0) { return false; }
-  const live = +collection_slot(collection, 1) - 1;
-  if (live === 0) {
-    clearCollection(collection);
-  } else {
-    retire_collection_entry(entries[index]);
-    set_collection_slot(collection, 1, live);
-    const dead = entries.length - live;
-    if (dead >= 32 && dead >= live) {
-      let write = 0;
-      for (let read = 0; read < entries.length; read++) {
-        const entry = entries[read];
-        if (liveEntry(entry)) { entries[write++] = entry; }
-      }
-      entries.length = write;
-      set_collection_slot(collection, 3, +collection_slot(collection, 3) + 1);
-    }
-  }
+  const entry = findEntry(entries, key);
+  if (entry === undefined) { return false; }
+  removeEntry(collection, entries, entry);
   return true;
 }
 export function mapDelete<K>(this: unknown, key: K): boolean {
@@ -249,8 +243,8 @@ export function mapGroupBy<I, F>(items: I, callback: F) {
   for (const value of items) {
     const key = canonicalKey(callback(value, index++));
     const group = findEntry(rows, key);
-    if (group < 0) { rows.push(groupEntry(key, value, rows.length)); }
-    else { rows[group][1].push(value); }
+    if (group === undefined) { rows.push(groupEntry(key, value, rows.length)); }
+    else { group[1].push(value); }
   }
   return mapWithStorage(rows);
 }
