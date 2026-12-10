@@ -209,7 +209,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     // A static that no class of the heritage defines is the inherited member of
                     // a built-in constructor, which the constructor's dynamic value calls.
                     if self.is_constructor_escaped(cid, s.inst)
-                        || tid.is_some_and(|tid| self.index.view(tid).uses_this)
+                        || tid.is_some_and(|tid| self.index.view(tid).uses_this())
                         || (tid.is_none() && self.extends_builtin(cid))
                     {
                         self.facts.escape_constructor(self.index, cid);
@@ -654,7 +654,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             _ => (identity.template, Invocation::Boxed),
         };
         let function = self.index.view(template);
-        let receiver = function.uses_this && !function.captures_this;
+        let receiver = function.takes_receiver();
         let arity = if matches!(
             function.kind,
             TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_)

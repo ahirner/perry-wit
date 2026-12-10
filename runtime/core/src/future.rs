@@ -2,7 +2,7 @@
 #[cfg(target_arch = "wasm32")]
 use crate::layout::future_read;
 use crate::{
-    host::{self, EVENT_FUTURE_READ, EVENT_FUTURE_WRITE},
+    host::{self, EVENT_FUTURE_READ},
     layout::{future_write, promise::FUTURE_WRITER_KIND},
     promise::Observer,
     region::{current, perry_operation_pin, perry_operation_unpin},
@@ -172,13 +172,7 @@ unsafe fn close_wake(entry: *mut FutureWrite) {
             return;
         }
         (*entry).wake_readable = 0;
-        let writable = (*entry).wake_writable;
-        if writable != 0 {
-            (*entry).wake_writable = 0;
-            let written = host::reaction_write(writable, ptr::null());
-            debug_assert!(written == 0);
-            host::reaction_drop_writable(writable);
-        }
+        wake_writer(entry.cast());
         host::waitable_join(readable, 0);
         host::reaction_cancel_read(readable);
         host::reaction_drop_readable(readable);
@@ -371,11 +365,7 @@ pub(crate) unsafe extern "C" fn perry_future_write_wait(frame: *mut u8) {
         let read = host::reaction_read(readable, ptr::null_mut());
         debug_assert!(read == host::BLOCKED);
         crate::io::perry_task_join(readable);
-        crate::promise::perry_promise_wait(
-            (*entry).source,
-            frame,
-            (&raw mut (*entry).observer).cast(),
-        );
+        crate::promise::attach_observer((*entry).source, frame, &raw mut (*entry).observer);
     }
 }
 
@@ -387,59 +377,6 @@ pub(crate) unsafe extern "C" fn perry_future_write_unobserve(frame: *mut u8) {
     unsafe {
         crate::promise::unlink_external(&raw mut (*entry).observer);
         close_wake(entry);
-    }
-}
-
-/// Publish `area` and `owners` onto a pinned [FutureWrite] before resource destructors or
-/// `future.write` can trigger collection.
-///
-/// # Safety
-/// `frame` must come from [perry_future_write_new].
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn perry_future_write_set_prepared(
-    frame: *mut u8,
-    area: *mut u8,
-    owners: *mut u8,
-) {
-    let entry = frame.cast::<FutureWrite>();
-    // SAFETY: guaranteed by the caller.
-    unsafe {
-        (*entry).area = area;
-        (*entry).owners = owners;
-    }
-}
-
-/// Transition an outbound `future.write` frame to blocked writing (`writable` is already joined).
-///
-/// # Safety
-/// `frame` must come from [perry_future_write_new].
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn perry_future_write_set_writing(frame: *mut u8) {
-    let entry = frame.cast::<FutureWrite>();
-    // SAFETY: guaranteed by the caller.
-    unsafe {
-        (*entry).state = future_write::WRITING;
-    }
-}
-
-/// Remove an outbound `future.write` frame from the active list and unjoin `writable`, keeping it
-/// pinned until [perry_future_write_release].
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_future_write_unlink(frame: *mut u8) {
-    let target = frame.cast::<FutureWrite>();
-    let mut link: *mut *mut FutureWrite = &mut futures().writes;
-    // SAFETY: listed entries remain live until released.
-    unsafe {
-        while !(*link).is_null() {
-            let entry = *link;
-            if entry == target {
-                *link = (*entry).next;
-                (*entry).next = ptr::null_mut();
-                host::waitable_join((*entry).writable, 0);
-                return;
-            }
-            link = &mut (*entry).next;
-        }
     }
 }
 
@@ -488,8 +425,8 @@ pub(crate) extern "C" fn perry_future_write_take_wake(handle: u32) -> *mut u8 {
 
 /// Take the canonical writer on downstream close or write acknowledgement.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_future_write_take(event: u32, handle: u32) -> *mut u8 {
-    if event != EVENT_FUTURE_WRITE || handle == 0 {
+pub(crate) extern "C" fn perry_future_write_take(handle: u32) -> *mut u8 {
+    if handle == 0 {
         return ptr::null_mut();
     }
     let mut link: *mut *mut FutureWrite = &mut futures().writes;

@@ -67,22 +67,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return pairs.any(|(name, _)| name == "then");
         }
-        self.types.alternatives(&source).iter().any(|&a| {
-            !matches!(
-                self.types.kind(a),
-                TyKind::Number
-                    | TyKind::NumberLiteral(_)
-                    | TyKind::Int32
-                    | TyKind::Integer(_)
-                    | TyKind::String
-                    | TyKind::Literal(_)
-                    | TyKind::Boolean
-                    | TyKind::BooleanLiteral(_)
-                    | TyKind::BigInt
-                    | TyKind::Null
-                    | TyKind::Void
-            )
-        })
+        self.may_be_object(source)
     }
 
     /// The element type produced by iterating `ty` in `reader`. Iterating a dynamic value

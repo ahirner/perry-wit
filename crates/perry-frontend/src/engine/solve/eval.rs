@@ -901,20 +901,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return Ok(false);
             };
             let view = self.index.view(identity.template);
-            if view.uses_this && !view.captures_this {
-                let mut observes = |e: &Expr| self.observes_receiver(e, props);
-                if view
-                    .params
-                    .iter()
-                    .filter_map(|p| p.default.as_ref())
-                    .any(&mut observes)
-                    || view
-                        .body
-                        .iter()
-                        .any(|stmt| perry_hir::walker::stmt_any_expr(stmt, &mut observes))
-                {
-                    return Ok(false);
-                }
+            if !view.captures_this
+                && !view.receiver_fields.as_ref().is_some_and(|reads| {
+                    reads.iter().all(|&read| {
+                        fields.iter().any(|field| {
+                            self.types.name_str(field.name) == read && !self.may_be_object(field.ty)
+                        })
+                    })
+                })
+            {
+                return Ok(false);
             }
             let origin =
                 super::calls::CallOrigin::Callback(expr.byte_offset().unwrap_or_default(), &[]);
@@ -937,32 +933,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             }),
         );
         Ok(true)
-    }
-
-    /// The original receiver stays private when the method only reads its own scalar fields.
-    fn observes_receiver(&self, expr: &Expr, props: crate::engine::types::PropertiesId) -> bool {
-        if let Expr::PropertyGet {
-            object, property, ..
-        } = expr
-            && matches!(object.as_ref(), Expr::This)
-            && self
-                .types
-                .object_slice(props)
-                .iter()
-                .any(|f| self.types.name_str(f.name) == property && !self.may_be_object(f.ty))
-        {
-            return false;
-        }
-        if matches!(expr, Expr::This | Expr::SuperMethodCall { .. })
-            || matches!(expr, Expr::Closure{func_id,..} if self.index.template_of_func(*func_id).is_some_and(|id| self.index.view(id).captures_this))
-        {
-            return true;
-        }
-        let mut observed = false;
-        perry_hir::walker::walk_expr_children(expr, &mut |e| {
-            observed |= self.observes_receiver(e, props)
-        });
-        observed
     }
 
     pub(super) fn finish(self, init_inst: InstanceId) -> Solved {

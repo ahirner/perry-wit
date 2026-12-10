@@ -826,19 +826,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.inst_written.push(BitSet::default());
         let mut sites = InstanceSites::default();
         for &(site, kind, resolve_tid, reject_tid) in self.index.promises(template) {
-            let value_loc = self.facts.alloc(Ty::BOTTOM);
-            let resolution = match kind {
-                crate::engine::boundary::PromiseSiteKind::New => SiteResolution::PromiseNew {
-                    value_loc,
-                    resolve_tid,
-                    reject_tid,
-                    executor: None,
-                },
-                crate::engine::boundary::PromiseSiteKind::Await => SiteResolution::AwaitThenable {
-                    value_loc,
-                    resolve_tid,
-                    reject_tid,
-                    plan: None,
+            let resolution = SiteResolution::Promise {
+                value_loc: self.facts.alloc(Ty::BOTTOM),
+                settlers: [resolve_tid, reject_tid],
+                plan: match kind {
+                    crate::engine::boundary::PromiseSiteKind::New => PromisePlan::PendingExecutor,
+                    crate::engine::boundary::PromiseSiteKind::Await => PromisePlan::AwaitValue,
                 },
             };
             sites.0.push((

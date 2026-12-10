@@ -3,6 +3,7 @@
 use crate::{
     hir_compat::Locations,
     source::{parse, pattern_bindings},
+    source_files::normalize,
 };
 use perry_parser::swc_ecma_ast as ast;
 use perry_wit_diagnostics::{
@@ -176,22 +177,6 @@ pub(crate) fn candidates(parent: &Path, name: &str) -> Result<Vec<PathBuf>> {
         candidates.push(path.with_extension("ts"));
     }
     Ok(candidates)
-}
-
-pub(crate) fn normalize(path: &Path) -> PathBuf {
-    let mut result = PathBuf::new();
-    for part in path.components() {
-        match part {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir
-                if result.file_name().is_some_and(|name| name != "..") =>
-            {
-                result.pop();
-            }
-            _ => result.push(part),
-        }
-    }
-    result
 }
 
 fn resolve(parent: &Path, name: &str, sources: &BTreeMap<String, String>) -> Result<PathBuf> {

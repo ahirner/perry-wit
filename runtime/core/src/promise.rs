@@ -486,11 +486,9 @@ pub(crate) unsafe fn unlink_external(observer: *mut Observer) {
     }
 }
 
-/// Register a pending `await` in its frame, sharing a single P3 completion across observers of the same promise.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn perry_promise_wait(promise: *mut u8, frame: *mut u8, storage: *mut u8) {
+/// Attach an observer to the promise. The caller owns its task registration and wakeup.
+pub(crate) unsafe fn attach_observer(promise: *mut u8, frame: *mut u8, observer: *mut Observer) {
     let promise = promise.cast::<Promise>();
-    let observer = storage.cast::<Observer>();
     // SAFETY: storage belongs to a suspended frame and has no active registration.
     unsafe {
         // Compiled code and combinators only wait on pending promises.
@@ -513,18 +511,20 @@ pub(crate) extern "C" fn perry_promise_wait(promise: *mut u8, frame: *mut u8, st
             (*(*promise).waiters_tail).promise_next = observer;
         }
         (*promise).waiters_tail = observer;
-        let kind = *frame.cast::<u32>();
-        if kind != FUTURE_WRITER_KIND {
-            current().observers.insert(observer);
-        }
-        // Combinators and future writers handle settlement synchronously without sharing
-        // the promise's task-local signal; generated frames share the signal, which the
-        // first waiter arms.
-        if kind != COMBINATOR_KIND
-            && kind != FUTURE_WRITER_KIND
-            && (*promise).signal.state == SignalState::Dormant
-        {
-            (*promise).signal.arm();
+    }
+}
+
+/// Register a suspended guest frame, sharing one P3 completion across a promise's awaiters.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn perry_promise_wait(promise: *mut u8, frame: *mut u8, storage: *mut u8) {
+    let observer = storage.cast::<Observer>();
+    // SAFETY: the generated frame owns inactive observer storage and awaits a pending promise.
+    unsafe {
+        attach_observer(promise, frame, observer);
+        current().observers.insert(observer);
+        let signal = &mut (*promise.cast::<Promise>()).signal;
+        if signal.state == SignalState::Dormant {
+            signal.arm();
         }
     }
 }
@@ -594,7 +594,7 @@ pub(crate) fn prepare_cancellation() {
             current().observers.visit(|observer| {
                 let frame = (*observer).frame;
                 let kind = *frame.cast::<u32>();
-                if kind != COMBINATOR_KIND && kind != FUTURE_WRITER_KIND {
+                if kind != COMBINATOR_KIND {
                     // The generated frame's result promise is the third Wasm32 word.
                     #[cfg(target_arch = "wasm32")]
                     let result = *frame
@@ -838,11 +838,9 @@ pub(crate) extern "C" fn perry_combinator_step(frame: *mut u8) {
                 let promise = input(combinator.inputs, index);
                 if (*promise).state == PENDING {
                     let observers = frame.add(1).cast::<Observer>();
-                    perry_promise_wait(
-                        promise.cast(),
-                        frame.cast(),
-                        observers.add(combinator.remaining as usize).cast(),
-                    );
+                    let observer = observers.add(combinator.remaining as usize);
+                    attach_observer(promise.cast(), frame.cast(), observer);
+                    current().observers.insert(observer);
                     combinator.remaining += 1;
                 } else {
                     note_completion(combinator, promise);
@@ -907,10 +905,7 @@ mod tests {
             perry_promise_resolve(promise, 7);
 
             // The downstream close arrives before the writer's private settlement event.
-            assert_eq!(
-                perry_future_write_take(host::EVENT_FUTURE_WRITE, 101),
-                writer
-            );
+            assert_eq!(perry_future_write_take(101), writer);
             unsafe { crate::future::perry_future_write_unobserve(writer) };
             perry_future_write_release(writer);
             let handle = unsafe { (*promise.cast::<Promise>()).signal.readable };

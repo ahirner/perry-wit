@@ -5,17 +5,8 @@
 //! imports of reachable runtime functions to the linked module, so a component imports only
 //! what its program uses. On other targets a recording mock stands in, for the unit tests.
 
-/// Status returned by `stream.write` or `future.read` when the operation is pending and will deliver a completion event.
-pub const BLOCKED: u32 = 0xffff_ffff;
-/// Low four bits of a copy result: the reader dropped its end.
-pub(crate) const DROPPED: u32 = 1;
-
-/// Callback events.
-pub(crate) const EVENT_STREAM_WRITE: u32 = 3;
-pub(crate) const EVENT_FUTURE_READ: u32 = 4;
-pub(crate) const EVENT_FUTURE_WRITE: u32 = 5;
-/// Subtask state after its function returned.
-pub(crate) const SUBTASK_RETURNED: u32 = 2;
+pub use perry_abi::BLOCKED;
+pub(crate) use perry_abi::{DROPPED, EVENT_FUTURE_READ, EVENT_STREAM_WRITE, SUBTASK_RETURNED};
 
 #[cfg(target_arch = "wasm32")]
 mod imports {

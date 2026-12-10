@@ -13,9 +13,11 @@
 //! Callbacks pass their events to [web_fetch_event], and the readable side uses [crate::readable::web_event].
 use crate::{
     body::{Body, Response},
-    http_exchange::{Exchange, RESULT_SIZE, Request},
+    http_exchange::{Exchange, RESULT_SIZE},
     *,
 };
+
+use perry_rt_sys::SUBTASK_RETURNED;
 
 mod http {
     pub(super) use crate::headers::wasi::{
@@ -69,15 +71,13 @@ struct Fetch {
     url: *mut u8,
     /// The `send` subtask, while it runs.
     sending: u32,
-    exchange: Exchange<Request>,
+    exchange: Exchange,
     sent: *mut u8,
     task: *mut u8,
     next: *mut Fetch,
 }
 
 perry_rt_sys::single_thread_global!(ops: *mut Fetch = core::ptr::null_mut());
-
-const SUBTASK_RETURNED: u32 = 2;
 
 /// `fetch(url, init)`: `method` a string, `h` a header list, `view` a body or null (`text`
 /// marks a string body).

@@ -788,6 +788,9 @@ interface host {
 }
 world edges {
   import host;
+  use host.{token};
+  record token-batch { value: future<list<option<token>>> }
+  export batch: async func() -> result<token-batch, string>;
   record box-u32 { value: future<u32> }
   export publish: async func(input: future<u32>) -> result<box-u32, string>;
   export share: async func() -> result<box-u32, string>;
@@ -796,6 +799,7 @@ world edges {
 "#;
     let edge_src = r#"
 import { acquire, inspect, pair } from "test:future-edges/host";
+export async function batch() { return { value: Promise.resolve([acquire(), null, acquire()]) }; }
 let shared: Promise<number> | undefined = undefined;
 export async function publish(input: Promise<number>): Promise<{ value: Promise<number> }> {
   shared = input;
@@ -827,13 +831,21 @@ export async function rollbackPair(): Promise<number> {
     struct BoxU32 {
         value: FutureReader<u32>,
     }
+    #[derive(wasmtime::component::ComponentType, wasmtime::component::Lift)]
+    #[component(record)]
+    struct TokenBatch {
+        value: FutureReader<Vec<Option<Resource<Token>>>>,
+    }
     let edge_bytes = MemoryChecked.component(edge_wit, "edges", "edges.ts", edge_src)?;
     let edge_comp = wasmtime::component::Component::new(&engine, edge_bytes)?;
     let mut edge_linker = Linker::new(&engine);
     struct Token;
     use wasmtime::component::{Resource, ResourceType};
     let mut host = edge_linker.instance("test:future-edges/host")?;
-    host.resource("token", ResourceType::host::<Token>(), |_, _| Ok(()))?;
+    host.resource("token", ResourceType::host::<Token>(), |mut store, _| {
+        *store.data_mut() += 1;
+        Ok(())
+    })?;
     host.func_wrap("acquire", |_, ()| Ok((Resource::<Token>::new_own(5),)))?;
     host.func_wrap("inspect", |_, (value,): (Resource<Token>,)| {
         Ok((value.rep(),))
@@ -849,7 +861,7 @@ export async function rollbackPair(): Promise<number> {
         )|
          -> wasmtime::Result<()> { panic!("locked stream reached host") },
     )?;
-    let mut edge_store = Store::new(&engine, ());
+    let mut edge_store = Store::new(&engine, 0u32);
     let edge_inst = edge_linker
         .instantiate_async(&mut edge_store, &edge_comp)
         .await?;
@@ -864,6 +876,28 @@ export async function rollbackPair(): Promise<number> {
         &mut edge_store,
         "rollback-pair",
     )?;
+
+    // Dropping the future before reading the batch disposes both nested owned handles.
+    let batch = edge_inst.get_typed_func::<(), (std::result::Result<TokenBatch, String>,)>(
+        &mut edge_store,
+        "batch",
+    )?;
+    edge_store
+        .run_concurrent(async |accessor| -> Result<()> {
+            let (value,) = batch.call_concurrent(accessor, ()).await?;
+            let mut value = value.map_err(|e| anyhow::anyhow!(e))?;
+            accessor.with(|mut store| value.value.close(&mut store))?;
+            tokio::time::timeout(std::time::Duration::from_secs(3), async {
+                while accessor.with(|mut store| *store.data_mut()) < 2 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            Ok(())
+        })
+        .await??;
+    assert_eq!(*edge_store.data(), 2);
+    edge_store.assert_concurrent_state_empty();
 
     // A locked stream cancels the unsent future and restores both the snapshot and the owner.
     let rolled = edge_store

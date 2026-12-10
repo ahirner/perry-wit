@@ -133,12 +133,9 @@ macro_rules! intrinsic_catalog {
                 FutureWriteNew = "perry_future_write_new" (I32, I32, I32, I32) -> I32;
                 FutureWriteUnobserve = "perry_future_write_unobserve" (I32);
                 FutureWriteWait = "perry_future_write_wait" (I32);
-                FutureWriteSetPrepared = "perry_future_write_set_prepared" (I32, I32, I32);
-                FutureWriteSetWriting = "perry_future_write_set_writing" (I32);
-                FutureWriteUnlink = "perry_future_write_unlink" (I32);
                 FutureWriteRelease = "perry_future_write_release" (I32);
                 FutureWriteTakeWake = "perry_future_write_take_wake" (I32) -> I32;
-                FutureWriteTake = "perry_future_write_take" (I32, I32) -> I32;
+                FutureWriteTake = "perry_future_write_take" (I32) -> I32;
                 FutureWriteMark = "perry_future_write_mark" () -> I32;
                 FutureWritePopUntil = "perry_future_write_pop_until" (I32) -> I32;
                 FutureWriteBusy = "perry_future_write_busy" () -> I32;

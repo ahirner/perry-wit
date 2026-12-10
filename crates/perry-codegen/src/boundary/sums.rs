@@ -16,7 +16,7 @@ pub enum SumLayout {
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SumRead {
     Lift(TypeHandle),
-    Discard,
+    Discard { release_buffers: bool },
 }
 
 impl SumLayout {
@@ -429,7 +429,7 @@ impl<'e> FunctionLowering<'_, 'e> {
         }
         let (action, result) = match read {
             SumRead::Lift(mir) => ("lift", vec![wasm_type(ctx, mir)?]),
-            SumRead::Discard => ("discard", vec![]),
+            SumRead::Discard { .. } => ("discard", vec![]),
         };
         let readers = &mut self.state.sum_readers;
         let existing = readers
@@ -446,8 +446,8 @@ impl<'e> FunctionLowering<'_, 'e> {
             let source = Canonical::Memory(addr, 0);
             let output = match read {
                 SumRead::Lift(mir) => vec![sub.lift_sum_inline(ctx, abi, sum, mir, source)?],
-                SumRead::Discard => {
-                    sub.discard_inline(ctx, abi, source)?;
+                SumRead::Discard { release_buffers } => {
+                    sub.discard_inline(ctx, abi, source, release_buffers)?;
                     vec![]
                 }
             };
@@ -479,17 +479,7 @@ impl<'e> FunctionLowering<'_, 'e> {
             let slot = self.tag_slot(ctx, wit, tag);
             return Ok(self.load(ctx, MemKind::I32, slot, 0));
         }
-        let source = match source {
-            Canonical::Flat(values) => {
-                let layout = ty.payload_slots()?;
-                Canonical::Flat(
-                    values
-                        .split_off(..layout.len())
-                        .ok_or_else(|| internal!("too few joined flat values"))?,
-                )
-            }
-            Canonical::Memory(area, offset) => Canonical::Memory(area, offset),
-        };
+        let source = source.sum_payload(ty)?;
         let mut slots = Vec::new();
         let result = wasm_type(ctx, mir)?;
         Ok(self.sum_switch(
@@ -509,26 +499,10 @@ impl<'e> FunctionLowering<'_, 'e> {
                                 .read_record_fields
                                 .contains(&(mir, (*field).to_owned()))
                         });
-                    let mut flat_payload;
-                    let payload_source = match &source {
-                        Canonical::Memory(area, offset) => {
-                            Canonical::Memory(*area, offset + abi.offset)
-                        }
-                        Canonical::Flat(values) => {
-                            let layout = abi.ty.direct()?;
-                            slots.clear();
-                            slots.extend_from_slice(
-                                values
-                                    .get(..layout.len())
-                                    .ok_or_else(|| internal!("too few joined flat values"))?,
-                            );
-                            b.coerce_slots(ctx, &mut slots, layout)?;
-                            flat_payload = slots.as_slice();
-                            Canonical::Flat(&mut flat_payload)
-                        }
-                    };
+                    let mut payload = source.case(b, ctx, abi, &mut slots)?;
+                    let payload_source = payload.cursor();
                     let value = if dead_result_payload {
-                        b.discard_canonical_value(ctx, &abi.ty, payload_source)?;
+                        b.discard_imported(ctx, &abi.ty, payload_source)?;
                         b.zero(ctx, wasm_type(ctx, lift_mir)?)
                     } else {
                         b.lift_abi(ctx, &abi.ty, lift_mir, payload_source)?

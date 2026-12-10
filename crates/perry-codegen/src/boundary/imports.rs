@@ -1,5 +1,6 @@
 //! Canonical lowering of statically bound host calls.
 use super::{
+    futures::FutureBuiltin,
     resources::{Handles, LoweringEffects},
     *,
 };
@@ -234,7 +235,7 @@ impl FunctionLowering<'_, '_> {
         let result = op.deref(ctx).get_result(0);
         let ty = result.get_type(ctx);
         let value = if result.num_uses(ctx) == 0 && !abi.has_handles() {
-            self.discard_canonical_value(ctx, abi, source)?;
+            self.discard_imported(ctx, abi, source)?;
             self.zero(ctx, wasm_type(ctx, ty)?)
         } else if let Canonical::Memory(area, offset) = source
             && let AbiKind::Sum(sum @ SumLayout::Variant(..)) = &abi.kind
@@ -252,7 +253,7 @@ impl FunctionLowering<'_, '_> {
         {
             // Each table slot has the same initial tag field as a full variant object.
             const { assert!(perry_abi::layout::variant::TAG == 0) };
-            self.discard_canonical(ctx, abi, area, offset)?;
+            self.discard_imported(ctx, abi, Canonical::Memory(area, offset))?;
             let tag = self.load(ctx, sum.discriminant()?, area, offset);
             self.tag_slot(ctx, sum, tag)
         } else {
@@ -324,7 +325,7 @@ impl FunctionLowering<'_, '_> {
             let matches = self.num(ctx, NumOpcode::I32Eq, vec![kind, index]);
             let other = self.enter_if(ctx, matches);
             if let Some(abi) = &import.result {
-                self.discard_canonical(ctx, abi, area, 0)?;
+                self.discard_imported(ctx, abi, Canonical::Memory(area, 0))?;
             }
             self.br(ctx, clear, vec![]);
             self.block = other;
@@ -340,24 +341,23 @@ impl FunctionLowering<'_, '_> {
         Ok(())
     }
 
-    pub(super) fn discard_canonical(
-        &mut self,
-        ctx: &mut Context,
-        abi: &AbiType,
-        area: Value,
-        offset: u32,
-    ) -> Result<()> {
-        self.discard_canonical_value(ctx, abi, Canonical::Memory(area, offset))
-    }
-
-    pub(super) fn discard_canonical_value(
+    pub(super) fn discard_imported(
         &mut self,
         ctx: &mut Context,
         abi: &AbiType,
         source: Canonical<&mut &[Value]>,
     ) -> Result<()> {
-        let collectible = self.state.collectible;
-        if !abi.needs_discard(collectible) {
+        self.discard_canonical(ctx, abi, source, self.state.collectible)
+    }
+
+    pub(super) fn discard_canonical(
+        &mut self,
+        ctx: &mut Context,
+        abi: &AbiType,
+        source: Canonical<&mut &[Value]>,
+        release_buffers: bool,
+    ) -> Result<()> {
+        if !abi.needs_discard(release_buffers) {
             if let Canonical::Flat(values) = source {
                 let n = abi.direct()?.len();
                 values
@@ -367,12 +367,13 @@ impl FunctionLowering<'_, '_> {
             return Ok(());
         }
         if let AbiKind::Sum(sum) = &abi.kind
-            && let Some(call) = self.shared_sum_read(ctx, abi, sum, &source, SumRead::Discard)?
+            && let Some(call) =
+                self.shared_sum_read(ctx, abi, sum, &source, SumRead::Discard { release_buffers })?
         {
             self.insert(ctx, call.get_operation());
             return Ok(());
         }
-        self.discard_inline(ctx, abi, source)
+        self.discard_inline(ctx, abi, source, release_buffers)
     }
 
     pub(super) fn discard_inline(
@@ -380,16 +381,21 @@ impl FunctionLowering<'_, '_> {
         ctx: &mut Context,
         abi: &AbiType,
         mut source: Canonical<&mut &[Value]>,
+        release_buffers: bool,
     ) -> Result<()> {
-        let collectible = self.state.collectible;
         match &abi.kind {
             AbiKind::String | AbiKind::List(_) => {
                 let data = source.read(self, ctx, MemKind::I32, 0)?;
                 match (&abi.kind, &mut source) {
-                    (AbiKind::List(element), _) if element.needs_discard(collectible) => {
+                    (AbiKind::List(element), _) if element.needs_discard(release_buffers) => {
                         let len = source.read(self, ctx, MemKind::I32, 4)?;
                         self.list_elements(ctx, element, data, len, |b, ctx, _, element_area| {
-                            b.discard_canonical(ctx, element, element_area, 0)
+                            b.discard_canonical(
+                                ctx,
+                                element,
+                                Canonical::Memory(element_area, 0),
+                                release_buffers,
+                            )
                         })?;
                     }
                     (_, Canonical::Flat(_)) => {
@@ -397,63 +403,37 @@ impl FunctionLowering<'_, '_> {
                     }
                     _ => {}
                 }
-                if collectible {
+                if release_buffers {
                     self.runtime_void(ctx, Runtime::CabiRelease, vec![data]);
                 }
             }
             AbiKind::Record(record) => {
                 for (_, field) in &record.fields {
-                    self.discard_canonical_value(ctx, &field.ty, source.at(field.offset))?;
+                    self.discard_canonical(
+                        ctx,
+                        &field.ty,
+                        source.at(field.offset),
+                        release_buffers,
+                    )?;
                 }
             }
             AbiKind::Sum(sum) => {
                 let tag = source.read(self, ctx, sum.discriminant()?, 0)?;
-                let flat = match &mut source {
-                    Canonical::Flat(values) => {
-                        let layout = abi.payload_slots()?;
-                        let values = values
-                            .split_off(..layout.len())
-                            .ok_or_else(|| internal!("too few joined flat values"))?;
-                        Some(values)
-                    }
-                    Canonical::Memory(..) => None,
-                };
+                let source = source.sum_payload(abi)?;
                 let mut slots = Vec::new();
                 let done = self.new_block(ctx, vec![]);
                 for (case, (_, payload)) in sum.cases().enumerate() {
                     let Some(payload) = payload else {
                         continue;
                     };
-                    if !payload.ty.needs_discard(collectible) {
+                    if !payload.ty.needs_discard(release_buffers) {
                         continue;
                     }
                     let expected = self.i32_const(ctx, case as i32);
                     let matches = self.num(ctx, NumOpcode::I32Eq, vec![tag, expected]);
                     let next = self.enter_if(ctx, matches);
-                    match flat {
-                        Some(values) => {
-                            let layout = payload.ty.direct()?;
-                            slots.clear();
-                            slots.extend_from_slice(
-                                values
-                                    .get(..layout.len())
-                                    .ok_or_else(|| internal!("too few joined flat values"))?,
-                            );
-                            self.coerce_slots(ctx, &mut slots, layout)?;
-                            self.discard_canonical_value(
-                                ctx,
-                                &payload.ty,
-                                Canonical::Flat(&mut slots.as_slice()),
-                            )?;
-                        }
-                        None => {
-                            self.discard_canonical_value(
-                                ctx,
-                                &payload.ty,
-                                source.at(payload.offset),
-                            )?;
-                        }
-                    }
+                    let mut source = source.case(self, ctx, payload, &mut slots)?;
+                    self.discard_canonical(ctx, &payload.ty, source.cursor(), release_buffers)?;
                     self.br(ctx, done, vec![]);
                     self.block = next;
                 }
@@ -470,7 +450,7 @@ impl FunctionLowering<'_, '_> {
             }
             AbiKind::Future { anchor, .. } => {
                 let handle = source.read(self, ctx, MemKind::I32, 0)?;
-                let drop = EffectHost::Foreign(anchor.drop_readable_builtin());
+                let drop = EffectHost::Foreign(anchor.future(FutureBuiltin::DropReadable));
                 self.preserving_task(ctx, |b, ctx| b.host_void(ctx, drop, vec![handle]));
             }
             _ => {}

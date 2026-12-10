@@ -12,7 +12,7 @@ use pliron::{
     op::Op,
 };
 use std::collections::HashMap;
-use wit_parser::{Resolve, Type, TypeDefKind, WorldId, WorldItem};
+use wit_parser::{Resolve, Type, WorldId};
 
 /// Validate source number/bigint distinctions before exposing integer domains to MIR.
 fn constrain_numbers(ctx: &mut Context, function: &FuncOp, exports: &[&Export]) -> Result<()> {
@@ -263,57 +263,6 @@ pub(super) fn imports(resolve: &Resolve, world_id: WorldId) -> Vec<String> {
         .collect()
 }
 
-/// The function of the world whose canonical built-ins serve every `stream<u8>`: an export's
-/// first (its stream arguments are the ones read), otherwise an import's.
-pub(super) fn stream_anchor(
-    resolve: &Resolve,
-    world_id: WorldId,
-) -> Option<crate::link::StreamAnchor> {
-    let world = &resolve.worlds[world_id];
-    let mut fallback = None;
-    for anchor in stream_functions(resolve, world.exports.iter(), true).chain(stream_functions(
-        resolve,
-        world.imports.iter(),
-        false,
-    )) {
-        if !matches!(
-            anchor.module.as_str(),
-            "wasi:cli/stdout@0.3.0" | "wasi:cli/stderr@0.3.0" | "wasi:cli/stdin@0.3.0"
-        ) {
-            return Some(anchor);
-        }
-        fallback.get_or_insert(anchor);
-    }
-    fallback
-}
-
-/// Functions of `items` with a `stream<u8>`, as stream anchors.
-fn stream_functions<'a>(
-    resolve: &'a Resolve,
-    items: impl Iterator<Item = (&'a wit_parser::WorldKey, &'a WorldItem)> + 'a,
-    export: bool,
-) -> impl Iterator<Item = crate::link::StreamAnchor> + 'a {
-    let prefix = if export { "[export]" } else { "" };
-    perry_contract::world_functions(resolve, items).filter_map(move |entry| {
-        let index = entry
-            .function
-            .find_futures_and_streams(resolve)
-            .iter()
-            .position(|id| {
-                matches!(resolve.types[*id].kind, TypeDefKind::Stream(Some(Type::U8)))
-            })?;
-        let module = match entry.interface {
-            Some(_) => format!("{prefix}{}", resolve.name_world_key(entry.key)),
-            None => format!("{prefix}$root"),
-        };
-        Some(crate::link::StreamAnchor {
-            module,
-            function: entry.function.name.clone(),
-            index: index as u32,
-        })
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -335,7 +284,7 @@ mod tests {
         )?;
         let mut targets = program.exports;
         targets.reverse();
-        let bound = exports(&mut Layouts::new(&resolve)?, ctx, targets)?;
+        let bound = exports(&mut Layouts::for_world(&resolve, world)?, ctx, targets)?;
         assert_eq!(
             bound
                 .iter()

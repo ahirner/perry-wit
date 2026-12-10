@@ -1,5 +1,5 @@
 //! Canonical wasm32 layouts at the WIT binding boundary.
-use perry_codegen::boundary::{AbiField, AbiKind, AbiType, FutureAnchor, SumLayout};
+use perry_codegen::boundary::{AbiField, AbiKind, AbiType, CanonicalAnchor, SumLayout};
 use perry_contract::{
     names::{canonical_type, to_camel_case},
     types::{Contract, project},
@@ -16,25 +16,19 @@ pub(super) struct Layouts<'r> {
     pub(super) resolve: &'r Resolve,
     sizes: SizeAlign,
     types: HashMap<Type, Arc<AbiType>>,
-    futures: HashMap<TypeId, FutureAnchor>,
+    futures: HashMap<TypeId, CanonicalAnchor>,
+    pub(super) byte_stream: Option<CanonicalAnchor>,
 }
 
 impl<'r> Layouts<'r> {
-    pub(super) fn new(resolve: &'r Resolve) -> Result<Self> {
+    pub(super) fn for_world(resolve: &'r Resolve, world_id: WorldId) -> Result<Self> {
         let mut sizes = SizeAlign::default();
         sizes
             .fill(resolve)
             .map_err(|e| Diagnostic::internal(e.to_string()))?;
-        Ok(Self {
-            resolve,
-            sizes,
-            types: HashMap::new(),
-            futures: HashMap::new(),
-        })
-    }
-
-    pub(super) fn for_world(resolve: &'r Resolve, world_id: WorldId) -> Result<Self> {
-        let mut layouts = Self::new(resolve)?;
+        let mut futures = HashMap::new();
+        let mut byte_stream = None;
+        let mut stdio_stream = None;
         let world = &resolve.worlds[world_id];
         for (export, items) in [(true, &world.exports), (false, &world.imports)] {
             let prefix = if export { "[export]" } else { "" };
@@ -49,20 +43,37 @@ impl<'r> Layouts<'r> {
                     .into_iter()
                     .enumerate()
                 {
-                    if matches!(resolve.types[ty_id].kind, TypeDefKind::Future(_)) {
-                        layouts
-                            .futures
-                            .entry(ty_id)
-                            .or_insert_with(|| FutureAnchor {
-                                module: module.clone(),
-                                function: entry.function.name.clone(),
-                                index: index as u32,
-                            });
+                    let anchor = || CanonicalAnchor {
+                        module: module.clone(),
+                        function: entry.function.name.clone(),
+                        index: index as u32,
+                    };
+                    match resolve.types[ty_id].kind {
+                        TypeDefKind::Future(_) => {
+                            futures.entry(ty_id).or_insert_with(anchor);
+                        }
+                        TypeDefKind::Stream(Some(Type::U8)) => {
+                            // Prefer a binding that survives stripping unused CLI streams.
+                            let slot = match module.as_str() {
+                                "wasi:cli/stdout@0.3.0"
+                                | "wasi:cli/stderr@0.3.0"
+                                | "wasi:cli/stdin@0.3.0" => &mut stdio_stream,
+                                _ => &mut byte_stream,
+                            };
+                            slot.get_or_insert_with(anchor);
+                        }
+                        _ => {}
                     }
                 }
             }
         }
-        Ok(layouts)
+        Ok(Self {
+            resolve,
+            sizes,
+            types: HashMap::new(),
+            futures,
+            byte_stream: byte_stream.or(stdio_stream),
+        })
     }
     fn fields<'a>(&mut self, types: impl Iterator<Item = &'a Type>) -> Result<Vec<AbiField>> {
         self.sizes

@@ -53,7 +53,6 @@ pub(crate) use sums::SumRead;
 use canonical::Canonical;
 pub(super) use exports::export;
 pub use flags::AbiFlags;
-pub use futures::FutureAnchor;
 pub(crate) use futures::{FutureSource, FutureSpec};
 pub(super) use futures::{
     READ_CLOSE, READ_EVENT, WRITE_CLOSE, WRITE_EVENT, WRITE_ROLLBACK, emit_futures,
@@ -62,6 +61,21 @@ pub(super) use resources::emit_drain;
 pub(super) use scopes::Scope;
 use sums::BoundaryValue;
 pub use sums::SumLayout;
+
+/// WIT function and position supplying a future or stream's canonical intrinsics.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CanonicalAnchor {
+    pub module: String,
+    pub function: String,
+    pub index: u32,
+}
+
+impl CanonicalAnchor {
+    pub fn builtin_name(&self, operation: &str, async_lower: bool) -> String {
+        let prefix = if async_lower { "[async-lower]" } else { "" };
+        format!("{prefix}[{operation}-{}]{}", self.index, self.function)
+    }
+}
 
 /// A WIT value type as the canonical ABI sees it.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,7 +106,7 @@ pub enum AbiKind {
     /// `future<T>`: the readable end's handle, a `Promise<T>` in TypeScript.
     Future {
         payload: Option<Arc<AbiType>>,
-        anchor: FutureAnchor,
+        anchor: CanonicalAnchor,
     },
     Resource {
         key: u32,

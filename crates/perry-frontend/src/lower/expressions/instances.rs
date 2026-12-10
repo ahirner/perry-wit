@@ -473,32 +473,34 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return self.invoke_forwarded(ctx, target, function, receiver, args);
             }
             (
-                PromiseNew {
+                Promise {
                     value_loc,
-                    executor: Some(executor),
+                    plan: crate::engine::solve::PromisePlan::Invoke(executor),
                     ..
                 },
                 Expr::New { args, .. },
             ) => self.new_promise(ctx, value_loc, executor, args)?,
             (
-                AwaitThenable {
+                Promise {
                     value_loc,
-                    plan: Some(plan),
+                    plan: crate::engine::solve::PromisePlan::Invoke(executor),
                     ..
                 },
                 Expr::Await(operand, byte_offset),
-            ) => match plan {
-                crate::engine::solve::AwaitThenablePlan::Static(executor) => {
-                    self.await_thenable(ctx, value_loc, executor, operand, *byte_offset)?
-                }
-                crate::engine::solve::AwaitThenablePlan::Dynamic => {
-                    let value = self.expression(ctx, operand)?;
-                    let promise = self
-                        .runtime_call(ctx, Runtime::AssimilateThenable, &[value])?
-                        .ok_or_else(|| internal!("missing thenable assimilation function"))?;
-                    self.emit_value(AwaitOp::new(ctx, promise).to_diag(ctx)?, ctx)
-                }
-            },
+            ) => self.await_thenable(ctx, value_loc, executor, operand, *byte_offset)?,
+            (
+                Promise {
+                    plan: crate::engine::solve::PromisePlan::DynamicAwait,
+                    ..
+                },
+                Expr::Await(operand, _),
+            ) => {
+                let value = self.expression(ctx, operand)?;
+                let promise = self
+                    .runtime_call(ctx, Runtime::AssimilateThenable, &[value])?
+                    .ok_or_else(|| internal!("missing thenable assimilation function"))?;
+                self.emit_value(AwaitOp::new(ctx, promise).to_diag(ctx)?, ctx)
+            }
             (ReadFile { text }, Expr::Call { args, .. }) => self.read_file(ctx, args, text)?,
             (CollectionNew(ty), _) => {
                 // A `Map` or `Set` constructed without type arguments or entries takes the layout

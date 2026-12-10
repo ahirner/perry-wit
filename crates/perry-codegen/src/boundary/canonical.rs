@@ -34,6 +34,51 @@ impl Canonical<&mut &[Value]> {
     }
 }
 
+impl<'a> Canonical<&mut &'a [Value]> {
+    pub(super) fn sum_payload(self, ty: &AbiType) -> Result<Canonical<&'a [Value]>> {
+        Ok(match self {
+            Self::Memory(area, offset) => Canonical::Memory(area, offset),
+            Self::Flat(values) => Canonical::Flat(
+                values
+                    .split_off(..ty.payload_slots()?.len())
+                    .ok_or_else(|| internal!("too few joined flat values"))?,
+            ),
+        })
+    }
+}
+
+impl<'a> Canonical<&'a [Value]> {
+    pub(super) fn cursor(&mut self) -> Canonical<&mut &'a [Value]> {
+        match self {
+            Self::Flat(values) => Canonical::Flat(values),
+            Self::Memory(area, offset) => Canonical::Memory(*area, *offset),
+        }
+    }
+
+    pub(super) fn case<'s>(
+        &self,
+        b: &mut FunctionLowering<'_, '_>,
+        ctx: &mut Context,
+        field: &AbiField,
+        slots: &'s mut Vec<Value>,
+    ) -> Result<Canonical<&'s [Value]>> {
+        Ok(match self {
+            Self::Memory(area, offset) => Canonical::Memory(*area, offset + field.offset),
+            Self::Flat(values) => {
+                let layout = field.ty.direct()?;
+                slots.clear();
+                slots.extend_from_slice(
+                    values
+                        .get(..layout.len())
+                        .ok_or_else(|| internal!("too few joined flat values"))?,
+                );
+                b.coerce_slots(ctx, slots, layout)?;
+                Canonical::Flat(slots)
+            }
+        })
+    }
+}
+
 impl Canonical<&mut Vec<Value>> {
     pub(super) fn write(
         &mut self,

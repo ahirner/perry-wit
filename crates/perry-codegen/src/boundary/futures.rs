@@ -7,79 +7,39 @@ const BLOCKED: i32 = -1;
 const COPY_COMPLETED: i32 = 0;
 const COPY_CANCELLED: i32 = 2;
 
-/// Canonical anchor `(module, function, index)` identifying the `future<T>` built-ins in the
-/// component's WIT world.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct FutureAnchor {
-    pub module: String,
-    pub function: String,
-    pub index: u32,
+pub(super) enum FutureBuiltin {
+    New,
+    Read,
+    Write,
+    CancelRead,
+    CancelWrite,
+    DropReadable,
+    DropWritable,
 }
 
-impl FutureAnchor {
-    pub(super) fn new_builtin(&self) -> Foreign {
+impl CanonicalAnchor {
+    pub(super) fn future(&self, builtin: FutureBuiltin) -> Foreign {
+        use FutureBuiltin::*;
+        let (name, arity) = match builtin {
+            New => ("future-new", 0),
+            Read => ("future-read", 2),
+            Write => ("future-write", 2),
+            CancelRead => ("future-cancel-read", 1),
+            CancelWrite => ("future-cancel-write", 1),
+            DropReadable => ("future-drop-readable", 1),
+            DropWritable => ("future-drop-writable", 1),
+        };
         Foreign {
             module: self.module.clone(),
-            name: format!("[future-new-{}]{}", self.index, self.function),
-            params: vec![],
-        }
-    }
-
-    pub(super) fn read_builtin(&self) -> Foreign {
-        Foreign {
-            module: self.module.clone(),
-            name: format!("[async-lower][future-read-{}]{}", self.index, self.function),
-            params: vec![WasmType::I32, WasmType::I32],
-        }
-    }
-
-    pub(super) fn write_builtin(&self) -> Foreign {
-        Foreign {
-            module: self.module.clone(),
-            name: format!(
-                "[async-lower][future-write-{}]{}",
-                self.index, self.function
-            ),
-            params: vec![WasmType::I32, WasmType::I32],
-        }
-    }
-
-    pub(super) fn cancel_read_builtin(&self) -> Foreign {
-        Foreign {
-            module: self.module.clone(),
-            name: format!("[future-cancel-read-{}]{}", self.index, self.function),
-            params: vec![WasmType::I32],
-        }
-    }
-
-    pub(super) fn cancel_write_builtin(&self) -> Foreign {
-        Foreign {
-            module: self.module.clone(),
-            name: format!("[future-cancel-write-{}]{}", self.index, self.function),
-            params: vec![WasmType::I32],
-        }
-    }
-
-    pub(super) fn drop_readable_builtin(&self) -> Foreign {
-        Foreign {
-            module: self.module.clone(),
-            name: format!("[future-drop-readable-{}]{}", self.index, self.function),
-            params: vec![WasmType::I32],
-        }
-    }
-
-    pub(super) fn drop_writable_builtin(&self) -> Foreign {
-        Foreign {
-            module: self.module.clone(),
-            name: format!("[future-drop-writable-{}]{}", self.index, self.function),
-            params: vec![WasmType::I32],
+            name: self.builtin_name(name, matches!(builtin, Read | Write)),
+            params: vec![WasmType::I32; arity],
         }
     }
 }
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct FutureSpec<S = TypeHandle> {
-    pub(crate) anchor: FutureAnchor,
+    pub(crate) anchor: CanonicalAnchor,
     pub(crate) payload: Option<Arc<AbiType>>,
     source: S,
 }
@@ -140,7 +100,7 @@ impl FunctionLowering<'_, '_> {
         &mut self,
         ctx: &mut Context,
         payload: &Option<Arc<AbiType>>,
-        anchor: &FutureAnchor,
+        anchor: &CanonicalAnchor,
         mir_ty: TypeHandle,
         handle: Value,
     ) -> Result<Value> {
@@ -167,7 +127,7 @@ impl FunctionLowering<'_, '_> {
         &mut self,
         ctx: &mut Context,
         payload: &Option<Arc<AbiType>>,
-        anchor: &FutureAnchor,
+        anchor: &CanonicalAnchor,
         mir: Value,
         value: Carriers<Value>,
     ) -> Value {
@@ -193,7 +153,7 @@ impl FunctionLowering<'_, '_> {
         &mut self,
         ctx: &mut Context,
         payload: &Option<Arc<AbiType>>,
-        anchor: &FutureAnchor,
+        anchor: &CanonicalAnchor,
         source: FutureSource,
         value: Carriers<Value>,
     ) -> Value {
@@ -210,24 +170,6 @@ impl FunctionLowering<'_, '_> {
         self.result(ctx, call.get_operation())
     }
 
-    fn pack_promise_carriers(
-        &mut self,
-        ctx: &mut Context,
-        mir_ty: TypeHandle,
-        value: Carriers<Value>,
-    ) -> Result<Value> {
-        let slot = match value {
-            Carriers::Scalar(value) => value,
-            Carriers::Numeric { .. } => {
-                let size = self.i32_const(ctx, crate::repr::slot_size(ctx, mir_ty) as i32);
-                let boxed = self.alloc(ctx, size);
-                self.store_slot_value(ctx, boxed, 0, mir_ty, value)?;
-                boxed
-            }
-        };
-        Ok(self.slot_bits(ctx, slot))
-    }
-
     fn reject_closed_future(&mut self, ctx: &mut Context, promise: Value) {
         let message = self.state.data.string("Future closed without a value");
         let message = self.i64_const(ctx, message as u64);
@@ -236,72 +178,6 @@ impl FunctionLowering<'_, '_> {
         let exception = self.runtime(ctx, Runtime::ExceptionNew, vec![kind, tag, message]);
         let status = self.runtime(ctx, Runtime::ExceptionRaise, vec![exception]);
         self.runtime_void(ctx, Runtime::PromiseReject, vec![promise, status]);
-    }
-
-    /// Release owned canonical handles from an unconsumed outbound buffer (e.g. a dropped or
-    /// cancelled `future.write`), without releasing guest-region allocations via `cabi_release`.
-    fn discard_outbound_handles(
-        &mut self,
-        ctx: &mut Context,
-        abi: &AbiType,
-        area: Value,
-        offset: u32,
-    ) -> Result<()> {
-        match &abi.kind {
-            AbiKind::List(element) if element.has_handles() => {
-                let data = self.load(ctx, MemKind::I32, area, offset);
-                let len = self.load(ctx, MemKind::I32, area, offset + 4);
-                self.list_elements(ctx, element, data, len, |b, ctx, _, element_area| {
-                    b.discard_outbound_handles(ctx, element, element_area, 0)
-                })?;
-            }
-            AbiKind::Record(record) => {
-                for (_, field) in &record.fields {
-                    let at = field.offset;
-                    self.discard_outbound_handles(ctx, &field.ty, area, offset + at)?;
-                }
-            }
-            AbiKind::Sum(sum) => {
-                if sum
-                    .cases()
-                    .any(|(_, ty)| ty.is_some_and(|f| f.ty.has_handles()))
-                {
-                    let tag = self.load(ctx, sum.discriminant()?, area, offset);
-                    self.sum_switch(
-                        ctx,
-                        tag,
-                        sum.cases().enumerate(),
-                        vec![],
-                        |b, ctx, _, (_, payload)| {
-                            if let Some(payload) = payload {
-                                b.discard_outbound_handles(
-                                    ctx,
-                                    &payload.ty,
-                                    area,
-                                    offset + payload.offset,
-                                )?;
-                            }
-                            Ok(vec![])
-                        },
-                    )?;
-                }
-            }
-            AbiKind::Resource { key, owned: true } => {
-                let handle = self.load(ctx, MemKind::I32, area, offset);
-                self.discard_resource(ctx, *key, handle);
-            }
-            AbiKind::ByteStream => {
-                let handle = self.load(ctx, MemKind::I32, area, offset);
-                self.runtime_void(ctx, Runtime::WebReadableDrop, vec![handle]);
-            }
-            AbiKind::Future { anchor, .. } => {
-                let handle = self.load(ctx, MemKind::I32, area, offset);
-                let drop = EffectHost::Foreign(anchor.drop_readable_builtin());
-                self.preserving_task(ctx, |b, ctx| b.host_void(ctx, drop, vec![handle]));
-            }
-            _ => {}
-        }
-        Ok(())
     }
 }
 
@@ -362,7 +238,7 @@ fn emit_read_complete(
     let handle = b.load(ctx, MemKind::I32, entry, future_read::HANDLE);
     let promise = b.load(ctx, MemKind::I32, entry, future_read::PROMISE);
     let area = b.load(ctx, MemKind::I32, entry, future_read::AREA);
-    let drop = EffectHost::Foreign(spec.anchor.drop_readable_builtin());
+    let drop = EffectHost::Foreign(spec.anchor.future(FutureBuiltin::DropReadable));
     b.preserving_task(ctx, |b, ctx| b.host_void(ctx, drop, vec![handle]));
     let mask = b.i32_const(ctx, 0xF);
     let status = b.num(ctx, NumOpcode::I32And, vec![code, mask]);
@@ -425,7 +301,7 @@ fn emit_lift(
         Runtime::FutureReadNew,
         vec![handle, kind, promise, area],
     );
-    let read = ValueHost::Foreign(spec.anchor.read_builtin(), WasmType::I32);
+    let read = ValueHost::Foreign(spec.anchor.future(FutureBuiltin::Read), WasmType::I32);
     let code = b.preserving_task(ctx, |b, ctx| b.host(ctx, read, vec![handle, area]));
     let blocked = b.i32_const(ctx, BLOCKED);
     let is_blocked = b.num(ctx, NumOpcode::I32Eq, vec![code, blocked]);
@@ -513,7 +389,8 @@ fn emit_read_close(ctx: &mut Context, state: &mut ModuleState, readers: &[Future
         let expected = b.i32_const(ctx, id as i32);
         let matches = b.num(ctx, NumOpcode::I32Eq, vec![kind, expected]);
         let other = b.enter_if(ctx, matches);
-        let cancel = ValueHost::Foreign(spec.anchor.cancel_read_builtin(), WasmType::I32);
+        let cancel =
+            ValueHost::Foreign(spec.anchor.future(FutureBuiltin::CancelRead), WasmType::I32);
         let code = b.preserving_task(ctx, |b, ctx| b.host(ctx, cancel, vec![handle]));
         // `read_complete` drops `handle`, settles `promise` (fulfilling if completion won the
         // race or rejecting on cancellation), and releases the pin.
@@ -556,19 +433,20 @@ fn emit_write_done(
     let status = b.num(ctx, NumOpcode::I32And, vec![code, mask]);
     if let Some(abi) = &spec.payload
         && spec.source != FutureSource::Canonical
-        && abi.has_handles()
+        && abi.needs_discard(false)
     {
         let completed = b.i32_const(ctx, COPY_COMPLETED);
         let not_completed = b.num(ctx, NumOpcode::I32Ne, vec![status, completed]);
         let after = b.enter_if(ctx, not_completed);
-        b.discard_outbound_handles(ctx, abi, area, 0)?;
+        // Guest-region buffers remain rooted in this frame until release.
+        b.discard_canonical(ctx, abi, Canonical::Memory(area, 0), false)?;
         b.br(ctx, after, vec![]);
         b.block = after;
     }
     let cancelled = b.i32_const(ctx, COPY_CANCELLED);
     let can_drop = b.num(ctx, NumOpcode::I32Ne, vec![status, cancelled]);
     let after_drop = b.enter_if(ctx, can_drop);
-    let drop = EffectHost::Foreign(spec.anchor.drop_writable_builtin());
+    let drop = EffectHost::Foreign(spec.anchor.future(FutureBuiltin::DropWritable));
     b.preserving_task(ctx, |b, ctx| b.host_void(ctx, drop, vec![writable]));
     b.br(ctx, after_drop, vec![]);
     b.block = after_drop;
@@ -605,8 +483,8 @@ fn emit_write_start(
         let fulfilled = b.i32_const(ctx, promises::FULFILLED as i32);
         let rejected = b.num(ctx, NumOpcode::I32Ne, vec![state, fulfilled]);
         let send = b.enter_if(ctx, rejected);
-        b.runtime_void(ctx, Runtime::FutureWriteUnlink, vec![frame]);
-        let drop = EffectHost::Foreign(spec.anchor.drop_writable_builtin());
+        b.runtime(ctx, Runtime::FutureWriteTake, vec![writable]);
+        let drop = EffectHost::Foreign(spec.anchor.future(FutureBuiltin::DropWritable));
         b.preserving_task(ctx, |b, ctx| b.host_void(ctx, drop, vec![writable]));
         b.runtime_void(ctx, Runtime::FutureWriteRelease, vec![frame]);
         b.ret(ctx, vec![]);
@@ -657,11 +535,8 @@ fn emit_write_start(
         };
         // Publish `area` and `owners` into the pinned `FutureWrite` BEFORE `finish_resources` can
         // run resource destructors or `future.write` can reenter.
-        b.runtime_void(
-            ctx,
-            Runtime::FutureWriteSetPrepared,
-            vec![frame, area, owners],
-        );
+        b.store(ctx, MemKind::I32, frame, future_write::AREA, area);
+        b.store(ctx, MemKind::I32, frame, future_write::OWNERS, owners);
         b.commit_resources(ctx);
         b.finish_resources(ctx);
         b.canonical_borrows = false;
@@ -669,7 +544,7 @@ fn emit_write_start(
     } else {
         (entry.deref(ctx).get_argument(1), None)
     };
-    let write = ValueHost::Foreign(spec.anchor.write_builtin(), WasmType::I32);
+    let write = ValueHost::Foreign(spec.anchor.future(FutureBuiltin::Write), WasmType::I32);
     let code = b.preserving_task(ctx, |b, ctx| b.host(ctx, write, vec![writable, area]));
     if let Some(mark) = mark {
         b.reset_roots(ctx, mark);
@@ -678,11 +553,12 @@ fn emit_write_start(
     let is_blocked = b.num(ctx, NumOpcode::I32Eq, vec![code, blocked]);
     let done = b.enter_if(ctx, is_blocked);
     if spec.source.observes_promise() {
-        b.runtime_void(ctx, Runtime::FutureWriteSetWriting, vec![frame]);
+        let writing = b.i32_const(ctx, future_write::WRITING as i32);
+        b.store(ctx, MemKind::I32, frame, future_write::STATE, writing);
     }
     b.ret(ctx, vec![]);
     b.block = done;
-    b.runtime_void(ctx, Runtime::FutureWriteUnlink, vec![frame]);
+    b.runtime(ctx, Runtime::FutureWriteTake, vec![writable]);
     let call = CallOp::new(ctx, write_done_name(id), vec![frame, code], vec![]);
     b.insert(ctx, call.get_operation());
     b.ret(ctx, vec![]);
@@ -711,7 +587,7 @@ fn emit_lower(
         .arguments()
         .collect();
     let mut b = FunctionLowering::glue(state, ctx, &function);
-    let new = ValueHost::Foreign(spec.anchor.new_builtin(), WasmType::I64);
+    let new = ValueHost::Foreign(spec.anchor.future(FutureBuiltin::New), WasmType::I64);
     let ends = b.preserving_task(ctx, |b, ctx| b.host(ctx, new, vec![]));
     let readable = b.num(ctx, NumOpcode::I32WrapI64, vec![ends]);
     let shift = b.i64_const(ctx, 32);
@@ -764,23 +640,26 @@ fn emit_write_event(
         .collect();
     let (event, handle, code) = (args[0], args[1], args[2]);
     let mut b = FunctionLowering::glue(state, ctx, &function);
-    let frame = if writers.iter().any(|spec| spec.source.observes_promise()) {
-        let join = b.new_block(ctx, vec![i32]);
-        let read = b.i32_const(ctx, perry_abi::EVENT_FUTURE_READ as i32);
-        let is_read = b.num(ctx, NumOpcode::I32Eq, vec![event, read]);
-        let write = b.enter_if(ctx, is_read);
-        let wake = b.runtime(ctx, Runtime::FutureWriteTakeWake, vec![handle]);
-        b.br(ctx, join, vec![wake]);
-        b.block = write;
-        let frame = b.runtime(ctx, Runtime::FutureWriteTake, vec![event, handle]);
-        b.br(ctx, join, vec![frame]);
-        b.block = join;
-        join.deref(ctx).get_argument(0)
-    } else {
-        b.runtime(ctx, Runtime::FutureWriteTake, vec![event, handle])
-    };
+    let lookup = b.new_block(ctx, vec![i32]);
     let handled = b.new_block(ctx, vec![]);
     let miss = b.new_block(ctx, vec![]);
+    if writers.iter().any(|spec| spec.source.observes_promise()) {
+        let read = b.i32_const(ctx, perry_abi::EVENT_FUTURE_READ as i32);
+        let is_read = b.num(ctx, NumOpcode::I32Eq, vec![event, read]);
+        let other = b.enter_if(ctx, is_read);
+        let wake = b.runtime(ctx, Runtime::FutureWriteTakeWake, vec![handle]);
+        b.br(ctx, lookup, vec![wake]);
+        b.block = other;
+    }
+    let write = b.i32_const(ctx, perry_abi::EVENT_FUTURE_WRITE as i32);
+    let is_write = b.num(ctx, NumOpcode::I32Eq, vec![event, write]);
+    let take = b.new_block(ctx, vec![]);
+    b.cond_br(ctx, is_write, (take, vec![]), (miss, vec![]));
+    b.block = take;
+    let frame = b.runtime(ctx, Runtime::FutureWriteTake, vec![handle]);
+    b.br(ctx, lookup, vec![frame]);
+    b.block = lookup;
+    let frame = lookup.deref(ctx).get_argument(0);
     b.cond_br(ctx, frame, (handled, vec![]), (miss, vec![]));
 
     b.block = miss;
@@ -808,7 +687,7 @@ fn emit_write_event(
             b.br(ctx, done, vec![]);
             b.block = dropped;
             b.runtime_void(ctx, Runtime::FutureWriteUnobserve, vec![frame]);
-            let drop = EffectHost::Foreign(spec.anchor.drop_writable_builtin());
+            let drop = EffectHost::Foreign(spec.anchor.future(FutureBuiltin::DropWritable));
             b.preserving_task(ctx, |b, ctx| b.host_void(ctx, drop, vec![writable]));
             b.runtime_void(ctx, Runtime::FutureWriteRelease, vec![frame]);
             b.br(ctx, done, vec![]);
@@ -869,7 +748,7 @@ fn emit_write_cleanup(
         let other = b.enter_if(ctx, matches);
         if mark.is_some() {
             let readable = b.load(ctx, MemKind::I32, frame, future_write::READABLE);
-            let drop = EffectHost::Foreign(spec.anchor.drop_readable_builtin());
+            let drop = EffectHost::Foreign(spec.anchor.future(FutureBuiltin::DropReadable));
             b.preserving_task(ctx, |b, ctx| b.host_void(ctx, drop, vec![readable]));
         }
         if spec.source.observes_promise() {
@@ -878,7 +757,7 @@ fn emit_write_cleanup(
             let writing = b.enter_if(ctx, is_pending);
             b.runtime_void(ctx, Runtime::FutureWriteUnobserve, vec![frame]);
             if mark.is_some() {
-                let drop = EffectHost::Foreign(spec.anchor.drop_writable_builtin());
+                let drop = EffectHost::Foreign(spec.anchor.future(FutureBuiltin::DropWritable));
                 b.preserving_task(ctx, |b, ctx| b.host_void(ctx, drop, vec![writable]));
             }
             b.runtime_void(ctx, Runtime::FutureWriteRelease, vec![frame]);
@@ -886,7 +765,10 @@ fn emit_write_cleanup(
 
             b.block = writing;
         }
-        let cancel = ValueHost::Foreign(spec.anchor.cancel_write_builtin(), WasmType::I32);
+        let cancel = ValueHost::Foreign(
+            spec.anchor.future(FutureBuiltin::CancelWrite),
+            WasmType::I32,
+        );
         let code = b.preserving_task(ctx, |b, ctx| b.host(ctx, cancel, vec![writable]));
         let call = CallOp::new(ctx, write_done_name(id), vec![frame, code], vec![]);
         b.insert(ctx, call.get_operation());

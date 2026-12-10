@@ -434,7 +434,7 @@ impl<'h> ModuleIndex<'h> {
                 self.scan_expr(scan, else_expr, owner);
                 return;
             }
-            Expr::This | Expr::SuperMethodCall { .. } => self.views[owner].uses_this = true,
+            Expr::This | Expr::SuperMethodCall { .. } => self.views[owner].receiver_fields = None,
             Expr::LocalGet(id) => self.record_local_use(*id, owner, false),
             Expr::LocalSet(id, _) => {
                 self.record_local_use(*id, owner, true);
@@ -509,9 +509,11 @@ impl<'h> ModuleIndex<'h> {
                 }
                 self.scan_params(scan, params, tid);
                 self.scan_stmts(scan, body, tid);
-                let lexical_this = *captures_this || (*is_arrow && self.views[tid].uses_this);
+                let lexical_this = *captures_this || (*is_arrow && self.views[tid].uses_this());
                 self.views[tid].captures_this = lexical_this;
-                self.views[owner].uses_this |= lexical_this;
+                if lexical_this {
+                    self.views[owner].receiver_fields = None;
+                }
                 return;
             }
             _ => {}
@@ -562,6 +564,17 @@ impl<'h> ModuleIndex<'h> {
                     self.scan_expr(scan, child, owner);
                 }
             });
+        } else if let Expr::PropertyGet {
+            object, property, ..
+        } = expr
+            && matches!(object.as_ref(), Expr::This)
+        {
+            self.expressions.register(object);
+            if let Some(fields) = &mut self.views[owner].receiver_fields
+                && !fields.contains(&property.as_str())
+            {
+                fields.push(property);
+            }
         } else if let Expr::IndexGet { object, index, .. } = expr
             && self.expressions.is_dispose_key(index)
         {

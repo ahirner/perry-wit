@@ -11,7 +11,7 @@ use std::{
 };
 
 use parsed::ParsedModule;
-use perry_codegen::HELPER_MODULE;
+use perry_codegen::{HELPER_MODULE, boundary::CanonicalAnchor};
 use perry_wit_diagnostics::{Diagnostic, Result, ensure_internal, internal};
 use wasm_encoder::reencode::{self, Reencode};
 use wasm_encoder::{
@@ -53,40 +53,8 @@ impl Reencode for CoreRelocations<'_> {
     }
 }
 
-/// Where the canonical built-ins of `stream<u8>` come from: a function of the WIT world that
-/// carries one (an import module, or `[export]…` for an export), with the stream's payload
-/// index in that function's signature. Every `stream<u8>` of a component instance has the same
-/// type, so any such function's built-ins serve all byte streams.
-#[derive(Clone, Debug)]
-pub(crate) struct StreamAnchor {
-    pub(crate) module: String,
-    pub(crate) function: String,
-    pub(crate) index: u32,
-}
-
 /// Placeholder module of byte-stream built-ins used by `perry-web`.
 const CANON_MODULE: &str = "perry:canon";
-
-impl StreamAnchor {
-    /// The concrete import for placeholder `name` (`[async-lower][stream-read]u8`, …).
-    fn resolve(&self, name: &str) -> Result<(String, String)> {
-        let base = name
-            .strip_suffix("u8")
-            .ok_or_else(|| internal!("unknown canonical placeholder {name}"))?;
-        let (prefix, builtin) = match base.strip_prefix("[async-lower]") {
-            Some(rest) => ("[async-lower]", rest),
-            None => ("", base),
-        };
-        let builtin = builtin
-            .strip_prefix('[')
-            .and_then(|b| b.strip_suffix(']'))
-            .ok_or_else(|| internal!("malformed canonical placeholder {name}"))?;
-        Ok((
-            self.module.clone(),
-            format!("{prefix}[{builtin}-{}]{}", self.index, self.function),
-        ))
-    }
-}
 
 /// Link runtime and standard-library calls for standalone core-module tests.
 #[cfg(test)]
@@ -138,7 +106,7 @@ fn own_entry_alias(name: &str, user_prototypes: bool, tags: bool) -> &str {
 /// Link runtime and standard-library calls and rewrite canonical stream placeholders for `core_wasm`.
 pub(crate) fn link_helpers_with(
     core_wasm: Vec<u8>,
-    streams: Option<&StreamAnchor>,
+    streams: Option<&CanonicalAnchor>,
     canonical: &canonical::Requirements,
     stub_runtime_import: impl Fn(&str, &str) -> bool,
 ) -> Result<(Vec<u8>, u32)> {
@@ -272,14 +240,21 @@ pub(crate) fn link_helpers_with(
                 pending.insert((LibraryId::Runtime, "perry_cabi_realloc"));
             }
             let (module, name) = if module == CANON_MODULE {
-                let (module, name) = streams
-                    .ok_or_else(|| {
-                        Diagnostic::unsupported(
-                            "byte streams need a WIT function with a stream<u8> in the world",
-                        )
-                    })?
-                    .resolve(name)?;
-                (Cow::Owned(module), Cow::Owned(name))
+                let anchor = streams.ok_or_else(|| {
+                    Diagnostic::unsupported(
+                        "byte streams need a WIT function with a stream<u8> in the world",
+                    )
+                })?;
+                let operation = name.strip_prefix("[async-lower]");
+                let builtin = operation
+                    .unwrap_or(name)
+                    .strip_prefix('[')
+                    .and_then(|op| op.strip_suffix("]u8"))
+                    .ok_or_else(|| internal!("malformed canonical stream placeholder {name}"))?;
+                (
+                    Cow::Borrowed(anchor.module.as_str()),
+                    Cow::Owned(anchor.builtin_name(builtin, operation.is_some())),
+                )
             } else {
                 (Cow::Borrowed(module), Cow::Borrowed(name))
             };

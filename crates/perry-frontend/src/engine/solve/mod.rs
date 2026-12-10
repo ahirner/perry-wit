@@ -239,7 +239,7 @@ pub(crate) fn solve<'h, 'r: 'h>(
                 && view.result != Ty::OPEN
             {
                 let args = solver.declared_arguments(tid)?;
-                let receiver = view.uses_this && !view.captures_this;
+                let receiver = view.takes_receiver();
                 let request = InstanceReq::new(tid, &args, None)
                     .receiver(receiver.then_some(Receiver::Object(Ty::DYNAMIC)));
                 solver.request_instance(request)?;
@@ -559,16 +559,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .chain(class.ctor_inst)
                     .for_each(instance);
             }
-            SiteResolution::PromiseNew {
-                executor: Some(executor),
+            SiteResolution::Promise {
+                plan: PromisePlan::Invoke(executor),
                 ..
-            }
-            | SiteResolution::AwaitThenable {
-                plan: Some(AwaitThenablePlan::Static(executor)),
-                ..
-            } => {
-                callback(executor.call);
-            }
+            } => callback(executor.call),
             SiteResolution::PromiseReaction { helper: id, .. } => {
                 if let HelperSpec::PromiseReaction(reaction) = self.helpers[id].spec {
                     for (call, _) in reaction.arguments().into_iter().flatten() {

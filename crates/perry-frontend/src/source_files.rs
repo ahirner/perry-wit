@@ -5,13 +5,29 @@ use perry_wit_diagnostics::{Diagnostic, codes, ensure_diag, internal};
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
 };
+
+pub fn normalize(path: &Path) -> PathBuf {
+    let mut result = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir
+                if result.file_name().is_some_and(|name| name != "..") =>
+            {
+                result.pop();
+            }
+            _ => result.push(part),
+        }
+    }
+    result
+}
 
 /// Acquire the entry's local dependencies before running the in-memory module resolver.
 pub fn load(source: &str, entry: &str) -> Result<BTreeMap<String, String>> {
     let mut sources = BTreeMap::<String, String>::new();
-    let entry = super::modules::normalize(Path::new(entry));
+    let entry = normalize(Path::new(entry));
     let mut pending = vec![(entry.clone(), Vec::new())];
     let mut visited = BTreeSet::new();
     while let Some((identity, mut ancestors)) = pending.pop() {

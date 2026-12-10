@@ -83,7 +83,8 @@ pub(crate) struct TemplateView<'h> {
     pub(crate) constructible: bool,
     pub(crate) captures_this: bool,
     pub(crate) argc: Option<LocalId>,
-    pub(crate) uses_this: bool,
+    /// Named fields read from `this`, or `None` if code uses the receiver itself.
+    pub(super) receiver_fields: Option<Vec<&'h str>>,
     pub(crate) generator_controls: Option<[LocalId; 5]>,
     /// Whether the body makes generator objects: a generator function.
     pub(crate) makes_generators: bool,
@@ -91,6 +92,16 @@ pub(crate) struct TemplateView<'h> {
 }
 
 impl<'h> TemplateView<'h> {
+    pub(super) fn uses_this(&self) -> bool {
+        self.receiver_fields
+            .as_ref()
+            .is_none_or(|fields| !fields.is_empty())
+    }
+
+    pub(super) fn takes_receiver(&self) -> bool {
+        !self.captures_this && self.uses_this()
+    }
+
     /// Whether each evaluation of this generator function expression makes its own function
     /// properties, which its environment holds ([crate::engine::EnvironmentField]); another
     /// generator function has one set, in a global.
@@ -163,7 +174,7 @@ impl<'h> TemplateView<'h> {
             constructible: false,
             captures_this: false,
             argc: None,
-            uses_this: false,
+            receiver_fields: Some(Vec::new()),
             generator_controls: None,
             makes_generators: false,
             explicit_return: !matches!(kind, TemplateKind::ModuleInit),

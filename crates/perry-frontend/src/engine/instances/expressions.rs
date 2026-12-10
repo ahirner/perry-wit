@@ -1,6 +1,6 @@
 //! Instance facts attached to their original expression sites.
 use super::*;
-use crate::engine::solve::{AwaitThenablePlan, SiteResolution};
+use crate::engine::solve::{PromisePlan, SiteResolution};
 use crate::engine::types::{CaptureConversionSpan, FuncIdentity, Pool};
 use crate::engine::{ClosureValue, EnvironmentField, solve::ValueCoercion};
 
@@ -60,23 +60,17 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                         site.resolution = Some(SiteResolution::Boxed { arm, identity, env });
                     }
                     Some(SiteResolution::Cell(_)) => site.resolution = None,
-                    Some(SiteResolution::PromiseNew { executor, .. }) => {
-                        let executor = executor
-                            .ok_or_else(|| Diagnostic::internal("unresolved promise executor"))?;
-                        for handle in executor.handles.into_iter().flatten() {
-                            self.environment(handle)?;
+                    Some(SiteResolution::Promise { plan, .. }) => match plan {
+                        PromisePlan::PendingExecutor => {
+                            return Err(Diagnostic::internal("unresolved promise executor"));
                         }
-                    }
-                    Some(SiteResolution::AwaitThenable { plan, .. }) => match plan {
-                        Some(AwaitThenablePlan::Static(executor)) => {
+                        PromisePlan::Invoke(executor) => {
                             for handle in executor.handles.into_iter().flatten() {
                                 self.environment(handle)?;
                             }
                         }
-                        Some(AwaitThenablePlan::Dynamic) => {}
-                        None => {
-                            site.resolution = None;
-                        }
+                        PromisePlan::DynamicAwait => {}
+                        PromisePlan::AwaitValue => site.resolution = None,
                     },
                     _ => {}
                 }

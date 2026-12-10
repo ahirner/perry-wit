@@ -270,6 +270,15 @@ impl FunctionLowering<'_, '_> {
     pub(crate) fn promise_value_bits(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         let ty = value.get_type(ctx);
         let value = self.mapped_value(ctx, value)?;
+        self.pack_promise_carriers(ctx, ty, value)
+    }
+
+    pub(crate) fn pack_promise_carriers(
+        &mut self,
+        ctx: &mut Context,
+        ty: TypeHandle,
+        value: Carriers<Value>,
+    ) -> Result<Value> {
         let slot = match value {
             Carriers::Scalar(value) => value,
             Carriers::Numeric { .. } => {

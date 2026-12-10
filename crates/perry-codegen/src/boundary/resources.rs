@@ -81,20 +81,20 @@ impl AbiType {
         }
     }
 
-    pub(super) fn needs_discard(&self, collectible: bool) -> bool {
+    pub(super) fn needs_discard(&self, release_buffers: bool) -> bool {
         match &self.kind {
-            AbiKind::String => collectible,
-            AbiKind::List(element) => collectible || element.needs_discard(collectible),
+            AbiKind::String => release_buffers,
+            AbiKind::List(element) => release_buffers || element.needs_discard(release_buffers),
             AbiKind::Resource { owned: true, .. }
             | AbiKind::ByteStream
             | AbiKind::Future { .. } => true,
             AbiKind::Record(record) => record
                 .fields
                 .iter()
-                .any(|(_, field)| field.ty.needs_discard(collectible)),
+                .any(|(_, field)| field.ty.needs_discard(release_buffers)),
             AbiKind::Sum(sum) => sum
                 .cases()
-                .any(|(_, field)| field.is_some_and(|f| f.ty.needs_discard(collectible))),
+                .any(|(_, field)| field.is_some_and(|f| f.ty.needs_discard(release_buffers))),
             _ => false,
         }
     }
