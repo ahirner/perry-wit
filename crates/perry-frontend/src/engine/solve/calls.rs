@@ -980,6 +980,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 )?;
                 let exp_ret = self.types.intern_hir(self.ctx, &expected.return_type, true);
                 if exp_ret != Ty::VOID {
+                    if self.instances[bound_cb].declared_result.is_none()
+                        && let std::collections::hash_map::Entry::Vacant(slot) =
+                            self.callback_results.entry(bound_cb)
+                    {
+                        slot.insert(Ty::BOTTOM);
+                        self.enqueue(bound_cb);
+                    }
                     self.result_contracts.insert(ResultContract {
                         caller,
                         parameter: param.id,

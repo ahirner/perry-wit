@@ -179,7 +179,109 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
             source.rfind("apply(target)").unwrap()
         );
     }
+    for (record, code) in [
+        ("{count:5}", codes::MISSING_REQUIRED_FIELD),
+        ("{apply:1}", codes::TYPE_MISMATCH),
+    ] {
+        let source = format!(
+            "type Op = {{apply:(x:string)=>string}};
+             function make():Op {{ return {record}; }}
+             export function run(input:string):string {{ return make().apply(input); }}"
+        );
+        let err = perry_wit::compile_core(&source, "callable-field.ts").unwrap_err();
+        assert_eq!(err.primary().code(), code, "{err}");
+        assert_eq!(
+            err.primary().span().context("return location")?.start_byte,
+            source.find("return").unwrap(),
+            "{err}"
+        );
+    }
     Ok(())
+}
+
+#[test]
+fn fresh_callback_results_preserve_discriminants() -> anyhow::Result<()> {
+    let source = r#"
+        type Span = { start:number, end:number };
+        type Leaf = {kind:'Leaf', span:Span};
+        type Filter = Leaf
+            | {kind:'Call', name:string, args:Filter[], span:Span}
+            | {kind:'Pipe', left:Filter, right:Filter, span:Span};
+        type Wrap = (expr:Filter) => Filter;
+        const tostringWrap: Wrap = (expr) => ({
+            kind:'Pipe', left:expr,
+            right:{kind:'Call', name:'tostring', args:[], span:expr.span},
+            span:expr.span,
+        });
+        function invoke(wrap:Wrap, leaf:Leaf) {
+            const result = wrap(leaf);
+            if (result.kind !== 'Pipe' || result.right.kind !== 'Call') return -1;
+            return result.right.name.length + result.left.span.end;
+        }
+        export function run(end:number):number {
+            return invoke(tostringWrap, {kind:'Leaf', span:{start:0, end}});
+        }"#;
+    let mut program = crate::core_program::Program::new(source);
+    assert_eq!(program.number("run", 3.0), 11.0);
+
+    let invalid = r#"
+        type Node = {kind:'End'} | {kind:'Link', next:Node};
+        function ignore(wrap:(node:Node)=>Node) { return 1; }
+        export function run():number { return ignore(node => ({kind:'Link', next:2})); }
+    "#;
+    let err = perry_wit::compile_core(invalid, "unused-callback.ts").unwrap_err();
+    assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
+    assert_eq!(
+        err.primary().span().context("unused callback")?.start_byte,
+        invalid.rfind("ignore(node").unwrap(),
+        "{err}"
+    );
+
+    for body in [
+        "return {kind:'Other', value:n};",
+        "return {kind:'Ok'};",
+        "if(n > 0) return {kind:'Ok', value:n};",
+        "if(n > 0) return {kind:'Ok', value:n}; return {kind:'Ok', value:'bad'};",
+        "const row = {kind:'Ok', value:n}; row.kind = 'Other'; return row;",
+    ] {
+        let source = format!(
+            "type Row = {{kind:'Ok', value:number}};
+             function consume(f:(n:number)=>Row) {{return 1;}}
+             function make(n:number) {{ {body} }}
+             export function run():number {{return consume(make);}}"
+        );
+        let err = perry_wit::compile_core(&source, "result.ts").unwrap_err();
+        assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{body}: {err}");
+        assert_eq!(
+            err.primary()
+                .span()
+                .context("callback argument")?
+                .start_byte,
+            source.rfind("consume(make)").unwrap(),
+            "{body}: {err}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn callback_contracts_keep_runtime_builtin_observations() {
+    let source = r#"
+        function ignore(cb:(s:string|null)=>number) { return 1; }
+        function unused(s) { return Number(JSON.parse('[]').filter.name.length); }
+        function invoke(f:(s:string|null)=>number, label:string) { return f(label); }
+        function read(s) { return Number(JSON.parse('[]').map.name.length) + (s === null ? 2 : 1); }
+        export function run():number {
+            ignore(unused);
+            return invoke(read, 'hi') + ('filter' in JSON.parse('[]') ? 100 : 0);
+        }
+        export function wildcard(code:number):number {
+            const key = String.fromCodePoint(code) + 'ilter';
+            return typeof JSON.parse('[]')[key] === 'function' ? 1 : 0;
+        }"#;
+    let mut program = crate::core_program::Program::new(source);
+    assert_eq!(program.call("run", &[]).0[0].unwrap_f64(), 104.0);
+    assert_eq!(program.number("wildcard", 102.0), 1.0);
 }
 
 #[test]

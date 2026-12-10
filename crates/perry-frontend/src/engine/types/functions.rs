@@ -1,6 +1,28 @@
 //! Function identities, erased dispatch members, and callback type contracts.
 use super::*;
 
+struct ResultContext<'a, 'h> {
+    ctx: &'a Context,
+    decls: &'a shapes::Declarations<'h>,
+    storage: &'a dyn Fn(LocId) -> Ty,
+}
+
+impl ResultContext<'_, '_> {
+    /// Expand one alias or interface at a time so an alias to a class keeps its identity.
+    fn structure(&self, types: &mut TypeTable, ty: Ty) -> Option<Ty> {
+        let (name, args) = types.kind(ty).nominal()?;
+        let declaration = self.decls.declaration(name)?;
+        if matches!(declaration, shapes::generics::Declaration::Class(_)) {
+            return None;
+        }
+        let args = args.unwrap_or_else(|| types.type_list(&[]));
+        let application = shapes::generics::Resolver::new(self.ctx, self.decls, types)
+            .application(declaration, (name, args), 0)
+            .ok()?;
+        (!application.reads_class_fields).then_some(application.ty)
+    }
+}
+
 impl TypeTable {
     pub(crate) fn is_zero_sized_func(&self, ty: Ty, capture_free: &BitSet) -> bool {
         matches!(
@@ -122,39 +144,82 @@ impl TypeTable {
             })
     }
 
-    pub(in crate::engine) fn accepts(&self, expected: Ty, actual: Ty) -> bool {
-        self.accepts_with_storage(expected, actual, |_| None)
+    pub(in crate::engine) fn accepts(&mut self, expected: Ty, actual: Ty) -> bool {
+        self.accepts_in(expected, actual, None, &mut Vec::new())
     }
 
-    /// Compare a callback contract with its inferred result, following solved array and promise cells.
-    pub(in crate::engine) fn accepts_with_storage(
-        &self,
+    pub(in crate::engine) fn accepts_result(
+        &mut self,
+        ctx: &Context,
+        decls: &shapes::Declarations<'_>,
         expected: Ty,
         actual: Ty,
-        read: impl Fn(LocId) -> Option<Ty> + Copy,
+        storage: impl Fn(LocId) -> Ty,
+    ) -> bool {
+        let context = ResultContext {
+            ctx,
+            decls,
+            storage: &storage,
+        };
+        self.accepts_in(expected, actual, Some(&context), &mut Vec::new())
+    }
+
+    fn accepts_in(
+        &mut self,
+        expected: Ty,
+        actual: Ty,
+        context: Option<&ResultContext<'_, '_>>,
+        visiting: &mut Vec<(Ty, Ty)>,
     ) -> bool {
         if expected == actual || actual == Ty::NEVER || expected == Ty::DYNAMIC {
             return true;
         }
-        if let TyKind::Union(s) = self.kind(actual) {
-            return self
-                .ty_slice(s)
-                .iter()
-                .all(|&m| self.accepts_with_storage(expected, m, read));
+        if let Some(context) = context {
+            let pair = (
+                context.structure(self, expected).unwrap_or(expected),
+                context.structure(self, actual).unwrap_or(actual),
+            );
+            if pair != (expected, actual) {
+                if visiting.contains(&pair) || visiting.len() >= usize::from(MAX_TYPE_DEPTH) {
+                    return false;
+                }
+                visiting.push(pair);
+                let fits = self.accepts_in(pair.0, pair.1, Some(context), visiting);
+                visiting.pop();
+                return fits;
+            }
         }
-        if let TyKind::Union(s) = self.kind(expected) {
-            return self
-                .ty_slice(s)
-                .iter()
-                .any(|&m| self.accepts_with_storage(m, actual, read));
-        }
+        let mut accepts =
+            |types: &mut Self, wanted, value| types.accepts_in(wanted, value, context, visiting);
         match (self.kind(expected), self.kind(actual)) {
+            (_, TyKind::Union(items)) => (0..self.ty_slice(items).len())
+                .all(|i| accepts(self, expected, self.ty_slice(items)[i])),
+            (TyKind::Union(items), _) => (0..self.ty_slice(items).len())
+                .any(|i| accepts(self, self.ty_slice(items)[i], actual)),
+            (
+                TyKind::Object {
+                    props: required,
+                    index: None,
+                },
+                TyKind::Object { props, .. },
+            ) if context.is_some() => (0..self.object_slice(required).len()).all(|i| {
+                let field = self.object_slice(required)[i];
+                match self
+                    .matching_field(props, i, |name| name == field.name)
+                    .copied()
+                {
+                    Some(value) => {
+                        (field.optional || !value.optional) && accepts(self, field.ty, value.ty)
+                    }
+                    None => field.optional,
+                }
+            }),
             (TyKind::Array(wanted), TyKind::Array(element))
             | (TyKind::Promise(wanted, _), TyKind::Promise(element, _)) => {
-                self.accepts_with_storage(wanted, element, read)
+                accepts(self, wanted, element)
             }
             (TyKind::Array(wanted), TyKind::Cell { loc, kind }) if kind.is_array() => {
-                read(loc).is_some_and(|element| self.accepts_with_storage(wanted, element, read))
+                context.is_some_and(|c| accepts(self, wanted, (c.storage)(loc)))
             }
             (
                 TyKind::Promise(wanted, _),
@@ -162,18 +227,21 @@ impl TypeTable {
                     loc,
                     kind: CellKind::Promise,
                 },
-            ) => read(loc).is_some_and(|element| {
-                self.accepts_with_storage(
+            ) => context.is_some_and(|c| {
+                let element = (c.storage)(loc);
+                accepts(
+                    self,
                     wanted,
                     if element == Ty::BOTTOM {
                         Ty::VOID
                     } else {
                         element
                     },
-                    read,
                 )
             }),
             (TyKind::Number, TyKind::Int32) | (TyKind::String, TyKind::Literal(_)) => true,
+            (TyKind::Number, TyKind::NumberLiteral(_))
+            | (TyKind::Boolean, TyKind::BooleanLiteral(_)) => context.is_some(),
             _ => false,
         }
     }

@@ -130,6 +130,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(());
         }
         let mut s = EvalState::new(inst_id, receiver);
+        s.contract_result = self.callback_results.get(&inst_id).map(|_| Ty::NEVER);
 
         for (p_idx, param) in view.params.iter().enumerate() {
             if let Some(local) = self.index.local_idx(param.id)
@@ -199,6 +200,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
 
         let falls_through = self.eval_stmts(&mut s, view.body)? & FALLTHROUGH != 0;
+        if let Some(mut result) = s.contract_result {
+            if falls_through {
+                result = self.types.union(&[result, Ty::VOID]);
+            }
+            if view.is_async {
+                result = self.types.promise(result);
+            }
+            self.callback_results.insert(inst_id, result);
+        }
         if s.local_changed {
             self.enqueue(inst_id);
         }
@@ -212,7 +222,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             return Ok(());
         }
-        if let Some(declared) = declared_result {
+        if let Some(declared) = declared_result.filter(|&ty| !self.types.annotates_function(ty)) {
             let result = if let TyKind::Promise(value, _) = self.types.kind(declared)
                 && (view.is_async || s.has_return_value)
             {
@@ -747,7 +757,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             Stmt::Expr(e) => {
                 self.eval_expr(s, e)?;
             }
-            Stmt::Return(value, _) => {
+            Stmt::Return(value, offset) => {
                 s.has_return_value = true;
                 let mut ty = match value {
                     Some(e) => self.eval_expr(s, e)?,
@@ -797,18 +807,34 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.write_reason(self.instances[s.inst].throw_loc, reason);
                     ty = self.awaited_type(s.inst, ty);
                 }
+                if let Some(inferred) = s.contract_result {
+                    let returned = value.as_ref().map_or(ty, |e| self.fresh_result_type(e, ty));
+                    let returned = if returned == Ty::BOTTOM {
+                        Ty::OPEN
+                    } else {
+                        returned
+                    };
+                    s.contract_result = Some(self.types.union(&[inferred, returned]));
+                }
                 let norm = self.types.normalize_for_storage(self.ctx, self.decls, ty);
                 let norm = self.escaping_type(s.inst, norm);
-                s.returned = self.types.join(s.returned, norm);
+                let callable = declared.filter(|&ty| self.types.annotates_function(ty));
+                let returned = match callable {
+                    Some(expected) => self
+                        .callable_layout(expected, norm)
+                        .map_err(|err| self.annotate_expr_error(s, err, *offset))?,
+                    None => norm,
+                };
+                s.returned = self.types.join(s.returned, returned);
                 s.returned = self.escaping_type(s.inst, s.returned);
                 if let Some(e) = value {
                     let inst = &self.instances[s.inst];
                     let dst = match declared {
                         _ if inst.invocation.boxed() => Ty::DYNAMIC,
-                        Some(declared) => self
+                        Some(declared) if callable.is_none() => self
                             .contextual_promise(s.inst, declared, norm)
                             .unwrap_or(declared),
-                        None => self.types.join(self.facts[inst.return_loc], s.returned),
+                        _ => self.types.join(self.facts[inst.return_loc], s.returned),
                     };
                     self.record_coercion(s.inst, e, norm, dst);
                 }
@@ -1005,7 +1031,16 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     pub(super) fn finish(self, init_inst: InstanceId) -> Solved {
         let mut live_helpers = BitSet::default();
-        let live_instances = self.live_instances(|id| {
+        // Builtins installed on shared prototypes can be observed through a computed key.
+        let analyzed = if self.result_contracts.is_empty() {
+            BitSet::default()
+        } else {
+            self.analysis_instances()
+        };
+        let installed = self
+            .boxed_builtin_targets()
+            .filter(|id| analyzed.contains(id.index()));
+        let live_instances = self.live_instances(installed, |id| {
             live_helpers.insert(id.index());
         });
         let writes = self.write_effects(init_inst, &live_instances);

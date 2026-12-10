@@ -131,11 +131,25 @@ impl TypeTable {
         position: usize,
         matches: impl Fn(NameId) -> bool,
     ) -> Option<&ObjectProp> {
+        self.matching_field_index(props, position, matches)
+            .map(|index| &self.object_slice(props)[index])
+    }
+
+    pub(in crate::engine) fn matching_field_index(
+        &self,
+        props: PropertiesId,
+        position: usize,
+        matches: impl Fn(NameId) -> bool,
+    ) -> Option<usize> {
         let fields = self.object_slice(props);
-        fields
+        if fields
             .get(position)
-            .filter(|field| matches(field.name))
-            .or_else(|| fields.iter().find(|field| matches(field.name)))
+            .is_some_and(|field| matches(field.name))
+        {
+            Some(position)
+        } else {
+            fields.iter().position(|field| matches(field.name))
+        }
     }
     pub(crate) fn name_str(&self, id: NameId) -> &str {
         id.get(&self.names)

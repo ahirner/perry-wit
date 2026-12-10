@@ -371,6 +371,51 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(self.types.class_inst(instance))
     }
 
+    /// Signatures describe calls. Storage for a function holds its identity and captures.
+    pub(super) fn callable_layout(&mut self, declared: Ty, actual: Ty) -> Result<Ty> {
+        if self.types.is_open(actual) || matches!(actual, Ty::DYNAMIC | Ty::NEVER) {
+            return Ok(actual);
+        }
+        let Some(wanted) = self.types.closed_record(declared) else {
+            if matches!(self.types.kind(declared), TyKind::Signature { .. })
+                && !self.types.is_function_set(actual)
+            {
+                return Err(diag!(
+                    codes::TYPE_MISMATCH,
+                    "expected a function in the return value"
+                ));
+            }
+            return Ok(actual);
+        };
+        let fields = self.types.closed_record(actual).ok_or_else(|| {
+            diag!(
+                codes::TYPE_MISMATCH,
+                "expected a record in the return value"
+            )
+        })?;
+        let mut props = self.types.object_slice(wanted).to_vec();
+        for (i, prop) in props.iter_mut().enumerate() {
+            if !self.types.annotates_function(prop.ty) {
+                continue;
+            }
+            if let Some(value) = self
+                .types
+                .matching_field(fields, i, |name| name == prop.name)
+            {
+                prop.ty = self.callable_layout(prop.ty, value.ty)?;
+            } else if prop.optional {
+                prop.ty = Ty::VOID;
+            } else {
+                return Err(diag!(
+                    codes::MISSING_REQUIRED_FIELD,
+                    "missing required record field '{}'",
+                    self.types.name_str(prop.name)
+                ));
+            }
+        }
+        Ok(self.types.object(&props, None))
+    }
+
     pub(super) fn regex_annotation(&self, ty: Ty) -> bool {
         matches!(self.types.kind(ty), TyKind::Regex(_))
             || self.types.kind(ty).nominal().is_some_and(|(name, _)| {
@@ -378,7 +423,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             })
     }
 
-    fn specialized_argument(&self, ty: Ty, declared: Option<Ty>) -> bool {
+    fn specialized_argument(&mut self, ty: Ty, declared: Option<Ty>) -> bool {
         match self.types.kind(ty) {
             TyKind::ClassConstructor(_) | TyKind::Func(_) => true,
             TyKind::Promise(_, reason) if reason != Ty::BOXED_REASON => true,
@@ -767,6 +812,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             // A return annotation resolves like a parameter's, so a subclass of a built-in is
             // dynamic here too.
             let ret = self.instantiate_annotated_class(ret, 0, None)?;
+            let ret = if self.types.kind(ret).nominal().is_some() {
+                crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                    .structure(ret)
+                    .filter(|&layout| self.types.annotates_function(layout))
+                    .unwrap_or(ret)
+            } else {
+                ret
+            };
             (!self.types.is_open(ret)).then_some(ret)
         } else {
             None
@@ -776,9 +829,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             let cell = self.types.cell(inner_loc, CellKind::Promise);
             self.facts.alloc(cell)
         } else {
-            let signature =
-                view.body.is_empty() || view.is_async || witness.is_some() || invocation.boxed();
-            let initial = explicit_return.filter(|_| signature).unwrap_or(Ty::BOTTOM);
+            let initial = explicit_return.filter(|&ty| {
+                view.body.is_empty()
+                    || ((view.is_async || witness.is_some() || invocation.boxed())
+                        && !self.types.annotates_function(ty))
+            });
+            let initial = initial.unwrap_or(Ty::BOTTOM);
             let initial = if let TyKind::Promise(value, _) = self.types.kind(initial) {
                 self.types.promise_rejecting(value, Ty::BOTTOM)
             } else {

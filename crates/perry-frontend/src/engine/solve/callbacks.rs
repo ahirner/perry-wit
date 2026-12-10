@@ -248,4 +248,40 @@ impl<'h, 'a> Solver<'h, 'a> {
         );
         Ok((helper, needs_recv, result))
     }
+
+    /// A fresh return retains literal values that its writable object layout widens.
+    pub(super) fn fresh_result_type(&mut self, expr: &'h Expr, stored: Ty) -> Ty {
+        match expr {
+            Expr::Null => return Ty::NULL,
+            Expr::Undefined => return Ty::VOID,
+            _ => {}
+        }
+        if let Some(literal) = self.literal_type(expr) {
+            return literal;
+        }
+        let TyKind::Object { props, index } = self.types.kind(stored) else {
+            return stored;
+        };
+        let Some(pairs) =
+            hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
+        else {
+            return stored;
+        };
+        let mut refined: Option<Vec<_>> = None;
+        for (i, (name, operand)) in pairs.enumerate() {
+            let Some(at) = self
+                .types
+                .matching_field_index(props, i, |id| self.types.name_str(id) == name)
+            else {
+                continue;
+            };
+            let ty = self.types.object_slice(props)[at].ty;
+            let value = self.fresh_result_type(operand, ty);
+            if value != ty || refined.is_some() {
+                refined.get_or_insert_with(|| self.types.object_slice(props).to_vec())[at].ty =
+                    value;
+            }
+        }
+        refined.map_or(stored, |fields| self.types.object(&fields, index))
+    }
 }

@@ -178,6 +178,7 @@ struct EvalState<'h> {
     receiver: Option<Receiver>,
     returned: Ty,
     has_return_value: bool,
+    contract_result: Option<Ty>,
     guards: Guards<'h>,
     local_changed: bool,
     current_span: Option<swc_common::Span>,
@@ -198,6 +199,7 @@ impl EvalState<'_> {
             receiver,
             returned: Ty::BOTTOM,
             has_return_value: false,
+            contract_result: None,
             guards: Guards::default(),
             local_changed: false,
             current_span: None,
@@ -221,7 +223,7 @@ pub(crate) fn solve<'h, 'r: 'h>(
     let mut solver = Solver::new(ctx, hir, index, location_types, decls, types);
     let (init_inst, exports) = solver.seed_roots(witnesses, resources)?;
     solver.run_worklist()?;
-    let live = solver.live_instances(|_| {});
+    let live = solver.analysis_instances();
     if !solver.instances.iter_enumerated().any(|(id, inst)| {
         live.contains(id.index())
             && matches!(
@@ -301,6 +303,8 @@ struct Solver<'h, 'a> {
     result_contracts: std::collections::BTreeSet<ResultContract<'h>>,
     /// Promise fulfillment cells shared through aliases have corresponding rejection storage.
     promise_rejections: HashMap<LocId, LocId>,
+    /// Types of fresh callback results before writable fields widen their literals.
+    callback_results: HashMap<InstanceId, Ty>,
     next_func_id: u32,
     sparse_writes: bool,
     /// Whether a write through a dynamic value can add an element or set a length, which leaves
@@ -417,6 +421,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             type_bindings: IdxVec::default(),
             result_contracts: Default::default(),
             promise_rejections: Default::default(),
+            callback_results: HashMap::new(),
             next_func_id: index.max_func_id.saturating_add(1),
             sparse_writes: false,
             dynamic_element_writes: false,
@@ -493,6 +498,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             )
     }
 
+    fn boxed_builtin_targets(&self) -> impl Iterator<Item = InstanceId> + '_ {
+        self.boxed.iter().filter_map(|arm| {
+            matches!(
+                self.index.view(arm.identity.template).kind,
+                TemplateKind::Builtin(..) | TemplateKind::BuiltinCall(..)
+            )
+            .then_some(arm.target)
+        })
+    }
+
     fn for_each_site_target(
         &self,
         entry: &SiteEntry,
@@ -503,14 +518,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             FunctionTarget::Direct(target) | FunctionTarget::Closure(target) => instance(target),
             FunctionTarget::Boxed(id) => {
                 helper(id);
-                for arm in self.boxed.iter().filter(|arm| {
-                    matches!(
-                        self.index.view(arm.identity.template).kind,
-                        TemplateKind::Builtin(..) | TemplateKind::BuiltinCall(..)
-                    )
-                }) {
-                    instance(arm.target);
-                }
+                self.boxed_builtin_targets().for_each(&mut instance);
             }
             FunctionTarget::Dispatcher(id) => {
                 helper(id);
@@ -570,7 +578,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    fn live_instances(&self, mut helper: impl FnMut(HelperId)) -> BitSet {
+    fn analysis_instances(&self) -> BitSet {
+        self.live_instances(
+            self.result_contracts.iter().map(|contract| contract.inst),
+            |_| {},
+        )
+    }
+
+    fn live_instances(
+        &self,
+        additional_roots: impl Iterator<Item = InstanceId>,
+        mut helper: impl FnMut(HelperId),
+    ) -> BitSet {
         let mut live = BitSet::default();
         let mut queue = Vec::new();
         let roots = self
@@ -588,7 +607,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     })
                     .map(|arm| arm.target),
             )
-            .chain(self.result_contracts.iter().map(|contract| contract.inst));
+            .chain(additional_roots);
         for id in roots {
             let idx = id.index();
             if !self.inst_superseded.contains(idx) && live.insert(idx) {
@@ -640,7 +659,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn prune_unreachable(&mut self) {
-        let live = self.live_instances(|_| {});
+        let live = self.analysis_instances();
         self.template_counts.as_mut_slice().fill(0);
         for (id, inst) in self.instances.iter_enumerated() {
             let idx = id.index();
@@ -728,7 +747,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if !cfg!(any(test, debug_assertions)) {
             return Ok(());
         }
-        let live = self.live_instances(|_| {});
+        let live = self.analysis_instances();
         let live_ids: Vec<InstanceId> = self
             .instances
             .iter_enumerated()
@@ -793,14 +812,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         id
     }
 
-    fn verify_contracts(&self) -> Result<()> {
+    fn verify_contracts(&mut self) -> Result<()> {
         for contract in &self.result_contracts {
             let inst = &self.instances[contract.inst];
-            let actual = self.facts[inst.return_loc];
+            let actual = self
+                .callback_results
+                .get(&contract.inst)
+                .copied()
+                .unwrap_or(self.facts[inst.return_loc]);
             if !self
                 .types
-                .accepts_with_storage(contract.expected, actual, |loc| {
-                    Some(self.facts.resolve(loc).1)
+                .accepts_result(self.ctx, self.decls, contract.expected, actual, |loc| {
+                    self.facts.resolve(loc).1
                 })
             {
                 return Err(self.hir.locations.annotate_call(
