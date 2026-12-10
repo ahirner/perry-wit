@@ -50,6 +50,7 @@ struct Prepare<'a> {
     unresolved: SyntaxContext,
     error: Option<Diagnostic>,
     generators: bool,
+    in_generator: bool,
     /// Whether the statement list visited next is the consequent of a `switch` case, whose
     /// declarations the whole `switch` block holds.
     case: bool,
@@ -100,7 +101,15 @@ impl Prepare<'_> {
 impl VisitMut for Prepare<'_> {
     fn visit_mut_function(&mut self, function: &mut ast::Function) {
         self.generators |= function.is_generator;
+        let outer = std::mem::replace(&mut self.in_generator, function.is_generator);
         function.visit_mut_children_with(self);
+        self.in_generator = outer;
+    }
+
+    fn visit_mut_arrow_expr(&mut self, arrow: &mut ast::ArrowExpr) {
+        let outer = std::mem::take(&mut self.in_generator);
+        arrow.visit_mut_children_with(self);
+        self.in_generator = outer;
     }
 
     fn visit_mut_stmts(&mut self, stmts: &mut Vec<ast::Stmt>) {
@@ -200,6 +209,7 @@ pub(crate) fn lower<'s, 'r>(
         unresolved,
         error: None,
         generators: false,
+        in_generator: false,
         case: false,
     };
     ast.visit_mut_with(&mut prepare);

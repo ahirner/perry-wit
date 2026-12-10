@@ -24,7 +24,8 @@ impl super::Prepare<'_> {
         let [declarator] = declaration.decls.as_mut_slice() else {
             bail_unsupported!("{ONE_BINDING}");
         };
-        if !iteration.is_await && self.analysis.array_source(&iteration.right) {
+        if !iteration.is_await && !self.in_generator && self.analysis.array_source(&iteration.right)
+        {
             return Ok(iteration.into());
         }
         let binding = declarator.name.take();
@@ -66,6 +67,75 @@ impl super::Prepare<'_> {
                 acquired.into(),
                 exhausted.into(),
                 try_finally(read_loop.into(), cleanup),
+            ]
+        } else if self.in_generator {
+            let state = ident("iterator");
+            let active = ident("active");
+            let item = ident("value");
+            let error = ident("error");
+            let call = |name, args| {
+                ast::Ident::new_no_ctxt(
+                    crate::source::module_binding_name(0, name).into(),
+                    DUMMY_SP,
+                )
+                .as_call(DUMMY_SP, args)
+            };
+            let open = call("openIterator", vec![source.as_arg(), false.as_arg()]);
+            let step = call("stepIterator", vec![state.clone().as_arg(), 0.0.as_arg()]);
+            let value = call("iteratorValue", vec![state.clone().as_arg()]);
+            let close = |abrupt: bool| {
+                call(
+                    "closeIterator",
+                    vec![state.clone().as_arg(), abrupt.as_arg()],
+                )
+                .into_stmt()
+            };
+            let set_active = |flag: bool| {
+                flag.make_assign_to(ast::AssignOp::Assign, active.clone().into())
+                    .into_stmt()
+            };
+            let read = ast::WhileStmt {
+                span: iteration.span,
+                test: true.into(),
+                body: Box::new(
+                    block(vec![
+                        set_active(false),
+                        when(step.make_eq(f64::INFINITY), ast::BreakStmt::default()),
+                        value
+                            .into_var_decl(ast::VarDeclKind::Const, item.clone().into())
+                            .into(),
+                        set_active(true),
+                        item.into_var_decl(kind, binding).into(),
+                        body,
+                    ])
+                    .into(),
+                ),
+            };
+            let on_error = ast::CatchClause {
+                span: DUMMY_SP,
+                param: Some(error.clone().into()),
+                body: block(vec![
+                    when(active.clone(), block(vec![set_active(false), close(true)])),
+                    ast::ThrowStmt {
+                        span: DUMMY_SP,
+                        arg: Box::new(error.into()),
+                    }
+                    .into(),
+                ]),
+            };
+            vec![
+                open.into_var_decl(ast::VarDeclKind::Const, state.clone().into())
+                    .into(),
+                false
+                    .into_var_decl(ast::VarDeclKind::Let, active.clone().into())
+                    .into(),
+                ast::TryStmt {
+                    span: iteration.span,
+                    block: block(vec![read.into()]),
+                    handler: Some(on_error),
+                    finalizer: Some(block(vec![when(active, close(false))])),
+                }
+                .into(),
             ]
         } else {
             // Perry resolves the lexical scope and destructuring pattern. MIR supplies
