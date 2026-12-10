@@ -540,6 +540,7 @@ macro_rules! intrinsic_catalog {
                     RequestBodyUsed = "request_body_used" (Request) -> (Bool), Effectful, None;];
                 WebEncodeUriComponent = "web_encode_uri_component" [EncodeUriComponent = "encode_uri_component" (String) -> (String), Effectful, Conservative;];
                 WebEvent = "web_event" (I32, I32, I32) -> I32;
+                FetchStatusText = "fetch_status_text" [FetchStatusText = "fetch_status_text" (String) -> (OptString), Throws, Conservative;];
                 WebFetch = "web_fetch" [Fetch = "fetch" (String, String, Headers, OptBytes, Bool) -> (PromiseResponse), Effectful, Conservative;];
                 WebFetchClose = "web_fetch_close" ();
                 WebFetchEvent = "web_fetch_event" (I32, I32, I32) -> I32;
@@ -570,8 +571,8 @@ macro_rules! intrinsic_catalog {
                 WebRequestNew = "web_request_new" [RequestNew = "request_new" (String, String, OptBytes, Bool, Headers) -> (Request), Throws, Conservative;];
                 WebRequestUrl = "web_request_url" [RequestUrl = "request_url" (Request) -> (String), Pure, None;];
                 WebResponseHeaders = "web_response_headers" [ResponseHeaders = "response_headers" (Response) -> (Headers), Pure, None;];
-                WebResponseNew = "web_response_new" [ResponseNew = "response_new" (OptBytes, Bool, Number, String, Headers) -> (Response), Throws, Conservative;];
-                WebResponseNewStream = "web_response_new_stream" [ResponseNewStream = "response_new_stream" (Readable, Number, String, Headers) -> (Response), Throws, Conservative;];
+                WebResponseNew = "web_response_new" [ResponseNew = "response_new" (OptBytes, Bool, Number, OptString, Headers) -> (Response), Throws, Conservative;];
+                WebResponseNewStream = "web_response_new_stream" [ResponseNewStream = "response_new_stream" (Readable, Number, OptString, Headers) -> (Response), Throws, Conservative;];
                 WebResponseOk = "web_response_ok" [ResponseOk = "response_ok" (Response) -> (Bool), Pure, None;];
                 WebResponseStatus = "web_response_status" [ResponseStatus = "response_status" (Response) -> (Number), Pure, None;];
                 WebResponseStatusText = "web_response_status_text" [ResponseStatusText = "response_status_text" (Response) -> (String), Pure, None;];

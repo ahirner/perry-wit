@@ -173,7 +173,7 @@ fn response<'a>(r: *mut u8) -> &'a Response {
 /// Construct `new Response(body, { status, statusText, headers })`, where `text` marks a string body.
 ///
 /// # Safety
-/// `view` must be null or a `Uint8Array`, `status_text` a string, and `h` a header list.
+/// `view` must be null or a `Uint8Array`, `status_text` a validated string or null on invalid input, and `h` a header list.
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn web_response_new(
     view: *mut u8,
@@ -224,10 +224,7 @@ fn new_response(
         );
         return core::ptr::null_mut();
     }
-    // SAFETY: compiled code passes a string.
-    let reason = unsafe { bytes(status_text) };
-    // SAFETY: helper call on an input string.
-    if unsafe { helper::fetch_status_text(reason.as_ptr(), reason.len() as u32) } == INVALID {
+    if status_text.is_null() {
         perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid statusText");
         return core::ptr::null_mut();
     }

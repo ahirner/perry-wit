@@ -147,7 +147,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let headers = headers.unwrap_or_else(|| self.intrinsic(ctx, Intrinsic::HeadersNew, vec![]));
         let status = status.unwrap_or_else(|| self.number(ctx, 200.0));
-        let status_text = status_text.unwrap_or_else(|| self.string(ctx, ""));
+        let status_text = match status_text {
+            Some(text) => self.intrinsic(ctx, Intrinsic::FetchStatusText, vec![text]),
+            None => {
+                let empty = self.string(ctx, "");
+                self.optional(ctx, empty)
+            }
+        };
         let (body, text) = match body {
             ResponseBody::Body { bytes, text } => (bytes, text),
             ResponseBody::Stream(stream) => {

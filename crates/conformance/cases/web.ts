@@ -77,6 +77,16 @@ try {
 } catch (e) {
   if (e instanceof RangeError) console.log(e.message);
 }
+function responseInitError(statusText: string) {
+  let visits = 0;
+  try {
+    new Response(null, { statusText, status: 0, headers: { marker: String(++visits) } });
+  } catch (error) {
+    console.log(error instanceof TypeError, error instanceof RangeError, visits);
+  }
+}
+responseInitError("bad\n");
+responseInitError("Ā");
 const q = new Request("HTTPS://Example.TEST:443/a b?x#frag", { method: "post", body: "x" });
 console.log(q.method, q.url, q.headers.get("content-type"));
 const g = new Request("https://example.test", { method: "patch" });
