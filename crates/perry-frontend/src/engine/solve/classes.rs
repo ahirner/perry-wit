@@ -231,7 +231,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         caller: Option<InstanceId>,
     ) -> Result<ClassInstId> {
         let inputs = self.types.tuple(args);
-        let args_key = self.array_argument_key(inputs, caller);
+        // A class instance keeps its identity as later writes refine its fields' array storage.
+        let args_key = self.array_argument_key(inputs, None);
         let key = (class, args_key);
         if let Some(&id) = self.class_index.get(&key) {
             self.share_array_layouts(inputs, self.class_insts[id].args);

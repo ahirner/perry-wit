@@ -57,12 +57,12 @@ impl Solver<'_, '_> {
             };
             let element = if let Some(&(_, seed)) = self.arrays.literals.get(&ty) {
                 seed
-            } else {
+            } else if let Some(caller) = caller {
                 let (root, value) = self.facts.resolve(loc);
-                if let Some(caller) = caller {
-                    self.subscriptions.read(caller, Fact::Storage(root));
-                }
+                self.subscriptions.read(caller, Fact::Storage(root));
                 if types.is_open(value) { ty } else { value }
+            } else {
+                ty
             };
             Some(*parameters.entry(loc).or_insert_with(|| {
                 let parameter = types.array_parameter(element, locations.len());
