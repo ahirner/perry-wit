@@ -140,22 +140,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             )));
         }
         if let Some((object, key)) = hir_compat::member(expr) {
-            if key.name() == Some("body")
-                && !matches!(site, Some(DynamicMember(_)))
-                && let Expr::New {
-                    class_name, args, ..
-                } = object
-                && class_name == "Response"
-                && args.len() <= 1
-                && self.site(object)?.resolution.is_none()
-            {
-                let (bytes, _) = self.body_init(ctx, args.first())?;
-                return Ok(Some(self.intrinsic(
-                    ctx,
-                    Intrinsic::ReadableFromBytes,
-                    vec![bytes],
-                )));
-            }
             if let (Expr::ClassRef(class), Some(property)) = (object, key.name())
                 && plans.expressions().static_field(object).is_some()
             {

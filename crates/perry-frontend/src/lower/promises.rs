@@ -113,7 +113,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         ensure_unsupported!(self.is_async, "await is only valid in async functions");
         let initial = self.expression(ctx, operand)?;
-        let initial = self.box_json(ctx, initial);
+        let initial = self.box_json(ctx, initial)?;
         let json: TypeHandle = JsonType::get(ctx).into();
         let slot = self.entry_slot(ctx, json);
         self.store(ctx, slot, initial);
@@ -159,7 +159,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let env = self.emit_value(AllocOp::new(ctx, record, vec![promise]), ctx);
             args.push(self.new_function(ctx, arm, env, 0, None)?);
         }
-        let packed = self.packed_values(ctx, &args);
+        let packed = self.packed_values(ctx, &args)?;
         let handler = self.catch_handler(ctx);
         self.with_handler(ctx, Some(handler), None, |b, ctx| {
             let _ = b.dispatch_packed(ctx, then_fn, Some(cur), packed, false)?;

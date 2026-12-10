@@ -50,7 +50,7 @@ pub(crate) struct Readable {
     /// The readable end of a `stream<u8>`, 0 once dropped (or for a snapshot).
     handle: u32,
     state: u32,
-    locked: u32,
+    pub(crate) locked: u32,
     /// Set by the first read or cancel (`bodyUsed`).
     pub(crate) disturbed: u32,
     /// A body snapshot delivered as one chunk, if not null.
@@ -795,40 +795,6 @@ pub(crate) extern "C" fn web_readable_drop(handle: u32) {
         // SAFETY: caller transfers an owned readable stream end.
         unsafe { canon::drop_readable(handle) };
     }
-}
-
-/// Drain a `ReadableStream<Uint8Array>` to completion as a `Promise<Uint8Array>`.
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn web_readable_bytes(stream: *mut u8) -> *mut u8 {
-    let source = readable(stream);
-    if source.locked != 0 || source.disturbed != 0 {
-        perry_rt_sys::raise_static!(
-            TYPE_ERROR,
-            "Invalid state: ReadableStream is locked or disturbed"
-        );
-        return core::ptr::null_mut();
-    }
-    let promise = promise_new();
-    drain(source, Form::Bytes, promise);
-    promise
-}
-
-/// Construct a snapshot `ReadableStream<Uint8Array>` directly from a `Uint8Array` (or null).
-#[unsafe(no_mangle)]
-pub(crate) extern "C" fn web_readable_from_bytes(view: *mut u8) -> *mut u8 {
-    if view.is_null() {
-        return core::ptr::null_mut();
-    }
-    // SAFETY: compiled code passes a `Uint8Array`.
-    let source = unsafe { view_bytes(view) };
-    let mut copy = Buffer::new();
-    copy.extend_from_slice(source);
-    let data = if source.is_empty() {
-        alloc(0)
-    } else {
-        copy.as_slice().as_ptr() as *mut u8
-    };
-    snapshot_stream(data, source.len() as u32) as *mut u8
 }
 
 /// Lower a `ReadableStream<Uint8Array>` into a canonical `stream<u8>` readable handle.

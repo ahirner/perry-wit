@@ -3,6 +3,7 @@ use super::*;
 
 enum ResponseBody {
     Body { bytes: Value, text: bool },
+    Stream(Value),
     Json(Value),
 }
 
@@ -77,8 +78,20 @@ impl<'s> FunctionBuilder<'s, '_> {
         );
         let fields = self.init_fields(init)?;
         if class == "Response" {
-            let (body, text) = self.body_init(ctx, first)?;
-            return self.response_init(ctx, ResponseBody::Body { bytes: body, text }, &fields);
+            let body =
+                if let Some(expr) = first.filter(|e| !matches!(e, Expr::Null | Expr::Undefined)) {
+                    let value = self.defined_operand(ctx, expr)?;
+                    if kind(ctx, value)? == Kind::Readable {
+                        ResponseBody::Stream(value)
+                    } else {
+                        let (bytes, text) = self.byte_body(ctx, value)?;
+                        ResponseBody::Body { bytes, text }
+                    }
+                } else {
+                    let (bytes, text) = self.body_init(ctx, None)?;
+                    ResponseBody::Body { bytes, text }
+                };
+            return self.response_init(ctx, body, &fields);
         }
         for (name, _) in &fields {
             ensure_unsupported!(
@@ -99,29 +112,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         };
         let operands = vec![url, method, body, text, headers];
         Ok(self.intrinsic(ctx, Intrinsic::RequestNew, operands))
-    }
-
-    /// `(new Response(arg)).bytes()`: drains a `ReadableStream` directly without allocating a
-    /// `Response` or `Headers`, falling back to `Response` construction for strings/bytes.
-    pub(super) fn response_bytes_from_single_arg(
-        &mut self,
-        ctx: &mut Context,
-        arg: &'s Expr,
-    ) -> Result<Value> {
-        let value = self.defined_operand(ctx, arg)?;
-        let (bytes, text) = match kind(ctx, value)? {
-            Kind::Readable => {
-                return Ok(self.intrinsic(ctx, Intrinsic::ReadableBytes, vec![value]));
-            }
-            Kind::Bytes => (self.optional(ctx, value), false),
-            Kind::String => {
-                let encoded = self.intrinsic(ctx, Intrinsic::TextEncode, vec![value]);
-                (self.optional(ctx, encoded), true)
-            }
-            _ => bail_unsupported!("bodies are strings, Uint8Arrays, and ReadableStreams yet"),
-        };
-        let response = self.response_init(ctx, ResponseBody::Body { bytes, text }, &[])?;
-        Ok(self.intrinsic(ctx, Intrinsic::ResponseBytes, vec![response]))
     }
 
     pub(super) fn response_json(&mut self, ctx: &mut Context, args: &'s [Expr]) -> Result<Value> {
@@ -160,6 +150,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         let status_text = status_text.unwrap_or_else(|| self.string(ctx, ""));
         let (body, text) = match body {
             ResponseBody::Body { bytes, text } => (bytes, text),
+            ResponseBody::Stream(stream) => {
+                return Ok(self.intrinsic(
+                    ctx,
+                    Intrinsic::ResponseNewStream,
+                    vec![stream, status, status_text, headers],
+                ));
+            }
             ResponseBody::Json(data) => {
                 let json = self.emit_value(JsonStringifyOp::new(ctx, data), ctx);
                 let json = self.defined(ctx, json)?;
@@ -272,6 +269,10 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok((self.emit_value(UndefinedOp::new(ctx, bytes), ctx), false));
         };
         let value = self.defined_operand(ctx, body)?;
+        self.byte_body(ctx, value)
+    }
+
+    fn byte_body(&mut self, ctx: &mut Context, value: Value) -> Result<(Value, bool)> {
         let (value, text) = match kind(ctx, value)? {
             Kind::Bytes => (value, false),
             Kind::String => {

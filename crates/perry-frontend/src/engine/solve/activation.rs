@@ -508,7 +508,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.facts.reads_prototype = true;
         }
         if op == JsonSetPrototype {
-            if !self.reads_enumerable_keys(reader) { self.mark_mutates_then(); }
+            if !self.reads_enumerable_keys(reader) {
+                self.mark_mutates_then();
+            }
             // A user object's new prototype can replace or remove `Symbol.iterator`, which only
             // the iterator protocol of `runtime.ts` follows.
             self.facts

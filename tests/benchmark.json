@@ -17,15 +17,15 @@
       "summarized_heap_sets": 0
     },
     "initialization_fuel": 429,
-    "invocation_fuel": 70743,
-    "warm_fuel": 56382,
+    "invocation_fuel": 70883,
+    "warm_fuel": 56237,
     "initial_memory": 65536,
     "memory": 65536
   },
   {
     "workload": "io (64 KiB)",
-    "bytes": 47484,
-    "core_bytes": 40955,
+    "bytes": 47762,
+    "core_bytes": 41233,
     "defined_functions": 119,
     "helper_functions": 108,
     "optimization": {
@@ -40,15 +40,15 @@
       "summarized_heap_sets": 0
     },
     "initialization_fuel": 2110,
-    "invocation_fuel": 647306,
-    "warm_fuel": 628991,
+    "invocation_fuel": 647264,
+    "warm_fuel": 629031,
     "initial_memory": 65536,
     "memory": 327680
   },
   {
     "workload": "incoming-stream (4 MiB)",
-    "bytes": 37661,
-    "core_bytes": 35814,
+    "bytes": 37733,
+    "core_bytes": 35889,
     "defined_functions": 119,
     "helper_functions": 108,
     "optimization": {
@@ -62,16 +62,16 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 4080,
-    "invocation_fuel": 159595190,
-    "warm_fuel": 159581237,
+    "initialization_fuel": 3880,
+    "invocation_fuel": 159595328,
+    "warm_fuel": 159581220,
     "initial_memory": 65536,
     "memory": 65536
   },
   {
     "workload": "bounded-http-exact (4 MiB)",
-    "bytes": 63966,
-    "core_bytes": 57608,
+    "bytes": 64046,
+    "core_bytes": 57685,
     "defined_functions": 139,
     "helper_functions": 131,
     "optimization": {
@@ -85,16 +85,16 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 4379,
-    "invocation_fuel": 13608397,
-    "warm_fuel": 13579862,
+    "initialization_fuel": 4179,
+    "invocation_fuel": 13608241,
+    "warm_fuel": 13579922,
     "initial_memory": 65536,
     "memory": 4325376
   },
   {
     "workload": "bounded-http-overflow",
-    "bytes": 63966,
-    "core_bytes": 57608,
+    "bytes": 64046,
+    "core_bytes": 57685,
     "defined_functions": 139,
     "helper_functions": 131,
     "optimization": {
@@ -108,16 +108,16 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 4379,
-    "invocation_fuel": 13597464,
-    "warm_fuel": 13568613,
+    "initialization_fuel": 4179,
+    "invocation_fuel": 13597268,
+    "warm_fuel": 13568630,
     "initial_memory": 65536,
     "memory": 4325376
   },
   {
     "workload": "unbounded-http-bytes (4 MiB)",
-    "bytes": 63767,
-    "core_bytes": 56685,
+    "bytes": 63847,
+    "core_bytes": 56762,
     "defined_functions": 148,
     "helper_functions": 137,
     "optimization": {
@@ -131,9 +131,9 @@
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     },
-    "initialization_fuel": 4408,
-    "invocation_fuel": 15998602,
-    "warm_fuel": 11447305,
+    "initialization_fuel": 4208,
+    "invocation_fuel": 15998547,
+    "warm_fuel": 11447316,
     "initial_memory": 65536,
     "memory": 8519680
   },
@@ -225,7 +225,7 @@
       "summarized_heap_sets": 0
     },
     "initialization_fuel": 409,
-    "invocation_fuel": 716499600,
+    "invocation_fuel": 716498815,
     "initial_memory": 65536,
     "memory": 49348608,
     "counters": [
@@ -365,7 +365,7 @@
       "summarized_heap_sets": 0
     },
     "initialization_fuel": 439,
-    "invocation_fuel": 84746067,
+    "invocation_fuel": 84746146,
     "initial_memory": 65536,
     "memory": 2555904,
     "counters": [
@@ -402,8 +402,8 @@
   },
   {
     "workload": "example: merge_docs",
-    "bytes": 138894,
-    "core_bytes": 132431,
+    "bytes": 138985,
+    "core_bytes": 132519,
     "defined_functions": 244,
     "helper_functions": 237,
     "optimization": {
@@ -742,8 +742,8 @@
   },
   {
     "workload": "async frame liveness",
-    "bytes": 20751,
-    "core_bytes": 19796,
+    "bytes": 21028,
+    "core_bytes": 20073,
     "defined_functions": 66,
     "helper_functions": 58,
     "optimization": {
@@ -758,7 +758,7 @@
       "summarized_heap_sets": 0
     },
     "initialization_fuel": 539,
-    "invocation_fuel": 16771,
+    "invocation_fuel": 16698,
     "warm_fuel": 3616,
     "initial_memory": 65536,
     "memory": 65536

@@ -551,10 +551,8 @@ macro_rules! intrinsic_catalog {
                 WebJsonSettle = "web_json_settle" ();
                 WebReadDone = "web_read_done" [ReadDone = "read_done" (ReadResult) -> (Bool), Pure, None;];
                 WebReadValue = "web_read_value" [ReadValue = "read_value" (ReadResult) -> (OptBytes), Pure, None;];
-                WebReadableBytes = "web_readable_bytes" [ReadableBytes = "readable_bytes" (Readable) -> (PromiseBytes), Throws, Conservative;];
                 WebReadableCancel = "web_readable_cancel" [ReadableCancel = "readable_cancel" (Readable) -> (PromiseVoid), Effectful, Conservative;];
                 WebReadableDrop = "web_readable_drop" (I32);
-                WebReadableFromBytes = "web_readable_from_bytes" [ReadableFromBytes = "readable_from_bytes" (OptBytes) -> (NullReadable), Effectful, Conservative;];
                 WebReadableGetReader = "web_readable_get_reader" [ReadableGetReader = "readable_get_reader" (Readable) -> (Reader), Throws, Conservative;
                     ReadableGetByobReader = "readable_get_byob_reader" (Readable) -> (ByobReader), Throws, Conservative;];
                 WebReadableLocked = "web_readable_locked" [ReadableLocked = "readable_locked" (Readable) -> (Bool), Effectful, None;];
@@ -570,6 +568,7 @@ macro_rules! intrinsic_catalog {
                 WebRequestUrl = "web_request_url" [RequestUrl = "request_url" (Request) -> (String), Pure, None;];
                 WebResponseHeaders = "web_response_headers" [ResponseHeaders = "response_headers" (Response) -> (Headers), Pure, None;];
                 WebResponseNew = "web_response_new" [ResponseNew = "response_new" (OptBytes, Bool, Number, String, Headers) -> (Response), Throws, Conservative;];
+                WebResponseNewStream = "web_response_new_stream" [ResponseNewStream = "response_new_stream" (Readable, Number, String, Headers) -> (Response), Throws, Conservative;];
                 WebResponseOk = "web_response_ok" [ResponseOk = "response_ok" (Response) -> (Bool), Pure, None;];
                 WebResponseStatus = "web_response_status" [ResponseStatus = "response_status" (Response) -> (Number), Pure, None;];
                 WebResponseStatusText = "web_response_status_text" [ResponseStatusText = "response_status_text" (Response) -> (String), Pure, None;];

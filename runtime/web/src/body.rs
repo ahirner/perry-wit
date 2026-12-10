@@ -182,6 +182,41 @@ pub(crate) unsafe extern "C" fn web_response_new(
     status_text: *mut u8,
     h: *mut u8,
 ) -> *mut u8 {
+    new_response(!view.is_null(), text != 0, status, status_text, h, || {
+        Body::snapshot(view)
+    })
+}
+
+/// Construct a response over the original readable stream.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn web_response_new_stream(
+    stream: *mut Readable,
+    status: f64,
+    status_text: *mut u8,
+    headers: *mut u8,
+) -> *mut u8 {
+    // SAFETY: the Readable operand is a live stream.
+    let source = unsafe { &*stream };
+    if source.locked != 0 || source.disturbed != 0 {
+        perry_rt_sys::raise_static!(
+            TYPE_ERROR,
+            "Invalid state: ReadableStream is locked or disturbed"
+        );
+        return core::ptr::null_mut();
+    }
+    new_response(true, false, status, status_text, headers, || {
+        Body::streamed(stream)
+    })
+}
+
+fn new_response(
+    has_body: bool,
+    text: bool,
+    status: f64,
+    status_text: *mut u8,
+    h: *mut u8,
+    body: impl FnOnce() -> Body,
+) -> *mut u8 {
     if !(200.0..=599.0).contains(&status) || status != (status as u32) as f64 {
         perry_rt_sys::raise_static!(
             RANGE_ERROR,
@@ -196,21 +231,21 @@ pub(crate) unsafe extern "C" fn web_response_new(
         perry_rt_sys::raise_static!(TYPE_ERROR, "Invalid statusText");
         return core::ptr::null_mut();
     }
-    if !view.is_null() && matches!(status as u32, 204 | 205 | 304) {
+    if has_body && matches!(status as u32, 204 | 205 | 304) {
         perry_rt_sys::raise_static!(
             TYPE_ERROR,
             "Response constructor: Invalid response status code"
         );
         return core::ptr::null_mut();
     }
-    if text != 0 {
+    if text {
         set_default(h, b"content-type", b"text/plain;charset=UTF-8");
     }
     let r = perry_rt_sys::object!(Response; body.data, body.stream, status_text, headers);
     // SAFETY: a fresh block.
     unsafe {
         r.write(Response {
-            body: Body::snapshot(view),
+            body: body(),
             status,
             status_text,
             headers: h,
