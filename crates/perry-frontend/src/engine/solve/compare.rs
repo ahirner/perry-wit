@@ -119,6 +119,21 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    pub(super) fn narrow_array(&mut self, ty: Ty, truth: bool) -> Ty {
+        let mut resolver = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
+        let alternatives = resolver.flatten(&[ty], 0);
+        let mut narrowed = Ty::BOTTOM;
+        for member in alternatives {
+            let layout = resolver.structure(member).unwrap_or(member);
+            match resolver.types.instance_test(self.ctx, layout, "Array") {
+                Some(is_array) if is_array != truth => continue,
+                Some(true) => narrowed = resolver.types.join(narrowed, layout),
+                _ => narrowed = resolver.types.join(narrowed, member),
+            }
+        }
+        narrowed
+    }
+
     /// `value instanceof C` for the class named `class`: lowering tests a built-in class by its
     /// name and reads the binding `binding` of a source class only.
     pub(super) fn eval_instance_of(

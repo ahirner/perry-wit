@@ -32,13 +32,26 @@ impl<'s> FunctionBuilder<'s, '_> {
         path: impl FnOnce() -> Option<crate::narrowing::Path<'s>>,
         value: Value,
     ) -> Result<Value> {
-        let ty = present_type(ctx, value.get_type(ctx));
-        if !crate::lower::value_unions::is_value_union(ctx, ty) {
+        let carrier = value.get_type(ctx);
+        let ty = present_type(ctx, carrier);
+        let union = crate::lower::value_unions::is_value_union(ctx, ty);
+        let states = absence(ctx, carrier);
+        if !union && states.is_none() {
             return Ok(value);
         }
         let Some(path) = path() else {
             return Ok(value);
         };
+        let excluded = self.variant_guards.excluded(&path);
+        let remaining = states
+            .and_then(|state| excluded.map_or(Some(state), |excluded| state.without(excluded)));
+        if !union {
+            return if remaining.is_none() {
+                self.defined(ctx, value)
+            } else {
+                Ok(value)
+            };
+        }
         let cases = perry_mir::variant_cases(ctx, ty).to_diag(ctx)?;
         let mut possible = cases.iter().filter(|(tag, _)| {
             self.variant_guards
@@ -59,10 +72,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         // Negative typeof guards alone do not remove null or undefined, so the value keeps the
         // absences no guard excludes around the remaining case. With none left, the read is the
         // checked payload, as the test that excluded them may be on another read of the path.
-        let excluded = self.variant_guards.excluded(&path);
-        let states = absence(ctx, value.get_type(ctx))
-            .and_then(|state| excluded.map_or(Some(state), |excluded| state.without(excluded)));
-        if let Some(states) = states
+        if let Some(states) = remaining
             && (!asserted || (tag == "object" && states.admits_null()))
         {
             let target = crate::lower::coerce::admitting(ctx, result, states);

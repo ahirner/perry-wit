@@ -127,6 +127,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             ty = self.types.typeof_narrowed(self.ctx, ty, tags);
             let classes = s.guards.tags(&path, Discriminant::InstanceOf);
             ty = self.narrow_instance_test(s.inst, ty, classes);
+            if let Some(truth) = s.guards.array(&path) {
+                ty = self.narrow_array(ty, truth);
+            }
             if let Some(expr) = read
                 && stored != ty
             {

@@ -111,6 +111,7 @@ pub(crate) enum Discriminant {
 #[derive(Clone, Copy)]
 enum Fact<'s> {
     Tag(Discriminant, &'s str, bool),
+    Array(bool),
     Excludes(Absence),
 }
 
@@ -257,9 +258,17 @@ impl<'s> Guards<'s> {
         self.facts(path)
             .filter_map(|fact| match fact {
                 Fact::Excludes(state) => Some(state),
+                Fact::Array(true) => Some(Absence::Both),
                 _ => None,
             })
             .reduce(Absence::join)
+    }
+
+    pub(crate) fn array(&self, path: &Path<'s>) -> Option<bool> {
+        self.facts(path).find_map(|fact| match fact {
+            Fact::Array(truth) => Some(truth),
+            _ => None,
+        })
     }
 
     /// Record the tag guards and absence exclusions `condition` establishes where it evaluates
@@ -271,6 +280,12 @@ impl<'s> Guards<'s> {
                     op, left, right, ..
                 } => (*op, left.as_ref(), right.as_ref()),
                 Expr::IsUndefinedOrBareNan(value) => (CompareOp::Eq, value.as_ref(), &UNDEFINED),
+                Expr::ArrayIsArray(value) => {
+                    if let Expr::LocalGet(local) = value.as_ref() {
+                        self.push(Path::local(*local), Fact::Array(truth));
+                    }
+                    return;
+                }
                 Expr::InstanceOf {
                     expr, ty, ty_expr, ..
                 } => {
