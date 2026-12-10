@@ -99,6 +99,30 @@ impl Prepare<'_> {
 }
 
 impl VisitMut for Prepare<'_> {
+    fn visit_mut_decl(&mut self, decl: &mut ast::Decl) {
+        if let ast::Decl::TsInterface(interface) = decl
+            && interface.extends.is_empty()
+            && matches!(
+                interface.body.body.as_slice(),
+                [ast::TsTypeElement::TsIndexSignature(_)]
+            )
+        {
+            // Perry retains index signatures on type literals but drops them on interfaces.
+            *decl = ast::TsTypeAliasDecl {
+                span: interface.span,
+                declare: interface.declare,
+                id: interface.id.take(),
+                type_params: interface.type_params.take(),
+                type_ann: Box::new(ast::TsType::TsTypeLit(ast::TsTypeLit {
+                    span: interface.body.span,
+                    members: std::mem::take(&mut interface.body.body),
+                })),
+            }
+            .into();
+        }
+        decl.visit_mut_children_with(self);
+    }
+
     fn visit_mut_function(&mut self, function: &mut ast::Function) {
         self.generators |= function.is_generator;
         let outer = std::mem::replace(&mut self.in_generator, function.is_generator);
