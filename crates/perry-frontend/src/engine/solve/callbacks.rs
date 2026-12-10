@@ -72,11 +72,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             if !self.runs_natively(s.inst) && value_ty != Ty::BOTTOM && list != Ty::BOTTOM {
                 let hooks = list != Ty::VOID || self.operand_may_call(s.inst, value, value_ty);
-                let boxed = if hooks || matches!(self.types.kind(value_ty), TyKind::Union(_)) {
-                    Ty::DYNAMIC
-                } else {
-                    value_ty
-                };
+                let boxed = self.reflective_argument(value_ty, hooks);
                 let args = [boxed, list, self.types.boolean_literal(hooks)];
                 let template = self.runtime_template("stringify")?;
                 let target =

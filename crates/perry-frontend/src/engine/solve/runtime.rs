@@ -74,17 +74,24 @@ impl Runtime {
         )
     }
 
-    pub(super) const fn for_intrinsic(op: perry_mir::Intrinsic) -> Option<Self> {
+    pub(crate) const fn implements(op: perry_mir::Intrinsic) -> Option<Self> {
         use perry_mir::Intrinsic::*;
         match op {
             JsonDefineProperty => Some(Self::DefineProperty),
             JsonDefineProperties => Some(Self::DefineProperties),
             JsonCreateWith => Some(Self::Create),
             JsonArrayJoin => Some(Self::Join),
-            JsonString | JsonDisplay | JsonToNumber | JsonNumberCall => Some(Self::ToPrimitive),
-            JsonObjectToString => Some(Self::ToStringTag),
             JsonErrorToString => Some(Self::ErrorToString),
             _ => None,
+        }
+    }
+
+    pub(super) const fn for_intrinsic(op: perry_mir::Intrinsic) -> Option<Self> {
+        use perry_mir::Intrinsic::*;
+        match op {
+            JsonString | JsonDisplay | JsonToNumber | JsonNumberCall => Some(Self::ToPrimitive),
+            JsonObjectToString => Some(Self::ToStringTag),
+            _ => Self::implements(op),
         }
     }
 }
@@ -109,13 +116,14 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn demand_runtime(&mut self, caller: InstanceId, function: Runtime) -> Result<()> {
-        self.record_runtime_call(caller, function, None)
+        self.record_runtime_call(caller, function, &[], None)
     }
 
     pub(super) fn record_runtime_call(
         &mut self,
         caller: InstanceId,
         function: Runtime,
+        operands: &[Ty],
         hooks: Option<bool>,
     ) -> Result<()> {
         if self.runs_natively(caller) {
@@ -125,14 +133,14 @@ impl<'h> Solver<'h, '_> {
             .active_site
             .filter(|&(owner, _)| owner == caller)
             .map(|(_, site)| site);
-        let target = self.runtime_instance(function, Some(caller), hooks)?;
+        let target = self.runtime_instance(function, Some(caller), operands, hooks)?;
         self.generated_calls[caller].insert((site, function), GeneratedCall { target, hooks });
         Ok(())
     }
 
     pub(super) fn request_init_runtime(&mut self, function: Runtime) -> Result<()> {
         if !self.init_calls.contains_key(&function) {
-            let target = self.runtime_instance(function, None, None)?;
+            let target = self.runtime_instance(function, None, &[], None)?;
             self.init_calls.insert(function, target);
         }
         Ok(())
@@ -142,6 +150,7 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         function: Runtime,
         caller: Option<InstanceId>,
+        operands: &[Ty],
         hooks: Option<bool>,
     ) -> Result<InstanceId> {
         let template = self.runtime_template(function.name())?;
@@ -150,6 +159,9 @@ impl<'h> Solver<'h, '_> {
             if *ty == Ty::OPEN {
                 *ty = Ty::DYNAMIC;
             }
+        }
+        for (parameter, &operand) in args.iter_mut().zip(operands) {
+            *parameter = self.reflective_argument(operand, hooks.unwrap_or(false));
         }
         if let Some(hooks) = hooks {
             let flag = args
@@ -181,7 +193,7 @@ impl<'h> Solver<'h, '_> {
         self.subscriptions.read(caller, Fact::GuestHooks);
         let hooks = self.facts.guest_hooks;
         if function.has_hook_parameter() {
-            self.record_runtime_call(caller, function, Some(hooks))?;
+            self.record_runtime_call(caller, function, &[], Some(hooks))?;
         } else if hooks {
             self.demand_runtime(caller, function)?;
         }
@@ -246,6 +258,16 @@ impl<'h> Solver<'h, '_> {
                     | TyKind::Bottom
             )
         })
+    }
+
+    /// Guest accessors observe the dynamic view. A union also uses that view to preserve
+    /// its active alternative when the intrinsic consumes it.
+    pub(super) fn reflective_argument(&self, ty: Ty, hooks: bool) -> Ty {
+        if hooks || matches!(self.types.kind(ty), TyKind::Union(_)) {
+            Ty::DYNAMIC
+        } else {
+            ty
+        }
     }
 
     /// Whether a reflective read of `expr` or one of its members can reach guest code.
@@ -322,7 +344,7 @@ impl<'h> Solver<'h, '_> {
         ty: Ty,
     ) -> Result<()> {
         let hooks = self.operand_may_call(caller, expr, ty);
-        self.record_runtime_call(caller, Runtime::ToPrimitive, Some(hooks))
+        self.record_runtime_call(caller, Runtime::ToPrimitive, &[ty], Some(hooks))
     }
 
     /// ToPrimitive of `operands`, the operand types of the operator `expr`, with `hint`

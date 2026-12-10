@@ -29,7 +29,7 @@ function enumerable(object: unknown, key: unknown): boolean {
  * ToPrimitive of `value` with `hint`: "default", "number" or "string". A string hint, as the
  * module's own calls pass, shares their instance of `primitive`.
  */
-export function toPrimitive(value: unknown, hint: string, hooks): any {
+export function toPrimitive(value, hint: string, hooks): any {
   switch (hooks) {
     case false: return value;
   }
@@ -87,7 +87,7 @@ function arrayString(value: unknown, joining: unknown[]): any {
 }
 
 /** Array.prototype.join of `array` with `separator`. */
-export function join(array: unknown, separator: unknown, hooks): string {
+export function join(array, separator, hooks): string {
   switch (hooks) {
     case false: return json_array_join(array, separator);
   }
@@ -324,7 +324,7 @@ export function descriptor(attributes: unknown): any {
 }
 
 /** Object.defineProperty. */
-export function defineProperty(target: unknown, key: unknown, attributes: unknown, hooks): any {
+export function defineProperty(target, key, attributes, hooks): any {
   switch (hooks) {
     case false: return json_define_property(target, key, attributes);
   }
@@ -339,7 +339,7 @@ export function defineProperty(target: unknown, key: unknown, attributes: unknow
  * Object.defineProperties. Each own property of `properties` that is enumerable when it is
  * reached is read and checked, on a new dynamic object, before the first definition.
  */
-export function defineProperties(target: unknown, properties: unknown, hooks): any {
+export function defineProperties(target, properties, hooks): any {
   switch (hooks) {
     case false: return json_define_properties(target, properties);
   }
@@ -394,7 +394,7 @@ function override(holder: any, key: any, value: unknown, result: unknown[]): voi
 }
 
 /** Error.prototype.toString, whose reads of `name` and `message` call getters. */
-export function errorToString(error: unknown, hooks): string {
+export function errorToString(error, hooks): string {
   switch (hooks) {
     case false: return json_error_to_string(error);
   }
@@ -435,7 +435,7 @@ export function stackAccessors(): unknown[] {
 }
 
 /** Object.create. */
-export function create(prototype: unknown, properties: unknown, hooks): any {
+export function create(prototype, properties, hooks): any {
   switch (hooks) {
     case false: return json_create_with(prototype, properties);
   }

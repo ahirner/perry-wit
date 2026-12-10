@@ -505,7 +505,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let hooks = operands
                     .iter()
                     .any(|&(expr, ty)| self.operand_may_call(reader, expr, ty));
-                self.record_runtime_call(reader, function, Some(hooks))?;
+                let arguments: Vec<_> = operands.iter().map(|&(_, ty)| ty).collect();
+                let arguments = if function == Runtime::ToPrimitive {
+                    arguments.get(..1).unwrap_or_default()
+                } else {
+                    &arguments
+                };
+                self.record_runtime_call(reader, function, arguments, Some(hooks))?;
             } else {
                 self.demand_guest_runtime(reader, function)?;
             }

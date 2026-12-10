@@ -87,11 +87,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let key = self.property_key(ctx, key)?;
                 return Ok(self.intrinsic(ctx, op, vec![target, key]));
             }
-            (Intrinsic::JsonDefineProperty, _) => Runtime::DefineProperty,
-            (Intrinsic::JsonDefineProperties, _) => Runtime::DefineProperties,
-            (Intrinsic::JsonCreateWith, _) => Runtime::Create,
-            (Intrinsic::JsonArrayJoin, _) => Runtime::Join,
-            (Intrinsic::JsonErrorToString, _) => Runtime::ErrorToString,
+            _ if let Some(function) = Runtime::implements(op) => function,
             _ => return Ok(self.intrinsic(ctx, op, values)),
         };
         match self.runtime_call(ctx, function, &values)? {
@@ -178,6 +174,15 @@ impl<'s> FunctionBuilder<'s, '_> {
             let value = self.dynamic_operand(ctx, &args[2])?;
             self.intrinsic_void(ctx, op, vec![receiver, index, value]);
             return Ok(None);
+        }
+        if let Some(function) = Runtime::implements(op)
+            && self.runtime_target(function).is_some()
+        {
+            let values = args
+                .iter()
+                .map(|arg| self.expression(ctx, arg))
+                .collect::<Result<Vec<_>>>()?;
+            return self.runtime_call(ctx, function, &values);
         }
         let mut values = Vec::with_capacity(args.len());
         for (index, arg) in args.iter().enumerate() {
