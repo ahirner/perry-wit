@@ -466,6 +466,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             s.absent_element = Some(site);
         }
         if position.is_none() && self.dynamic_record_read(receiver) {
+            if let Some(fields) = indexed {
+                self.make_dynamic(fields);
+            }
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
             return Ok(Ty::DYNAMIC);
         }
