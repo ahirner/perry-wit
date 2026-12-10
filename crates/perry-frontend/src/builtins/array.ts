@@ -52,12 +52,12 @@ function concatSpread<R, A>(result: R, array: A, count: number): number {
 }
 function concatItem<R, V>(result: R, value: V, count: number): number {
   if (matchingArrayLayouts(value)) { return concatSpread(result, value, count); }
-  if (Array.isArray(value)) {
-    const spread = value[Symbol.isConcatSpreadable];
-    if (spread === undefined || spread) { return concatSpread(result, value, count); }
-  } else if (isObject(value)) {
+  if ((typeof value === "object" && value !== null) || typeof value === "function") {
     const object: unknown = value;
-    if (object[Symbol.isConcatSpreadable]) { return concatSpread(result, object, count); }
+    const spread = object[Symbol.isConcatSpreadable];
+    if (spread === undefined ? Array.isArray(value) : spread) {
+      return concatSpread(result, object, count);
+    }
   }
   if (count >= 9007199254740991) { throw new TypeError("Invalid array length"); }
   result[count] = value;
@@ -71,7 +71,14 @@ export function arrayConcat<F = undefined, V = never>(this: unknown, first: F, .
   const result = [];
   let count = concatItem(result, objectThis(this, "concat"), 0);
   if (arguments.length > 0) { count = concatItem(result, first, count); }
-  for (let i = 0; i < items.length; i++) { count = concatItem(result, items[i], count); }
+  if (arguments.length > 1) {
+    for (let i = 0; i < items.length; i++) {
+      if (i in items) {
+        const item = items[i];
+        count = concatItem(result, item, count);
+      }
+    }
+  }
   result.length = count;
   return result;
 }

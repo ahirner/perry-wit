@@ -118,7 +118,7 @@ export function run() {
     assert_numbers(
         r#"
 function combine(left:number[], middle:number[], tail:number[]) {
- const result=left.concat(...middle,9,...tail);
+ const result:number[]=left.concat(...middle,9,...tail);
  return result.join(",");
 }
 export function run() {
