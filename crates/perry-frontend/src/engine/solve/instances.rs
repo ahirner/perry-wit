@@ -668,6 +668,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let norm = self.types.normalize_for_storage(self.ctx, self.decls, x);
                         self.types.join(acc, norm)
                     });
+                    let elem = caller.map_or(elem, |reader| self.escaping_type(reader, elem));
+                    if elem == Ty::DYNAMIC {
+                        for &argument in extra_args {
+                            self.make_dynamic(argument);
+                        }
+                    }
                     self.types.array(elem)
                 } else if !self.types.is_open(declared) {
                     declared
