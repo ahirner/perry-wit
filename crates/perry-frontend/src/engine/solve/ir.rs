@@ -290,6 +290,7 @@ pub(crate) struct PromiseExecutor {
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum SiteResolution {
+    Unsupported(&'static str),
     Selected(usize),
     /// Evaluation of the source call stops at this argument.
     DivergingArgument(usize),

@@ -322,6 +322,13 @@ export function mixedValues(size:number) {
  return 0;
 }
 
+const delayed:any={};
+function installTags() { delayed['field_'+1]=JSON.parse('{"tags":["ok"]}'); }
+export function lateDictionaryWrite() {
+ installTags();
+ return +delayed['field_'+1].tags.push(2);
+}
+
 export function dictionaryKeyPrefixes() {
  const keys=['','\0','a','a\0','a\0\0','abcdefgh','abcdefgha','abcdefghb','ABCDABCD','EFGHEFGH','é','雪','😀','abcdé雪a','abcdé雪b'];
  for(let n=1;n<12;n++)keys.push('x'.repeat(n));
@@ -350,6 +357,7 @@ export function dictionaryKeyPrefixes() {
             ("unknownAbsence", &[], 0.0),
             ("tupleCallbacks", &[], 0.0),
             ("dictionaryKeyPrefixes", &[], 0.0),
+            ("lateDictionaryWrite", &[], 2.0),
             ("mixedValues", &[0.0], 0.0),
             ("mixedValues", &[129.0], 0.0),
         ],

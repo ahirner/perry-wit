@@ -250,6 +250,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         use SiteResolution::*;
         let result = match (site, expr) {
+            (Unsupported(message), _) => bail_unsupported!("{message}"),
             (
                 RuntimeCall { target, hooks },
                 Expr::JsonStringify(value) | Expr::JsonStringifyFull(value, ..),

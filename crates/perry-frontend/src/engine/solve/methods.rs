@@ -417,6 +417,17 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.eval_callable(s, call, ty, Some(stripped), &arg_tys, spread);
         }
 
+        if stripped == Ty::OPEN && name == "push" {
+            // A later dictionary write can still resolve the receiver. Only diagnose the
+            // unresolved mutation if this is the site's final resolution.
+            self.record_site(
+                s.inst,
+                expr,
+                SiteResolution::Unsupported("push requires a dense array receiver"),
+            );
+            return Ok(Ty::BOTTOM);
+        }
+
         if matches!(stripped, Ty::DYNAMIC | Ty::OPEN)
             || self.types.closed_record(stripped).is_some()
             || matches!(self.types.kind(stripped), TyKind::Union(_))
