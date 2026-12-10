@@ -830,6 +830,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     _ => annotation,
                 };
+                if value.as_ref().is_some_and(|expr| s.may_read_missing_element(expr)) {
+                    ty = self.types.with_absences(ty, Absence::Undefined);
+                }
                 if let (Some(e), Some(declared)) = (value, declared)
                     && let Some(collection) = self.contextual_collection(e, declared)
                 {
