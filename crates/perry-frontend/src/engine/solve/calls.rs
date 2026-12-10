@@ -559,6 +559,19 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
             }
             let arg_tys = self.eval_args(s, args)?;
+            match hir_compat::runtime_call(callee, args) {
+                Some(hir_compat::RuntimeCall::MatchingArrays) => {
+                    let Some(matches) = self.matching_array_layouts(s.inst, &arg_tys) else {
+                        return Ok(Ty::BOTTOM);
+                    };
+                    self.record_site(s.inst, expr, SiteResolution::FoldBool(matches));
+                    return Ok(self.types.boolean_literal(matches));
+                }
+                Some(hir_compat::RuntimeCall::CopyArraySlots(_, _)) => {
+                    return Ok(self.resolve_cell_read(s.inst, arg_tys[0]));
+                }
+                _ => {}
+            }
             if let Some(hir_compat::RuntimeCall::CaptureFree) =
                 hir_compat::runtime_call(callee, args)
             {
@@ -1042,17 +1055,24 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn push_input(
         &mut self,
         s: &mut EvalState<'h>,
-        (expanded, first_spread): &mut (Vec<Ty>, Option<usize>),
+        inputs: &mut (Vec<Ty>, Option<usize>),
         expr: &'h Expr,
         spread: bool,
     ) -> Result<Ty> {
+        if spread && let Expr::Array(items, _) = expr {
+            let start = inputs.0.len();
+            for item in items {
+                if self.push_input(s, inputs, item, false)? == Ty::NEVER {
+                    return Ok(Ty::NEVER);
+                }
+            }
+            return Ok(self.types.tuple(&inputs.0[start..]));
+        }
         let ty = match self.literal_type(expr) {
             Some(literal) => literal,
             None => self.eval_expr(s, expr)?,
         };
-        if spread && matches!(expr, Expr::Array(items, _) if items.is_empty()) {
-            return Ok(ty);
-        }
+        let (expanded, first_spread) = inputs;
         if spread && ty != Ty::BOTTOM {
             let (present, _) = self.types.strip_nullish(ty);
             let present = self.resolve_cell_read(s.inst, present);

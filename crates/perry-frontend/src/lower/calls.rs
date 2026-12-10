@@ -526,6 +526,19 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         if let Some(call) = hir_compat::runtime_call(callee, args) {
             return match call {
+                RuntimeCall::CopyArraySlots(first, rest) => {
+                    let first = self.defined_operand(ctx, first)?;
+                    let element = self.array_element(ctx, first)?;
+                    let mut sources = Vec::with_capacity(rest.len() + 1);
+                    sources.push(first);
+                    for source in rest {
+                        let source = self.defined_operand(ctx, source)?;
+                        sources.push(self.array_of(ctx, source, element)?);
+                    }
+                    Ok(Some(
+                        self.emit_value(ConcatOp::from_sources(ctx, sources), ctx),
+                    ))
+                }
                 RuntimeCall::Delegate(iter, op) => self.delegate(ctx, iter, op).map(Some),
                 RuntimeCall::Literal(op, args) => self.literal_operation(ctx, op, args),
                 RuntimeCall::Unresolved(ident) => Err(self.shapes.annotate_byte_offset(
@@ -596,7 +609,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Ok(None)
                 }
                 RuntimeCall::Intrinsic(op, args) => self.bridged_intrinsic(ctx, op, args),
-                RuntimeCall::Is(..) | RuntimeCall::CaptureFree | RuntimeCall::RepresentedAs => {
+                RuntimeCall::Is(..)
+                | RuntimeCall::CaptureFree
+                | RuntimeCall::RepresentedAs
+                | RuntimeCall::MatchingArrays => {
                     bail_internal!("type predicate outside a folded site")
                 }
             };

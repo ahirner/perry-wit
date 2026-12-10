@@ -9,6 +9,8 @@ declare function json_error_to_string(error: unknown): string;
 declare function json_to_object(value: unknown): unknown;
 declare function json_bytes_new(source: unknown, offset: unknown, length: unknown): Uint8Array;
 declare function bytes_new(length: number): Uint8Array;
+declare function matchingArrayLayouts(...sources: unknown[]): boolean;
+declare function copyArraySlots(...sources: unknown[]): unknown[];
 declare function representedAs<T>(value: unknown): boolean;
 declare function bytes_from_array(values: number[]): Uint8Array;
 declare function bytes_copy(source: Uint8Array): Uint8Array;

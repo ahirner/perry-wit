@@ -225,6 +225,8 @@ pub(crate) enum RuntimeCall<'a> {
     CaptureFree,
     /// Whether a value already uses the representation of the supplied type argument.
     RepresentedAs,
+    MatchingArrays,
+    CopyArraySlots(&'a Expr, &'a [Expr]),
 }
 
 /// A constant field of the private collection storage used by the runtime module.
@@ -256,6 +258,13 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
             crate::collections::IteratorMethod::named(method)?,
             *array,
         ));
+    }
+    if let [first, rest @ ..] = args {
+        match crate::modules::runtime_native(name) {
+            Some("matchingArrayLayouts") => return Some(RuntimeCall::MatchingArrays),
+            Some("copyArraySlots") => return Some(RuntimeCall::CopyArraySlots(first, rest)),
+            _ => {}
+        }
     }
     if let Some(op) = LiteralOp::of(name) {
         return Some(RuntimeCall::Literal(op, args));

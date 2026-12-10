@@ -260,7 +260,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             view.accepted_inputs(arg_tys)
         };
         let type_args = self.eval_type_args(s.inst, type_args);
-        let variable = source.is_some_and(|c| c.args.plain().is_none());
+        let variable = spread.is_some();
         // An argument a source call omits is undefined.
         let mut padded = call_args.to_vec();
         if source.is_some() && !variable && !is_promise_handle {

@@ -2,6 +2,28 @@
 use super::*;
 
 impl<'h> Solver<'h, '_> {
+    /// Native arrays with compatible element layouts can copy their slots, including holes.
+    pub(super) fn matching_array_layouts(
+        &mut self,
+        reader: InstanceId,
+        sources: &[Ty],
+    ) -> Option<bool> {
+        let mut element = None;
+        for &source in sources {
+            let source = self.resolve_cell_read(reader, source);
+            if source == Ty::BOTTOM {
+                return None;
+            }
+            let TyKind::Array(next) = self.types.kind(source) else {
+                return Some(false);
+            };
+            if !self.is_shaped_as(next, *element.get_or_insert(next)) {
+                return Some(false);
+            }
+        }
+        Some(element.is_some())
+    }
+
     pub(super) fn eval_array_literal(
         &mut self,
         s: &mut EvalState<'h>,
