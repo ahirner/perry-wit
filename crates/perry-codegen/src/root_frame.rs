@@ -24,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 pub(crate) struct RootFrame {
     slots: HashMap<Value, u32>,
     size: u32,
-    /// Slots that may hold a dead reference at the lowering position, in ascending order.
+    /// Stale slots, in descending order so that stores consume the lowest slots first.
     stale: Vec<u32>,
     /// Rooted last uses in the current block, with the next operation at the end.
     last_uses: Vec<(usize, u32)>,
@@ -128,7 +128,7 @@ impl RootFrame {
     }
 
     fn mark_stale(&mut self, slot: u32) {
-        if let Err(position) = self.stale.binary_search(&slot) {
+        if let Err(position) = self.stale.binary_search_by(|prior| slot.cmp(prior)) {
             self.stale.insert(position, slot);
         }
     }
@@ -181,8 +181,10 @@ impl RootFrame {
         }
     }
 
-    /// At a safe point or before a terminator: the stale slots to zero.
-    pub(crate) fn flush(&mut self) -> Vec<u32> {
-        std::mem::take(&mut self.stale)
+    /// The next slot to clear and whether the same store can clear its neighbor.
+    pub(crate) fn next_clear(&mut self) -> Option<(u32, bool)> {
+        let slot = self.stale.pop()?;
+        let paired = self.stale.pop_if(|next| *next == slot + 1).is_some();
+        Some((slot, paired))
     }
 }

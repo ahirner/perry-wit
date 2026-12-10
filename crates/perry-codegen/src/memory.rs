@@ -485,9 +485,8 @@ impl FunctionLowering<'_, '_> {
         let Some(base) = self.root_base else {
             return;
         };
-        let mut slots = self.root_frame.flush().into_iter().peekable();
-        while let Some(slot) = slots.next() {
-            let (kind, zero) = if slots.next_if_eq(&(slot + 1)).is_some() {
+        while let Some((slot, paired)) = self.root_frame.next_clear() {
+            let (kind, zero) = if paired {
                 (MemKind::I64, self.i64_const(ctx, 0))
             } else {
                 (MemKind::I32, self.i32_const(ctx, 0))
