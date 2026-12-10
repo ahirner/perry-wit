@@ -234,6 +234,8 @@ fn generic_specialization_budget_is_per_function() -> anyhow::Result<()> {
     }
     // The same record shape has two alias patterns, bringing the instance count to 257.
     finite.push_str("const a=[inc], b=[inc]; return n + count({x:a,y:a}) + count({x:a,y:b});}");
+    let ignored = finite.replace("count<T>(v:T)", "count(v)");
+    api::compile_core(&program_with("unused-parameter.ts", &ignored, &[]))?;
     for (source, function, grows) in [
         (finite.as_str(), "count", false),
         (

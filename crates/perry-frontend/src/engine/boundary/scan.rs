@@ -274,11 +274,13 @@ impl<'h> ModuleIndex<'h> {
             | Expr::ArrayPop(id)
             | Expr::ArrayShift(id)
             | Expr::SetAdd { set_id: id, .. } = expr
-            && self
-                .local_idx(*id)
-                .is_none_or(|i| self.locals.rows[i].owner != owner)
         {
-            self.external_uses.push((owner, *id));
+            match self.local_idx(*id) {
+                Some(local) if self.locals.rows[local].owner == owner => {
+                    self.locals.rows[local].flags.insert(LocalFlags::REFERENCED);
+                }
+                _ => self.external_uses.push((owner, *id)),
+            }
         }
         let site = self.expressions.register(expr);
         let name = match expr {

@@ -353,6 +353,23 @@ impl<'h> ModuleIndex<'h> {
         }
         crate::modules::in_runtime(&self.views[outer].name)
     }
+    pub(super) fn ignores_parameter(&self, template: TemplateId, param: &Param) -> bool {
+        let view = self.view(template);
+        matches!(view.kind, TemplateKind::Function | TemplateKind::Closure(_))
+            && !param.is_rest
+            && param.default.is_none()
+            && !view
+                .params
+                .last()
+                .is_some_and(|last| last.arguments_object.is_some())
+            && self.local_idx(param.id).is_some_and(|local| {
+                let flags = self.locals.rows[local].flags;
+                flags.implicit_parameter(param)
+                    && !flags.contains(LocalFlags::REFERENCED)
+                    && !flags.contains(LocalFlags::CAPTURED)
+            })
+    }
+
     pub(super) fn promises(&self, template: TemplateId) -> &[(ExprIdx, TemplateId, TemplateId)] {
         &self.promises[self.layouts[template].promises]
     }

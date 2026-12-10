@@ -30,6 +30,7 @@ impl CellInit {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Storage {
+    UnusedArgument,
     ErasedFunction(Option<perry_hir::types::FuncId>),
     Value(types::Ty),
     Boxed { ty: types::Ty, init: CellInit },

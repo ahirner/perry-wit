@@ -449,6 +449,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             .iter()
             .enumerate()
             .map(|(i, &ty)| {
+                if witness.is_none()
+                    && let Some(param) = view.params.get(i)
+                    && index.ignores_parameter(template, param)
+                {
+                    return Ty::DYNAMIC;
+                }
                 let value = self.shared_array_argument(ty);
                 let local = view
                     .params

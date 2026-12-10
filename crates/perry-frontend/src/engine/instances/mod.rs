@@ -423,6 +423,10 @@ impl<'h> InstancePlanner<'h, '_, '_> {
 
         for (param, param_loc) in view.params.iter().zip(inst.activation.locations()) {
             let local = self.index.param_local(param)?;
+            if !inst.is_witness && self.index.ignores_parameter(inst.template, param) {
+                self.locals[inst_id].push((local, super::Storage::UnusedArgument));
+                continue;
+            }
             let param_ty = self.solved.locations[param_loc];
             if !lexical
                 && let Some(ident) = self
