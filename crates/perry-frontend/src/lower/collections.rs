@@ -430,9 +430,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             }
             Expr::In { property, object } => Ok(Some(self.in_operator(ctx, property, object)?)),
             Expr::Delete(inner) => Ok(Some(self.delete_operator(ctx, inner)?)),
-            _ => crate::hir_compat::map_group_by(expr)?
-                .map(|(items, key_fn)| self.map_group_by(ctx, items, key_fn, expected))
-                .transpose(),
+            _ => Ok(None),
         }
     }
 

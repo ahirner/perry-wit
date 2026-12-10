@@ -556,6 +556,27 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.load(ctx, self.local(local)?)?;
                     Ok(value)
                 }
+                RuntimeCall::MapStorage(rows) => {
+                    let rows = self.defined_operand(ctx, rows)?;
+                    let storage = perry_mir::typed::<ArrayType>(ctx, rows.get_type(ctx))
+                        .ok_or_else(|| internal!("expected a Map storage array"))?;
+                    let record = perry_mir::typed::<RecordType>(ctx, storage.deref(ctx).element())
+                        .ok_or_else(|| internal!("expected a Map storage tuple"))?;
+                    let record = record.deref(ctx);
+                    let fields = record.fields().to_diag(ctx)?;
+                    let [(_, key), (_, value), _, _] = fields else {
+                        return Err(internal!("invalid Map storage tuple"));
+                    };
+                    let entries = super::collections::EntryTypes::Map(*key, *value);
+                    drop(record);
+                    let layout = self.shapes.collection_type(ctx, entries)?;
+                    let len = self.array_length(ctx, rows);
+                    let epoch = self.number(ctx, 0.0);
+                    Ok(Some(self.emit_value(
+                        AllocOp::new(ctx, layout.boxed, vec![rows, len, len, epoch]),
+                        ctx,
+                    )))
+                }
                 RuntimeCall::Iterator(source, method, array) => {
                     let source = self.defined_operand(ctx, source)?;
                     let ty = source.get_type(ctx);

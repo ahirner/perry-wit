@@ -18,6 +18,7 @@ use swc_ecma_transforms_base::{hygiene::hygiene, resolver};
 use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 
 mod globals;
+pub(crate) use globals::static_name;
 
 use globals::{GlobalRefs, REFLECT, WEB_GLOBALS, free_globals, install_global_this_stmt};
 

@@ -121,6 +121,7 @@ impl<'k> BuiltinKey<'k> {
 pub(crate) enum Home {
     Global,
     NumberConstructor,
+    MapConstructor,
     ArrayConstructor,
     ObjectConstructor,
     ErrorConstructor,
@@ -227,6 +228,7 @@ impl Home {
             "Number" => &[Self::NumberConstructor],
             "Object" => &[Self::ObjectConstructor],
             "Array" => &[Self::ArrayConstructor],
+            "Map" => &[Self::MapConstructor],
             "String" => &[Self::StringConstructor],
             "Uint8Array" => &[Self::Uint8ArrayConstructor, Self::TypedArrayConstructor],
             "Date" => &[Self::DateConstructor],
@@ -243,6 +245,7 @@ impl Home {
     pub(crate) fn constructor(self) -> Option<&'static str> {
         match self {
             Self::NumberConstructor
+            | Self::MapConstructor
             | Self::ArrayConstructor
             | Self::ObjectConstructor
             | Self::ErrorConstructor
@@ -279,6 +282,7 @@ impl Home {
             Self::ReadableStreamReadResultPrototype => "ReadableStreamReadResult.prototype",
             Self::Global => "",
             Self::NumberConstructor => "Number",
+            Self::MapConstructor => "Map",
             Self::ArrayConstructor => "Array",
             Self::ObjectConstructor => "Object",
             Self::ErrorConstructor => NATIVE_ERRORS[0],
@@ -506,6 +510,7 @@ pub(crate) fn static_function(class: &str, name: &str) -> Option<&'static str> {
     matches!(
         class,
         "Uint8Array"
+            | "Map"
             | "String"
             | "Temporal.Now"
             | "Temporal.Instant"
@@ -856,6 +861,7 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     StringPrototype, Name("search"), 1, false, Script("stringSearch");
     StringPrototype, Name("toString"), 0, false, Script("stringToString");
     StringPrototype, Symbol("iterator"), 0, false, BoxedBuiltin::StringIterator;
+    MapConstructor, Name("groupBy"), 2, false, Script("mapGroupBy");
     WeakMapPrototype, Name("get"), 1, false, Script("weakMapGet");
     WeakMapPrototype, Name("set"), 2, false, Script("weakMapSet");
     WeakMapPrototype, Name("delete"), 1, false, Script("weakMapDelete");

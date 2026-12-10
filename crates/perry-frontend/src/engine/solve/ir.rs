@@ -66,11 +66,17 @@ pub(crate) enum Invocation {
     /// A `runtime.ts` function boxed as a built-in member, whose body runs as source code does:
     /// it calls guest hooks, and its reflective reads are observed.
     Builtin,
+    /// A directly called built-in member specialized to its source arguments.
+    Member,
     Function,
     Lexical,
 }
 
 impl Invocation {
+    pub(crate) fn guest_member(self) -> bool {
+        matches!(self, Self::Builtin | Self::Member)
+    }
+
     /// Whether the instance is called through the boxed dispatcher, with dynamic arguments.
     pub(crate) fn boxed(self) -> bool {
         matches!(self, Self::Boxed | Self::Builtin)

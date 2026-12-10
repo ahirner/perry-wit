@@ -16,7 +16,7 @@ pub(super) const REFLECT: (&str, &str) = ("perry:reflect", include_str!("../refl
 const NATIVE_REFLECT: [&str; 3] = ["apply", "construct", "ownKeys"];
 
 /// The property a static member read names: `object.name` or `object["name"]`.
-pub(super) fn static_name(prop: &ast::MemberProp) -> Option<&str> {
+pub(crate) fn static_name(prop: &ast::MemberProp) -> Option<&str> {
     match prop {
         ast::MemberProp::Ident(name) => Some(name.sym.as_ref()),
         ast::MemberProp::Computed(computed) => match computed.expr.as_ref() {

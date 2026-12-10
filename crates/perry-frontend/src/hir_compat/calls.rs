@@ -143,27 +143,6 @@ pub(crate) fn member_assignment(expr: &Expr) -> Option<(&Expr, MemberKey<'_>, &E
     }
 }
 
-pub(crate) fn map_group_by(expr: &Expr) -> Result<Option<(&Expr, &Expr)>> {
-    match expr {
-        Expr::MapGroupBy { items, key_fn } => Ok(Some((items, key_fn))),
-        Expr::Call { callee, args, .. }
-            if let Some((class, MemberKey::Named(name, _))) = member(callee)
-                && name == "groupBy"
-                && let Some((global, MemberKey::Named("Map", _))) = member(class)
-                && matches!(global, Expr::GlobalGet(_)) =>
-        {
-            let [items, key_fn] = args.as_slice() else {
-                perry_wit_diagnostics::bail_diag!(
-                    codes::TYPE_MISMATCH,
-                    "Map.groupBy requires (items, callbackFn)"
-                );
-            };
-            Ok(Some((items, key_fn)))
-        }
-        _ => Ok(None),
-    }
-}
-
 pub(crate) fn call_arguments(expr: &Expr) -> Option<(&[Expr], u32)> {
     let args = match expr {
         Expr::New { args, .. } | Expr::Call { args, .. } | Expr::StaticMethodCall { args, .. } => {
@@ -208,6 +187,7 @@ pub(crate) enum Delegate<'a> {
 
 pub(crate) enum RuntimeCall<'a> {
     Delegate(&'a Expr, Delegate<'a>),
+    MapStorage(&'a Expr),
     Literal(LiteralOp, &'a [Expr]),
     Unresolved(&'a str),
     CheckInitialized {
@@ -254,6 +234,9 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
     let Expr::ExternFuncRef { name, .. } = callee else {
         return None;
     };
+    if let (Some("mapWithStorage"), [rows]) = (crate::modules::runtime_native(name), args) {
+        return Some(RuntimeCall::MapStorage(rows));
+    }
     if let (Some("makeIterator"), [source, Expr::String(method), Expr::Bool(array)]) =
         (crate::modules::runtime_native(name), args)
     {

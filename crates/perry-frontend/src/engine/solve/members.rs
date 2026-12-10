@@ -361,6 +361,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         (index, idx_ty): (&'h Expr, Ty),
         byte_offset: u32,
     ) -> Result<Ty> {
+        if idx_ty == Ty::NEVER {
+            return Ok(Ty::NEVER);
+        }
         let (obj_def, _) = self.types.strip_nullish(obj_ty);
         if idx_ty == Ty::BOTTOM {
             return Ok(Ty::BOTTOM);

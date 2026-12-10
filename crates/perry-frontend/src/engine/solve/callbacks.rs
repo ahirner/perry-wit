@@ -1,7 +1,6 @@
 //! Contextual typing for built-in callbacks.
 use super::calls::CallOrigin;
 use super::*;
-use crate::collections::Yield::Pair;
 use crate::engine::boundary::TemplateView;
 
 #[derive(Clone, Copy)]
@@ -86,31 +85,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 text
             }));
         }
-        if let Some((items, key_fn)) = hir_compat::map_group_by(expr)? {
-            let src = self.eval_expr(s, items)?;
-            if src == Ty::BOTTOM {
-                return Ok(Some(Ty::BOTTOM));
-            }
-            let elem = self.iterated_element_of(s.inst, src)?.unwrap_or(Ty::OPEN);
-            if elem == Ty::BOTTOM {
-                return Ok(Some(Ty::BOTTOM));
-            }
-            let Some(key) =
-                self.contextual_callback(s, expr, key_fn, &Pair(Ty::NUMBER, elem).indexed_args())?
-            else {
-                return Ok(None);
-            };
-            if key == Ty::BOTTOM {
-                return Ok(Some(key));
-            }
-            let values = self.types.array(elem);
-            let map = self.types.generic(
-                shapes::TypeName::new(self.ctx, "Map".into()),
-                &[key, values],
-            );
-            self.record_site(s.inst, expr, SiteResolution::BranchResult(map));
-            return Ok(Some(map));
-        }
+
 
         Ok(None)
     }

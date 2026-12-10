@@ -393,14 +393,37 @@ fn group_by_emits_one_key_search_per_input_item() {
         "grouped.ts",
     )
     .unwrap();
-    let group = perry_mir::functions(module.get_operation(), ctx)
-        .into_iter()
-        .find(|f| f.get_symbol_name(ctx).as_ref() == "grouped")
-        .unwrap();
-    let region = group.get_region(ctx);
-    let loops = compute_loop_tree(ctx, &region, &compute_dominator_tree(ctx, &region));
-    assert_eq!(loops.num_loops(), 2);
-    assert_eq!(loops.top_level_loops().count(), 1);
+    let functions = perry_mir::reachable_functions(ctx, module.get_operation(), |f| {
+        let name = f.get_symbol_name(ctx);
+        (name.as_ref() == "grouped").then_some(name)
+    });
+    let mut total = 0;
+    let mut top = std::collections::HashMap::new();
+    let mut calls_in_loops = Vec::new();
+    for function in functions {
+        let region = function.get_region(ctx);
+        let loops = compute_loop_tree(ctx, &region, &compute_dominator_tree(ctx, &region));
+        total += loops.num_loops();
+        top.insert(
+            function.get_symbol_name(ctx),
+            loops.top_level_loops().count(),
+        );
+        for (block, op) in perry_mir::block_operations(ctx, &function) {
+            if loops.block_loop_parent(&block).is_some()
+                && let Some(call) =
+                    pliron::operation::Operation::get_op::<perry_mir::CallOp>(op, ctx)
+            {
+                calls_in_loops.push(call.callee(ctx));
+            }
+        }
+    }
+    let nested: usize = calls_in_loops.iter().filter_map(|name| top.get(name)).sum();
+    assert_eq!(total, 2, "{top:?}");
+    assert_eq!(
+        top.values().sum::<usize>() - nested,
+        1,
+        "{calls_in_loops:?}"
+    );
 }
 
 #[test]

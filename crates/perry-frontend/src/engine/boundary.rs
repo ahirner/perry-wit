@@ -308,10 +308,20 @@ impl<'h> ModuleIndex<'h> {
         else {
             return None;
         };
-        if !hir_compat::global_receiver(object) {
+        if hir_compat::global_receiver(object) {
+            return self.global_builtin(property);
+        }
+        let class = hir_compat::global_name(object)?;
+        let homes = Home::statics(class);
+        if homes.is_empty() || self.global_builtin(class).is_some() {
             return None;
         }
-        self.global_builtin(property)
+        // A constructor without a boxed value can still supply its frozen static functions.
+        self.builtins().find(|&id| {
+            matches!(self.views[id].kind, TemplateKind::Builtin(builtin)
+                if homes.contains(&builtin.home) && builtin.key.named(property)
+                    && matches!(builtin.action, BoxedBuiltin::Script(_)))
+        })
     }
 
     /// The template of the call without `new` of the global constructor `row`, which

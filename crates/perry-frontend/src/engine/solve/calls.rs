@@ -218,12 +218,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         let given = view.accepted_inputs(&inputs).len();
         inputs.truncate(given);
         inputs.resize(given.max(view.fixed_params()), Ty::VOID);
-        let target = self.request_instance(
-            InstanceReq::new(template, &inputs, Some(inst_id))
+        let target = self.request_instance(InstanceReq {
+            invocation: Invocation::Member,
+            ..InstanceReq::new(template, &inputs, Some(inst_id))
                 .given(given)
                 .receiver(receiver.map(|ty| Receiver::Object(self.types.widened(ty))))
-                .at(site.byte_offset().unwrap_or(0)),
-        )?;
+                .at(site.byte_offset().unwrap_or(0))
+        })?;
         let call_target = FunctionTarget::Direct(target).call(receiver.is_some());
         self.record_site(inst_id, site, SiteResolution::Call(call_target));
         let return_loc = self.instances[target].return_loc;
@@ -608,6 +609,33 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let known = actual == expected;
                 self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                 return Ok(self.types.boolean_literal(known));
+            }
+            if let Some(hir_compat::RuntimeCall::MapStorage(_)) =
+                hir_compat::runtime_call(callee, args)
+            {
+                let storage = self.resolve_cell_read(s.inst, arg_tys[0]);
+                let row =
+                    builtins::iterated_element(self.ctx, self.types, storage).unwrap_or(Ty::BOTTOM);
+                // A classifier that never returns needs a concrete representation for the empty Map.
+                let row = if row == Ty::NEVER {
+                    let values = self.types.array(Ty::DYNAMIC);
+                    let row = self
+                        .types
+                        .tuple(&[Ty::DYNAMIC, values, Ty::BOOLEAN, Ty::NUMBER]);
+                    let array = self.types.array(row);
+                    self.constrain_array_element(arg_tys[0], array);
+                    row
+                } else {
+                    row
+                };
+                let TyKind::Tuple(fields) = self.types.kind(row) else {
+                    return Ok(Ty::BOTTOM);
+                };
+                let &[key, value, _, _] = self.types.ty_slice(fields) else {
+                    return Err(Diagnostic::internal("invalid Map storage row"));
+                };
+                let name = shapes::TypeName::new(self.ctx, "Map".into());
+                return Ok(self.types.generic(name, &[key, value]));
             }
             if let Some(hir_compat::RuntimeCall::Iterator(_, method, array)) =
                 hir_compat::runtime_call(callee, args)

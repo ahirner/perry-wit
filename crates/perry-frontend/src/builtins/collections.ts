@@ -162,10 +162,13 @@ function findEntry<R, K>(entries: R, key: K): number {
 }
 declare function new_collection_entry(collection: unknown, key: unknown, value: unknown, sequence: number): any;
 
+function canonicalKey<K>(key: K) {
+  return typeof key === "number" && key === 0 ? 0 : key;
+}
+
 function appendEntry<C, R, K, V>(collection: C, entries: R, key: K, value: V): void {
   const sequence = +collection_slot(collection, 2);
-  const canonical = typeof key === "number" && key === 0 ? 0 : key;
-  entries[entries.length] = new_collection_entry(collection, canonical, value, sequence);
+  entries[entries.length] = new_collection_entry(collection, canonicalKey(key), value, sequence);
   set_collection_slot(collection, 2, sequence + 1);
   set_collection_slot(collection, 1, +collection_slot(collection, 1) + 1);
 }
@@ -216,6 +219,33 @@ export function mapDelete<K>(this: unknown, key: K): boolean {
 export function setDelete<K>(this: unknown, key: K): boolean {
   if (!json_has_brand(this, "Set")) { return incompatibleCollection(this, "Set.prototype.delete"); }
   return deleteKey(this, key);
+}
+
+declare function mapWithStorage<R>(rows: R): any;
+
+function groupEntry<K, V>(key: K, value: V, sequence: number): [K, V[], boolean, number] {
+  return [key, [value], true, sequence];
+}
+
+export function mapGroupBy<I, F>(items: I, callback: F) {
+  if (items === null || items === undefined) { throw new TypeError("Map.groupBy called on null or undefined"); }
+  if (typeof callback !== "function") {
+    throw new TypeError((isObject(callback) ? "#<Object>" : String(callback)) + " is not a function");
+  }
+  if (typeof items !== "object" && typeof items !== "function" && typeof items !== "string") {
+    const kind = typeof items;
+    const value = kind === "number" || kind === "boolean" ? " " + String(items) : "";
+    throw new TypeError(kind + value + " is not iterable (cannot read property Symbol(Symbol.iterator))");
+  }
+  const rows = [];
+  let index = 0;
+  for (const value of items) {
+    const key = canonicalKey(callback(value, index++));
+    const group = findEntry(rows, key);
+    if (group < 0) { rows.push(groupEntry(key, value, rows.length)); }
+    else { rows[group][1].push(value); }
+  }
+  return mapWithStorage(rows);
 }
 
 function setRecord<O>(other: O, method: string) {

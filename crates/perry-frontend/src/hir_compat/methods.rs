@@ -16,11 +16,15 @@ pub(super) fn preserve_arguments(
     // A static that `builtins.ts` implements stays a call of a member of the constructor, which
     // perry-hir reads as the global binding only within parentheses.
     if let ast::Expr::Member(member) = &mut **callee
-        && let (ast::Expr::Ident(class), ast::MemberProp::Ident(method)) =
-            (member.obj.as_ref(), &member.prop)
+        && let ast::Expr::Ident(class) = member.obj.as_ref()
         && class.ctxt == unresolved
+        && let Some(method) = crate::modules::static_name(&member.prop)
     {
-        if crate::engine::boundary::static_function(&class.sym, &method.sym).is_some() {
+        if crate::engine::boundary::static_function(&class.sym, method).is_some() {
+            if let ast::MemberProp::Computed(property) = &member.prop {
+                member.prop =
+                    ast::MemberProp::Ident(ast::IdentName::new(method.into(), property.span));
+            }
             *member.obj = member.obj.take().wrap_with_paren();
             **callee = callee.take().wrap_with_paren();
             return;

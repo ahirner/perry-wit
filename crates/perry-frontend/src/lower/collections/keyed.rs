@@ -243,46 +243,4 @@ impl<'s> FunctionBuilder<'s, '_> {
         let key = self.fit(ctx, val, elem_ty)?;
         self.insert_or_update(ctx, coll, key, |_, _, key| Ok([key]), |_, _, _| Ok(()))
     }
-
-    pub(super) fn map_group_by(
-        &mut self,
-        ctx: &mut Context,
-        items_expr: &'s Expr,
-        callback: &'s Expr,
-        expected: Option<TypeHandle>,
-    ) -> Result<Value> {
-        let items = self.defined_operand(ctx, items_expr)?;
-        let callback = self.prepare_callback(ctx, callback)?;
-        let ordinal = self.callback_ordinal(ctx);
-        let input = self.iterable_input(ctx, items)?;
-
-        let layout = expected
-            .and_then(|ty| self.shapes.boxed_collection(ctx, ty, CollectionKind::Map))
-            .ok_or_else(|| internal!("missing inferred Map.groupBy layout"))?;
-        let out_map = self.alloc_collection_box(ctx, layout);
-        self.iterate(ctx, input, |b, ctx, elem, _, _, _| {
-            let elem = elem.into_value(b, ctx)?;
-            let raw_key = b.indexed_callback(ctx, callback, ordinal, elem)?;
-            let key = b.fit(ctx, raw_key, layout.fields[0])?;
-            let group =
-                TypedHandle::<ArrayType>::from_handle(layout.fields[1], ctx).to_diag(ctx)?;
-            let elem_ty = group.deref(ctx).element();
-            let elem = b.fit(ctx, elem, elem_ty)?;
-            b.insert_or_update(
-                ctx,
-                out_map,
-                key,
-                |b, ctx, key| {
-                    let group = b.emit_value(ArrayNewOp::new(ctx, elem_ty, vec![elem]), ctx);
-                    Ok([key, group])
-                },
-                |b, ctx, entry| {
-                    let group = b.storage_field(ctx, entry, Field::MapValue)?;
-                    let group = b.defined(ctx, group)?;
-                    b.emit(ArrayPushOp::new(ctx, group, elem), ctx);
-                    Ok(())
-                },
-            )
-        })
-    }
 }

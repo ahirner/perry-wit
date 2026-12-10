@@ -208,8 +208,23 @@ console.log("set-relations", new Set(["a", "b"]).isSubsetOf(sA), sB.isSubsetOf(s
   console.log("insert-collection", same, 1 / Number(owner.keys().next().value), owner.size, owner.get(0) === second,
     owner.get("k") === second, box.members.add(first).add(first) === members, members.has(first), members.size);
 }
-const grouped = Map.groupBy(items, (entry) => (entry.score >= 20 ? "high" : "low"));
-console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length);
+let groupReads = 0;
+// @ts-expect-error JavaScript evaluates extra arguments to Map.groupBy.
+const grouped = Map["groupBy"](items, (entry) => (entry.score >= 20 ? "high" : "low"), groupReads++);
+console.log("group-by", grouped.get("low")?.length, grouped.get("high")?.length, groupReads);
+{
+  const log: string[] = [];
+  function* keys() {
+    try { yield 1; yield 2; } finally { log.push("close"); }
+  }
+  try {
+    const group = Map.groupBy;
+    group(keys(), (value: number) => { throw new Error(String(value)); });
+  } catch (error) {
+    log.push((error as Error).message);
+  }
+  console.log("group-by-close", log.join(","));
+}
 {
   const map = new WeakMap<object, number>();
   const set = new WeakSet<object>();
