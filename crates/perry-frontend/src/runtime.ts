@@ -122,6 +122,10 @@ function lengthOf<T>(value: T): number {
   return length > 0 ? Math.min(length, 9007199254740991) : 0;
 }
 
+function checkArrayLengthLimit(length: number): void {
+  if (length >= 4294967296) { throw new RangeError("Invalid array length"); }
+}
+
 /** Open an iterator by calling `method` on `source` and snapshotting its `next`. */
 function openWithMethod(source: unknown, method: unknown): any {
   const iterator: any = Reflect.apply(method, source, []);
@@ -261,9 +265,7 @@ export function argumentList(target: unknown, list: unknown): unknown[] {
     throw new TypeError("CreateListFromArrayLike called on non-object");
   }
   const count = lengthOf(list);
-  if (count >= 4294967296) {
-    throw new RangeError("Invalid array length");
-  }
+  checkArrayLengthLimit(count);
   const result: unknown[] = [];
   for (let i = 0; i < count; i++) {
     result.push(list[i]);

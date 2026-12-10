@@ -41,15 +41,15 @@ function searchStart<F>(from: F, length: number): number {
 function sliceBound<V>(value: V, length: number): number {
   return Math.min(searchStart(value, length), length);
 }
-function copyRange<A>(array: A, from: number, until: number) {
+function copyRange<A>(array: A, from: number, count: number) {
+  if (!matchingArrayLayouts(array)) { checkArrayLengthLimit(count); }
   const result = [];
-  let count = 0;
-  for (let i = from; i < until; i++) {
-    if (i in array) {
-      const value = array[i];
-      result[count] = value;
+  for (let i = 0; i < count; i++) {
+    const source = from + i;
+    if (source in array) {
+      const value = array[source];
+      result[i] = value;
     }
-    count++;
   }
   result.length = count;
   return result;
@@ -59,7 +59,7 @@ export function arraySlice<S, E>(this: unknown, start: S, end: E) {
   const length = lengthOf(array);
   const from = sliceBound(start, length);
   const until = end === undefined ? length : sliceBound(end, length);
-  return copyRange(array, from, until);
+  return copyRange(array, from, Math.max(until - from, 0));
 }
 function concatSpread<R, A>(result: R, array: A, count: number): number {
   const length = lengthOf(array);
@@ -406,7 +406,7 @@ export function arraySplice<S, D, V = never>(this: unknown, start: S, deleteCoun
     : Math.min(Math.max(integerOf(deleteCount), 0), length - from);
   const delta = items.length - removed;
   if (length + delta > 9007199254740991) { throw new TypeError("Invalid array length"); }
-  const result = copyRange(array, from, from + removed);
+  const result = copyRange(array, from, removed);
   moveSuffix(array, from + removed, length, delta);
   if (arguments.length > 2) {
     for (let i = 0; i < items.length; i++) { array[from + i] = items[i]; }
