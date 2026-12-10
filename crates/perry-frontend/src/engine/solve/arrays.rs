@@ -76,7 +76,12 @@ impl<'h> Solver<'h, '_> {
             self.coerce_array_write(s.inst, array, elements, &elem_tys);
             return Ok(array);
         }
-        Ok(self.types.array(joined))
+        let array = self.types.array(joined);
+        let (present, absence) = self.types.strip_nullish(joined);
+        if absence.is_some() && present != Ty::VOID {
+            self.record_site(s.inst, expr, SiteResolution::TypedArray(array));
+        }
+        Ok(array)
     }
 
     /// The result of type `ty` of the built-in `expr`: a new array is storage, which also takes

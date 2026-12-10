@@ -178,13 +178,17 @@ struct EvalState<'h> {
     guards: Guards<'h>,
     local_changed: bool,
     current_span: Option<swc_common::Span>,
-    /// The latest element read whose type omits the `undefined` that a read past the end
-    /// yields, so an enclosing `typeof` keeps that tag possible.
+    /// The latest indexed read whose element type omits the `undefined` from a missing index.
     absent_element: Option<&'h Expr>,
     present_element: Option<&'h Expr>,
 }
 
 impl EvalState<'_> {
+    fn may_read_missing_element(&self, expr: &Expr) -> bool {
+        self.absent_element
+            .is_some_and(|read| std::ptr::eq(read, expr))
+    }
+
     fn new(inst: InstanceId, receiver: Option<Receiver>) -> Self {
         Self {
             inst,

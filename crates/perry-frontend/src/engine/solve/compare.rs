@@ -48,16 +48,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.types.join(all, resolved)
             });
         let result = self.types.typeof_result(self.ctx, structural);
-        Ok(
-            if s.absent_element
-                .is_some_and(|read| std::ptr::eq(read, operand))
-            {
-                let undefined = self.types.literal(self.ctx, "undefined");
-                self.types.join(result, undefined)
-            } else {
-                result
-            },
-        )
+        Ok(if s.may_read_missing_element(operand) {
+            let undefined = self.types.literal(self.ctx, "undefined");
+            self.types.join(result, undefined)
+        } else {
+            result
+        })
     }
 
     /// `Array.isArray(value)`, `isUint8Array(value)` or `value instanceof class` at `expr` for

@@ -824,6 +824,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             Some(literal) => literal,
             None => self.eval_expr(s, expr)?,
         };
+        let ty = if !spread && s.may_read_missing_element(expr) {
+            self.types.with_absences(ty, Absence::Undefined)
+        } else {
+            ty
+        };
         let (expanded, first_spread) = inputs;
         if spread && ty != Ty::BOTTOM {
             let (present, _) = self.types.strip_nullish(ty);
