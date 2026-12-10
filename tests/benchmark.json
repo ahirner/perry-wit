@@ -40,8 +40,8 @@
       "summarized_heap_sets": 0
     },
     "initialization_fuel": 2146,
-    "invocation_fuel": 644865,
-    "warm_fuel": 625720,
+    "invocation_fuel": 646324,
+    "warm_fuel": 628502,
     "initial_memory": 65536,
     "memory": 327680
   },
@@ -408,7 +408,7 @@
     "helper_functions": 143,
     "optimization": {
       "cleanup_rounds": 7,
-      "constraint_visits": 1937,
+      "constraint_visits": 1949,
       "numeric_contexts": 29,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
@@ -426,7 +426,7 @@
     "helper_functions": 160,
     "optimization": {
       "cleanup_rounds": 5,
-      "constraint_visits": 2484,
+      "constraint_visits": 2496,
       "numeric_contexts": 33,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,

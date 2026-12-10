@@ -310,7 +310,7 @@ impl Solver {
                 };
                 let mut facts = ValueFacts::default();
                 if kind != Combinator::Race {
-                    facts.outcome = Outcomes::Fulfilled;
+                    facts.outcome = Outcomes::FULFILLED;
                 }
                 let mut previous = None;
                 while let Some(object) = self.next_object(input, previous) {

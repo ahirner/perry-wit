@@ -628,12 +628,7 @@ fn emit_write_start(
         b.canonical_borrows = true;
         let area = if let Some(abi) = &spec.payload {
             let value = if let Some(promise) = promise {
-                if crate::values::is_numeric_type(ctx, mir_payload) {
-                    let boxed = b.load(ctx, MemKind::I32, promise, promises::VALUE);
-                    b.load_slot_value(ctx, boxed, 0, mir_payload)?
-                } else {
-                    b.load_slot_value(ctx, promise, promises::VALUE, mir_payload)?
-                }
+                b.load_promise_value(ctx, promise, mir_payload)?
             } else {
                 let block = entry.deref(ctx);
                 let mut fields = block.arguments().skip(1);

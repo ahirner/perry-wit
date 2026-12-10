@@ -3,8 +3,16 @@ use crate::operation_schema::op_schema;
 use crate::signatures::{OutputContract, Signature};
 use crate::types::{PromiseType, TransferType};
 use pliron::{
-    builtin::attributes::StringAttr, common_traits::Verify, context::Context, derive::pliron_attr,
-    op::Op, operation::Operation, result::Result, r#type::TypeHandle, value::Value,
+    builtin::{attributes::StringAttr, op_interfaces::OneResultInterface},
+    common_traits::Verify,
+    context::{Context, Ptr},
+    derive::pliron_attr,
+    op::Op,
+    operation::Operation,
+    pass::{AnalysisManager, PassResult},
+    result::Result,
+    r#type::{TypeHandle, Typed},
+    value::Value,
 };
 
 #[pliron_attr(name = "perry.foreign_phase", format, verifier = "succ")]
@@ -48,33 +56,68 @@ impl ForeignOp {
         self.get_attr_perry_fulfilled_inputs(ctx)
             .is_some_and(|inputs| inputs.0.contains(&(index as u32)))
     }
+}
 
-    pub fn bind_fulfilled_inputs(&self, ctx: &mut Context, is_future: impl Fn(usize) -> bool) {
-        let op = self.get_operation();
+/// Source elaboration fits each import operand to its WIT input view. A top-level MIR
+/// promise here therefore denotes a future handle, including on an async import's start.
+pub(crate) fn specialize_future_inputs(
+    root: Ptr<Operation>,
+    ctx: &mut Context,
+    analyses: &mut AnalysisManager,
+) -> Result<PassResult> {
+    let mut calls = Vec::new();
+    for function in crate::functions(root, ctx) {
+        for (_, op) in crate::block_operations(ctx, &function) {
+            if let Some(call) = Operation::get_op::<ForeignOp>(op, ctx)
+                && op
+                    .deref(ctx)
+                    .operands()
+                    .any(|value| value.get_type(ctx).deref(ctx).is::<PromiseType>())
+            {
+                calls.push((function, call));
+            }
+        }
+    }
+    let mut result = PassResult::default();
+    if calls.is_empty() {
+        return Ok(result);
+    }
+    let facts = analyses.get_analysis::<crate::ProgramFacts>(root, ctx)?;
+    for (function, call) in calls {
+        let op = call.get_operation();
         let mut inputs = Vec::new();
-        let count = op.deref(ctx).get_num_operands();
-        for index in 0..count {
-            if !is_future(index) {
+        let arity = op.deref(ctx).get_num_operands();
+        for index in 0..arity {
+            let promise = op.deref(ctx).get_operand(index);
+            if !promise.get_type(ctx).deref(ctx).is::<PromiseType>()
+                || !facts.is_fulfilled(&function, promise)
+            {
                 continue;
             }
-            let value = op.deref(ctx).get_operand(index);
-            let Some(producer) = value
+            let producer = promise
                 .defining_op()
-                .filter(|op| Operation::is_op::<crate::PromiseResolvedOp>(*op, ctx))
-            else {
-                continue;
+                .filter(|&p| Operation::is_op::<crate::PromiseResolvedOp>(p, ctx));
+            let payload = if let Some(producer) = producer {
+                producer.deref(ctx).get_operand(0)
+            } else {
+                let read = crate::PromiseValueOp::new(ctx, promise).expect("promise operand");
+                read.get_operation().insert_before(ctx, op);
+                read.get_result(ctx)
             };
-            let payload = producer.deref(ctx).get_operand(0);
             Operation::replace_operand(op, ctx, index, payload);
-            if value.num_uses(ctx) == 0 {
+            if let Some(producer) = producer
+                && promise.num_uses(ctx) == 0
+            {
                 Operation::erase(producer, ctx);
             }
             inputs.push(index as u32);
         }
         if !inputs.is_empty() {
-            self.set_attr_perry_fulfilled_inputs(ctx, FulfilledInputs(inputs));
+            call.set_attr_perry_fulfilled_inputs(ctx, FulfilledInputs(inputs));
+            result.ir_changed = pliron::irbuild::IRStatus::Changed;
         }
     }
+    Ok(result)
 }
 
 #[derive(Debug, thiserror::Error)]

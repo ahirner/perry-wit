@@ -12,8 +12,8 @@ use perry_mir::{
     Combinator, CompareKind, CompareOp as MirCompareOp, ConcatOp, CondBrOp as MirCondBrOp,
     ErrorKind, IntrinsicOp, JsonStringifyOp, NumericCastOp, PlironResultExt as _,
     PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp, PromiseSettleOp,
-    PromiseType, ReturnOp as MirReturnOp, SettleKind, SettledField, SettledFieldOp, SettledType,
-    StringConstOp, StringLenOp, StringType, TimerOp, UndefOp,
+    PromiseType, PromiseValueOp, ReturnOp as MirReturnOp, SettleKind, SettledField, SettledFieldOp,
+    SettledType, StringConstOp, StringLenOp, StringType, TimerOp, UndefOp,
 };
 use perry_wit_diagnostics::{Diagnostic, Result, bail_internal, bail_unsupported, ensure_internal};
 use pliron::{
@@ -469,6 +469,13 @@ impl FunctionLowering<'_, '_> {
                 self.runtime(ctx, function, vec![inputs])
             };
             self.define(ctx, op, promise);
+            return Ok(());
+        }
+        if Operation::is_op::<PromiseValueOp>(op, ctx) {
+            let promise = self.operand(ctx, op, 0)?;
+            let ty = op.deref(ctx).get_result(0).get_type(ctx);
+            let value = self.load_promise_value(ctx, promise, ty)?;
+            self.define_value(ctx, op, value);
             return Ok(());
         }
         if Operation::get_op::<PromiseResolvedOp>(op, ctx).is_some() {
