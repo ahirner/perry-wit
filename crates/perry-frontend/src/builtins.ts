@@ -172,7 +172,7 @@ declare function json_keys(object: unknown): string[];
 export function keys<T>(object: T): string[] { return json_keys(object); }
 
 export function entries<T>(object: T) {
-  const result = [];
+  const result: [string, T[keyof T]][] = [];
   const names: string[] = json_names(object);
   for (const key of names) {
     if (json_enumerable_property(object, key)) { result.push([key, object[key]]); }
