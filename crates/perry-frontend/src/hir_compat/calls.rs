@@ -103,7 +103,12 @@ pub(crate) fn member(callee: &Expr) -> Option<(&Expr, MemberKey<'_>)> {
             index,
             byte_offset,
             ..
-        } => Some((object, MemberKey::Computed(index, *byte_offset))),
+        } => match index.as_ref() {
+            Expr::String(name) if crate::engine::boundary::prototype_method(name) => {
+                Some((object, MemberKey::Named(name, *byte_offset)))
+            }
+            _ => Some((object, MemberKey::Computed(index, *byte_offset))),
+        },
         Expr::Uint8ArrayGet { array, index } => Some((array, MemberKey::Computed(index, 0))),
         _ => None,
     }

@@ -160,6 +160,11 @@ impl VisitMut for Prepare<'_> {
         methods::preserve_arguments(call, self.unresolved, &self.analysis.classes);
     }
 
+    fn visit_mut_opt_call(&mut self, call: &mut ast::OptCall) {
+        call.visit_mut_children_with(self);
+        methods::preserve_optional_arguments(call);
+    }
+
     fn visit_mut_class_prop(&mut self, prop: &mut ast::ClassProp) {
         prop.visit_mut_children_with(self);
         classes::preserve_field_type(prop);

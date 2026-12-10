@@ -68,6 +68,18 @@ function reduceAndForEach(items: number[]): number {
 const labels = new Map<string, { label: string }>();
 labels.set("k", { label: "found" });
 console.log("optional-chain", labels.get("k")?.label ?? null, labels.get("missing")?.label ?? null);
+
+{
+  let receiverReads = 0;
+  let argumentReads = 0;
+  function lookup(value: any) { receiverReads++; return value; }
+  function context() { argumentReads++; return { offset: 7 }; }
+  function add(this: { offset: number }, value: number) { return this.offset + value; }
+  const mapped = lookup([2, 4])?.map(add, context());
+  const skipped = lookup(null)?.map(add, context());
+  const absent = lookup(JSON.parse("{}")).map?.(add, context());
+  console.log("optional-map", JSON.stringify(mapped), skipped, absent, receiverReads, argumentReads);
+}
 const nums: number[] = [2, 3, 4];
 const backwards: number[] = [1, 2, 3];
 console.log("reduce", reduceAndForEach(nums), backwards.reduceRight((acc, n, i, array) => {

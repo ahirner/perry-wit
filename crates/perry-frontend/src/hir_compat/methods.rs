@@ -53,3 +53,26 @@ pub(super) fn preserve_arguments(
         **callee = callee.take().wrap_with_paren();
     }
 }
+
+/// Perry folds named calls inside an optional chain into array operations that discard
+/// trailing arguments. A literal key keeps the call inside the same short-circuit guard.
+pub(super) fn preserve_optional_arguments(call: &mut ast::OptCall) {
+    let member = match call.callee.as_mut() {
+        ast::Expr::OptChain(chain) => chain.base.as_mut_member(),
+        expr => expr.as_mut_member(),
+    };
+    if let Some(member) = member
+        && let ast::MemberProp::Ident(name) = &mut member.prop
+        && crate::engine::boundary::prototype_method(&name.sym)
+    {
+        member.prop = ast::MemberProp::Computed(ast::ComputedPropName {
+            span: name.span,
+            expr: ast::Str {
+                span: name.span,
+                value: std::mem::take(&mut name.sym).into(),
+                raw: None,
+            }
+            .into(),
+        });
+    }
+}
