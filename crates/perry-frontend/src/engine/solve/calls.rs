@@ -167,7 +167,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let callee = match callee {
             crate::source::Callee::Value(callee) => callee,
             crate::source::Callee::Builtin(function) => {
-                let Some((arg_tys, _)) = self.reachable_call_inputs(s, call)? else {
+                let Some((arg_tys, _)) = self.reachable_call_inputs(s, call, None)? else {
                     return Ok(Ty::NEVER);
                 };
                 let template = self.runtime_template(function)?;
@@ -532,7 +532,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             _ => (self.eval_expr(s, callee)?, None),
         };
-        let Some((arg_tys, spread)) = self.reachable_call_inputs(s, call)? else {
+        let Some((arg_tys, spread)) = self.reachable_call_inputs(s, call, None)? else {
             return Ok(Ty::NEVER);
         };
         self.eval_callable(s, call, callee_ty, receiver, &arg_tys, spread)
@@ -783,7 +783,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<(Vec<Ty>, Option<usize>)> {
         let mut inputs = (Vec::new(), None);
         for (expr, spread) in args {
-            self.push_input(s, &mut inputs, expr, spread)?;
+            self.push_input(s, &mut inputs, expr, spread, None)?;
         }
         Ok(inputs)
     }
@@ -792,10 +792,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         s: &mut EvalState<'h>,
         call: SourceCall<'h>,
+        rest_element: Option<Ty>,
     ) -> Result<Option<(Vec<Ty>, Option<usize>)>> {
         let mut inputs = (Vec::new(), None);
         for (index, (expr, spread)) in call.args.enumerate() {
-            if self.push_input(s, &mut inputs, expr, spread)? == Ty::NEVER {
+            if self.push_input(s, &mut inputs, expr, spread, rest_element)? == Ty::NEVER {
                 self.record_site(s.inst, call.site, SiteResolution::DivergingArgument(index));
                 return Ok(None);
             }
@@ -810,11 +811,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         inputs: &mut (Vec<Ty>, Option<usize>),
         expr: &'h Expr,
         spread: bool,
+        rest_element: Option<Ty>,
     ) -> Result<Ty> {
         if spread && let Expr::Array(items, _) = expr {
             let start = inputs.0.len();
             for item in items {
-                if self.push_input(s, inputs, item, false)? == Ty::NEVER {
+                if self.push_input(s, inputs, item, false, rest_element)? == Ty::NEVER {
                     return Ok(Ty::NEVER);
                 }
             }
@@ -840,7 +842,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let element = self
                         .iterated_element_of(s.inst, present)?
                         .unwrap_or(Ty::OPEN);
-                    expanded.push(self.element_read(s.inst, present, element));
+                    let element = if rest_element.is_none_or(|ty| self.types.may_be_undefined(ty)) {
+                        self.element_read(s.inst, present, element)
+                    } else {
+                        element
+                    };
+                    expanded.push(element);
                 }
             }
         } else {

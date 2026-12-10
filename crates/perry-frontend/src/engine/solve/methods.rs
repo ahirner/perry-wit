@@ -117,7 +117,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut non_sequence_apply = false;
         let mut inputs = (Vec::new(), None);
         for (expr, spread) in args {
-            let ty = self.push_input(s, &mut inputs, expr, spread)?;
+            let ty = self.push_input(s, &mut inputs, expr, spread, None)?;
             if spread
                 && (matches!(expr, Expr::IndexGet { .. })
                     || self.types.strip_nullish(ty).1.is_some()
@@ -352,7 +352,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             if self.native_error(stripped) {
                 return self.eval_dynamic_method(s, call, object, stripped, name);
             }
-            let Some((arg_tys, spread)) = self.reachable_call_inputs(s, call)? else {
+            // Variadic array methods bind spread slots in the receiver's element context.
+            let rest_element = if call.args.plain().is_none()
+                && self
+                    .index
+                    .view(template)
+                    .params
+                    .iter()
+                    .any(|param| param.is_rest)
+            {
+                let array = self.resolve_cell_read(s.inst, stripped);
+                self.types.listed(array)
+            } else {
+                None
+            };
+            let Some((arg_tys, spread)) = self.reachable_call_inputs(s, call, rest_element)? else {
                 return Ok(Ty::NEVER);
             };
             if name == "set"
