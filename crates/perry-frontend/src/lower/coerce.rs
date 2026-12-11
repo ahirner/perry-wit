@@ -239,10 +239,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let source = present_type(ctx, ty);
         let wanted = present_type(ctx, target);
-        if source != wanted
-            && self.is_optional(ctx, value)
-            && !perry_mir::can_widen(ctx, ty, target)
-        {
+        if ty != target && perry_mir::can_widen(ctx, ty, target) {
+            return Ok(self.emit_value(perry_mir::AggregateViewOp::new(ctx, value, target), ctx));
+        }
+        if source != wanted && self.is_optional(ctx, value) {
             let Some(states) = absence(ctx, target) else {
                 let value = self.defined(ctx, value)?;
                 return self.fit(ctx, value, target);
@@ -408,8 +408,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         }) {
             let value = self.defined(ctx, value)?;
             self.fit(ctx, value, target)
-        } else if perry_mir::can_widen(ctx, ty, target) {
-            Ok(self.emit_value(perry_mir::AggregateViewOp::new(ctx, value, target), ctx))
         } else {
             let source = present_type(ctx, ty);
             let wanted = present_type(ctx, target);
