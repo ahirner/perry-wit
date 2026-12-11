@@ -7,7 +7,6 @@ use perry_hir::{
 use perry_parser::swc_ecma_ast as ast;
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::{Diagnostic, bail_internal, codes};
-#[cfg(test)]
 use std::collections::HashMap;
 use swc_common::util::take::Take;
 use swc_common::{GLOBALS, Globals, Mark, SyntaxContext};
@@ -47,7 +46,8 @@ pub(crate) use witnesses::{
 
 struct Prepare<'a> {
     analysis: &'a mut crate::source::Analysis,
-    result_aliases: Vec<ast::ModuleItem>,
+    local_types: Vec<ast::ModuleItem>,
+    type_names: HashMap<ast::Id, swc_atoms::Atom>,
     unresolved: SyntaxContext,
     error: Option<Diagnostic>,
     generators: bool,
@@ -162,18 +162,23 @@ impl VisitMut for Prepare<'_> {
         let outer = std::mem::take(&mut self.in_generator);
         arrow.visit_mut_children_with(self);
         if let Some(result) = arrow.return_type.take() {
-            // Lower the annotation in the same type environment. Perry's arrow closure drops it.
-            let name = format!("{ARROW_RESULT}{}", arrow.span.lo.0);
-            self.result_aliases.push(
-                ast::TsTypeAliasDecl {
-                    span: result.span,
-                    declare: false,
-                    id: ast::Ident::new_no_ctxt(name.into(), result.span),
-                    type_params: arrow.type_params.clone(),
-                    type_ann: result.type_ann,
-                }
-                .into(),
-            );
+            // Perry retains arrow type parameters on the closure but drops its return annotation.
+            let span = result.span;
+            let params = arrow.type_params.get_or_insert_with(|| {
+                Box::new(ast::TsTypeParamDecl {
+                    span,
+                    params: Vec::new(),
+                })
+            });
+            params.params.push(ast::TsTypeParam {
+                span,
+                name: ast::Ident::new_no_ctxt(ARROW_RESULT.into(), span),
+                is_in: false,
+                is_out: false,
+                is_const: false,
+                constraint: None,
+                default: Some(result.type_ann),
+            });
         }
         self.in_generator = outer;
     }
@@ -181,6 +186,20 @@ impl VisitMut for Prepare<'_> {
     fn visit_mut_stmts(&mut self, stmts: &mut Vec<ast::Stmt>) {
         let case = std::mem::take(&mut self.case);
         stmts.visit_mut_children_with(self);
+        stmts.retain_mut(|stmt| {
+            let id = match stmt {
+                ast::Stmt::Decl(ast::Decl::TsTypeAlias(alias)) => &mut alias.id,
+                ast::Stmt::Decl(ast::Decl::TsInterface(interface)) => &mut interface.id,
+                _ => return true,
+            };
+            // HIR has one type namespace. Preserve the resolved lexical identity when lifting
+            // declarations out of blocks, including references preceding their declaration.
+            let binding = id.to_id();
+            id.sym = format!("{}:{}", id.sym, id.ctxt.as_u32()).into();
+            self.type_names.insert(binding, id.sym.clone());
+            self.local_types.push(ast::ModuleItem::Stmt(stmt.take()));
+            false
+        });
         if !case {
             self.declare_generators(stmts);
         }
@@ -272,7 +291,8 @@ pub(crate) fn lower<'s, 'r>(
     let mut analysis = crate::source::analyze(&mut ast, &mut locations, top_level);
     let mut prepare = Prepare {
         analysis: &mut analysis,
-        result_aliases: Vec::new(),
+        local_types: Vec::new(),
+        type_names: HashMap::new(),
         unresolved,
         error: None,
         generators: false,
@@ -284,7 +304,10 @@ pub(crate) fn lower<'s, 'r>(
         return Err(error);
     }
     let generators = prepare.generators;
-    ast.body.extend(prepare.result_aliases);
+    ast.body.extend(prepare.local_types);
+    if !prepare.type_names.is_empty() {
+        ast.visit_mut_with(&mut LocalTypeNames(prepare.type_names));
+    }
     perry_hir::ir::set_current_module_source(locations.module_text());
     let result = perry_hir::lower_module(&ast, "main", identity);
     perry_hir::ir::clear_current_module_source();
@@ -334,7 +357,46 @@ pub(crate) fn lower<'s, 'r>(
     ))
 }
 
-pub(crate) const ARROW_RESULT: &str = "perry:arrow-result:";
+struct LocalTypeNames(HashMap<ast::Id, swc_atoms::Atom>);
+
+impl VisitMut for LocalTypeNames {
+    fn visit_mut_ts_entity_name(&mut self, name: &mut ast::TsEntityName) {
+        if let ast::TsEntityName::Ident(id) = name
+            && let Some(binding) = self.0.get(&id.to_id())
+        {
+            id.sym = binding.clone();
+        }
+        name.visit_mut_children_with(self);
+    }
+
+    fn visit_mut_ts_expr_with_type_args(&mut self, heritage: &mut ast::TsExprWithTypeArgs) {
+        if let ast::Expr::Ident(id) = heritage.expr.as_mut()
+            && let Some(binding) = self.0.get(&id.to_id())
+        {
+            id.sym = binding.clone();
+        }
+        heritage.visit_mut_children_with(self);
+    }
+}
+
+const ARROW_RESULT: &str = "perry:return";
+
+pub(crate) fn signature<'a>(
+    params: &'a [perry_hir::types::TypeParam],
+    result: &'a perry_hir::types::Type,
+) -> (
+    &'a [perry_hir::types::TypeParam],
+    &'a perry_hir::types::Type,
+) {
+    if let Some((last, authored)) = params.split_last()
+        && last.name == ARROW_RESULT
+        && let Some(result) = last.default.as_deref()
+    {
+        (authored, result)
+    } else {
+        (params, result)
+    }
+}
 
 /// Perry supplies source spans for authored declarations and omits them for its temporaries.
 pub(crate) fn declaration_flags(

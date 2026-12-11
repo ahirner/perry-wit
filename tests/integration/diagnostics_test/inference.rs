@@ -1,6 +1,22 @@
 use super::*;
 
 #[test]
+fn return_annotations_resolve_block_scoped_types() -> anyhow::Result<()> {
+    crate::node_oracle::assert_numbers(
+        r#"
+        type Out = string;
+        export function run(n: number) {
+            type Out = number;
+            function make(): Pair { return { left: n, right: n + 1 }; }
+            const sum = (p: Pair): Out => p.left + p.right;
+            interface Pair { left: Out; right: Out }
+            return sum(make());
+        }"#,
+        &[("run", &[4.0], 9.0)],
+    )
+}
+
+#[test]
 fn unannotated_parameters_need_evidence_from_statically_known_calls() -> anyhow::Result<()> {
     let local = "function inc(x) { return x + 1; } export function run(n:number):number { return inc(6) + inc(n); }";
     let typed = local.replace("inc(x)", "inc(x: number)");

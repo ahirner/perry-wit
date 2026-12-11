@@ -257,7 +257,6 @@ pub(crate) struct ModuleDeclarations {
     pub(crate) imports: Vec<Import>,
     pub(crate) interfaces: Vec<Interface>,
     pub(crate) type_aliases: Vec<TypeAlias>,
-    arrow_results: std::collections::HashMap<u32, perry_hir::types::Type>,
     /// Indexed by `LocalId`. Perry records source spans for authored declarations only.
     pub(crate) locals: Vec<Option<LocalDeclaration>>,
     /// Indexed by `FuncId`. Anonymous closures have no name, and neither does one that no
@@ -280,14 +279,6 @@ impl ModuleDeclarations {
 
     pub(crate) fn closure_name(&self, id: FuncId) -> Option<&str> {
         self.closure_names.get(id as usize)?.as_deref()
-    }
-
-    pub(crate) fn return_type<'a>(
-        &'a self,
-        offset: u32,
-        hir: &'a perry_hir::types::Type,
-    ) -> &'a perry_hir::types::Type {
-        self.arrow_results.get(&offset).unwrap_or(hir)
     }
 
     /// Whether the closure at `offset` is a method, getter or setter of an object literal.
@@ -369,22 +360,6 @@ impl<'s> SourceModule<'s> {
                 class_names.insert(id, name.unwrap_or_default());
             }
         }
-        let mut arrow_results = std::collections::HashMap::new();
-        module.type_aliases.retain_mut(|alias| {
-            if let Some(offset) = alias
-                .name
-                .strip_prefix(crate::hir_compat::ARROW_RESULT)
-                .and_then(|offset| offset.parse().ok())
-            {
-                arrow_results.insert(
-                    offset,
-                    std::mem::replace(&mut alias.ty, perry_hir::types::Type::Any),
-                );
-                false
-            } else {
-                true
-            }
-        });
         Self {
             locations,
             resources,
@@ -396,7 +371,6 @@ impl<'s> SourceModule<'s> {
                 imports: module.imports,
                 interfaces: module.interfaces,
                 type_aliases: module.type_aliases,
-                arrow_results,
                 locals,
                 closure_names: dense(closure_names),
                 method_offsets: analysis.methods,
