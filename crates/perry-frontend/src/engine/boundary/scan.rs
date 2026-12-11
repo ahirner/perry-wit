@@ -64,6 +64,9 @@ impl<'h> ModuleIndex<'h> {
                     ..
                 } => {
                     let mut flags = hir_compat::declaration_flags(scan.declarations, *id);
+                    if init.is_none() {
+                        flags.insert(LocalFlags::DEFERRED);
+                    }
                     if module_root {
                         flags.insert(LocalFlags::MODULE);
                     }

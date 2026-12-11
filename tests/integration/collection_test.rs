@@ -7,7 +7,11 @@ fn generator_callback_yields_through_its_declared_type() -> anyhow::Result<()> {
         r#"
 function* values(n: number): Generator<number, void, undefined> { yield n; yield n + 1; }
 function* forward(input: number) {
-    for (const n of values(input)) yield { n };
+    for (const n of values(input)) {
+        const row = { n };
+        yield row;
+        yield {n: row.n + 1};
+    }
 }
 function* unpack(input: number): Generator<number, void, undefined> {
     for (const {n} of forward(input)) yield n;
@@ -28,7 +32,7 @@ function sum(input: number, make: (n: number) => Generator<number, void, undefin
 export function run(n: number) { return sum(n, x => unpack(x)); }
 export function recursive(n: number) { return sum(n, x => countdown(x)); }
 "#,
-        &[("run", &[7.0], 15.0), ("recursive", &[7.0], 30.0)],
+        &[("run", &[7.0], 32.0), ("recursive", &[7.0], 30.0)],
     )
 }
 
