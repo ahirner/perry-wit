@@ -231,14 +231,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let source = present_type(ctx, ty);
         let wanted = present_type(ctx, target);
-        if ty != target
+        if source != wanted
             && self.is_optional(ctx, value)
-            && (source.deref(ctx).is::<JsonType>()
-                || crate::lower::value_unions::is_value_union(ctx, ty)
-                || crate::lower::value_unions::is_value_union(ctx, target)
-                || perry_mir::typed::<RecordType>(ctx, source)
-                    .is_some_and(|r| r.deref(ctx).is_tuple())
-                    && wanted.deref(ctx).is::<ArrayType>())
+            && !perry_mir::can_widen(ctx, ty, target)
         {
             let Some(states) = absence(ctx, target) else {
                 let value = self.defined(ctx, value)?;
