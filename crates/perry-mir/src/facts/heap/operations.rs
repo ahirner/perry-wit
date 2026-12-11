@@ -32,9 +32,26 @@ impl Solver {
         sparse
     }
 
-    /// Join slot `from`'s domain, range, settlement and aliases into slot `to`.
+    /// A read keeps its allocation facts and the numeric representation shared by its layout.
+    fn slot_facts(&mut self, slot: usize, reader: Work) -> ValueFacts {
+        let cells = &mut self.analysis.heap.cells;
+        let layout = cells[slot].layout;
+        cells[slot].readers.insert(reader);
+        let mut facts = cells[slot].facts;
+        if slot != layout {
+            cells[layout].readers.insert(reader);
+            let shared = cells[layout].facts;
+            if shared.domain.needs_lossless_64() {
+                facts.domain = shared.domain;
+                facts.range = shared.range;
+            }
+        }
+        facts
+    }
+
     fn copy_slot(&mut self, ctx: &Context, from: usize, to: usize, reader: Work) -> Result<()> {
-        self.update_slot(ctx, to, self.analysis.heap.cells[from].facts);
+        let facts = self.slot_facts(from, reader);
+        self.update_slot(ctx, to, facts);
         self.copy_aliases(ctx, from, to, reader)
     }
 
@@ -206,11 +223,11 @@ impl Solver {
                     {
                         self.write_slot(ctx, id, slot, operation.get_operand(value), reader)?;
                     } else {
-                        self.analysis.heap.cells[slot].readers.insert(reader);
-                        let cell = &self.analysis.heap.cells[slot];
+                        let value = self.slot_facts(slot, reader);
+                        let ty = self.analysis.heap.cells[slot].ty;
                         facts.join(
-                            cell.facts,
-                            Representation::Storage(Integer::from_type(ctx, payload(ctx, cell.ty))),
+                            value,
+                            Representation::Storage(Integer::from_type(ctx, payload(ctx, ty))),
                         );
                         if let Some(result) = result {
                             self.copy_aliases(ctx, slot, result, reader)?;
@@ -264,6 +281,9 @@ impl Solver {
                     } else {
                         self.widen_length(object, Range::of(Some(Integer::U32)));
                     }
+                }
+                for slot in &mut slots {
+                    *slot = self.analysis.heap.cells[*slot].layout;
                 }
                 self.reconcile_slot_group(ctx, &slots);
             }
@@ -326,23 +346,18 @@ impl Solver {
                     };
                     readers.insert(reader);
                     let (element, length) = (*element, *length);
-                    self.analysis.heap.cells[element].readers.insert(reader);
+                    let element_facts = self.slot_facts(element, reader);
                     if kind != Combinator::AllSettled {
-                        facts.outcome = facts
-                            .outcome
-                            .join(self.analysis.heap.cells[element].facts.outcome);
+                        facts.outcome = facts.outcome.join(element_facts.outcome);
                         if let Some(object) = output {
                             let slot = self.analysis.heap.objects[object].contents.slots()[0];
-                            let mut facts = self.analysis.heap.cells[element].facts;
+                            let mut facts = element_facts;
                             facts.outcome =
                                 Outcomes::unknown(ctx, self.analysis.heap.cells[slot].ty);
                             self.update_slot(ctx, slot, facts);
                             self.copy_aliases(ctx, element, slot, reader)?;
                         } else {
-                            facts.join(
-                                self.analysis.heap.cells[element].facts,
-                                Representation::Storage(None),
-                            );
+                            facts.join(element_facts, Representation::Storage(None));
                             if let Some(result) = self.heap_value(ctx, id, result) {
                                 self.copy_aliases(ctx, element, result, reader)?;
                             }

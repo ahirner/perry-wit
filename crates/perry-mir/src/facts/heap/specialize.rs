@@ -352,7 +352,8 @@ impl LayoutPlanner<'_> {
     }
 
     fn visit(&mut self, ty: TypeHandle, cell: usize) -> usize {
-        let objects = &self.heap.cells[cell].layout_objects;
+        let layout = self.heap.cells[cell].layout;
+        let objects = &self.heap.cells[layout].layout_objects;
         if let Some(&node) = self.visiting.get(&ty) {
             return node;
         }
