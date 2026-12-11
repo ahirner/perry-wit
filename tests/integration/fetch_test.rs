@@ -33,6 +33,11 @@ world fetch {
 
 const SOURCE: &str = r#"
 import { pair } from "test:fetch/streams";
+async function* missingPage(url: string) {
+  const response = await fetch(url + '/missing', { headers: {} });
+  yield response.status + '|' + response.ok;
+  yield await response.text();
+}
 export async function run(url: string) {
   const posted = await fetch(url + '/echo?x=1', {
     method: 'post',
@@ -64,9 +69,10 @@ export async function run(url: string) {
     }
     reader.releaseLock();
   }
-  const missing = await fetch(url + '/missing', { headers: {} });
+  const missing = missingPage(url);
   return text + '|' + posted.status + '|' + used + '|' + posted.headers.get('x-reply') + '|' +
-    bytes.length + '|' + count + '|' + streamed.bodyUsed + '|' + missing.status + '|' + missing.ok;
+    bytes.length + '|' + count + '|' + streamed.bodyUsed + '|' +
+    (await missing.next()).value + '|' + (await missing.next()).value;
 }
 "#;
 
@@ -112,7 +118,7 @@ async fn fetch_sends_requests_and_reads_responses() -> Result<()> {
     assert!(store.data().table.is_empty(), "host resources leaked");
     assert_eq!(
         text,
-        "POST abc héllo|201|true|yes|20000|20000|true|404|false"
+        "POST abc héllo|201|true|yes|20000|20000|true|404|false|no"
     );
     Ok(())
 }

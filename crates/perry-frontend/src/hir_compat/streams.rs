@@ -59,7 +59,11 @@ impl super::Prepare<'_> {
             let open = if asynchronous {
                 // A generator stores its iterator in a dynamic frame between steps.
                 // Keep native reader leasing for loops with a typed iterator local.
-                let acquire = if self.generator.is_some() { "protocolIterator" } else { "openAsyncIterator" };
+                let acquire = if self.generator.is_some() {
+                    "protocolIterator"
+                } else {
+                    "openAsyncIterator"
+                };
                 call(acquire, vec![source.as_arg()])
             } else {
                 call("openIterator", vec![source.as_arg(), false.as_arg()])

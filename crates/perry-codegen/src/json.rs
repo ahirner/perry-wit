@@ -187,7 +187,9 @@ impl FunctionLowering<'_, '_> {
                     .ok_or_else(|| Diagnostic::internal("missing opaque value class"))?;
                 self.state.data.string(class.label())
             } else {
-                definition.downcast_ref::<IntegerType>().map_or(0, |ty| ty.width())
+                definition
+                    .downcast_ref::<IntegerType>()
+                    .map_or(0, |ty| ty.width())
             };
             vec![kind, detail]
         };
