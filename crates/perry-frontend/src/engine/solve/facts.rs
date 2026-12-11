@@ -9,7 +9,10 @@ pub(super) enum DynamicSource {
     CallableProperty,
     DateValue,
     IteratorProtocol,
+    /// Includes writes through known allocations, for readers without an origin.
     IteratorWrite(ValueKind),
+    /// A write whose receiver could be any allocation of this kind.
+    UnknownIteratorWrite(ValueKind),
 }
 
 impl DynamicSource {
@@ -18,15 +21,9 @@ impl DynamicSource {
             Self::CallableProperty => 0,
             Self::DateValue => 1,
             Self::IteratorProtocol => 2,
-            Self::IteratorWrite(kind) => 3 + kind as usize,
+            Self::IteratorWrite(kind) => 3 + 2 * kind as usize,
+            Self::UnknownIteratorWrite(kind) => 4 + 2 * kind as usize,
         }
-    }
-
-    pub(super) fn iterator_writes(kind: ValueKind) -> [Self; 2] {
-        [
-            Self::IteratorWrite(kind),
-            Self::IteratorWrite(ValueKind::Json),
-        ]
     }
 }
 
@@ -138,7 +135,6 @@ pub(super) struct ResolvedFacts {
 /// What reachable code observes of built-in objects and function metadata, program-wide.
 #[derive(Debug)]
 pub(crate) struct ProgramFlags {
-    dynamic_sources: BitSet,
     pub(crate) homes: Homes,
     pub(crate) reads_function_name: bool,
     /// An unknown thrown value or rejection can carry a symbol where its source boxes one.
@@ -154,14 +150,6 @@ pub(crate) struct ProgramFlags {
     /// properties dynamic code can change and whose name its prototype holds.
     pub(crate) error_views: bool,
     pub(crate) reads_to_string_tag: bool,
-}
-
-impl ProgramFlags {
-    pub(crate) fn iterator_overridden(&self, kind: ValueKind) -> bool {
-        DynamicSource::iterator_writes(kind)
-            .into_iter()
-            .any(|write| self.dynamic_sources.contains(write.index()))
-    }
 }
 
 impl Facts {
@@ -318,7 +306,6 @@ impl Facts {
             escaping_env_templates: self.escaping,
             boxed_locals: self.boxed_locals,
             flags: ProgramFlags {
-                dynamic_sources: self.dynamic_sources,
                 homes: self.homes,
                 reads_function_name: self.reads_function_name,
                 throws_symbol: self.throws_symbol,

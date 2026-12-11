@@ -59,15 +59,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// Whether `source` passed to `Object.assign(target, source)` can carry an own `"then"`
-    /// property.
-    pub(super) fn source_may_write_then(&self, expr: &'h Expr, source: Ty) -> bool {
-        if let Some(mut pairs) =
+    /// Effects of copying all enumerable own keys from a source to the target of Object.assign.
+    pub(super) fn note_assigned_keys(&mut self, target: Ty, expr: &'h Expr, source: Ty) {
+        if let Some(mut fields) =
             hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
         {
-            return pairs.any(|(name, _)| name == "then");
+            if fields.any(|(name, _)| name == "then") {
+                self.mark_mutates_then();
+            }
+        } else if self.may_be_object(source) {
+            self.mark_mutates_then();
+            self.note_iterator_write(target);
         }
-        self.may_be_object(source)
     }
 
     /// Records that a property read or write touches function `name` or `length` metadata.
@@ -332,6 +335,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.index.in_runtime(self.instances[reader].template)
     }
 
+    /// Guest operations summarize writes before their runtime implementations erase operands.
+    /// A receiver with known storage still carries that write back to its caller.
+    fn observes_property_write(&self, reader: InstanceId, target: Ty) -> bool {
+        !self.runs_natively(reader)
+            || self
+                .types
+                .alternatives(&target)
+                .iter()
+                .any(|&ty| self.types.view_properties(ty).is_some())
+    }
+
     /// Records that `reader` writes, defines or deletes a key of type `key`, written as `index`
     /// when known. Changing a user object's own `Symbol.iterator` replaces or exposes the
     /// iterator that only the iterator protocol of `runtime.ts` follows.
@@ -342,7 +356,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         index: Option<&Expr>,
         key: Ty,
     ) {
-        if self.reads_enumerable_keys(reader) {
+        if !self.observes_property_write(reader, target) {
             return;
         }
         let iterator_key = match index {
@@ -366,11 +380,17 @@ impl<'h, 'a> Solver<'h, 'a> {
             let kind = if matches!(ty, Ty::OPEN | Ty::DYNAMIC) {
                 Some(perry_mir::ValueKind::Json)
             } else {
-                builtins::native_kind(self.ctx, self.decls, self.types.kind(ty))
+                builtins::typed_array(self.ctx, self.decls, self.types.kind(ty))
             };
             if let Some(kind) = kind {
                 self.facts
                     .observe_dynamic_source(DynamicSource::IteratorWrite(kind));
+                if let Some(properties) = self.types.view_properties(ty) {
+                    self.facts.set(properties, Ty::SYMBOL);
+                } else {
+                    self.facts
+                        .observe_dynamic_source(DynamicSource::UnknownIteratorWrite(kind));
+                }
             }
         }
     }
@@ -506,14 +526,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         if op == JsonGetPrototype {
             self.facts.reads_prototype = true;
         }
-        if op == JsonSetPrototype && !self.reads_enumerable_keys(reader) {
+        let receiver = target.unwrap_or(Ty::DYNAMIC);
+        if op == JsonSetPrototype && self.observes_property_write(reader, receiver) {
             self.mark_mutates_then();
-            self.note_iterator_write(target.unwrap_or(Ty::DYNAMIC));
+            self.note_iterator_write(receiver);
         }
         if matches!(
             op,
             JsonDefineProperty | JsonDefineProperties | JsonReflectDelete
-        ) && !self.reads_enumerable_keys(reader)
+        ) && self.observes_property_write(reader, receiver)
         {
             let (index, key) = second.flatten().unzip();
             self.note_then_write_key(key.unwrap_or(Ty::DYNAMIC));

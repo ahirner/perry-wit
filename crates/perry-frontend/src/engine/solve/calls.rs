@@ -214,12 +214,23 @@ impl<'h, 'a> Solver<'h, 'a> {
         } = call;
         let callee = match callee {
             crate::source::Callee::Value(callee) => callee,
-            crate::source::Callee::Builtin(function) => {
+            crate::source::Callee::Builtin(function)
+            | crate::source::Callee::Constructor(function) => {
                 let Some((arg_tys, _)) = self.reachable_call_inputs(s, call, None)? else {
                     return Ok(Ty::NEVER);
                 };
                 let template = self.index.runtime_template(function)?;
-                return self.member_call(s.inst, call.site, template, None, arg_tys);
+                let result = self.member_call(s.inst, call.site, template, None, arg_tys)?;
+                return Ok(
+                    if matches!(callee, crate::source::Callee::Constructor(_))
+                        && builtins::typed_array(self.ctx, self.decls, self.types.kind(result))
+                            .is_some()
+                    {
+                        self.view_storage(expr, result)
+                    } else {
+                        result
+                    },
+                );
             }
             crate::source::Callee::Static { method, .. } => {
                 let arg_tys = self.call_argument_types(s, call.args)?;
@@ -399,7 +410,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 "representedAs requires a type argument",
                             ));
                         };
-                        let known = actual == expected;
+                        let known = self.types.representation(actual)
+                            == self.types.representation(expected);
                         self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                         return Ok(self.types.boolean_literal(known));
                     }
@@ -478,17 +490,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 .iter()
                                 .enumerate()
                                 .filter(|(i, _)| op.takes_json(*i))
-                                .map(|(_, &ty)| self.resolve_cell_read(s.inst, ty));
+                                .map(|(_, &ty)| {
+                                    let ty = self.resolve_cell_read(s.inst, ty);
+                                    self.types.kind(ty)
+                                });
                             let common = views
                                 .next()
-                                .filter(|first| views.all(|other| other == *first));
-                            if common == Some(Ty::BOTTOM) {
+                                .filter(|first| views.all(|kind| kind == *first));
+                            if common == Some(TyKind::Bottom) {
                                 return Ok(Ty::BOTTOM);
                             }
                             let resolved = common
-                                .and_then(|ty| {
-                                    builtins::native_kind(self.ctx, self.decls, self.types.kind(ty))
-                                })
+                                .and_then(|kind| builtins::typed_array(self.ctx, self.decls, kind))
                                 .and_then(perry_mir::ValueKind::typed_array)
                                 .map_or(op, select);
                             self.record_site(
@@ -971,7 +984,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => {
                     first_spread.get_or_insert(expanded.len());
                     let element = self
-                        .iterated_element_of(s.inst, present)?
+                        .iterated_element_of(s.inst, present, expr)?
                         .unwrap_or(Ty::OPEN);
                     let element = if rest_element.is_none_or(|ty| self.types.may_be_undefined(ty)) {
                         self.element_read(s.inst, present, element)

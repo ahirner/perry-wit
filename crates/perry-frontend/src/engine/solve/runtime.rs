@@ -195,12 +195,27 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn iterator_overridden(&mut self, caller: InstanceId, source: Ty) -> bool {
-        self.types
-            .alternatives(&source)
-            .iter()
-            .filter_map(|&ty| builtins::typed_array(self.ctx, self.decls, self.types.kind(ty)))
-            .flat_map(DynamicSource::iterator_writes)
+        self.types.alternatives(&source).iter().any(|&ty| {
+            let Some(kind) = builtins::typed_array(self.ctx, self.decls, self.types.kind(ty))
+            else {
+                return false;
+            };
+            let write = if let Some(properties) = self.types.view_properties(ty) {
+                self.subscriptions.read(caller, Fact::Storage(properties));
+                if self.facts[properties] != Ty::NEVER {
+                    return true;
+                }
+                DynamicSource::UnknownIteratorWrite(kind)
+            } else {
+                DynamicSource::IteratorWrite(kind)
+            };
+            [
+                write,
+                DynamicSource::UnknownIteratorWrite(perry_mir::ValueKind::Json),
+            ]
+            .into_iter()
             .any(|write| self.subscriptions.read_source(caller, write, &self.facts))
+        })
     }
 
     /// Infer the yielded element and register the guest protocol where iteration can call it.
@@ -208,6 +223,7 @@ impl<'h> Solver<'h, '_> {
         &mut self,
         caller: InstanceId,
         source: Ty,
+        operand: &Expr,
     ) -> Result<Option<Ty>> {
         let element = builtins::iterated_element(self.ctx, self.decls, self.types, source);
         if self.runs_natively(caller) {
@@ -232,6 +248,14 @@ impl<'h> Solver<'h, '_> {
             }
         }
         Ok(if overridden {
+            self.record_conversion(
+                caller,
+                operand,
+                ValueCoercion::Widen {
+                    from: source,
+                    to: Ty::DYNAMIC,
+                },
+            );
             Some(Ty::DYNAMIC)
         } else {
             element

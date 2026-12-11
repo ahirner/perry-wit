@@ -147,15 +147,20 @@ export function run(n: number) {
 fn boxed_iterator_leaves_typed_array_iteration_native() -> Result<()> {
     let source = r#"
 export function run(n: number) {
-    const cursor = Array.prototype.values.call(JSON.parse("[3]"));
-    const mapped = Array.from(new Int32Array([n]), value => value * 2);
-    return Number(cursor.next().value) + mapped[0];
+    const changed = new Int32Array([n]);
+    const untouched = new Int32Array([n]);
+    const alias = changed;
+    Object.assign(alias, { [Symbol.iterator]() { return [3].values(); } });
+    let total = 0;
+    for (const value of changed) total += Number(value);
+    for (const value of untouched) total += value;
+    return total + Number([...changed][0]) + Array.from(untouched, value => value * 2)[0];
 }
 "#;
     let core = perry_wit::compile_core(source, "case.ts")?;
     let names = crate::world::function_names(&core)?;
     assert!(names.contains(&"std_int32_array_checked_length"));
-    assert_eq!(Program::from_wasm(core).number("run", 5.0), 13.0);
+    assert_eq!(Program::from_wasm(core).number("run", 5.0), 21.0);
     Ok(())
 }
 

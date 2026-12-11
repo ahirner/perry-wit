@@ -212,14 +212,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::BOTTOM);
         }
         let mut parameters = [Ty::DYNAMIC; 2];
-        if let Some(source) = source {
+        if let (Some(source), Some(operand)) = (source, init) {
             if is_map {
                 if let Some(Expr::Array(entries, _)) = init
                     && let Some(Expr::Array(pair, _)) = entries.first()
                     && let [key, value] = pair.as_slice()
                 {
                     parameters = [self.eval_expr(s, key)?, self.eval_expr(s, value)?];
-                } else if let Some(elem) = self.iterated_element_of(s.inst, source)? {
+                } else if let Some(elem) = self.iterated_element_of(s.inst, source, operand)? {
                     match self.types.kind(elem) {
                         TyKind::Array(value) => parameters.fill(value),
                         TyKind::Tuple(span) if let [key, value] = self.types.ty_slice(span) => {
@@ -228,7 +228,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         _ => {}
                     }
                 }
-            } else if let Some(elem) = self.iterated_element_of(s.inst, source)? {
+            } else if let Some(elem) = self.iterated_element_of(s.inst, source, operand)? {
                 parameters[0] = elem;
             }
         }
@@ -427,7 +427,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             || idx_ty == Ty::SYMBOL
             || matches!(index, Expr::WellKnownSymbol(_))
             || receiver == self.types.named(self.ctx, "DataView")
-            || (receiver == self.types.named(self.ctx, "Uint8Array") && !self.is_index(idx_ty))
+            || (builtins::typed_array(self.ctx, self.decls, self.types.kind(receiver)).is_some()
+                && !self.is_index(idx_ty))
         {
             self.reach_homes(receiver);
             self.read_key(s.inst, index, idx_ty);

@@ -147,7 +147,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 hir_compat::RecordExpr::Payload(_, inner) => {
                     let ty = self.eval_expr(s, inner)?;
                     let resolved = self.resolve_cell_read(s.inst, ty);
-                    self.iterated_element_of(s.inst, resolved)?;
+                    self.iterated_element_of(s.inst, resolved, inner)?;
                     Ok(ty)
                 }
                 hir_compat::RecordExpr::RequireObject(inner) => {
@@ -161,7 +161,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 hir_compat::RecordExpr::Close { source, done, .. } => {
                     let src_ty = self.eval_expr(s, source)?;
                     let resolved = self.resolve_cell_read(s.inst, src_ty);
-                    self.iterated_element_of(s.inst, resolved)?;
+                    self.iterated_element_of(s.inst, resolved, source)?;
                     self.eval_expr(s, done)?;
                     Ok(Ty::VOID)
                 }
@@ -276,7 +276,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         })
                     {
                         let resolved = self.resolve_cell_read(s.inst, receiver);
-                        self.iterated_element_of(s.inst, resolved)?;
+                        self.iterated_element_of(s.inst, resolved, object)?;
                     }
                     self.eval_index(s, expr, receiver, index, offset)
                 }
@@ -889,11 +889,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 // The target is dynamic where the sources' keys are written.
                 self.note_element_write(Ty::DYNAMIC);
                 let mut arguments = Vec::with_capacity(sources.len() + 1);
-                arguments.push((target.as_ref(), self.eval_coerced(s, target, Ty::DYNAMIC)?));
+                let receiver = self.eval_coerced(s, target, Ty::DYNAMIC)?;
+                arguments.push((target.as_ref(), receiver));
                 for expr in sources {
                     let ty = self.eval_coerced(s, expr, Ty::DYNAMIC)?;
-                    if !self.reads_enumerable_keys(s.inst) && self.source_may_write_then(expr, ty) {
-                        self.mark_mutates_then();
+                    if !self.runs_natively(s.inst) {
+                        self.note_assigned_keys(receiver, expr, ty);
                     }
                     arguments.push((expr, ty));
                 }
