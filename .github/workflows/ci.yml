@@ -99,6 +99,21 @@ jobs:
         nix build -L .#perry-wit-release
         mkdir -p dist
         tar -czf "dist/perry-wit-${TARGET}.tar.gz" -C result/bin perry-wit
+    - name: Check out jq-ts test suite
+      if: matrix.os == 'ubuntu-latest'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: gabrielbryk/jq-ts
+        ref: 7399c2a2eb357cbe2a048479373c5e45761c96a0
+        path: target/jq-ts
+        persist-credentials: false
+    - name: Run upstream jq-ts tests against the release compiler
+      if: matrix.os == 'ubuntu-latest'
+      run: |
+        nix build --inputs-from . nixpkgs#jq --out-link target/jq-cli
+        export PERRY_WIT="$PWD/result/bin/perry-wit" JQ_BIN="$PWD/target/jq-cli/bin/jq"
+        nix develop -c npx --yes pnpm@10.25.0 --dir target/jq-ts install --frozen-lockfile --ignore-scripts
+        nix develop -c node tests/upstream/jq-ts/run.mjs target/jq-ts --maxWorkers=3
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: perry-wit-${{ matrix.target }}
