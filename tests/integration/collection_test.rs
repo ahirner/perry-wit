@@ -82,9 +82,10 @@ class Reader {
 export function run(offset: number) {
     const exact = new View([42]);
     const mapped = new Reader("A", offset).view;
-    const nulls = new View([1].map(() => null as unknown as number));
-    const missing = new View([1].map(() => undefined as unknown as number));
-    if (nulls.at() !== null || missing.at() !== undefined) return -100;
+    const nulls = [1].map(() => null as unknown as number);
+    const missing = [1].map(() => undefined as unknown as number);
+    if (new View(nulls).at() !== null || new View(missing).at() !== undefined) return -100;
+    if (forward(nulls, "function") !== null || forward(missing, "function") !== undefined) return -104;
     const data = ["A"].map(s => s.codePointAt(offset) as number);
     if (new Forwarded(data).at() !== mapped.at()) return -101;
     if (new RestView(data, "view").at() !== mapped.at()) return -102;

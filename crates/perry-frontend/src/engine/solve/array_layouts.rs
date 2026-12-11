@@ -354,6 +354,15 @@ impl Solver<'_, '_> {
         shared
     }
 
+    pub(super) fn shared_array_element(&mut self, stored: Ty, incoming: Ty) -> Option<Ty> {
+        (stored == incoming
+            || incoming == Ty::DYNAMIC
+            || stored == Ty::DYNAMIC
+            || self.types.is_nullish_only(incoming)
+            || self.types.strip_nullish(stored).0 == self.types.strip_nullish(incoming).0)
+            .then(|| self.types.join(stored, incoming))
+    }
+
     /// Constructor parameters and fields alias the caller's array. All reads must admit the
     /// absence states stored through any of those aliases.
     pub(super) fn share_array_absences(
@@ -373,12 +382,8 @@ impl Solver<'_, '_> {
         };
         self.subscriptions.read(reader, Fact::Storage(slot));
         if stored != incoming
-            && (incoming == Ty::DYNAMIC
-                || stored == Ty::DYNAMIC
-                || self.types.is_nullish_only(incoming)
-                || self.types.strip_nullish(stored).0 == self.types.strip_nullish(incoming).0)
+            && let Some(element) = self.shared_array_element(stored, incoming)
         {
-            let element = self.types.join(stored, incoming);
             let layout = self.types.array(element);
             self.constrain_array_element(source, layout);
             if layout != array {

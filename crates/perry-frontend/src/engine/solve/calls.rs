@@ -1014,12 +1014,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             let Some(local) = self.index.local_idx(param.id) else {
                 continue;
             };
-            if !matches!(
-                self.types.kind(self.index.locals.rows[local].declared),
-                TyKind::Array(_)
-            ) {
+            let TyKind::Array(declared) = self.types.kind(self.index.locals.rows[local].declared)
+            else {
                 continue;
-            }
+            };
             let mut element = Ty::BOTTOM;
             for ty in self.types.alternatives(actual).to_vec() {
                 let item = match self.types.kind(ty) {
@@ -1028,7 +1026,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     TyKind::Cell { loc, kind } if kind.is_array() => self.read_loc(loc, reader),
                     _ => continue,
                 };
-                element = self.types.join(element, item);
+                if let Some(layout) = self.shared_array_element(declared, item) {
+                    element = self.types.join(element, layout);
+                }
             }
             if element != Ty::BOTTOM {
                 *actual = self.types.array(element);
