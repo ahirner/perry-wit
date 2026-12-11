@@ -215,12 +215,11 @@ impl Shapes<'_, Preparing<'_>> {
                     fields.sort_unstable_by_key(|p| types.name_str(p.name));
                 }
                 if let Some(index) = index {
-                    ensure_diag!(
-                        fields.is_empty(),
-                        codes::UNSUPPORTED_TYPE,
-                        "index signatures are outside the closed-record profile when combined with fixed properties"
-                    );
-                    dict(self, index, visiting)?
+                    if fields.is_empty() {
+                        dict(self, index, visiting)?
+                    } else {
+                        perry_mir::JsonType::get(ctx).into()
+                    }
                 } else {
                     let fields = self.record_fields(ctx, &fields, visiting)?;
                     self.mir_record(ctx, fields)?.into()

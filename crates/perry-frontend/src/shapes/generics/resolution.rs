@@ -126,6 +126,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
             Declaration::Interface(interface) => interface,
         };
         let mut properties: Vec<ObjectProp> = Vec::new();
+        let mut index = None;
         let mut merge = |field: ObjectProp| {
             if let Some(existing) = properties.iter_mut().find(|p| p.name == field.name) {
                 *existing = field;
@@ -159,8 +160,24 @@ impl<'a, 'h> Resolver<'a, 'h> {
                     _ => {}
                 }
             }
-            let fields = self.record(parent, depth).ok_or_else(unresolved)?;
-            for &field in self.types.object_slice(fields) {
+            let (parent, _) = self
+                .resolve(parent, Query::Record, depth)
+                .ok_or_else(unresolved)?;
+            let TyKind::Object {
+                props,
+                index: inherited,
+            } = self.types.kind(parent)
+            else {
+                return Err(unresolved());
+            };
+            if let Some(inherited) = inherited {
+                ensure_unsupported!(
+                    index.is_none_or(|value| value == inherited),
+                    "inherited index signatures must have the same value type"
+                );
+                index = Some(inherited);
+            }
+            for &field in self.types.object_slice(props) {
                 merge(field);
             }
         }
@@ -169,7 +186,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
                 .map_err(|_| unresolved())?;
             merge(self.types.property(&field.name, ty, field.optional));
         }
-        Ok(self.types.object(&properties, None))
+        Ok(self.types.object(&properties, index))
     }
 
     fn named(
