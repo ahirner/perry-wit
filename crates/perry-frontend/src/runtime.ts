@@ -8,8 +8,8 @@ import { isUint8Array } from "node:util/types";
 
 declare function json_assign(target: unknown, source: unknown): void;
 
-export function globalBinding(name: string): any {
-  if (!(name in globalThis)) throw new ReferenceError(name + " is not defined");
+export function globalBinding(name: string, required: boolean): any {
+  if (required && !(name in globalThis)) throw new ReferenceError(name + " is not defined");
   return globalThis[name];
 }
 

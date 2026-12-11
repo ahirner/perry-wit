@@ -18,9 +18,9 @@ mod classes;
 mod declarations;
 mod dispose;
 pub(crate) use calls::{
-    Delegate, LiteralOp, MemberKey, RuntimeCall, call_arguments, checked_local, class_receiver,
-    collection_slot, global_name, global_receiver, instance_class, member, member_assignment,
-    runtime_call,
+    Delegate, GlobalLookup, LiteralOp, MemberKey, RuntimeCall, call_arguments, checked_local,
+    class_receiver, collection_slot, global_name, global_receiver, instance_class, member,
+    member_assignment, runtime_call,
 };
 pub(crate) use classes::{
     ClassOp, FreshStatics, StaticInit, class_op, direct_constructor, hidden_field, is_static_block,

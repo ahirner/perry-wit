@@ -118,14 +118,16 @@ impl<'s> FunctionBuilder<'s, '_> {
                     });
             }
         };
-        if let Expr::PropertyGet {
-            object, property, ..
-        } = expr
-            && matches!(object.as_ref(), Expr::GlobalGet(0))
-            && let Some(target) = self.runtime_target(Runtime::GlobalBinding)
+        if let Some(target) = self.runtime_target(Runtime::GlobalBinding)
+            && let Some(lookup) = hir_compat::GlobalLookup::of(expr)
         {
-            let name = self.string(ctx, property);
-            return self.call_instance(ctx, target.target, &[name]);
+            let (name, required) = match lookup {
+                hir_compat::GlobalLookup::Required(name) => (name, true),
+                hir_compat::GlobalLookup::Optional(name) => (name, false),
+            };
+            let name = self.string(ctx, name);
+            let required = self.boolean(ctx, required);
+            return self.call_instance(ctx, target.target, &[name, required]);
         }
         if hir_compat::global_receiver(expr) {
             let global =

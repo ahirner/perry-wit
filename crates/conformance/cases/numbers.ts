@@ -82,6 +82,12 @@ console.log("global-object", "parseInt" in globalThis, (globalThis as any)["pars
   (globalThis as any)["parseInt"] === Number.parseInt, (globalThis as any)[fiberKey].context,
   new Date(0) instanceof globalThis.Date, (globalThis as any)["~missing"]?.context);
 
+declare const optionalFeature: unknown;
+const featureType = () => typeof optionalFeature;
+console.log("missing-global", featureType());
+(globalThis as any).optionalFeature = 7;
+console.log("installed-global", featureType());
+
 for (const x of [0, -0, 2.5, -2.5, 1.005, -0.0001, 999.995, 1e21, NaN, -Infinity]) {
   console.log("to-fixed", x.toFixed(), x.toFixed(2), x.toFixed(20));
 }

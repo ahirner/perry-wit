@@ -43,6 +43,34 @@ pub(crate) fn global_name(expr: &Expr) -> Option<&str> {
     }
 }
 
+/// A realm lookup that HIR leaves to the guest. A bare binding throws on absence,
+/// while the lookup HIR emits for `typeof` returns undefined.
+pub(crate) enum GlobalLookup<'a> {
+    Required(&'a str),
+    Optional(&'a str),
+}
+
+impl<'a> GlobalLookup<'a> {
+    pub(crate) fn of(expr: &'a Expr) -> Option<Self> {
+        match expr {
+            Expr::PropertyGet {
+                object, property, ..
+            } if matches!(object.as_ref(), Expr::GlobalGet(0))
+                && !perry_hir::analysis::is_global_intrinsic_value_name(property) =>
+            {
+                Some(Self::Required(property))
+            }
+            Expr::Call { callee, args, .. }
+                if matches!(callee.as_ref(), Expr::ExternFuncRef { name, .. } if name == "js_global_get_optional")
+                    && let [Expr::String(name)] = args.as_slice() =>
+            {
+                Some(Self::Optional(name))
+            }
+            _ => None,
+        }
+    }
+}
+
 /// The class that `instanceof` tests: a global binding by its name, or HIR's name of the class
 /// and the expression that holds its value.
 pub(crate) fn instance_class<'h>(
