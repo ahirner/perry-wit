@@ -397,6 +397,19 @@ pub struct ProgramFacts {
 struct MissingEffects(Identifier);
 
 impl ProgramFacts {
+    /// A call has one producer after specialization. During inference its provisional callees
+    /// contributed to a monotone join, which can be wider than the final return domain.
+    fn definition_domain(&self, ctx: &Context, id: usize, value: Value) -> Fact {
+        let state = &self.states[id];
+        if let Some(child) = value.defining_op().and_then(|op| state.calls.get(&op))
+            && let Some(result) = self.states[*child].results.get(value.find_index(ctx))
+        {
+            result.facts.domain
+        } else {
+            state.fact(value)
+        }
+    }
+
     fn generic_context(&self, name: &Identifier) -> Option<usize> {
         let function = self.bodies.get(name)?.function.get_operation();
         self.generic.get(&function).copied()
