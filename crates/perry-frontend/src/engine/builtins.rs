@@ -31,6 +31,24 @@ pub(crate) fn generator_element(
         .then(|| types.ty_slice(args).first().copied().unwrap_or(Ty::DYNAMIC))
 }
 
+fn sequence_element(
+    ctx: &Context,
+    decls: &Declarations<'_>,
+    types: &mut TypeTable,
+    ty: Ty,
+    position: Option<usize>,
+) -> Option<Ty> {
+    let layout = shapes::generics::Resolver::new(ctx, decls, types).structure(ty)?;
+    match types.kind(layout) {
+        TyKind::Array(element) => Some(element),
+        TyKind::Tuple(items) => Some(match position {
+            Some(i) => types.ty_slice(items).get(i).copied().unwrap_or(Ty::VOID),
+            None => types.union_span(items),
+        }),
+        _ => None,
+    }
+}
+
 pub(crate) fn iterated_element(
     ctx: &Context,
     decls: &Declarations<'_>,
@@ -38,11 +56,12 @@ pub(crate) fn iterated_element(
     ty: Ty,
 ) -> Option<Ty> {
     let (ty, _) = types.strip_nullish(ty);
+    if let Some(element) = sequence_element(ctx, decls, types, ty, None) {
+        return Some(element);
+    }
     match types.kind(ty) {
         TyKind::Dynamic => Some(Ty::DYNAMIC),
         TyKind::String => Some(Ty::STRING),
-        TyKind::Array(elem) => Some(elem),
-        TyKind::Tuple(span) => Some(types.union_span(span)),
         TyKind::Union(span) => {
             let mut elems = Vec::new();
             for m in types.ty_slice(span).to_vec() {
@@ -62,12 +81,6 @@ pub(crate) fn iterated_element(
             let arguments = types.ty_slice(args);
             if let Some(yielded) = generator_element(ctx, decls, types, ty) {
                 return Some(yielded);
-            }
-            if matches!(name.as_str(), "Array" | "ReadonlyArray") {
-                return match arguments {
-                    &[element] => Some(element),
-                    _ => None,
-                };
             }
             if let Some(method) = IteratorMethod::from_array_name(name)
                 && let &[element] = arguments
@@ -578,27 +591,19 @@ pub(crate) fn index_type(
     position: Option<usize>,
 ) -> Option<Ty> {
     let (stripped, _) = types.strip_nullish(object);
+    if let Some(element) = sequence_element(ctx, decls, types, stripped, position) {
+        return Some(element);
+    }
     match types.kind(stripped) {
         TyKind::Dynamic | TyKind::Func(_) => Some(Ty::DYNAMIC),
-        TyKind::Array(elem) => Some(elem),
         TyKind::String => Some(Ty::STRING),
-        TyKind::Tuple(span) => match position {
-            Some(i) => Some(types.ty_slice(span).get(i).copied().unwrap_or(Ty::VOID)),
-            None => Some(types.union_span(span)),
-        },
         TyKind::Named(id)
             if decls.unshadowed(id)
                 && matches!(id.get(ctx).as_str(), "Uint8Array" | "Int32Array") =>
         {
             Some(types.with_absences(Ty::NUMBER, Absence::Undefined))
         }
-        TyKind::Named(id) => dict_value_ty(ctx, decls, types, stripped).or_else(|| {
-            let ty = types.wit_type(ctx, decls.foreign_type(ctx, id)?, WitView::Definition);
-            match types.kind(ty) {
-                TyKind::Array(elem) => Some(elem),
-                _ => None,
-            }
-        }),
+        TyKind::Named(_) => dict_value_ty(ctx, decls, types, stripped),
         TyKind::Object { props, index: idx } => {
             if let Some(idx_ty) = idx {
                 return Some(types.with_absences(idx_ty, Absence::Undefined));
