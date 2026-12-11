@@ -94,17 +94,25 @@ impl Solver<'_, '_> {
     /// representation.
     pub(super) fn preserve_returned_array_cells(&mut self, declared: Ty, returned: Ty) -> Ty {
         match (self.types.kind(declared), self.types.kind(returned)) {
-            (TyKind::Array(d_elem), TyKind::Array(seed))
-                if self.types.tracked_array(returned).is_some()
+            (TyKind::Array(d_elem), TyKind::Array(_))
+                if let Some(loc) = self.types.tracked_array(returned)
                     && self
                         .types
                         .integer_domain(self.ctx, self.decls, d_elem)
-                        .is_none()
-                    && !self.types.has_func(seed)
-                    && !(self.types.may_be_undefined(seed)
-                        && !self.types.may_be_undefined(d_elem)) =>
+                        .is_none() =>
             {
-                returned
+                let (root, elem) = self.facts.resolve(loc);
+                let declared_storage = self.facts.declared_arrays.contains(root.index());
+                if !self.types.has_func(elem)
+                    && self.facts.can_share_elements(self.types, d_elem, elem)
+                    && (declared_storage
+                        || !(self.types.may_be_undefined(elem)
+                            && !self.types.may_be_undefined(d_elem)))
+                {
+                    self.types.tracked_array_ty(elem, root)
+                } else {
+                    declared
+                }
             }
             (TyKind::Array(d_elem), TyKind::Cell { kind, .. })
                 if kind.is_array()
@@ -190,7 +198,9 @@ impl Solver<'_, '_> {
                         .literals
                         .contains_key(&self.types.cell(root, CellKind::Array)));
             let declared = self.facts.declared_arrays.contains(root.index());
-            let parameter = self.types.array_parameter(ty, key_state, bindings.len());
+            let parameter = self
+                .types
+                .array_parameter(ty, key_state, bindings.len(), declared);
             bindings.push(ArrayBinding {
                 loc: root,
                 ty,
@@ -219,7 +229,7 @@ impl Solver<'_, '_> {
             let loc = types.array_location(ty)?;
             let &(_, seed) = self.arrays.literals.get(&ty)?;
             Some(*parameters.entry(loc).or_insert_with(|| {
-                let parameter = types.array_parameter(ty, seed, locations.len());
+                let parameter = types.array_parameter(ty, seed, locations.len(), false);
                 locations.push(loc);
                 parameter
             }))
@@ -247,16 +257,16 @@ impl Solver<'_, '_> {
         self.types.rewrite(type_arguments, &mut |types, leaf| {
             let loc = types.array_location(leaf)?;
             let (root, _) = self.facts.resolve(loc);
-            let (ordinal, element) =
-                args.iter()
-                    .enumerate()
-                    .find_map(|(i, b)| (b.loc == root).then_some((i, b.key_state)))
-                    .or_else(|| {
-                        receiver.iter().enumerate().find_map(|(i, b)| {
-                            (b.loc == root).then_some((args.len() + i, b.key_state))
-                        })
-                    })?;
-            Some(types.array_parameter(leaf, element, ordinal))
+            let (ordinal, element, declared) = args
+                .iter()
+                .enumerate()
+                .find_map(|(i, b)| (b.loc == root).then_some((i, b.key_state, b.declared)))
+                .or_else(|| {
+                    receiver.iter().enumerate().find_map(|(i, b)| {
+                        (b.loc == root).then_some((args.len() + i, b.key_state, b.declared))
+                    })
+                })?;
+            Some(types.array_parameter(leaf, element, ordinal, declared))
         })
     }
 

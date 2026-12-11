@@ -433,12 +433,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let TyKind::Array(dest_elem) = self.types.kind(destination)
                     && !self.types.is_open(dest_elem)
                 {
-                    let root = self.facts.root(loc);
-                    if !(self.facts.declared_arrays.contains(root.index())
-                        && dest_elem == Ty::DYNAMIC)
+                    let (root, existing) = self.facts.resolve(loc);
+                    if self
+                        .facts
+                        .can_share_elements(self.types, existing, dest_elem)
                     {
-                        self.write_cell(loc, dest_elem);
-                        return Some(dest_elem);
+                        if !self.facts.declared_arrays.contains(root.index()) {
+                            self.write_cell(loc, dest_elem);
+                            return Some(dest_elem);
+                        } else if dest_elem != Ty::DYNAMIC {
+                            self.facts.write(self.types, root, dest_elem);
+                            return Some(dest_elem);
+                        }
                     }
                 }
                 return None;
@@ -565,10 +571,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.read_dynamic(inst_id, expr, src_ty);
         }
         self.clear_value_use(inst_id, expr);
-        if let (Some(source), Some(destination)) = (
-            self.types.closed_record(src_ty),
-            self.types.closed_record(dst_ty),
-        ) && source != destination
+        let destination_record = self.types.closed_record(dst_ty).or_else(|| {
+            crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                .record(dst_ty, 0)
+        });
+        if let (Some(source), Some(destination)) =
+            (self.types.closed_record(src_ty), destination_record)
+            && source != destination
             && let Some(fields) =
                 hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
         {

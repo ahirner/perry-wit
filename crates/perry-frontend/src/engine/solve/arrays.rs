@@ -9,7 +9,7 @@ impl<'h> Solver<'h, '_> {
         sources: &[Ty],
     ) -> Option<bool> {
         if let [source] = sources
-            && matches!(self.types.kind(*source), TyKind::Cell { kind, .. } if kind.is_array())
+            && self.types.array_storage_loc(*source).is_some()
         {
             return Some(true);
         }
@@ -104,8 +104,8 @@ impl<'h> Solver<'h, '_> {
             && !self.types.is_open(*b)
             && !(self.types.has_func(*a) && self.types.has_func(*b))
         {
-            let left = self.resolve_cell_read(s.inst, *a);
-            let right = self.resolve_cell_read(s.inst, *b);
+            let left = self.resolve_storage_layout(s.inst, *a, &mut Vec::new());
+            let right = self.resolve_storage_layout(s.inst, *b, &mut Vec::new());
             if self.types.strip_nullish(left).0 != self.types.strip_nullish(right).0 {
                 return Ok(self.types.tuple(&[*a, *b]));
             }
@@ -120,9 +120,46 @@ impl<'h> Solver<'h, '_> {
             self.coerce_array_write(s.inst, array, elements, &elem_tys);
             return Ok(array);
         }
+        if self.types.contains_func(joined) {
+            let array = self.types.array(joined);
+            let (present, absence) = self.types.strip_nullish(joined);
+            if absence.is_some() && present != Ty::VOID {
+                self.record_site(s.inst, expr, SiteResolution::TypedArray(array));
+            }
+            return Ok(array);
+        }
         let array = self.tracked_array_storage(s.inst, expr, joined)?;
         self.coerce_array_write(s.inst, array, elements, &elem_tys);
         Ok(array)
+    }
+
+    /// Recursively erase array storage locations into their current resolved array element shapes
+    /// when deciding whether a 2-element literal is homogeneous or a tuple.
+    fn resolve_storage_layout(
+        &mut self,
+        inst: InstanceId,
+        ty: Ty,
+        visiting: &mut Vec<LocId>,
+    ) -> Ty {
+        use crate::engine::types::TypeContext;
+        if let Some(loc) = self.types.array_storage_loc(ty) {
+            let (root, _) = self.facts.resolve(loc);
+            if visiting.contains(&root) {
+                return ty;
+            }
+            let elem = self.read_loc(loc, inst);
+            if elem == Ty::BOTTOM {
+                return ty;
+            }
+            visiting.push(root);
+            let elem = self.resolve_storage_layout(inst, elem, visiting);
+            visiting.pop();
+            return self.types.array(elem);
+        }
+        let Ok(rebuilt) = self.try_map_children(ty, |solver, child| {
+            Ok::<_, std::convert::Infallible>(solver.resolve_storage_layout(inst, child, visiting))
+        });
+        rebuilt
     }
 
     /// The result of type `ty` of the built-in `expr`: a new array is storage, which also takes
@@ -189,6 +226,9 @@ impl<'h> Solver<'h, '_> {
                 self.push_argument(s.inst, array, value, ty, spread)?;
             }
             return Ok(array);
+        }
+        if self.types.contains_func(joined) {
+            return Ok(self.types.array(joined));
         }
         self.tracked_array_storage(s.inst, expr, joined)
     }

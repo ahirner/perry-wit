@@ -406,13 +406,17 @@ impl Facts {
                 TyKind::Tuple(tuple_span) if groups.len() == 1 => {
                     let elems = types.union_span(tuple_span);
                     let rep_root = self.root(groups[0].1);
-                    if !types.contains_cell(elems, rep_root, |l| self.resolve(l)) {
+                    let rep_val = self.values[rep_root];
+                    let compatible = !self.declared_arrays.contains(rep_root.index())
+                        || self.can_share_elements(types, rep_val, elems);
+                    if compatible && !types.contains_cell(elems, rep_root, |l| self.resolve(l)) {
                         self.write(types, rep_root, elems);
                         groups[0].1 = self.root(rep_root);
                         groups[0].3 = true;
                         changed = true;
                     } else {
-                        kept.push(member);
+                        kept.push(types.array(elems));
+                        changed = true;
                     }
                 }
                 _ => kept.push(member),

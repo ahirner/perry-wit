@@ -126,6 +126,12 @@ impl TypeTable {
         self.func_members(&ty).next().is_some()
     }
 
+    /// Whether `ty` contains a function identity anywhere in its structure.
+    pub(crate) fn contains_func(&self, ty: Ty) -> bool {
+        matches!(self.kind(ty), TyKind::Func(_))
+            || self.any_child(ty, &mut |child| self.contains_func(child))
+    }
+
     /// Whether the annotation `ty` admits a function anywhere in it: it has no layout of its
     /// own, as the functions a binding holds decide that.
     pub(crate) fn annotates_function(&self, ty: Ty) -> bool {

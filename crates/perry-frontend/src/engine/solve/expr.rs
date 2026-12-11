@@ -315,27 +315,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.contextual_promise(s.inst, existing, val_ty)
                         {
                             self.write_local_value(s, lidx, promise)?;
-                        } else if let Some(loc) = self.types.array_storage_loc(existing) {
-                            let (def, _) = self.types.strip_nullish(val_ty);
-                            if let Some(src) = self.types.array_storage_loc(def) {
-                                let (_, dst_val) = self.facts.resolve(loc);
-                                let (_, src_val) = self.facts.resolve(src);
-                                if self.facts.can_share_elements(self.types, dst_val, src_val) {
-                                    self.facts.share_elements(self.types, loc, src);
-                                } else {
-                                    let elem = self.read_loc(src, s.inst);
-                                    self.write_cell(loc, elem);
-                                }
-                            } else if let TyKind::Array(elem) = self.types.kind(def) {
-                                self.write_cell(loc, elem);
-                            } else if matches!(self.types.kind(existing), TyKind::Cell { .. })
-                                && val_ty != Ty::BOTTOM
-                                && !self.types.is_nullish_only(val_ty)
+                        } else if let TyKind::Cell { loc, kind } = self.types.kind(existing) {
+                            if !kind.is_array()
+                                || (!self.assign_array_storage(
+                                    s.inst,
+                                    loc,
+                                    val_ty,
+                                    !kind.is_conservative(),
+                                ) && val_ty != Ty::BOTTOM)
                             {
                                 self.write_loc(loc, Ty::OPEN);
                             }
-                        } else if let TyKind::Cell { loc, .. } = self.types.kind(existing) {
-                            self.write_loc(loc, Ty::OPEN);
                         } else if flags.is_explicit()
                             && (!flags.contains(LocalFlags::PARAM)
                                 || flags.contains(LocalFlags::PARAM_ANNOTATED))
@@ -344,10 +334,25 @@ impl<'h, 'a> Solver<'h, 'a> {
                         {
                             // An `any` or `unknown` binding keeps its first value's type until a
                             // write of another type makes it hold dynamic values.
-                            if val_ty != Ty::BOTTOM
-                                && self.types.widened(val_ty) != self.types.widened(existing)
-                            {
-                                self.write_local_value(s, lidx, Ty::DYNAMIC)?;
+                            if val_ty != Ty::BOTTOM {
+                                if let (Some(loc), Some(src)) = (
+                                    self.types.tracked_array(existing),
+                                    self.types.array_storage_loc(val_ty),
+                                ) && self.facts.can_share_elements(
+                                    self.types,
+                                    self.facts.resolve(loc).1,
+                                    self.facts.resolve(src).1,
+                                ) {
+                                    self.facts.share_elements(self.types, loc, src);
+                                } else {
+                                    let widened_val = self.types.widened(val_ty);
+                                    let widened_existing = self.types.widened(existing);
+                                    if self.types.representation(widened_val)
+                                        != self.types.representation(widened_existing)
+                                    {
+                                        self.write_local_value(s, lidx, Ty::DYNAMIC)?;
+                                    }
+                                }
                             }
                         } else if (!flags.is_explicit()
                             && flags.intersects(LocalFlags::DEFERRED_OR_NULLISH))
@@ -361,6 +366,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 .types
                                 .normalize_for_storage(self.ctx, self.decls, val_ty);
                             self.write_local_value(s, lidx, norm)?;
+                        } else if let Some(loc) = self.types.tracked_array(existing) {
+                            self.assign_array_storage(s.inst, loc, val_ty, true);
                         }
                     }
                     if let Some(cur) = self.read_local_value(s.inst, lidx) {
@@ -974,6 +981,32 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let ty = builtins::leaf_expr_type(self.ctx, self.types, expr);
                 self.fresh_array(s.inst, expr, ty)
             }
+        }
+    }
+
+    fn assign_array_storage(
+        &mut self,
+        inst: InstanceId,
+        loc: LocId,
+        val_ty: Ty,
+        allow_share: bool,
+    ) -> bool {
+        let (def, _) = self.types.strip_nullish(val_ty);
+        if let Some(src) = self.types.array_storage_loc(def) {
+            let (_, dst_val) = self.facts.resolve(loc);
+            let (_, src_val) = self.facts.resolve(src);
+            if allow_share && self.facts.can_share_elements(self.types, dst_val, src_val) {
+                self.facts.share_elements(self.types, loc, src);
+            } else {
+                let elem = self.read_loc(src, inst);
+                self.write_cell(loc, elem);
+            }
+            true
+        } else if let TyKind::Array(elem) = self.types.kind(def) {
+            self.write_cell(loc, elem);
+            true
+        } else {
+            false
         }
     }
 }

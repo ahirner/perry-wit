@@ -480,6 +480,29 @@ function readPlainAliased(flag:boolean) {
  picked[1][0]=undefined;
  return String(plain[0]);
 }
+function readAnnotatedLeft(flag:boolean) {
+ const values:number[]=[4,5];
+ const other:(number|undefined)[]=[undefined,7];
+ const left:[string,number[]]=row(values);
+ const selected=flag ? left : row(other);
+ selected[1][0]=undefined;
+ return selected[0]+':'+String(values[0]);
+}
+function mixedTupleSize(flag:boolean) {
+ const xs=flag ? [1,'x'] : ['x',1];
+ xs.push(2);
+ return xs.length;
+}
+function deferredArrayOrUndef(flag:boolean) {
+ let y;
+ if(flag)y=[1,2];
+ else y=undefined;
+ return y===undefined ? -1 : y.length;
+}
+interface GeneratorSpec {
+ name:string;
+ apply:()=>Generator<number>;
+}
 export function tupleJoinAliases() {
  if(readAliased(true)!=='bucket:undefined')return 1;
  if(readAliased(false)!=='bucket:4')return 2;
@@ -490,6 +513,20 @@ export function tupleJoinAliases() {
  const untouched:number[]=[4,5];
  if(mutateThroughTuple(false,untouched)!=='bucket')return 6;
  if(untouched.length!==2 || untouched[0]!==4)return 7;
+ if(readAnnotatedLeft(true)!=='bucket:undefined' || readAnnotatedLeft(false)!=='bucket:4')return 8;
+ let reassigned:any=[1,2];
+ reassigned='hi';
+ if(reassigned!=='hi')return 9;
+ if(deferredArrayOrUndef(true)!==2 || deferredArrayOrUndef(false)!==-1)return 10;
+ const nested=[{a:[1]},{a:[2]}];
+ nested.push({a:[3]});
+ if(nested.length!==3 || nested[2].a[0]!==3)return 11;
+ if(mixedTupleSize(true)!==3 || mixedTupleSize(false)!==3)return 12;
+ const specs:GeneratorSpec[]=[
+   {name:'a',apply:function*(){yield 1;}},
+   {name:'b',apply:function*(){yield 2;}},
+ ];
+ if(specs.length!==2 || specs[1].name!=='b')return 13;
  return 0;
 }
 "#,
@@ -508,7 +545,25 @@ export function tupleJoinAliases() {
             ("mixedValues", &[0.0], 0.0),
             ("mixedValues", &[129.0], 0.0),
         ],
+    )?;
+    let err = perry_wit::compile_core(
+        "function id(x: number[]) { return x; }\n\
+         export function run(): number {\n\
+           const values: number[] = [1];\n\
+           const alias = id(values);\n\
+           const wide: (number | string)[] = alias;\n\
+           wide[0] = 5;\n\
+           return values[0];\n\
+         }",
+        "widened_alias.ts",
     )
+    .expect_err("incompatible element widening must not detach array aliasing");
+    assert_eq!(
+        err.primary().code(),
+        perry_wit::codes::TYPE_MISMATCH,
+        "{err}"
+    );
+    Ok(())
 }
 
 #[test]

@@ -32,10 +32,12 @@ enum TypeKey {
     View(shapes::TypeName, LocId),
     ViewParameter(shapes::TypeName, Ty, usize),
     TrackedArray(Ty, LocId),
-    /// The ordinal distinguishes aliases in a specialization key. Only the element determines the layout.
+    /// The ordinal distinguishes aliases in a specialization key. Only the element and declared
+    /// status determine the layout and widening behavior.
     ArrayParameter {
         element: Ty,
         ordinal: usize,
+        declared: bool,
     },
 }
 
@@ -299,12 +301,19 @@ impl TypeTable {
     pub(crate) fn array(&mut self, element: Ty) -> Ty {
         self.intern_kind(TyKind::Array(element))
     }
-    pub(super) fn array_parameter(&mut self, ty: Ty, state: Ty, ordinal: usize) -> Ty {
+    pub(super) fn array_parameter(
+        &mut self,
+        ty: Ty,
+        state: Ty,
+        ordinal: usize,
+        declared: bool,
+    ) -> Ty {
         match self.kind(ty) {
             TyKind::Named(name) => self.intern(TypeKey::ViewParameter(name, state, ordinal)),
             _ => self.intern(TypeKey::ArrayParameter {
                 element: state,
                 ordinal,
+                declared,
             }),
         }
     }
@@ -523,6 +532,12 @@ impl TypeTable {
             self.object(&props, None)
         } else if let (TyKind::Tuple(left), TyKind::Tuple(right)) = (self.kind(a), self.kind(b))
             && self.ty_slice(left).len() == self.ty_slice(right).len()
+            && (self.ty_slice(left).len() != 2
+                || (0..2).all(|index| {
+                    let l = self.widened(self.ty_slice(left)[index]);
+                    let r = self.widened(self.ty_slice(right)[index]);
+                    self.same_shape(l, r, true)
+                }))
         {
             let len = self.ty_slice(left).len();
             let mut joined = Vec::with_capacity(len);
@@ -612,12 +627,19 @@ impl TypeTable {
             (TyKind::Promise(l, _), TyKind::Promise(r, _)) => return self.same_shape(l, r, false),
             (TyKind::Array(l), TyKind::Array(r)) => {
                 if self.tracked_array(a).is_some() || self.tracked_array(b).is_some() {
+                    let (l, r) = (self.widened(l), self.widened(r));
                     return widen_fields && (l == r || self.same_shape(l, r, true));
                 }
                 return l != r && self.same_shape(l, r, false);
             }
             (TyKind::Tuple(l), TyKind::Tuple(r)) => {
-                return self.ty_slice(l).len() == self.ty_slice(r).len();
+                let left = self.ty_slice(l);
+                let right = self.ty_slice(r);
+                return left.len() == right.len()
+                    && (left.len() != 2
+                        || left.iter().zip(right).all(|(&l, &r)| {
+                            self.same_shape(self.widened(l), self.widened(r), widen_fields)
+                        }));
             }
             (TyKind::Cell { kind: l, .. }, TyKind::Cell { kind: r, .. })
                 if widen_fields && l.is_array() && r.is_array() =>
