@@ -1047,15 +1047,27 @@ impl<'h, 'a> Solver<'h, 'a> {
                     continue;
                 }
                 let pat = self.index.locals.rows[self.index.param_local(param)?].declared;
-                let resolved_arg = match (
-                    self.types.kind(pat),
-                    self.types.kind(arg_ty),
-                    cell_rejection,
-                ) {
-                    (TyKind::Array(_), TyKind::Cell { loc, kind }, _) if kind.is_array() => {
-                        self.types.array(read(loc).1)
-                    }
-                    (_, TyKind::Cell { loc, .. }, Some(rejected)) => {
+                let pat = if matches!(self.types.kind(pat), TyKind::Generic { .. })
+                    && matches!(self.types.kind(arg_ty), TyKind::Object { .. })
+                {
+                    // A pattern still contains the callee's free parameters. Keep them
+                    // symbolic while expanding the declaration under its own bindings.
+                    let pat = self
+                        .types
+                        .rewrite(pat, &mut |types, ty| match types.kind(ty) {
+                            TyKind::TypeVar(name) => {
+                                Some(types.named(self.ctx, name.get(self.ctx)))
+                            }
+                            _ => None,
+                        });
+                    shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                        .structure(pat)
+                        .unwrap_or(pat)
+                } else {
+                    pat
+                };
+                let resolved_arg = match (self.types.kind(arg_ty), cell_rejection) {
+                    (TyKind::Cell { loc, .. }, Some(rejected)) => {
                         let value = read(loc).1;
                         let reason = read(rejected).1;
                         self.types.promise_rejecting(
@@ -1069,6 +1081,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     pat,
                     resolved_arg,
                     &|name| self.index.type_slots.get(&(owner, name)).copied(),
+                    &mut |loc| read(loc).1,
                     bindings,
                 );
             }

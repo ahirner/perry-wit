@@ -361,14 +361,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             if self.native_error(stripped) {
                 return self.eval_dynamic_method(s, call, object, stripped, name);
             }
-            // Variadic array methods bind spread slots in the receiver's element context.
-            let rest_element = if call.args.plain().is_none()
-                && self
-                    .index
-                    .view(template)
-                    .params
-                    .iter()
-                    .any(|param| param.is_rest)
+            // Variadic methods bind fresh literals and spreads in the receiver's element context.
+            let rest_element = if self
+                .index
+                .view(template)
+                .params
+                .iter()
+                .any(|param| param.is_rest)
             {
                 let array = self.resolve_cell_read(s.inst, stripped);
                 self.types.listed(array)

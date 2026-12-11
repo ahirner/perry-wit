@@ -3,6 +3,40 @@ use super::*;
 use crate::source::constructors;
 
 impl<'h, 'a> Solver<'h, 'a> {
+    pub(super) fn contextual_literal(
+        &mut self,
+        inst: InstanceId,
+        expr: &Expr,
+        inferred: Ty,
+        target: Ty,
+    ) -> Ty {
+        let eligible = match (expr, self.types.kind(target)) {
+            (Expr::Array(items, _), TyKind::Tuple(fields)) => {
+                items.len() == self.types.ty_slice(fields).len()
+            }
+            _ if self.types.closed_record(inferred).is_some()
+                && hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
+                    .is_some() =>
+            {
+                let shape = shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                    .structure(target)
+                    .unwrap_or(target);
+                self.types.closed_record(shape).is_some()
+                    && self
+                        .types
+                        .accepts_result(self.ctx, self.decls, target, inferred, |loc| {
+                            Some(self.facts.resolve(loc).1)
+                        })
+            }
+            _ => false,
+        };
+        if !eligible {
+            return inferred;
+        }
+        self.record_coercion(inst, expr, inferred, target);
+        target
+    }
+
     fn contextual_branch(&mut self, expr: &Expr, inferred: Ty, other: Ty) -> Ty {
         let (present, _) = self.types.strip_nullish(other);
         if self.is_shaped_as(inferred, present) {

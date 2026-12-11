@@ -1047,6 +1047,7 @@ impl TypeTable {
         pattern: Ty,
         actual: Ty,
         type_params: &impl Fn(shapes::TypeName) -> Option<usize>,
+        read: &mut impl FnMut(LocId) -> Ty,
         bindings: &mut [Ty],
     ) {
         if actual == Ty::OPEN {
@@ -1060,9 +1061,12 @@ impl TypeTable {
             {
                 *slot = actual;
             }
+            (TyKind::Array(element), TyKind::Cell { loc, kind }) if kind.is_array() => {
+                self.unify(element, read(loc), type_params, read, bindings);
+            }
             (pattern, TyKind::Dynamic) => {
                 for child in self.children(pattern) {
-                    self.unify(child, Ty::DYNAMIC, type_params, bindings);
+                    self.unify(child, Ty::DYNAMIC, type_params, read, bindings);
                 }
             }
             (TyKind::Union(members), _) => {
@@ -1080,9 +1084,9 @@ impl TypeTable {
                 let covered = |alternative: &Ty| members.contains(alternative);
                 let mut rest = alternatives.iter().copied().filter(|a| !covered(a));
                 match (rest.next(), rest.next()) {
-                    (Some(single), None) => self.unify(param, single, type_params, bindings),
+                    (Some(single), None) => self.unify(param, single, type_params, read, bindings),
                     (Some(_), Some(_)) if !alternatives.iter().any(covered) => {
-                        self.unify(param, actual, type_params, bindings);
+                        self.unify(param, actual, type_params, read, bindings);
                     }
                     _ => {}
                 }
@@ -1090,11 +1094,12 @@ impl TypeTable {
             (TyKind::Generic { base: left, .. }, TyKind::Generic { base: right, .. })
                 if left != right => {}
             (TyKind::Array(_), TyKind::Array(_))
+            | (TyKind::Signature { .. }, TyKind::Signature { .. })
             | (TyKind::Promise(..), TyKind::Promise(..))
             | (TyKind::Tuple(_), TyKind::Tuple(_))
             | (TyKind::Generic { .. }, TyKind::Generic { .. }) => {
                 for (pattern, actual) in self.children(pair.0).zip(self.children(pair.1)) {
-                    self.unify(pattern, actual, type_params, bindings);
+                    self.unify(pattern, actual, type_params, read, bindings);
                 }
             }
             (
@@ -1109,11 +1114,11 @@ impl TypeTable {
             ) => {
                 for (i, prop) in self.object_slice(pp).iter().enumerate() {
                     if let Some(field) = self.matching_field(ap, i, |name| name == prop.name) {
-                        self.unify(prop.ty, field.ty, type_params, bindings);
+                        self.unify(prop.ty, field.ty, type_params, read, bindings);
                     }
                 }
                 if let (Some(pt), Some(at)) = (pi, ai) {
-                    self.unify(pt, at, type_params, bindings);
+                    self.unify(pt, at, type_params, read, bindings);
                 }
             }
             _ => {}

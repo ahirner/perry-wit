@@ -14,7 +14,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(Ty::BOTTOM);
         }
         let view = self.index.view(template);
-        self.check_callback_params(inst_id, view, inputs, call.offset)?;
         let explicit = self.eval_type_args(inst_id, call.type_args);
         let (target, ret) = self.request_call(
             InstanceReq::new(template, view.accepted_inputs(inputs), Some(inst_id))
@@ -22,6 +21,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .type_args(&explicit)
                 .at(call.offset),
         )?;
+        self.check_callback_params(inst_id, target, inputs, call.offset)?;
         let call_target = FunctionTarget::Direct(target).call(receiver.is_some());
         self.record_site(inst_id, call.site, SiteResolution::Call(call_target));
         Ok(ret)

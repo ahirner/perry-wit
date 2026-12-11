@@ -970,6 +970,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             Some(literal) => literal,
             None => self.eval_expr(s, expr)?,
         };
+        let ty = if !spread && let Some(target) = rest_element {
+            self.contextual_literal(s.inst, expr, ty, target)
+        } else {
+            ty
+        };
         let ty = if !spread && s.may_read_missing_element(expr) {
             self.types.with_absences(ty, Absence::Undefined)
         } else {
@@ -1068,13 +1073,24 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn check_callback_params(
         &mut self,
         caller: InstanceId,
-        target_view: &super::super::boundary::TemplateView<'h>,
+        target: InstanceId,
         arg_tys: &[Ty],
         byte_offset: u32,
     ) -> Result<()> {
+        let target_view = self.index.view(self.instances[target].template);
         let fn_display = hir_compat::display_name(&target_view.name);
         for (param, &actual) in target_view.params.iter().zip(arg_tys) {
-            let HirType::Function(expected) = &param.ty else {
+            let declared = self.index.locals.rows[self.index.param_local(param)?].declared;
+            let expected = self
+                .index
+                .substitute(self.types, declared, &self.type_bindings[target]);
+            let TyKind::Signature {
+                params,
+                result: exp_ret,
+                is_async,
+                is_generator,
+            } = self.types.kind(expected)
+            else {
                 continue;
             };
             // Each function the argument may be checks against the parameter.
@@ -1096,6 +1112,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 continue;
             }
+            let expected_inputs: Vec<_> = self
+                .types
+                .object_slice(params)
+                .iter()
+                .map(|p| p.ty)
+                .collect();
             for ident in idents {
                 let cb_view = self.index.view(ident.template);
                 let mismatch = || {
@@ -1113,17 +1135,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .iter()
                     .filter(|p| p.default.is_none() && !p.is_rest && Some(p.id) != cb_view.argc)
                     .count();
-                if (!cb_view.is_async && expected.is_async)
-                    || cb_view.is_generator != expected.is_generator
-                    || required > expected.params.len()
+                if (!cb_view.is_async && is_async)
+                    || cb_view.is_generator != is_generator
+                    || required > expected_inputs.len()
                 {
                     return Err(mismatch());
                 }
-                let expected_inputs = expected
-                    .params
-                    .iter()
-                    .map(|(_, ty, _)| self.types.intern_hir(self.ctx, ty, true))
-                    .collect::<Vec<_>>();
                 let mut inputs = expected_inputs.iter().copied();
                 for cb_p in cb_view.params.iter().filter(|p| Some(p.id) != cb_view.argc) {
                     let declared = self.types.intern_hir(self.ctx, &cb_p.ty, true);
@@ -1151,7 +1168,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .owner(ident.capture_owner)
                     .at(byte_offset),
                 )?;
-                let exp_ret = self.types.intern_hir(self.ctx, &expected.return_type, true);
                 if exp_ret != Ty::VOID {
                     if self.instances[bound_cb].declared_result.is_none()
                         && let std::collections::hash_map::Entry::Vacant(slot) =

@@ -84,6 +84,22 @@ fn named_generic_functions_specialize_through_aliases_and_builtin_callbacks() ->
         let mut program = crate::core_program::Program::new(&source);
         assert_eq!(program.call("run", &[]).0[0].unwrap_f64(), 6.0);
     }
+    let structural = r#"
+        type Cursor<Q> = { items: Q[], next: number };
+        function at<Q>(cursor: Cursor<Q>): Q { return cursor.items[cursor.next]; }
+        function first<T>(items: T[]): T { return at({ items, next: 0 }); }
+        function apply<T>(items: T[], show: (item: T) => string) {
+            return items.map(show).join(',');
+        }
+        function label(n: number) { return 'n' + n; }
+        export function run(): number {
+            if (first<string>(['a','b']) !== 'a') return 0;
+            if (apply<number>([1,2], label) !== 'n1,n2') return 1;
+            return apply([3,4], label) === 'n3,n4' ? 2 : 3;
+        }
+    "#;
+    let mut program = crate::core_program::Program::new(structural);
+    assert_eq!(program.call("run", &[]).0[0].unwrap_f64(), 2.0);
     let unused = "function id<T>(x:T):T {return x;} function unused():void {const f=id;} export function run(n:number):number {const f=id; return n;}";
     let mut program = crate::core_program::Program::new(unused);
     assert_eq!(program.number("run", 2.0), 2.0);

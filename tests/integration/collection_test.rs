@@ -38,6 +38,27 @@ export function recursive(n: number) { return sum(n, x => countdown(x)); }
 }
 
 #[test]
+fn fresh_array_elements_use_the_declared_tuple_or_record() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+interface Change { label: string; previous: string | null }
+interface Write { label: string; exists: boolean }
+export function run() {
+    const query: Array<[string, string]> = [];
+    query.push(['since', '0001-01-01']);
+    const changes: Change[] = [];
+    changes.push({ label: 'a', previous: null });
+    const writes: Write[] = ['a', 'b'].map(label => ({ label, exists: label === 'a' }));
+    if (query.map(([key, value]) => key + '=' + value).join('&') !== 'since=0001-01-01') return 1;
+    if (changes.map(change => change.label + ':' + (change.previous ?? '-')).join(',') !== 'a:-') return 2;
+    return writes.map(write => write.label).join(',') === 'a,b' ? 3 : 4;
+}
+"#,
+        &[("run", &[], 3.0)],
+    )
+}
+
+#[test]
 fn typed_record_fields_constrain_empty_arrays_through_aliases() -> anyhow::Result<()> {
     assert_numbers(
         r#"

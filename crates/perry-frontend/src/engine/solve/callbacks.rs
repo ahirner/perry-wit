@@ -133,7 +133,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 byte_offset,
             ));
         }
-        self.check_callback_params(s.inst, view, arg_tys, byte_offset)?;
         let recv = recv_ty
             .filter(|_| view.takes_receiver())
             .map(Receiver::Object);
@@ -160,6 +159,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .type_args(&type_args)
                 .at(byte_offset),
         )?;
+        self.check_callback_params(s.inst, target, arg_tys, byte_offset)?;
         self.propagate_writes(s.inst, target);
         Ok((
             DispatchArm {
