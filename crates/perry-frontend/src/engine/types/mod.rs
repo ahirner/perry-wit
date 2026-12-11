@@ -41,7 +41,7 @@ pub(crate) struct TypeTable {
     kind_index: HashMap<TypeKey, Ty>,
     members: indexmap::IndexSet<Box<[Ty]>>,
     properties: indexmap::IndexSet<Box<[ObjectProp]>>,
-    record_layouts: Vec<Option<PropertiesId>>,
+    record_layouts: IdxVec<PropertiesId, Option<PropertiesId>>,
     unions: Vec<Ty>,
     cases: indexmap::IndexSet<Box<[VariantCase]>>,
     names: indexmap::IndexSet<Box<str>>,
@@ -136,16 +136,11 @@ impl TypeTable {
     }
 
     pub(crate) fn union_layout(&self, id: PropertiesId) -> Option<PropertiesId> {
-        self.record_layouts.get(id.index()).copied().flatten()
+        self.record_layouts.get(id).copied().flatten()
     }
 
     pub(crate) fn set_union_layout(&mut self, id: PropertiesId, layout: PropertiesId) {
-        if let Some(slot) = self.record_layouts.get_mut(id.index()) {
-            *slot = Some(layout);
-        } else {
-            self.record_layouts.resize(id.index(), None);
-            self.record_layouts.push(Some(layout));
-        }
+        *self.record_layouts.slot(id) = Some(layout);
     }
 
     pub(crate) fn take_unions(&mut self) -> Vec<Ty> {
