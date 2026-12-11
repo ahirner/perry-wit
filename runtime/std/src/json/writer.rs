@@ -25,31 +25,12 @@ pub(super) fn append_number(text: &mut Buffer, number: Number) {
 fn quote(text: &mut Buffer, string: *mut u8) {
     let header = unsafe { &*string.cast::<perry_rt_sys::layout::string::Header>() };
     let bytes = string_bytes(string);
-    if header.flags & perry_rt_sys::layout::string::UNPAIRED != 0 {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
-        text.push(b'"');
-        let mut from = 0;
-        for entry in unsafe { header.unpaired() } {
-            let to = (entry.offset - header.offset) as usize;
-            perry_rt_sys::json::quote_contents(&bytes[from..to], |part| {
-                text.extend_from_slice(part)
-            });
-            let unit = usize::from(entry.unit);
-            text.extend_from_slice(&[
-                b'\\',
-                b'u',
-                b'd',
-                HEX[(unit >> 8) & 15],
-                HEX[(unit >> 4) & 15],
-                HEX[unit & 15],
-            ]);
-            from = to + 3;
-        }
-        perry_rt_sys::json::quote_contents(&bytes[from..], |part| text.extend_from_slice(part));
-        text.push(b'"');
-        return;
-    }
-    let prefix = perry_rt_sys::json::unescaped_prefix(bytes);
+    let mut units = unsafe { header.unpaired() }.iter();
+    let mut unit = units.next();
+    let offset =
+        |entry: &perry_rt_sys::layout::string::Unpaired| (entry.offset - header.offset) as usize;
+    let first = unit.map_or(bytes.len(), offset);
+    let prefix = perry_rt_sys::json::unescaped_prefix(&bytes[..first]);
     // The prefix lies within a slice, so adding the quotes cannot overflow.
     text.reserve(prefix + 2);
     let (out, _) = text.spare();
@@ -61,11 +42,28 @@ fn quote(text: &mut Buffer, string: *mut u8) {
     }
     if prefix == bytes.len() {
         text.advance(prefix + 2);
-    } else {
-        text.advance(prefix + 1);
-        perry_rt_sys::json::quote_contents(&bytes[prefix..], |part| text.extend_from_slice(part));
-        text.push(b'"');
+        return;
     }
+    text.advance(prefix + 1);
+    let mut from = prefix;
+    loop {
+        let to = unit.map_or(bytes.len(), offset);
+        perry_rt_sys::json::quote_contents(&bytes[from..to], |part| text.extend_from_slice(part));
+        let Some(entry) = unit else { break };
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        let code = usize::from(entry.unit);
+        text.extend_from_slice(&[
+            b'\\',
+            b'u',
+            b'd',
+            HEX[(code >> 8) & 15],
+            HEX[(code >> 4) & 15],
+            HEX[code & 15],
+        ]);
+        from = to + 3;
+        unit = units.next();
+    }
+    text.push(b'"');
 }
 
 /// Write a scalar JSON node (`Number`, `null`, `boolean`, `string`, or `BigInt` error).
