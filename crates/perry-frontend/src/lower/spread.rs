@@ -40,9 +40,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         val: Value,
         element: Option<TypeHandle>,
     ) -> Result<Value> {
-        let val_ty = optional_value(ctx, val.get_type(ctx)).unwrap_or_else(|| val.get_type(ctx));
+        let val = self.defined(ctx, val)?;
+        let val_ty = val.get_type(ctx);
         if val_ty.deref(ctx).is::<StringType>() {
-            let val = self.defined(ctx, val)?;
             return Ok(self.string_characters(ctx, val));
         }
         if let Some(array) = perry_mir::typed::<ArrayType>(ctx, val_ty)
@@ -53,7 +53,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             let val = self.admit_holes(ctx, val, element)?;
             return self.dense_spread(ctx, val);
         }
-        let val = self.defined(ctx, val)?;
         let input = self.iterable_input(ctx, val)?;
         self.collect_items(ctx, input, |b, ctx, item, _, _| {
             Ok(ArrayOutput::Item(if let Some(ty) = element {
@@ -227,8 +226,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                 on_value(self, ctx, value)?;
             } else {
                 let source = self.spread_value(ctx, expression, Some(hint))?;
-                let source = self.defined(ctx, source)?;
-                self.array_element(ctx, source)?;
                 let limit = self.array_length(ctx, source);
                 let zero = self.number(ctx, 0.0);
                 self.index_loop(ctx, "spread", zero, limit, |b, ctx, current, _, _| {
@@ -248,7 +245,6 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<ArrayOutput> {
         if spread {
             let items = self.spread_value(ctx, expr, Some(element))?;
-            let items = self.defined(ctx, items)?;
             Ok(ArrayOutput::Items(self.fit(
                 ctx,
                 items,

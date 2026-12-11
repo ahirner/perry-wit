@@ -153,8 +153,6 @@ console.log("last-index", series.lastIndexOf(20), series.lastIndexOf(99), series
 console.log("last-index-bounds", series.lastIndexOf(10, undefined), series.lastIndexOf(10, NaN), series.lastIndexOf(20, -2), series.lastIndexOf(20, -Infinity), series.lastIndexOf(20, Infinity));
 console.log("with", series.with(1, 99).join(","), series.join(","), series.with(-1, 77).join(","));
 console.log("math-spread", Math.max(...series), Math.min(...series), Math.max(1, 5, 3, 9, 2));
-function pair(): [string, number] { return ["left", 2]; }
-console.log("tuple spread", [...pair(), 3].join(","));
 let visited = 0;
 outer: for (let i = 0; i < 5; i++) {
   for (let j = 0; j < 5; j++) {
@@ -420,7 +418,7 @@ function tupleLabel(): string { return "x"; }
     JSON.stringify([t.map((x) => typeof x), t.filter((x) => typeof x === "number"), t.find((x) => x === 2),
       t.some((x) => x === "a"), t.reduce((acc: string, x) => acc + x, ""), t.toReversed(), t.with(0, "z")]),
     inferred.indexOf(2), inferred.includes("a"), inferred.slice(1).join(), tupleShape(true), tupleShape(false),
-    String(maybeTuple(true)?.join("-")), String(maybeTuple(false)?.join()), kinds.join(), joined);
+    String(maybeTuple(true)?.join("-")), String(maybeTuple(false)?.join()), [...maybeTuple(true)!, 3].join(), kinds.join(), joined);
 }
 
 // `++` and `--` of an element read, convert and write it: a dynamic value converts as a number
