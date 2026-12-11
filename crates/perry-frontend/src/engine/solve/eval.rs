@@ -3,43 +3,42 @@ use super::*;
 use crate::completion::FALLTHROUGH;
 
 impl<'h, 'a> Solver<'h, 'a> {
-    /// Tie a fresh record back to a recursive union carried by one of its fields.
-    fn recursive_result(&mut self, expr: &'h Expr, stored: Ty) -> Option<Ty> {
+    /// A fresh literal can retain a member of its contextual union instead of widening its tag.
+    fn contextual_record(
+        &mut self,
+        inst: InstanceId,
+        expr: &'h Expr,
+        stored: Ty,
+        declared: Option<Ty>,
+    ) -> Option<Ty> {
         let props = self.types.closed_record(stored)?;
-        let mut fresh = None;
-        let mut index = 0;
-        while let Some(&field) = self.types.object_slice(props).get(index) {
-            index += 1;
-            let TyKind::Union(arms) = self.types.kind(field.ty) else {
+        let fresh = self.fresh_result_type(expr, stored);
+        if fresh == stored {
+            return None;
+        }
+        let inputs = self.types.tuple_slice(self.instances[inst].args).to_vec();
+        for context in declared.into_iter().chain(inputs) {
+            let mut resolver = shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
+            let Some(shape) = resolver.structure(context) else {
                 continue;
             };
-            let fresh = *fresh.get_or_insert_with(|| self.fresh_result_type(expr, stored));
-            if fresh == stored {
-                return None;
-            }
-            let mut resolver = shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
-            let mut arm_index = 0;
-            while let Some(&arm) = resolver.types.ty_slice(arms).get(arm_index) {
-                arm_index += 1;
+            let TyKind::Union(arms) = resolver.types.kind(shape) else {
+                continue;
+            };
+            let arms = resolver.types.ty_slice(arms).to_vec();
+            for arm in arms {
                 let Some(fields) = resolver.record(arm, 0) else {
                     continue;
                 };
                 let expected = resolver.types.object_slice(fields);
                 let actual = resolver.types.object_slice(props);
-                if expected.len() != actual.len()
-                    || !actual
+                if actual.len() == expected.len()
+                    && actual
                         .iter()
                         .all(|field| expected.iter().any(|decl| field.name == decl.name))
-                {
-                    continue;
-                }
-                let Some(child) = expected.iter().find(|f| f.name == field.name) else {
-                    continue;
-                };
-                if resolver.structure(child.ty) == Some(field.ty)
                     && resolver
                         .types
-                        .accepts_result(self.ctx, self.decls, arm, fresh, |_| Ty::BOTTOM)
+                        .accepts_result(self.ctx, self.decls, arm, fresh, |_| None)
                 {
                     return Some(arm);
                 }
@@ -879,7 +878,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     s.contract_result = Some(self.types.union(&[inferred, returned]));
                 }
                 if let Some(expr) = value {
-                    ty = self.recursive_result(expr, ty).unwrap_or(ty);
+                    ty = self
+                        .contextual_record(s.inst, expr, ty, declared)
+                        .unwrap_or(ty);
                 }
                 let norm = self.types.normalize_for_storage(self.ctx, self.decls, ty);
                 let norm = self.escaping_type(s.inst, norm);

@@ -4,7 +4,7 @@ use super::*;
 struct ResultContext<'a, 'h> {
     ctx: &'a Context,
     decls: &'a shapes::Declarations<'h>,
-    storage: &'a dyn Fn(LocId) -> Ty,
+    storage: &'a dyn Fn(LocId) -> Option<Ty>,
 }
 
 impl ResultContext<'_, '_> {
@@ -154,7 +154,7 @@ impl TypeTable {
         decls: &shapes::Declarations<'_>,
         expected: Ty,
         actual: Ty,
-        storage: impl Fn(LocId) -> Ty,
+        storage: impl Fn(LocId) -> Option<Ty>,
     ) -> bool {
         let context = ResultContext {
             ctx,
@@ -189,14 +189,24 @@ impl TypeTable {
                 return fits;
             }
         }
-        if actual == Ty::DYNAMIC && let Some(context) = context {
+        if actual == Ty::DYNAMIC
+            && let Some(context) = context
+        {
             // Generator objects and heterogeneous JS unions keep their original boxed value.
-            if crate::engine::builtins::generator_element(context.ctx, context.decls, self, expected).is_some() {
+            if crate::engine::builtins::generator_element(
+                context.ctx,
+                context.decls,
+                self,
+                expected,
+            )
+            .is_some()
+            {
                 return true;
             }
             if let TyKind::Union(arms) = self.kind(expected) {
                 let members = self.ty_slice(arms).to_vec();
-                let mut resolver = shapes::generics::Resolver::new(context.ctx, context.decls, self);
+                let mut resolver =
+                    shapes::generics::Resolver::new(context.ctx, context.decls, self);
                 let members = resolver.flatten(&members, 0);
                 if resolver.union_family(&members) == shapes::generics::UnionFamily::Boxed {
                     return true;
@@ -232,27 +242,28 @@ impl TypeTable {
             | (TyKind::Promise(wanted, _), TyKind::Promise(element, _)) => {
                 accepts(self, wanted, element)
             }
-            (TyKind::Array(wanted), TyKind::Cell { loc, kind }) if kind.is_array() => {
-                context.is_some_and(|c| accepts(self, wanted, (c.storage)(loc)))
-            }
+            (TyKind::Array(wanted), TyKind::Cell { loc, kind }) if kind.is_array() => context
+                .and_then(|c| (c.storage)(loc))
+                .is_some_and(|value| accepts(self, wanted, value)),
             (
                 TyKind::Promise(wanted, _),
                 TyKind::Cell {
                     loc,
                     kind: CellKind::Promise,
                 },
-            ) => context.is_some_and(|c| {
-                let element = (c.storage)(loc);
-                accepts(
-                    self,
-                    wanted,
-                    if element == Ty::BOTTOM {
-                        Ty::VOID
-                    } else {
-                        element
-                    },
-                )
-            }),
+            ) => context
+                .and_then(|c| (c.storage)(loc))
+                .is_some_and(|element| {
+                    accepts(
+                        self,
+                        wanted,
+                        if element == Ty::BOTTOM {
+                            Ty::VOID
+                        } else {
+                            element
+                        },
+                    )
+                }),
             (TyKind::Number, TyKind::Int32) | (TyKind::String, TyKind::Literal(_)) => true,
             (TyKind::Number, TyKind::NumberLiteral(_))
             | (TyKind::Boolean, TyKind::BooleanLiteral(_)) => context.is_some(),
