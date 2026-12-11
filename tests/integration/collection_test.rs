@@ -61,7 +61,8 @@ fn annotated_constructor_preserves_mapped_array_elements() -> anyhow::Result<()>
     assert_numbers(
         r#"
 class View {
-    constructor(readonly data: number[]) {}
+    readonly data: number[];
+    constructor(data: number[]) { this.data = data; }
     at(index = 0) { return this.data[index]; }
 }
 class Reader {
