@@ -112,17 +112,17 @@ export function arrayEntries(this: unknown) {
 }
 
 export function bytesKeys(this: unknown) {
-  bytesThis(this, "%TypedArray%.prototype.keys");
+  typedArrayLength(this, "%TypedArray%.prototype.keys");
   return makeIterator(this, "keys", true);
 }
 
 export function bytesValues(this: unknown) {
-  bytesThis(this, "%TypedArray%.prototype.values");
+  typedArrayLength(this, "%TypedArray%.prototype.values");
   return makeIterator(this, "values", true);
 }
 
 export function bytesEntries(this: unknown) {
-  bytesThis(this, "%TypedArray%.prototype.entries");
+  typedArrayLength(this, "%TypedArray%.prototype.entries");
   return makeIterator(this, "entries", true);
 }
 

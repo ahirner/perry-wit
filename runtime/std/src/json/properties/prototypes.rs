@@ -143,6 +143,7 @@ pub(in crate::json) fn object_to_string(value: Json, check_proto: bool) -> *mut 
                         && matches!(
                             word(pointer(value, 12), 0),
                             descriptor::JSON_BYTES
+                                | descriptor::JSON_INT32_ARRAY
                                 | descriptor::JSON_BUFFER
                                 | descriptor::JSON_DATA_VIEW
                                 | descriptor::JSON_MAP
@@ -194,27 +195,35 @@ pub(in crate::json) fn has_null_prototype(value: Json) -> bool {
 /// The prototype the registry holds for the built-in class `name`. Not inlined: each caller
 /// would copy the registry lookup.
 #[inline(never)]
-pub(super) fn builtin_prototype(name: &[u8]) -> Json {
-    // Every error prototype but `Error.prototype` inherits from it, which exists first.
-    let parent = match error_class(name) {
-        Some(_) if name != b"Error" => registered_prototype(b"Error", null_mut()),
-        _ => null_mut(),
-    };
-    registered_prototype(name, parent)
-}
-
-/// The prototype the registry holds for `name`, made when it holds none, with the parent
-/// `parent` unless null.
-fn registered_prototype(name: &[u8], parent: Json) -> Json {
+pub(super) fn builtin_prototype(mut name: &[u8]) -> Json {
     let registry = REGISTRY.load(Relaxed);
     if registry.is_null() {
         return registry;
     }
+    let (leaf, mut fresh) = prototype_entry(registry, name);
+    let mut child = leaf;
+    while fresh {
+        name = match name {
+            b"Uint8Array" | b"Int32Array" => b"%TypedArray%",
+            name if name != b"Error" && error_class(name).is_some() => b"Error",
+            _ => break,
+        };
+        let (parent, created) = prototype_entry(registry, name);
+        // Only a newly registered prototype gets its default parent.
+        unsafe { set_word(child, PROTOTYPE_OFFSET, address(parent)) };
+        child = parent;
+        fresh = created;
+    }
+    leaf
+}
+
+/// The registered prototype and whether this lookup created it.
+fn prototype_entry(registry: Json, name: &[u8]) -> (Json, bool) {
     let stored = object_member(registry, name);
     if !stored.is_null() {
-        return stored;
+        return (stored, false);
     }
-    let result = object::new_object(parent);
+    let result = object::new_object(null_mut());
     // `Array.prototype` is itself an array, with no elements.
     let flags = match name {
         b"Array" => INTRINSIC | ARRAY_PROTOTYPE,
@@ -233,7 +242,7 @@ fn registered_prototype(name: &[u8], parent: Json) -> Json {
     if crate::weak::is_frozen(registry) {
         crate::weak::freeze_node(result);
     }
-    result
+    (result, true)
 }
 
 #[unsafe(no_mangle)]
@@ -242,11 +251,7 @@ pub(crate) unsafe extern "C" fn std_json_builtin_prototype(name: *mut u8) -> Jso
 }
 
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn std_json_install_prototypes(
-    registry: Json,
-    child: *mut u8,
-    parent: *mut u8,
-) -> Json {
+pub(crate) extern "C" fn std_json_install_prototypes(registry: Json) -> Json {
     REGISTRY.store(registry, Relaxed);
     let object = builtin_prototype(b"Object");
     unsafe {
@@ -260,8 +265,6 @@ pub(crate) unsafe extern "C" fn std_json_install_prototypes(
         global,
         READ_ONLY | PERMANENT,
     );
-    let proto = |name| builtin_prototype(unsafe { crate::runtime::bytes(name) });
-    std_json_link_prototype(proto(child), proto(parent));
     global
 }
 

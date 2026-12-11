@@ -30,6 +30,14 @@ const wordSource: any = JSON.parse('[1,"4294967295",-3.5]');
 const copiedWords = new Int32Array(wordSource);
 wordSource[0] = 9;
 console.log("copied words", copiedWords.length, copiedWords[0], copiedWords[1], copiedWords[2]);
+const boxedWords: any = copiedWords;
+const wordIterator = boxedWords[Symbol.iterator]();
+console.log("word iterator", boxedWords.values === new Uint8Array()[Symbol.iterator], wordIterator.next().value,
+  Array.from(copiedWords).join(","), [...copiedWords].join(","));
+copiedWords[1] = -9;
+console.log("live word iterator", wordIterator.next().value, Array.from(boxedWords, (value: number, index) => value + index).join(","));
+Object.defineProperty(boxedWords, Symbol.iterator, { value() { return [-10].values(); } });
+console.log("custom word iterator", Array.from(boxedWords).join(","));
 console.log("transcendentals", Math.exp(0), Math.log1p(0), Math.cbrt(-8),
   Math.atan2(-0, -1), Math.pow(2, -3), Math.pow(-1, Infinity), 2 ** (2 ** 3));
 function applyPair(f: (x: number, y: number) => number) { return f(3, 4); }

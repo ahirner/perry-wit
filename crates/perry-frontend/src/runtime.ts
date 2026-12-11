@@ -248,16 +248,22 @@ function asUint8Array(value: unknown): Uint8Array | undefined {
   return isUint8Array(value) ? (value as any) : undefined;
 }
 
-/** Compute array/typed-array iterator length through getters (or -1 if exhausted). */
+/** The internal element count. A borrowed typed-array method rejects an incompatible receiver. */
+function typedArrayLength<T>(source: T, member?: string): number {
+  if (representedAs<Uint8Array>(source)) { return bytes_length(source); }
+  if (representedAs<Int32Array>(source)) { return int32_array_length(source); }
+  const length = json_typed_array_length(source);
+  if (member !== undefined && length < 0) { return incompatibleCollection(source, member); }
+  return length;
+}
+
+/** Compute the iterator length from typed-array slots or an array-like receiver's getter. */
 export function arrayIterLength(source: unknown): number {
   if (source === undefined || source === null) {
     return -1;
   }
-  const bytes = asUint8Array(source);
-  if (bytes !== undefined) {
-    return bytes.length;
-  }
-  return lengthOf(source);
+  const length = typedArrayLength(source);
+  return length >= 0 ? length : lengthOf(source);
 }
 
 /** Build an array/typed-array iterator result object, reading elements through getters. */

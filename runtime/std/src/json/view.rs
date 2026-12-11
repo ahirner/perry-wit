@@ -574,6 +574,19 @@ pub(crate) fn typed_array_length(value: Json) -> Option<u32> {
     typed_elements(value).map(crate::bytes::Elements::length)
 }
 
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_typed_array_length(value: Json) -> f64 {
+    typed_array_length(value).map_or(-1.0, f64::from)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_typed_array_bytes(value: Json) -> *mut u8 {
+    match typed_elements(value) {
+        Some(crate::bytes::Elements::Bytes(view) | crate::bytes::Elements::Int32(view)) => view,
+        None => null_mut(),
+    }
+}
+
 pub(super) fn indexed_length(value: Json) -> Option<u32> {
     array_length(value)
         .or_else(|| typed_array_length(value))

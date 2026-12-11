@@ -412,11 +412,13 @@ macro_rules! intrinsic_catalog {
                 JsonIsSafeInteger = "std_json_is_safe_integer" [JsonIsSafeInteger = "json_is_safe_integer" (Json) -> (Bool), Pure, None;];
                 JsonIsError = "std_json_is_error" [JsonIsError = "json_is_error" (Json) -> (Bool), Pure, None;];
                 JsonBytesNew = "std_json_bytes_new" [JsonBytesNew = "json_bytes_new" (Json, Json, Json) -> (Bytes), Throws, Conservative;];
-                JsonInstallPrototypes = "std_json_install_prototypes" [JsonInstallPrototypes = "json_install_prototypes" (Json, String, String) -> (Json), Effectful, Conservative;];
+                JsonInstallPrototypes = "std_json_install_prototypes" [JsonInstallPrototypes = "json_install_prototypes" (Json) -> (Json), Effectful, Conservative;];
                 JsonBuiltinPrototype = "std_json_builtin_prototype" [JsonBuiltinPrototype = "json_builtin_prototype" (String) -> (Json), Effectful, Conservative;];
                 JsonFreezeIntrinsics = "std_json_freeze_intrinsics" [JsonFreezeIntrinsics = "json_freeze_intrinsics" (Json, Json) -> (), Effectful, Conservative;];
                 JsonOverrideMembers = "std_json_override_members" [JsonOverrideMembers = "json_override_members" () -> (JsonArray), Effectful, Conservative;];
                 JsonInstallToStringTag = "std_json_install_to_string_tag" [JsonInstallToStringTag = "json_install_to_string_tag" (Json, Json) -> (), Effectful, Atomic;];
+                JsonTypedArrayBytes = "std_json_typed_array_bytes" [JsonTypedArrayBytes = "json_typed_array_bytes" (Json) -> (OptBytes), Pure, None;];
+                JsonTypedArrayLength = "std_json_typed_array_length" [JsonTypedArrayLength = "json_typed_array_length" (Json) -> (Number), Effectful, None;];
                 JsonBytesToStringTag = "std_json_bytes_to_string_tag" [JsonBytesToStringTag = "json_bytes_to_string_tag" (Json) -> (Json), Pure, None;];
                 JsonEnumerableProperty = "std_json_enumerable_property" [JsonEnumerableProperty = "json_enumerable_property" (Json, Json) -> (Bool), Throws, Conservative;];
                 JsonHasPrototype = "std_json_has_prototype" [JsonHasPrototype = "json_has_prototype" (Json, Json) -> (Bool), Pure, Conservative;];

@@ -2,7 +2,7 @@
 use super::*;
 use crate::engine::ClosureValue;
 use crate::engine::boundary::{
-    BoxedBuiltin, Builtin, BuiltinKey, Constant, Home, Homes, TYPED_ARRAY_CHAIN, TemplateKind,
+    BoxedBuiltin, Builtin, BuiltinKey, Constant, Home, Homes, TemplateKind,
 };
 use crate::engine::solve::{CallTarget, Runtime, ValueCoercion};
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, Ty, func_tag};
@@ -271,12 +271,7 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     fn install_builtins(&mut self, ctx: &mut Context, registry: Value) -> Result<()> {
         let spec = self.shapes.specialization;
-        let [child, parent] = TYPED_ARRAY_CHAIN.map(|name| self.string(ctx, name));
-        let global = self.intrinsic(
-            ctx,
-            Intrinsic::JsonInstallPrototypes,
-            vec![registry, child, parent],
-        );
+        let global = self.intrinsic(ctx, Intrinsic::JsonInstallPrototypes, vec![registry]);
         let slot = self.named_global_slot(ctx, "globalThis".into(), global.get_type(ctx))?;
         self.store(ctx, slot, global);
         let mut installed = Homes::default();

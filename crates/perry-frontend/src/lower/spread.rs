@@ -45,26 +45,23 @@ impl<'s> FunctionBuilder<'s, '_> {
             let val = self.defined(ctx, val)?;
             return Ok(self.string_characters(ctx, val));
         }
-        let convert = perry_mir::typed::<ArrayType>(ctx, val_ty).is_some_and(|a| {
-            element.is_some_and(|ty| ty.deref(ctx).is::<JsonType>() && a.deref(ctx).element() != ty)
-        });
-        if val_ty.deref(ctx).is::<JsonType>()
-            || val_ty.deref(ctx).is::<BytesType>()
-            || self.shapes.iterable_record(ctx, val_ty)
-            || convert
+        if let Some(array) = perry_mir::typed::<ArrayType>(ctx, val_ty)
+            && !element.is_some_and(|ty| {
+                ty.deref(ctx).is::<JsonType>() && array.deref(ctx).element() != ty
+            })
         {
-            let val = self.defined(ctx, val)?;
-            let input = self.iterable_input(ctx, val)?;
-            return self.collect_items(ctx, input, |b, ctx, item, _, _| {
-                Ok(ArrayOutput::Item(if let Some(ty) = element {
-                    b.fit(ctx, item, ty)?
-                } else {
-                    item
-                }))
-            });
+            let val = self.admit_holes(ctx, val, element)?;
+            return self.dense_spread(ctx, val);
         }
-        let val = self.admit_holes(ctx, val, element)?;
-        self.dense_spread(ctx, val)
+        let val = self.defined(ctx, val)?;
+        let input = self.iterable_input(ctx, val)?;
+        self.collect_items(ctx, input, |b, ctx, item, _, _| {
+            Ok(ArrayOutput::Item(if let Some(ty) = element {
+                b.fit(ctx, item, ty)?
+            } else {
+                item
+            }))
+        })
     }
 
     /// `value` as an array of `element`: an array whose element cannot widen to it is copied,
