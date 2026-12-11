@@ -488,11 +488,8 @@ impl<'a> Graph<'a, '_> {
             Some(self.require(PathBuf::from(WEB_GLOBALS.0))?)
         };
         let mut evaluated: Vec<PathBuf> = globals_path.iter().cloned().collect();
-        let mut embedded = Vec::new();
-        for (specifier, id) in globals.namespaces {
-            let path = self.require(PathBuf::from(specifier))?;
-            evaluated.push(path.clone());
-            embedded.push((id, path));
+        for &specifier in globals.namespaces.keys() {
+            evaluated.push(self.require(PathBuf::from(specifier))?);
         }
         let mut dependencies = HashMap::new();
         for item in &module.body {
@@ -523,9 +520,10 @@ impl<'a> Graph<'a, '_> {
             index,
             entry,
             &self.locations,
-            embedded
+            globals
+                .namespaces
                 .into_iter()
-                .map(|(id, path)| (id, &self.loaded[&path]))
+                .map(|(specifier, id)| (id, &self.loaded[Path::new(specifier)]))
                 .collect(),
             |source| &self.loaded[&dependencies[&source.value]],
         )?;
