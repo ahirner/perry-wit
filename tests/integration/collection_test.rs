@@ -493,6 +493,18 @@ function mixedTupleSize(flag:boolean) {
  xs.push(2);
  return xs.length;
 }
+function nullableTupleSize(ok:boolean) {
+ const xs=ok ? ['ok',1] : ['missing',undefined];
+ xs.push('done');
+ return xs.length;
+}
+function makeEmptyPair():[string,number[]] { return ['a',[]]; }
+function tupleElemLen<T>(row:[string,T[]]) { return row[1].slice().map(x=>x).length; }
+class ArrayBox {
+ xs;
+ constructor(xs) { this.xs=xs; }
+ first() { return this.xs[0]; }
+}
 function deferredArrayOrUndef(flag:boolean) {
  let y;
  if(flag)y=[1,2];
@@ -527,6 +539,10 @@ export function tupleJoinAliases() {
    {name:'b',apply:function*(){yield 2;}},
  ];
  if(specs.length!==2 || specs[1].name!=='b')return 13;
+ const boxes=[new ArrayBox([1]),new ArrayBox([2])];
+ if(boxes.map(b=>b.first()).join(',')!=='1,2')return 14;
+ if(tupleElemLen(makeEmptyPair())!==0)return 15;
+ if(nullableTupleSize(true)!==3 || nullableTupleSize(false)!==3)return 16;
  return 0;
 }
 "#,

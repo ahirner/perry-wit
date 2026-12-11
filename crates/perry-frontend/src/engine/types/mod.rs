@@ -531,13 +531,7 @@ impl TypeTable {
             }
             self.object(&props, None)
         } else if let (TyKind::Tuple(left), TyKind::Tuple(right)) = (self.kind(a), self.kind(b))
-            && self.ty_slice(left).len() == self.ty_slice(right).len()
-            && (self.ty_slice(left).len() != 2
-                || (0..2).all(|index| {
-                    let l = self.widened(self.ty_slice(left)[index]);
-                    let r = self.widened(self.ty_slice(right)[index]);
-                    self.same_shape(l, r, true)
-                }))
+            && self.joinable_tuples(left, right)
         {
             let len = self.ty_slice(left).len();
             let mut joined = Vec::with_capacity(len);
@@ -571,6 +565,37 @@ impl TypeTable {
             TyKind::Tuple(span) => Some(self.union_span(span)),
             _ => None,
         }
+    }
+
+    fn contains_array_storage(&self, ty: Ty) -> bool {
+        self.array_storage_loc(ty).is_some()
+            || self.any_child(ty, &mut |child| self.contains_array_storage(child))
+    }
+
+    /// Two distinct tuples join slot-by-slot when they come from explicit non-binary tuple types
+    /// or when a 2-tuple carries array storage across compatible non-nullish-mismatched slots.
+    /// Plain 2-element literals outside a tuple context fall through to `listed` so array
+    /// mutation (`push`) stays valid.
+    fn joinable_tuples(&self, left: TypeListId, right: TypeListId) -> bool {
+        let left = self.ty_slice(left);
+        let right = self.ty_slice(right);
+        if left.len() != right.len() {
+            return false;
+        }
+        if left.len() != 2 {
+            return true;
+        }
+        let mut shares_storage = false;
+        for (&l, &r) in left.iter().zip(right) {
+            let (wl, wr) = (self.widened(l), self.widened(r));
+            if self.is_nullish_only(wl) != self.is_nullish_only(wr)
+                || !self.same_shape(wl, wr, true)
+            {
+                return false;
+            }
+            shares_storage |= self.contains_array_storage(l) || self.contains_array_storage(r);
+        }
+        shares_storage
     }
 
     /// Rejection and catch summaries share storage. A record field can also widen to a
@@ -633,16 +658,11 @@ impl TypeTable {
                 return l != r && self.same_shape(l, r, false);
             }
             (TyKind::Tuple(l), TyKind::Tuple(r)) => {
-                let left = self.ty_slice(l);
-                let right = self.ty_slice(r);
-                return left.len() == right.len()
-                    && (left.len() != 2
-                        || left.iter().zip(right).all(|(&l, &r)| {
-                            self.same_shape(self.widened(l), self.widened(r), widen_fields)
-                        }));
+                return self.joinable_tuples(l, r);
             }
-            (TyKind::Cell { kind: l, .. }, TyKind::Cell { kind: r, .. })
-                if widen_fields && l.is_array() && r.is_array() =>
+            _ if widen_fields
+                && self.array_storage_loc(a).is_some()
+                && self.array_storage_loc(b).is_some() =>
             {
                 return true;
             }

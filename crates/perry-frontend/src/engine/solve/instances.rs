@@ -1095,15 +1095,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     continue;
                 }
                 let pat = self.index.locals.rows[self.index.param_local(param)?].declared;
-                let resolved_arg = match (
+                let is_bare_type_param = matches!(
                     self.types.kind(pat),
-                    self.types.kind(arg_ty),
-                    cell_rejection,
-                ) {
-                    (TyKind::Array(_), TyKind::Cell { loc, kind }, _) if kind.is_array() => {
-                        self.types.array(read(loc).1)
-                    }
-                    (_, TyKind::Cell { loc, .. }, Some(rejected)) => {
+                    TyKind::Named(name) if self.index.type_slots.contains_key(&(owner, name))
+                );
+                let resolved_arg = match (self.types.kind(arg_ty), cell_rejection) {
+                    (TyKind::Cell { loc, .. }, Some(rejected)) => {
                         let value = read(loc).1;
                         let reason = read(rejected).1;
                         self.types.promise_rejecting(
@@ -1111,10 +1108,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                             reason,
                         )
                     }
-                    _ => self.types.rewrite(arg_ty, &mut |types, leaf| {
-                        let loc = types.tracked_array(leaf)?;
-                        Some(types.array(read(loc).1))
-                    }),
+                    (TyKind::Cell { kind, .. }, None) if kind.is_array() && is_bare_type_param => {
+                        arg_ty
+                    }
+                    _ => self.resolve_unify_arg(arg_ty, reader, &mut Vec::new()),
                 };
                 self.types.unify(
                     pat,
@@ -1125,6 +1122,32 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         Ok(())
+    }
+
+    fn resolve_unify_arg(
+        &mut self,
+        ty: Ty,
+        reader: Option<InstanceId>,
+        visiting: &mut Vec<LocId>,
+    ) -> Ty {
+        use crate::engine::types::TypeContext;
+        if let Some(loc) = self.types.array_storage_loc(ty) {
+            let (root, value) = self.facts.resolve(loc);
+            if let Some(reader) = reader {
+                self.subscriptions.read(reader, Fact::Storage(root));
+            }
+            if visiting.contains(&root) {
+                return ty;
+            }
+            visiting.push(root);
+            let elem = self.resolve_unify_arg(value, reader, visiting);
+            visiting.pop();
+            return self.types.array(elem);
+        }
+        let Ok(rebuilt) = self.try_map_children(ty, |solver, child| {
+            Ok::<_, std::convert::Infallible>(solver.resolve_unify_arg(child, reader, visiting))
+        });
+        rebuilt
     }
 
     fn budget_error(

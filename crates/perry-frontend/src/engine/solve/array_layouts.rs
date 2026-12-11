@@ -221,19 +221,12 @@ impl Solver<'_, '_> {
     }
 
     /// Class instances keep their identity as later writes refine their fields' array storage,
-    /// sharing only literal array storage keyed by its initial seed.
+    /// sharing only literal and tracked array storage keyed by its initial seed.
     pub(super) fn class_argument_key(&mut self, inputs: Ty) -> ArgumentKey {
         let mut locations = Vec::new();
         let mut parameters = HashMap::new();
-        let key = self.types.rewrite(inputs, &mut |types, ty| {
-            let loc = types.array_location(ty)?;
-            let &(_, seed) = self.arrays.literals.get(&ty)?;
-            Some(*parameters.entry(loc).or_insert_with(|| {
-                let parameter = types.array_parameter(ty, seed, locations.len(), false);
-                locations.push(loc);
-                parameter
-            }))
-        });
+        let mut visiting = Vec::new();
+        let key = self.normalize_class_key(inputs, &mut locations, &mut parameters, &mut visiting);
         if !locations.is_empty() {
             self.arrays
                 .arguments
@@ -241,6 +234,48 @@ impl Solver<'_, '_> {
                 .or_insert_with(|| locations.into_boxed_slice());
         }
         ArgumentKey(key)
+    }
+
+    fn normalize_class_key(
+        &mut self,
+        ty: Ty,
+        locations: &mut Vec<LocId>,
+        parameters: &mut HashMap<LocId, Ty>,
+        visiting: &mut Vec<LocId>,
+    ) -> Ty {
+        if let Some(loc) = self.types.array_location(ty)
+            && let Some(seed) = self
+                .arrays
+                .literals
+                .get(&ty)
+                .map(|&(_, seed)| seed)
+                .or_else(|| match self.types.kind(ty) {
+                    TyKind::Array(seed) if self.types.tracked_array(ty).is_some() => Some(seed),
+                    _ => None,
+                })
+        {
+            if let Some(&existing) = parameters.get(&loc) {
+                return existing;
+            }
+            if visiting.contains(&loc) {
+                return ty;
+            }
+            visiting.push(loc);
+            let key_seed = self.normalize_class_key(seed, locations, parameters, visiting);
+            visiting.pop();
+            let parameter = self
+                .types
+                .array_parameter(ty, key_seed, locations.len(), false);
+            locations.push(loc);
+            parameters.insert(loc, parameter);
+            return parameter;
+        }
+        let Ok(rebuilt) = self.try_map_children(ty, |solver, child| {
+            Ok::<_, std::convert::Infallible>(
+                solver.normalize_class_key(child, locations, parameters, visiting),
+            )
+        });
+        rebuilt
     }
 
     /// Normalize any caller array cells captured in inferred type arguments using the same
