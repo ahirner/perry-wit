@@ -23,6 +23,21 @@ async function* forward() {
 const forwarded = forward();
 console.log("missing throw", (await forwarded.next()).value, (await forwarded.throw(1)).value);
 
+async function promisedValue(reject: boolean) {
+  if (reject) throw "rejected";
+  return 7;
+}
+async function* promisedValues(reject: boolean) {
+  yield* {
+    [Symbol.asyncIterator]() { return this; },
+    async next() { return { done: false, value: promisedValue(reject) }; },
+  };
+}
+for (const reject of [false, true]) {
+  const step: any = await promisedValues(reject).next();
+  console.log("delegated promise", step.value instanceof Promise, await step.value.catch((reason: string) => reason));
+}
+
 function* values() {
   try { yield Promise.resolve(7); yield Promise.reject("rejected"); }
   finally { console.log("sync closed"); }

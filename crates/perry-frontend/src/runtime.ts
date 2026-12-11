@@ -304,7 +304,7 @@ export function asyncGenerator(step: any): any {
         if (delegate !== undefined) {
           try {
             const result = await protocolStep(delegate, op, value, true);
-            if (!result.done) return { done: false, value: await assimilateThenable(result.value) };
+            if (!result.done) return { done: false, value: result.value };
             value = result.value;
             if (op === 2) op = 0;
           } catch (error) { op = 2; value = error; }
