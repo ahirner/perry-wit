@@ -91,7 +91,7 @@ pub(in crate::json) fn object_to_string(value: Json, check_proto: bool) -> *mut 
         let sym = TO_STRING_TAG.load(Relaxed);
         if !sym.is_null() {
             has_tag_registry = true;
-            let name = Name::from(Key::Symbol(unsafe { word(sym, 8) }));
+            let name = unsafe { Name::of(sym) };
             let mut found = None;
             for holder in ancestors(value) {
                 let storage = property_storage(holder, false);
@@ -476,7 +476,7 @@ pub(in crate::json) fn inherited_element(array: Json, index: u32) -> Json {
         return null_mut();
     }
     let mut digits = [0; 66];
-    let name = Name::from(Key::String(index_digits(index, &mut digits)));
+    let name = Name::from_bytes(index_digits(index, &mut digits));
     for holder in ancestors(prototype(array)) {
         if view::typed_array_length(holder).is_some() {
             return view::own_element(holder, index).unwrap_or(null_mut());

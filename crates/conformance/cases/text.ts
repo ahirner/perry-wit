@@ -120,6 +120,13 @@ const lowUnit = String.fromCharCode(0xde00);
 console.log("surrogates", "x" + highUnit + lowUnit, highUnit.charCodeAt(0),
   JSON.stringify(("x" + lowUnit + "y").slice(1, 2)), highUnit === "\ufffd");
 
+const unitKeys = JSON.parse("{}");
+unitKeys[highUnit] = 1;
+unitKeys["\ufffd"] = 2;
+unitKeys[lowUnit] = 3;
+console.log("surrogate-keys", unitKeys[String.fromCharCode(0xd83d)], unitKeys["\ufffd"],
+  unitKeys[("x" + lowUnit).slice(1)], JSON.stringify(unitKeys));
+
 // Unicode casing across final-sigma contexts and every ASCII neighbour.
 const casing = ["", "AbC", "Straße", "ﬀﬁﬂ", "İIıi", "ΣΑΣ", "AΣ", "AΣ́", "AΣ́A", "aͅΣ", "𐐀𐐨🙂", "\0aΣ\0", "漢É雪"];
 for (let byte = 0; byte < 128; byte++) {

@@ -50,7 +50,7 @@ pub(super) fn declared_field(value: Json, key: Json) -> Option<u32> {
         if tag(value) != VIEW || word(pointer(value, 12), 0) != d::RECORD {
             return None;
         }
-        let Key::String(bytes) = properties::Name::of(key).key() else {
+        let Some(bytes) = properties::Name::of(key).bytes() else {
             return None;
         };
         let schema = pointer(value, 12);
@@ -340,7 +340,7 @@ pub(super) fn array_length(value: Json) -> Option<u32> {
 #[inline(always)]
 fn to_length_with(value: Json, inherited: bool) -> u64 {
     indexed_length(value).map(u64::from).unwrap_or_else(|| {
-        let name = Key::String(b"length").into();
+        let name = Name::from_bytes(b"length");
         let length = if inherited {
             properties::read(value, name, false)
         } else {
@@ -373,7 +373,7 @@ pub(super) fn native_schema(value: Json, kinds: &[u32]) -> Option<*mut u8> {
 #[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_array_push(array: *mut u8, args: &array::Header) -> f64 {
-    if !checked(array, Access::Read(Key::String(b"push").into())) {
+    if !checked(array, Access::Read(Name::from_bytes(b"push"))) {
         return 0.0;
     }
     // Without items, push only sets the length, which only freezing fixes.
@@ -422,7 +422,7 @@ pub(crate) unsafe extern "C" fn std_json_array_push(array: *mut u8, args: &array
 
 #[inline(always)]
 fn json_array_join(array: *mut u8, separator: *mut u8, inherited: bool) -> *mut u8 {
-    if !checked(array, Access::Read(Key::String(b"join").into())) {
+    if !checked(array, Access::Read(Name::from_bytes(b"join"))) {
         return null_mut();
     }
     let separator = if separator.is_null() {

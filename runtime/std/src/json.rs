@@ -5,7 +5,7 @@
 mod properties;
 use perry_rt_sys::json::{keys, member, object};
 use perry_rt_sys::messages::{self, Message};
-use properties::{Entry, Key, data};
+use properties::{Entry, Name, data};
 mod order;
 pub(crate) mod reflection;
 mod symbols;
@@ -30,7 +30,7 @@ pub(crate) type Json = *mut u8;
 /// The property `key` of `value` as [[Get]] reads it, without calling a getter, which the
 /// runtime cannot: `None` after raising for one.
 pub(crate) fn read_data(value: Json, key: &[u8]) -> Option<Json> {
-    let read = properties::read(value, Key::String(key).into(), true);
+    let read = properties::read(value, Name::from_bytes(key), true);
     if tag(read) == MEMBER {
         perry_rt_sys::raise(TYPE_ERROR, messages::text(Message::ErrorGetter));
         return None;
@@ -40,7 +40,7 @@ pub(crate) fn read_data(value: Json, key: &[u8]) -> Option<Json> {
 
 /// Whether `value` has the property `key`, as the `in` operator tests it.
 pub(crate) fn has_property(value: Json, key: &[u8]) -> bool {
-    properties::lookup(value, Key::String(key).into()).is_some()
+    properties::lookup(value, Name::from_bytes(key)).is_some()
 }
 
 /// The getter and setter of `stack` that all errors share, as an array a module cell retains.
@@ -235,10 +235,12 @@ fn settable(value: Json, name: properties::Name) -> bool {
 
 /// The text of the key `name` names in a message: a string, or a symbol's descriptive string.
 fn key_text(name: properties::Name) -> crate::runtime::Buffer {
-    match name.key() {
-        Key::String(bytes) => crate::runtime::Buffer::join([bytes], b""),
-        Key::Unpaired(_) => crate::runtime::Buffer::join([string_bytes(name.node())], b""),
-        Key::Symbol(_) => reflection::symbol_descriptive(name.node()),
+    if let Some(bytes) = name.bytes() {
+        crate::runtime::Buffer::join([bytes], b"")
+    } else if tag(name.node()) == SYMBOL {
+        reflection::symbol_descriptive(name.node())
+    } else {
+        crate::runtime::Buffer::join([string_bytes(name.node())], b"")
     }
 }
 
@@ -329,7 +331,7 @@ fn members(object: Json) -> impl Iterator<Item = (object::Member, Entry)> {
 
 /// The own member named `name` of a property object.
 fn member_entry(object: *mut u8, name: &[u8]) -> Option<Entry> {
-    properties::own(object, Key::String(name).into()).map(|member| Entry::member(object, member))
+    properties::own(object, Name::from_bytes(name)).map(|member| Entry::member(object, member))
 }
 
 fn object_member(object: *mut u8, name: &[u8]) -> *mut u8 {
@@ -347,7 +349,7 @@ pub(crate) unsafe extern "C" fn std_json_field(value: *mut u8, name: *mut u8) ->
     let entry = if tag(value) == OBJECT {
         member_entry(value, name)
     } else {
-        properties::own_entry(value, Key::String(name).into())
+        properties::own_entry(value, Name::from_bytes(name))
     };
     entry.map_or(core::ptr::null_mut(), |entry| {
         properties::materialized(entry.data())
@@ -368,7 +370,7 @@ fn member_value(value: *mut u8) -> *mut u8 {
 pub(super) fn json_index(value: *mut u8, index: f64, inherited: bool) -> *mut u8 {
     if tag(value) != ARRAY {
         let mut text = [0; 40];
-        let name = Key::String(crate::runtime::number_format(index, &mut text)).into();
+        let name = Name::from_bytes(crate::runtime::number_format(index, &mut text));
         return if inherited {
             properties::read(value, name, false)
         } else {

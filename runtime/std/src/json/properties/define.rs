@@ -61,7 +61,7 @@ impl Descriptor {
         }
         let mut getter = false;
         let mut field = |name| {
-            let entry = lookup(desc, Key::String(name).into());
+            let entry = lookup(desc, Name::from_bytes(name));
             getter |= entry.is_some_and(|entry| entry.attributes & ACCESSOR != 0);
             entry.map(Entry::value)
         };
@@ -268,13 +268,13 @@ fn define(object: Json, key: Json, desc: &Descriptor, throw: bool) -> bool {
     let property = unsafe { std_json_property_key(key) };
     let name = unsafe { Name::of(property) };
     if let Some(array) = ArrayValue::of(object)
-        && let Key::String(text) = name.key()
+        && let Some(text) = name.bytes()
         && let Some(element) = array_key(text)
     {
         return define_array(array, text, element, desc, throw);
     }
     if let Some(elements) = view::TypedElements::of(object)
-        && let Key::String(text) = name.key()
+        && let Some(text) = name.bytes()
         && let element @ (ElementKey::Element(_) | ElementKey::Invalid) =
             element_key(name, elements.len())
     {
