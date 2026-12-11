@@ -450,11 +450,16 @@
           touch "$out"
         '';
 
+        benchJqTs = import ./tests/upstream/jq-ts/bench {
+          inherit pkgs wasmtimeCli wasiP3Wit nodejs;
+        };
+
       in {
         packages = {
           default = perryWitBin;
           perry-wit = perryWitBin;
           perry-wit-release = perryWitRelease;
+          bench-jq-ts = benchJqTs;
           perry-wit-wasm = perryWitWasm;
           inherit site;
           npm-package = npmPackage;
@@ -502,9 +507,9 @@
         apps.bench-jq-ts = {
           type = "app";
           meta.description = "Compare native jq and jq-ts on the upstream compatibility corpus";
-          program = "${import ./tests/upstream/jq-ts/bench {
-            inherit pkgs perryWitBin wasmtimeCli wasiP3Wit nodejs;
-          }}/bin/bench-jq-ts";
+          program = "${pkgs.writeShellScript "bench-jq-ts" ''
+            exec ${benchJqTs}/bin/bench-jq-ts ${perryWitRelease}/bin/perry-wit
+          ''}";
         };
 
         apps.bench-perry = {

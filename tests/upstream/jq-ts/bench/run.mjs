@@ -5,14 +5,14 @@ import { join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { readWave, waveString } from "../wave.mjs"
 
-const [drivers, source, revision] = process.argv.slice(2)
-const fixtures = JSON.parse(readFileSync(join(source, "test/fixtures/jq-compat.json"), "utf8"))
+const [drivers, revision, compiler] = process.argv.slice(2)
+const fixtures = JSON.parse(readFileSync(join(drivers, "jq-ts/test/fixtures/jq-compat.json"), "utf8"))
 const corpus = JSON.stringify(fixtures.map(({expr, input}) => ({expr, input})))
 const samples = 7
 const flags = ["-C", "cache=n", "-S", "p3=y"]
-const wasm = join(drivers, "bench.wasm")
 const output = "artifacts/bench-jq-ts"
 const work = mkdtempSync(join(tmpdir(), "bench-jq-ts-"))
+const wasm = join(work, "bench.wasm")
 const precompiled = join(work, "bench.cwasm")
 const options = {encoding: "utf8", timeout: 120_000, env: {...process.env, TZ: "UTC", LC_ALL: "C"}}
 const engines = ["Native jq", "jq-ts / Node", "jq-ts / Wasmtime"]
@@ -85,10 +85,14 @@ const report = {
   expected_errors: fixtures.filter(f => f.expectError).length, node: process.version,
   jq: execFileSync("jq", ["--version"], options).trim(),
   wasmtime: execFileSync("wasmtime", ["--version"], options).trim(),
-  component_bytes: statSync(wasm).size, results: [],
+  results: [],
 }
 mkdirSync(output, {recursive: true})
 try {
+  execFileSync(compiler, [join(drivers, "bench.ts"), "--wit", join(drivers, "wit"), "-o", wasm], {
+    cwd: work, stdio: "inherit",
+  })
+  report.component_bytes = statSync(wasm).size
   execFileSync("wasmtime", ["compile", ...flags, wasm, "-o", precompiled], options)
   report.precompiled_bytes = statSync(precompiled).size
   let reference
@@ -129,7 +133,7 @@ try {
     })
     lines.push(`| ${mode} | ${cells.join(" | ")} |`)
   }
-  lines.push("", `Wasm component: **${report.component_bytes} bytes**. Wasmtime precompiled image: **${report.precompiled_bytes ?? "unavailable"} bytes**.`, "",
+  lines.push("", `Wasm component: **${report.component_bytes ?? "unavailable"} bytes**. Wasmtime precompiled image: **${report.precompiled_bytes ?? "unavailable"} bytes**.`, "",
     "Warm measures in-process evaluation of prepared filters. Cold measures one fresh process from launch to exit, including per-fixture filter compilation and Wasmtime JIT compilation.", "")
   if (nativeDifferences.size) {
     lines.push(`Native jq rejected ${nativeDifferences.size} timezone-offset fixtures on macOS: ${[...nativeDifferences].join(", ")}. Both jq-ts engines are checked against the Linux reference streams for these inputs.`, "")
