@@ -51,7 +51,12 @@ pub(crate) fn iterated_element(
             (!elems.is_empty()).then(|| types.union(&elems))
         }
         TyKind::Literal(_) => Some(Ty::STRING),
-        TyKind::Named(id) if id.get(ctx) == "Uint8Array" => Some(Ty::NUMBER),
+        TyKind::Named(id)
+            if decls.unshadowed(id)
+                && matches!(id.get(ctx).as_str(), "Uint8Array" | "Int32Array") =>
+        {
+            Some(Ty::NUMBER)
+        }
         TyKind::Generic { base, args } => {
             let name = base.get(ctx);
             let arguments = types.ty_slice(args);
@@ -260,6 +265,8 @@ pub(crate) fn hir_intrinsic<'h>(
             => BufferNew(Length(args.first()));
         Expr::New { class_name, args, .. } if builtin && class_name == "SuppressedError"
             => SuppressedNew(Dynamic(args.first()), Dynamic(args.get(1)), ErrorMessage(args.get(2)));
+        Expr::TypedArrayNew { kind: perry_hir::ir::TYPED_ARRAY_KIND_INT32, arg }
+            => Int32ArrayNew(Length(arg.as_deref()));
         Expr::ArrayIsArray(v) => JsonIsArray(json(v));
         Expr::ObjectDefineProperty(o, k, d) => JsonDefineProperty(json(o), json(k), json(d));
         Expr::SymbolNew(v) => SymbolNew(Dynamic(v.as_deref()));
@@ -453,6 +460,11 @@ pub(crate) fn property_type(
         TyKind::Symbol if property == "description" => {
             Some(types.with_absences(Ty::STRING, Absence::Undefined))
         }
+        TyKind::Named(id)
+            if decls.unshadowed(id) && id.get(ctx) == "Int32Array" && property == "length" =>
+        {
+            Some(Ty::NUMBER)
+        }
         TyKind::String | TyKind::Literal(_) if property == "length" => Some(Ty::NUMBER),
         kind if property == "length"
             && (matches!(kind, TyKind::Array(_) | TyKind::Tuple(_))
@@ -575,7 +587,10 @@ pub(crate) fn index_type(
             Some(i) => Some(types.ty_slice(span).get(i).copied().unwrap_or(Ty::VOID)),
             None => Some(types.union_span(span)),
         },
-        TyKind::Named(id) if id.get(ctx) == "Uint8Array" => {
+        TyKind::Named(id)
+            if decls.unshadowed(id)
+                && matches!(id.get(ctx).as_str(), "Uint8Array" | "Int32Array") =>
+        {
             Some(types.with_absences(Ty::NUMBER, Absence::Undefined))
         }
         TyKind::Named(id) => dict_value_ty(ctx, decls, types, stripped).or_else(|| {

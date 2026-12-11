@@ -21,6 +21,11 @@ for (const x of [0, 1, -0.5, 2.5, -2.5, 7, NaN]) {
   for (let i = 0; i < copy.length; i++) joined += `${copy[i]},`;
   console.log("bytes", joined, bytes[9] === undefined, sub.byteLength, copy.join("-"), `${copy}`, copy + "");
 }
+const words = new Int32Array(2);
+words[0] = 2147483648;
+words[1] = -4294967297;
+words[2] = 1;
+console.log("signed words", words.length, words[0], words[1], words[2], Object.keys(words).join(","));
 console.log("transcendentals", Math.exp(0), Math.log1p(0), Math.cbrt(-8),
   Math.atan2(-0, -1), Math.pow(2, -3), Math.pow(-1, Infinity));
 function applyPair(f: (x: number, y: number) => number) { return f(3, 4); }

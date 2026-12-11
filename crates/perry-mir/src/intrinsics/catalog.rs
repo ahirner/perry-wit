@@ -335,6 +335,10 @@ macro_rules! intrinsic_catalog {
                 StdBytesSetFrom = "std_bytes_set_from" [BytesSetFrom = "bytes_set_from" (Bytes, Bytes, Number) -> (), Throws, Conservative;];
                 StdBytesSlice = "std_bytes_slice" [BytesSlice = "bytes_slice" (Bytes, Number, Number) -> (Bytes), Throws, Conservative;];
                 StdBytesSubarray = "std_bytes_subarray" [BytesSubarray = "bytes_subarray" (Bytes, Number, Number) -> (Bytes), Throws, Conservative;];
+                StdInt32ArrayNew = "std_int32_array_new" [Int32ArrayNew = "int32_array_new" (Number) -> (Int32Array), Throws, Conservative;];
+                StdInt32ArrayGet = "std_int32_array_get" [Int32ArrayGet = "int32_array_get" (Int32Array, Number) -> (OptNumber), Effectful, None;] -> F64Bits;
+                StdInt32ArraySet = "std_int32_array_set" [Int32ArraySet = "int32_array_set" (Int32Array, Number, Number) -> (), Effectful, None;];
+                StdInt32ArrayLength = "std_int32_array_length" [Int32ArrayLength = "int32_array_length" (Int32Array) -> (Number), Effectful, None => UnsignedCount;];
                 StdDataViewNew = "std_data_view_new" [DataViewNew = "data_view_new" (ByteBuffer, Number, OptNumber) -> (DataView), Throws, Conservative;];
                 StdDataViewOffset = "std_data_view_offset" [DataViewOffset = "data_view_offset" (DataView) -> (Number), Throws, None => UnsignedCount;];
                 StdDataViewLength = "std_data_view_length" [DataViewLength = "data_view_length" (DataView) -> (Number), Throws, None => UnsignedCount;];

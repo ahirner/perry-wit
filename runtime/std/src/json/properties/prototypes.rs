@@ -16,6 +16,7 @@ fn brand(value: Json) -> &'static [u8] {
         match word(value, 0) {
             VIEW => match word(pointer(value, 12), 0) {
                 descriptor::JSON_BYTES => b"Uint8Array",
+                descriptor::JSON_INT32_ARRAY => b"Int32Array",
                 descriptor::JSON_BUFFER => b"ArrayBuffer",
                 descriptor::JSON_DATA_VIEW => b"DataView",
                 descriptor::JSON_DATE => b"Date",
@@ -75,8 +76,8 @@ pub(crate) extern "C" fn std_json_install_to_string_tag(symbol: Json, typed_arra
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_bytes_to_string_tag(value: Json) -> Json {
-    if view::bytes_length(value).is_some() {
-        string_node(b"Uint8Array")
+    if view::typed_array_length(value).is_some() {
+        string_node(brand(value))
     } else {
         null_mut()
     }
@@ -103,7 +104,7 @@ pub(in crate::json) fn object_to_string(value: Json, check_proto: bool) -> *mut 
                         let getter = TYPED_ARRAY_TAG_GETTER.load(Relaxed);
                         if !getter.is_null()
                             && entry.value() == getter
-                            && view::bytes_length(value).is_some()
+                            && view::typed_array_length(value).is_some()
                         {
                             builtin_bytes_tag = true;
                         }
@@ -119,7 +120,7 @@ pub(in crate::json) fn object_to_string(value: Json, check_proto: bool) -> *mut 
         None
     };
     let tag_bytes = if builtin_bytes_tag {
-        b"Uint8Array".as_slice()
+        brand(value)
     } else if let Some(tag_val) = custom {
         string_bytes(tag_val)
     } else if value.is_null() || tag(value) == UNDEFINED {
@@ -471,13 +472,13 @@ fn seed_error_prototype(object: Json, name: Json, dom: bool) {
 /// [[Get]] reads it without calling a getter. Keys compare with the index's digits, so the walk
 /// parses no key.
 pub(in crate::json) fn inherited_element(array: Json, index: u32) -> Json {
-    if view::bytes_length(array).is_some() {
+    if view::typed_array_length(array).is_some() {
         return null_mut();
     }
     let mut digits = [0; 66];
     let name = Name::from(Key::String(index_digits(index, &mut digits)));
     for holder in ancestors(prototype(array)) {
-        if view::bytes_length(holder).is_some() {
+        if view::typed_array_length(holder).is_some() {
             return view::own_element(holder, index).unwrap_or(null_mut());
         }
         if tag(holder) == ARRAY || view::array_length(holder).is_some() {

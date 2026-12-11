@@ -14,7 +14,12 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let index = self.number_operand(ctx, index)?;
         let value = self.number_operand(ctx, value)?;
-        self.intrinsic_void(ctx, Intrinsic::BytesSet, vec![bytes, index, value]);
+        let set = if kind(ctx, bytes)? == Kind::Int32Array {
+            Intrinsic::Int32ArraySet
+        } else {
+            Intrinsic::BytesSet
+        };
+        self.intrinsic_void(ctx, set, vec![bytes, index, value]);
         Ok(value)
     }
 
@@ -102,7 +107,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             let value = self.dynamic_operand(ctx, value)?;
             return self.dynamic_property(ctx, array, key, Some(value));
         }
-        if array.get_type(ctx).deref(ctx).is::<BytesType>() {
+        if matches!(kind(ctx, array)?, Kind::Bytes | Kind::Int32Array) {
             return self.set_byte_index(ctx, array, index, value);
         }
         if let Some(record) = perry_mir::typed::<RecordType>(ctx, array.get_type(ctx))

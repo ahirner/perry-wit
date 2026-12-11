@@ -499,7 +499,7 @@ fn lookup_holder(mut value: Json, name: Name) -> Option<(Json, Entry)> {
             return Some((value, entry));
         }
         // A byte view's numeric keys name only its elements, so no prototype holds them.
-        if let Some(length) = view::bytes_length(value)
+        if let Some(length) = view::typed_array_length(value)
             && !matches!(element_key(name, length), ElementKey::Property)
         {
             return None;
@@ -612,15 +612,15 @@ pub(crate) extern "C" fn std_json_property_write(
         && let Some(element) = array_key(name)
     {
         write_array(array, element, value, Some(Message::AddProperty));
-    } else if let Some(length) = view::bytes_length(object)
-        && let element @ (ElementKey::Element(_) | ElementKey::Invalid) = element_key(name, length)
+    } else if let Some(elements) = view::TypedElements::of(object)
+        && let element @ (ElementKey::Element(_) | ElementKey::Invalid) =
+            element_key(name, elements.len())
     {
         // The value converts before the key is checked, so a BigInt throws at any key.
         if let Some(number) = to_number(value)
             && let ElementKey::Element(index) = element
         {
-            let bytes = unsafe { pointer(object, 8) };
-            crate::bytes::std_bytes_set(bytes, f64::from(index), number);
+            elements.set(index, number);
         }
     } else if let Some((target, prior)) = target(object, name, Some(Message::AddProperty), private)
     {
@@ -806,7 +806,7 @@ fn test_integrity(value: Json, frozen: bool) -> bool {
     if level == Integrity::Extensible {
         return false;
     }
-    let elements = view::bytes_length(value);
+    let elements = view::typed_array_length(value);
     if frozen && elements.is_some_and(|length| length > 0) {
         return false;
     }
@@ -937,7 +937,7 @@ fn delete(value: Json, key: Json, throw: bool) -> bool {
     if crate::weak::integrity(value) >= Integrity::Sealed {
         return own_entry(value, key).is_none() || undeletable();
     }
-    if let Some(length) = view::bytes_length(value)
+    if let Some(length) = view::typed_array_length(value)
         && let ElementKey::Element(_) = element_key(key, length)
     {
         return undeletable();

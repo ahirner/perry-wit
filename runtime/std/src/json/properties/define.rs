@@ -121,7 +121,7 @@ fn fixed(field: Option<Json>) -> bool {
 /// The integrity level that restricts the own property `name` of `value`: none for an element of
 /// a byte view, which stays writable and configurable at every level.
 pub(super) fn property_integrity(value: Json, name: Name) -> Integrity {
-    match view::bytes_length(value) {
+    match view::typed_array_length(value) {
         Some(length) if !matches!(element_key(name, length), ElementKey::Property) => {
             Integrity::Extensible
         }
@@ -133,7 +133,7 @@ pub(super) fn property_integrity(value: Json, name: Name) -> Integrity {
 /// data property, whose value converts as an element write does. False when refused or after
 /// a raise.
 fn define_element(
-    object: Json,
+    elements: view::TypedElements,
     name: &[u8],
     element: ElementKey,
     desc: &Descriptor,
@@ -154,8 +154,7 @@ fn define_element(
         let Some(number) = to_number(value) else {
             return false;
         };
-        let bytes = unsafe { pointer(object, 8) };
-        crate::bytes::std_bytes_set(bytes, f64::from(index), number);
+        elements.set(index, number);
     }
     true
 }
@@ -274,11 +273,12 @@ fn define(object: Json, key: Json, desc: &Descriptor, throw: bool) -> bool {
     {
         return define_array(array, text, element, desc, throw);
     }
-    if let Some(length) = view::bytes_length(object)
+    if let Some(elements) = view::TypedElements::of(object)
         && let Key::String(text) = name.key()
-        && let element @ (ElementKey::Element(_) | ElementKey::Invalid) = element_key(name, length)
+        && let element @ (ElementKey::Element(_) | ElementKey::Invalid) =
+            element_key(name, elements.len())
     {
-        return define_element(object, text, element, desc, throw);
+        return define_element(elements, text, element, desc, throw);
     }
     if let Some(current) = own_entry(object, name) {
         let attributes = reported_attributes(object, name, current);

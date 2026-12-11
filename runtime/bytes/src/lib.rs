@@ -237,7 +237,7 @@ pub(crate) extern "C" fn std_data_view_set_u32(
     little: u32,
     message: *mut u8,
 ) {
-    let word = (libm::trunc(value) % 4_294_967_296.0) as i64 as u32;
+    let word = to_uint32(value);
     write_bytes(view, offset, little, message, word.to_be_bytes())
 }
 
@@ -252,14 +252,12 @@ pub(crate) extern "C" fn std_data_view_set_f64(
     write_bytes(view, offset, little, message, value.to_be_bytes())
 }
 
-/// ECMAScript `ToUint8`.
+fn to_uint32(value: f64) -> u32 {
+    (libm::trunc(value) % 4_294_967_296.0) as i64 as u32
+}
+
 fn to_uint8(value: f64) -> u8 {
-    if !value.is_finite() {
-        return 0;
-    }
-    let truncated = libm::trunc(value);
-    let modulo = truncated - 256.0 * libm::floor(truncated / 256.0);
-    modulo as u8
+    to_uint32(value) as u8
 }
 
 /// A canonical numeric index in `0..len`, if `index` is one.
@@ -274,12 +272,42 @@ fn index(index: f64, len: usize) -> Option<usize> {
 /// `new Uint8Array(length)`.
 #[unsafe(no_mangle)]
 pub extern "C" fn std_bytes_new(length: f64) -> *mut u8 {
+    allocate_elements(length, 1)
+}
+
+fn allocate_elements(length: f64, width: u32) -> *mut u8 {
     let length = integer(length);
-    if !(0..=MAX as i64).contains(&length) {
+    if !(0..=(MAX / u64::from(width)) as i64).contains(&length) {
         perry_rt_sys::raise_static!(RANGE_ERROR, "Invalid typed array length");
         return zeroed(0);
     }
-    zeroed(length as u32)
+    zeroed(length as u32 * width)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn std_int32_array_new(length: f64) -> *mut u8 {
+    allocate_elements(length, 4)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn std_int32_array_length(view: *mut u8) -> f64 {
+    (slice(view).len() / 4) as f64
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn std_int32_array_get(view: *mut u8, position: f64) -> u64 {
+    let (words, _) = slice(view).as_chunks::<4>();
+    index(position, words.len()).map_or(runtime::UNDEFINED_BITS, |i| {
+        f64::from(i32::from_le_bytes(words[i])).to_bits()
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn std_int32_array_set(view: *mut u8, position: f64, value: f64) {
+    let (words, _) = slice(view).as_chunks_mut::<4>();
+    if let Some(i) = index(position, words.len()) {
+        words[i] = to_uint32(value).to_le_bytes();
+    }
 }
 
 /// `new Uint8Array(numbers)`.

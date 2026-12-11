@@ -209,13 +209,21 @@ pub(crate) extern "C" fn std_json_date(value: Json) -> *mut u8 {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_is_view(value: Json) -> bool {
-    view::native_schema(value, &[descriptor::JSON_BYTES, descriptor::JSON_DATA_VIEW]).is_some()
+    view::native_schema(
+        value,
+        &[
+            descriptor::JSON_BYTES,
+            descriptor::JSON_INT32_ARRAY,
+            descriptor::JSON_DATA_VIEW,
+        ],
+    )
+    .is_some()
 }
 
 /// `util.types.isUint8Array`: the brand of a byte view, whatever its prototype.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_is_bytes(value: Json) -> bool {
-    view::bytes_length(value).is_some()
+    view::native_schema(value, &[descriptor::JSON_BYTES]).is_some()
 }
 
 /// `new Error(message, options)` and the other native error constructors, by `class` name.
@@ -957,6 +965,7 @@ pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
             | descriptor::JSON_VARIANT
             | descriptor::JSON_MAP..=descriptor::JSON_COLLECTION_ENTRIES
             | descriptor::JSON_WEAK_COLLECTION
+            | descriptor::JSON_INT32_ARRAY
             | descriptor::JSON_DATE => {
                 let value = scalar_node(VIEW, bits as u32);
                 set_word(value, 12, address(desc));

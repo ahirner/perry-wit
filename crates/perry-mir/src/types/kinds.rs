@@ -95,6 +95,8 @@ value_types! {
         /// with `subarray` share the underlying byte buffer.
         Bytes "Uint8Array" => BytesType("perry.bytes", ["Uint8Array"]) => JSON_BYTES;
 
+        Int32Array "Int32Array" => Int32ArrayType("perry.int32_array", ["Int32Array"]) => JSON_INT32_ARRAY;
+
         Url "URL" => UrlType("perry.url", ["URL"]);
 
         SearchParams "URLSearchParams" => SearchParamsType("perry.search_params", ["URLSearchParams"]);

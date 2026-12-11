@@ -15,7 +15,7 @@ mod writer;
 use perry_rt_sys::{number::Number, static_text};
 pub(crate) use properties::{ErrorField, error_field};
 pub(crate) use reflection::std_json_display;
-pub(crate) use view::bytes_length;
+pub(crate) use view::typed_array_length;
 
 use crate::runtime::{TYPE_ERROR, from_static, raise, scalars_length};
 
@@ -528,7 +528,7 @@ fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
                     out.push(index_text(i));
                 }
             }
-            if !enumerable && view::bytes_length(value).is_none() {
+            if !enumerable && view::typed_array_length(value).is_none() {
                 out.push(keys::LENGTH.node());
             }
         }
