@@ -121,7 +121,8 @@ const dynamicUnits: any = [highUnit, lowUnit];
 console.log("paired-units", "x" + highUnit + lowUnit, highUnit + (lowUnit + "y"),
   String.fromCodePoint(0xd83d, 0xde00), String.fromCodePoint(0xd83d) + lowUnit,
   [highUnit, "", lowUnit].join(""), dynamicUnits.join(""), [highUnit, ""].join(lowUnit),
-  [highUnit].join("") + lowUnit);
+  [highUnit].join("") + lowUnit, [[highUnit], [lowUnit]].join(""),
+  lowUnit.padStart(2, highUnit), highUnit.padEnd(2, lowUnit + "x"));
 
 // Unicode casing across final-sigma contexts and every ASCII neighbour.
 const casing = ["", "AbC", "Straße", "ﬀﬁﬂ", "İIıi", "ΣΑΣ", "AΣ", "AΣ́", "AΣ́A", "aͅΣ", "𐐀𐐨🙂", "\0aΣ\0", "漢É雪"];

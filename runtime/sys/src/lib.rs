@@ -667,16 +667,29 @@ pub struct StringBuffer {
 }
 
 impl StringBuffer {
+    pub fn with_capacity(capacity: usize) -> Self {
+        let mut result = Self::default();
+        result.bytes.reserve(capacity);
+        result
+    }
+
     /// # Safety
     /// `string` must point to a live runtime string for the duration of this call.
-    #[inline(never)]
-    #[cfg_attr(target_arch = "wasm32", unsafe(export_name = "string_buffer_append"))]
     pub unsafe fn append(&mut self, string: *mut u8) {
         let header = unsafe { &*string.cast::<layout::string::Header>() };
-        let mut part = unsafe { bytes(string) };
-        if part.is_empty() {
+        unsafe { self.append_prefix(string, header.len) };
+    }
+
+    /// # Safety
+    /// `string` must be live and `len` a byte boundary within its UTF-8 payload.
+    #[inline(never)]
+    #[cfg_attr(target_arch = "wasm32", unsafe(export_name = "string_buffer_append"))]
+    pub unsafe fn append_prefix(&mut self, string: *mut u8, len: u32) {
+        let header = unsafe { &*string.cast::<layout::string::Header>() };
+        if len == 0 {
             return;
         }
+        let mut part = unsafe { core::slice::from_raw_parts(header.data, len as usize) };
         if self.bytes.is_empty() {
             self.leading_low = header.leading_low;
         } else if let Some(scalar) =
@@ -689,15 +702,20 @@ impl StringBuffer {
                 .extend_from_slice(scalar.encode_utf8(&mut [0; 4]).as_bytes());
         }
         self.bytes.extend_from_slice(part);
-        self.trailing_high = header.trailing_high;
+        self.trailing_high = if len == header.len {
+            header.trailing_high
+        } else {
+            0
+        };
     }
 
     // The linker selects this body when no instruction can produce surrogate edges.
     #[cfg(target_arch = "wasm32")]
     #[unsafe(export_name = "string_buffer_append_utf8")]
-    unsafe fn append_utf8(&mut self, string: *mut u8) {
-        let part = unsafe { bytes(string) };
-        if !part.is_empty() {
+    unsafe fn append_utf8(&mut self, string: *mut u8, len: u32) {
+        if len != 0 {
+            let header = unsafe { &*string.cast::<layout::string::Header>() };
+            let part = unsafe { core::slice::from_raw_parts(header.data, len as usize) };
             self.bytes.extend_from_slice(part);
         }
     }

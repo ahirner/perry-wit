@@ -367,27 +367,20 @@ fn pad_string(string: *mut u8, max_length: f64, fill: *mut u8, is_end: bool) -> 
         perry_rt_sys::raise_static!(crate::runtime::RANGE_ERROR, "Invalid string length");
         return from_static(perry_rt_sys::static_text!(""));
     }
-    let data = crate::runtime::alloc(total as u32);
+    let mut result = crate::runtime::StringBuffer::with_capacity(total as usize);
     unsafe {
-        let mut cursor = data;
         if is_end {
-            core::ptr::copy_nonoverlapping(view.text.as_ptr(), cursor, view.text.len());
-            cursor = cursor.add(view.text.len());
+            result.append(string);
         }
-        let fill_bytes = fill_view.text.len();
-        for _ in 0..full as usize {
-            core::ptr::copy_nonoverlapping(fill_view.text.as_ptr(), cursor, fill_bytes);
-            cursor = cursor.add(fill_bytes);
+        for _ in 0..full {
+            result.append(fill);
         }
-        if rem_bytes > 0 {
-            core::ptr::copy_nonoverlapping(fill_view.text.as_ptr(), cursor, rem_bytes);
-            cursor = cursor.add(rem_bytes);
-        }
+        result.append_prefix(fill, rem_bytes as u32);
         if !is_end {
-            core::ptr::copy_nonoverlapping(view.text.as_ptr(), cursor, view.text.len());
+            result.append(string);
         }
-        crate::runtime::adopt(data, total as u32)
     }
+    result.into_string()
 }
 
 string_wrappers! {

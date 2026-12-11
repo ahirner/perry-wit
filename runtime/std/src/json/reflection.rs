@@ -637,8 +637,15 @@ fn arithmetic(
     // `+` converts with the default hint, which for a Date is the string hint.
     let (left, right) = (primitive(left, concat), primitive(right, concat));
     if concat && [left, right].into_iter().any(|v| tag(v) == STRING) {
-        let parts = [left, right].map(|v| unsafe { crate::runtime::bytes(std_json_display(v)) });
-        return unsafe { crate::runtime::Buffer::join(parts, b"").into_string() };
+        let mut result = perry_rt_sys::StringBuffer::default();
+        for operand in [left, right] {
+            let text = std_json_display(operand);
+            if text.is_null() {
+                return text;
+            }
+            unsafe { result.append(text) };
+        }
+        return result.into_string();
     }
     match (bigint(left), bigint(right)) {
         (Some(a), Some(b)) => integer(a, b),
