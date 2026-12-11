@@ -406,7 +406,6 @@ fn signature_value(ctx: &Context, types: &mut TypeTable, value: pliron::r#type::
 
 pub(crate) fn leaf_expr_type(ctx: &Context, types: &mut TypeTable, expr: &Expr) -> Ty {
     match expr {
-        Expr::JsonParse(_) | Expr::JsonParseWithReviver(..) => Ty::DYNAMIC,
         Expr::SymbolNew(_) | Expr::SymbolFor(_) | Expr::WellKnownSymbol(_) => Ty::SYMBOL,
         Expr::ObjectGetOwnPropertySymbols(_) => types.array(Ty::SYMBOL),
         // Each evaluation of a class definition creates its class object, which a test for the

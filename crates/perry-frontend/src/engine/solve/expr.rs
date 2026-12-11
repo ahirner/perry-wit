@@ -715,10 +715,20 @@ impl<'h, 'a> Solver<'h, 'a> {
                 byte_offset,
                 ..
             } => self.eval_index_update(s, expr, object, index, *byte_offset),
-            Expr::JsonParseTyped { text, .. } => {
-                self.eval_expr(s, text)?;
-                let ty = self.index.expressions.annotation(expr)?;
-                Ok(if ty == Ty::OPEN { Ty::DYNAMIC } else { ty })
+            Expr::JsonParse(text)
+            | Expr::JsonParseTyped { text, .. }
+            | Expr::JsonParseWithReviver(text, _) => {
+                let input = self.eval_expr(s, text)?;
+                self.convert_to_primitive(s.inst, input)?;
+                if let Expr::JsonParseWithReviver(_, reviver) = expr {
+                    self.eval_expr(s, reviver)?;
+                }
+                if matches!(expr, Expr::JsonParseTyped { .. }) {
+                    let ty = self.index.expressions.annotation(expr)?;
+                    Ok(if ty == Ty::OPEN { Ty::DYNAMIC } else { ty })
+                } else {
+                    Ok(Ty::DYNAMIC)
+                }
             }
             Expr::StaticFieldGet { .. } => Ok(self.read_static_field(s.inst, expr)),
             Expr::StaticFieldSet { value, .. } => self.write_static_field(s, expr, value),
