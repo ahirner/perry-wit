@@ -105,6 +105,13 @@ const sum = (values: Iterable<number>) => { let total = 0; for (const value of v
 class Patch { constructor(view: object) { Object.defineProperty(view, Symbol.iterator, { value() { return [7, 8].values(); } }); } }
 class Held { view; constructor(view) { this.view = view; } total() { return sum(this.view); } }
 class Append { constructor(items: any) { items.push("s"); } }
+class Defaulted { n: number; constructor(n: any = 3) { this.n = n; } }
+class Link { n: number; constructor(n: any, prev: { n: number }) { this.n = n + prev.n; } }
+function chain(i: number, prev: any): number { return i === 0 ? prev.n : chain(i - 1, new Link(i, prev)); }
+class Tagged { v; constructor(v) { this.v = v; } }
+class Unbuilt { v; constructor(v) { this.v = v; } }
+class Stack { items; constructor(items) { this.items = items; } size() { return this.items.length; } }
+class Bag { items; }
 export function run() {
     const counter = new Counter(41);
     return counter.next() + Object.keys(counter).length;
@@ -126,6 +133,24 @@ export function appended() {
     new Append(items);
     return items.length;
 }
+export function defaulted(): number {
+    const annotated: Defaulted = new Defaulted(42);
+    const boxed: any[] = [annotated, new Defaulted()];
+    return boxed[0].n + boxed[1].n * 100;
+}
+export function chained() { return chain(2, new Link(3, { n: 0 })); }
+export function escaped(): number {
+    const constructor: any = Tagged;
+    return new constructor("s").v.length + new Tagged(7).v;
+}
+export function arrays() {
+    const none: Unbuilt | undefined = undefined;
+    const tuple = new Bag();
+    tuple.items = [{ d: 4 }, "e"];
+    const empty = new Bag();
+    empty.items = [];
+    return new Stack([1, 2]).size() * 1000 + new Stack([]).size() * 100 + tuple.items.length * 10 + empty.items.length + (none === undefined ? 10000 : 0);
+}
 "#,
         &[
             ("run", &[], 42.0),
@@ -133,6 +158,10 @@ export function appended() {
             ("applied", &[], 6.0),
             ("views", &[], 1515.0),
             ("appended", &[], 2.0),
+            ("defaulted", &[], 342.0),
+            ("chained", &[], 6.0),
+            ("escaped", &[], 8.0),
+            ("arrays", &[], 12020.0),
         ],
     )
 }

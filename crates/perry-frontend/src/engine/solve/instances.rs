@@ -631,12 +631,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             args
         };
         let inputs = self.types.tuple(args);
-        // A constructor runs once per class instance, whose arguments hold the caller's array
-        // cells, so its parameters alias those cells instead of copying them.
-        let array_caller =
-            caller.filter(|_| !matches!(view.kind, TemplateKind::ClassConstructor(_)));
-        let (mut args_key, mut args_bindings, args_open) =
-            self.array_argument_key(inputs, array_caller);
+        let (mut args_key, mut args_bindings, args_open) = self.array_argument_key(inputs, caller);
         let list_result =
             if self.index.returns_empty_list.contains(template.index()) && !view.explicit_return {
                 let result = match witness {
@@ -834,6 +829,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } else {
                     self.types.array(Ty::NEVER)
                 }
+            } else if args.is_empty()
+                && matches!(view.kind, TemplateKind::ClassConstructor(_))
+                && !self.types.fixes_layout(declared)
+            {
+                // Each construction joins its argument (see `share_constructor_arguments`).
+                Ty::BOTTOM
             } else {
                 let incoming = args.get(p_idx).copied().unwrap_or(Ty::VOID);
                 let incoming = if self.index.locals.rows[local]

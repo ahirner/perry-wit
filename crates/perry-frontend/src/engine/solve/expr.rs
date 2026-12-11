@@ -757,7 +757,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let ty = self.push_input(s, &mut inputs, argument, spread, None)?;
                         self.record_coercion(s.inst, argument, ty, Ty::DYNAMIC);
                     }
-                    self.share_constructor_arrays(s.inst, parent, &inputs.0, inputs.1);
+                    self.share_constructor_arguments(s.inst, parent, &inputs.0, inputs.1);
                 } else {
                     for (argument, _) in args {
                         self.eval_coerced(s, argument, Ty::DYNAMIC)?;
@@ -797,6 +797,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         *byte_offset,
                         Some(s.inst),
                     )?;
+                    self.share_constructor_arguments(s.inst, id, &arg_tys, None);
                     self.record_site(s.inst, expr, SiteResolution::ClassNew(id));
                     return Ok(self.instance_type(s.inst, id));
                 }

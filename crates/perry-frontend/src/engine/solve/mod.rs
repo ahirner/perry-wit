@@ -482,6 +482,20 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.absorb(loc, value);
     }
 
+    /// Joins `value` into a location that holds whatever code writes, such as a field. Arrays
+    /// among the written values share one layout, as the arguments of a call do.
+    pub(super) fn write_joined(&mut self, loc: LocId, value: Ty) {
+        let (root, stored) = self.facts.resolve(loc);
+        let joined = self.types.join(stored, value);
+        let shared = self.shared_array_argument(joined);
+        if shared == joined {
+            self.write_loc(loc, value);
+        } else {
+            self.facts.set(root, shared);
+            self.absorb(loc, value);
+        }
+    }
+
     /// A value written into a dynamic location, or into a cell or class field that a dynamic value
     /// reaches, becomes dynamic.
     pub(super) fn absorb(&mut self, loc: LocId, value: Ty) {
@@ -716,7 +730,8 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     /// At the fixed point, an empty array has element type `never`, and an uninitialized
-    /// declared field that no assignment reached holds `undefined`.
+    /// declared field that no assignment reached, or a constructor parameter that no
+    /// construction reached, holds `undefined`.
     fn settle_empty_storage(&mut self) -> bool {
         let empty: Vec<LocId> = (self.types.ids())
             .filter_map(|ty| match self.types.kind(ty) {
@@ -736,6 +751,19 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && !matches!(field.ty, HirType::Any | HirType::Unknown)
                     && self.facts.resolve(loc).1 == Ty::BOTTOM
                 {
+                    self.facts.write(self.types, loc, Ty::VOID);
+                    changed = true;
+                }
+            }
+            let Some(ctor) = instance.ctor_inst else {
+                continue;
+            };
+            let params = self
+                .index
+                .view(self.instances[ctor].template)
+                .fixed_params();
+            for loc in self.instances[ctor].activation.locations().take(params) {
+                if self.facts.resolve(loc).1 == Ty::BOTTOM {
                     self.facts.write(self.types, loc, Ty::VOID);
                     changed = true;
                 }

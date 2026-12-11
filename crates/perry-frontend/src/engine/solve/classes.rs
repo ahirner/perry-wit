@@ -35,18 +35,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             .is_some_and(|id| self.index.class(id).hierarchy)
     }
 
-    /// Whether the arguments decide the layout of a constructor parameter, as at a call.
-    fn takes_constructor_arguments(&self, class: ClassId) -> bool {
-        self.index.class(class).ctor.is_some_and(|ctor| {
-            self.index.view(ctor).params.iter().any(|param| {
-                self.index
-                    .local_idx(param.id)
-                    .and_then(|local| self.index.locals.rows.get(local))
-                    .is_some_and(|row| !self.types.fixes_layout(row.declared))
-            })
-        })
-    }
-
     pub(super) fn resolve_class_inst(
         &mut self,
         inst_id: InstanceId,
@@ -96,6 +84,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let explicit = self.eval_type_args(s.inst, type_args);
             let class_inst =
                 self.construct_class(cid, &arg_tys, explicit, byte_offset, Some(s.inst))?;
+            self.share_constructor_arguments(s.inst, class_inst, &arg_tys, None);
             for &ty in &arg_tys {
                 self.mark_escaping_env(ty);
             }
@@ -151,14 +140,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         caller: Option<InstanceId>,
     ) -> Result<ClassInstId> {
         let count = self.index.class(cid).declaration.type_params.len();
+        let params = (self.index.class(cid).ctor).map_or(0, |id| self.index.view(id).params.len());
         let class_args = if self.index.class(cid).hierarchy {
-            vec![
-                Ty::DYNAMIC;
-                self.index
-                    .class(cid)
-                    .ctor
-                    .map_or(0, |id| self.index.view(id).params.len())
-            ]
+            vec![Ty::DYNAMIC; params]
         } else if !explicit.is_empty() {
             explicit
         } else if count != 0 {
@@ -174,14 +158,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                 )?;
             }
             bindings
-        } else if self.takes_constructor_arguments(cid) {
-            arg_tys.to_vec()
         } else {
             Vec::new()
         };
         let instance = self.request_class_inst(cid, &class_args, byte_offset, caller)?;
-        if let Some(reader) = caller {
-            self.share_constructor_arrays(reader, instance, arg_tys, None);
+        // Dynamic code that reaches the constructor object constructs with any arguments.
+        if let Some(reader) = caller
+            && self.is_constructor_escaped(cid, reader)
+        {
+            self.share_constructor_arguments(reader, instance, &vec![Ty::DYNAMIC; params], None);
         }
         if self.class_insts[instance].prototype.is_none()
             && let Some(reader) = caller
@@ -214,7 +199,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(instance)
     }
 
-    pub(super) fn share_constructor_arrays(
+    /// A class instance without class arguments has one constructor for every construction. A
+    /// parameter whose annotation leaves its layout open joins the arguments, as a field joins
+    /// what code writes, and so holds the caller's arrays.
+    pub(super) fn share_constructor_arguments(
         &mut self,
         reader: InstanceId,
         class: ClassInstId,
@@ -224,12 +212,28 @@ impl<'h, 'a> Solver<'h, 'a> {
         let Some(ctor) = self.class_insts[class].ctor_inst else {
             return;
         };
+        let joins = self
+            .types
+            .tuple_slice(self.class_insts[class].args)
+            .is_empty();
         let instance = &self.instances[ctor];
         let view = self.index.view(instance.template);
         let slots = instance.activation.locations().take(view.fixed_params());
         let expanded = spread.map(|start| self.spread_parameters(reader, args, start, view));
-        for (slot, &source) in slots.zip(expanded.as_deref().unwrap_or(args)) {
-            if self.share_array_absences(reader, slot, source) {
+        let args = expanded.as_deref().unwrap_or(args);
+        for (index, (slot, param)) in slots.zip(view.params).enumerate() {
+            let source = args.get(index).copied().unwrap_or(Ty::VOID);
+            let open = joins
+                && (self.index.local_idx(param.id))
+                    .and_then(|local| self.index.locals.rows.get(local))
+                    .is_some_and(|row| !self.types.fixes_layout(row.declared));
+            let joined = open && {
+                let stored = self.facts[slot];
+                let value = self.types.widened(source);
+                self.write_joined(slot, value);
+                self.facts[slot] != stored
+            };
+            if joined | self.share_array_absences(reader, slot, source) {
                 self.enqueue(ctor);
             }
         }

@@ -48,8 +48,9 @@ fn interface_object_witness_resolves_its_member_lexically() -> Result<()> {
 fn wit_rooted_class_calls_specialize_methods_and_accessors() -> Result<()> {
     let mut guest = Instance::compile(
         "package test:members; world boundary { export run:func(n:u32)->u32; export update:func()->u32; }",
-        "class Box {
-            constructor(value) { this.stored = value; }
+        "class Box<T> {
+            stored: T;
+            constructor(value: T) { this.stored = value; }
             get value() { return this.stored; }
             set value(v) { this.stored = v; }
             read() { return this.value; }

@@ -319,6 +319,17 @@ impl Solver<'_, '_> {
                 true
             }
         });
+        // An array or tuple that meets an array cell widens to it, as `Types::join` widens a
+        // tuple that meets a list.
+        if let Some(root) = representative {
+            members.retain(|&member| {
+                let Some(element) = self.types.listed(member) else {
+                    return true;
+                };
+                self.write_cell(root, element);
+                false
+            });
+        }
         if members.len() == self.types.ty_slice(span).len() {
             return ty;
         }
