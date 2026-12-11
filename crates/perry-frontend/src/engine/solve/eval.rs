@@ -668,10 +668,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                 // annotation does not tell apart: the binding holds what it stores.
                 let evaluated_class = matches!(self.types.kind(declared), TyKind::ClassInst(id)
                     if self.index.class(self.class_insts[id].class).declaration.is_nested);
-                let annotated_array = matches!(self.types.kind(declared), TyKind::Array(_));
+                let infer_functions = match self.types.kind(declared) {
+                    TyKind::Array(element) => {
+                        matches!(self.types.kind(element), TyKind::Signature { .. })
+                    }
+                    _ => self.types.annotates_function(declared),
+                };
                 let needs_context = is_inferred
                     || self.types.is_open(declared)
-                    || !annotated_array && self.types.annotates_function(declared)
+                    || infer_functions
                     || evaluated_class
                     || regex && init.is_some();
                 if !needs_context {
@@ -705,7 +710,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     let cell_kind = if matches!(init_expr, Expr::Array(items, _) if items.is_empty())
                     {
-                        if is_inferred || self.types.annotates_function(declared) {
+                        if is_inferred || infer_functions {
                             Some(CellKind::Array)
                         } else if bare_array {
                             Some(CellKind::LocalArray)
@@ -717,7 +722,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         && self.index.is_empty_object_expr(init_expr)
                     {
                         // Functions written into it decide its values, which no dictionary holds.
-                        if is_inferred || self.types.annotates_function(declared) {
+                        if is_inferred || infer_functions {
                             self.write_local_value(s, lidx, Ty::DYNAMIC)?;
                             self.mark_written(s.inst, lidx);
                             return Ok(FALLTHROUGH);
