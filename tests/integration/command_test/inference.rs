@@ -281,7 +281,8 @@ function count(start) {
   return fold(3, () => increment(2));
 }
 console.log(count(5), count(9));
-interface Branch { [name: string]: Tree }
+interface Fields<T> { [name: string]: T }
+interface Branch extends Fields<Tree> { leaf?: number }
 type Tree = number | Branch;
 const formatTree = (node: Tree): string => {
   if (typeof node === "number") return node.toString(16);

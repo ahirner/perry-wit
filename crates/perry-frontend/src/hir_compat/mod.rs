@@ -127,28 +127,21 @@ impl VisitMut for Prepare<'_> {
         }
     }
 
-    fn visit_mut_decl(&mut self, decl: &mut ast::Decl) {
-        if let ast::Decl::TsInterface(interface) = decl
-            && interface.extends.is_empty()
-            && matches!(
-                interface.body.body.as_slice(),
-                [ast::TsTypeElement::TsIndexSignature(_)]
-            )
+    fn visit_mut_ts_interface_decl(&mut self, interface: &mut ast::TsInterfaceDecl) {
+        interface.visit_mut_children_with(self);
+        // HIR keeps index signatures on type literals. Each contributes an inherited shape.
+        for member in interface
+            .body
+            .body
+            .extract_if(.., |m| matches!(m, ast::TsTypeElement::TsIndexSignature(_)))
         {
-            // Perry retains index signatures on type literals but drops them on interfaces.
-            *decl = ast::TsTypeAliasDecl {
-                span: interface.span,
-                declare: interface.declare,
-                id: interface.id.take(),
-                type_params: interface.type_params.take(),
-                type_ann: Box::new(ast::TsType::TsTypeLit(ast::TsTypeLit {
-                    span: interface.body.span,
-                    members: std::mem::take(&mut interface.body.body),
-                })),
-            }
-            .into();
+            let span = swc_common::Spanned::span(&member);
+            let literal = ast::TsTypeLit {
+                span,
+                members: vec![member],
+            };
+            preserve_annotation(&mut interface.type_params, span, Box::new(literal.into()));
         }
-        decl.visit_mut_children_with(self);
     }
 
     fn visit_mut_function(&mut self, function: &mut ast::Function) {
@@ -162,23 +155,7 @@ impl VisitMut for Prepare<'_> {
         let outer = std::mem::take(&mut self.in_generator);
         arrow.visit_mut_children_with(self);
         if let Some(result) = arrow.return_type.take() {
-            // Perry retains arrow type parameters on the closure but drops its return annotation.
-            let span = result.span;
-            let params = arrow.type_params.get_or_insert_with(|| {
-                Box::new(ast::TsTypeParamDecl {
-                    span,
-                    params: Vec::new(),
-                })
-            });
-            params.params.push(ast::TsTypeParam {
-                span,
-                name: ast::Ident::new_no_ctxt(ARROW_RESULT.into(), span),
-                is_in: false,
-                is_out: false,
-                is_const: false,
-                constraint: None,
-                default: Some(result.type_ann),
-            });
+            preserve_annotation(&mut arrow.type_params, result.span, result.type_ann);
         }
         self.in_generator = outer;
     }
@@ -326,6 +303,18 @@ pub(crate) fn lower<'s, 'r>(
             None => diagnostic,
         }
     })?;
+    for interface in &mut module.interfaces {
+        interface.type_params.retain_mut(|p| {
+            if p.name == SOURCE_ANNOTATION
+                && let Some(shape) = p.default.take()
+            {
+                interface.extends.push(*shape);
+                false
+            } else {
+                true
+            }
+        });
+    }
     if generators {
         perry_transform::transform_generators_without_private_frames(&mut module);
     }
@@ -379,7 +368,30 @@ impl VisitMut for LocalTypeNames {
     }
 }
 
-const ARROW_RESULT: &str = "perry:return";
+const SOURCE_ANNOTATION: &str = "perry:annotation";
+
+/// Carry annotations erased by Perry on their declaration's surviving type-parameter list.
+fn preserve_annotation(
+    params: &mut Option<Box<ast::TsTypeParamDecl>>,
+    span: swc_common::Span,
+    ty: Box<ast::TsType>,
+) {
+    let params = params.get_or_insert_with(|| {
+        Box::new(ast::TsTypeParamDecl {
+            span,
+            params: Vec::new(),
+        })
+    });
+    params.params.push(ast::TsTypeParam {
+        span,
+        name: ast::Ident::new_no_ctxt(SOURCE_ANNOTATION.into(), span),
+        is_in: false,
+        is_out: false,
+        is_const: false,
+        constraint: None,
+        default: Some(ty),
+    });
+}
 
 pub(crate) fn signature<'a>(
     params: &'a [perry_hir::types::TypeParam],
@@ -389,7 +401,7 @@ pub(crate) fn signature<'a>(
     &'a perry_hir::types::Type,
 ) {
     if let Some((last, authored)) = params.split_last()
-        && last.name == ARROW_RESULT
+        && last.name == SOURCE_ANNOTATION
         && let Some(result) = last.default.as_deref()
     {
         (authored, result)
