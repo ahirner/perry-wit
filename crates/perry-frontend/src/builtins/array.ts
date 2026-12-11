@@ -107,6 +107,14 @@ export function arrayConcat<F = undefined, V = never>(this: unknown, first: F, .
   result.length = count;
   return result;
 }
+export function arrayFill<V, S, E>(this: unknown, value: V, start: S, end: E) {
+  const array = objectThis(this, "fill");
+  const length = lengthOf(array);
+  const from = sliceBound(start, length);
+  const until = end === undefined ? length : sliceBound(end, length);
+  for (let i = from; i < until; i++) { array[i] = value; }
+  return array;
+}
 export function arrayAt<I>(this: unknown, index: I) {
   const array = objectThis(this, "at");
   const length = lengthOf(array);

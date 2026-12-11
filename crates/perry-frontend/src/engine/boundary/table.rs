@@ -812,6 +812,7 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     ArrayPrototype, Name("push"), 1, false, Script("arrayPush");
     ArrayPrototype, Name("join"), 1, false, Script("arrayJoin");
     ArrayPrototype, Name("slice"), 2, false, Script("arraySlice");
+    ArrayPrototype, Name("fill"), 1, false, Script("arrayFill");
     ArrayPrototype, Name("at"), 1, false, Script("arrayAt");
     ArrayPrototype, Name("reverse"), 0, false, Script("arrayReverse");
     ArrayPrototype, Name("toReversed"), 0, false, Script("arrayToReversed");
