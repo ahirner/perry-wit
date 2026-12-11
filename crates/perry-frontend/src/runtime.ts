@@ -197,17 +197,12 @@ export function openAsyncIterator<S>(source: S) {
   if (representedAs<ReadableStream<Uint8Array>>(source) || representedAs<ReadableStream>(source)) {
     return readable_get_reader(source);
   }
-  const iterator = asyncIteratorOf(source);
-  return { i: iterator, n: iterator.next };
+  return protocolIterator(source);
 }
 
 export function nextAsyncIterator<S>(state: S) {
   if (representedAs<ReadableStreamDefaultReader>(state)) return reader_read(state);
-  return nextProtocolResult(state);
-}
-
-async function nextProtocolResult(state: any) {
-  return iteratorResult(await assimilateThenable(Reflect.apply(state.n, state.i, [])));
+  return protocolStep(state, 0, undefined, false);
 }
 
 async function fromSyncResult(state: any, result: any, closeOnRejection: boolean) {
@@ -238,59 +233,39 @@ export function closeAsyncIterator<S>(state: S, abrupt: boolean) {
 
 async function closeProtocolIterator(state: any, abrupt: boolean) {
   try {
-    const close = state.i.return;
-    if (close === null || close === undefined) return;
-    iteratorResult(await assimilateThenable(Reflect.apply(close, state.i, [])));
+    await protocolStep(state, 1, undefined, false);
   } catch (error) {
     if (!abrupt) throw error;
   }
 }
 
-function forwardIteratorMethod(method: any, receiver: any, value: any, supplied: boolean) {
-  return supplied ? Reflect.apply(method, receiver, [value]) : Reflect.apply(method, receiver, []);
+/** GetIterator with the async hint. Snapshot next, but look up return and throw on demand. */
+function protocolIterator(source: any) {
+  const method = source[Symbol.asyncIterator];
+  const sync = method === undefined || method === null;
+  const state = sync ? openIterator(source, false) : openWithMethod(source, method);
+  state.sync = sync;
+  return state;
 }
 
-/** GetIterator with the async hint, shared by for-await and yield delegation. */
-function asyncIteratorOf(source: any): any {
-  const method = source[Symbol.asyncIterator];
-  if (method !== undefined && method !== null) {
-    return iteratorResult(Reflect.apply(method, source, []));
+/** A loop calls next and return with no arguments. Delegation forwards even undefined. */
+async function protocolStep(state: any, op: number, value: any, supplied: boolean) {
+  const method = op === 0 ? state.n : op === 1 ? state.i.return : state.i.throw;
+  if (method === undefined || method === null) {
+    if (op === 1) return { done: true, value };
+    if (op === 2) {
+      if (state.sync) closeIterator(state, false);
+      else await closeProtocolIterator(state, false);
+    }
+    throw new TypeError("Missing iterator method");
   }
-  const state = openIterator(source, false);
-  return {
-    [Symbol.asyncIterator]() { return this; },
-    async next(value: any) {
-      return await fromSyncResult(state, forwardIteratorMethod(state.n, state.i, value, arguments.length !== 0), true);
-    },
-    async return(value: any) {
-      const close = state.i.return;
-      if (close === undefined || close === null) return { done: true, value };
-      return await fromSyncResult(state, forwardIteratorMethod(close, state.i, value, arguments.length !== 0), false);
-    },
-    async throw(value: any) {
-      const raise = state.i.throw;
-      if (raise === undefined || raise === null) {
-        closeIterator(state, false);
-        throw new TypeError("The iterator does not provide a throw method");
-      }
-      return await fromSyncResult(state, forwardIteratorMethod(raise, state.i, value, arguments.length !== 0), true);
-    },
-  };
+  const result = supplied ? Reflect.apply(method, state.i, [value]) : Reflect.apply(method, state.i, []);
+  if (state.sync) return await fromSyncResult(state, result, op !== 1);
+  return iteratorResult(await assimilateThenable(result));
 }
 
 export function generatorSuspension(kind: string, value: any): any {
   return { kind, value };
-}
-
-/** Forward a completion to a yield* delegate. A missing throw must close it first. */
-async function delegateStep(state: any, op: number, value: any) {
-  const method = op === 0 ? state.n : op === 1 ? state.i.return : state.i.throw;
-  if (method === undefined || method === null) {
-    if (op === 1) return { done: true, value };
-    if (op === 2) await closeProtocolIterator(state, false);
-    throw new TypeError("Missing iterator method");
-  }
-  return iteratorResult(await assimilateThenable(Reflect.apply(method, state.i, [value])));
 }
 
 /** The fixed-state frame accepts next (0), return (1) and throw (2). Only that
@@ -311,7 +286,7 @@ export function asyncGenerator(step: any): any {
       for (;;) {
         if (delegate !== undefined) {
           try {
-            const result = await delegateStep(delegate, op, value);
+            const result = await protocolStep(delegate, op, value, true);
             if (!result.done) return { done: false, value: await assimilateThenable(result.value) };
             value = result.value;
             if (op === 2) op = 0;
@@ -324,7 +299,7 @@ export function asyncGenerator(step: any): any {
         try {
           op = 0;
           if (action.kind === "delegate") {
-            delegate = openAsyncIterator(action.value);
+            delegate = protocolIterator(action.value);
             value = undefined;
           } else {
             value = await assimilateThenable(action.value);

@@ -3,7 +3,7 @@ export {};
 const source = {
   [Symbol.asyncIterator]() { return this; },
   [Symbol.iterator]() { throw new Error("sync fallback"); },
-  async next() { return { done: false, value: 42 }; },
+  async next() { return { done: false, value: 42 + arguments.length }; },
   async return(): Promise<{ done: boolean; value: number }> { console.log("close"); throw new Error("close"); },
 };
 for (const abrupt of [false, true]) {
@@ -15,6 +15,13 @@ for (const abrupt of [false, true]) {
     }
   } catch (error) { console.log("caught", (error as Error).message); }
 }
+
+async function* forward() {
+  try { yield* source; }
+  catch (error) { yield (error as Error).message; }
+}
+const forwarded = forward();
+console.log("missing throw", (await forwarded.next()).value, (await forwarded.throw(1)).value);
 
 function* values() {
   try { yield Promise.resolve(7); yield Promise.reject("rejected"); }
