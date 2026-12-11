@@ -16,7 +16,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let capture_owner = if captures.is_empty()
             && receiver.is_none()
             && self.type_bindings[owner].is_empty()
-            && !view.generator_environment()
+            && view.generator_environment().is_none()
             && !self.is_identified(template, owner)
         {
             CaptureOwner::None

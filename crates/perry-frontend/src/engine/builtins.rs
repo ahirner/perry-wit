@@ -32,13 +32,20 @@ pub(super) fn typed_array(
     Kind::builtin(name.get(ctx))?.typed_array()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GeneratorKind {
     Sync,
     Async,
 }
 
 impl GeneratorKind {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Sync => "Generator",
+            Self::Async => "AsyncGenerator",
+        }
+    }
+
     pub(crate) fn from_name(name: &str) -> Option<Self> {
         match name {
             "Generator" => Some(Self::Sync),

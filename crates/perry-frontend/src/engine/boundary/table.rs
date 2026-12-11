@@ -1,10 +1,12 @@
 //! The built-in members a dynamic value can reach, by the object that holds them.
 
+use crate::engine::builtins::GeneratorKind;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BoxedBuiltin {
     Call,
     Apply,
-    Resume(u8),
+    Resume(GeneratorKind, u8),
     StringIterator,
     /// `Object.preventExtensions`, `Object.seal` or `Object.freeze`, by the node flag of its
     /// integrity level.
@@ -175,6 +177,8 @@ pub(crate) enum Home {
     ReadableStreamDefaultReaderPrototype,
     ReadableStreamBYOBReaderPrototype,
     ReadableStreamReadResultPrototype,
+    AsyncGeneratorPrototype,
+    AsyncIteratorPrototype,
 }
 
 impl Home {
@@ -201,6 +205,7 @@ impl Home {
             "BigInt" => &[Self::BigIntPrototype],
             "RegExp" => &[Self::RegExpPrototype],
             "Generator" => &[Self::GeneratorPrototype, Self::IteratorPrototype],
+            "AsyncGenerator" => &[Self::AsyncGeneratorPrototype, Self::AsyncIteratorPrototype],
             "Date" => &[Self::DatePrototype],
             name if crate::collections::IteratorMethod::from_array_name(name).is_some() => {
                 &[Self::ArrayIteratorPrototype]
@@ -302,6 +307,8 @@ impl Home {
             Self::BigIntPrototype => "BigInt.prototype",
             Self::RegExpPrototype => "RegExp.prototype",
             Self::FunctionPrototype => "Function.prototype",
+            Self::AsyncGeneratorPrototype => "AsyncGenerator.prototype",
+            Self::AsyncIteratorPrototype => "%AsyncIterator%.prototype",
             Self::GeneratorPrototype => "Generator.prototype",
             Self::IteratorPrototype => "%Iterator%.prototype",
             Self::ArrayIteratorPrototype => "Array Iterator.prototype",
@@ -906,9 +913,13 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     StringIteratorPrototype, Name("next"), 0, false, Script("stringIteratorNext");
     MapIteratorPrototype, Name("next"), 0, false, Script("mapIteratorNext");
     SetIteratorPrototype, Name("next"), 0, false, Script("setIteratorNext");
-    GeneratorPrototype, Name("next"), 1, false, BoxedBuiltin::Resume(0);
-    GeneratorPrototype, Name("return"), 1, false, BoxedBuiltin::Resume(1);
-    GeneratorPrototype, Name("throw"), 1, false, BoxedBuiltin::Resume(2);
+    AsyncIteratorPrototype, Symbol("asyncIterator"), 0, false, Script("receiverOf");
+    AsyncGeneratorPrototype, Name("next"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Async, 0);
+    AsyncGeneratorPrototype, Name("throw"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Async, 1);
+    AsyncGeneratorPrototype, Name("return"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Async, 2);
+    GeneratorPrototype, Name("next"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Sync, 0);
+    GeneratorPrototype, Name("return"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Sync, 1);
+    GeneratorPrototype, Name("throw"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Sync, 2);
     FunctionPrototype, Name("call"), 1, false, BoxedBuiltin::Call;
     FunctionPrototype, Name("apply"), 2, false, BoxedBuiltin::Apply;
     ObjectPrototype, Name("toString"), 0, false, Script("objectToString");

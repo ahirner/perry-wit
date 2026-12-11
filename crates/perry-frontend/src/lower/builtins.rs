@@ -379,9 +379,25 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let subkind = self.i32(ctx, 3);
                 self.intrinsic(ctx, Intrinsic::JsonIterNew, vec![text, subkind])
             }
-            BoxedBuiltin::Resume(mode) => {
-                let table = self.weak_table(ctx, "generator_records")?;
+            BoxedBuiltin::Resume(kind, mode) => {
+                use crate::engine::builtins::GeneratorKind;
+                let table = self.weak_table(ctx, kind.name())?;
                 let frame = self.intrinsic(ctx, Intrinsic::WeakGet, vec![table, receiver]);
+                if kind == GeneratorKind::Async {
+                    let missing = self.is_undefined(ctx, frame)?;
+                    let valid = self.enter_case(ctx, missing);
+                    let message =
+                        self.string(ctx, "AsyncGenerator method called on incompatible receiver");
+                    let error =
+                        self.emit_value(ErrorNewOp::new(ctx, ErrorKind::TypeError, message), ctx);
+                    let rejected = self.emit_value(
+                        PromiseRejectedOp::new(ctx, error, JsonType::get(ctx).into()),
+                        ctx,
+                    );
+                    let value = self.box_json(ctx, rejected)?;
+                    self.emit(ReturnOp::new(ctx, vec![value]), ctx);
+                    self.switch_to(valid);
+                }
                 let mode = self.number(ctx, f64::from(mode));
                 let args = self.packed_values(ctx, &[mode, first])?;
                 self.dispatch_packed(ctx, frame, None, args, false)?

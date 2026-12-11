@@ -56,7 +56,10 @@ async function* echo(): AsyncGenerator<number, number, number> {
   throw new Error("generator failed");
 }
 const messages = echo();
-await messages.next();
+console.log("receiver", (await Reflect.apply(iterator.next, messages, [])).value,
+  Object.getPrototypeOf(messages) === echo.prototype, Object.hasOwn(messages, "next"));
+const incompatible = Reflect.apply(messages.next, {}, []);
+try { await incompatible; } catch (reason) { console.log("incompatible", reason instanceof TypeError); }
 console.log("sent", (await messages.next(7)).value, (await messages.throw(8)).value);
 try { await messages.next(); } catch (reason) { console.log((reason as Error).message); }
 console.log("completed", (await messages.next()).done, (await messages.return(10)).value);

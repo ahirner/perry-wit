@@ -206,8 +206,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 ..
             } => {
                 let step = self.dynamic_operand(ctx, obj)?;
-                self.runtime_call(ctx, crate::engine::solve::Runtime::AsyncGenerator, &[step])?
-                    .ok_or_else(|| internal!("missing async generator driver"))?
+                let resume = self
+                    .runtime_call(ctx, crate::engine::solve::Runtime::AsyncGenerator, &[step])?
+                    .ok_or_else(|| internal!("missing async generator driver"))?;
+                self.generator_object(ctx, resume, crate::engine::builtins::GeneratorKind::Async)?
             }
             Expr::LinkGeneratorPrototype {
                 obj,
@@ -215,7 +217,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 ..
             } => {
                 let resume = self.dynamic_operand(ctx, obj)?;
-                self.generator_object(ctx, resume)?
+                self.generator_object(ctx, resume, crate::engine::builtins::GeneratorKind::Sync)?
             }
             Expr::ObjectFreeze(value)
             | Expr::ObjectSeal(value)

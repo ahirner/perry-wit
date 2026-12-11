@@ -182,19 +182,19 @@ fn property_storage(value: Json, create: bool) -> Json {
 }
 
 /// A generator object for a call of the generator function whose own properties are
-/// `properties`: it inherits from their `prototype`, or from `Generator.prototype` when that is
-/// no object, as GetPrototypeFromConstructor does.
+/// `properties`. A non-object `prototype` falls back to the intrinsic named by `name`.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_generator(
+pub(crate) unsafe extern "C" fn std_json_generator(
     table: &mut crate::weak::Collection,
     resume: Json,
     properties: Json,
+    name: *mut u8,
 ) -> Json {
     let prototype = object_member(properties, b"prototype");
     let prototype = if is_object(prototype) {
         prototype
     } else {
-        builtin_prototype(b"Generator")
+        builtin_prototype(unsafe { crate::runtime::bytes(name) })
     };
     let object = new_object(prototype);
     crate::weak::std_weak_set(table, object, resume);
@@ -203,11 +203,11 @@ pub(crate) extern "C" fn std_json_generator(
 
 /// The own properties of a generator function, which its function object and its calls share:
 /// those of the function object at `index` ([reflection::own_function_properties]), and a
-/// `prototype` that inherits from `Generator.prototype`.
+/// `prototype` that inherits from the intrinsic named by `name`.
 #[unsafe(no_mangle)]
-pub(crate) extern "C" fn std_json_generator_properties(index: u32) -> Json {
+pub(crate) unsafe extern "C" fn std_json_generator_properties(index: u32, name: *mut u8) -> Json {
     let object = reflection::own_function_properties(index);
-    let prototype = new_object(builtin_prototype(b"Generator"));
+    let prototype = new_object(builtin_prototype(unsafe { crate::runtime::bytes(name) }));
     put_member(object, keys::PROTOTYPE.node(), prototype, PERMANENT);
     object
 }

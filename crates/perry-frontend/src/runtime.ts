@@ -193,6 +193,7 @@ export function openIterator(source: unknown, arrayLike: boolean): any {
 }
 
 export function openAsyncIterator<S>(source: S) {
+  if (source === null || source === undefined) throw new TypeError("value is not iterable");
   if (representedAs<ReadableStream<Uint8Array>>(source) || representedAs<ReadableStream>(source)) {
     return readable_get_reader(source);
   }
@@ -312,12 +313,7 @@ export function asyncGenerator(step: any): any {
       throw error;
     } finally { unlock(0); }
   }
-  return {
-    [Symbol.asyncIterator]() { return this; },
-    next(value: any) { return request(0, value); },
-    throw(value: any) { return request(1, value); },
-    return(value: any) { return request(2, value); },
-  };
+  return request;
 }
 
 /** The iterator state of the array-like `source`, which reads its length. */

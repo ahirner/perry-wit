@@ -467,6 +467,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                 }
                 if *is_async {
+                    self.read_home(s.inst, Home::AsyncGeneratorPrototype);
+                    self.read_home(s.inst, Home::AsyncIteratorPrototype);
                     self.demand_runtime(s.inst, Runtime::AsyncGenerator)?;
                 } else {
                     self.read_home(s.inst, Home::GeneratorPrototype);

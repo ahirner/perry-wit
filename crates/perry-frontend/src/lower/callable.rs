@@ -352,6 +352,17 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .ok_or_else(|| internal!("built-in `{name}` is not boxed with its child"))?;
             self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![value, parent.1]);
         }
+        if spec
+            .flags
+            .homes
+            .intersects(Homes::of(&[Home::AsyncGeneratorPrototype]))
+        {
+            let name = self.string(ctx, "AsyncGenerator");
+            let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
+            let name = self.string(ctx, "%AsyncIterator%");
+            let parent = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
+            self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![proto, parent]);
+        }
         let iterators = [
             Home::GeneratorPrototype,
             Home::ArrayIteratorPrototype,

@@ -318,7 +318,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                         self.frame.this_slot = Some(self.initialized_local(ctx, receiver).slot);
                         continue;
                     }
-                    if matches!(field, crate::engine::EnvironmentField::GeneratorProperties) {
+                    if matches!(
+                        field,
+                        crate::engine::EnvironmentField::GeneratorProperties(_)
+                    ) {
                         self.frame.generator_properties =
                             Some(self.capture_field(ctx, value, slot)?);
                         continue;

@@ -129,6 +129,11 @@ impl<'h> Solver<'h, '_> {
             .filter(|&(owner, _)| owner == caller)
             .map(|(_, site)| site);
         let target = self.runtime_instance(function, Some(caller), operands, hooks)?;
+        if function == Runtime::AsyncGenerator {
+            // AsyncGenerator.prototype methods call the returned closure through the receiver.
+            let result = self.read_loc(self.instances[target].return_loc, caller);
+            self.make_dynamic(result);
+        }
         let reason = self.callee_throws(caller, target);
         self.raise_type(reason);
         self.generated_calls[caller].insert((site, function), GeneratedCall { target, hooks });
