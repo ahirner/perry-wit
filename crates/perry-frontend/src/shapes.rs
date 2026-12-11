@@ -6,7 +6,7 @@ use perry_wit_diagnostics::Result;
 use pliron::context::Context;
 use std::collections::{HashMap, HashSet};
 pub(crate) mod generics;
-mod imports;
+pub(crate) mod imports;
 mod records;
 pub(crate) use imports::Imported;
 pub(crate) use records::ClassShape;

@@ -247,5 +247,61 @@ fn source_and_interface_types_resolve_in_their_own_modules() -> anyhow::Result<(
     ] {
         Standard.compile(wit, "run", path, source)?;
     }
+
+    // WIT types re-exported by a local module resolve even when the module is only type-imported
+    // and never evaluated, whether or not the world itself mentions the type.
+    fs::write(
+        directory.path().join("docs.ts"),
+        "throw new Error('type-only module must not evaluate');\n\
+         import type { Doc } from 'repro:reexport/types';\n\
+         export type { Doc };",
+    )?;
+    fs::write(
+        directory.path().join("direct.ts"),
+        "export type { Doc as DirectDoc } from 'repro:reexport/types';\n\
+         export type { u64 as Wide } from 'perry:types';",
+    )?;
+    fs::write(
+        directory.path().join("sdk_reexport.ts"),
+        "import type { Doc } from './types/world';\n\
+         export type { Doc };",
+    )?;
+    let reexport_entry = directory
+        .path()
+        .join("repro.ts")
+        .to_string_lossy()
+        .into_owned();
+    let unused_world = "package repro:reexport;\n\
+                        interface types { record doc { text: string } }\n\
+                        world repro { export run: func() -> u32; }";
+    let used_world = "package repro:reexport;\n\
+                      interface types { record doc { text: string } }\n\
+                      world repro { use types.{doc}; export run: func(doc: doc) -> u32; }";
+    for (wit, source) in [
+        (
+            unused_world,
+            "import type { Doc } from './docs.ts';\n\
+             function count(docs: Doc[]): number { return docs.length; }\n\
+             export function run(): number { return count([]); }",
+        ),
+        (
+            used_world,
+            "import type { Doc } from './docs.ts';\n\
+             export function run(doc: Doc): number { return doc.text.length; }",
+        ),
+        (
+            used_world,
+            "import type { DirectDoc, Wide } from './direct.ts';\n\
+             function size(value: Wide): number { return Number(value); }\n\
+             export function run(doc: DirectDoc): number { return doc.text.length + size(0n); }",
+        ),
+        (
+            used_world,
+            "import type { Doc } from './sdk_reexport.ts';\n\
+             export function run(doc: Doc): number { return doc.text.length; }",
+        ),
+    ] {
+        Standard.compile(wit, "repro", &reexport_entry, source)?;
+    }
     Ok(())
 }
