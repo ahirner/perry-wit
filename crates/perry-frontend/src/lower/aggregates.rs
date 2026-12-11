@@ -293,17 +293,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
     ) -> Result<Value> {
         let element = self.array_element(ctx, array)?;
-        let kind = kind(ctx, value)?;
+        let kind = Kind::of(ctx, present_type(ctx, value.get_type(ctx)));
         let single = |b: &mut Self, ctx: &mut Context| -> Result<()> {
             let item = b.fit(ctx, value, element)?;
             b.emit(ArrayPushOp::new(ctx, array, item), ctx);
             Ok(())
         };
-        if matches!(kind, Kind::Number | Kind::Json | Kind::ValueUnion)
+        if matches!(kind, Some(Kind::Number | Kind::Json | Kind::ValueUnion))
             || self.is_optional(ctx, value)
         {
             let length = self.intrinsic(ctx, Intrinsic::ArrayConstructorLength, vec![value]);
-            if kind != Kind::Number || self.is_optional(ctx, value) {
+            if kind != Some(Kind::Number) || self.is_optional(ctx, value) {
                 let zero = self.number(ctx, 0.0);
                 let scalar = self.compare(ctx, CompareKind::Lt, length, zero);
                 let done = self.enter_case(ctx, scalar);
