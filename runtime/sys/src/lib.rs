@@ -695,9 +695,13 @@ impl StringBuffer {
         } else if let Some(scalar) =
             layout::string::paired_scalar(self.trailing_high, header.leading_low)
         {
-            // Each retained unit occupies the three UTF-8 bytes of U+FFFD.
-            self.bytes.len -= char::REPLACEMENT_CHARACTER.len_utf8();
-            part = &part[char::REPLACEMENT_CHARACTER.len_utf8()..];
+            // Replace the last scalar of the buffer and the first scalar of the fragment.
+            let mut left = unsafe { core::str::from_utf8_unchecked(self.bytes.as_slice()) }.chars();
+            let mut right = unsafe { core::str::from_utf8_unchecked(part) }.chars();
+            left.next_back();
+            right.next();
+            self.bytes.len = left.as_str().len();
+            part = right.as_str().as_bytes();
             self.bytes
                 .extend_from_slice(scalar.encode_utf8(&mut [0; 4]).as_bytes());
         }
