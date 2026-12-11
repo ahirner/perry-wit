@@ -225,8 +225,14 @@ impl VisitMut for Prepare<'_> {
     }
 
     fn visit_mut_stmt(&mut self, statement: &mut ast::Stmt) {
-        if let ast::Stmt::ForOf(iteration) = statement {
-            match self.lower_for_of(iteration.take()) {
+        let mut inner = &mut *statement;
+        let mut labels = Vec::new();
+        while let ast::Stmt::Labeled(labeled) = inner {
+            labels.push((labeled.span, labeled.label.clone()));
+            inner = &mut labeled.body;
+        }
+        if let ast::Stmt::ForOf(iteration) = inner {
+            match self.lower_for_of(iteration.take(), labels) {
                 Ok(lowered) => *statement = lowered,
                 Err(error) => {
                     self.error.get_or_insert(error);

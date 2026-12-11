@@ -14,7 +14,21 @@ pub(crate) fn is_writable_to_web(expr: &perry_hir::ir::Expr) -> bool {
 }
 
 impl super::Prepare<'_> {
-    pub(super) fn lower_for_of(&mut self, mut iteration: ast::ForOfStmt) -> Result<ast::Stmt> {
+    pub(super) fn lower_for_of(
+        &mut self,
+        mut iteration: ast::ForOfStmt,
+        labels: Vec<(swc_common::Span, ast::Ident)>,
+    ) -> Result<ast::Stmt> {
+        let label_loop = |body: ast::Stmt| {
+            labels.into_iter().rev().fold(body, |body, (span, label)| {
+                ast::LabeledStmt {
+                    span,
+                    label,
+                    body: Box::new(body),
+                }
+                .into()
+            })
+        };
         let ast::ForHead::VarDecl(declaration) = &mut iteration.left else {
             bail_unsupported!("iteration requires a const or let binding");
         };
@@ -26,7 +40,7 @@ impl super::Prepare<'_> {
         };
         if !iteration.is_await && !self.in_generator && self.analysis.array_source(&iteration.right)
         {
-            return Ok(iteration.into());
+            return Ok(label_loop(iteration.into()));
         }
         let binding = declarator.name.take();
         let prefix = self.analysis.names.prefix("loop");
@@ -66,7 +80,7 @@ impl super::Prepare<'_> {
             vec![
                 acquired.into(),
                 exhausted.into(),
-                try_finally(read_loop.into(), cleanup),
+                try_finally(label_loop(read_loop.into()), cleanup),
             ]
         } else if self.in_generator {
             let state = ident("iterator");
@@ -131,7 +145,7 @@ impl super::Prepare<'_> {
                     .into(),
                 ast::TryStmt {
                     span: iteration.span,
-                    block: block(vec![read.into()]),
+                    block: block(vec![label_loop(read.into())]),
                     handler: Some(on_error),
                     finalizer: Some(block(vec![when(active, close(false))])),
                 }
@@ -160,14 +174,16 @@ impl super::Prepare<'_> {
                 element.into()
             };
             let item = item.into_var_decl(kind, binding);
-            return Ok(ast::ForStmt {
-                span: iteration.span,
-                init: Some(ast::VarDeclOrExpr::VarDecl(Box::new(init))),
-                test: None,
-                update: None,
-                body: Box::new(block(vec![item.into(), body]).into()),
-            }
-            .into());
+            return Ok(label_loop(
+                ast::ForStmt {
+                    span: iteration.span,
+                    init: Some(ast::VarDeclOrExpr::VarDecl(Box::new(init))),
+                    test: None,
+                    update: None,
+                    body: Box::new(block(vec![item.into(), body]).into()),
+                }
+                .into(),
+            ));
         };
         Ok(ast::BlockStmt {
             span: iteration.span,

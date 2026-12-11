@@ -578,6 +578,17 @@ class Scale {
   function* closable() {
     try { yield 10; yield 20; } finally { genClosed.push("closed"); }
   }
+  function* firstOfEachRow() {
+    rows: for (const n of closable()) {
+      for (const m of [1, 2]) {
+        if (m === 2) continue rows;
+        yield n + m;
+      }
+    }
+  }
+  const firstItems: number[] = [];
+  for (const n of firstOfEachRow()) firstItems.push(n);
+  console.log("labeled-generator", firstItems.join(","));
   const genIter: any = closable();
   for (const x of genIter) { genClosed.push(String(x)); break; }
   const iterDestr: any = JSON.parse("[10,20]");
