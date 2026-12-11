@@ -809,6 +809,10 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     pub(super) fn raise_non_callable(&mut self, ctx: &mut Context) -> Value {
         self.raise_error(ctx, ErrorKind::TypeError, "callee is not a function");
+        self.never_value(ctx)
+    }
+
+    pub(super) fn never_value(&mut self, ctx: &mut Context) -> Value {
         let ty = void_type(ctx);
         let never = self.emit_value(UndefinedOp::with_type(ctx, ty), ctx);
         self.never_values.insert(never);

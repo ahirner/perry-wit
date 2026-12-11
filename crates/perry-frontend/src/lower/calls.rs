@@ -551,6 +551,14 @@ impl<'s> FunctionBuilder<'s, '_> {
                     byte_offset,
                     ident.len() as u32,
                 )),
+                RuntimeCall::Uninitialized(name) => {
+                    self.raise_error(
+                        ctx,
+                        ErrorKind::ReferenceError,
+                        &format!("Cannot access '{name}' before initialization"),
+                    );
+                    Ok(Some(self.never_value(ctx)))
+                }
                 RuntimeCall::CheckInitialized { local, value } => {
                     let value = value.map(|value| self.expression(ctx, value)).transpose()?;
                     self.load(ctx, self.local(local)?)?;

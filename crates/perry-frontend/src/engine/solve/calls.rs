@@ -475,11 +475,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                         return Ok(if op == Key { Ty::DYNAMIC } else { Ty::VOID });
                     }
-                    Unresolved(_)
-                    | CheckInitialized { .. }
-                    | CollectionEpoch
-                    | CollectionCursor { .. }
-                    | ExitCode(_) => {}
+                    Uninitialized(_) => return Ok(Ty::NEVER),
+                    CheckInitialized { value, .. } => {
+                        return Ok(if value.is_some() {
+                            arg_tys[2]
+                        } else {
+                            Ty::VOID
+                        });
+                    }
+                    Unresolved(_) | CollectionEpoch | CollectionCursor { .. } | ExitCode(_) => {}
                 }
             }
             match binding {

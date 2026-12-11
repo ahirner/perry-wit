@@ -195,6 +195,7 @@ pub(crate) enum RuntimeCall<'a> {
     MapStorage(&'a Expr),
     Literal(LiteralOp, &'a [Expr]),
     Unresolved(&'a str),
+    Uninitialized(&'a str),
     CheckInitialized {
         local: LocalId,
         value: Option<&'a Expr>,
@@ -235,7 +236,7 @@ pub(crate) fn collection_slot(op: perry_mir::Intrinsic, args: &[Expr]) -> Option
 }
 
 pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<RuntimeCall<'a>> {
-    use perry_hir::tdz_check::{TDZ_CHECK, TDZ_CHECK_THEN};
+    use perry_hir::tdz_check::{TDZ_CHECK, TDZ_CHECK_THEN, TDZ_THROW};
     let Expr::ExternFuncRef { name, .. } = callee else {
         return None;
     };
@@ -280,6 +281,7 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
             | "js_global_update",
             [Expr::String(name), ..],
         ) => RuntimeCall::Unresolved(name),
+        (TDZ_THROW, [Expr::String(name)]) => RuntimeCall::Uninitialized(name),
         (TDZ_CHECK, [Expr::LocalGet(local), Expr::String(_)]) => RuntimeCall::CheckInitialized {
             local: *local,
             value: None,
