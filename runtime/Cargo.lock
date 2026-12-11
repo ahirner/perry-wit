@@ -218,6 +218,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "perry-math"
+version = "0.1.0"
+dependencies = [
+ "libm",
+ "perry-rt-sys",
+]
+
+[[package]]
 name = "perry-normalization"
 version = "0.1.0"
 dependencies = [

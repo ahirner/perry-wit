@@ -62,6 +62,7 @@ libraries! {
     JsonCopy => "json-copy.wasm",
     Time => "time.wasm",
     Number => "number.wasm",
+    Math => "math.wasm",
     BigInt => "bigint.wasm",
     Decimal => "decimal.wasm",
 }
