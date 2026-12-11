@@ -423,10 +423,16 @@ impl<'a, 'h> Resolver<'a, 'h> {
         }
         if base == "Record"
             && let &[key, value] = arguments
-            && (matches!(query, Query::Property | Query::Dictionary)
-                || query == Query::Record && key == Ty::STRING)
         {
-            return Some((self.types.object(&[], Some(value)), depth));
+            let keys = self.flatten(&[key], depth + 1);
+            let mut fields = Vec::new();
+            for key in keys {
+                let TyKind::Literal(name) = self.types.kind(key) else {
+                    return Some((self.types.object(&[], Some(value)), depth));
+                };
+                fields.push(self.types.property(name.get(self.ctx), value, false));
+            }
+            return Some((self.types.object(&fields, None), depth));
         }
         let (&inner, keys) = match (base, arguments) {
             ("Readonly" | "Partial" | "Required", [inner]) => (inner, None),
@@ -443,11 +449,26 @@ impl<'a, 'h> Resolver<'a, 'h> {
             )?;
         }
         let (inner, _) = self.resolve(inner, Query::Record, depth + 1)?;
-        let fields = self.types.closed_record(inner)?;
         if base == "Readonly" {
             return Some((inner, depth));
         }
-        let mut properties = self.types.object_slice(fields).to_vec();
+        let TyKind::Object { props, mut index } = self.types.kind(inner) else {
+            return None;
+        };
+        let mut properties = self.types.object_slice(props).to_vec();
+        if base == "Pick"
+            && let Some(value) = index.take()
+        {
+            for &key in &selected {
+                if let TyKind::Literal(name) = self.types.kind(key)
+                    && !properties
+                        .iter()
+                        .any(|field| self.types.name_str(field.name) == name.get(self.ctx))
+                {
+                    properties.push(self.types.property(name.get(self.ctx), value, false));
+                }
+            }
+        }
         match base {
             "Partial" => {
                 for field in &mut properties {
@@ -472,7 +493,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
             }),
             _ => {}
         }
-        Some((self.types.object(&properties, None), depth))
+        Some((self.types.object(&properties, index), depth))
     }
 
     pub(crate) fn property(&mut self, receiver: Ty, property: &str) -> Option<(Ty, bool)> {
