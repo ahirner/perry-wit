@@ -13,6 +13,7 @@ use perry_wit_diagnostics::{
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
+    rc::Rc,
 };
 use swc_common::{GLOBALS, Globals, Mark, SyntaxContext, util::take::Take};
 use swc_ecma_transforms_base::{hygiene::hygiene, resolver};
@@ -57,8 +58,9 @@ pub(crate) fn load<'s>(
         // it; the runtime module loads after the program but runs first.
         let path = normalize(Path::new(file));
         let exports = graph.module(&path, initial)?;
-        let runtime = graph.require(PathBuf::from(RUNTIME.0))?;
-        graph.evaluate(&runtime);
+        let runtime = Path::new(RUNTIME.0);
+        graph.require(runtime)?;
+        graph.evaluate(runtime);
         graph.evaluate(&path);
         graph.reject_unevaluated_class_types()?;
         let mut module = ast::Module {
@@ -289,7 +291,7 @@ struct Evaluation {
 struct Graph<'a, 'f> {
     sources: &'a BTreeMap<String, String>,
     foreign: &'f HashMap<String, crate::wit::Foreign<'f>>,
-    loaded: BTreeMap<PathBuf, Exports>,
+    loaded: BTreeMap<PathBuf, Rc<Exports>>,
     /// Loaded modules that no evaluating import has reached yet.
     pending: BTreeMap<PathBuf, Evaluation>,
     active: BTreeSet<PathBuf>,
@@ -319,7 +321,7 @@ impl<'a> Graph<'a, '_> {
             })
             .ok_or_else(|| internal!("Missing module source: {}", path.display()))
     }
-    fn dependency(&mut self, parent: &Path, source: &ast::Str) -> Result<PathBuf> {
+    fn dependency(&mut self, parent: &Path, source: &ast::Str) -> Result<(PathBuf, Rc<Exports>)> {
         let path = resolve(parent, &source.value.to_string_lossy(), self.sources)
             .map_err(|error| self.locations.annotate(error, source.span))?;
         if !self.loaded.contains_key(&path) && self.active.contains(&path) {
@@ -332,16 +334,18 @@ impl<'a> Graph<'a, '_> {
                 source.span,
             ));
         }
-        self.require(path)
+        let exports = self.require(&path)?;
+        Ok((path, exports))
     }
-    /// Load the module at `path` once.
-    fn require(&mut self, path: PathBuf) -> Result<PathBuf> {
-        if !self.loaded.contains_key(&path) {
-            let module = parse(self.text(&path)?, &path.to_string_lossy())?;
-            let exports = self.module(&path, module)?;
-            self.loaded.insert(path.clone(), exports);
+    /// Load the module at `path` once and return its bindings.
+    fn require(&mut self, path: &Path) -> Result<Rc<Exports>> {
+        if let Some(exports) = self.loaded.get(path) {
+            return Ok(Rc::clone(exports));
         }
-        Ok(path)
+        let module = parse(self.text(path)?, &path.to_string_lossy())?;
+        let exports = Rc::new(self.module(path, module)?);
+        self.loaded.insert(path.to_owned(), Rc::clone(&exports));
+        Ok(exports)
     }
     /// Append the statements of a module after those of the modules it evaluates, once.
     fn evaluate(&mut self, path: &Path) {
@@ -482,15 +486,21 @@ impl<'a> Graph<'a, '_> {
         } else {
             free_globals(&module, SyntaxContext::empty().apply_mark(unresolved))
         };
-        let globals_path = if globals.free.is_empty() && globals.on_global_this.is_empty() {
-            None
-        } else {
-            Some(self.require(PathBuf::from(WEB_GLOBALS.0))?)
+        let mut evaluated = Vec::new();
+        let mut embedded_module = |specifier: &str| -> Result<_> {
+            let path = PathBuf::from(specifier);
+            let exports = self.require(&path)?;
+            evaluated.push(path);
+            Ok(exports)
         };
-        let mut evaluated: Vec<PathBuf> = globals_path.iter().cloned().collect();
-        for &specifier in globals.namespaces.keys() {
-            evaluated.push(self.require(PathBuf::from(specifier))?);
-        }
+        let global_exports = (!globals.free.is_empty() || !globals.on_global_this.is_empty())
+            .then(|| embedded_module(WEB_GLOBALS.0))
+            .transpose()?;
+        let embedded = globals
+            .namespaces
+            .into_iter()
+            .map(|(specifier, id)| Ok((id, embedded_module(specifier)?)))
+            .collect::<Result<_>>()?;
         let mut dependencies = HashMap::new();
         for item in &module.body {
             let ast::ModuleItem::ModuleDecl(declaration) = item else {
@@ -507,11 +517,11 @@ impl<'a> Graph<'a, '_> {
                 _ => None,
             };
             if let Some(source) = source {
-                let dependency = self.dependency(path, source)?;
+                let (path, exports) = self.dependency(path, source)?;
                 if evaluates(declaration) {
-                    evaluated.push(dependency.clone());
+                    evaluated.push(path);
                 }
-                dependencies.insert(&source.value, dependency);
+                dependencies.insert(&source.value, exports);
             }
         }
         let entry = path == self.entry_path;
@@ -520,19 +530,11 @@ impl<'a> Graph<'a, '_> {
             index,
             entry,
             &self.locations,
-            globals
-                .namespaces
-                .into_iter()
-                .map(|(specifier, id)| (id, &self.loaded[Path::new(specifier)]))
-                .collect(),
-            |source| &self.loaded[&dependencies[&source.value]],
+            embedded,
+            &dependencies,
         )?;
         let mut items = Vec::new();
-        if let Some(path) = globals_path {
-            let exports = self
-                .loaded
-                .get(&path)
-                .ok_or_else(|| internal!("the globals module is not loaded"))?;
+        if let Some(exports) = global_exports {
             for id in globals.free {
                 let binding = exports
                     .get(id.0.as_ref())
@@ -592,14 +594,22 @@ impl<'a> Graph<'a, '_> {
         Ok(exports)
     }
 }
-fn bind_module<'a>(
+fn bind_module(
     module: &ast::Module,
     index: usize,
     entry: bool,
     locations: &Locations<'_>,
-    embedded: HashMap<ast::Id, &'a Exports>,
-    dependency_exports: impl Fn(&ast::Str) -> &'a Exports,
-) -> Result<(Rename<'a>, Exports)> {
+    embedded: HashMap<ast::Id, Rc<Exports>>,
+    dependencies: &HashMap<&swc_atoms::Wtf8Atom, Rc<Exports>>,
+) -> Result<(Rename, Exports)> {
+    let dependency_exports = |source: &ast::Str| {
+        dependencies.get(&source.value).ok_or_else(|| {
+            locations.annotate(
+                internal!("Unresolved module '{}'", source.value.to_string_lossy()),
+                source.span,
+            )
+        })
+    };
     let mut names = HashMap::new();
     let mut namespaces = HashMap::new();
     let mut exports = Exports::new();
@@ -633,7 +643,7 @@ fn bind_module<'a>(
             ast::ModuleItem::ModuleDecl(ast::ModuleDecl::Import(import)) => {
                 if in_graph(&import.src.value.to_string_lossy()) {
                     let source = import.src.value.to_string_lossy();
-                    let dependency = dependency_exports(&import.src);
+                    let dependency = dependency_exports(&import.src)?;
                     let export = |name: &str, span| {
                         dependency.get(name).cloned().ok_or_else(|| {
                             let error = diag!(
@@ -663,7 +673,7 @@ fn bind_module<'a>(
                                     namespace.local.to_id(),
                                     Namespace {
                                         specifier: source.clone().into_owned(),
-                                        exports: dependency,
+                                        exports: Rc::clone(dependency),
                                     },
                                 );
                             }
@@ -687,7 +697,7 @@ fn bind_module<'a>(
                 }
             }
             ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportNamed(export)) => {
-                let dependency = export.src.as_ref().map(|source| dependency_exports(source));
+                let dependency = export.src.as_deref().map(&dependency_exports).transpose()?;
                 for specifier in &export.specifiers {
                     let ast::ExportSpecifier::Named(named) = specifier else {
                         bail_unsupported!("Only named local re-exports are supported");
@@ -712,7 +722,7 @@ fn bind_module<'a>(
                 }
             }
             ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportAll(export)) => {
-                for (name, binding) in dependency_exports(&export.src) {
+                for (name, binding) in dependency_exports(&export.src)?.iter() {
                     if name != "default" {
                         insert_export(&mut exports, name.clone(), binding.clone())?;
                     }
@@ -791,18 +801,18 @@ fn default_binding(index: usize, span: swc_common::Span) -> ast::Ident {
 }
 
 /// A namespace import of a graph module, read by static member.
-struct Namespace<'a> {
+struct Namespace {
     specifier: String,
-    exports: &'a Exports,
+    exports: Rc<Exports>,
 }
 
-struct Rename<'a> {
+struct Rename {
     names: HashMap<ast::Id, ast::Ident>,
-    namespaces: HashMap<ast::Id, Namespace<'a>>,
-    embedded: HashMap<ast::Id, &'a Exports>,
+    namespaces: HashMap<ast::Id, Namespace>,
+    embedded: HashMap<ast::Id, Rc<Exports>>,
     error: Option<(Diagnostic, swc_common::Span)>,
 }
-impl Rename<'_> {
+impl Rename {
     /// Resolve a static read from a namespace import.
     fn member_binding(&mut self, member: &ast::MemberExpr) -> Option<ast::Ident> {
         let ast::Expr::Ident(object) = member.obj.as_ref() else {
@@ -847,7 +857,7 @@ impl Rename<'_> {
         member.visit_mut_children_with(self);
     }
 }
-impl VisitMut for Rename<'_> {
+impl VisitMut for Rename {
     fn visit_mut_import_named_specifier(&mut self, import: &mut ast::ImportNamedSpecifier) {
         import
             .imported
