@@ -696,7 +696,10 @@ impl StringBuffer {
     #[cfg(target_arch = "wasm32")]
     #[unsafe(export_name = "string_buffer_append_utf8")]
     unsafe fn append_utf8(&mut self, string: *mut u8) {
-        self.bytes.extend_from_slice(unsafe { bytes(string) });
+        let part = unsafe { bytes(string) };
+        if !part.is_empty() {
+            self.bytes.extend_from_slice(part);
+        }
     }
 
     pub fn push(&mut self, scalar: char) {
