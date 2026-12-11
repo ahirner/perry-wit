@@ -412,7 +412,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 value,
             } => {
                 let bytes = self.typed_operand(ctx, array, Kind::Bytes, "a Uint8Array")?;
-                self.set_byte_index(ctx, bytes, index, value)?
+                self.set_typed_index(ctx, bytes, Intrinsic::BytesSet, index, value)?
             }
             Expr::TextDecoderNew {
                 label,

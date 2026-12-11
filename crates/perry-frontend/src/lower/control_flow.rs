@@ -422,7 +422,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn iterable_input(&mut self, ctx: &mut Context, value: Value) -> Result<Input> {
         Ok(match kind(ctx, value)? {
             Kind::Array => Input::LiveArray(value),
-            Kind::Bytes => Input::Bytes(value),
+            kind if let Some(ops) = kind.typed_array() => Input::TypedArray(value, ops),
             Kind::Json => Input::Dynamic(self.dynamic_input(ctx, value, false)?),
             Kind::String => Input::String(value),
             Kind::Record if self.shapes.iterable_record(ctx, value.get_type(ctx)) => {

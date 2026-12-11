@@ -18,6 +18,13 @@ pub(crate) const URL_STRING_FIELDS: &[&str] = &[
 
 pub(crate) const SETTLED: &str = "PromiseSettledResult";
 
+fn typed_array(ctx: &Context, decls: &Declarations<'_>, name: shapes::TypeName) -> bool {
+    decls.unshadowed(name)
+        && Kind::builtin(name.get(ctx))
+            .and_then(Kind::typed_array)
+            .is_some()
+}
+
 pub(crate) fn generator_element(
     ctx: &Context,
     decls: &Declarations<'_>,
@@ -70,12 +77,7 @@ pub(crate) fn iterated_element(
             (!elems.is_empty()).then(|| types.union(&elems))
         }
         TyKind::Literal(_) => Some(Ty::STRING),
-        TyKind::Named(id)
-            if decls.unshadowed(id)
-                && matches!(id.get(ctx).as_str(), "Uint8Array" | "Int32Array") =>
-        {
-            Some(Ty::NUMBER)
-        }
+        TyKind::Named(id) if typed_array(ctx, decls, id) => Some(Ty::NUMBER),
         TyKind::Generic { base, args } => {
             let name = base.get(ctx);
             let arguments = types.ty_slice(args);
@@ -472,9 +474,7 @@ pub(crate) fn property_type(
         TyKind::Symbol if property == "description" => {
             Some(types.with_absences(Ty::STRING, Absence::Undefined))
         }
-        TyKind::Named(id)
-            if decls.unshadowed(id) && id.get(ctx) == "Int32Array" && property == "length" =>
-        {
+        TyKind::Named(id) if typed_array(ctx, decls, id) && property == "length" => {
             Some(Ty::NUMBER)
         }
         TyKind::String | TyKind::Literal(_) if property == "length" => Some(Ty::NUMBER),
@@ -597,10 +597,7 @@ pub(crate) fn index_type(
     match types.kind(stripped) {
         TyKind::Dynamic | TyKind::Func(_) => Some(Ty::DYNAMIC),
         TyKind::String => Some(Ty::STRING),
-        TyKind::Named(id)
-            if decls.unshadowed(id)
-                && matches!(id.get(ctx).as_str(), "Uint8Array" | "Int32Array") =>
-        {
+        TyKind::Named(id) if typed_array(ctx, decls, id) => {
             Some(types.with_absences(Ty::NUMBER, Absence::Undefined))
         }
         TyKind::Named(_) => dict_value_ty(ctx, decls, types, stripped),

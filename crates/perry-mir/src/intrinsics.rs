@@ -50,6 +50,37 @@ impl TypePattern for Operand {
     }
 }
 
+/// Native operations on a typed array's numeric elements.
+#[derive(Clone, Copy)]
+pub struct TypedArrayOps {
+    pub get: Intrinsic,
+    pub set: Intrinsic,
+    pub length: Intrinsic,
+    pub iter_length: Intrinsic,
+}
+
+impl crate::ValueKind {
+    pub fn typed_array(self) -> Option<TypedArrayOps> {
+        use Intrinsic::*;
+        let (get, set, length, iter_length) = match self {
+            Self::Bytes => (BytesGet, BytesSet, BytesLength, BytesCheckedLength),
+            Self::Int32Array => (
+                Int32ArrayGet,
+                Int32ArraySet,
+                Int32ArrayLength,
+                Int32ArrayLength,
+            ),
+            _ => return None,
+        };
+        Some(TypedArrayOps {
+            get,
+            set,
+            length,
+            iter_length,
+        })
+    }
+}
+
 /// The [Operand] an `intrinsics!` operand name denotes.
 macro_rules! operand {
     (Reference) => {

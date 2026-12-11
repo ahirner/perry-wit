@@ -5,21 +5,17 @@ use super::*;
 use expressions::{Assigned, Member};
 
 impl<'s> FunctionBuilder<'s, '_> {
-    pub(super) fn set_byte_index(
+    pub(super) fn set_typed_index(
         &mut self,
         ctx: &mut Context,
-        bytes: Value,
+        array: Value,
+        set: Intrinsic,
         index: &'s Expr,
         value: &'s Expr,
     ) -> Result<Value> {
         let index = self.number_operand(ctx, index)?;
         let value = self.number_operand(ctx, value)?;
-        let set = if kind(ctx, bytes)? == Kind::Int32Array {
-            Intrinsic::Int32ArraySet
-        } else {
-            Intrinsic::BytesSet
-        };
-        self.intrinsic_void(ctx, set, vec![bytes, index, value]);
+        self.intrinsic_void(ctx, set, vec![array, index, value]);
         Ok(value)
     }
 
@@ -107,8 +103,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             let value = self.dynamic_operand(ctx, value)?;
             return self.dynamic_property(ctx, array, key, Some(value));
         }
-        if matches!(kind(ctx, array)?, Kind::Bytes | Kind::Int32Array) {
-            return self.set_byte_index(ctx, array, index, value);
+        if let Some(ops) = kind(ctx, array)?.typed_array() {
+            return self.set_typed_index(ctx, array, ops.set, index, value);
         }
         if let Some(record) = perry_mir::typed::<RecordType>(ctx, array.get_type(ctx))
             && record.deref(ctx).kind() == RecordKind::Tuple
