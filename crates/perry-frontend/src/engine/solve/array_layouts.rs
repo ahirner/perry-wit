@@ -177,7 +177,8 @@ impl Solver<'_, '_> {
         if let Some(loc) = self.types.array_location(ty) {
             let (root, value) = self.facts.resolve(loc);
             self.subscriptions.read(caller, Fact::Storage(root));
-            if self.types.is_open(value) {
+            let seed = self.types.tuple_shape(ty).unwrap_or(value);
+            if self.types.is_open(seed) {
                 *has_open = true;
                 return ty;
             }
@@ -190,7 +191,7 @@ impl Solver<'_, '_> {
             }
             visiting.push(root);
             let key_state =
-                self.normalize_array_key(value, caller, bindings, parameters, has_open, visiting);
+                self.normalize_array_key(seed, caller, bindings, parameters, has_open, visiting);
             visiting.pop();
             let literal = self.arrays.literals.contains_key(&ty)
                 || (root != loc
@@ -252,7 +253,7 @@ impl Solver<'_, '_> {
                 .map(|&(_, seed)| seed)
                 .or_else(|| match self.types.kind(ty) {
                     TyKind::Array(seed) if self.types.tracked_array(ty).is_some() => Some(seed),
-                    _ => None,
+                    _ => self.types.tuple_shape(ty),
                 })
         {
             if let Some(&existing) = parameters.get(&loc) {

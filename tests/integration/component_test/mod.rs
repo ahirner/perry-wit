@@ -1418,8 +1418,9 @@ fn writes_through_mixed_array_arguments_reach_the_original_allocation() -> Resul
             return xs[0];
         }
         export function viaCtor() {
-            const xs = [1, 'x'];
-            const box = new Box(xs);
+            const xs: [number, string] = [1, 'x'];
+            const alias: [number, string] = xs;
+            const box = new Box(alias);
             new Box([]);
             box.items[0] = 4;
             return xs[0];

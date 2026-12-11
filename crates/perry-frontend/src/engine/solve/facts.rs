@@ -354,7 +354,16 @@ impl Facts {
         }
         // Keep the logical alternatives apart until their element layouts can share writes.
         // Process storage before context-only lists so interning order cannot select a layout.
-        let members = types.ty_slice(span).to_vec();
+        let mut members = types.ty_slice(span).to_vec();
+        for member in &mut members {
+            if let Some(loc) = types.tuple_origin(*member)
+                && let TyKind::Tuple(slots) = types.kind(*member)
+            {
+                let element = types.union_span(slots);
+                self.write(types, loc, element);
+                *member = types.tracked_array_ty(element, loc);
+            }
+        }
         let mut groups: Vec<(LocId, Ty)> = Vec::new();
         let mut kept = Vec::new();
         for &member in &members {

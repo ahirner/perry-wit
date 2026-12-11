@@ -21,17 +21,16 @@ struct TyMeta {
     open: bool,
     has_type_parameter: bool,
     may_store_promise: bool,
-    view_properties: Option<LocId>,
-    array_storage: Option<LocId>,
+    origin: Option<LocId>,
     depth: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum TypeKey {
     Kind(TyKind),
-    View(shapes::TypeName, LocId),
+    At(TyKind, LocId),
     ViewParameter(shapes::TypeName, Ty, usize),
-    TrackedArray(Ty, LocId),
+    TupleParameter(Ty, usize),
     /// The ordinal distinguishes aliases in a specialization key. Only the element and declared
     /// status determine the layout and widening behavior.
     ArrayParameter {
@@ -114,8 +113,7 @@ impl TypeTable {
             has_type_parameter,
             depth,
             may_store_promise,
-            view_properties: None,
-            array_storage: None,
+            origin: None,
         });
         debug_assert_eq!(ty, meta_ty);
         ty
@@ -198,35 +196,47 @@ impl TypeTable {
             return ty;
         }
         let ty = self.push_kind(match key {
-            TypeKey::Kind(kind) => kind,
-            TypeKey::View(name, _) | TypeKey::ViewParameter(name, ..) => TyKind::Named(name),
-            TypeKey::TrackedArray(element, _) | TypeKey::ArrayParameter { element, .. } => {
-                TyKind::Array(element)
-            }
+            TypeKey::Kind(kind) | TypeKey::At(kind, _) => kind,
+            TypeKey::ViewParameter(name, ..) => TyKind::Named(name),
+            TypeKey::TupleParameter(shape, _) => self.kind(shape),
+            TypeKey::ArrayParameter { element, .. } => TyKind::Array(element),
         });
-        match key {
-            TypeKey::View(_, properties) => self.meta[ty].view_properties = Some(properties),
-            TypeKey::TrackedArray(_, storage) => self.meta[ty].array_storage = Some(storage),
-            _ => {}
+        if let TypeKey::At(_, loc) = key {
+            self.meta[ty].origin = Some(loc);
         }
         self.kind_index.insert(key, ty);
         ty
     }
     pub(super) fn view_properties(&self, ty: Ty) -> Option<LocId> {
-        self.meta[ty].view_properties
+        self.meta[ty]
+            .origin
+            .filter(|_| matches!(self.kind(ty), TyKind::Named(_)))
     }
 
     pub(crate) fn tracked_array(&self, ty: Ty) -> Option<LocId> {
-        self.meta[ty].array_storage
+        self.meta[ty]
+            .origin
+            .filter(|_| matches!(self.kind(ty), TyKind::Array(_)))
+    }
+
+    pub(crate) fn tuple_origin(&self, ty: Ty) -> Option<LocId> {
+        self.meta[ty]
+            .origin
+            .filter(|_| matches!(self.kind(ty), TyKind::Tuple(_)))
+    }
+
+    pub(super) fn tuple_shape(&mut self, ty: Ty) -> Option<Ty> {
+        self.tuple_origin(ty)?;
+        Some(self.intern_kind(self.kind(ty)))
     }
 
     pub(crate) fn has_tracked_array(&self, ty: Ty) -> bool {
-        self.tracked_array(ty).is_some()
+        self.meta[ty].origin.is_some() && self.view_properties(ty).is_none()
             || self.any_child(ty, &mut |child| self.has_tracked_array(child))
     }
 
     pub(super) fn tracked_array_ty(&mut self, element: Ty, loc: LocId) -> Ty {
-        self.intern(TypeKey::TrackedArray(element, loc))
+        self.intern(TypeKey::At(TyKind::Array(element), loc))
     }
 
     pub(super) fn array_storage_loc(&self, ty: Ty) -> Option<LocId> {
@@ -242,13 +252,13 @@ impl TypeTable {
                 loc,
                 kind: CellKind::Array,
             } => Some(loc),
-            _ => self.tracked_array(ty).or_else(|| self.view_properties(ty)),
+            _ => self.meta[ty].origin,
         }
     }
 
     pub(super) fn array_at(&mut self, ty: Ty, loc: LocId) -> Ty {
         match self.kind(ty) {
-            TyKind::Named(name) => self.intern(TypeKey::View(name, loc)),
+            kind @ (TyKind::Named(_) | TyKind::Tuple(_)) => self.intern(TypeKey::At(kind, loc)),
             TyKind::Array(element) if self.tracked_array(ty).is_some() => {
                 self.tracked_array_ty(element, loc)
             }
@@ -258,7 +268,7 @@ impl TypeTable {
 
     pub(super) fn array_at_state(&mut self, ty: Ty, state: Ty, loc: LocId) -> Ty {
         match self.kind(ty) {
-            TyKind::Named(name) => self.intern(TypeKey::View(name, loc)),
+            kind @ (TyKind::Named(_) | TyKind::Tuple(_)) => self.intern(TypeKey::At(kind, loc)),
             TyKind::Array(_) if self.tracked_array(ty).is_some() => {
                 self.tracked_array_ty(state, loc)
             }
@@ -268,7 +278,7 @@ impl TypeTable {
 
     pub(super) fn representation(&mut self, ty: Ty) -> Ty {
         self.rewrite(ty, &mut |types, item| {
-            if types.view_properties(item).is_some() {
+            if types.view_properties(item).is_some() || types.tuple_origin(item).is_some() {
                 Some(types.intern_kind(types.kind(item)))
             } else if types.tracked_array(item).is_some()
                 && let TyKind::Array(inner) = types.kind(item)
@@ -310,6 +320,7 @@ impl TypeTable {
     ) -> Ty {
         match self.kind(ty) {
             TyKind::Named(name) => self.intern(TypeKey::ViewParameter(name, state, ordinal)),
+            TyKind::Tuple(_) => self.intern(TypeKey::TupleParameter(state, ordinal)),
             _ => self.intern(TypeKey::ArrayParameter {
                 element: state,
                 ordinal,
@@ -542,8 +553,8 @@ impl TypeTable {
             }
             self.tuple(&joined)
         } else if let (Some(left), Some(right)) = (self.listed(a), self.listed(b))
-            && self.tracked_array(a).is_none()
-            && self.tracked_array(b).is_none()
+            && self.meta[a].origin.is_none()
+            && self.meta[b].origin.is_none()
             && matches!(
                 (self.kind(a), self.kind(b)),
                 (TyKind::Tuple(_), _) | (_, TyKind::Tuple(_))
@@ -1123,13 +1134,19 @@ impl TypeTable {
         ty: Ty,
         replace: &mut impl FnMut(&mut TypeTable, Ty) -> Option<Ty>,
     ) -> Ty {
-        if let Some(bound) = replace(self, ty) {
+        // A tuple has both its own origin and independent origins in its slots.
+        let tuple = self.tuple_origin(ty).is_some();
+        if !tuple && let Some(bound) = replace(self, ty) {
             return bound;
         }
         let Ok(result) = self.try_map_children(ty, |table, child| {
             Ok::<_, std::convert::Infallible>(table.rewrite(child, replace))
         });
-        result
+        if tuple {
+            replace(self, result).unwrap_or(result)
+        } else {
+            result
+        }
     }
 
     fn any_descendant(

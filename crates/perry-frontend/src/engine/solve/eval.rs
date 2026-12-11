@@ -794,6 +794,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let current = self.read_local_value(s.inst, lidx);
                         let stored =
                             self.adopt_declared_storage(s.inst, current, declared, init_ty);
+                        // An annotated tuple needs a common array layout only if it meets
+                        // another list. Keep the allocation separate from its slot types.
+                        let stored = if matches!(init_expr, Expr::Array(..))
+                            && matches!(self.types.kind(stored), TyKind::Tuple(_))
+                        {
+                            let loc = current
+                                .and_then(|ty| self.types.tuple_origin(ty))
+                                .unwrap_or_else(|| self.facts.alloc(Ty::BOTTOM));
+                            self.types.array_at(stored, loc)
+                        } else {
+                            stored
+                        };
                         self.write_local_value(s, lidx, stored)?;
                     } else if !is_i64_cast && needs_context {
                         let is_kind = |t, k| matches!(self.types.kind(t), TyKind::Named(id) if perry_mir::ValueKind::builtin(id.get(self.ctx)) == Some(k));
@@ -1207,7 +1219,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let i = self.types.ty_slice(i_span)[index];
                     items.push(self.adopt_declared_storage(inst, cur_slot, d, i));
                 }
-                self.types.tuple(&items)
+                let tuple = self.types.tuple(&items);
+                match self.types.tuple_origin(init_ty) {
+                    Some(loc) => self.types.array_at(tuple, loc),
+                    None => tuple,
+                }
             }
             _ => declared,
         }
