@@ -27,6 +27,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ret)
     }
 
+    pub(super) fn hierarchy_annotation(&self, ty: Ty) -> bool {
+        self.types
+            .kind(ty)
+            .nominal()
+            .and_then(|(name, _)| self.decls.symbol(name)?.class_id())
+            .is_some_and(|id| self.index.class(id).hierarchy)
+    }
+
     pub(super) fn resolve_class_inst(
         &mut self,
         inst_id: InstanceId,
@@ -160,15 +168,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             Vec::new()
         };
         let instance = self.request_class_inst(cid, &class_args, byte_offset, caller)?;
-        if let (Some(ctor), Some(reader)) = (self.class_insts[instance].ctor_inst, caller) {
-            let ctor_instance = &self.instances[ctor];
-            let params = self.index.view(ctor_instance.template).fixed_params();
-            let slots = ctor_instance.activation.locations().take(params);
-            for (slot, &source) in slots.zip(arg_tys) {
-                if self.share_array_absences(reader, slot, source) {
-                    self.enqueue(ctor);
-                }
-            }
+        if let Some(reader) = caller {
+            self.share_constructor_arrays(reader, instance, arg_tys, None);
         }
         if self.class_insts[instance].prototype.is_none()
             && let Some(reader) = caller
@@ -199,6 +200,27 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         Ok(instance)
+    }
+
+    pub(super) fn share_constructor_arrays(
+        &mut self,
+        reader: InstanceId,
+        class: ClassInstId,
+        args: &[Ty],
+        spread: Option<usize>,
+    ) {
+        let Some(ctor) = self.class_insts[class].ctor_inst else {
+            return;
+        };
+        let instance = &self.instances[ctor];
+        let params = self.index.view(instance.template).fixed_params();
+        let slots = instance.activation.locations().take(params);
+        let expanded = spread.map(|start| self.spread_inputs(args, start, params));
+        for (slot, &source) in slots.zip(expanded.as_deref().unwrap_or(args)) {
+            if self.share_array_absences(reader, slot, source) {
+                self.enqueue(ctor);
+            }
+        }
     }
 
     pub(super) fn class_arm(&mut self, class: ClassInstId) -> Result<()> {
@@ -268,6 +290,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             let ty = match field.ty {
                 HirType::Any | HirType::Unknown | HirType::Function(_) => Ty::OPEN,
                 _ => self.index.substitute(self.types, annotation, &[scope]),
+            };
+            let ty = if self.hierarchy_annotation(ty) {
+                Ty::DYNAMIC
+            } else {
+                ty
             };
             // Values decide the layout of a field whose annotation admits a function.
             let declared = !self.types.is_open(ty) && !self.types.annotates_function(ty);

@@ -389,7 +389,10 @@ impl Solver<'_, '_> {
         };
         self.subscriptions.read(reader, Fact::Storage(slot));
         if stored != incoming
-            && self.types.strip_nullish(stored).0 == self.types.strip_nullish(incoming).0
+            && (incoming == Ty::DYNAMIC
+                || stored == Ty::DYNAMIC
+                || self.types.is_nullish_only(incoming)
+                || self.types.strip_nullish(stored).0 == self.types.strip_nullish(incoming).0)
         {
             let element = self.types.join(stored, incoming);
             let layout = self.types.array(element);

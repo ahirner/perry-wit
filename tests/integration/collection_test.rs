@@ -65,6 +65,9 @@ class View {
     constructor(data: number[]) { this.data = data; }
     at(index = 0) { return this.data[index]; }
 }
+class Forwarded extends View {
+    constructor(data: number[]) { super(data); }
+}
 class Reader {
     readonly view: View;
     constructor(text: string, offset: number) {
@@ -74,7 +77,12 @@ class Reader {
 export function run(offset: number) {
     const exact = new View([42]);
     const mapped = new Reader("A", offset).view;
-    return exact.at() + (mapped.at() ?? -1);
+    const nulls = new View([1].map(() => null as unknown as number));
+    const missing = new View([1].map(() => undefined as unknown as number));
+    if (nulls.at() !== null || missing.at() !== undefined) return -100;
+    const forwarded = new Forwarded(["A"].map(s => s.codePointAt(offset) as number));
+    if (forwarded.at() !== mapped.at()) return -101;
+    return Number(exact.at()) + Number(mapped.at() ?? -1);
 }
 "#,
         &[("run", &[0.0], 107.0), ("run", &[1.0], 41.0)],

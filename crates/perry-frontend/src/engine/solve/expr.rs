@@ -746,8 +746,22 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let Expr::ObjectSuperMethodCall { home, .. } = expr {
                     self.eval_coerced(s, home, Ty::DYNAMIC)?;
                 }
-                for (argument, _) in args {
-                    self.eval_coerced(s, argument, Ty::DYNAMIC)?;
+                if hir_compat::super_arguments(expr).is_some()
+                    && let Some(parent) = self.instances[s.inst]
+                        .receiver
+                        .and_then(Receiver::class)
+                        .and_then(|class| self.class_insts[class].parent)
+                {
+                    let mut inputs = (Vec::new(), None);
+                    for (argument, spread) in args {
+                        let ty = self.push_input(s, &mut inputs, argument, spread, None)?;
+                        self.record_coercion(s.inst, argument, ty, Ty::DYNAMIC);
+                    }
+                    self.share_constructor_arrays(s.inst, parent, &inputs.0, inputs.1);
+                } else {
+                    for (argument, _) in args {
+                        self.eval_coerced(s, argument, Ty::DYNAMIC)?;
+                    }
                 }
                 let target = self.boxed_dispatcher(expr.byte_offset().unwrap_or_default());
                 self.record_site(s.inst, expr, SiteResolution::DynamicMember(Some(target)));

@@ -443,9 +443,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.decls.unshadowed(name)
                         && crate::source::CollectionKind::from_type_name(name.get(self.ctx)).is_some()
                 })
-                    || self.types.kind(ty).nominal()
-                        .and_then(|(name, _)| self.decls.symbol(name)?.class_id())
-                        .is_some_and(|id| self.index.class(id).hierarchy)
+                    || self.hierarchy_annotation(ty)
             }),
             TyKind::Regex(_) => {
                 declared.is_none_or(|d| self.types.is_open(d) || self.regex_annotation(d))
