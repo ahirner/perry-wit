@@ -1,6 +1,6 @@
 //! Call resolution and argument binding.
 use super::*;
-use crate::engine::boundary::{BoxedBuiltin, Builtin};
+use crate::engine::boundary::{BoxedBuiltin, Builtin, TemplateView};
 use crate::engine::types::WitView;
 
 #[derive(Clone, Copy)]
@@ -985,6 +985,43 @@ impl<'h, 'a> Solver<'h, 'a> {
             expanded.push(ty);
         }
         Ok(ty)
+    }
+
+    /// A spread can supply any of its elements to each remaining parameter. For an array
+    /// parameter, retain the element layouts of the alternatives that are themselves arrays.
+    pub(super) fn spread_parameters(
+        &mut self,
+        reader: InstanceId,
+        inputs: &[Ty],
+        spread: usize,
+        view: &TemplateView<'_>,
+    ) -> Vec<Ty> {
+        let mut expanded = self.spread_inputs(inputs, spread, view.fixed_params());
+        for (actual, param) in expanded.iter_mut().zip(view.params).skip(spread) {
+            let Some(local) = self.index.local_idx(param.id) else {
+                continue;
+            };
+            if !matches!(
+                self.types.kind(self.index.locals.rows[local].declared),
+                TyKind::Array(_)
+            ) {
+                continue;
+            }
+            let mut element = Ty::BOTTOM;
+            for ty in self.types.alternatives(actual).to_vec() {
+                let item = match self.types.kind(ty) {
+                    TyKind::Dynamic => Ty::DYNAMIC,
+                    TyKind::Array(item) => item,
+                    TyKind::Cell { loc, kind } if kind.is_array() => self.read_loc(loc, reader),
+                    _ => continue,
+                };
+                element = self.types.join(element, item);
+            }
+            if element != Ty::BOTTOM {
+                *actual = self.types.array(element);
+            }
+        }
+        expanded
     }
 
     /// The inputs of `width` positional parameters bound from a call whose inputs from `spread`

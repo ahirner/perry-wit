@@ -213,9 +213,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             return;
         };
         let instance = &self.instances[ctor];
-        let params = self.index.view(instance.template).fixed_params();
-        let slots = instance.activation.locations().take(params);
-        let expanded = spread.map(|start| self.spread_inputs(args, start, params));
+        let view = self.index.view(instance.template);
+        let slots = instance.activation.locations().take(view.fixed_params());
+        let expanded = spread.map(|start| self.spread_parameters(reader, args, start, view));
         for (slot, &source) in slots.zip(expanded.as_deref().unwrap_or(args)) {
             if self.share_array_absences(reader, slot, source) {
                 self.enqueue(ctor);
