@@ -512,6 +512,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             Expr::Unary { op, operand } => {
                 let ty = self.eval_expr(s, operand)?;
+                if ty == Ty::BOTTOM {
+                    return Ok(Ty::BOTTOM);
+                }
                 if *op == perry_hir::ir::UnaryOp::Not {
                     if let Some(truth) = self.types.truth(self.ctx, ty, false) {
                         return Ok(self.types.boolean_literal(!truth));

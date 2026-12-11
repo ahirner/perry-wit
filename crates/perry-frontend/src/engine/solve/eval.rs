@@ -882,7 +882,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                         .contextual_record(s.inst, expr, ty, declared)
                         .unwrap_or(ty);
                 }
-                let norm = self.types.normalize_for_storage(self.ctx, self.decls, ty);
+                let norm = if matches!(self.types.kind(ty), TyKind::BooleanLiteral(_)) {
+                    ty
+                } else {
+                    self.types.normalize_for_storage(self.ctx, self.decls, ty)
+                };
                 let norm = self.escaping_type(s.inst, norm);
                 let callable = declared.filter(|&ty| self.types.annotates_function(ty));
                 let returned = match callable {

@@ -14,7 +14,7 @@ export function globalBinding(name: string, required: boolean): any {
 }
 
 /** Whether `value` is an object, as ECMAScript's Type(value) is Object. */
-export function isObject(value: unknown): boolean {
+export function isObject<T>(value: T) {
   return (typeof value === "object" && value !== null) || typeof value === "function";
 }
 
@@ -632,8 +632,8 @@ function collect(state: any, callback: unknown, self: unknown, groups: unknown):
 }
 
 /** The check of Array.from and %TypedArray%.from on `map` before their source is read. */
-function checkFrom(map: unknown): void {
-  if (map !== undefined && typeof map !== "function") {
+function checkFrom<F>(map: F): void {
+  if (typeof map !== "undefined" && typeof map !== "function") {
     throw notFunction(map);
   }
 }
