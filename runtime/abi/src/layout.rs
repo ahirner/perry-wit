@@ -113,6 +113,14 @@ pub mod string {
     pub const CURSOR_BYTE: u32 = 36;
     pub const SIZE: u32 = 40;
 
+    /// The scalar formed by adjoining string edges. A zero edge has no retained unit.
+    pub fn paired_scalar(high: u16, low: u16) -> Option<char> {
+        if high == 0 || low == 0 {
+            return None;
+        }
+        char::from_u32(0x10000 + ((u32::from(high) & 0x3ff) << 10) + (u32::from(low) & 0x3ff))
+    }
+
     #[repr(C)]
     pub struct AppendBuffer {
         pub cap: u32,

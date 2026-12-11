@@ -206,17 +206,21 @@ export function values<T>(object: T) {
   return result;
 }
 
+function codePointString(point: number): string {
+  return point >= 0xd800 && point <= 0xdfff ? string_surrogate(point) : string_from_code_point(point);
+}
+
 export function fromCharCode<T>(...codes: T[]): string {
   let result = "";
   for (let i = 0; i < codes.length; i++) {
     const unit = toNumber(codes[i]) & 65535;
-    result += unit >= 0xd800 && unit <= 0xdfff ? string_surrogate(unit) : string_from_code_point(unit);
+    result += codePointString(unit);
   }
   return result;
 }
 
 /**
- * String.fromCodePoint of `points`, each converted with ToNumber and checked. Isolated surrogate code points map to U+FFFD.
+ * String.fromCodePoint of `points`, each converted with ToNumber and range checked.
  */
 export function fromCodePoint<T>(...points: T[]): string {
   let result = "";
@@ -225,7 +229,7 @@ export function fromCodePoint<T>(...points: T[]): string {
     if (!Number.isInteger(point) || point < 0 || point > 0x10ffff) {
       throw new RangeError("Invalid code point " + point);
     }
-    result += string_from_code_point(point);
+    result += codePointString(point);
   }
   return result;
 }

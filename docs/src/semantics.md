@@ -33,7 +33,7 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 ## Strings
 
 - Strings are UTF-8. Length and indexing count Unicode scalar values and agree with Node.js for text in the Basic Multilingual Plane. Only `charCodeAt` indexes UTF-16 code units, so past a character outside that plane its positions differ from `length` and `indexOf`: `'😀x'.length` is 2, yet `'😀x'.charCodeAt(2)` reads the `x`.
-- `String.fromCharCode` keeps a trailing high surrogate and a leading low surrogate long enough to pair across concatenation. An isolated unit reads as U+FFFD in comparisons, searches, property keys, `charCodeAt`, JSON output and WIT strings. Lone surrogate escapes in TypeScript literals are compile errors.
+- `String.fromCharCode` and `String.fromCodePoint` retain edge surrogates so a high unit followed by a low unit forms a scalar during concatenation or array joining. An isolated unit reads as U+FFFD in comparisons, searches, property keys, `charCodeAt`, JSON output and WIT strings. Lone surrogate escapes in TypeScript literals are compile errors.
 - JSON decoding follows jq 1.8.2 for escaped surrogates. A high surrogate requires a following low surrogate, and an isolated low surrogate decodes to U+FFFD.
 - Text arriving through the Canonical ABI, `JSON.parse` or `TextDecoder` is validated as UTF-8.
 

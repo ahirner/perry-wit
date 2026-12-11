@@ -197,7 +197,7 @@ pub(crate) fn link_helpers_with(
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
                 let mut lib = Library::parse(id.for_memory(collectible, weak))?;
-                if !unpaired && id == LibraryId::Runtime {
+                if !unpaired {
                     lib.specialize_exports("_utf8")?;
                 }
                 let type_indices = vec![None; lib.module.types.len()];

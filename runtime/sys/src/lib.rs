@@ -657,6 +657,65 @@ impl Buffer {
     }
 }
 
+/// UTF-8 output assembled from runtime strings. Only the two exposed edges can pair
+/// with a surrogate in a subsequent append.
+#[derive(Default)]
+pub struct StringBuffer {
+    bytes: Buffer,
+    leading_low: u16,
+    trailing_high: u16,
+}
+
+impl StringBuffer {
+    /// # Safety
+    /// `string` must point to a live runtime string for the duration of this call.
+    #[inline(never)]
+    #[cfg_attr(target_arch = "wasm32", unsafe(export_name = "string_buffer_append"))]
+    pub unsafe fn append(&mut self, string: *mut u8) {
+        let header = unsafe { &*string.cast::<layout::string::Header>() };
+        let mut part = unsafe { bytes(string) };
+        if part.is_empty() {
+            return;
+        }
+        if self.bytes.is_empty() {
+            self.leading_low = header.leading_low;
+        } else if let Some(scalar) =
+            layout::string::paired_scalar(self.trailing_high, header.leading_low)
+        {
+            // Each retained unit occupies the three UTF-8 bytes of U+FFFD.
+            self.bytes.len -= char::REPLACEMENT_CHARACTER.len_utf8();
+            part = &part[char::REPLACEMENT_CHARACTER.len_utf8()..];
+            self.bytes
+                .extend_from_slice(scalar.encode_utf8(&mut [0; 4]).as_bytes());
+        }
+        self.bytes.extend_from_slice(part);
+        self.trailing_high = header.trailing_high;
+    }
+
+    // The linker selects this body when no instruction can produce surrogate edges.
+    #[cfg(target_arch = "wasm32")]
+    #[unsafe(export_name = "string_buffer_append_utf8")]
+    unsafe fn append_utf8(&mut self, string: *mut u8) {
+        self.bytes.extend_from_slice(unsafe { bytes(string) });
+    }
+
+    pub fn push(&mut self, scalar: char) {
+        self.bytes
+            .extend_from_slice(scalar.encode_utf8(&mut [0; 4]).as_bytes());
+        self.trailing_high = 0;
+    }
+
+    pub fn into_string(self) -> *mut u8 {
+        unsafe {
+            let string = self.bytes.into_string();
+            let header = &mut *string.cast::<layout::string::Header>();
+            header.leading_low = self.leading_low;
+            header.trailing_high = self.trailing_high;
+            string
+        }
+    }
+}
+
 impl Default for Buffer {
     fn default() -> Self {
         Self::new()

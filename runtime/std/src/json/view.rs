@@ -424,18 +424,18 @@ fn json_array_join(array: *mut u8, separator: *mut u8, inherited: bool) -> *mut 
         return null_mut();
     }
     let separator = if separator.is_null() {
-        b",".as_slice()
+        crate::runtime::from_static(perry_rt_sys::static_text!(","))
     } else {
         let text = reflection::json_display(separator, inherited);
         if text.is_null() {
             return text;
         }
-        unsafe { bytes(text) }
+        text
     };
-    let mut text = Buffer::new();
+    let mut text = perry_rt_sys::StringBuffer::default();
     for index in 0..to_length_with(array, inherited) {
         if index > 0 {
-            text.extend_from_slice(separator);
+            unsafe { text.append(separator) };
         }
         if !element_text(
             &mut text,
@@ -446,7 +446,7 @@ fn json_array_join(array: *mut u8, separator: *mut u8, inherited: bool) -> *mut 
             return null_mut();
         }
     }
-    unsafe { text.into_string() }
+    text.into_string()
 }
 
 #[unsafe(no_mangle)]
@@ -473,7 +473,12 @@ pub(super) fn stack_exceeded() {
 /// `toString`. A nested array or byte view joins its elements with commas, on a stack as deep
 /// as JSON nesting, and an array being joined, a cycle, appends nothing. False after a raise.
 #[inline(always)]
-pub(super) fn element_text(text: &mut Buffer, item: Json, outer: Json, inherited: bool) -> bool {
+pub(super) fn element_text(
+    text: &mut perry_rt_sys::StringBuffer,
+    item: Json,
+    outer: Json,
+    inherited: bool,
+) -> bool {
     struct Open {
         array: Json,
         length: u32,
@@ -485,7 +490,7 @@ pub(super) fn element_text(text: &mut Buffer, item: Json, outer: Json, inherited
         let joining = item == outer || open.iter().any(|entry| entry.array == item);
         if !matches!(tag(item), NULL | UNDEFINED | ABSENT) && !joining {
             if let Some(part) = reflection::primitive_text(item) {
-                text.extend_from_slice(unsafe { bytes(part) });
+                unsafe { text.append(part) };
             } else if let Some(length) = array_length(item).or_else(|| typed_array_length(item)) {
                 let entry = Open {
                     array: item,
@@ -501,7 +506,7 @@ pub(super) fn element_text(text: &mut Buffer, item: Json, outer: Json, inherited
                 if part.is_null() {
                     return false;
                 }
-                text.extend_from_slice(unsafe { bytes(part) });
+                unsafe { text.append(part) };
             }
         }
         loop {
@@ -513,7 +518,7 @@ pub(super) fn element_text(text: &mut Buffer, item: Json, outer: Json, inherited
                 continue;
             }
             if entry.next > 0 {
-                text.push(b',');
+                text.push(',');
             }
             item = if inherited {
                 element(entry.array, entry.next)

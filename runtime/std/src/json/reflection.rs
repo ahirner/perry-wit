@@ -593,9 +593,9 @@ fn primitive(value: Json, string: bool) -> Json {
 /// elements. Null after a raise.
 #[inline(always)]
 pub(super) fn builtin_string_with(value: Json, inherited: bool) -> *mut u8 {
-    let mut text = crate::runtime::Buffer::new();
+    let mut text = perry_rt_sys::StringBuffer::default();
     if view::element_text(&mut text, value, null_mut(), inherited) {
-        unsafe { text.into_string() }
+        text.into_string()
     } else {
         null_mut()
     }
