@@ -53,10 +53,9 @@ fn diagnostics_locate_imported_modules_and_multibyte_columns() -> anyhow::Result
     assert!(std::error::Error::source(&error).is_some());
 
     for (expression, failing) in [
-        ("value ** 1", "value ** 1"),
         ("value | 1n | 2", "value | 1n"),
         ("value | 1 | 2n", "value | 1 | 2n"),
-        ("value ** 1 ? 2 : 3", "value ** 1"),
+        ("value | 1n ? 2 : 3", "value | 1n"),
     ] {
         let helper = format!(
             "// é🙂\r\nexport function helper(value:number):number {{\r\n return {expression};\r\n}}"
@@ -173,7 +172,7 @@ fn imported_helpers_report_the_call_chain_across_compiler_phases() {
 
     for (lib_source, workflow_source, expected_code, needle) in [
         (
-            "export function helper(n: number): number {\n  return n ** 2;\n}",
+            "export function helper(n: number): number {\n  return n | 2n;\n}",
             "import { helper } from './lib';\nexport function run(n: number): number {\n  return helper(n);\n}",
             codes::UNSUPPORTED_OPERATOR,
             "helper",
@@ -224,7 +223,7 @@ fn imported_helpers_report_the_call_chain_across_compiler_phases() {
         "import {helper} from './lib'; export {helper}; export function run(n:number):number { return helper(n); }",
         &[(
             "src/lib.ts",
-            "export function helper(n:number):number { return n ** 2; }",
+            "export function helper(n:number):number { return n | 2n; }",
         )],
     );
     let wit = Wit {
@@ -249,7 +248,7 @@ fn imported_helpers_report_the_call_chain_across_compiler_phases() {
             ),
             (
                 "src/leaf.ts",
-                "export function leaf(n: number): number {\n  return n ** 2;\n}",
+                "export function leaf(n: number): number {\n  return n | 2n;\n}",
             ),
         ],
     ))
@@ -768,7 +767,7 @@ fn every_kind_has_a_fixture() {
                 api::compile_core(&program("export function run(x) { return x; }")).unwrap_err()
             }
             ErrorKind::Unsupported => api::compile_core(&program(
-                "export function run(x: number): number { return x ** (2 ** x); }",
+                "export function run(x: number): number { return x | 2n; }",
             ))
             .unwrap_err(),
             ErrorKind::Contract => api::compile(
