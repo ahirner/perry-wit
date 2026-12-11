@@ -118,6 +118,17 @@ impl<'s> FunctionBuilder<'s, '_> {
                     });
             }
         };
+        if let Some(target) = self.runtime_target(Runtime::GlobalBinding)
+            && let Some(lookup) = hir_compat::GlobalLookup::of(expr)
+        {
+            let (name, required) = match lookup {
+                hir_compat::GlobalLookup::Required(name) => (name, true),
+                hir_compat::GlobalLookup::Optional(name) => (name, false),
+            };
+            let name = self.string(ctx, name);
+            let required = self.boolean(ctx, required);
+            return self.call_instance(ctx, target.target, &[name, required]);
+        }
         if hir_compat::global_receiver(expr) {
             let global =
                 self.named_global_slot(ctx, "globalThis".into(), JsonType::get(ctx).into())?;
@@ -255,6 +266,9 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         use SiteResolution::*;
         let result = match (site, expr) {
+            (ResolvedIntrinsic(op), Expr::Call { args, .. }) => {
+                return self.bridged_intrinsic(ctx, op, args);
+            }
             (Unsupported(message), _) => bail_unsupported!("{message}"),
             (
                 RuntimeCall { target, hooks },

@@ -47,7 +47,6 @@ impl StaticKey {
                 perry_abi::utf8::scalars_length(name.as_bytes()),
                 core::ptr::null_mut(),
                 core::ptr::null_mut(),
-                0,
             ),
         ))
     }

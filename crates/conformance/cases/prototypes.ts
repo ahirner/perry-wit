@@ -573,11 +573,22 @@ class Scale {
   const objCompGetDesc = Object.getOwnPropertyDescriptor(obj, kg)!;
   const arrValues: any = Array.prototype.values;
   function __obj_method_abc_123() {}
-  const compMethodObj: any = { [k]() {} };
+  const compMethodObj: any = { [k]() {}, computed_0() {} };
   const genClosed: string[] = [];
   function* closable() {
     try { yield 10; yield 20; } finally { genClosed.push("closed"); }
   }
+  function* firstOfEachRow() {
+    rows: for (const n of closable()) {
+      for (const m of [1, 2]) {
+        if (m === 2) continue rows;
+        yield n + m;
+      }
+    }
+  }
+  const firstItems: number[] = [];
+  for (const n of firstOfEachRow()) firstItems.push(n);
+  console.log("labeled-generator", firstItems.join(","));
   const genIter: any = closable();
   for (const x of genIter) { genClosed.push(String(x)); break; }
   const iterDestr: any = JSON.parse("[10,20]");
@@ -654,7 +665,7 @@ class Scale {
     objGetDesc.get!.name, objGetDesc.set!.name, objCompGetDesc.get!.name,
     arrValues.name, Object.getOwnPropertyNames(declared).join(","),
     desc.writable, desc.enumerable, desc.configurable,
-    __obj_method_abc_123.name, compMethodObj[k].name,
+    __obj_method_abc_123.name, compMethodObj[k].name, compMethodObj.computed_0.name,
     genClosed.join(","), firstOnly, bodyErrMsg + ":" + closeGetterCount, JSON.stringify(borrowedNext),
     Object.prototype.toString.call(tagged), byteIdx["0"], typeof byteIdx[symKey],
     readerInst[readKey](), readerInst[7](), directInherited, aliasInherited, afterCtorWrite,

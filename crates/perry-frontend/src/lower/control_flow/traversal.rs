@@ -16,7 +16,7 @@ pub(crate) enum Input {
     Array(Value, Holes),
     LiveArray(Value),
     Dynamic(DynamicInput),
-    Bytes(Value),
+    TypedArray(Value, &'static perry_mir::TypedArrayOps),
     String(Value),
     Slice(Value, Span, Holes),
     Collection(Value),
@@ -65,9 +65,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.number(ctx, 0.0),
                 LoopBound::Fixed(self.array_length(ctx, *array)),
             ),
-            Input::Bytes(value) => (
+            Input::TypedArray(value, ops) => (
                 self.number(ctx, 0.0),
-                LoopBound::Fixed(self.intrinsic(ctx, Intrinsic::BytesCheckedLength, vec![*value])),
+                LoopBound::TypedArray(*value, ops.iter_length),
             ),
             Input::Dynamic(input) => (self.number(ctx, 0.0), LoopBound::Dynamic(*input)),
             Input::LiveArray(value) => (self.number(ctx, 0.0), LoopBound::Array(*value)),
@@ -125,8 +125,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                             b.element_at(ctx, value, current)?
                         }
                     },
-                    Input::Bytes(value) => {
-                        b.intrinsic(ctx, Intrinsic::BytesGet, vec![value, current])
+                    Input::TypedArray(value, ops) => {
+                        b.intrinsic(ctx, ops.get, vec![value, current])
                     }
                     Input::Dynamic(input) => b.dynamic_value(ctx, input)?,
                     Input::LiveArray(value) => b.array_value(ctx, value, current)?,

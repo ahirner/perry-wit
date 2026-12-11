@@ -55,8 +55,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.constrain_array_element(value_ty, Ty::DYNAMIC);
                     }
                     if !callable {
-                        let names = builtins::iterated_element(self.ctx, self.types, list)
-                            .unwrap_or(Ty::DYNAMIC);
+                        let names =
+                            builtins::iterated_element(self.ctx, self.decls, self.types, list)
+                                .unwrap_or(Ty::DYNAMIC);
                         self.read_listed_keys(s.inst, names);
                     }
                     silent = true;

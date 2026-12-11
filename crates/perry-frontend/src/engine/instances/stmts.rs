@@ -31,7 +31,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                         || local.declared == Ty::DYNAMIC
                         || self.types.is_open(local.declared)
                         || self.types.annotates_function(local.declared)
-                        || self.types.has_type_parameter(local.declared)
                         || matches!(
                             self.types.kind(local.declared),
                             TyKind::Array(Ty::DYNAMIC)

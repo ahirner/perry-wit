@@ -234,6 +234,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(text);
         }
 
+        if hir_compat::GlobalLookup::of(expr).is_some() {
+            self.facts.uses_global_this = true;
+            self.demand_runtime(s.inst, Runtime::GlobalBinding)?;
+            return Ok(Ty::DYNAMIC);
+        }
         if let Some(call) = SourceCall::of(expr)
             && !(matches!(expr, Expr::New { .. })
                 && self
@@ -472,12 +477,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let Some(template) = self.index.template_of_func(*func_id) else {
                     return Ok(Ty::OPEN);
                 };
-                for &lid in self.index.closure_references(template) {
-                    if let Some(ty) = self
-                        .index
-                        .local_idx(lid)
-                        .and_then(|l| self.read_local_value(s.inst, l))
-                    {
+                for local in self.index.closure_references(template) {
+                    if let Some(ty) = self.read_local_value(s.inst, local) {
                         self.invalidate_conservative_cell(ty);
                     }
                 }
@@ -488,10 +489,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 self.record_site(s.inst, expr, SiteResolution::Closure(identity));
                 if self.is_escaping_env(template, s.inst) {
-                    for &cap_id in self.index.template_captures(template) {
-                        if let Some(lidx) = self.index.local_idx(cap_id)
-                            && let Some(cap_ty) = self.read_local_value(s.inst, lidx)
-                        {
+                    for &local in self.index.template_captures(template) {
+                        if let Some(cap_ty) = self.read_local_value(s.inst, local) {
                             self.mark_escaping_env(cap_ty);
                         }
                     }
@@ -513,6 +512,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             Expr::Unary { op, operand } => {
                 let ty = self.eval_expr(s, operand)?;
+                if ty == Ty::BOTTOM {
+                    return Ok(Ty::BOTTOM);
+                }
                 if *op == perry_hir::ir::UnaryOp::Not {
                     if let Some(truth) = self.types.truth(self.ctx, ty, false) {
                         return Ok(self.types.boolean_literal(!truth));
@@ -710,10 +712,20 @@ impl<'h, 'a> Solver<'h, 'a> {
                 byte_offset,
                 ..
             } => self.eval_index_update(s, expr, object, index, *byte_offset),
-            Expr::JsonParseTyped { text, .. } => {
-                self.eval_expr(s, text)?;
-                let ty = self.index.expressions.annotation(expr)?;
-                Ok(if ty == Ty::OPEN { Ty::DYNAMIC } else { ty })
+            Expr::JsonParse(text)
+            | Expr::JsonParseTyped { text, .. }
+            | Expr::JsonParseWithReviver(text, _) => {
+                let input = self.eval_expr(s, text)?;
+                self.convert_to_primitive(s.inst, input)?;
+                if let Expr::JsonParseWithReviver(_, reviver) = expr {
+                    self.eval_expr(s, reviver)?;
+                }
+                if matches!(expr, Expr::JsonParseTyped { .. }) {
+                    let ty = self.index.expressions.annotation(expr)?;
+                    Ok(if ty == Ty::OPEN { Ty::DYNAMIC } else { ty })
+                } else {
+                    Ok(Ty::DYNAMIC)
+                }
             }
             Expr::StaticFieldGet { .. } => Ok(self.read_static_field(s.inst, expr)),
             Expr::StaticFieldSet { value, .. } => self.write_static_field(s, expr, value),

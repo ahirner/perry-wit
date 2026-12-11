@@ -312,6 +312,12 @@ console.log("destructuring-gaps", gapFirst, gapMissing, tupleText, tupleCount);
 
 interface Parent<T> { value: T }
 interface Child extends Parent<number> { extra: number }
+type Rows<T> = ReadonlyArray<T>;
+interface RowList<T> extends Rows<T> {}
+interface NumberRows extends RowList<number> {}
+function firstRow(values: NumberRows) { return values[0]; }
+console.log("inherited-array", firstRow([23, 42]));
+
 function nestedCollections() {
     if (false) { const skipped = new Map<number, boolean>(); }
     return new Map<string, Set<number>>([['key', new Set<number>([3])]]);
@@ -412,7 +418,7 @@ function tupleLabel(): string { return "x"; }
     JSON.stringify([t.map((x) => typeof x), t.filter((x) => typeof x === "number"), t.find((x) => x === 2),
       t.some((x) => x === "a"), t.reduce((acc: string, x) => acc + x, ""), t.toReversed(), t.with(0, "z")]),
     inferred.indexOf(2), inferred.includes("a"), inferred.slice(1).join(), tupleShape(true), tupleShape(false),
-    String(maybeTuple(true)?.join("-")), String(maybeTuple(false)?.join()), kinds.join(), joined);
+    String(maybeTuple(true)?.join("-")), String(maybeTuple(false)?.join()), [...maybeTuple(true)!, 3].join(), kinds.join(), joined);
 }
 
 // `++` and `--` of an element read, convert and write it: a dynamic value converts as a number

@@ -18,30 +18,78 @@ pub(crate) const URL_STRING_FIELDS: &[&str] = &[
 
 pub(crate) const SETTLED: &str = "PromiseSettledResult";
 
-pub(crate) fn iterated_element(ctx: &Context, types: &mut TypeTable, ty: Ty) -> Option<Ty> {
+pub(super) fn typed_array(
+    ctx: &Context,
+    decls: &Declarations<'_>,
+    kind: TyKind,
+) -> Option<&'static perry_mir::TypedArrayOps> {
+    let TyKind::Named(name) = kind else {
+        return None;
+    };
+    if !decls.unshadowed(name) {
+        return None;
+    }
+    Kind::builtin(name.get(ctx))?.typed_array()
+}
+
+pub(crate) fn generator_element(
+    ctx: &Context,
+    decls: &Declarations<'_>,
+    types: &TypeTable,
+    ty: Ty,
+) -> Option<Ty> {
+    let TyKind::Generic { base, args } = types.kind(ty) else {
+        return None;
+    };
+    (base.get(ctx) == "Generator" && decls.unshadowed(base))
+        .then(|| types.ty_slice(args).first().copied().unwrap_or(Ty::DYNAMIC))
+}
+
+fn sequence_element(
+    ctx: &Context,
+    decls: &Declarations<'_>,
+    types: &mut TypeTable,
+    ty: Ty,
+    position: Option<usize>,
+) -> Option<Ty> {
+    let layout = shapes::generics::Resolver::new(ctx, decls, types).structure(ty)?;
+    match types.kind(layout) {
+        TyKind::Array(element) => Some(element),
+        TyKind::Tuple(items) => Some(match position {
+            Some(i) => types.ty_slice(items).get(i).copied().unwrap_or(Ty::VOID),
+            None => types.union_span(items),
+        }),
+        _ => None,
+    }
+}
+
+pub(crate) fn iterated_element(
+    ctx: &Context,
+    decls: &Declarations<'_>,
+    types: &mut TypeTable,
+    ty: Ty,
+) -> Option<Ty> {
     let (ty, _) = types.strip_nullish(ty);
+    if let Some(element) = sequence_element(ctx, decls, types, ty, None) {
+        return Some(element);
+    }
     match types.kind(ty) {
         TyKind::Dynamic => Some(Ty::DYNAMIC),
         TyKind::String => Some(Ty::STRING),
-        TyKind::Array(elem) => Some(elem),
-        TyKind::Tuple(span) => Some(types.union_span(span)),
         TyKind::Union(span) => {
             let mut elems = Vec::new();
             for m in types.ty_slice(span).to_vec() {
-                elems.push(iterated_element(ctx, types, m)?);
+                elems.push(iterated_element(ctx, decls, types, m)?);
             }
             (!elems.is_empty()).then(|| types.union(&elems))
         }
         TyKind::Literal(_) => Some(Ty::STRING),
-        TyKind::Named(id) if id.get(ctx) == "Uint8Array" => Some(Ty::NUMBER),
+        kind if typed_array(ctx, decls, kind).is_some() => Some(Ty::NUMBER),
         TyKind::Generic { base, args } => {
             let name = base.get(ctx);
             let arguments = types.ty_slice(args);
-            if matches!(name.as_str(), "Array" | "ReadonlyArray") {
-                return match arguments {
-                    &[element] => Some(element),
-                    _ => None,
-                };
+            if let Some(yielded) = generator_element(ctx, decls, types, ty) {
+                return Some(yielded);
             }
             if let Some(method) = IteratorMethod::from_array_name(name)
                 && let &[element] = arguments
@@ -261,6 +309,27 @@ pub(crate) fn hir_intrinsic<'h>(
         Expr::ObjectGetOwnPropertyDescriptor(v, k) => JsonDescriptor(json(v), json(k));
         Expr::ObjectGetOwnPropertyNames(v) => JsonNames(json(v));
         Expr::ObjectGetOwnPropertySymbols(v) => JsonSymbols(json(v));
+        Expr::MathExp(x) => MathExp(Number(x));
+        Expr::MathExpm1(x) => MathExpm1(Number(x));
+        Expr::MathLog(x) => MathLog(Number(x));
+        Expr::MathLog1p(x) => MathLog1p(Number(x));
+        Expr::MathLog2(x) => MathLog2(Number(x));
+        Expr::MathLog10(x) => MathLog10(Number(x));
+        Expr::MathCbrt(x) => MathCbrt(Number(x));
+        Expr::MathSin(x) => MathSin(Number(x));
+        Expr::MathCos(x) => MathCos(Number(x));
+        Expr::MathTan(x) => MathTan(Number(x));
+        Expr::MathAsin(x) => MathAsin(Number(x));
+        Expr::MathAcos(x) => MathAcos(Number(x));
+        Expr::MathAtan(x) => MathAtan(Number(x));
+        Expr::MathSinh(x) => MathSinh(Number(x));
+        Expr::MathCosh(x) => MathCosh(Number(x));
+        Expr::MathTanh(x) => MathTanh(Number(x));
+        Expr::MathAsinh(x) => MathAsinh(Number(x));
+        Expr::MathAcosh(x) => MathAcosh(Number(x));
+        Expr::MathAtanh(x) => MathAtanh(Number(x));
+        Expr::MathAtan2(y, x) => MathAtan2(Number(y), Number(x));
+        Expr::MathPow(base, exponent) => MathPow(Number(base), Number(exponent));
         Expr::MathSign(v) => MathSign(Number(v));
         Expr::MathFloor(v) => MathFloor(Number(v));
         Expr::MathCeil(v) => MathCeil(Number(v));
@@ -357,7 +426,6 @@ fn signature_value(ctx: &Context, types: &mut TypeTable, value: pliron::r#type::
 
 pub(crate) fn leaf_expr_type(ctx: &Context, types: &mut TypeTable, expr: &Expr) -> Ty {
     match expr {
-        Expr::JsonParse(_) | Expr::JsonParseWithReviver(..) => Ty::DYNAMIC,
         Expr::SymbolNew(_) | Expr::SymbolFor(_) | Expr::WellKnownSymbol(_) => Ty::SYMBOL,
         Expr::ObjectGetOwnPropertySymbols(_) => types.array(Ty::SYMBOL),
         // Each evaluation of a class definition creates its class object, which a test for the
@@ -411,6 +479,7 @@ pub(crate) fn property_type(
         TyKind::Symbol if property == "description" => {
             Some(types.with_absences(Ty::STRING, Absence::Undefined))
         }
+        kind if typed_array(ctx, decls, kind).is_some() && property == "length" => Some(Ty::NUMBER),
         TyKind::String | TyKind::Literal(_) if property == "length" => Some(Ty::NUMBER),
         kind if property == "length"
             && (matches!(kind, TyKind::Array(_) | TyKind::Tuple(_))
@@ -525,24 +594,16 @@ pub(crate) fn index_type(
     position: Option<usize>,
 ) -> Option<Ty> {
     let (stripped, _) = types.strip_nullish(object);
+    if let Some(element) = sequence_element(ctx, decls, types, stripped, position) {
+        return Some(element);
+    }
     match types.kind(stripped) {
         TyKind::Dynamic | TyKind::Func(_) => Some(Ty::DYNAMIC),
-        TyKind::Array(elem) => Some(elem),
         TyKind::String => Some(Ty::STRING),
-        TyKind::Tuple(span) => match position {
-            Some(i) => Some(types.ty_slice(span).get(i).copied().unwrap_or(Ty::VOID)),
-            None => Some(types.union_span(span)),
-        },
-        TyKind::Named(id) if id.get(ctx) == "Uint8Array" => {
+        kind if typed_array(ctx, decls, kind).is_some() => {
             Some(types.with_absences(Ty::NUMBER, Absence::Undefined))
         }
-        TyKind::Named(id) => dict_value_ty(ctx, decls, types, stripped).or_else(|| {
-            let ty = types.wit_type(ctx, decls.foreign_type(ctx, id)?, WitView::Definition);
-            match types.kind(ty) {
-                TyKind::Array(elem) => Some(elem),
-                _ => None,
-            }
-        }),
+        TyKind::Named(_) => dict_value_ty(ctx, decls, types, stripped),
         TyKind::Object { props, index: idx } => {
             if let Some(idx_ty) = idx {
                 return Some(types.with_absences(idx_ty, Absence::Undefined));
@@ -554,8 +615,10 @@ pub(crate) fn index_type(
                 types.union(&items)
             })
         }
-        TyKind::Generic { .. } => iterated_element(ctx, types, stripped)
-            .or_else(|| dict_value_ty(ctx, decls, types, stripped)),
+        TyKind::Generic { .. } if generator_element(ctx, decls, types, stripped).is_none() => {
+            iterated_element(ctx, decls, types, stripped)
+                .or_else(|| dict_value_ty(ctx, decls, types, stripped))
+        }
         _ => None,
     }
 }

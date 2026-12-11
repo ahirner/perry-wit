@@ -43,9 +43,6 @@ impl<I: Idx + sealed::MintIdx, T> IdxVec<I, T> {
         self.data.push(value);
         id
     }
-    pub(crate) fn get(&self, id: I) -> Option<&T> {
-        self.data.get(id.index())
-    }
     pub(crate) fn get_mut(&mut self, id: I) -> Option<&mut T> {
         self.data.get_mut(id.index())
     }
@@ -81,6 +78,22 @@ impl<I: Idx + sealed::MintIdx, T> IdxVec<I, T> {
             .iter()
             .enumerate()
             .map(|(i, v)| (I::from_usize(i), v))
+    }
+}
+
+impl<I: Idx, T> IdxVec<I, T> {
+    pub(crate) fn get(&self, id: I) -> Option<&T> {
+        self.data.get(id.index())
+    }
+    /// Materialize a slot for an ID minted by the primary table.
+    pub(super) fn slot(&mut self, id: I) -> &mut T
+    where
+        T: Default,
+    {
+        if self.data.len() <= id.index() {
+            self.data.resize_with(id.index() + 1, T::default);
+        }
+        &mut self[id]
     }
 }
 
@@ -151,8 +164,8 @@ pub(crate) type VariantCase = (shapes::TypeName, Option<Ty>);
 
 interned_ids!(NameId => str, TypeListId => [Ty], PropertiesId => [ObjectProp], CasesId => [VariantCase]);
 
-impl PropertiesId {
-    pub(crate) fn index(self) -> usize {
+impl Idx for PropertiesId {
+    fn index(self) -> usize {
         self.0
     }
 }
@@ -415,6 +428,7 @@ impl Ty {
 pub(crate) struct LocalFlags(u32);
 
 impl LocalFlags {
+    pub(in crate::engine) const ELEMENT_WRITTEN: Self = Self(1 << 23);
     pub(in crate::engine) const INSPECT: Self = Self(1 << 22);
     pub(in crate::engine) const INSPECT_TYPED: Self = Self(Self::INSPECT.0 | Self::TYPED_USE.0);
     pub(in crate::engine) const OBSERVES_EXCEPTION: Self =

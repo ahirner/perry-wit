@@ -22,7 +22,9 @@ pub(super) fn append_number(text: &mut Buffer, number: Number) {
 }
 
 /// Append a JSON string literal, quotes included.
-pub(super) fn quote(text: &mut Buffer, bytes: &[u8]) {
+#[inline(never)]
+fn quote(text: &mut Buffer, string: *mut u8) {
+    let bytes = string_bytes(string);
     let prefix = perry_rt_sys::json::unescaped_prefix(bytes);
     // The prefix lies within a slice, so adding the quotes cannot overflow.
     text.reserve(prefix + 2);
@@ -35,11 +37,11 @@ pub(super) fn quote(text: &mut Buffer, bytes: &[u8]) {
     }
     if prefix == bytes.len() {
         text.advance(prefix + 2);
-    } else {
-        text.advance(prefix + 1);
-        perry_rt_sys::json::quote_contents(&bytes[prefix..], |part| text.extend_from_slice(part));
-        text.push(b'"');
+        return;
     }
+    text.advance(prefix + 1);
+    perry_rt_sys::json::quote_contents(&bytes[prefix..], |part| text.extend_from_slice(part));
+    text.push(b'"');
 }
 
 /// Write a scalar JSON node (`Number`, `null`, `boolean`, `string`, or `BigInt` error).
@@ -56,7 +58,7 @@ pub(super) unsafe fn write_scalar(text: &mut Buffer, value: *mut u8) -> Option<b
         } else {
             b"false"
         }),
-        STRING => quote(text, string_bytes(value)),
+        STRING => quote(text, value),
         BIGINT => {
             perry_rt_sys::raise_static!(TYPE_ERROR, "Do not know how to serialize a BigInt");
             return Some(false);
@@ -148,7 +150,7 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
                 }
                 current = if let Some((member, entry)) = member {
                     let key = perry_rt_sys::json::object::key(node, member);
-                    quote(text, string_bytes(key));
+                    quote(text, key);
                     text.push(b':');
                     entry.data()
                 } else {

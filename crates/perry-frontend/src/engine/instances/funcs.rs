@@ -36,10 +36,10 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
     fn capture_fields(&self, ident: FuncIdentity) -> Result<Vec<EnvironmentField>> {
         let caps = self.index.template_captures(ident.template);
         let mut fields = Vec::with_capacity(caps.len());
-        for &cap_id in caps {
-            let local = self.index.local_idx(cap_id);
-            let cap_ty = match local
-                .and_then(|i| self.local_location(ident.capture_owner, i))
+        for &local in caps {
+            let cap_id = self.index.locals.rows[local].id;
+            let cap_ty = match self
+                .local_location(ident.capture_owner, local)
                 .map(|loc| self.solved.locations[loc])
             {
                 Some(ty) if !matches!(ty, Ty::BOTTOM | Ty::OPEN) => ty,
@@ -64,7 +64,7 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
             fields.push(EnvironmentField::Capture {
                 local: cap_id,
                 ty: cap_ty,
-                cell: local.and_then(|i| self.cell_init(i)),
+                cell: self.cell_init(local),
             });
         }
         if self.index.view(ident.template).captures_this

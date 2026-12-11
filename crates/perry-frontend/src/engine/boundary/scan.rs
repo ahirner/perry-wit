@@ -55,6 +55,11 @@ impl<'h> ModuleIndex<'h> {
         let module_root = owner == TemplateId::INIT && std::ptr::eq(stmts, self.view(owner).body);
         for stmt in stmts {
             match stmt {
+                Stmt::PreallocateBoxes(ids) | Stmt::PreallocateTdzBoxes(ids) => {
+                    for &id in ids {
+                        self.locals.reserve(id, owner);
+                    }
+                }
                 Stmt::Let {
                     id,
                     ty,
@@ -64,6 +69,9 @@ impl<'h> ModuleIndex<'h> {
                     ..
                 } => {
                     let mut flags = hir_compat::declaration_flags(scan.declarations, *id);
+                    if init.is_none() {
+                        flags.insert(LocalFlags::DEFERRED);
+                    }
                     if module_root {
                         flags.insert(LocalFlags::MODULE);
                     }
@@ -73,15 +81,27 @@ impl<'h> ModuleIndex<'h> {
                     } else {
                         declared
                     };
-                    let local = self.ensure_local(*id, owner, declared, flags);
+                    let activation = self.locals.declaration_owner(*id, owner);
+                    if activation != owner {
+                        flags.insert(LocalFlags::FORWARD_CAPTURED);
+                        flags.insert(LocalFlags::DEFERRED);
+                    }
+                    let local = self.ensure_local(*id, activation, declared, flags);
+                    let own = self.locals.rows[local].owner == owner;
+                    if !own && init.is_some() {
+                        self.record_local_use(*id, owner, true);
+                    }
                     self.locals.bind(local, name, init.as_ref());
                     self.locals.rows[local].annotation = if flags.is_explicit() {
                         declared
                     } else {
                         scan.types.intern_hir(scan.ctx, ty, true)
                     };
-                    if !flags.contains(LocalFlags::FOR_OF) {
-                        scan.bindings.push((owner, SourceLocal { local, name }));
+                    if self.locals.rows[local].owner == activation
+                        && !flags.contains(LocalFlags::FOR_OF)
+                    {
+                        scan.bindings
+                            .push((activation, SourceLocal { local, name }));
                     }
                     if let Some(init) = init {
                         if matches!(init, Expr::Null | Expr::Undefined) {
@@ -445,9 +465,7 @@ impl<'h> ModuleIndex<'h> {
             }
             Expr::Closure {
                 func_id,
-                type_params,
                 params,
-                return_type,
                 body,
                 captures,
                 mutable_captures,
@@ -457,48 +475,39 @@ impl<'h> ModuleIndex<'h> {
                 captures_this,
                 byte_offset,
                 ..
-            } => {
+            } if let Some(signature) = hir_compat::Signature::closure(expr) => {
                 self.max_func_id = self.max_func_id.max(*func_id);
-                let exp_ret = !matches!(
-                    return_type,
-                    perry_hir::types::Type::Any | perry_hir::types::Type::Unknown
-                );
                 let body = crate::source::authored_body(params, body);
-                let raw_name = scan.declarations.closure_name(*func_id).unwrap_or("");
-                let js_name = if raw_name.is_empty() {
-                    "".into()
-                } else {
-                    hir_compat::strip_module_prefix(raw_name).into()
-                };
+                let name = scan.declarations.closure_name(*func_id);
                 let tid = self.add_template(TemplateView {
-                    name: raw_name.into(),
-                    js_name,
+                    name: name.into(),
+                    js_name: hir_compat::strip_module_prefix(name).into(),
                     func_id: *func_id,
-                    params: params.as_slice(),
-                    result: scan.types.intern_hir(scan.ctx, return_type, true),
+                    params,
+                    result: scan.types.intern_hir(scan.ctx, signature.result, true),
                     body,
-                    captures: captures.as_slice(),
-                    type_params,
+                    captures,
+                    type_params: signature.type_params,
                     is_async: *is_async,
                     is_generator: *is_generator,
-                    constructible: !is_arrow
-                        && !is_async
-                        && !is_generator
+                    constructible: !*is_arrow
+                        && !*is_async
+                        && !*is_generator
                         && !scan.declarations.is_method_at(*byte_offset),
-
                     captures_this: *captures_this,
-                    explicit_return: exp_ret,
+                    explicit_return: !matches!(
+                        signature.result,
+                        perry_hir::types::Type::Any | perry_hir::types::Type::Unknown
+                    ),
                     ..TemplateView::synthetic(TemplateKind::Closure(site), "")
                 });
                 self.layouts[tid].closure_owner = Some(owner);
                 self.set_func_template(*func_id, tid);
-                for &cap in captures {
-                    let forward = !scan.defined_locals.contains(cap as usize);
-                    scan.pending_captures.push((cap, false, forward));
-                }
-                for &cap in mutable_captures {
-                    let forward = !scan.defined_locals.contains(cap as usize);
-                    scan.pending_captures.push((cap, true, forward));
+                for (captures, mutable) in [(captures, false), (mutable_captures, true)] {
+                    for &cap in captures {
+                        let forward = !scan.defined_locals.contains(cap as usize);
+                        scan.pending_captures.push((cap, mutable, forward));
+                    }
                 }
                 self.scan_params(scan, params, tid);
                 self.scan_stmts(scan, body, tid);
@@ -573,6 +582,14 @@ impl<'h> ModuleIndex<'h> {
             self.views[tid].generator_controls = Some(controls);
             scan.pending_captures
                 .extend(controls.map(|id| (id, true, false)));
+        }
+        if let Some((Expr::LocalGet(id), hir_compat::MemberKey::Computed(..), _)) =
+            hir_compat::member_assignment(expr)
+            && let Some(local) = self.local_idx(*id)
+        {
+            self.locals.rows[local]
+                .flags
+                .insert(LocalFlags::ELEMENT_WRITTEN);
         }
         if let Expr::ClassExprFresh { template, .. } = expr {
             scan.per_evaluation.push(template);

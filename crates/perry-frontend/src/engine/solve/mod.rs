@@ -825,7 +825,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if !self
                 .types
                 .accepts_result(self.ctx, self.decls, contract.expected, actual, |loc| {
-                    self.facts.resolve(loc).1
+                    Some(self.facts.resolve(loc).1)
                 })
             {
                 return Err(self.hir.locations.annotate_call(

@@ -120,7 +120,9 @@ impl FunctionLowering<'_, '_> {
             let (bytes, length) = {
                 let text = literal.get_attr_perry_string_value(ctx)?;
                 let text: &str = text.as_ref();
-                if !(equality && text.len() <= 8 || text.len() == 1 && text.is_ascii()) {
+                if text.contains(char::REPLACEMENT_CHARACTER)
+                    || !(equality && text.len() <= 8 || text.len() == 1 && text.is_ascii())
+                {
                     continue;
                 }
                 let mut bytes = [0; 8];

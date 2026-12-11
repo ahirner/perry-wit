@@ -209,13 +209,21 @@ pub(crate) extern "C" fn std_json_date(value: Json) -> *mut u8 {
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_is_view(value: Json) -> bool {
-    view::native_schema(value, &[descriptor::JSON_BYTES, descriptor::JSON_DATA_VIEW]).is_some()
+    view::native_schema(
+        value,
+        &[
+            descriptor::JSON_BYTES,
+            descriptor::JSON_INT32_ARRAY,
+            descriptor::JSON_DATA_VIEW,
+        ],
+    )
+    .is_some()
 }
 
 /// `util.types.isUint8Array`: the brand of a byte view, whatever its prototype.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_is_bytes(value: Json) -> bool {
-    view::bytes_length(value).is_some()
+    view::native_schema(value, &[descriptor::JSON_BYTES]).is_some()
 }
 
 /// `new Error(message, options)` and the other native error constructors, by `class` name.
@@ -585,9 +593,9 @@ fn primitive(value: Json, string: bool) -> Json {
 /// elements. Null after a raise.
 #[inline(always)]
 pub(super) fn builtin_string_with(value: Json, inherited: bool) -> *mut u8 {
-    let mut text = crate::runtime::Buffer::new();
+    let mut text = perry_rt_sys::StringBuffer::default();
     if view::element_text(&mut text, value, null_mut(), inherited) {
-        unsafe { text.into_string() }
+        text.into_string()
     } else {
         null_mut()
     }
@@ -629,8 +637,15 @@ fn arithmetic(
     // `+` converts with the default hint, which for a Date is the string hint.
     let (left, right) = (primitive(left, concat), primitive(right, concat));
     if concat && [left, right].into_iter().any(|v| tag(v) == STRING) {
-        let parts = [left, right].map(|v| unsafe { crate::runtime::bytes(std_json_display(v)) });
-        return unsafe { crate::runtime::Buffer::join(parts, b"").into_string() };
+        let mut result = perry_rt_sys::StringBuffer::default();
+        for operand in [left, right] {
+            let text = std_json_display(operand);
+            if text.is_null() {
+                return text;
+            }
+            unsafe { result.append(text) };
+        }
+        return result.into_string();
     }
     match (bigint(left), bigint(right)) {
         (Some(a), Some(b)) => integer(a, b),
@@ -666,7 +681,7 @@ arithmetic! {
     std_json_mul, std_json_mul_numeric, |a, b| a * b, integers::std_bigint_mul, false;
     std_json_div, std_json_div_numeric, |a, b| a / b, integers::std_bigint_div, false;
     std_json_rem, std_json_rem_numeric, |a, b| a % b, integers::std_bigint_rem, false;
-    std_json_pow, std_json_pow_numeric, crate::math::pow, integers::std_bigint_pow, false;
+    std_json_pow, std_json_pow_numeric, |base, exponent| crate::math::pow(base, exponent), integers::std_bigint_pow, false;
 }
 
 #[unsafe(no_mangle)]
@@ -717,7 +732,7 @@ fn order(left: Json, right: Json, integer: impl Fn(&Integer, Json) -> Option<Ord
     } else if let Some(b) = bigint(right) {
         integer(b, left).map(Ordering::reverse)
     } else if tag(left) == STRING && tag(right) == STRING {
-        Some(string_bytes(left).cmp(string_bytes(right)))
+        Some(unsafe { perry_rt_sys::string_order(left, right) })
     } else {
         order_number(left).order(order_number(right))
     };
@@ -770,7 +785,7 @@ pub(crate) extern "C" fn std_json_strict_equal(left: Json, right: Json) -> u32 {
         u32::from(match left_kind {
             NULL => true,
             BOOLEAN => word(left, 8) == word(right, 8),
-            STRING => string_bytes(left) == string_bytes(right),
+            STRING => perry_rt_sys::string_order(left, right).is_eq(),
             BIGINT => {
                 crate::integers::std_bigint_compare(
                     &*pointer(left, 8).cast(),
@@ -957,6 +972,7 @@ pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
             | descriptor::JSON_VARIANT
             | descriptor::JSON_MAP..=descriptor::JSON_COLLECTION_ENTRIES
             | descriptor::JSON_WEAK_COLLECTION
+            | descriptor::JSON_INT32_ARRAY
             | descriptor::JSON_DATE => {
                 let value = scalar_node(VIEW, bits as u32);
                 set_word(value, 12, address(desc));

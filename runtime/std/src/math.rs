@@ -1,11 +1,10 @@
-//! The `Math` functions that V8 computes without a platform library, reproduced bit for bit:
-//! `hypot` as V8 sums, the roundings to narrower formats and `clz32`. V8 takes the other
-//! transcendental functions from fdlibm and glibc, which `libm` does not match.
+//! ECMAScript Math operations over binary64 numbers.
 use perry_rt_sys::layout::array;
 
 /// `base ** exponent` of two numbers: IEEE pow, except that a NaN exponent, or an infinite one
 /// on a base of magnitude 1, gives NaN.
-pub(crate) fn pow(base: f64, exponent: f64) -> f64 {
+#[unsafe(export_name = "std_math_pow")]
+pub(crate) extern "C" fn pow(base: f64, exponent: f64) -> f64 {
     if exponent.is_nan() || base.abs() == 1.0 && exponent.is_infinite() {
         f64::NAN
     } else {

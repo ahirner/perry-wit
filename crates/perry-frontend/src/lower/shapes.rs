@@ -2,8 +2,8 @@
 //!
 //! Frontend record identities map to carriers; object construction evaluates fields in source order.
 use crate::lower::{
-    Diagnostic, LocalBinding, Result, bail_diag, codes, diag, ensure_diag, ensure_unsupported,
-    missing_type_annotation, unsupported,
+    Diagnostic, LocalBinding, Result, bail_diag, codes, diag, ensure_diag, missing_type_annotation,
+    unsupported,
 };
 use perry_mir::{
     ArrayType, OptionalType, PlironResultExt as _, PromiseType, RecordKind, RecordType, StringType,
@@ -80,7 +80,8 @@ pub(super) struct Preparing<'h> {
     wit_input: bool,
     resolved: [Vec<Option<BindingType>>; 2],
     timer: Option<TypeHandle>,
-    depth: usize,
+    /// A record guards recursion through the aliases above it.
+    applications: Vec<Option<InstanceKey>>,
     projections: HashMap<(ShapeKey, bool), Option<TypeHandle>>,
 }
 
@@ -127,7 +128,7 @@ impl<'h> Shapes<'h, Preparing<'h>> {
                 wit_input: false,
                 resolved: Default::default(),
                 timer: None,
-                depth: 0,
+                applications: Vec::new(),
                 projections: HashMap::new(),
             },
             module,
@@ -151,6 +152,7 @@ impl<'h> Shapes<'h, Preparing<'h>> {
 
     pub(super) fn prepare(mut self, ctx: &Context) -> Shapes<'h> {
         self.types.source.intern_imports(ctx, self.decls.world);
+        self.plan_union_records(ctx);
         let mut bindings = crate::engine::types::IdxVec::default();
         for ty in self.types.source.ids() {
             let value = self.resolved_binding(ctx, ty);
@@ -505,12 +507,16 @@ impl<'h> Shapes<'h, Preparing<'_>> {
     fn declared_record(
         &mut self,
         ctx: &Context,
-        key: InstanceKey,
         props: PropertiesId,
-        class: Option<crate::shapes::ClassShape<'h>>,
+        class: Option<(InstanceKey, crate::shapes::ClassShape<'h>)>,
     ) -> Result<TypeHandle> {
+        let props = if class.is_none() {
+            self.types.source.union_layout(props).unwrap_or(props)
+        } else {
+            props
+        };
         let mut fields = self.types.source.object_slice(props).to_vec();
-        let identity = if let Some(class) = class {
+        let identity = if let Some((key, class)) = class {
             if !matches!(class, crate::shapes::ClassShape::Instance(c) if c.direct_constructor) {
                 for field in &mut fields {
                     field.optional = true;
@@ -566,7 +572,7 @@ impl<'h> Shapes<'h, Preparing<'_>> {
         };
         self.types.projections.insert(identity, Some(record.into()));
         if !self.types.wit_input
-            && let Some(class) = class
+            && let Some((_, class)) = class
         {
             self.class_records.insert(record.into(), class);
         }

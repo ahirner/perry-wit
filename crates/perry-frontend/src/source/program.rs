@@ -144,6 +144,15 @@ impl<'s> SourceCall<'s> {
                 &[][..],
                 0,
             ),
+            Expr::TypedArrayNew {
+                kind: perry_hir::ir::TYPED_ARRAY_KIND_INT32,
+                arg,
+            } => (
+                Callee::Builtin("int32ArrayNew"),
+                Arguments::Plain(arg.as_deref().map_or(&[][..], std::slice::from_ref)),
+                &[][..],
+                0,
+            ),
             Expr::New {
                 class_name,
                 args,
@@ -263,8 +272,6 @@ pub(crate) struct ModuleDeclarations {
     /// binding, property or default names, whose display name Perry takes from an enclosing
     /// binding.
     closure_names: Vec<Option<String>>,
-    /// Indexed by `FuncId`: the methods of object literals that Perry makes module functions.
-    closure_methods: Vec<Option<()>>,
     /// The start offsets of the methods, getters and setters of object literals, where Perry's
     /// closures of them start.
     method_offsets: std::collections::HashSet<u32>,
@@ -279,16 +286,11 @@ impl ModuleDeclarations {
         self.locals.get(id as usize)?.as_ref()
     }
 
-    pub(crate) fn closure_name(&self, id: FuncId) -> Option<&str> {
-        self.closure_names.get(id as usize)?.as_deref()
-    }
-
-    /// Whether the module function `id` is a method of an object literal, which is no
-    /// constructor.
-    pub(crate) fn is_method(&self, id: FuncId) -> bool {
-        self.closure_methods
+    pub(crate) fn closure_name(&self, id: FuncId) -> &str {
+        self.closure_names
             .get(id as usize)
-            .is_some_and(Option::is_some)
+            .and_then(Option::as_deref)
+            .unwrap_or_default()
     }
 
     /// Whether the closure at `offset` is a method, getter or setter of an object literal.
@@ -363,12 +365,6 @@ impl<'s> SourceModule<'s> {
                 None => None,
             };
         }
-        let closure_methods = dense((module.closure_source_text.iter()).filter_map(
-            |(&id, text)| {
-                let (lo, _) = text.source_span?;
-                analysis.methods.contains(&lo).then_some((id, ()))
-            },
-        ));
         let mut class_names = std::mem::take(&mut module.class_display_names);
         for (&id, text) in &module.class_source_text {
             let start = u32::try_from(text.source_range().start).ok();
@@ -389,7 +385,6 @@ impl<'s> SourceModule<'s> {
                 type_aliases: module.type_aliases,
                 locals,
                 closure_names: dense(closure_names),
-                closure_methods,
                 method_offsets: analysis.methods,
                 class_names: dense(class_names),
                 has_top_level_await: module.has_top_level_await,

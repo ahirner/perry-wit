@@ -30,6 +30,7 @@ mod imports {
     );
     crate::wasm_imports!("__perry_helper" => perry_runtime::string;
         fn perry_string_adopt_counted(data: *mut u8, len: u32, scalars: u32) -> *mut u8;
+        fn perry_string_compare(a: *const u8, b: *const u8) -> i32;
         fn perry_string_view(string: *mut u8, from: u32, to: u32) -> *mut u8;
     );
     crate::wasm_imports!("__perry_helper" => perry_runtime::exception;
@@ -258,6 +259,12 @@ pub unsafe fn adopt_counted(data: *mut u8, len: u32, scalars: u32) -> *mut u8 {
 /// `from..to` names valid UTF-8 boundaries within `string`.
 pub unsafe fn string_view(string: *mut u8, from: u32, to: u32) -> *mut u8 {
     unsafe { imports::perry_string_view(string, from, to) }
+}
+
+/// # Safety
+/// Both pointers name live runtime strings.
+pub unsafe fn string_order(a: *const u8, b: *const u8) -> core::cmp::Ordering {
+    unsafe { imports::perry_string_compare(a, b) }.cmp(&0)
 }
 
 /// The UTF-8 bytes of a string.
@@ -647,6 +654,90 @@ impl Buffer {
             return from_static(static_text!(""));
         }
         unsafe { adopt(self.ptr, self.len as u32) }
+    }
+}
+
+/// UTF-8 output assembled from runtime strings. Only the two exposed edges can pair
+/// with a surrogate in a subsequent append.
+#[derive(Default)]
+pub struct StringBuffer {
+    bytes: Buffer,
+    leading_low: u16,
+    trailing_high: u16,
+}
+
+impl StringBuffer {
+    pub fn with_capacity(capacity: usize) -> Self {
+        let mut result = Self::default();
+        result.bytes.reserve(capacity);
+        result
+    }
+
+    /// # Safety
+    /// `string` must point to a live runtime string for the duration of this call.
+    pub unsafe fn append(&mut self, string: *mut u8) {
+        let header = unsafe { &*string.cast::<layout::string::Header>() };
+        unsafe { self.append_prefix(string, header.len) };
+    }
+
+    /// # Safety
+    /// `string` must be live and `len` a byte boundary within its UTF-8 payload.
+    #[inline(never)]
+    #[cfg_attr(target_arch = "wasm32", unsafe(export_name = "string_buffer_append"))]
+    pub unsafe fn append_prefix(&mut self, string: *mut u8, len: u32) {
+        let header = unsafe { &*string.cast::<layout::string::Header>() };
+        if len == 0 {
+            return;
+        }
+        let mut part = unsafe { core::slice::from_raw_parts(header.data, len as usize) };
+        if self.bytes.is_empty() {
+            self.leading_low = header.leading_low;
+        } else if let Some(scalar) =
+            layout::string::paired_scalar(self.trailing_high, header.leading_low)
+        {
+            // Replace the last scalar of the buffer and the first scalar of the fragment.
+            let mut left = unsafe { core::str::from_utf8_unchecked(self.bytes.as_slice()) }.chars();
+            let mut right = unsafe { core::str::from_utf8_unchecked(part) }.chars();
+            left.next_back();
+            right.next();
+            self.bytes.len = left.as_str().len();
+            part = right.as_str().as_bytes();
+            self.bytes
+                .extend_from_slice(scalar.encode_utf8(&mut [0; 4]).as_bytes());
+        }
+        self.bytes.extend_from_slice(part);
+        self.trailing_high = if len == header.len {
+            header.trailing_high
+        } else {
+            0
+        };
+    }
+
+    // The linker selects this body when no instruction can produce surrogate edges.
+    #[cfg(target_arch = "wasm32")]
+    #[unsafe(export_name = "string_buffer_append_utf8")]
+    unsafe fn append_utf8(&mut self, string: *mut u8, len: u32) {
+        if len != 0 {
+            let header = unsafe { &*string.cast::<layout::string::Header>() };
+            let part = unsafe { core::slice::from_raw_parts(header.data, len as usize) };
+            self.bytes.extend_from_slice(part);
+        }
+    }
+
+    pub fn push(&mut self, scalar: char) {
+        self.bytes
+            .extend_from_slice(scalar.encode_utf8(&mut [0; 4]).as_bytes());
+        self.trailing_high = 0;
+    }
+
+    pub fn into_string(self) -> *mut u8 {
+        unsafe {
+            let string = self.bytes.into_string();
+            let header = &mut *string.cast::<layout::string::Header>();
+            header.leading_low = self.leading_low;
+            header.trailing_high = self.trailing_high;
+            string
+        }
     }
 }
 

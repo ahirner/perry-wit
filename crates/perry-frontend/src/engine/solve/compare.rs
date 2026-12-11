@@ -34,26 +34,45 @@ impl<'h, 'a> Solver<'h, 'a> {
                 SiteResolution::FuncTypeOf(has_nullish.then_some(op_ty)),
             );
         }
-        // A declared interface or alias has the `typeof` of the structure it names.
-        let structural =
-            (self.types.alternatives(&op_ty).to_vec().into_iter()).fold(Ty::BOTTOM, |all, ty| {
-                let resolved = match self.types.kind(ty) {
-                    TyKind::Named(_) => {
-                        crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-                            .structure(ty)
-                            .unwrap_or(ty)
-                    }
-                    _ => ty,
-                };
-                self.types.join(all, resolved)
-            });
-        let result = self.types.typeof_result(self.ctx, structural);
+        let mut resolver = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
+        let mut result = Ty::BOTTOM;
+        for member in resolver.flatten(&[op_ty], 0) {
+            let Some(tag) = resolver.typeof_tag(member) else {
+                result = Ty::STRING;
+                break;
+            };
+            let tag = resolver.types.literal(self.ctx, tag);
+            result = resolver.types.join(result, tag);
+        }
         Ok(if s.may_read_missing_element(operand) {
             let undefined = self.types.literal(self.ctx, "undefined");
             self.types.join(result, undefined)
         } else {
             result
         })
+    }
+
+    pub(super) fn narrow_typeof(
+        &mut self,
+        ty: Ty,
+        guards: impl Iterator<Item = (&'h str, bool)> + Clone,
+    ) -> Ty {
+        if guards.clone().next().is_none() {
+            return ty;
+        }
+        let mut resolver = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
+        let mut members = resolver.flatten(&[ty], 0);
+        let original = members.len();
+        members.retain(|&member| {
+            resolver
+                .typeof_tag(member)
+                .is_none_or(|tag| guards.clone().all(|(guard, equal)| (tag == guard) == equal))
+        });
+        if members.len() == original {
+            ty
+        } else {
+            resolver.types.union(&members)
+        }
     }
 
     /// `Array.isArray(value)`, `isUint8Array(value)` or `value instanceof class` at `expr` for
@@ -117,6 +136,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             },
             None => ty,
         }
+    }
+
+    pub(super) fn narrow_array(&mut self, ty: Ty, truth: bool) -> Ty {
+        let mut resolver = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
+        let alternatives = resolver.flatten(&[ty], 0);
+        let mut narrowed = Ty::BOTTOM;
+        for member in alternatives {
+            let layout = resolver.structure(member).unwrap_or(member);
+            match resolver.types.instance_test(self.ctx, layout, "Array") {
+                Some(is_array) if is_array != truth => continue,
+                Some(true) => narrowed = resolver.types.join(narrowed, layout),
+                _ => narrowed = resolver.types.join(narrowed, member),
+            }
+        }
+        narrowed
     }
 
     /// `value instanceof C` for the class named `class`: lowering tests a built-in class by its
@@ -306,17 +340,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let l = self.literal_type(left).unwrap_or(l);
         let r = self.literal_type(right).unwrap_or(r);
-        // An unchecked index read may still produce `undefined`: keep those tests, but not of a
-        // parameter, which holds its argument converted to the instance's parameter type.
-        let undefined_test = matches!(
-            (left, right),
-            (Expr::TypeOf(value), Expr::String(tag)) | (Expr::String(tag), Expr::TypeOf(value))
-                if tag == "undefined" && !self.unassigned_parameter(value)
-        );
-        if !undefined_test && let Some(truth) = self.types.compare_literals(op, l, r) {
-            return Ok(self.types.boolean_literal(truth));
-        }
-        // Such a parameter of a type without `null` or `undefined` is neither.
+        // A parameter holds its argument converted to its storage type, even if that
+        // parameter is a known function with no runtime slot.
         let present =
             |value, ty| self.unassigned_parameter(value) && self.types.never_absent(self.ctx, ty);
         let decided = match (left, right) {
@@ -331,7 +356,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             )
         {
             let unequal = matches!(op, CompareOp::Ne | CompareOp::LooseNe);
+            self.record_site(s.inst, expr, SiteResolution::FoldBool(unequal));
             return Ok(self.types.boolean_literal(unequal));
+        }
+        // An unchecked index read may still produce `undefined`: keep those tests, but not of a
+        // parameter, which holds its argument converted to the instance's parameter type.
+        let undefined_test = matches!(
+            (left, right),
+            (Expr::TypeOf(value), Expr::String(tag)) | (Expr::String(tag), Expr::TypeOf(value))
+                if tag == "undefined" && !self.unassigned_parameter(value)
+        );
+        if !undefined_test && let Some(truth) = self.types.compare_literals(op, l, r) {
+            return Ok(self.types.boolean_literal(truth));
         }
         if matches!(
             op,

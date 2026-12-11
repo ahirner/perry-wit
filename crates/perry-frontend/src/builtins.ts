@@ -3,12 +3,15 @@
 // does, so its conversions call guest methods, while the `runtime.ts` functions it calls run as
 // that module's do. Each ambient `json_` function is the perry-std intrinsic of that name.
 
+export declare function math_hypot(values: number[]): number;
 declare function json_number_call(value: unknown): number;
 declare function json_new_error(message: unknown, options: unknown, name: string): unknown;
 declare function json_error_to_string(error: unknown): string;
 declare function json_to_object(value: unknown): unknown;
 declare function json_bytes_new(source: unknown, offset: unknown, length: unknown): Uint8Array;
 declare function bytes_new(length: number): Uint8Array;
+declare function int32_array_new(length: number): Int32Array;
+declare function int32_array_from_buffer(buffer: ArrayBuffer): Int32Array;
 declare function matchingArrayLayouts(...sources: unknown[]): boolean;
 declare function appendArraySlot<T, V>(array: T, value: V): void;
 declare function copyArraySlots(...sources: unknown[]): unknown[];
@@ -24,13 +27,8 @@ declare function json_is_error(value: unknown): boolean;
 declare function json_is_array(value: unknown): boolean;
 declare function json_is_constructor(value: unknown): boolean;
 declare function bytes_length(bytes: Uint8Array): number;
-declare function bytes_join(bytes: Uint8Array, separator: string): string;
 declare function bytes_offset(bytes: Uint8Array): number;
 declare function bytes_buffer(bytes: Uint8Array): ArrayBuffer;
-declare function bytes_slice(bytes: Uint8Array, start: number, end: number): Uint8Array;
-declare function bytes_subarray(bytes: Uint8Array, start: number, end: number): Uint8Array;
-declare function bytes_fill(bytes: Uint8Array, value: number, start: number, end: number): void;
-declare function bytes_set_from(bytes: Uint8Array, source: Uint8Array, offset: number): void;
 declare function bytes_to_base64(bytes: Uint8Array, url: boolean, omitPadding: boolean): string;
 declare function bytes_from_base64(text: string, url: boolean, tail: string): Uint8Array;
 declare function bytes_set_from_base64(bytes: Uint8Array, text: string, url: boolean, tail: string, counts: number[]): void;
@@ -42,6 +40,17 @@ declare function data_view_get_i32(view: DataView, offset: number, little: boole
 declare function data_view_get_u32(view: DataView, offset: number, little: boolean, outside: string): number;
 declare function data_view_set_u32(view: DataView, offset: number, value: number, little: boolean, outside: string): void;
 declare function data_view_set_f64(view: DataView, offset: number, value: number, little: boolean, outside: string): void;
+declare function json_typed_array_bytes(value: unknown): Uint8Array | undefined;
+declare function nativeTypedArray(value: unknown): boolean;
+declare function nativeTypedArrayIterator(value: unknown): boolean;
+declare function json_typed_array_subarray<A>(view: A, start: number, end: number): A;
+declare function json_typed_array_copy<A>(view: A): A;
+declare function json_typed_array_fill(view: unknown, value: number, start: number, end: number): void;
+declare function json_typed_array_set_from(target: unknown, source: unknown, offset: number): void;
+declare function json_typed_array_join(view: unknown, separator: string): string;
+declare function json_typed_array_checked_length(view: unknown): number;
+declare function json_is_typed_array(view: unknown): boolean;
+declare function json_typed_array_length(value: unknown): number;
 declare function json_bytes_to_string_tag(value: unknown): unknown;
 declare function json_array_join(array: unknown, separator: unknown): string;
 declare function string_array_join(values: string[], separator: string): string;
@@ -80,6 +89,7 @@ declare function json_iter_advance(iterator: unknown, length: number): number;
 declare function json_iter_next(iterator: unknown, done: unknown): unknown;
 declare function json_collection_iter_next(iterator: unknown, done: unknown): unknown;
 declare function string_from_code_point(point: number): string;
+declare function string_surrogate(unit: number): string;
 declare function string_char_at(text: string, index: number): string;
 declare function string_char_code_at(text: string, index: number): number;
 declare function string_code_point_at(text: string, index: number): number | undefined;
@@ -131,6 +141,19 @@ export function uint8ArrayNew<T, O, L>(source: T, offset: O, length: L): Uint8Ar
   }
   return bytesOf(source, undefined, undefined);
 }
+export function int32ArrayNew<T>(source: T): Int32Array {
+  if (representedAs<number>(source)) { return int32_array_new(source); }
+  if (!isObject(source)) { return int32_array_new(toNumber(source)); }
+  if (source instanceof ArrayBuffer) {
+    if (buffer_length(source) % 4 !== 0) { throw new RangeError("byte length of Int32Array should be a multiple of 4"); }
+    return int32_array_from_buffer(source);
+  }
+  const values = representedAs<number[]>(source) || representedAs<Int32Array>(source)
+    ? source : sourceValues(source);
+  const length = lengthOf(values);
+  return written(int32_array_new(length), values, length, undefined, undefined);
+}
+
 export function bytesOfItems(...items: unknown[]): Uint8Array {
   return written(bytes_new(items.length), items, items.length, undefined, undefined);
 }
@@ -189,9 +212,21 @@ export function values<T>(object: T) {
   return result;
 }
 
+function codePointString(point: number): string {
+  return point >= 0xd800 && point <= 0xdfff ? string_surrogate(point) : string_from_code_point(point);
+}
+
+export function fromCharCode<T>(...codes: T[]): string {
+  let result = "";
+  for (let i = 0; i < codes.length; i++) {
+    const unit = toNumber(codes[i]) & 65535;
+    result += codePointString(unit);
+  }
+  return result;
+}
+
 /**
- * String.fromCodePoint of `points`, each converted with ToNumber and checked. A surrogate code
- * point throws, since Perry strings hold Unicode scalars.
+ * String.fromCodePoint of `points`, each converted with ToNumber and range checked.
  */
 export function fromCodePoint<T>(...points: T[]): string {
   let result = "";
@@ -200,7 +235,7 @@ export function fromCodePoint<T>(...points: T[]): string {
     if (!Number.isInteger(point) || point < 0 || point > 0x10ffff) {
       throw new RangeError("Invalid code point " + point);
     }
-    result += string_from_code_point(point);
+    result += codePointString(point);
   }
   return result;
 }
@@ -214,54 +249,68 @@ export function errorPrototypeToString(this: unknown): string { return json_erro
 export function stringIteratorNext(this: unknown): unknown { return json_iter_next(this, "done"); }
 
 /** The byte view a `%TypedArray%.prototype` method is called on, which Node's error names as `name`. */
-function bytesThis<T>(receiver: T, name?: string): Uint8Array {
+function bytesThis<T>(receiver: T, name: string): Uint8Array {
   if (isUint8Array(receiver)) {
     return receiver;
   }
-  const incompatible = "Method " + name + " called on incompatible receiver " + shown(receiver);
-  throw new TypeError(name === undefined ? "this is not a typed array." : incompatible);
+  return incompatibleCollection(receiver, name);
 }
 
-export function bytesBuffer(this: unknown): ArrayBuffer { return bytes_buffer(bytesThis(this, "get %TypedArray%.prototype.buffer")); }
-export function bytesByteOffset(this: unknown): number { return bytes_offset(bytesThis(this, "get TypedArray.prototype.byteOffset")); }
-export function bytesByteLength(this: unknown): number { return bytes_length(bytesThis(this, "get TypedArray.prototype.byteLength")); }
-export function bytesLength(this: unknown): number { return bytes_length(bytesThis(this, "get TypedArray.prototype.length")); }
-export function bytesSlice<S, E>(this: unknown, start: S, end: E): Uint8Array {
-  const bytes = bytesThis(this, "%TypedArray%.prototype.slice");
-  return bytes_slice(bytes, numberOr(start, 0), numberOr(end, Infinity));
+function typedArrayBytes<T>(receiver: T, member: string): Uint8Array {
+  if (representedAs<Uint8Array>(receiver)) { return receiver; }
+  const view = json_typed_array_bytes(receiver);
+  if (view === undefined) { return incompatibleCollection(receiver, member); }
+  return view;
 }
-export function bytesFill<V, S, E>(this: unknown, value: V, start: S, end: E): Uint8Array {
-  const bytes = bytesThis(this);
-  bytes_fill(bytes, toNumber(value), numberOr(start, 0), numberOr(end, Infinity));
-  return bytes;
+export function bytesBuffer(this: unknown): ArrayBuffer { return bytes_buffer(typedArrayBytes(this, "get %TypedArray%.prototype.buffer")); }
+export function bytesByteOffset(this: unknown): number { return bytes_offset(typedArrayBytes(this, "get TypedArray.prototype.byteOffset")); }
+export function bytesByteLength(this: unknown): number { return bytes_length(typedArrayBytes(this, "get TypedArray.prototype.byteLength")); }
+export function bytesLength(this: unknown): number {
+  const length = json_typed_array_length(this);
+  if (!nativeTypedArray(this) && length < 0) { return incompatibleCollection(this, "get TypedArray.prototype.length"); }
+  return length;
 }
-export function bytesSubarray<S, E>(this: unknown, start: S, end: E): Uint8Array {
-  const bytes = bytesThis(this, "%TypedArray%.prototype.subarray");
-  return bytes_subarray(bytes, numberOr(start, 0), numberOr(end, Infinity));
+function requireTypedArray<A>(view: A, member?: string): void {
+  if (json_is_typed_array(view)) { return; }
+  if (member !== undefined) { return incompatibleCollection(view, member); }
+  throw new TypeError("this is not a typed array.");
+}
+function typedRange<A, S, E>(array: A, start: S, end: E, copy: boolean): A {
+  requireTypedArray(array, copy ? "%TypedArray%.prototype.slice" : "%TypedArray%.prototype.subarray");
+  const view = json_typed_array_subarray(array, numberOr(start, 0), numberOr(end, Infinity));
+  return copy ? json_typed_array_copy(view) : view;
+}
+export function bytesSlice<S, E>(this: unknown, start: S, end: E) { return typedRange(this, start, end, true); }
+export function bytesSubarray<S, E>(this: unknown, start: S, end: E) { return typedRange(this, start, end, false); }
+
+export function bytesFill<V, S, E>(this: unknown, value: V, start: S, end: E) {
+  requireTypedArray(this);
+  json_typed_array_fill(this, toNumber(value), numberOr(start, 0), numberOr(end, Infinity));
+  return this;
 }
 export function bytesSet<S, O>(this: unknown, source: S, offset: O): void {
-  const bytes = bytesThis(this);
-  const at = numberOr(offset, 0);
-  if (isUint8Array(source)) {
-    bytes_set_from(bytes, source, at);
-  } else {
-    bytes_set_from(bytes, arrayLikeBytes(source), at);
+  requireTypedArray(this);
+  if (json_is_typed_array(source)) {
+    json_typed_array_set_from(this, source, numberOr(offset, 0));
+    return;
   }
+  const capacity = json_typed_array_checked_length(this);
+  const at = integerOf(offset);
+  if (at < 0) { throw new RangeError("offset is out of bounds"); }
+  if (source === null || source === undefined) { throw new TypeError("Cannot convert undefined or null to object"); }
+  const length = lengthOf(source);
+  if (at + length > capacity) { throw new RangeError("offset is out of bounds"); }
+  written(this, source, length, undefined, undefined, at);
 }
 
-/** The elements of the array-like `source`, converted as byte view elements. */
-function arrayLikeBytes<T>(source: T): Uint8Array {
-  if (source === null || source === undefined) {
-    throw new TypeError("Cannot convert undefined or null to object");
-  }
-  const length = lengthOf(source);
-  const bytes = new Uint8Array(length);
-  for (let i = 0; i < length; i++) {
-    bytes[i] = toNumber(source[i]);
-  }
-  return bytes;
+function checkedTypedLength<T>(array: T, member?: string): number {
+  requireTypedArray(array, member);
+  return json_typed_array_checked_length(array);
 }
-export function bytesJoin<S>(this: unknown, separator: S): string { return bytes_join(bytesThis(this, "%TypedArray%.prototype.join"), textOr(separator, ",")); }
+export function bytesJoin<S>(this: unknown, separator: S): string {
+  requireTypedArray(this, "%TypedArray%.prototype.join");
+  return json_typed_array_join(this, textOr(separator, ","));
+}
 export function bytesToStringTag(this: unknown): unknown { return json_bytes_to_string_tag(this); }
 
 /** The options object of a base64 method, which only `undefined` omits. */

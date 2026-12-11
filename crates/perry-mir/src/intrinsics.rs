@@ -50,6 +50,67 @@ impl TypePattern for Operand {
     }
 }
 
+/// Native operations on a typed array's numeric elements.
+pub struct TypedArrayOps {
+    pub get: Intrinsic,
+    pub set: Intrinsic,
+    pub length: Intrinsic,
+    pub iter_length: Intrinsic,
+    subarray: Intrinsic,
+    copy: Intrinsic,
+    fill: Intrinsic,
+    set_from: Intrinsic,
+    join: Intrinsic,
+}
+
+impl TypedArrayOps {
+    /// The physical operation corresponding to a boxed typed-array intrinsic.
+    pub fn overload(boxed: Intrinsic) -> Option<fn(&Self) -> Intrinsic> {
+        use Intrinsic::*;
+        Some(match boxed {
+            JsonTypedArrayLength => |ops| ops.length,
+            JsonTypedArrayCheckedLength => |ops| ops.iter_length,
+            JsonTypedArraySubarray => |ops| ops.subarray,
+            JsonTypedArrayCopy => |ops| ops.copy,
+            JsonTypedArrayFill => |ops| ops.fill,
+            JsonTypedArraySetFrom => |ops| ops.set_from,
+            JsonTypedArrayJoin => |ops| ops.join,
+            _ => return None,
+        })
+    }
+}
+
+impl crate::ValueKind {
+    pub fn typed_array(self) -> Option<&'static TypedArrayOps> {
+        use Intrinsic::*;
+        Some(match self {
+            Self::Bytes => &TypedArrayOps {
+                get: BytesGet,
+                set: BytesSet,
+                length: BytesLength,
+                iter_length: BytesCheckedLength,
+                subarray: BytesSubarray,
+                copy: BytesCopy,
+                fill: BytesFill,
+                set_from: BytesSetFrom,
+                join: BytesJoin,
+            },
+            Self::Int32Array => &TypedArrayOps {
+                get: Int32ArrayGet,
+                set: Int32ArraySet,
+                length: Int32ArrayLength,
+                iter_length: Int32ArrayCheckedLength,
+                subarray: Int32ArraySubarray,
+                copy: Int32ArrayCopy,
+                fill: Int32ArrayFill,
+                set_from: Int32ArraySetFrom,
+                join: Int32ArrayJoin,
+            },
+            _ => return None,
+        })
+    }
+}
+
 /// The [Operand] an `intrinsics!` operand name denotes.
 macro_rules! operand {
     (Reference) => {

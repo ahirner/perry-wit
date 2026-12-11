@@ -2,6 +2,42 @@
 use crate::node_oracle::assert_numbers;
 
 #[test]
+fn generator_callback_yields_through_its_declared_type() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+function* values(n: number): Generator<number, void, undefined> { yield n; yield n + 1; }
+function* forward(input: number) {
+    for (const n of values(input)) {
+        const row = { n };
+        yield row;
+        yield {n: row.n + 1};
+    }
+}
+function* unpack(input: number): Generator<number, void, undefined> {
+    const offsets = [input];
+    for (const {n} of forward(input)) yield [n].map(value => value + offsets[0])[0];
+}
+function* countdown(input: number) {
+    for (const n of values(input)) {
+        const walk = function* (i: number): Generator<number> {
+            if (i > 0) { yield n; yield* walk(i - 1); }
+        };
+        yield* walk(2);
+    }
+}
+function sum(input: number, make: (n: number) => Generator<number, void, undefined>) {
+    let total = 0;
+    for (const n of make(input)) total += n;
+    return total;
+}
+export function run(n: number) { return sum(n, x => unpack(x)); }
+export function recursive(n: number) { return sum(n, x => countdown(x)); }
+"#,
+        &[("run", &[7.0], 60.0), ("recursive", &[7.0], 30.0)],
+    )
+}
+
+#[test]
 fn typed_record_fields_constrain_empty_arrays_through_aliases() -> anyhow::Result<()> {
     assert_numbers(
         r#"
@@ -17,6 +53,31 @@ export function run(value: number) {
 }
 "#,
         &[("run", &[19.0], 20.0)],
+    )
+}
+
+#[test]
+fn annotated_constructor_preserves_mapped_array_elements() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+class View {
+    readonly data: number[];
+    constructor(data: number[]) { this.data = data; }
+    at(index = 0) { return this.data[index]; }
+}
+class Reader {
+    readonly view: View;
+    constructor(text: string, offset: number) {
+        this.view = new View([text].map(ch => ch.codePointAt(offset) as number));
+    }
+}
+export function run(offset: number) {
+    const exact = new View([42]);
+    const mapped = new Reader("A", offset).view;
+    return exact.at() + (mapped.at() ?? -1);
+}
+"#,
+        &[("run", &[0.0], 107.0), ("run", &[1.0], 41.0)],
     )
 }
 

@@ -421,7 +421,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
 
         if let Some(ty) = self.member_type(s.inst, callee, stripped, name, class)?
-            && (ty == Ty::DYNAMIC || self.types.has_func(ty))
+            && (ty == Ty::DYNAMIC
+                || self.types.has_func(ty)
+                || matches!(self.types.kind(ty), TyKind::Signature { .. }))
         {
             return self.eval_callable(s, call, ty, Some(stripped), &arg_tys, spread);
         }
@@ -438,6 +440,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
 
         if matches!(stripped, Ty::DYNAMIC | Ty::OPEN)
+            || self.boxed_members(stripped)
             || self.types.closed_record(stripped).is_some()
             || matches!(self.types.kind(stripped), TyKind::Union(_))
         {

@@ -6,7 +6,7 @@ use perry_wit_diagnostics::{codes, diag, ensure_diag, ensure_unsupported};
 use pliron::utils::vec_exns::VecExtns;
 
 mod resolution;
-pub(crate) use resolution::{Query, Resolver};
+pub(crate) use resolution::{Query, Resolver, UnionFamily};
 
 const RESOLUTION_DEPTH: usize = 32;
 pub(crate) const ARGUMENT_LIMIT: usize = 4096;
@@ -18,6 +18,7 @@ pub(crate) struct Application {
     pub(crate) key: InstanceKey,
     pub(crate) ty: Ty,
     pub(crate) reads_class_fields: bool,
+    pub(crate) native_base: Option<perry_mir::ValueKind>,
 }
 
 /// The generic declaration an instantiation expands.

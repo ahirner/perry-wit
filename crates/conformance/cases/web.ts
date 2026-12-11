@@ -113,6 +113,18 @@ console.log(JSON.stringify(merged), z, typeof merged.count);
 let order = 0;
 const ordered = { ...JSON.parse("{}"), first: (order = order + 1), second: (order = order + 1), nil: null };
 console.log(JSON.stringify(ordered), order);
+const words = new Int32Array([1, 2]);
+const readView = new Uint8Array(words.buffer);
+const byob = new Response(new Uint8Array([9])).body!.getReader({mode: "byob"});
+try {
+  Array.from(words, (value, index) => {
+    if (index === 0) { void byob.read(readView); }
+    console.log("copy before transfer", index, value);
+    return value;
+  });
+} catch (error) {
+  console.log("detached iterator", (error as Error).name);
+}
 const body = new Response('{"k":[1,2.5e-3]}');
 console.log(JSON.stringify(await body.json()), body.bodyUsed);
 try {

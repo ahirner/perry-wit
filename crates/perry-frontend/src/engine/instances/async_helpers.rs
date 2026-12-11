@@ -99,7 +99,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     matches!(result, Ty::BOTTOM | Ty::NEVER) || self.is_zero_sized_func(result);
                 let is_async = self.solved.dispatch_arms[arms]
                     .iter()
-                    .any(|arm| self.index.view(arm.identity.template).is_async);
+                    .all(|arm| self.index.view(arm.identity.template).is_async);
                 if crate::hir_compat::has_source_offset(entry.byte_offset) {
                     self.locations.record_instantiation(
                         format!("__dispatch_{fid}"),

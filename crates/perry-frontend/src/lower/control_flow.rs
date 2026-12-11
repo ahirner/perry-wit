@@ -54,6 +54,7 @@ pub(crate) enum DynamicInput {
 pub(super) enum LoopBound {
     Dynamic(DynamicInput),
     Fixed(Value),
+    TypedArray(Value, Intrinsic),
     Array(Value),
     Collection(Value),
 }
@@ -422,7 +423,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn iterable_input(&mut self, ctx: &mut Context, value: Value) -> Result<Input> {
         Ok(match kind(ctx, value)? {
             Kind::Array => Input::LiveArray(value),
-            Kind::Bytes => Input::Bytes(value),
+            kind if let Some(ops) = kind.typed_array() => Input::TypedArray(value, ops),
             Kind::Json => Input::Dynamic(self.dynamic_input(ctx, value, false)?),
             Kind::String => Input::String(value),
             Kind::Record if self.shapes.iterable_record(ctx, value.get_type(ctx)) => {
@@ -471,6 +472,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                         current = self.dynamic_step(ctx, input, current)?;
                         self.store(ctx, index, current);
                         self.number(ctx, f64::INFINITY)
+                    }
+                    LoopBound::TypedArray(view, checked_length) => {
+                        self.intrinsic(ctx, checked_length, vec![view])
                     }
                     LoopBound::Array(array) => self.array_length(ctx, array),
                     LoopBound::Collection(collection) => {

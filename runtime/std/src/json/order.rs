@@ -35,7 +35,7 @@ pub(super) unsafe fn field_present(native: *mut u8, count: u32, index: u32, key:
         if graph.is_null() {
             return native_fields(native, count).any(|field| field == index);
         }
-        super::properties::own(graph, super::Key::String(key).into()).is_some()
+        super::properties::own(graph, super::Name::from_bytes(key)).is_some()
     }
 }
 
@@ -186,13 +186,12 @@ pub(crate) unsafe extern "C" fn std_json_record_field(
             return;
         }
         let graph = order_graph(native, table, count);
-        if present != 0 && super::properties::own(graph, super::Key::String(name).into()).is_some()
-        {
+        if present != 0 && super::properties::own(graph, super::Name::from_bytes(name)).is_some() {
             return;
         }
         let graph = perry_rt_sys::json::object::copy(graph);
         if present == 0 {
-            if let Some(member) = super::properties::own(graph, super::Key::String(name).into()) {
+            if let Some(member) = super::properties::own(graph, super::Name::from_bytes(name)) {
                 // The copied graph is a live `OBJECT` node and holds `member`.
                 perry_rt_sys::json::object::remove(graph, member);
             }

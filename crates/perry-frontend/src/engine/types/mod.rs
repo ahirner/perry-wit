@@ -19,6 +19,7 @@ const MAX_TYPE_DEPTH: u8 = 16;
 #[derive(Clone, Copy, Default)]
 struct TyMeta {
     open: bool,
+    has_type_parameter: bool,
     may_store_promise: bool,
     depth: u8,
 }
@@ -40,6 +41,8 @@ pub(crate) struct TypeTable {
     kind_index: HashMap<TypeKey, Ty>,
     members: indexmap::IndexSet<Box<[Ty]>>,
     properties: indexmap::IndexSet<Box<[ObjectProp]>>,
+    record_layouts: IdxVec<PropertiesId, Option<PropertiesId>>,
+    unions: Vec<Ty>,
     cases: indexmap::IndexSet<Box<[VariantCase]>>,
     names: indexmap::IndexSet<Box<str>>,
     scratch: Vec<Ty>,
@@ -82,9 +85,11 @@ impl TypeTable {
             TyKind::Promise(..) | TyKind::Named(_) | TyKind::Generic { .. }
         );
         let mut depth: u8 = 0;
-        if !matches!(kind, TyKind::Signature { .. }) {
-            for child in self.children(kind) {
-                let meta = self.meta[child];
+        let mut has_type_parameter = matches!(kind, TyKind::TypeVar(_));
+        for child in self.children(kind) {
+            let meta = self.meta[child];
+            has_type_parameter |= meta.has_type_parameter;
+            if !matches!(kind, TyKind::Signature { .. }) {
                 open |= meta.open && !matches!(kind, TyKind::Caught(_));
                 may_store_promise |= meta.may_store_promise;
                 depth = depth.max(meta.depth);
@@ -94,8 +99,12 @@ impl TypeTable {
             depth = depth.saturating_add(1);
         }
         let ty = self.kinds.push(kind);
+        if matches!(kind, TyKind::Union(_)) && !has_type_parameter {
+            self.unions.push(ty);
+        }
         let meta_ty = self.meta.push(TyMeta {
             open,
+            has_type_parameter,
             depth,
             may_store_promise,
         });
@@ -122,8 +131,20 @@ impl TypeTable {
     pub(crate) fn variant_cases(&self, id: CasesId) -> &[VariantCase] {
         id.get(&self.cases)
     }
-    pub(crate) fn object_slice(&self, span: PropertiesId) -> &[ObjectProp] {
-        span.get(&self.properties)
+    pub(crate) fn object_slice(&self, id: PropertiesId) -> &[ObjectProp] {
+        id.get(&self.properties)
+    }
+
+    pub(crate) fn union_layout(&self, id: PropertiesId) -> Option<PropertiesId> {
+        self.record_layouts.get(id).copied().flatten()
+    }
+
+    pub(crate) fn set_union_layout(&mut self, id: PropertiesId, layout: PropertiesId) {
+        *self.record_layouts.slot(id) = Some(layout);
+    }
+
+    pub(crate) fn take_unions(&mut self) -> Vec<Ty> {
+        std::mem::take(&mut self.unions)
     }
     pub(in crate::engine) fn matching_field(
         &self,
@@ -992,6 +1013,11 @@ impl TypeTable {
             {
                 *slot = actual;
             }
+            (pattern, TyKind::Dynamic) => {
+                for child in self.children(pattern) {
+                    self.unify(child, Ty::DYNAMIC, type_params, bindings);
+                }
+            }
             (TyKind::Union(members), _) => {
                 // TypeScript infers the one type parameter of a union pattern from the
                 // alternatives its other members leave, as `T` from `number` in `T | undefined`.
@@ -1047,37 +1073,6 @@ impl TypeTable {
         }
     }
 
-    fn has_nested_unresolved_walk(&self, ty: Ty, nested: bool, seen: &mut [BitSet; 2]) -> bool {
-        if !seen[usize::from(nested)].insert(ty.index()) {
-            return false;
-        }
-        match self.kind(ty) {
-            TyKind::Bottom | TyKind::Open | TyKind::TypeVar(_) => true,
-            TyKind::Tuple(s) => {
-                let items = self.ty_slice(s);
-                (nested && items.windows(2).any(|w| matches!(w, [a, b] if a != b)))
-                    || items
-                        .iter()
-                        .any(|&t| self.has_nested_unresolved_walk(t, true, seen))
-            }
-            TyKind::Union(s) => {
-                let ms = self.ty_slice(s);
-                let mut defined = ms.iter().filter(|&&m| m != Ty::NULL && m != Ty::VOID);
-                (nested
-                    && defined.clone().nth(1).is_some()
-                    && !defined.all(|&m| matches!(self.kind(m), TyKind::Func(_))))
-                    || ms
-                        .iter()
-                        .any(|&t| self.has_nested_unresolved_walk(t, nested, seen))
-            }
-            _ => self.any_child(ty, &mut |c| self.has_nested_unresolved_walk(c, true, seen)),
-        }
-    }
-
-    pub(crate) fn has_nested_unresolved(&self, ty: Ty, nested: bool) -> bool {
-        self.has_nested_unresolved_walk(ty, nested, &mut [BitSet::default(), BitSet::default()])
-    }
-
     fn any_descendant(
         &self,
         ty: Ty,
@@ -1089,13 +1084,6 @@ impl TypeTable {
                 || self.any_child(ty, &mut |child| {
                     self.any_descendant(child, visited, predicate)
                 }))
-    }
-
-    pub(crate) fn has_type_parameter(&self, ty: Ty) -> bool {
-        self.is_open(ty)
-            && self.any_descendant(ty, &mut BitSet::default(), &|child| {
-                matches!(self.kind(child), TyKind::TypeVar(_))
-            })
     }
 
     pub(crate) fn contains_ty(&self, haystack: Ty, needle: Ty) -> bool {

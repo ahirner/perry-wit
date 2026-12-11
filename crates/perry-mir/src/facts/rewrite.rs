@@ -533,7 +533,7 @@ fn verify_lossless_context(
                 return fail("64-bit integer SSA value degraded to f64 carrier".into());
             }
             if !orig_val.get_type(ctx).deref(ctx).is::<PromiseType>()
-                && state.fact(orig_val) == super::Fact::Numeric
+                && analysis.definition_domain(ctx, id, orig_val) == super::Fact::Numeric
                 && is_fp64_carrier(ctx, actual_ty)
             {
                 let fn_name = function.get_symbol_name(ctx);

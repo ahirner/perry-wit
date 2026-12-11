@@ -115,7 +115,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         })?;
         let mut obj = self.defined_operand(ctx, object)?;
         let mut ty = obj.get_type(ctx);
-        if ty.deref(ctx).is::<ExceptionType>() {
+        let expando = if let Some(record) = perry_mir::typed::<RecordType>(ctx, ty) {
+            record.deref(ctx).kind() == RecordKind::Object
+                && record.deref(ctx).fields().to_diag(ctx)?.is_empty()
+        } else {
+            false
+        };
+        if expando || ty.deref(ctx).is::<ExceptionType>() {
             obj = self.box_json(ctx, obj)?;
             ty = obj.get_type(ctx);
         }

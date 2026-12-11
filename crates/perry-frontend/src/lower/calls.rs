@@ -524,6 +524,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         args: &'s [Expr],
         byte_offset: u32,
     ) -> Result<Option<Value>> {
+        if let Some((local, value)) = hir_compat::checked_local(callee, args) {
+            let value = value.map(|value| self.expression(ctx, value)).transpose()?;
+            self.load(ctx, self.local(local)?)?;
+            return Ok(value);
+        }
         if let Some(call) = hir_compat::runtime_call(callee, args) {
             return match call {
                 RuntimeCall::AppendArraySlot(array, value) => {
@@ -551,10 +556,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                     byte_offset,
                     ident.len() as u32,
                 )),
-                RuntimeCall::CheckInitialized { local, value } => {
-                    let value = value.map(|value| self.expression(ctx, value)).transpose()?;
-                    self.load(ctx, self.local(local)?)?;
-                    Ok(value)
+                RuntimeCall::Uninitialized(name) => {
+                    self.raise_error(
+                        ctx,
+                        ErrorKind::ReferenceError,
+                        &format!("Cannot access '{name}' before initialization"),
+                    );
+                    Ok(Some(self.never_value(ctx)))
                 }
                 RuntimeCall::MapStorage(rows) => {
                     let rows = self.defined_operand(ctx, rows)?;
@@ -628,6 +636,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 RuntimeCall::Intrinsic(op, args) => self.bridged_intrinsic(ctx, op, args),
                 RuntimeCall::Is(..)
                 | RuntimeCall::CaptureFree
+                | RuntimeCall::NativeTypedArray { .. }
                 | RuntimeCall::RepresentedAs
                 | RuntimeCall::MatchingArrays => {
                     bail_internal!("type predicate outside a folded site")

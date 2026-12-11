@@ -93,7 +93,7 @@ impl<'a> Reader<'a> {
                                     }
                                     0x10000 + ((high - 0xD800) << 10) + low - 0xDC00
                                 }
-                                0xDC00..=0xDFFF => return Err(Error::UnpairedSurrogate(at)),
+                                0xDC00..=0xDFFF => u32::from(char::REPLACEMENT_CHARACTER),
                                 point => point,
                             };
                             char::from_u32(point).ok_or(Error::Syntax(at))?

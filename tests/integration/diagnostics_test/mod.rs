@@ -53,10 +53,9 @@ fn diagnostics_locate_imported_modules_and_multibyte_columns() -> anyhow::Result
     assert!(std::error::Error::source(&error).is_some());
 
     for (expression, failing) in [
-        ("value ** 1", "value ** 1"),
         ("value | 1n | 2", "value | 1n"),
         ("value | 1 | 2n", "value | 1 | 2n"),
-        ("value ** 1 ? 2 : 3", "value ** 1"),
+        ("value | 1n ? 2 : 3", "value | 1n"),
     ] {
         let helper = format!(
             "// é🙂\r\nexport function helper(value:number):number {{\r\n return {expression};\r\n}}"
@@ -173,7 +172,7 @@ fn imported_helpers_report_the_call_chain_across_compiler_phases() {
 
     for (lib_source, workflow_source, expected_code, needle) in [
         (
-            "export function helper(n: number): number {\n  return n ** 2;\n}",
+            "export function helper(n: number): number {\n  return n | 2n;\n}",
             "import { helper } from './lib';\nexport function run(n: number): number {\n  return helper(n);\n}",
             codes::UNSUPPORTED_OPERATOR,
             "helper",
@@ -224,7 +223,7 @@ fn imported_helpers_report_the_call_chain_across_compiler_phases() {
         "import {helper} from './lib'; export {helper}; export function run(n:number):number { return helper(n); }",
         &[(
             "src/lib.ts",
-            "export function helper(n:number):number { return n ** 2; }",
+            "export function helper(n:number):number { return n | 2n; }",
         )],
     );
     let wit = Wit {
@@ -249,7 +248,7 @@ fn imported_helpers_report_the_call_chain_across_compiler_phases() {
             ),
             (
                 "src/leaf.ts",
-                "export function leaf(n: number): number {\n  return n ** 2;\n}",
+                "export function leaf(n: number): number {\n  return n | 2n;\n}",
             ),
         ],
     ))
@@ -486,7 +485,6 @@ fn unsupported_forms_have_exact_diagnostics() {
         (regex("/(a{300})/"), format!("{REGEX_CONST}Regex capture program exceeds 256 states")),
         (regex("/\\uD800/u"), format!("{REGEX_CONST}Unpaired surrogate in regex escape")),
         (regex("new RegExp(input)"), "case.ts:1:55: error[unsupported-construct]: RegExp construction is unsupported; use a bounded regex literal".into()),
-        ("export function run(x: number): number { return x ** (2 ** x); }".into(), "case.ts:1:55: error[unsupported-operator]: operator Pow is not supported yet".into()),
         ("export function run(x: number): number { const d: WeakRef<object> = null as any; return x; }".into(), "case.ts:1:48: error[unsupported-type]: unresolved generic type WeakRef is not supported yet".into()),
         ("export function run(s: string): number {\n  return (s as any).byteLength;\n}".into(), "case.ts:2:10: error[unsupported-construct]: property byteLength is not supported on string yet".into()),
         ("export function run(a: bigint, b: bigint): bigint {\n  return a >>> b;\n}".into(), "case.ts:2:10: error[unsupported-operator]: operator UShr on bigint and bigint is not supported yet".into()),
@@ -498,7 +496,6 @@ fn unsupported_forms_have_exact_diagnostics() {
         ("export function run(): number { const o: Record<string, unknown> = {}; o.d = Temporal.PlainDate.from(\"2024-02-29\"); return String(o.d).length; }".into(), "case.ts:1:72: error[unsupported-construct]: a Temporal value as a dynamic value is not supported; convert it with toString()".into()),
         ("export function run(): number {\n  return (performance as any).mark();\n}".into(), "case.ts:2:10: error[unsupported-construct]: performance.mark is not supported yet".into()),
         ("export function run(): unknown { const m = Math; return m; }".into(), "case.ts:1:44: error[unsupported-construct]: global 'Math' is unsupported as a value".into()),
-        ("export function run(): unknown { return Math.floor; }".into(), "case.ts:1:41: error[unsupported-construct]: global 'Math' is unsupported as a value".into()),
         ("class N extends Number {}\nexport function run(): number { return new N(5).valueOf(); }".into(), "case.ts:1:17: error[unsupported-construct]: global 'Number' is unsupported as a class parent".into()),
         ("export function run(): number {\n  const d = new Date(0);\n  (d as any).getTime = () => 5;\n  return d.getTime();\n}".into(), "case.ts:3:3: error[unsupported-construct]: own properties of a statically typed Date are not supported".into()),
         ("export function run(): number {\n  const xs = [1];\n  (xs as any).push = () => 8;\n  return xs.push(2);\n}".into(), "case.ts:3:3: error[unsupported-construct]: own properties of a statically typed array are not supported".into()),
@@ -770,7 +767,7 @@ fn every_kind_has_a_fixture() {
                 api::compile_core(&program("export function run(x) { return x; }")).unwrap_err()
             }
             ErrorKind::Unsupported => api::compile_core(&program(
-                "export function run(x: number): number { return x ** (2 ** x); }",
+                "export function run(x: number): number { return x | 2n; }",
             ))
             .unwrap_err(),
             ErrorKind::Contract => api::compile(

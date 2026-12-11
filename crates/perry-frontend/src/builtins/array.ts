@@ -20,7 +20,7 @@ function joinArray<A, S>(array: A, separator: S): string {
 }
 export function arrayJoin<S>(this: unknown, separator: S): string { return joinArray(this, separator); }
 export function arrayToString(this: unknown): string {
-  return instanceOf(this, "Uint8Array") ? bytes_join(this, ",") : joinArray(this, undefined);
+  return nativeTypedArray(this) ? json_typed_array_join(this, ",") : joinArray(this, undefined);
 }
 /** The receiver of the `Array.prototype` method `name`, which ToObject rejects when absent. */
 function objectThis<T>(receiver: T, name: string) {
@@ -106,6 +106,14 @@ export function arrayConcat<F = undefined, V = never>(this: unknown, first: F, .
   }
   result.length = count;
   return result;
+}
+export function arrayFill<V, S, E>(this: unknown, value: V, start: S, end: E) {
+  const array = objectThis(this, "fill");
+  const length = lengthOf(array);
+  const from = sliceBound(start, length);
+  const until = end === undefined ? length : sliceBound(end, length);
+  for (let i = from; i < until; i++) { array[i] = value; }
+  return array;
 }
 export function arrayAt<I>(this: unknown, index: I) {
   const array = objectThis(this, "at");
@@ -311,16 +319,16 @@ export function arraySome<F, S>(this: unknown, predicate: F, self: S): boolean {
   return false;
 }
 export function arrayEvery<F, S>(this: unknown, predicate: F, self: S): boolean {
-  return everyElement(objectThis(this, "every"), predicate, self);
+  const array = objectThis(this, "every");
+  return everyElement(array, predicate, self, lengthOf(array), false);
 }
 export function bytesEvery<F, S>(this: unknown, predicate: F, self: S): boolean {
-  return everyElement(bytesThis(this), predicate, self);
+  return everyElement(this, predicate, self, checkedTypedLength(this), true);
 }
-function everyElement<A, F, S>(array: A, predicate: F, self: S): boolean {
-  const length = lengthOf(array);
+function everyElement<A, F, S>(array: A, predicate: F, self: S, length: number, dense: boolean): boolean {
   const test = callable(predicate);
   for (let i = 0; i < length; i++) {
-    if (i in array && !Reflect.apply(test, self, [array[i], i, array])) { return false; }
+    if ((dense || i in array) && !Reflect.apply(test, self, [array[i], i, array])) { return false; }
   }
   return true;
 }

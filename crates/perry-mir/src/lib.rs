@@ -135,7 +135,8 @@ pub use integers::{BigIntConstOp, integer_type};
 pub use intrinsics::{
     Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp, JsonStringifyOp, MONOTONIC_CLOCK,
     PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp, PromiseSettleOp,
-    PromiseValueOp, SYSTEM_CLOCK, SettleKind, SettledField, SettledFieldOp, may_throw,
+    PromiseValueOp, SYSTEM_CLOCK, SettleKind, SettledField, SettledFieldOp, TypedArrayOps,
+    may_throw,
 };
 pub use json_copy::{CopySlot, JsonCopyPlan};
 pub use json_schema::JsonSchema;

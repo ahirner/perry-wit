@@ -7,7 +7,6 @@ use perry_hir::{
 use perry_parser::swc_ecma_ast as ast;
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::{Diagnostic, bail_internal, codes};
-#[cfg(test)]
 use std::collections::HashMap;
 use swc_common::util::take::Take;
 use swc_common::{GLOBALS, Globals, Mark, SyntaxContext};
@@ -19,8 +18,9 @@ mod classes;
 mod declarations;
 mod dispose;
 pub(crate) use calls::{
-    Delegate, LiteralOp, MemberKey, RuntimeCall, call_arguments, class_receiver, collection_slot,
-    global_name, global_receiver, instance_class, member, member_assignment, runtime_call,
+    Delegate, GlobalLookup, LiteralOp, MemberKey, RuntimeCall, call_arguments, checked_local,
+    class_receiver, collection_slot, global_name, global_receiver, instance_class, member,
+    member_assignment, runtime_call,
 };
 pub(crate) use classes::{
     ClassOp, FreshStatics, StaticInit, class_op, direct_constructor, hidden_field, is_static_block,
@@ -47,15 +47,28 @@ pub(crate) use witnesses::{
 
 struct Prepare<'a> {
     analysis: &'a mut crate::source::Analysis,
+    local_types: Vec<ast::ModuleItem>,
+    type_names: LocalTypeNames,
+    type_scope: Vec<ast::Ident>,
     unresolved: SyntaxContext,
     error: Option<Diagnostic>,
     generators: bool,
+    in_generator: bool,
     /// Whether the statement list visited next is the consequent of a `switch` case, whose
     /// declarations the whole `switch` block holds.
     case: bool,
 }
 
 impl Prepare<'_> {
+    fn enter_types(&mut self, params: Option<&ast::TsTypeParamDecl>) -> usize {
+        let start = self.type_scope.len();
+        if let Some(params) = params {
+            self.type_scope
+                .extend(params.params.iter().map(|p| p.name.clone()));
+        }
+        start
+    }
+
     /// Perry makes a generator function declaration without captures a module function, which
     /// has one identity and one `prototype`; each evaluation of the declaration has its own.
     /// Such a declaration becomes a `let` of a generator function expression at the start of
@@ -98,14 +111,103 @@ impl Prepare<'_> {
 }
 
 impl VisitMut for Prepare<'_> {
+    fn visit_mut_ts_type_element(&mut self, member: &mut ast::TsTypeElement) {
+        member.visit_mut_children_with(self);
+        if let ast::TsTypeElement::TsMethodSignature(method) = member {
+            let span = method.span;
+            let result = method.type_ann.take().unwrap_or_else(|| {
+                Box::new(ast::TsTypeAnn {
+                    span,
+                    type_ann: Box::new(
+                        ast::TsKeywordType {
+                            span,
+                            kind: ast::TsKeywordTypeKind::TsAnyKeyword,
+                        }
+                        .into(),
+                    ),
+                })
+            });
+            let signature = ast::TsFnType {
+                span,
+                params: std::mem::take(&mut method.params),
+                type_params: method.type_params.take(),
+                type_ann: result,
+            };
+            *member = ast::TsPropertySignature {
+                span,
+                readonly: false,
+                key: method.key.take(),
+                computed: method.computed,
+                optional: method.optional,
+                type_ann: Some(Box::new(ast::TsTypeAnn {
+                    span,
+                    type_ann: Box::new(signature.into()),
+                })),
+            }
+            .into();
+        }
+    }
+
+    fn visit_mut_ts_interface_decl(&mut self, interface: &mut ast::TsInterfaceDecl) {
+        interface.visit_mut_children_with(self);
+        // HIR keeps index signatures on type literals. Each contributes an inherited shape.
+        for member in interface
+            .body
+            .body
+            .extract_if(.., |m| matches!(m, ast::TsTypeElement::TsIndexSignature(_)))
+        {
+            let span = swc_common::Spanned::span(&member);
+            let literal = ast::TsTypeLit {
+                span,
+                members: vec![member],
+            };
+            preserve_annotation(&mut interface.type_params, span, Box::new(literal.into()));
+        }
+    }
+
+    fn visit_mut_class(&mut self, class: &mut ast::Class) {
+        let scope = self.enter_types(class.type_params.as_deref());
+        class.visit_mut_children_with(self);
+        self.type_scope.truncate(scope);
+    }
+
     fn visit_mut_function(&mut self, function: &mut ast::Function) {
         self.generators |= function.is_generator;
+        let outer = std::mem::replace(&mut self.in_generator, function.is_generator);
+        let scope = self.enter_types(function.type_params.as_deref());
         function.visit_mut_children_with(self);
+        self.type_scope.truncate(scope);
+        self.in_generator = outer;
+    }
+
+    fn visit_mut_arrow_expr(&mut self, arrow: &mut ast::ArrowExpr) {
+        let outer = std::mem::take(&mut self.in_generator);
+        let scope = self.enter_types(arrow.type_params.as_deref());
+        arrow.visit_mut_children_with(self);
+        self.type_scope.truncate(scope);
+        if let Some(result) = arrow.return_type.take() {
+            preserve_annotation(&mut arrow.type_params, result.span, result.type_ann);
+        }
+        self.in_generator = outer;
     }
 
     fn visit_mut_stmts(&mut self, stmts: &mut Vec<ast::Stmt>) {
         let case = std::mem::take(&mut self.case);
         stmts.visit_mut_children_with(self);
+        stmts.retain_mut(|stmt| {
+            let (id, params) = match stmt {
+                ast::Stmt::Decl(ast::Decl::TsTypeAlias(alias)) => {
+                    (&mut alias.id, &mut alias.type_params)
+                }
+                ast::Stmt::Decl(ast::Decl::TsInterface(interface)) => {
+                    (&mut interface.id, &mut interface.type_params)
+                }
+                _ => return true,
+            };
+            self.type_names.bind(id, params, &self.type_scope);
+            self.local_types.push(ast::ModuleItem::Stmt(stmt.take()));
+            false
+        });
         if !case {
             self.declare_generators(stmts);
         }
@@ -143,8 +245,14 @@ impl VisitMut for Prepare<'_> {
     }
 
     fn visit_mut_stmt(&mut self, statement: &mut ast::Stmt) {
-        if let ast::Stmt::ForOf(iteration) = statement {
-            match self.lower_for_of(iteration.take()) {
+        let mut inner = &mut *statement;
+        let mut labels = Vec::new();
+        while let ast::Stmt::Labeled(labeled) = inner {
+            labels.push((labeled.span, labeled.label.clone()));
+            inner = &mut labeled.body;
+        }
+        if let ast::Stmt::ForOf(iteration) = inner {
+            match self.lower_for_of(iteration.take(), labels) {
                 Ok(lowered) => *statement = lowered,
                 Err(error) => {
                     self.error.get_or_insert(error);
@@ -197,9 +305,13 @@ pub(crate) fn lower<'s, 'r>(
     let mut analysis = crate::source::analyze(&mut ast, &mut locations, top_level);
     let mut prepare = Prepare {
         analysis: &mut analysis,
+        local_types: Vec::new(),
+        type_names: LocalTypeNames::default(),
+        type_scope: Vec::new(),
         unresolved,
         error: None,
         generators: false,
+        in_generator: false,
         case: false,
     };
     ast.visit_mut_with(&mut prepare);
@@ -207,6 +319,10 @@ pub(crate) fn lower<'s, 'r>(
         return Err(error);
     }
     let generators = prepare.generators;
+    ast.body.extend(prepare.local_types);
+    if !prepare.type_names.bindings.is_empty() {
+        ast.visit_mut_with(&mut prepare.type_names);
+    }
     perry_hir::ir::set_current_module_source(locations.module_text());
     let result = perry_hir::lower_module(&ast, "main", identity);
     perry_hir::ir::clear_current_module_source();
@@ -225,6 +341,18 @@ pub(crate) fn lower<'s, 'r>(
             None => diagnostic,
         }
     })?;
+    for interface in &mut module.interfaces {
+        interface.type_params.retain_mut(|p| {
+            if p.name == SOURCE_ANNOTATION
+                && let Some(shape) = p.default.take()
+            {
+                interface.extends.push(*shape);
+                false
+            } else {
+                true
+            }
+        });
+    }
     if generators {
         perry_transform::transform_generators_without_private_frames(&mut module);
     }
@@ -254,6 +382,189 @@ pub(crate) fn lower<'s, 'r>(
         crate::source::SourceModule::bind(module, analysis, locations, witnesses.resources),
         witnesses.functions,
     ))
+}
+
+#[derive(Default)]
+struct LocalTypeNames {
+    bindings: HashMap<ast::Id, TypeBinding>,
+}
+
+struct TypeBinding {
+    name: swc_atoms::Atom,
+    captures: Vec<ast::Ident>,
+}
+
+impl LocalTypeNames {
+    fn binding(&mut self, id: &ast::Ident) -> &mut TypeBinding {
+        self.bindings
+            .entry(id.to_id())
+            .or_insert_with(|| TypeBinding {
+                name: format!("{}:{}", id.sym, id.ctxt.as_u32()).into(),
+                captures: Vec::new(),
+            })
+    }
+
+    /// HIR only exports module type declarations. Pass the lexical parameters to each
+    /// block declaration explicitly so its meaning survives registration in that namespace.
+    fn bind(
+        &mut self,
+        id: &mut ast::Ident,
+        params: &mut Option<Box<ast::TsTypeParamDecl>>,
+        scope: &[ast::Ident],
+    ) {
+        let captures: Vec<_> = scope
+            .iter()
+            .map(|parameter| {
+                let mut capture = parameter.clone();
+                capture.sym = self.binding(parameter).name.clone();
+                capture
+            })
+            .collect();
+        if !captures.is_empty() {
+            type_parameters(params, id.span).splice(
+                ..0,
+                captures
+                    .iter()
+                    .cloned()
+                    .map(|name| type_parameter(name, None)),
+            );
+        }
+        let binding = self.binding(id);
+        id.sym = binding.name.clone();
+        binding.captures = captures;
+    }
+
+    fn reference(
+        &self,
+        id: &mut ast::Ident,
+        args: &mut Option<Box<ast::TsTypeParamInstantiation>>,
+    ) {
+        let Some(binding) = self.bindings.get(&id.to_id()) else {
+            return;
+        };
+        id.sym = binding.name.clone();
+        if !binding.captures.is_empty() {
+            let args = args.get_or_insert_with(|| {
+                Box::new(ast::TsTypeParamInstantiation {
+                    span: id.span,
+                    params: Vec::new(),
+                })
+            });
+            args.params.splice(
+                ..0,
+                binding.captures.iter().map(|name| {
+                    Box::new(
+                        ast::TsTypeRef {
+                            span: name.span,
+                            type_name: ast::TsEntityName::Ident(name.clone()),
+                            type_params: None,
+                        }
+                        .into(),
+                    )
+                }),
+            );
+        }
+    }
+}
+
+impl VisitMut for LocalTypeNames {
+    fn visit_mut_ts_type_param(&mut self, param: &mut ast::TsTypeParam) {
+        if let Some(binding) = self.bindings.get(&param.name.to_id()) {
+            param.name.sym = binding.name.clone();
+        }
+        param.visit_mut_children_with(self);
+    }
+
+    fn visit_mut_ts_type_ref(&mut self, reference: &mut ast::TsTypeRef) {
+        reference.visit_mut_children_with(self);
+        if let ast::TsEntityName::Ident(id) = &mut reference.type_name {
+            self.reference(id, &mut reference.type_params);
+        }
+    }
+
+    fn visit_mut_ts_expr_with_type_args(&mut self, heritage: &mut ast::TsExprWithTypeArgs) {
+        heritage.visit_mut_children_with(self);
+        if let ast::Expr::Ident(id) = heritage.expr.as_mut() {
+            self.reference(id, &mut heritage.type_args);
+        }
+    }
+}
+
+const SOURCE_ANNOTATION: &str = "perry:annotation";
+
+/// Carry annotations erased by Perry on their declaration's surviving type-parameter list.
+fn preserve_annotation(
+    params: &mut Option<Box<ast::TsTypeParamDecl>>,
+    span: swc_common::Span,
+    ty: Box<ast::TsType>,
+) {
+    let name = ast::Ident::new_no_ctxt(SOURCE_ANNOTATION.into(), span);
+    type_parameters(params, span).push(type_parameter(name, Some(ty)));
+}
+
+fn type_parameters(
+    params: &mut Option<Box<ast::TsTypeParamDecl>>,
+    span: swc_common::Span,
+) -> &mut Vec<ast::TsTypeParam> {
+    &mut params
+        .get_or_insert_with(|| {
+            Box::new(ast::TsTypeParamDecl {
+                span,
+                params: Vec::new(),
+            })
+        })
+        .params
+}
+
+fn type_parameter(name: ast::Ident, default: Option<Box<ast::TsType>>) -> ast::TsTypeParam {
+    ast::TsTypeParam {
+        span: name.span,
+        name,
+        is_in: false,
+        is_out: false,
+        is_const: false,
+        constraint: None,
+        default,
+    }
+}
+
+pub(crate) struct Signature<'h> {
+    pub(crate) type_params: &'h [perry_hir::types::TypeParam],
+    pub(crate) result: &'h perry_hir::types::Type,
+}
+
+impl<'h> Signature<'h> {
+    fn new(params: &'h [perry_hir::types::TypeParam], result: &'h perry_hir::types::Type) -> Self {
+        if let Some((last, type_params)) = params.split_last()
+            && last.name == SOURCE_ANNOTATION
+            && let Some(result) = last.default.as_deref()
+        {
+            Self {
+                type_params,
+                result,
+            }
+        } else {
+            Self {
+                type_params: params,
+                result,
+            }
+        }
+    }
+
+    pub(crate) fn function(function: &'h perry_hir::ir::Function) -> Self {
+        Self::new(&function.type_params, &function.return_type)
+    }
+
+    pub(crate) fn closure(expr: &'h Expr) -> Option<Self> {
+        match expr {
+            Expr::Closure {
+                type_params,
+                return_type,
+                ..
+            } => Some(Self::new(type_params, return_type)),
+            _ => None,
+        }
+    }
 }
 
 /// Perry supplies source spans for authored declarations and omits them for its temporaries.

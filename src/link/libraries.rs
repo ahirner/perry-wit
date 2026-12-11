@@ -62,6 +62,7 @@ libraries! {
     JsonCopy => "json-copy.wasm",
     Time => "time.wasm",
     Number => "number.wasm",
+    Math => "math.wasm",
     BigInt => "bigint.wasm",
     Decimal => "decimal.wasm",
 }
@@ -564,6 +565,46 @@ impl<'a> Library<'a> {
             }
         }
         Ok(library)
+    }
+
+    /// Select bodies before tracing calls so internal calls and stack bounds use the same implementation.
+    pub(super) fn specialize_exports(&mut self, suffix: &str) -> Result<()> {
+        let imported = self.module.imports.len() as u32;
+        let variants: Vec<_> = self
+            .exports
+            .iter()
+            .filter_map(|(&name, &variant)| {
+                Some((
+                    name,
+                    variant,
+                    *self.exports.get(name.strip_suffix(suffix)?)?,
+                ))
+            })
+            .collect();
+        for (name, variant, original) in variants {
+            if original == variant {
+                continue;
+            }
+            let missing = || internal!("invalid function definition for {name}");
+            let defined = |index: u32| {
+                let i = index.checked_sub(imported)? as usize;
+                Some((i, *self.module.function_types.get(i)?))
+            };
+            let (target_body, ty) = defined(original).ok_or_else(missing)?;
+            let (variant, variant_ty) = defined(variant).ok_or_else(missing)?;
+            ensure_internal!(
+                ty == variant_ty,
+                "specialization {name} has a different signature"
+            );
+            let [target, source] = self
+                .module
+                .bodies
+                .get_disjoint_mut([target_body, variant])
+                .map_err(|_| missing())?;
+            target.clone_from(source);
+            self.exports.insert(name, original);
+        }
+        Ok(())
     }
 
     pub(crate) fn reachable<'entry>(

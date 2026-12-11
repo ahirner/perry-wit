@@ -348,6 +348,16 @@ pub(crate) fn analyze(
                 decl.visit_mut_children_with(self);
             }
         }
+        fn visit_mut_update_expr(&mut self, update: &mut ast::UpdateExpr) {
+            strip_target_assertions(&mut update.arg);
+            update.visit_mut_children_with(self);
+        }
+        fn visit_mut_simple_assign_target(&mut self, target: &mut ast::SimpleAssignTarget) {
+            if let ast::SimpleAssignTarget::Paren(group) = target {
+                strip_target_assertions(&mut group.expr);
+            }
+            target.visit_mut_children_with(self);
+        }
         fn visit_mut_assign_expr(&mut self, assign: &mut ast::AssignExpr) {
             use ast::AssignOp::{AndAssign, Assign, NullishAssign, OrAssign};
             if matches!(assign.op, Assign | AndAssign | OrAssign | NullishAssign)
@@ -429,6 +439,21 @@ pub(crate) fn analyze(
             }
             expr.visit_mut_children_with(self);
             self.locations.bind_expression(expr);
+        }
+    }
+
+    fn strip_target_assertions(expr: &mut ast::Expr) {
+        use swc_common::util::take::Take;
+        loop {
+            let inner = match expr {
+                ast::Expr::Paren(p) => &mut p.expr,
+                ast::Expr::TsAs(a) => &mut a.expr,
+                ast::Expr::TsTypeAssertion(a) => &mut a.expr,
+                ast::Expr::TsNonNull(a) => &mut a.expr,
+                ast::Expr::TsSatisfies(a) => &mut a.expr,
+                _ => return,
+            };
+            *expr = *inner.take();
         }
     }
 

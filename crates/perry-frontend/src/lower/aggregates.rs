@@ -5,16 +5,17 @@ use super::*;
 use expressions::{Assigned, Member};
 
 impl<'s> FunctionBuilder<'s, '_> {
-    pub(super) fn set_byte_index(
+    pub(super) fn set_typed_index(
         &mut self,
         ctx: &mut Context,
-        bytes: Value,
+        array: Value,
+        set: Intrinsic,
         index: &'s Expr,
         value: &'s Expr,
     ) -> Result<Value> {
         let index = self.number_operand(ctx, index)?;
         let value = self.number_operand(ctx, value)?;
-        self.intrinsic_void(ctx, Intrinsic::BytesSet, vec![bytes, index, value]);
+        self.intrinsic_void(ctx, set, vec![array, index, value]);
         Ok(value)
     }
 
@@ -97,8 +98,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: &'s Expr,
     ) -> Result<Value> {
         let array = self.defined_operand(ctx, object)?;
-        if array.get_type(ctx).deref(ctx).is::<BytesType>() {
-            return self.set_byte_index(ctx, array, index, value);
+        if array.get_type(ctx).deref(ctx).is::<JsonType>() {
+            let key = self.dynamic_operand(ctx, index)?;
+            let value = self.dynamic_operand(ctx, value)?;
+            return self.dynamic_property(ctx, array, key, Some(value));
+        }
+        if let Some(ops) = kind(ctx, array)?.typed_array() {
+            return self.set_typed_index(ctx, array, ops.set, index, value);
         }
         if let Some(record) = perry_mir::typed::<RecordType>(ctx, array.get_type(ctx))
             && record.deref(ctx).kind() == RecordKind::Tuple
@@ -283,17 +289,17 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
     ) -> Result<Value> {
         let element = self.array_element(ctx, array)?;
-        let kind = kind(ctx, value)?;
+        let kind = Kind::of(ctx, present_type(ctx, value.get_type(ctx)));
         let single = |b: &mut Self, ctx: &mut Context| -> Result<()> {
             let item = b.fit(ctx, value, element)?;
             b.emit(ArrayPushOp::new(ctx, array, item), ctx);
             Ok(())
         };
-        if matches!(kind, Kind::Number | Kind::Json | Kind::ValueUnion)
+        if matches!(kind, Some(Kind::Number | Kind::Json | Kind::ValueUnion))
             || self.is_optional(ctx, value)
         {
             let length = self.intrinsic(ctx, Intrinsic::ArrayConstructorLength, vec![value]);
-            if kind != Kind::Number || self.is_optional(ctx, value) {
+            if kind != Some(Kind::Number) || self.is_optional(ctx, value) {
                 let zero = self.number(ctx, 0.0);
                 let scalar = self.compare(ctx, CompareKind::Lt, length, zero);
                 let done = self.enter_case(ctx, scalar);

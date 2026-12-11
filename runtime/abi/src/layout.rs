@@ -113,6 +113,14 @@ pub mod string {
     pub const CURSOR_BYTE: u32 = 36;
     pub const SIZE: u32 = 40;
 
+    /// The scalar formed by adjoining string edges. A zero edge has no retained unit.
+    pub fn paired_scalar(high: u16, low: u16) -> Option<char> {
+        if high == 0 || low == 0 {
+            return None;
+        }
+        char::from_u32(0x10000 + ((u32::from(high) & 0x3ff) << 10) + (u32::from(low) & 0x3ff))
+    }
+
     #[repr(C)]
     pub struct AppendBuffer {
         pub cap: u32,
@@ -131,7 +139,9 @@ pub mod string {
         pub scalars: u32,
         pub buffer: *mut AppendBuffer,
         pub owner: *mut u8,
-        pub offset: u32,
+        /// Surrogates eligible to pair at a concatenation boundary. Zero means absent.
+        pub leading_low: u16,
+        pub trailing_high: u16,
         pub cursor_scalar: u32,
         pub cursor_byte: u32,
     }
@@ -144,7 +154,6 @@ pub mod string {
             scalars: u32,
             buffer: *mut AppendBuffer,
             owner: *mut u8,
-            offset: u32,
         ) -> Self {
             Self {
                 kind: crate::json::kind::STRING,
@@ -154,7 +163,8 @@ pub mod string {
                 scalars,
                 buffer,
                 owner,
-                offset,
+                leading_low: 0,
+                trailing_high: 0,
                 cursor_scalar: 0,
                 cursor_byte: 0,
             }
@@ -381,6 +391,7 @@ pub mod descriptor {
     pub const JSON_COLLECTION_KEYS: u32 = 30;
     pub const JSON_COLLECTION_ENTRIES: u32 = 31;
     pub const JSON_WEAK_COLLECTION: u32 = 32;
+    pub const JSON_INT32_ARRAY: u32 = 33;
 
     pub const BRAND_MISMATCH: i32 = -5;
     pub const UNDEFINED_ALLOWED: u32 = 1;

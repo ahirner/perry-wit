@@ -173,10 +173,7 @@ impl Shapes<'_, Preparing<'_>> {
             }
             TyKind::NumberLiteral(_) => FP64Type::get(ctx).into(),
             TyKind::Literal(_) => StringType::get(ctx).into(),
-            TyKind::Signature { .. } => bail_diag!(
-                codes::UNSUPPORTED_TYPE,
-                "unresolved function value type reached lowering"
-            ),
+            TyKind::Signature { .. } => perry_mir::JsonType::get(ctx).into(),
             TyKind::TypeVar(id) => bail_diag!(
                 codes::UNSUPPORTED_TYPE,
                 "type TypeVar({:?}) is not supported yet",
@@ -203,6 +200,11 @@ impl Shapes<'_, Preparing<'_>> {
                 self.positional_record(ctx, RecordKind::Tuple, fields)?
                     .into()
             }
+            TyKind::Object { props, index: None }
+                if self.types.source.union_layout(props).is_some() =>
+            {
+                self.declared_record(ctx, props, None)?
+            }
             TyKind::Object { props, index } => {
                 let mut fields: Vec<_> = {
                     let types = &self.types.source;
@@ -218,12 +220,11 @@ impl Shapes<'_, Preparing<'_>> {
                     fields.sort_unstable_by_key(|p| types.name_str(p.name));
                 }
                 if let Some(index) = index {
-                    ensure_diag!(
-                        fields.is_empty(),
-                        codes::UNSUPPORTED_TYPE,
-                        "index signatures are outside the closed-record profile when combined with fixed properties"
-                    );
-                    dict(self, index, visiting)?
+                    if fields.is_empty() {
+                        dict(self, index, visiting)?
+                    } else {
+                        perry_mir::JsonType::get(ctx).into()
+                    }
                 } else {
                     let fields = self.record_fields(ctx, &fields, visiting)?;
                     self.mir_record(ctx, fields)?.into()

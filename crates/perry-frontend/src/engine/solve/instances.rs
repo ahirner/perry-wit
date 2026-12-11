@@ -431,10 +431,22 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if declared.is_some_and(|annotation| matches!(self.types.kind(annotation),
                     TyKind::Array(expected) if actual != expected && self.types.accepts(actual, expected)
                 )) => true,
-            TyKind::Dynamic => declared
-                .and_then(|d| self.types.kind(d).nominal())
-                .and_then(|(name, _)| self.decls.symbol(name)?.class_id())
-                .is_some_and(|id| self.index.class(id).hierarchy),
+            TyKind::Dynamic => declared.is_some_and(|ty| {
+                let structure = shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                    .structure(ty)
+                    .unwrap_or(ty);
+                let element = match self.types.kind(structure) {
+                    TyKind::Array(element) => element,
+                    _ => structure,
+                };
+                self.types.kind(element).nominal().is_some_and(|(name, _)| {
+                    self.decls.unshadowed(name)
+                        && crate::source::CollectionKind::from_type_name(name.get(self.ctx)).is_some()
+                })
+                    || self.types.kind(ty).nominal()
+                        .and_then(|(name, _)| self.decls.symbol(name)?.class_id())
+                        .is_some_and(|id| self.index.class(id).hierarchy)
+            }),
             TyKind::Regex(_) => {
                 declared.is_none_or(|d| self.types.is_open(d) || self.regex_annotation(d))
             }
@@ -550,6 +562,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                         ParameterUse::Typed => {}
                     }
+                }
+                if let TyKind::Func(identity) = self.types.kind(ty) {
+                    self.capture_at_call(identity, caller, view.is_async);
                 }
                 let ty = if runtime {
                     self.runtime_argument(ty)
@@ -871,7 +886,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let ret = if self.types.kind(ret).nominal().is_some() {
                 crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
                     .structure(ret)
-                    .filter(|&layout| self.types.annotates_function(layout))
+                    .filter(|&layout| layout == Ty::OPEN || self.types.annotates_function(layout))
                     .unwrap_or(ret)
             } else {
                 ret

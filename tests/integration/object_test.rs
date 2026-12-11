@@ -1,6 +1,46 @@
 use crate::node_oracle::assert_numbers;
 
 #[test]
+fn recursive_union_stabilizes_a_fold_accumulator() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+type Tree = { kind: 'leaf', value: number } | { kind: 'pair', left: Tree, right: Tree };
+function fold(xs: Tree[]): Tree {
+    return xs.reduce((left, right) => ({ kind: 'pair', left, right }));
+}
+export function run(n: number): number {
+    const leaf: Tree = { kind: 'leaf', value: n };
+    const t = fold([leaf, leaf, leaf]);
+    if (t.kind !== 'pair' || t.left.kind !== 'pair' || t.right.kind !== 'leaf') return -1;
+    return t.right.value;
+}
+"#,
+        &[("run", &[7.0], 7.0)],
+    )
+}
+
+#[test]
+fn structural_union_keeps_discriminant_and_payload() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+type Token<T> = { kind: 'word', text: T } | { kind: 'end', offset: number };
+function scan(n: number): Token<string> {
+    if (n === 0) return { kind: 'word', text: 'a' };
+    const arm: { kind: 'end', offset: number } = { kind: 'end', offset: 0 };
+    const tokens: Token<string>[] = [arm];
+    arm.offset = n;
+    return tokens[0];
+}
+export function run(n: number) {
+    const token = scan(n);
+    return token.kind === 'word' ? token.text.length : token.offset;
+}
+"#,
+        &[("run", &[0.0], 1.0), ("run", &[5.0], 5.0)],
+    )
+}
+
+#[test]
 fn same_value_evaluates_once_and_preserves_optional_numbers() -> anyhow::Result<()> {
     let source = r#"
 let calls = 0;
@@ -116,6 +156,9 @@ export function run() {
     if (Object.values(wide).join(',') !== '/*VALUES*/') return 11;
     const collision1 = {x: 1}; const collision2 = {x: 'two'}; const collision3 = {x_2: 3};
     if (collision1.x + collision2.x.length + collision3.x_2 !== 7) return 7;
+    const handlers = {read: () => 23};
+    const copied = {...handlers};
+    if (Object.keys(copied).join(',') !== 'read' || copied.read() !== 23) return 23;
     return 0;
 }
 "#;

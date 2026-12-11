@@ -154,12 +154,22 @@ impl<'h, 'a> Solver<'h, 'a> {
                 )?;
             }
             bindings
-        } else if self.index.class(cid).implicit_params {
+        } else if self.index.class(cid).implicit_ctor_params {
             arg_tys.to_vec()
         } else {
             Vec::new()
         };
         let instance = self.request_class_inst(cid, &class_args, byte_offset, caller)?;
+        if let (Some(ctor), Some(reader)) = (self.class_insts[instance].ctor_inst, caller) {
+            let ctor_instance = &self.instances[ctor];
+            let params = self.index.view(ctor_instance.template).fixed_params();
+            let slots = ctor_instance.activation.locations().take(params);
+            for (slot, &source) in slots.zip(arg_tys) {
+                if self.share_array_absences(reader, slot, source) {
+                    self.enqueue(ctor);
+                }
+            }
+        }
         if self.class_insts[instance].prototype.is_none()
             && let Some(reader) = caller
             && let Some(tid) = self.index.class(cid).identity_template()

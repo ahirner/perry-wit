@@ -226,19 +226,30 @@ impl<'s> FunctionBuilder<'s, '_> {
         target: TypeHandle,
     ) -> Result<Value> {
         let ty = value.get_type(ctx);
+        // A value that never materializes takes any type.
+        if self.never_values.contains(&value) {
+            return Ok(if admits_undefined(ctx, target) {
+                self.emit_value(UndefinedOp::with_type(ctx, target), ctx)
+            } else {
+                self.emit_value(UndefOp::new(ctx, target), ctx)
+            });
+        }
         if target.deref(ctx).is::<JsonType>() {
             return self.box_json(ctx, value);
         }
         let source = present_type(ctx, ty);
         let wanted = present_type(ctx, target);
-        if ty != target
+        if wanted.deref(ctx).is::<JsonType>()
+            && ty != wanted
+            && !perry_mir::can_widen(ctx, ty, target)
+            && ty != target
+        {
+            let boxed = self.box_json(ctx, value)?;
+            return self.fit(ctx, boxed, target);
+        }
+        if source != wanted
             && self.is_optional(ctx, value)
-            && (source.deref(ctx).is::<JsonType>()
-                || crate::lower::value_unions::is_value_union(ctx, ty)
-                || crate::lower::value_unions::is_value_union(ctx, target)
-                || perry_mir::typed::<RecordType>(ctx, source)
-                    .is_some_and(|r| r.deref(ctx).is_tuple())
-                    && wanted.deref(ctx).is::<ArrayType>())
+            && !perry_mir::can_widen(ctx, ty, target)
         {
             let Some(states) = absence(ctx, target) else {
                 let value = self.defined(ctx, value)?;
@@ -385,15 +396,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else if ty.deref(ctx).is::<JsonType>() && target.deref(ctx).is::<perry_mir::DateType>() {
             // A dynamic value is a date where it has a date's time value, which `JsonDate` checks.
             Ok(self.intrinsic(ctx, Intrinsic::JsonDate, vec![value]))
-        } else if wanted.deref(ctx).is::<JsonType>() && !thrown.deref(ctx).is::<JsonType>() {
-            let boxed = self.box_json(ctx, value)?;
-            self.fit(ctx, boxed, target)
         } else if optional_value(ctx, target) == Some(ty) {
             Ok(self.emit_value(WrapOp::with_type(ctx, value, target), ctx))
         } else if optional_value(ctx, target).is_some()
             && optional_value(ctx, target) == optional_value(ctx, ty)
         {
             Ok(self.emit_value(OptionalCastOp::new(ctx, value, target), ctx))
+        } else if perry_mir::can_widen(ctx, ty, target) {
+            Ok(self.emit_value(perry_mir::AggregateViewOp::new(ctx, value, target), ctx))
         } else if optional_value(ctx, ty).is_some_and(|inner| {
             inner == target
                 || perry_mir::can_widen(ctx, inner, target)
@@ -405,17 +415,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }) {
             let value = self.defined(ctx, value)?;
             self.fit(ctx, value, target)
-        } else if perry_mir::can_widen(ctx, ty, target) {
-            Ok(self.emit_value(perry_mir::AggregateViewOp::new(ctx, value, target), ctx))
         } else {
-            // A value that never materializes takes any type.
-            if self.never_values.contains(&value) {
-                return Ok(if admits_undefined(ctx, target) {
-                    self.emit_value(UndefinedOp::with_type(ctx, target), ctx)
-                } else {
-                    self.emit_value(UndefOp::new(ctx, target), ctx)
-                });
-            }
             let source = present_type(ctx, ty);
             let wanted = present_type(ctx, target);
             if (ty == source || absence(ctx, ty) == Some(perry_mir::Absence::Undefined))
@@ -878,7 +878,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 }
 
-/// A named destination record whose fields all exist in the named source record.
+/// A destination record whose required fields exist on the source.
 fn record_projection(
     ctx: &Context,
     source: TypeHandle,
@@ -899,7 +899,9 @@ fn record_projection(
     dst.fields()
         .ok()?
         .iter()
-        .all(|(name, _)| fields.iter().any(|(source, _)| source == name))
+        .all(|(name, ty)| {
+            admits_undefined(ctx, *ty) || fields.iter().any(|(source, _)| source == name)
+        })
         .then_some(dst_rec)
 }
 

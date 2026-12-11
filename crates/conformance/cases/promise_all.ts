@@ -16,3 +16,6 @@ if (observedAgain === 1) console.log('REPEATED_OBSERVATION_OK');
 const empty: Promise<number>[] = [];
 console.log("empty", (await Promise.all(empty)).length);
 console.log("typeof", typeof values[0], typeof output, typeof values[3], typeof JSON.parse("[1]"));
+
+const callbacks = [async () => 1, () => 2];
+for (const callback of callbacks) console.log("callback result", typeof callback());

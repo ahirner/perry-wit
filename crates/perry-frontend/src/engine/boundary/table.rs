@@ -200,6 +200,7 @@ impl Home {
             "Number" => &[Self::NumberPrototype],
             "BigInt" => &[Self::BigIntPrototype],
             "RegExp" => &[Self::RegExpPrototype],
+            "Generator" => &[Self::GeneratorPrototype, Self::IteratorPrototype],
             "Date" => &[Self::DatePrototype],
             name if crate::collections::IteratorMethod::from_array_name(name).is_some() => {
                 &[Self::ArrayIteratorPrototype]
@@ -209,7 +210,7 @@ impl Home {
             "Map" | "ReadonlyMap" => &[Self::MapPrototype],
             "Set" | "ReadonlySet" => &[Self::SetPrototype],
             "Uint8Array" => &[Self::Uint8ArrayPrototype, Self::TypedArrayPrototype],
-            "%TypedArray%" => &[Self::TypedArrayPrototype],
+            "Int32Array" | TYPED_ARRAY => &[Self::TypedArrayPrototype],
             "ArrayBuffer" => &[Self::ArrayBufferPrototype],
             "DataView" => &[Self::DataViewPrototype],
             "Temporal.Instant" => &[Self::InstantPrototype],
@@ -291,8 +292,8 @@ impl Home {
             Self::ObjectConstructor => "Object",
             Self::ErrorConstructor => NATIVE_ERRORS[0],
             Self::StringConstructor => "String",
-            Self::Uint8ArrayConstructor => TYPED_ARRAY_CHAIN[0],
-            Self::TypedArrayConstructor => TYPED_ARRAY_CHAIN[1],
+            Self::Uint8ArrayConstructor => "Uint8Array",
+            Self::TypedArrayConstructor => TYPED_ARRAY,
             Self::DateConstructor => "Date",
             Self::ObjectPrototype => "Object.prototype",
             Self::ArrayPrototype => "Array.prototype",
@@ -354,7 +355,7 @@ impl Homes {
     /// a byte view that of its `buffer`, an `ArrayBuffer`.
     pub(crate) fn instance(name: &str) -> Self {
         let mut homes = Self::of(Home::prototype(name));
-        if matches!(name, "Uint8Array" | "DataView") {
+        if matches!(name, "Uint8Array" | "Int32Array" | "DataView") {
             homes.insert(Self::of(&[Home::ArrayBufferPrototype]));
         }
         homes
@@ -433,7 +434,7 @@ impl Builtin {
             return None;
         }
         match self.key.name() {
-            name if name == TYPED_ARRAY_CHAIN[0] => Some(TYPED_ARRAY_CHAIN[1]),
+            "Uint8Array" => Some(TYPED_ARRAY),
             name if name != NATIVE_ERRORS[0] && NATIVE_ERRORS.contains(&name) => {
                 Some(NATIVE_ERRORS[0])
             }
@@ -536,7 +537,7 @@ pub(crate) fn prototype_method(name: &str) -> bool {
     })
 }
 
-pub(crate) const TYPED_ARRAY_CHAIN: [&str; 2] = ["Uint8Array", "%TypedArray%"];
+const TYPED_ARRAY: &str = "%TypedArray%";
 /// The native error classes, whose instances inherit from `Error.prototype`.
 const NATIVE_ERRORS: [&str; 5] = [
     "Error",
@@ -622,8 +623,8 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     ErrorPrototype, Name("toString"), 0, false, Script("errorPrototypeToString");
     Global, Name("Object"), 1, true, Script("objectCall");
     // Not a global binding: the constructor of `%TypedArray%.prototype`.
-    Global, Name(TYPED_ARRAY_CHAIN[1]), 0, true, Throws("Abstract class TypedArray not directly constructable");
-    Global, Name(TYPED_ARRAY_CHAIN[0]), 3, true, Script("uint8ArrayNew"), call "uint8ArrayCall";
+    Global, Name(TYPED_ARRAY), 0, true, Throws("Abstract class TypedArray not directly constructable");
+    Global, Name("Uint8Array"), 3, true, Script("uint8ArrayNew"), call "uint8ArrayCall";
     Global, Name("Date"), 7, true, Script("dateNew"), call "dateCall";
     // The statics of each constructor, in Node's order.
     NumberConstructor, Name("isFinite"), 1, false, Script("numberIsFinite");
@@ -644,7 +645,7 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     ErrorConstructor, Name("prepareStackTrace"), 0, false, Data(Constant::Undefined);
     ErrorConstructor, Name("isError"), 1, false, Script("errorIsError");
     ErrorConstructor, Name("stackTraceLimit"), 0, false, Data(Constant::StackTraceLimit);
-    StringConstructor, Name("fromCharCode"), 1, false, Throws("String.fromCharCode makes UTF-16 code units; Perry strings hold Unicode scalars");
+    StringConstructor, Name("fromCharCode"), 1, false, Script("fromCharCode");
     StringConstructor, Name("fromCodePoint"), 1, false, Script("fromCodePoint");
     StringConstructor, Name("raw"), 1, false, Throws("String.raw is not supported");
     Uint8ArrayConstructor, Name("BYTES_PER_ELEMENT"), 0, false, Data(Constant::BytesPerElement);
@@ -811,6 +812,7 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     ArrayPrototype, Name("push"), 1, false, Script("arrayPush");
     ArrayPrototype, Name("join"), 1, false, Script("arrayJoin");
     ArrayPrototype, Name("slice"), 2, false, Script("arraySlice");
+    ArrayPrototype, Name("fill"), 1, false, Script("arrayFill");
     ArrayPrototype, Name("at"), 1, false, Script("arrayAt");
     ArrayPrototype, Name("reverse"), 0, false, Script("arrayReverse");
     ArrayPrototype, Name("toReversed"), 0, false, Script("arrayToReversed");

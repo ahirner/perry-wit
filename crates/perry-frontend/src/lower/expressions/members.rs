@@ -197,11 +197,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             let value = self.fit(ctx, next, element)?;
             self.emit(ArraySetOp::new(ctx, receiver, index, value), ctx);
             (old, next)
-        } else if kind(ctx, receiver)? == Kind::Bytes {
+        } else if let Some(ops) = kind(ctx, receiver)?.typed_array() {
             let index = self.number_operand(ctx, index)?;
-            let previous = self.intrinsic(ctx, Intrinsic::BytesGet, vec![receiver, index]);
+            let previous = self.intrinsic(ctx, ops.get, vec![receiver, index]);
             let (old, next) = self.numeric_update(ctx, previous, op)?;
-            self.intrinsic_void(ctx, Intrinsic::BytesSet, vec![receiver, index, next]);
+            self.intrinsic_void(ctx, ops.set, vec![receiver, index, next]);
             (old, next)
         } else if kind(ctx, receiver)? == Kind::Record
             && let Some(name) = self.record_key(ctx, ty, index)
@@ -355,7 +355,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             return self.value_union_member(ctx, value, property);
         }
         Ok(match (kind(ctx, value)?, property) {
+            (Kind::Json, field) => self.named_property(ctx, value, field)?,
             (Kind::Url, field) => self.url_field(ctx, value, field)?,
+            (kind, "length") if let Some(ops) = kind.typed_array() => {
+                self.intrinsic(ctx, ops.length, vec![value])
+            }
             (Kind::String, "length") => self.string_length(ctx, value),
             (Kind::Array, field) if let Some((k_ty, v_ty, _)) = dict_entry_types(ctx, ty) => {
                 let key = self.string(ctx, field);
@@ -444,9 +448,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let index = self.number_operand(ctx, index)?;
                 Ok(self.intrinsic(ctx, Intrinsic::StringIndex, vec![array, index]))
             }
-            Kind::Bytes => {
+            kind if let Some(ops) = kind.typed_array() => {
                 let index = self.number_operand(ctx, index)?;
-                Ok(self.intrinsic(ctx, Intrinsic::BytesGet, vec![array, index]))
+                Ok(self.intrinsic(ctx, ops.get, vec![array, index]))
             }
             Kind::Record if self.shapes.collection(ctx, ty).is_some() => {
                 let idx = self.number_operand(ctx, index)?;
@@ -474,7 +478,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let val = self.emit_value(op, ctx);
                 Ok(val)
             }
-            _ => bail_unsupported!("indexing is only supported on arrays so far"),
+            _ => {
+                let key = self.dynamic_operand(ctx, index)?;
+                self.dynamic_property(ctx, array, key, None)
+            }
         }
     }
 

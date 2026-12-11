@@ -252,6 +252,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => {}
             }
         }
+        self.share_array_absences(inst_id, loc, ty);
         if !self.types.is_open(storage) || self.types.is_open(existing) {
             self.write_loc(loc, storage);
         }

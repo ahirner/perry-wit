@@ -43,6 +43,34 @@ pub(crate) fn global_name(expr: &Expr) -> Option<&str> {
     }
 }
 
+/// A realm lookup that HIR leaves to the guest. A bare binding throws on absence,
+/// while the lookup HIR emits for `typeof` returns undefined.
+pub(crate) enum GlobalLookup<'a> {
+    Required(&'a str),
+    Optional(&'a str),
+}
+
+impl<'a> GlobalLookup<'a> {
+    pub(crate) fn of(expr: &'a Expr) -> Option<Self> {
+        match expr {
+            Expr::PropertyGet {
+                object, property, ..
+            } if matches!(object.as_ref(), Expr::GlobalGet(0))
+                && !perry_hir::analysis::is_global_intrinsic_value_name(property) =>
+            {
+                Some(Self::Required(property))
+            }
+            Expr::Call { callee, args, .. }
+                if matches!(callee.as_ref(), Expr::ExternFuncRef { name, .. } if name == "js_global_get_optional")
+                    && let [Expr::String(name)] = args.as_slice() =>
+            {
+                Some(Self::Optional(name))
+            }
+            _ => None,
+        }
+    }
+}
+
 /// The class that `instanceof` tests: a global binding by its name, or HIR's name of the class
 /// and the expression that holds its value.
 pub(crate) fn instance_class<'h>(
@@ -195,10 +223,7 @@ pub(crate) enum RuntimeCall<'a> {
     MapStorage(&'a Expr),
     Literal(LiteralOp, &'a [Expr]),
     Unresolved(&'a str),
-    CheckInitialized {
-        local: LocalId,
-        value: Option<&'a Expr>,
-    },
+    Uninitialized(&'a str),
     Iterator(&'a Expr, crate::collections::IteratorMethod, bool),
     CollectionEpoch,
     CollectionCursor {
@@ -213,6 +238,9 @@ pub(crate) enum RuntimeCall<'a> {
     CaptureFree,
     /// Whether a value already uses the representation of the supplied type argument.
     RepresentedAs,
+    NativeTypedArray {
+        iterator: bool,
+    },
     MatchingArrays,
     AppendArraySlot(&'a Expr, &'a Expr),
     CopyArraySlots(&'a Expr, &'a [Expr]),
@@ -234,8 +262,23 @@ pub(crate) fn collection_slot(op: perry_mir::Intrinsic, args: &[Expr]) -> Option
     (slot == slot.trunc() && (0.0..4.0).contains(&slot)).then_some(slot as usize)
 }
 
-pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<RuntimeCall<'a>> {
+pub(crate) fn checked_local<'a>(
+    callee: &Expr,
+    args: &'a [Expr],
+) -> Option<(LocalId, Option<&'a Expr>)> {
     use perry_hir::tdz_check::{TDZ_CHECK, TDZ_CHECK_THEN};
+    let Expr::ExternFuncRef { name, .. } = callee else {
+        return None;
+    };
+    match (name.as_str(), args) {
+        (TDZ_CHECK, [Expr::LocalGet(id), Expr::String(_)]) => Some((*id, None)),
+        (TDZ_CHECK_THEN, [Expr::LocalGet(id), Expr::String(_), value]) => Some((*id, Some(value))),
+        _ => None,
+    }
+}
+
+pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<RuntimeCall<'a>> {
+    use perry_hir::tdz_check::TDZ_THROW;
     let Expr::ExternFuncRef { name, .. } = callee else {
         return None;
     };
@@ -250,6 +293,8 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
                 )
             }
             ("appendArraySlot", [array, value]) => RuntimeCall::AppendArraySlot(array, value),
+            ("nativeTypedArray", [_]) => RuntimeCall::NativeTypedArray { iterator: false },
+            ("nativeTypedArrayIterator", [_]) => RuntimeCall::NativeTypedArray { iterator: true },
             ("matchingArrayLayouts", [_, ..]) => RuntimeCall::MatchingArrays,
             ("copyArraySlots", [first, rest @ ..]) => RuntimeCall::CopyArraySlots(first, rest),
             ("captureFree", [_]) => RuntimeCall::CaptureFree,
@@ -280,16 +325,7 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
             | "js_global_update",
             [Expr::String(name), ..],
         ) => RuntimeCall::Unresolved(name),
-        (TDZ_CHECK, [Expr::LocalGet(local), Expr::String(_)]) => RuntimeCall::CheckInitialized {
-            local: *local,
-            value: None,
-        },
-        (TDZ_CHECK_THEN, [Expr::LocalGet(local), Expr::String(_), value]) => {
-            RuntimeCall::CheckInitialized {
-                local: *local,
-                value: Some(value),
-            }
-        }
+        (TDZ_THROW, [Expr::String(name)]) => RuntimeCall::Uninitialized(name),
         ("js_map_compaction_epoch" | "js_set_compaction_epoch", _) => RuntimeCall::CollectionEpoch,
         ("js_map_cursor_next" | "js_set_cursor_next", [collection, index, _]) => {
             RuntimeCall::CollectionCursor { collection, index }

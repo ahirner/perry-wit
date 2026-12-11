@@ -18,13 +18,10 @@ impl<'h> Shapes<'h, Preparing<'_>> {
         let (base, args) = written;
         let base = base.get(ctx).as_str();
         let (key, value) = if let Some(declaration) = declaration {
-            if let Declaration::Interface(interface) = declaration {
-                ensure_unsupported!(
-                    interface.methods.is_empty(),
-                    "interface {base}: methods are not supported yet"
-                );
-            }
             let app = resolver.application(declaration, written, 0)?;
+            if app.native_base.is_some() {
+                return Ok(perry_mir::JsonType::get(ctx).into());
+            }
             (app.key, app.ty)
         } else {
             let arguments = resolver.types.ty_slice(args).to_vec();
@@ -51,26 +48,43 @@ impl<'h> Shapes<'h, Preparing<'_>> {
             return Ok(ty);
         }
         ensure_diag!(
-            self.types.depth < 128,
+            self.types.applications.len() < 128,
             codes::UNSUPPORTED_TYPE,
             "generic type instantiation expands indefinitely: {base}"
         );
-        self.types.depth += 1;
-        let result = if let Some(props) = self.types.source.closed_record(value) {
-            let class = match declaration {
-                Some(Declaration::Class(class)) => Some(class),
-                _ => None,
-            };
-            self.declared_record(ctx, key, props, class)
-        } else if self.types.projections.insert(application, None).is_none() {
-            self.resolved_binding(ctx, value).map(|b| b.carrier)
-        } else {
-            Err(diag!(
+        let record = match self.types.source.kind(value) {
+            TyKind::Union(arms) => {
+                let arms = self.types.source.ty_slice(arms).to_vec();
+                self.discriminated_record(ctx, &arms)
+            }
+            _ => self.types.source.closed_record(value),
+        };
+        let alias = record.is_none().then_some(key);
+        if alias.is_some()
+            && self
+                .types
+                .applications
+                .iter()
+                .rev()
+                .take_while(|entry| entry.is_some())
+                .any(|&entry| entry == alias)
+        {
+            bail_diag!(
                 codes::TYPE_MISMATCH,
                 "nonproductive recursive type alias {base}"
-            ))
+            );
+        }
+        self.types.applications.push(alias);
+        let result = if let Some(props) = record {
+            let class = match declaration {
+                Some(Declaration::Class(class)) => Some((key, class)),
+                _ => None,
+            };
+            self.declared_record(ctx, props, class)
+        } else {
+            self.resolved_binding(ctx, value).map(|b| b.carrier)
         };
-        self.types.depth -= 1;
+        self.types.applications.pop();
         match &result {
             Ok(ty) => {
                 self.types.projections.insert(application, Some(*ty));

@@ -57,7 +57,7 @@ A function identity names its template and capture owner. Statically resolved ca
 
 Dictionaries lower to arrays of key-value entry records, so MIR heap analysis tracks dictionary values uniformly with array elements. Open heap summaries mark parsed JSON, spreads, external inputs, and overflowed alias sets so the optimizer preserves retained JSON fields whenever downstream operations can observe them.
 
-A value union holds a number, string, boolean, and up to one object alternative (a plain record shape or `Uint8Array`), with `number | string` as the common case. Each boxed value stores a static type tag, a traced reference slot, and an eight-byte payload (plus a JSON slot when retention is active), and mixed arrays store elements with this tagged layout.
+Scalar unions use a tag, a traced reference slot, and an eight-byte payload, with an additional JSON slot when retention is active. Structural object unions with distinct string literals in a shared field can use a native record. Fields absent from an arm carry the omitted-property sentinel, preserving the original property names and presence. WIT variants use their declared case and payload layout. Unions that mix arrays, dictionaries, and scalars use the dynamic representation.
 
 ## Optimization
 

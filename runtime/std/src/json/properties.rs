@@ -5,7 +5,7 @@ use super::*;
 use crate::weak::Integrity;
 use core::ptr::{NonNull, null_mut};
 use define::property_integrity;
-pub(super) use perry_rt_sys::json::object::{Key, Name};
+pub(super) use perry_rt_sys::json::object::Name;
 use perry_rt_sys::json::{
     ARRAY_PROTOTYPE, INTRINSIC, NODE_FLAGS, PROTOTYPE_OFFSET, keys,
     member::{self, ACCESSOR, ENUMERABLE, NATIVE_FIELD, PERMANENT, PRIVATE, READ_ONLY},
@@ -381,7 +381,7 @@ enum ElementKey {
 
 /// The element `key` names on a byte view of `length` elements.
 fn element_key(key: Name, length: u32) -> ElementKey {
-    let Key::String(name) = key.key() else {
+    let Some(name) = key.bytes() else {
         return ElementKey::Property;
     };
     if let Some(index) = array_index(name) {
@@ -499,7 +499,7 @@ fn lookup_holder(mut value: Json, name: Name) -> Option<(Json, Entry)> {
             return Some((value, entry));
         }
         // A byte view's numeric keys name only its elements, so no prototype holds them.
-        if let Some(length) = view::bytes_length(value)
+        if let Some(length) = view::typed_array_length(value)
             && !matches!(element_key(name, length), ElementKey::Property)
         {
             return None;
@@ -516,8 +516,8 @@ pub(super) fn own_entry(value: Json, name: Name) -> Option<Entry> {
         return None;
     }
     let native = tag(value) == VIEW;
-    let function_field = tag(value) == FUNCTION
-        && matches!(name.key(), Key::String(b"length" | b"name" | b"prototype"));
+    let function_field =
+        tag(value) == FUNCTION && matches!(name.bytes(), Some(b"length" | b"name" | b"prototype"));
     let storage = property_storage(value, function_field);
     let mut attributes = ENUMERABLE;
     if let Some(member) = own(storage, name) {
@@ -529,7 +529,7 @@ pub(super) fn own_entry(value: Json, name: Name) -> Option<Entry> {
             attributes = entry.attributes;
         }
     }
-    if let Key::String(bytes) = name.key()
+    if let Some(bytes) = name.bytes()
         && let Some(value) = builtin_property(value, bytes)
     {
         return Some(Entry {
@@ -608,19 +608,19 @@ pub(crate) extern "C" fn std_json_property_write(
         return value;
     }
     if let Some(array) = ArrayValue::of(object)
-        && let Key::String(name) = name.key()
+        && let Some(name) = name.bytes()
         && let Some(element) = array_key(name)
     {
         write_array(array, element, value, Some(Message::AddProperty));
-    } else if let Some(length) = view::bytes_length(object)
-        && let element @ (ElementKey::Element(_) | ElementKey::Invalid) = element_key(name, length)
+    } else if let Some(elements) = view::typed_elements(object)
+        && let element @ (ElementKey::Element(_) | ElementKey::Invalid) =
+            element_key(name, elements.length())
     {
         // The value converts before the key is checked, so a BigInt throws at any key.
         if let Some(number) = to_number(value)
             && let ElementKey::Element(index) = element
         {
-            let bytes = unsafe { pointer(object, 8) };
-            crate::bytes::std_bytes_set(bytes, f64::from(index), number);
+            elements.set(index, number);
         }
     } else if let Some((target, prior)) = target(object, name, Some(Message::AddProperty), private)
     {
@@ -639,7 +639,7 @@ pub(crate) extern "C" fn std_json_property_read(value: Json, key: Json, resolve:
 }
 
 pub(super) fn read_own(value: Json, name: Name) -> Json {
-    if matches!(name.key(), Key::String(b"description")) && tag(value) == SYMBOL {
+    if matches!(name.bytes(), Some(b"description")) && tag(value) == SYMBOL {
         let text = symbols::std_symbol_description(value);
         return NonNull::new(text).map_or(null_mut(), |s| s.as_ptr());
     }
@@ -651,7 +651,7 @@ pub(super) fn read_own(value: Json, name: Name) -> Json {
 }
 
 pub(super) fn read(value: Json, name: Name, resolve: bool) -> Json {
-    if matches!(name.key(), Key::String(b"description")) && tag(value) == SYMBOL {
+    if matches!(name.bytes(), Some(b"description")) && tag(value) == SYMBOL {
         let text = symbols::std_symbol_description(value);
         return NonNull::new(text).map_or(null_mut(), |s| s.as_ptr());
     }
@@ -732,7 +732,7 @@ fn builtin_chain_field(view: Json, field: ErrorField) -> Option<Json> {
 /// compute them. `None` after a raise.
 fn own_error_field(holder: Json, field: ErrorField) -> Option<Option<Json>> {
     let storage = property_storage(holder, false);
-    let entry = own(storage, Name::from(Key::String(field.key())))
+    let entry = own(storage, Name::from_bytes(field.key()))
         .map(|member| Entry::member(storage, member))
         .filter(|entry| tag(entry.slot) != ABSENT);
     let computed = match entry {
@@ -806,7 +806,7 @@ fn test_integrity(value: Json, frozen: bool) -> bool {
     if level == Integrity::Extensible {
         return false;
     }
-    let elements = view::bytes_length(value);
+    let elements = view::typed_array_length(value);
     if frozen && elements.is_some_and(|length| length > 0) {
         return false;
     }
@@ -817,7 +817,7 @@ fn test_integrity(value: Json, frozen: bool) -> bool {
     own_keys(value, Keys::All).values().all(|key| {
         // SAFETY: an own key is a live `STRING` or `SYMBOL` node.
         let name = unsafe { Name::of(key) };
-        if array && matches!(name.key(), Key::String(b"length"))
+        if array && matches!(name.bytes(), Some(b"length"))
             || elements
                 .is_some_and(|length| !matches!(element_key(name, length), ElementKey::Property))
         {
@@ -874,7 +874,7 @@ pub(crate) extern "C" fn std_json_descriptor(value: Json, key: Json) -> Json {
 /// The attributes of `entry`, the own property `name` of `value`: those it stores, except that
 /// the `length` of an array or a string is neither enumerable nor configurable.
 fn own_attributes(value: Json, name: Name, entry: Entry) -> u32 {
-    if matches!(name.key(), Key::String(b"length"))
+    if matches!(name.bytes(), Some(b"length"))
         && (view::array_length(value).is_some() || unsafe { word(value, 0) } == STRING)
     {
         (entry.attributes & !ENUMERABLE) | PERMANENT
@@ -937,13 +937,13 @@ fn delete(value: Json, key: Json, throw: bool) -> bool {
     if crate::weak::integrity(value) >= Integrity::Sealed {
         return own_entry(value, key).is_none() || undeletable();
     }
-    if let Some(length) = view::bytes_length(value)
+    if let Some(length) = view::typed_array_length(value)
         && let ElementKey::Element(_) = element_key(key, length)
     {
         return undeletable();
     }
     if let Some(len) = view::array_length(value)
-        && let Key::String(name) = key.key()
+        && let Some(name) = key.bytes()
     {
         if name == b"length" {
             return undeletable();

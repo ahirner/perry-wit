@@ -96,114 +96,70 @@ pub fn boolean(value: bool) -> *mut u8 {
         .cast_mut()
 }
 
-/// A property key: string bytes or a symbol's identity.
-#[derive(Clone, Copy)]
-pub enum Key<'a> {
-    String(&'a [u8]),
-    Symbol(u32),
-}
-
-impl<'a> Key<'a> {
-    /// The key a `STRING` or `SYMBOL` node names.
-    ///
-    /// # Safety
-    /// `key` is a live `STRING` or `SYMBOL` node.
-    unsafe fn of(key: *mut u8) -> Key<'static> {
-        unsafe {
-            if word(key, 0) == SYMBOL {
-                Key::Symbol(word(key, 8))
-            } else {
-                Key::String(crate::bytes(key))
-            }
-        }
-    }
-
-    /// The length a layout entry records for the key.
-    fn length(self) -> u32 {
-        match self {
-            Self::String(bytes) => u32::try_from(bytes.len()).map_or(LENGTHS, |n| n.min(LENGTHS)),
-            Self::Symbol(_) => 0,
-        }
-    }
-
-    /// # Safety
-    /// `key` is a live `STRING` or `SYMBOL` node.
-    unsafe fn names(self, key: *mut u8) -> bool {
-        unsafe {
-            match self {
-                Self::String(name) => word(key, 0) == STRING && crate::bytes(key) == name,
-                Self::Symbol(id) => word(key, 0) == SYMBOL && word(key, 8) == id,
-            }
-        }
-    }
-
-    /// The attribute bits a layout derives from the key itself.
-    fn bits(self) -> u32 {
-        match self {
-            Self::Symbol(_) => member::SYMBOL_KEY,
-            Self::String(bytes) if super::array_index(bytes).is_some() => INDEX,
-            Self::String(_) => 0,
-        }
-    }
-}
-
-/// A key with its node, derived once per property access. A layout entry holding the same node
-/// matches by address; an atom differs from every other atom entry, and other entries match
-/// only with the same recorded length and bytes.
+/// Property names compare by UTF-8 bytes and symbols by identity.
 #[derive(Clone, Copy)]
 pub struct Name<'a> {
-    key: Key<'a>,
+    bytes: Option<&'a [u8]>,
     node: *mut u8,
-    /// The entry meta bits that rule a key out: its length field mismatching, or both atoms.
     meta: u32,
 }
 
-impl Name<'static> {
+impl<'a> Name<'a> {
+    pub fn from_bytes(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes: Some(bytes),
+            node: core::ptr::null_mut(),
+            meta: (bytes.len().min(LENGTHS as usize) as u32) << LENGTH_SHIFT,
+        }
+    }
+
     /// # Safety
-    /// `node` is a live `STRING` or `SYMBOL` node.
+    /// `node` is a live string or symbol for the lifetime of the lookup.
     pub unsafe fn of(node: *mut u8) -> Self {
         unsafe {
-            let key = Key::of(node);
+            if word(node, 0) == SYMBOL {
+                return Self {
+                    bytes: None,
+                    node,
+                    meta: member::SYMBOL_KEY,
+                };
+            }
+            let flags = word(node, super::STRING_FLAGS);
+            let bytes = crate::bytes(node);
+            let meta = ((bytes.len() as u32).min(LENGTHS) << LENGTH_SHIFT)
+                | if flags & super::ATOM != 0 { ATOM } else { 0 };
             Self {
-                key,
+                bytes: Some(bytes),
                 node,
-                meta: key.length() << LENGTH_SHIFT | atom(node),
+                meta,
             }
         }
     }
-}
 
-/// [ATOM] for a compiled property name.
-///
-/// # Safety
-/// `node` is a live `STRING` or `SYMBOL` node.
-unsafe fn atom(node: *mut u8) -> u32 {
-    unsafe {
-        if word(node, 0) == STRING && word(node, super::STRING_FLAGS) & super::ATOM != 0 {
-            ATOM
-        } else {
-            0
-        }
-    }
-}
-
-impl<'a> Name<'a> {
-    pub fn key(self) -> Key<'a> {
-        self.key
+    pub fn bytes(self) -> Option<&'a [u8]> {
+        self.bytes
     }
 
-    /// The key's node; null for a name made from a [Key] alone.
     pub fn node(self) -> *mut u8 {
         self.node
     }
-}
 
-impl<'a> From<Key<'a>> for Name<'a> {
-    fn from(key: Key<'a>) -> Self {
-        Self {
-            key,
-            node: core::ptr::null_mut(),
-            meta: key.length() << LENGTH_SHIFT,
+    /// Both names are live. Layout metadata rules out mismatched lengths and distinct atoms.
+    unsafe fn matches(self, other: *mut u8, meta: u32) -> bool {
+        if self.node == other {
+            return true;
+        }
+        if (self.meta ^ meta) & (!0 << LENGTH_SHIFT | member::SYMBOL_KEY) != 0
+            || self.meta & meta & ATOM != 0
+        {
+            return false;
+        }
+        unsafe {
+            if let Some(bytes) = self.bytes {
+                crate::bytes(other) == bytes
+            } else {
+                word(self.node, 8) == word(other, 8)
+            }
         }
     }
 }
@@ -284,18 +240,14 @@ unsafe fn set_slot(object: *mut u8, member: Member, value: *mut u8) {
 ///
 /// # Safety
 /// `object` is a live `OBJECT` node.
+#[inline(never)]
 pub unsafe fn find(object: *mut u8, name: Name) -> Option<Member> {
     unsafe {
         let layout = pointer(object, LAYOUT);
         (0..word(object, COUNT)).map(Member).find(|member| {
             let at = HEADER + 8 * member.0 as usize;
             let stored = pointer(layout, at + 4);
-            stored == name.node || {
-                let meta = word(layout, at);
-                meta >> LENGTH_SHIFT == name.meta >> LENGTH_SHIFT
-                    && meta & name.meta & ATOM == 0
-                    && name.key.names(stored)
-            }
+            name.matches(stored, word(layout, at))
         })
     }
 }
@@ -338,27 +290,24 @@ unsafe fn own_layout(object: *mut u8, extra: u32) -> *mut u8 {
 ///
 /// # Safety
 /// `layout` holds `count` entries.
-unsafe fn position(layout: *mut u8, count: u32, key: Key) -> u32 {
+unsafe fn position(layout: *mut u8, count: u32, index: Option<u32>) -> u32 {
     if count == 0 {
         return 0;
     }
     let entries = unsafe {
         core::slice::from_raw_parts(layout.add(HEADER).cast::<[u32; 2]>(), count as usize)
     };
-    match key {
-        Key::Symbol(_) => count,
-        Key::String(bytes) => match super::array_index(bytes) {
-            Some(index) => entries.partition_point(|&[meta, key]| {
-                meta & INDEX != 0
-                    && unsafe { super::array_index(crate::bytes(super::node(key))) }
-                        .is_some_and(|other| other < index)
-            }) as u32,
-            None => match entries.last() {
-                Some(&[meta, _]) if meta & member::SYMBOL_KEY != 0 => {
-                    entries.partition_point(|&[meta, _]| meta & member::SYMBOL_KEY == 0) as u32
-                }
-                _ => count,
-            },
+    match index {
+        Some(index) => entries.partition_point(|&[meta, key]| {
+            meta & INDEX != 0
+                && unsafe { super::array_index(crate::bytes(super::node(key))) }
+                    .is_some_and(|other| other < index)
+        }) as u32,
+        None => match entries.last() {
+            Some(&[meta, _]) if meta & member::SYMBOL_KEY != 0 => {
+                entries.partition_point(|&[meta, _]| meta & member::SYMBOL_KEY == 0) as u32
+            }
+            _ => count,
         },
     }
 }
@@ -373,15 +322,16 @@ unsafe fn insert(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8,
         let layout = own_layout(object, 1);
         let count = word(object, COUNT);
         let name = Name::of(key);
-        let at = if append {
+        let index = name.bytes.and_then(super::array_index);
+        let at = if append || name.meta & member::SYMBOL_KEY != 0 {
             count
         } else {
-            position(layout, count, name.key)
+            position(layout, count, index)
         } as usize;
         let entries = layout.add(HEADER);
         let slots = pointer(object, SLOTS);
         shift(entries, slots, at, at + 1, count as usize - at);
-        let meta = name.meta | stored(attributes) | name.key.bits();
+        let meta = name.meta | stored(attributes) | if index.is_some() { INDEX } else { 0 };
         set_word(entries, 8 * at, meta);
         set_word(entries, 8 * at + 4, address(key));
         set_word(slots, 4 * at, address(value));
@@ -438,11 +388,10 @@ unsafe fn set_attributes(object: *mut u8, member: Member, attributes: u32) {
         let layout = own_layout(object, 0);
         let at = HEADER + 8 * member.0 as usize;
         let meta = word(layout, at);
-        let derived = meta & (INDEX | ATOM | member::SYMBOL_KEY);
         set_word(
             layout,
             at,
-            meta & !(ATTRIBUTES | INDEX | ATOM) | derived | stored(attributes),
+            meta & !(ATTRIBUTES & !member::SYMBOL_KEY) | stored(attributes),
         );
     }
 }
@@ -505,7 +454,7 @@ unsafe fn follow(object: *mut u8, key: *mut u8, attributes: u32, value: *mut u8)
         }
         let at = HEADER + 8 * count as usize;
         let named = pointer(layout, at + 4);
-        if !(named == key || Key::of(key).names(named))
+        if !Name::of(key).matches(named, word(layout, at))
             || stored(word(layout, at)) != stored(attributes)
         {
             return None;
@@ -766,7 +715,7 @@ pub unsafe fn literal<const N: usize>(members: [(*mut u8, *mut u8); N]) -> *mut 
     let slots = inline(object);
     unsafe {
         for (i, (key, value)) in members.into_iter().enumerate() {
-            let meta = Key::of(key).length() << LENGTH_SHIFT | member::ENUMERABLE;
+            let meta = Name::from_bytes(crate::bytes(key)).meta | member::ENUMERABLE;
             set_word(layout, HEADER + 8 * i, meta);
             set_word(layout, HEADER + 8 * i + 4, address(key));
             set_word(slots, 4 * i, address(value));

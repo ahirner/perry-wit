@@ -16,7 +16,7 @@ impl<'h> ModuleIndex<'h> {
             ..Self::default()
         };
         idx.expressions.dispose_aliases = &bodies.dispose_aliases;
-        idx.locals.ids.resize(local_ids, None);
+        idx.locals.reserve_ids(local_ids);
         let init_tid = idx.add_template(TemplateView {
             body: &bodies.init,
             is_async: declarations.has_top_level_await,
@@ -74,22 +74,10 @@ impl<'h> ModuleIndex<'h> {
             if let Some(name) = crate::modules::runtime_member(&f.name) {
                 idx.runtime_functions.entry(name).or_insert(tid);
             }
-            let stripped = hir_compat::strip_module_prefix(&f.name);
-            let js_name = if !locations.has_authored_function(&f.name)
-                && let Some(rest) = stripped.strip_prefix("__obj_method_")
-                && let Some((key, suffix)) = rest.rsplit_once('_')
-                && suffix.parse::<u32>().ok() == Some(f.id)
-            {
-                if key
-                    .strip_prefix("computed_")
-                    .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
-                {
-                    ""
-                } else {
-                    key
-                }
+            let js_name = if declarations.is_method_at(f.byte_offset) {
+                declarations.closure_name(f.id)
             } else {
-                stripped
+                hir_compat::strip_module_prefix(&f.name)
             };
             idx.views[tid].js_name = js_name.into();
         }
@@ -105,15 +93,12 @@ impl<'h> ModuleIndex<'h> {
                     ty: scan.types.named(scan.ctx, &class.name),
                     field_init: None,
                     ctor: None,
-                    implicit_params: class
-                        .constructor
-                        .iter()
-                        .chain(&class.methods)
-                        .flat_map(|f| &f.params)
-                        .any(|p| {
+                    implicit_ctor_params: class.constructor.iter().flat_map(|f| &f.params).any(
+                        |p| {
                             hir_compat::declaration_flags(scan.declarations, p.id)
                                 .implicit_parameter(p)
-                        }),
+                        },
+                    ),
                     direct_constructor: hir_compat::direct_constructor(class),
                     parent: None,
                     hierarchy: crate::source::has_parent(class),
@@ -260,7 +245,7 @@ impl<'h> ModuleIndex<'h> {
                         declared
                     },
                 );
-                let id = idx.locals.ids.len() as LocalId;
+                let id = idx.locals.next_id();
                 let local = idx.locals.insert(LocalInfo {
                     iteration: None,
                     element: None,
@@ -349,29 +334,25 @@ impl<'h> ModuleIndex<'h> {
                 }
             }
         }
-        let mut references = idx.views.filled(BTreeMap::new());
+        let mut references = idx.views.filled(BTreeSet::new());
         for &(template, id) in &idx.external_uses {
-            references[template].insert(id, false);
+            if let Some(local) = idx.local_idx(id) {
+                references[template].insert(local);
+            }
         }
         for tid in idx.views.ids().rev() {
             let view = &idx.views[tid];
             let mut free = std::mem::take(&mut references[tid]);
-            free.extend(
-                view.captures
-                    .iter()
-                    .map(|&id| (id, idx.is_non_global_local(id))),
-            );
-            free.retain(|&id, _| {
-                idx.local_idx(id)
-                    .is_some_and(|local| idx.locals.rows[local].owner != tid)
-            });
-            let mut captures = free
-                .iter()
-                .filter_map(|(&id, &captured)| captured.then_some(id))
-                .peekable();
-            if captures.peek().is_some() {
-                idx.layouts[tid].captures = idx.capture_pool.extend(captures);
-            } else if !view.captures_this
+            free.extend(view.captures.iter().filter_map(|&id| idx.local_idx(id)));
+            free.retain(|&local| idx.locals.rows[local].owner != tid);
+            let is_module =
+                |local: &LocalIdx| idx.locals.rows[*local].flags.contains(LocalFlags::MODULE);
+            let captures = idx
+                .capture_pool
+                .extend(free.iter().copied().filter(|local| !is_module(local)));
+            idx.layouts[tid].captures = captures;
+            if idx.capture_pool[captures].is_empty()
+                && !view.captures_this
                 && !view.generator_environment()
                 && !matches!(
                     view.kind,
@@ -381,10 +362,10 @@ impl<'h> ModuleIndex<'h> {
                 idx.capture_free_templates.insert(tid.index());
             }
             if let Some(parent) = idx.closure_owner(tid) {
-                idx.layouts[tid].references = idx.capture_pool.extend(free.keys().copied());
-                for (id, captured) in free {
-                    *references[parent].entry(id).or_default() |= captured;
-                }
+                idx.layouts[tid].module_references = idx
+                    .capture_pool
+                    .extend(free.iter().copied().filter(is_module));
+                references[parent].extend(free);
             }
         }
         for local in idx.locals.rows.as_mut_slice() {

@@ -21,6 +21,42 @@ for (const x of [0, 1, -0.5, 2.5, -2.5, 7, NaN]) {
   for (let i = 0; i < copy.length; i++) joined += `${copy[i]},`;
   console.log("bytes", joined, bytes[9] === undefined, sub.byteLength, copy.join("-"), `${copy}`, copy + "");
 }
+const words = new Int32Array(2);
+words[0] = 2147483648;
+words[1] = -4294967297;
+words[2] = 1;
+console.log("signed words", words.length, words[0], words[1], words[2], Object.keys(words).join(","));
+const wordSource: any = JSON.parse('[1,"4294967295",-3.5]');
+const copiedWords = new Int32Array(wordSource);
+wordSource[0] = 9;
+console.log("copied words", copiedWords.length, copiedWords[0], copiedWords[1], copiedWords[2]);
+const boxedWords: any = copiedWords;
+const wordIterator = boxedWords[Symbol.iterator]();
+console.log("word iterator", boxedWords.values === new Uint8Array()[Symbol.iterator], wordIterator.next().value,
+  Array.from(copiedWords).join(","), [...copiedWords].join(","));
+copiedWords[1] = -9;
+console.log("live word iterator", wordIterator.next().value, Array.from(boxedWords, (value: number, index) => value + index).join(","));
+console.log("remaining words", [...wordIterator].join(","), [...copiedWords.keys()].join(","));
+const wordWindow = copiedWords.subarray(1);
+const snapshot = wordWindow.slice();
+wordWindow.fill(-66000, 0, 1);
+copiedWords.set(copiedWords.subarray(0, 2), 1);
+console.log("word views", snapshot.join(":"), copiedWords.join(":"), wordWindow.byteOffset,
+  copiedWords.every((value, i, source) => source === copiedWords && value === source[i]));
+copiedWords[0] = 0x01020304;
+const overlappingBytes = new Uint8Array(copiedWords.buffer).subarray(0, 3);
+copiedWords.set(overlappingBytes);
+console.log("converted words", copiedWords.join(","));
+Object.defineProperty(boxedWords, Symbol.iterator, { value() { return [-10].values(); } });
+console.log("custom word iterator", Array.from(boxedWords).join(","),
+  Array.from(copiedWords, (value, index) => value + index).join(","));
+console.log("transcendentals", Math.exp(0), Math.log1p(0), Math.cbrt(-8),
+  Math.atan2(-0, -1), Math.pow(2, -3), Math.pow(-1, Infinity), 2 ** (2 ** 3));
+function applyPair(f: (x: number, y: number) => number) { return f(3, 4); }
+const variadicHypot: any = Math.hypot;
+console.log("math-coercion", Math.E === Math.exp(1), Math.PI, (Math.abs as any)("-3"),
+  variadicHypot.length, variadicHypot("3", 4), (Math.max as any)(), (Math.min as any)(undefined));
+console.log("math-references", applyPair(Math.hypot), applyPair(Math.pow), Math.abs === Math["abs"]);
 const textBytes: any = JSON.parse("[]");
 textBytes.push(new Uint8Array([0, 9, 10, 99, 100, 255]));
 console.log("bytes-text", `${textBytes[0]}`, textBytes[0].join(undefined), textBytes[0].join(null),
@@ -69,6 +105,12 @@ const fiberKey = "~fiber";
 console.log("global-object", "parseInt" in globalThis, (globalThis as any)["parseFloat"]("2.5"),
   (globalThis as any)["parseInt"] === Number.parseInt, (globalThis as any)[fiberKey].context,
   new Date(0) instanceof globalThis.Date, (globalThis as any)["~missing"]?.context);
+
+declare const optionalFeature: unknown;
+const featureType = () => typeof optionalFeature;
+console.log("missing-global", featureType());
+(globalThis as any).optionalFeature = 7;
+console.log("installed-global", featureType());
 
 for (const x of [0, -0, 2.5, -2.5, 1.005, -0.0001, 999.995, 1e21, NaN, -Infinity]) {
   console.log("to-fixed", x.toFixed(), x.toFixed(2), x.toFixed(20));

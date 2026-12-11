@@ -381,6 +381,7 @@ pub(crate) enum SiteResolution {
     },
     Cell(LocId),
     FoldBool(bool),
+    ResolvedIntrinsic(perry_mir::Intrinsic),
     /// A private name test that the receiver's field slot answers: whether the field's
     /// initializer has run.
     PrivateSlot,

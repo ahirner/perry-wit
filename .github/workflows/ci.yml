@@ -135,6 +135,36 @@ jobs:
         path: dist/perry-wit-*.tgz
         if-no-files-found: error
 
+  test-jq-ts:
+    needs: flake-build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        persist-credentials: false
+    - name: Check out jq-ts test suite
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: gabrielbryk/jq-ts
+        ref: 7399c2a2eb357cbe2a048479373c5e45761c96a0
+        path: target/jq-ts
+        persist-credentials: false
+    - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        name: perry-wit-x86_64-unknown-linux-musl
+        path: dist
+    - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31.11.5
+    - name: Run upstream jq-ts tests against the release compiler
+      run: |
+        tar -xzf dist/perry-wit-x86_64-unknown-linux-musl.tar.gz -C dist
+        export PERRY_WIT="$PWD/dist/perry-wit"
+        nix shell --inputs-from . .#wasmtime nixpkgs#nodejs_26 nixpkgs#pnpm 'nixpkgs#jq^bin' -c bash -eu <<'EOF'
+          pnpm --dir target/jq-ts install --frozen-lockfile --ignore-scripts
+          node tests/upstream/jq-ts/run.mjs target/jq-ts --maxWorkers=3
+        EOF
+
   bench-perry:
     needs: flake-build
     if: >-
@@ -179,7 +209,7 @@ jobs:
         cat artifacts/bench-perry/summary.md >> "$GITHUB_STEP_SUMMARY"
 
   release:
-    needs: [flake-build, site]
+    needs: [flake-build, site, test-jq-ts]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:

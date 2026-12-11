@@ -114,10 +114,12 @@ async function later(prefix: string): Promise<Op> {
 }
 function invoke(op: Op, x: string) { return op.apply(x, s => s + "!"); }
 const left = decorate("a"), right = decorate("bc");
+const ops: Op[] = [{ apply: (x, f) => f(x) }, { apply: (x, f) => f(x + x) }];
+console.log(ops.map(op => invoke(op, "z")).join(" "));
 console.log(invoke(make(), "x"), invoke(left.op, "x"), invoke(right.op, "x"),
     left.count, right.count, left.label, invoke(await later("c"), "x"));
 "#,
-            "x! ax! bcx! 1 2 undefined cx!\n",
+            "z! zz!\nx! ax! bcx! 1 2 undefined cx!\n",
         ),
         (
             "empty_array_aliases_take_the_writers_element_type",
@@ -272,8 +274,23 @@ function addAll(k, arr) { return arr.map(x => x + k); }
 function isEven(n) { return n === 0 ? true : isOdd(n - 1); }
 function isOdd(n) { return n === 0 ? false : isEven(n - 1); }
 console.log(addAll(1, [1, 2]).join(","), addAll("s", ["a", "b"]).join(","), isEven(4), isOdd(3));
+function fold(n, f) { return n > 0 ? step(n - 1, f) : f(); }
+function step(n, f) { return fold(n, f); }
+function count(start) {
+  const increment = (n: number): number => n > 0 ? increment(n - 1) : ++start;
+  return fold(3, () => increment(2));
+}
+console.log(count(5), count(9));
+interface Fields<T> { [name: string]: T }
+interface Branch extends Fields<Tree> { leaf?: number }
+type Tree = number | Branch;
+const formatTree = (node: Tree): string => {
+  if (typeof node === "number") return node.toString(16);
+  return Object.keys(node).sort().map(key => key + "=" + formatTree(node[key])).join(",");
+};
+console.log(formatTree(JSON.parse('{"b":31,"a":{"x":16}}')));
 "#,
-            "2,3 as,bs true true\n",
+            "2,3 as,bs true true\n6 10\na=x=10,b=1f\n",
         ),
         (
             "empty_array_cells_and_reassignment",

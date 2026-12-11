@@ -168,6 +168,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let intrinsic = match (kinds, op) {
             ((Kind::Number, Kind::Number), op) => match op {
+                BinaryOp::Pow => Intrinsic::MathPow,
                 BinaryOp::BitAnd => Intrinsic::BitAnd,
                 BinaryOp::BitOr => Intrinsic::BitOr,
                 BinaryOp::BitXor => Intrinsic::BitXor,

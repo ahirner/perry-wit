@@ -99,14 +99,18 @@ pub(crate) unsafe extern "C" fn std_string_array_join(
     array: &perry_rt_sys::layout::array::Header,
     separator: *mut u8,
 ) -> *mut u8 {
-    let parts = (0..array.len).map(|i| unsafe {
-        if perry_rt_sys::layout::array::is_hole(array.holes, i) {
-            &[][..]
-        } else {
-            bytes(*array.data.add(i as usize) as *mut u8)
+    let mut result = crate::runtime::StringBuffer::default();
+    for i in 0..array.len {
+        unsafe {
+            if i != 0 {
+                result.append(separator);
+            }
+            if !perry_rt_sys::layout::array::is_hole(array.holes, i) {
+                result.append(*array.data.add(i as usize) as *mut u8);
+            }
         }
-    });
-    unsafe { crate::runtime::Buffer::join(parts, bytes(separator)).into_string() }
+    }
+    result.into_string()
 }
 
 fn literal_matches<'a>(
@@ -363,27 +367,20 @@ fn pad_string(string: *mut u8, max_length: f64, fill: *mut u8, is_end: bool) -> 
         perry_rt_sys::raise_static!(crate::runtime::RANGE_ERROR, "Invalid string length");
         return from_static(perry_rt_sys::static_text!(""));
     }
-    let data = crate::runtime::alloc(total as u32);
+    let mut result = crate::runtime::StringBuffer::with_capacity(total as usize);
     unsafe {
-        let mut cursor = data;
         if is_end {
-            core::ptr::copy_nonoverlapping(view.text.as_ptr(), cursor, view.text.len());
-            cursor = cursor.add(view.text.len());
+            result.append(string);
         }
-        let fill_bytes = fill_view.text.len();
-        for _ in 0..full as usize {
-            core::ptr::copy_nonoverlapping(fill_view.text.as_ptr(), cursor, fill_bytes);
-            cursor = cursor.add(fill_bytes);
+        for _ in 0..full {
+            result.append(fill);
         }
-        if rem_bytes > 0 {
-            core::ptr::copy_nonoverlapping(fill_view.text.as_ptr(), cursor, rem_bytes);
-            cursor = cursor.add(rem_bytes);
-        }
+        result.append_prefix(fill, rem_bytes as u32);
         if !is_end {
-            core::ptr::copy_nonoverlapping(view.text.as_ptr(), cursor, view.text.len());
+            result.append(string);
         }
-        crate::runtime::adopt(data, total as u32)
     }
+    result.into_string()
 }
 
 string_wrappers! {
@@ -470,14 +467,8 @@ pub(crate) extern "C" fn std_ascii_strings() -> *const u8 {
             while index < 128 {
                 let entry = base.add(index);
                 let byte_ptr = (&raw mut (*entry).cursor_byte).cast::<u8>();
-                let mut header = AsciiString::new(
-                    byte_ptr,
-                    1,
-                    1,
-                    core::ptr::null_mut(),
-                    core::ptr::null_mut(),
-                    0,
-                );
+                let mut header =
+                    AsciiString::new(byte_ptr, 1, 1, core::ptr::null_mut(), core::ptr::null_mut());
                 header.cursor_byte = index as u32;
                 entry.write(header);
                 index += 1;
@@ -495,20 +486,14 @@ fn ascii_character(byte: u8) -> *mut u8 {
     }
 }
 
-/// Implement `String.fromCodePoint(value)` for a single Unicode scalar, rejecting surrogate code points.
+/// Implement `String.fromCodePoint(value)` for a single code point, projecting isolated surrogates to U+FFFD.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_string_from_code_point(value: f64) -> *mut u8 {
     if value < 0.0 || value > 0x10ffff as f64 || value != value as u32 as f64 {
         perry_rt_sys::raise_static!(crate::runtime::RANGE_ERROR, "Invalid Unicode scalar value");
         return from_static(perry_rt_sys::static_text!(""));
     }
-    let Some(scalar) = char::from_u32(value as u32) else {
-        perry_rt_sys::raise_static!(
-            crate::runtime::RANGE_ERROR,
-            "Surrogate code points are outside UTF-8 strings"
-        );
-        return from_static(perry_rt_sys::static_text!(""));
-    };
+    let scalar = char::from_u32(value as u32).unwrap_or(char::REPLACEMENT_CHARACTER);
     if scalar.is_ascii() {
         return ascii_character(scalar as u8);
     }

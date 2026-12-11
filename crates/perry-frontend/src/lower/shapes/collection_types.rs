@@ -99,6 +99,7 @@ impl Shapes<'_, Preparing<'_>> {
             }));
         }
         Ok(Some(match (name, arguments) {
+            ("Generator", _) => perry_mir::JsonType::get(ctx).into(),
             ("ReadableStream", &[arg]) if matches!(self.types.source.kind(arg), TyKind::Named(id) if id.get(ctx) == "Uint8Array") => {
                 perry_mir::ReadableType::get(ctx).into()
             }
@@ -109,6 +110,9 @@ impl Shapes<'_, Preparing<'_>> {
             }
             ("ReadonlyArray" | "Array", &[arg]) => ArrayType::get(ctx, carrier(self, arg)?).into(),
             ("Readonly", &[arg]) => carrier(self, arg)?,
+            ("Record", &[key, _]) if self.types.source.widened(key) != Ty::STRING => {
+                perry_mir::JsonType::get(ctx).into()
+            }
             ("Record", &[key, value]) => {
                 let key = carrier(self, key)?;
                 let value = carrier(self, value)?;

@@ -50,9 +50,7 @@ pub(super) fn declared_field(value: Json, key: Json) -> Option<u32> {
         if tag(value) != VIEW || word(pointer(value, 12), 0) != d::RECORD {
             return None;
         }
-        let Key::String(bytes) = properties::Name::of(key).key() else {
-            return None;
-        };
+        let bytes = properties::Name::of(key).bytes()?;
         let schema = pointer(value, 12);
         let count = word(schema, 4);
         let index = order::lookup_field(field_table(schema, count), count, bytes);
@@ -340,7 +338,7 @@ pub(super) fn array_length(value: Json) -> Option<u32> {
 #[inline(always)]
 fn to_length_with(value: Json, inherited: bool) -> u64 {
     indexed_length(value).map(u64::from).unwrap_or_else(|| {
-        let name = Key::String(b"length").into();
+        let name = Name::from_bytes(b"length");
         let length = if inherited {
             properties::read(value, name, false)
         } else {
@@ -373,7 +371,7 @@ pub(super) fn native_schema(value: Json, kinds: &[u32]) -> Option<*mut u8> {
 #[cfg(target_arch = "wasm32")]
 #[unsafe(no_mangle)]
 pub(crate) unsafe extern "C" fn std_json_array_push(array: *mut u8, args: &array::Header) -> f64 {
-    if !checked(array, Access::Read(Key::String(b"push").into())) {
+    if !checked(array, Access::Read(Name::from_bytes(b"push"))) {
         return 0.0;
     }
     // Without items, push only sets the length, which only freezing fixes.
@@ -422,22 +420,22 @@ pub(crate) unsafe extern "C" fn std_json_array_push(array: *mut u8, args: &array
 
 #[inline(always)]
 fn json_array_join(array: *mut u8, separator: *mut u8, inherited: bool) -> *mut u8 {
-    if !checked(array, Access::Read(Key::String(b"join").into())) {
+    if !checked(array, Access::Read(Name::from_bytes(b"join"))) {
         return null_mut();
     }
     let separator = if separator.is_null() {
-        b",".as_slice()
+        crate::runtime::from_static(perry_rt_sys::static_text!(","))
     } else {
         let text = reflection::json_display(separator, inherited);
         if text.is_null() {
             return text;
         }
-        unsafe { bytes(text) }
+        text
     };
-    let mut text = Buffer::new();
+    let mut text = perry_rt_sys::StringBuffer::default();
     for index in 0..to_length_with(array, inherited) {
         if index > 0 {
-            text.extend_from_slice(separator);
+            unsafe { text.append(separator) };
         }
         if !element_text(
             &mut text,
@@ -448,7 +446,7 @@ fn json_array_join(array: *mut u8, separator: *mut u8, inherited: bool) -> *mut 
             return null_mut();
         }
     }
-    unsafe { text.into_string() }
+    text.into_string()
 }
 
 #[unsafe(no_mangle)]
@@ -475,7 +473,12 @@ pub(super) fn stack_exceeded() {
 /// `toString`. A nested array or byte view joins its elements with commas, on a stack as deep
 /// as JSON nesting, and an array being joined, a cycle, appends nothing. False after a raise.
 #[inline(always)]
-pub(super) fn element_text(text: &mut Buffer, item: Json, outer: Json, inherited: bool) -> bool {
+pub(super) fn element_text(
+    text: &mut perry_rt_sys::StringBuffer,
+    item: Json,
+    outer: Json,
+    inherited: bool,
+) -> bool {
     struct Open {
         array: Json,
         length: u32,
@@ -487,8 +490,8 @@ pub(super) fn element_text(text: &mut Buffer, item: Json, outer: Json, inherited
         let joining = item == outer || open.iter().any(|entry| entry.array == item);
         if !matches!(tag(item), NULL | UNDEFINED | ABSENT) && !joining {
             if let Some(part) = reflection::primitive_text(item) {
-                text.extend_from_slice(unsafe { bytes(part) });
-            } else if let Some(length) = array_length(item).or_else(|| bytes_length(item)) {
+                unsafe { text.append(part) };
+            } else if let Some(length) = array_length(item).or_else(|| typed_array_length(item)) {
                 let entry = Open {
                     array: item,
                     length,
@@ -503,7 +506,7 @@ pub(super) fn element_text(text: &mut Buffer, item: Json, outer: Json, inherited
                 if part.is_null() {
                     return false;
                 }
-                text.extend_from_slice(unsafe { bytes(part) });
+                unsafe { text.append(part) };
             }
         }
         loop {
@@ -515,7 +518,7 @@ pub(super) fn element_text(text: &mut Buffer, item: Json, outer: Json, inherited
                 continue;
             }
             if entry.next > 0 {
-                text.push(b',');
+                text.push(',');
             }
             item = if inherited {
                 element(entry.array, entry.next)
@@ -537,12 +540,8 @@ pub(super) fn own_element(value: Json, index: u32) -> Option<Json> {
     }
     unsafe {
         let (origin, schema) = (pointer(value, 8), pointer(value, 12));
-        if word(schema, 0) == d::JSON_BYTES {
-            let len = crate::bytes::std_bytes_length(origin) as u32;
-            return (index < len).then(|| {
-                let bits = crate::bytes::std_bytes_get(origin, f64::from(index));
-                std_json_from_number(f64::from_bits(bits))
-            });
+        if let Some(elements) = elements(origin, word(schema, 0)) {
+            return elements.get(index).map(std_json_from_number);
         }
         let len = array_length(value)?;
         (index < len)
@@ -557,14 +556,97 @@ pub(super) fn element(value: Json, index: u32) -> Json {
     own_element(value, index).unwrap_or_else(|| properties::inherited_element(value, index))
 }
 
-pub(crate) fn bytes_length(value: Json) -> Option<u32> {
-    native_schema(value, &[d::JSON_BYTES])?;
-    Some(crate::bytes::std_bytes_length(unsafe { pointer(value, 8) }) as u32)
+fn elements(origin: *mut u8, schema: u32) -> Option<crate::bytes::Elements> {
+    use crate::bytes::ElementKind;
+    match schema {
+        d::JSON_BYTES => Some(ElementKind::Uint8.view(origin)),
+        d::JSON_INT32_ARRAY => Some(ElementKind::Int32.view(origin)),
+        _ => None,
+    }
+}
+
+pub(super) fn typed_elements(value: Json) -> Option<crate::bytes::Elements> {
+    (tag(value) == VIEW)
+        .then(|| unsafe { elements(pointer(value, 8), word(pointer(value, 12), 0)) })?
+}
+
+pub(crate) fn typed_array_length(value: Json) -> Option<u32> {
+    typed_elements(value).map(crate::bytes::Elements::length)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_is_typed_array(value: Json) -> bool {
+    typed_elements(value).is_some()
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_typed_array_length(value: Json) -> f64 {
+    typed_array_length(value).map_or(-1.0, f64::from)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_typed_array_bytes(value: Json) -> *mut u8 {
+    typed_elements(value).map_or(null_mut(), |elements| elements.raw)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_typed_array_checked_length(value: Json) -> f64 {
+    typed_elements(value).map_or(-1.0, crate::bytes::Elements::checked_length)
+}
+
+/// New views and copies keep the original element descriptor.
+fn boxed_view(value: Json, make: impl FnOnce(crate::bytes::Elements) -> *mut u8) -> Json {
+    let Some(elements) = typed_elements(value) else {
+        return null_mut();
+    };
+    let origin = make(elements);
+    if origin.is_null() {
+        return null_mut();
+    }
+    let result = scalar_node(VIEW, address(origin));
+    unsafe {
+        set_word(result, 12, word(value, 12));
+    }
+    result
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_typed_array_subarray(value: Json, start: f64, end: f64) -> Json {
+    boxed_view(value, |elements| elements.subarray(start, end))
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_typed_array_copy(value: Json) -> Json {
+    boxed_view(value, |elements| crate::bytes::std_bytes_copy(elements.raw))
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_typed_array_fill(
+    receiver: Json,
+    value: f64,
+    start: f64,
+    end: f64,
+) {
+    if let Some(elements) = typed_elements(receiver) {
+        elements.fill(value, start, end);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_typed_array_set_from(receiver: Json, source: Json, offset: f64) {
+    if let (Some(target), Some(source)) = (typed_elements(receiver), typed_elements(source)) {
+        target.set_from(source, offset);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_typed_array_join(value: Json, separator: *mut u8) -> *mut u8 {
+    typed_elements(value).map_or(null_mut(), |elements| elements.join(separator))
 }
 
 pub(super) fn indexed_length(value: Json) -> Option<u32> {
     array_length(value)
-        .or_else(|| bytes_length(value))
+        .or_else(|| typed_array_length(value))
         .or_else(|| (tag(value) == STRING).then(|| scalars_length(string_bytes(value))))
 }
 
@@ -707,7 +789,7 @@ pub(super) unsafe fn storage(value: Json, create: bool) -> *mut u8 {
                 set_word(origin, record::JSON as usize, address(graph));
                 graph
             }
-            d::JSON_BYTES | d::JSON_DATA_VIEW => {
+            d::JSON_BYTES | d::JSON_INT32_ARRAY | d::JSON_DATA_VIEW => {
                 // SAFETY: a byte view or DataView origin is a live `Bytes`.
                 let view = &mut *origin.cast::<perry_rt_sys::Bytes>();
                 if view.properties.is_null() && create {
@@ -734,14 +816,9 @@ pub(super) fn property(value: Json, name: &[u8]) -> Option<*mut u8> {
                 }
                 pointer(origin, record::JSON as usize)
             }
-            d::JSON_BYTES => {
+            kind @ (d::JSON_BYTES | d::JSON_INT32_ARRAY) => {
                 if let Some(i) = array_index(name) {
-                    return (f64::from(i) < crate::bytes::std_bytes_length(origin)).then(|| {
-                        std_json_from_number(f64::from_bits(crate::bytes::std_bytes_get(
-                            origin,
-                            f64::from(i),
-                        )))
-                    });
+                    return elements(origin, kind)?.get(i).map(std_json_from_number);
                 }
                 // SAFETY: a byte view's origin is a live `Bytes`.
                 (*origin.cast::<perry_rt_sys::Bytes>()).properties
@@ -810,7 +887,9 @@ pub(super) unsafe fn key_graph(value: Json) -> *mut u8 {
         match word(schema, 0) {
             d::RECORD => order::order_graph(origin, field_table(schema, count), count),
             // SAFETY: a byte view or DataView origin is a live `Bytes`.
-            d::JSON_BYTES | d::JSON_DATA_VIEW => (*origin.cast::<perry_rt_sys::Bytes>()).properties,
+            d::JSON_BYTES | d::JSON_INT32_ARRAY | d::JSON_DATA_VIEW => {
+                (*origin.cast::<perry_rt_sys::Bytes>()).properties
+            }
             d::JSON_DICTIONARY => dictionary_graph(origin, node(count), false),
             d::JSON_VARIANT => {
                 let Some(case) = variant_case(origin, schema) else {

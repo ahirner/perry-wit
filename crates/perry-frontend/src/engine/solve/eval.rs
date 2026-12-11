@@ -3,6 +3,50 @@ use super::*;
 use crate::completion::FALLTHROUGH;
 
 impl<'h, 'a> Solver<'h, 'a> {
+    /// A fresh literal can retain a member of its contextual union instead of widening its tag.
+    fn contextual_record(
+        &mut self,
+        inst: InstanceId,
+        expr: &'h Expr,
+        stored: Ty,
+        declared: Option<Ty>,
+    ) -> Option<Ty> {
+        let props = self.types.closed_record(stored)?;
+        let fresh = self.fresh_result_type(expr, stored);
+        if fresh == stored {
+            return None;
+        }
+        let inputs = self.types.tuple_slice(self.instances[inst].args).to_vec();
+        for context in declared.into_iter().chain(inputs) {
+            let mut resolver = shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
+            let Some(shape) = resolver.structure(context) else {
+                continue;
+            };
+            let TyKind::Union(arms) = resolver.types.kind(shape) else {
+                continue;
+            };
+            let arms = resolver.types.ty_slice(arms).to_vec();
+            for arm in arms {
+                let Some(fields) = resolver.record(arm, 0) else {
+                    continue;
+                };
+                let expected = resolver.types.object_slice(fields);
+                let actual = resolver.types.object_slice(props);
+                if actual.len() == expected.len()
+                    && actual
+                        .iter()
+                        .all(|field| expected.iter().any(|decl| field.name == decl.name))
+                    && resolver
+                        .types
+                        .accepts_result(self.ctx, self.decls, arm, fresh, |_| None)
+                {
+                    return Some(arm);
+                }
+            }
+        }
+        None
+    }
+
     pub(super) fn callee_throws(&mut self, reader: InstanceId, target: InstanceId) -> Ty {
         self.read_loc(self.instances[target].throw_loc, reader)
     }
@@ -351,7 +395,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self_nested {
             self.facts.self_nested.insert(root.index());
         }
-        let next = if self_nested || self.types.has_nested_unresolved(val_ty, false) {
+        let next = if self_nested || self.types.is_open(val_ty) {
             Ty::OPEN
         } else {
             self.types
@@ -623,9 +667,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                 // annotation does not tell apart: the binding holds what it stores.
                 let evaluated_class = matches!(self.types.kind(declared), TyKind::ClassInst(id)
                     if self.index.class(self.class_insts[id].class).declaration.is_nested);
+                let infer_functions = match self.types.kind(declared) {
+                    TyKind::Array(element) => {
+                        matches!(self.types.kind(element), TyKind::Signature { .. })
+                    }
+                    _ => self.types.annotates_function(declared),
+                };
                 let needs_context = is_inferred
                     || self.types.is_open(declared)
-                    || self.types.annotates_function(declared)
+                    || infer_functions
                     || evaluated_class
                     || regex && init.is_some();
                 if !needs_context {
@@ -645,7 +695,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     // a class's own code reads the class, holds what code writes into it later.
                     let bare_array =
                         matches!(self.types.kind(declared), TyKind::Array(e) if e == Ty::OPEN);
-                    if (!is_inferred || local.flags.contains(LocalFlags::GENERATED))
+                    if (!is_inferred
+                        || local.flags.contains(LocalFlags::GENERATED)
+                        || local.flags.contains(LocalFlags::ELEMENT_WRITTEN))
                         && bare_array
                         && let Expr::Array(items, _) = init_expr
                         && !items.is_empty()
@@ -657,7 +709,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     let cell_kind = if matches!(init_expr, Expr::Array(items, _) if items.is_empty())
                     {
-                        if is_inferred || self.types.annotates_function(declared) {
+                        if is_inferred || infer_functions {
                             Some(CellKind::Array)
                         } else if bare_array {
                             Some(CellKind::LocalArray)
@@ -669,7 +721,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         && self.index.is_empty_object_expr(init_expr)
                     {
                         // Functions written into it decide its values, which no dictionary holds.
-                        if is_inferred || self.types.annotates_function(declared) {
+                        if is_inferred || infer_functions {
                             self.write_local_value(s, lidx, Ty::DYNAMIC)?;
                             self.mark_written(s.inst, lidx);
                             return Ok(FALLTHROUGH);
@@ -779,6 +831,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     _ => annotation,
                 };
+                if value
+                    .as_ref()
+                    .is_some_and(|expr| s.may_read_missing_element(expr))
+                {
+                    ty = self.types.with_absences(ty, Absence::Undefined);
+                }
                 if let (Some(e), Some(declared)) = (value, declared)
                     && let Some(collection) = self.contextual_collection(e, declared)
                 {
@@ -819,7 +877,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                     };
                     s.contract_result = Some(self.types.union(&[inferred, returned]));
                 }
-                let norm = self.types.normalize_for_storage(self.ctx, self.decls, ty);
+                if let Some(expr) = value {
+                    ty = self
+                        .contextual_record(s.inst, expr, ty, declared)
+                        .unwrap_or(ty);
+                }
+                let norm = if matches!(self.types.kind(ty), TyKind::BooleanLiteral(_)) {
+                    ty
+                } else {
+                    self.types.normalize_for_storage(self.ctx, self.decls, ty)
+                };
                 let norm = self.escaping_type(s.inst, norm);
                 let callable = declared.filter(|&ty| self.types.annotates_function(ty));
                 let returned = match callable {
@@ -837,7 +904,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                         Some(declared) if callable.is_none() => self
                             .contextual_promise(s.inst, declared, norm)
                             .unwrap_or(declared),
-                        _ => self.types.join(self.facts[inst.return_loc], s.returned),
+                        _ => {
+                            let previous = self.read_loc(inst.return_loc, s.inst);
+                            self.types.join(previous, s.returned)
+                        }
                     };
                     self.record_coercion(s.inst, e, norm, dst);
                 }

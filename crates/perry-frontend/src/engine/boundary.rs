@@ -15,7 +15,7 @@ use perry_hir::{
     walker::{stmt_any_expr, walk_expr_children},
 };
 use pliron::context::Context;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
 pub(super) type Origins = IdxVec<TemplateId, Vec<(super::BodyOwner, CallerKind, Option<FuncId>)>>;
 
@@ -178,17 +178,18 @@ impl<'h> TemplateView<'h> {
         kind: TemplateKind,
         f: &'h Function,
         explicit_return: bool,
-        result: Ty,
+        scan: &mut ScanCtx<'h, '_>,
     ) -> Self {
+        let signature = hir_compat::Signature::function(f);
         let body = crate::source::authored_body(&f.params, &f.body);
         Self {
             js_name: "".into(),
             func_id: f.id,
             params: &f.params,
-            result,
+            result: scan.types.intern_hir(scan.ctx, signature.result, true),
             body,
             captures: &f.captures,
-            type_params: &f.type_params,
+            type_params: signature.type_params,
             is_async: f.is_async,
             is_generator: f.is_generator,
             constructible: matches!(kind, TemplateKind::Function) && !f.is_async && !f.is_generator,
@@ -203,7 +204,7 @@ pub(crate) struct ClassInfo<'h> {
     pub(crate) ty: Ty,
     pub(crate) field_init: Option<TemplateId>,
     pub(crate) ctor: Option<TemplateId>,
-    pub(super) implicit_params: bool,
+    pub(super) implicit_ctor_params: bool,
     pub(super) direct_constructor: bool,
     pub(super) parent: Option<ClassId>,
     pub(super) hierarchy: bool,
@@ -233,7 +234,7 @@ struct TemplateLayout {
     bindings: BindingSpan,
     promises: super::types::PromiseSpan,
     captures: CaptureSpan,
-    references: CaptureSpan,
+    module_references: CaptureSpan,
     activation_slots: u32,
     closure_owner: Option<TemplateId>,
 }
@@ -298,7 +299,7 @@ pub(crate) struct ModuleIndex<'h> {
     pub(super) events: Vec<((TemplateId, ExprIdx), &'h Expr)>,
     promises: Pool<super::types::PromiseSpan, (ExprIdx, PromiseSiteKind, TemplateId, TemplateId)>,
     bindings: Pool<BindingSpan, SourceLocal<'h>>,
-    capture_pool: Pool<CaptureSpan, LocalId>,
+    capture_pool: Pool<CaptureSpan, LocalIdx>,
     pub(crate) classes: indexmap::IndexMap<ClassId, ClassInfo<'h>>,
     pub(crate) locals: hir_compat::Locals<'h>,
     pub(crate) capture_free_templates: BitSet,
@@ -427,15 +428,17 @@ impl<'h> ModuleIndex<'h> {
             _ => false,
         }
     }
-    pub(crate) fn is_non_global_local(&self, id: LocalId) -> bool {
-        self.local_idx(id)
-            .is_some_and(|li| !self.locals.rows[li].flags.contains(LocalFlags::MODULE))
-    }
-    pub(crate) fn template_captures(&self, t: TemplateId) -> &[LocalId] {
+    pub(crate) fn template_captures(&self, t: TemplateId) -> &[LocalIdx] {
         &self.capture_pool[self.layouts[t].captures]
     }
-    pub(crate) fn closure_references(&self, template: TemplateId) -> &[LocalId] {
-        &self.capture_pool[self.layouts[template].references]
+    pub(super) fn closure_references(
+        &self,
+        template: TemplateId,
+    ) -> impl Iterator<Item = LocalIdx> + '_ {
+        self.template_captures(template)
+            .iter()
+            .chain(&self.capture_pool[self.layouts[template].module_references])
+            .copied()
     }
 
     pub(super) fn activation_slots(&self, t: TemplateId) -> usize {
@@ -512,11 +515,10 @@ impl<'h> ModuleIndex<'h> {
         func: &'h Function,
         explicit_return: bool,
     ) -> TemplateId {
-        let result = scan.types.intern_hir(scan.ctx, &func.return_type, true);
         self.max_func_id = self.max_func_id.max(func.id);
-        let mut view = TemplateView::from_function(kind, func, explicit_return, result);
+        let mut view = TemplateView::from_function(kind, func, explicit_return, scan);
         // Perry makes a method of an object literal that captures nothing a module function.
-        view.constructible &= !scan.declarations.is_method(func.id);
+        view.constructible &= !scan.declarations.is_method_at(func.byte_offset);
         let tid = self.add_template(view);
         self.set_func_template(func.id, tid);
         self.scan_params(scan, &func.params, tid);

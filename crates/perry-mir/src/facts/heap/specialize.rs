@@ -67,8 +67,9 @@ impl ProgramFacts {
                 }
             }
         }
-        if state.fact(value) == Fact::Numeric
-            || (state.fact(value).needs_lossless_64()
+        let domain = self.definition_domain(ctx, id, value);
+        if domain == Fact::Numeric
+            || (domain.needs_lossless_64()
                 && !super::super::rewrite::can_specialize_value(ctx, state, value))
         {
             if let Some(promise) = ty.deref(ctx).downcast_ref::<PromiseType>() {
@@ -351,7 +352,8 @@ impl LayoutPlanner<'_> {
     }
 
     fn visit(&mut self, ty: TypeHandle, cell: usize) -> usize {
-        let objects = &self.heap.cells[cell].layout_objects;
+        let layout = self.heap.cells[cell].layout;
+        let objects = &self.heap.cells[layout].layout_objects;
         if let Some(&node) = self.visiting.get(&ty) {
             return node;
         }

@@ -159,7 +159,7 @@ pub(crate) extern "C" fn std_json_set_integrity(set: &mut Collection, value: *mu
         );
     }
     let refused =
-        level >= Integrity::Sealed && crate::json::bytes_length(value).is_some_and(|n| n > 0);
+        level >= Integrity::Sealed && crate::json::typed_array_length(value).is_some_and(|n| n > 0);
     if refused {
         let verb: &[u8] = if level == Integrity::Frozen {
             b"freeze"

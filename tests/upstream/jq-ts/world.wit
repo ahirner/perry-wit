@@ -1,0 +1,5 @@
+package integration:jq-ts;
+
+world probe {
+    export run: func(input: string) -> string;
+}

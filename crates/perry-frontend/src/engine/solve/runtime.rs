@@ -22,6 +22,7 @@ macro_rules! runtime_functions {
 }
 
 runtime_functions! {
+    GlobalBinding = "globalBinding",
     /// `toPrimitive(value, hint)`, ToPrimitive with hint `"default"`, `"number"` or `"string"`.
     ToPrimitive = "toPrimitive",
     AssimilateThenable = "assimilateThenable",
@@ -194,11 +195,14 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn iterator_protocol(&mut self, caller: InstanceId, source: Ty) -> Result<()> {
-        if self.runs_natively(caller) || !matches!(source, Ty::DYNAMIC | Ty::OPEN) {
+        let generator =
+            builtins::generator_element(self.ctx, self.decls, self.types, source).is_some();
+        if self.runs_natively(caller) || !generator && !matches!(source, Ty::DYNAMIC | Ty::OPEN) {
             return Ok(());
         }
-        if self.dynamic_source(caller, DynamicSource::CallableProperty)
-            || self.dynamic_source(caller, DynamicSource::IteratorMutation)
+        if generator
+            || self.dynamic_source(caller, DynamicSource::CallableProperty)
+            || self.dynamic_source(caller, DynamicSource::IteratorProtocol)
         {
             for function in [
                 Runtime::OpenIterator,
@@ -217,7 +221,7 @@ impl<'h> Solver<'h, '_> {
             || date && self.dynamic_source(caller, DynamicSource::DateValue)
     }
 
-    fn dynamic_source(&mut self, caller: InstanceId, source: DynamicSource) -> bool {
+    pub(super) fn dynamic_source(&mut self, caller: InstanceId, source: DynamicSource) -> bool {
         self.subscriptions.read(caller, Fact::DynamicSource(source));
         self.facts.dynamic_sources.contains(source as usize)
     }

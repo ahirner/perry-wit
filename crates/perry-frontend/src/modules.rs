@@ -13,6 +13,7 @@ use perry_wit_diagnostics::{
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
+    rc::Rc,
 };
 use swc_common::{GLOBALS, Globals, Mark, SyntaxContext, util::take::Take};
 use swc_ecma_transforms_base::{hygiene::hygiene, resolver};
@@ -21,14 +22,14 @@ use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 mod globals;
 pub(crate) use globals::static_name;
 
-use globals::{GlobalRefs, REFLECT, WEB_GLOBALS, free_globals, install_global_this_stmt};
+use globals::{GlobalRefs, MATH, REFLECT, WEB_GLOBALS, free_globals, install_global_this_stmt};
 
 type Exports = BTreeMap<String, ast::Ident>;
 
 pub(crate) struct Loaded<'s> {
     pub(crate) module: ast::Module,
     pub(crate) exports: Exports,
-    pub(crate) locations: crate::hir_compat::Locations<'s>,
+    pub(crate) locations: Locations<'s>,
 }
 
 pub(crate) fn load<'s>(
@@ -48,7 +49,7 @@ pub(crate) fn load<'s>(
             active: BTreeSet::new(),
             body: Vec::new(),
             next: 0,
-            locations: crate::hir_compat::Locations::default(),
+            locations: Locations::default(),
             entry_path: normalize(Path::new(file)),
             entry_source: source,
             global_this_web: BTreeSet::new(),
@@ -57,8 +58,9 @@ pub(crate) fn load<'s>(
         // it; the runtime module loads after the program but runs first.
         let path = normalize(Path::new(file));
         let exports = graph.module(&path, initial)?;
-        let runtime = graph.require(PathBuf::from(RUNTIME.0))?;
-        graph.evaluate(&runtime);
+        let runtime = Path::new(RUNTIME.0);
+        graph.require(runtime)?;
+        graph.evaluate(runtime);
         graph.evaluate(&path);
         graph.reject_unevaluated_class_types()?;
         let mut module = ast::Module {
@@ -187,7 +189,7 @@ fn resolve(parent: &Path, name: &str, sources: &BTreeMap<String, String>) -> Res
     // of the runtime module; source modules cannot.
     if name == WEB_GLOBALS.0 || name == RUNTIME.0 {
         let internal = if name == RUNTIME.0 {
-            parent == Path::new(REFLECT.0)
+            [REFLECT.0, MATH.0].map(Path::new).contains(&parent)
         } else {
             BUILTINS
                 .iter()
@@ -289,14 +291,14 @@ struct Evaluation {
 struct Graph<'a, 'f> {
     sources: &'a BTreeMap<String, String>,
     foreign: &'f HashMap<String, crate::wit::Foreign<'f>>,
-    loaded: BTreeMap<PathBuf, Exports>,
+    loaded: BTreeMap<PathBuf, Rc<Exports>>,
     /// Loaded modules that no evaluating import has reached yet.
     pending: BTreeMap<PathBuf, Evaluation>,
     active: BTreeSet<PathBuf>,
     body: Vec<ast::ModuleItem>,
     /// The index of the last loaded module other than the runtime module.
     next: usize,
-    locations: crate::hir_compat::Locations<'a>,
+    locations: Locations<'a>,
     entry_path: PathBuf,
     entry_source: &'a str,
     global_this_web: BTreeSet<&'static str>,
@@ -309,7 +311,7 @@ impl<'a> Graph<'a, '_> {
         }
         BUILTINS
             .iter()
-            .chain([&RUNTIME, &WEB_GLOBALS, &REFLECT])
+            .chain([&RUNTIME, &WEB_GLOBALS, &REFLECT, &MATH])
             .find(|(specifier, _)| path == Path::new(specifier))
             .map(|(_, text)| *text)
             .or_else(|| {
@@ -319,7 +321,13 @@ impl<'a> Graph<'a, '_> {
             })
             .ok_or_else(|| internal!("Missing module source: {}", path.display()))
     }
-    fn dependency(&mut self, parent: &Path, source: &ast::Str) -> Result<PathBuf> {
+    fn dependency(
+        &mut self,
+        parent: &Path,
+        source: &ast::Str,
+        declaration: &ast::ModuleDecl,
+        evaluated: &mut Vec<PathBuf>,
+    ) -> Result<Rc<Exports>> {
         let path = resolve(parent, &source.value.to_string_lossy(), self.sources)
             .map_err(|error| self.locations.annotate(error, source.span))?;
         if !self.loaded.contains_key(&path) && self.active.contains(&path) {
@@ -332,16 +340,21 @@ impl<'a> Graph<'a, '_> {
                 source.span,
             ));
         }
-        self.require(path)
-    }
-    /// Load the module at `path` once.
-    fn require(&mut self, path: PathBuf) -> Result<PathBuf> {
-        if !self.loaded.contains_key(&path) {
-            let module = parse(self.text(&path)?, &path.to_string_lossy())?;
-            let exports = self.module(&path, module)?;
-            self.loaded.insert(path.clone(), exports);
+        let exports = self.require(&path)?;
+        if evaluates(declaration) {
+            evaluated.push(path);
         }
-        Ok(path)
+        Ok(exports)
+    }
+    /// Load the module at `path` once and return its bindings.
+    fn require(&mut self, path: &Path) -> Result<Rc<Exports>> {
+        if let Some(exports) = self.loaded.get(path) {
+            return Ok(Rc::clone(exports));
+        }
+        let module = parse(self.text(path)?, &path.to_string_lossy())?;
+        let exports = Rc::new(self.module(path, module)?);
+        self.loaded.insert(path.to_owned(), Rc::clone(&exports));
+        Ok(exports)
     }
     /// Append the statements of a module after those of the modules it evaluates, once.
     fn evaluate(&mut self, path: &Path) {
@@ -474,7 +487,7 @@ impl<'a> Graph<'a, '_> {
         let unresolved = Mark::new();
         module.visit_mut_with(&mut resolver(unresolved, Mark::new(), true));
         // The embedded modules that implement globals use the native ones.
-        let globals = if [RUNTIME.0, WEB_GLOBALS.0, REFLECT.0]
+        let globals = if [RUNTIME.0, WEB_GLOBALS.0, REFLECT.0, MATH.0]
             .map(Path::new)
             .contains(&path)
         {
@@ -482,51 +495,25 @@ impl<'a> Graph<'a, '_> {
         } else {
             free_globals(&module, SyntaxContext::empty().apply_mark(unresolved))
         };
-        let globals_path = if globals.free.is_empty() && globals.on_global_this.is_empty() {
-            None
-        } else {
-            Some(self.require(PathBuf::from(WEB_GLOBALS.0))?)
+        let mut evaluated = Vec::new();
+        let mut embedded_module = |specifier: &str| -> Result<_> {
+            let path = PathBuf::from(specifier);
+            let exports = self.require(&path)?;
+            evaluated.push(path);
+            Ok(exports)
         };
-        let reflect_path = match globals.reflect {
-            Some(_) => Some(self.require(PathBuf::from(REFLECT.0))?),
-            None => None,
-        };
-        let mut dependencies = HashMap::new();
-        let mut evaluated: Vec<PathBuf> =
-            globals_path.iter().chain(&reflect_path).cloned().collect();
-        for item in &module.body {
-            let ast::ModuleItem::ModuleDecl(declaration) = item else {
-                continue;
-            };
-            let source = match declaration {
-                ast::ModuleDecl::Import(import)
-                    if in_graph(&import.src.value.to_string_lossy()) =>
-                {
-                    Some(import.src.as_ref())
-                }
-                ast::ModuleDecl::ExportNamed(export) => export.src.as_deref(),
-                ast::ModuleDecl::ExportAll(export) => Some(export.src.as_ref()),
-                _ => None,
-            };
-            if let Some(source) = source {
-                let dependency = self.dependency(path, source)?;
-                if evaluates(declaration) {
-                    evaluated.push(dependency.clone());
-                }
-                dependencies.insert(&source.value, dependency);
-            }
-        }
-        let entry = path == self.entry_path;
+        let global_exports = (!globals.free.is_empty() || !globals.on_global_this.is_empty())
+            .then(|| embedded_module(WEB_GLOBALS.0))
+            .transpose()?;
+        let embedded = globals
+            .namespaces
+            .into_iter()
+            .map(|(specifier, id)| Ok((id, embedded_module(specifier)?)))
+            .collect::<Result<_>>()?;
         let (mut renamer, exports) =
-            bind_module(&module, index, entry, &self.locations, |source| {
-                &self.loaded[&dependencies[&source.value]]
-            })?;
+            self.bind_module(&module, path, index, embedded, &mut evaluated)?;
         let mut items = Vec::new();
-        if let Some(path) = globals_path {
-            let exports = self
-                .loaded
-                .get(&path)
-                .ok_or_else(|| internal!("the globals module is not loaded"))?;
+        if let Some(exports) = global_exports {
             for id in globals.free {
                 let binding = exports
                     .get(id.0.as_ref())
@@ -536,13 +523,6 @@ impl<'a> Graph<'a, '_> {
             for name in globals.on_global_this {
                 self.global_this_web.insert(name);
             }
-        }
-        if let (Some(reflect), Some(path)) = (globals.reflect, reflect_path) {
-            let exports = self
-                .loaded
-                .get(&path)
-                .ok_or_else(|| internal!("the Reflect module is not loaded"))?;
-            renamer.reflect = Some((reflect, exports));
         }
         for item in module.body {
             let mut item = match item {
@@ -592,159 +572,176 @@ impl<'a> Graph<'a, '_> {
         self.active.remove(path);
         Ok(exports)
     }
-}
-fn bind_module<'a>(
-    module: &ast::Module,
-    index: usize,
-    entry: bool,
-    locations: &Locations<'_>,
-    dependency_exports: impl Fn(&ast::Str) -> &'a Exports,
-) -> Result<(Rename<'a>, Exports)> {
-    let mut names = HashMap::new();
-    let mut namespaces = HashMap::new();
-    let mut exports = Exports::new();
-    // The entry module keeps its names, which no generated name can equal; the bindings of
-    // every other module take its module prefix.
-    let module_binding = |id: &ast::Ident| {
-        if entry {
-            return id.clone();
-        }
-        ast::Ident::new(
-            crate::source::module_binding_name(index, &id.sym).into(),
-            id.span,
-            id.ctxt,
-        )
-    };
-    for item in &module.body {
-        match item {
-            ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDecl(ast::ExportDecl {
-                decl,
-                ..
-            }))
-            | ast::ModuleItem::Stmt(ast::Stmt::Decl(decl)) => {
+
+    fn bind_module(
+        &mut self,
+        module: &ast::Module,
+        path: &Path,
+        index: usize,
+        embedded: HashMap<ast::Id, Rc<Exports>>,
+        evaluated: &mut Vec<PathBuf>,
+    ) -> Result<(Rename, Exports)> {
+        let entry = path == self.entry_path;
+        let mut named_exports = Vec::new();
+        let mut names = HashMap::new();
+        let mut namespaces = HashMap::new();
+        let mut exports = Exports::new();
+        // The entry module keeps its names, which no generated name can equal; the bindings of
+        // every other module take its module prefix.
+        let module_binding = |id: &ast::Ident| {
+            if entry {
+                return id.clone();
+            }
+            ast::Ident::new(
+                crate::source::module_binding_name(index, &id.sym).into(),
+                id.span,
+                id.ctxt,
+            )
+        };
+        for item in &module.body {
+            let local = match item {
+                ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDecl(export)) => {
+                    Some((&export.decl, true))
+                }
+                ast::ModuleItem::Stmt(ast::Stmt::Decl(decl)) => Some((decl, false)),
+                _ => None,
+            };
+            if let Some((decl, exported)) = local {
                 for id in declared(decl)? {
                     if crate::source::is_reserved_binding(&id.sym) {
-                        return Err(locations
+                        return Err(self
+                            .locations
                             .annotate(unsupported!("Reserved compiler name in source"), id.span));
                     }
-                    names.insert(id.to_id(), module_binding(id));
+                    let binding = module_binding(id);
+                    if exported {
+                        insert_export(&mut exports, id.sym.to_string(), binding.clone())?;
+                    }
+                    names.insert(id.to_id(), binding);
                 }
+                continue;
             }
-            ast::ModuleItem::ModuleDecl(ast::ModuleDecl::Import(import)) => {
-                if in_graph(&import.src.value.to_string_lossy()) {
-                    let source = import.src.value.to_string_lossy();
-                    let dependency = dependency_exports(&import.src);
-                    let export = |name: &str, span| {
-                        dependency.get(name).cloned().ok_or_else(|| {
-                            let error = diag!(
-                                codes::UNKNOWN_EXPORT,
-                                "Module '{source}' has no export '{name}'"
-                            );
-                            locations.annotate(error, span)
-                        })
-                    };
-                    for specifier in &import.specifiers {
-                        match specifier {
-                            ast::ImportSpecifier::Named(named) => {
-                                let imported =
-                                    named.imported.as_ref().map(ast::ModuleExportName::atom);
-                                let original: &str =
-                                    imported.as_deref().unwrap_or(&named.local.sym);
-                                names.insert(named.local.to_id(), export(original, named.span)?);
-                            }
-                            ast::ImportSpecifier::Default(default) => {
-                                names.insert(
-                                    default.local.to_id(),
-                                    export("default", default.span)?,
+            let ast::ModuleItem::ModuleDecl(declaration) = item else {
+                continue;
+            };
+            match declaration {
+                ast::ModuleDecl::Import(import) => {
+                    if in_graph(&import.src.value.to_string_lossy()) {
+                        let source = import.src.value.to_string_lossy();
+                        let dependency =
+                            self.dependency(path, &import.src, declaration, evaluated)?;
+                        let export = |name: &str, span| {
+                            dependency.get(name).cloned().ok_or_else(|| {
+                                let error = diag!(
+                                    codes::UNKNOWN_EXPORT,
+                                    "Module '{source}' has no export '{name}'"
                                 );
-                            }
-                            ast::ImportSpecifier::Namespace(namespace) => {
-                                namespaces.insert(
-                                    namespace.local.to_id(),
-                                    Namespace {
-                                        specifier: source.clone().into_owned(),
-                                        exports: dependency,
-                                    },
-                                );
+                                self.locations.annotate(error, span)
+                            })
+                        };
+                        for specifier in &import.specifiers {
+                            match specifier {
+                                ast::ImportSpecifier::Named(named) => {
+                                    let imported =
+                                        named.imported.as_ref().map(ast::ModuleExportName::atom);
+                                    let original: &str =
+                                        imported.as_deref().unwrap_or(&named.local.sym);
+                                    names
+                                        .insert(named.local.to_id(), export(original, named.span)?);
+                                }
+                                ast::ImportSpecifier::Default(default) => {
+                                    names.insert(
+                                        default.local.to_id(),
+                                        export("default", default.span)?,
+                                    );
+                                }
+                                ast::ImportSpecifier::Namespace(namespace) => {
+                                    namespaces.insert(
+                                        namespace.local.to_id(),
+                                        Namespace {
+                                            specifier: source.clone().into_owned(),
+                                            exports: Rc::clone(&dependency),
+                                        },
+                                    );
+                                }
                             }
                         }
-                    }
-                } else {
-                    for specifier in &import.specifiers {
-                        let binding = specifier.local();
-                        names.insert(binding.to_id(), module_binding(binding));
-                    }
-                }
-            }
-            _ => {}
-        }
-    }
-    for item in &module.body {
-        match item {
-            ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDecl(export)) => {
-                for id in declared(&export.decl)? {
-                    insert_export(&mut exports, id.sym.to_string(), names[&id.to_id()].clone())?;
-                }
-            }
-            ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportNamed(export)) => {
-                let dependency = export.src.as_ref().map(|source| dependency_exports(source));
-                for specifier in &export.specifiers {
-                    let ast::ExportSpecifier::Named(named) = specifier else {
-                        bail_unsupported!("Only named local re-exports are supported");
-                    };
-                    let original = named.orig.atom();
-                    let original_str: &str = original.as_ref();
-                    let binding = if let Some(dependency) = &dependency {
-                        dependency.get(original_str)
-                    } else if let ast::ModuleExportName::Ident(id) = &named.orig {
-                        names.get(&id.to_id())
                     } else {
-                        None
-                    }
-                    .ok_or_else(|| {
-                        diag!(codes::UNKNOWN_EXPORT, "Unknown export '{original_str}'")
-                    })?;
-                    let exported = named
-                        .exported
-                        .as_ref()
-                        .map_or_else(|| original.to_string(), |name| name.atom().to_string());
-                    insert_export(&mut exports, exported, binding.clone())?;
-                }
-            }
-            ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportAll(export)) => {
-                for (name, binding) in dependency_exports(&export.src) {
-                    if name != "default" {
-                        insert_export(&mut exports, name.clone(), binding.clone())?;
+                        for specifier in &import.specifiers {
+                            let binding = specifier.local();
+                            names.insert(binding.to_id(), module_binding(binding));
+                        }
                     }
                 }
+                ast::ModuleDecl::ExportNamed(export) => {
+                    let dependency = export
+                        .src
+                        .as_deref()
+                        .map(|source| self.dependency(path, source, declaration, evaluated))
+                        .transpose()?;
+                    named_exports.push((export, dependency));
+                }
+                ast::ModuleDecl::ExportAll(export) => {
+                    for (name, binding) in self
+                        .dependency(path, &export.src, declaration, evaluated)?
+                        .iter()
+                    {
+                        if name != "default" {
+                            insert_export(&mut exports, name.clone(), binding.clone())?;
+                        }
+                    }
+                }
+                ast::ModuleDecl::ExportDefaultExpr(export) if !entry => {
+                    insert_export(
+                        &mut exports,
+                        "default".to_owned(),
+                        default_binding(index, export.span),
+                    )?;
+                }
+                ast::ModuleDecl::ExportDefaultDecl(_) if !entry => {
+                    bail_unsupported!("A module's default export must be an expression")
+                }
+                ast::ModuleDecl::ExportDefaultDecl(_) | ast::ModuleDecl::ExportDefaultExpr(_) => {
+                    bail_unsupported!(
+                        "Component modules use named function exports, not default exports"
+                    )
+                }
+                _ => {}
             }
-            ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDefaultExpr(export)) if !entry => {
-                insert_export(
-                    &mut exports,
-                    "default".to_owned(),
-                    default_binding(index, export.span),
-                )?;
-            }
-            ast::ModuleItem::ModuleDecl(ast::ModuleDecl::ExportDefaultDecl(_)) if !entry => {
-                bail_unsupported!("A module's default export must be an expression")
-            }
-            ast::ModuleItem::ModuleDecl(
-                ast::ModuleDecl::ExportDefaultDecl(_) | ast::ModuleDecl::ExportDefaultExpr(_),
-            ) => bail_unsupported!(
-                "Component modules use named function exports, not default exports"
-            ),
-            _ => {}
         }
+        // A named local export can precede the import or declaration that binds it.
+        for (export, dependency) in named_exports {
+            for specifier in &export.specifiers {
+                let ast::ExportSpecifier::Named(named) = specifier else {
+                    bail_unsupported!("Only named local re-exports are supported");
+                };
+                let original = named.orig.atom();
+                let original_str: &str = original.as_ref();
+                let binding = if let Some(dependency) = &dependency {
+                    dependency.get(original_str)
+                } else if let ast::ModuleExportName::Ident(id) = &named.orig {
+                    names.get(&id.to_id())
+                } else {
+                    None
+                }
+                .ok_or_else(|| diag!(codes::UNKNOWN_EXPORT, "Unknown export '{original_str}'"))?;
+                let exported = named
+                    .exported
+                    .as_ref()
+                    .map_or_else(|| original.to_string(), |name| name.atom().to_string());
+                insert_export(&mut exports, exported, binding.clone())?;
+            }
+        }
+        Ok((
+            Rename {
+                names,
+                namespaces,
+                embedded,
+                error: None,
+            },
+            exports,
+        ))
     }
-    Ok((
-        Rename {
-            names,
-            namespaces,
-            reflect: None,
-            error: None,
-        },
-        exports,
-    ))
 }
 
 fn insert_export(exports: &mut Exports, name: String, binding: ast::Ident) -> Result<()> {
@@ -791,29 +788,25 @@ fn default_binding(index: usize, span: swc_common::Span) -> ast::Ident {
 }
 
 /// A namespace import of a graph module, read by static member.
-struct Namespace<'a> {
+struct Namespace {
     specifier: String,
-    exports: &'a Exports,
+    exports: Rc<Exports>,
 }
 
-struct Rename<'a> {
+struct Rename {
     names: HashMap<ast::Id, ast::Ident>,
-    namespaces: HashMap<ast::Id, Namespace<'a>>,
-    /// The free `Reflect` and the exports of the module that implements its members.
-    reflect: Option<(ast::Id, &'a Exports)>,
+    namespaces: HashMap<ast::Id, Namespace>,
+    embedded: HashMap<ast::Id, Rc<Exports>>,
     error: Option<(Diagnostic, swc_common::Span)>,
 }
-impl Rename<'_> {
-    /// The export that a static member read of `member` names: one of a namespace import, or a
-    /// `Reflect` function implemented in TypeScript.
+impl Rename {
+    /// Resolve a static read from a namespace import.
     fn member_binding(&mut self, member: &ast::MemberExpr) -> Option<ast::Ident> {
         let ast::Expr::Ident(object) = member.obj.as_ref() else {
             return None;
         };
         let id = object.to_id();
-        if let Some((reflect, exports)) = &self.reflect
-            && *reflect == id
-        {
+        if let Some(exports) = self.embedded.get(&id) {
             return exports.get(globals::static_name(&member.prop)?).cloned();
         }
         let Namespace { specifier, exports } = self.namespaces.get(&id)?;
@@ -851,7 +844,7 @@ impl Rename<'_> {
         member.visit_mut_children_with(self);
     }
 }
-impl VisitMut for Rename<'_> {
+impl VisitMut for Rename {
     fn visit_mut_import_named_specifier(&mut self, import: &mut ast::ImportNamedSpecifier) {
         import
             .imported
@@ -895,24 +888,20 @@ impl VisitMut for Rename<'_> {
     }
     fn visit_mut_expr(&mut self, expression: &mut ast::Expr) {
         if let ast::Expr::Member(member) = expression
-            && let ast::Expr::Ident(object) = member.obj.as_ref()
-            && (self.namespaces.contains_key(&object.to_id())
-                || self
-                    .reflect
-                    .as_ref()
-                    .is_some_and(|(id, _)| *id == object.to_id()))
+            && let Some(binding) = self.member_binding(member)
         {
-            match self.member_binding(member) {
-                Some(binding) => {
-                    *expression =
-                        ast::Expr::Ident(ast::Ident::new(binding.sym, member.span, binding.ctxt));
-                }
-                // A native `Reflect` member, or one that compiling the call rejects.
-                None => member.visit_mut_children_with(self),
-            }
+            *expression = ast::Expr::Ident(ast::Ident::new(binding.sym, member.span, binding.ctxt));
             return;
         }
         expression.visit_mut_children_with(self);
+    }
+    fn visit_mut_call_expr(&mut self, call: &mut ast::CallExpr) {
+        if globals::native_math_call(call, |id| self.embedded.contains_key(&id.to_id())) {
+            call.args.visit_mut_with(self);
+            call.type_args.visit_mut_with(self);
+        } else {
+            call.visit_mut_children_with(self);
+        }
     }
     fn visit_mut_unary_expr(&mut self, unary: &mut ast::UnaryExpr) {
         if unary.op == ast::UnaryOp::Delete {

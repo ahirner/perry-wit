@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn return_annotations_resolve_block_scoped_types() -> anyhow::Result<()> {
+    crate::node_oracle::assert_numbers(
+        r#"
+        type Out = string;
+        function wrap<T>(value: T) {
+            type Box = { value: T };
+            const make = <T>(tag: T): Box => ({ value });
+            return make<boolean>(true).value;
+        }
+        export function copy(n: number) {
+            const base = { a: n, b: "x" };
+            type Base = typeof base;
+            const copy = (): Base => ({ a: base.a + 1, b: base.b });
+            return copy().a;
+        }
+        export function run(n: number) {
+            type Out = number;
+            function make(): Pair { return { left: n, right: n + 1 }; }
+            const sum = (p: Pair): Out => p.left + p.right;
+            interface Pair { left: Out; right: Out }
+            return sum(make()) + wrap(n) + wrap("ab").length;
+        }"#,
+        &[("run", &[4.0], 15.0), ("copy", &[4.0], 5.0)],
+    )
+}
+
+#[test]
 fn unannotated_parameters_need_evidence_from_statically_known_calls() -> anyhow::Result<()> {
     let local = "function inc(x) { return x + 1; } export function run(n:number):number { return inc(6) + inc(n); }";
     let typed = local.replace("inc(x)", "inc(x: number)");
@@ -131,17 +158,6 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
          export function run():number { const process=new Counter(); return process.nextTick(sum(n=>n+1)); }",
         "shadow.ts",
     )?;
-    let async_mixed = "export function run(): number { const fs = [async () => 1, () => 2]; let n = 0; for (const f of fs) { f(); n++; } return n; }";
-    let err = perry_wit::compile_core(async_mixed, "dispatch.ts").unwrap_err();
-    assert_eq!(err.primary().code(), codes::UNSUPPORTED_TYPE, "{err}");
-    assert_eq!(
-        err.primary()
-            .span()
-            .context("dispatcher union span")?
-            .start_byte,
-        async_mixed.rfind("f()").unwrap(),
-        "{err}"
-    );
     let array_callback = "function first(f:(n:number)=>number[][]) {return f(3)[0][0];}";
     let source = format!(
         "{array_callback} export function run() {{return first(n => [n].map(x => [x].map(y => y + 3)));}}"
@@ -154,6 +170,10 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
     let err = perry_wit::compile_core(&source, "wrong-result.ts").unwrap_err();
     assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
     assert!(err.primary().message().contains("callback result"), "{err}");
+    let dynamic = r#"function apply(f:(n:number)=>number) {return f(1) + 1;}
+        export function run():number {const v:any = JSON.parse('"s"'); return apply(x => v);}"#;
+    let err = perry_wit::compile_core(dynamic, "boxed-result.ts").unwrap_err();
+    assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
     let source = "function use(f:(n:number)=>number):number {return 1;} export function run():number {return use(2);}";
     let err = perry_wit::compile_core(source, "wrong.ts").unwrap_err();
     assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");

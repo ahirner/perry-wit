@@ -412,7 +412,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 value,
             } => {
                 let bytes = self.typed_operand(ctx, array, Kind::Bytes, "a Uint8Array")?;
-                self.set_byte_index(ctx, bytes, index, value)?
+                self.set_typed_index(ctx, bytes, Intrinsic::BytesSet, index, value)?
             }
             Expr::TextDecoderNew {
                 label,
@@ -422,12 +422,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::StringFromCharCode(_) | Expr::StringFromCharCodeSpread(_) => {
                 bail_unsupported!("fromCharCode uses UTF-16 code units; use fromCodePoint")
             }
-            Expr::JsonParse(text) => {
-                let text = self.string_operand(ctx, text)?;
-                self.parse_json_text(ctx, text, expected)?
-            }
+            Expr::JsonParse(text) => self.parse_json_text(ctx, text, expected)?,
             Expr::JsonParseTyped { text, ty, .. } => {
-                let text = self.string_operand(ctx, text)?;
                 let target = if matches!(ty, HirType::Any | HirType::Unknown) {
                     expected.unwrap_or_else(|| JsonType::get(ctx).into())
                 } else {
@@ -467,7 +463,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     matches!(&**reviver, Expr::Null | Expr::Undefined),
                     "{JSON_CALLBACKS}"
                 );
-                let text = self.string_operand(ctx, text)?;
                 self.parse_json_text(ctx, text, expected)?
             }
             Expr::TypeOf(value) => {

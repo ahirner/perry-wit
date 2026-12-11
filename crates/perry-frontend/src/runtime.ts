@@ -8,8 +8,13 @@ import { isUint8Array } from "node:util/types";
 
 declare function json_assign(target: unknown, source: unknown): void;
 
+export function globalBinding(name: string, required: boolean): any {
+  if (required && !(name in globalThis)) throw new ReferenceError(name + " is not defined");
+  return globalThis[name];
+}
+
 /** Whether `value` is an object, as ECMAScript's Type(value) is Object. */
-export function isObject(value: unknown): boolean {
+export function isObject<T>(value: T) {
   return (typeof value === "object" && value !== null) || typeof value === "function";
 }
 
@@ -243,16 +248,13 @@ function asUint8Array(value: unknown): Uint8Array | undefined {
   return isUint8Array(value) ? (value as any) : undefined;
 }
 
-/** Compute array/typed-array iterator length through getters (or -1 if exhausted). */
+/** Compute the iterator length from typed-array slots or an array-like receiver's getter. */
 export function arrayIterLength(source: unknown): number {
   if (source === undefined || source === null) {
     return -1;
   }
-  const bytes = asUint8Array(source);
-  if (bytes !== undefined) {
-    return bytes.length;
-  }
-  return lengthOf(source);
+  const length = json_typed_array_checked_length(source);
+  return length >= 0 ? length : lengthOf(source);
 }
 
 /** Build an array/typed-array iterator result object, reading elements through getters. */
@@ -630,7 +632,7 @@ function collect(state: any, callback: unknown, self: unknown, groups: unknown):
 }
 
 /** The check of Array.from and %TypedArray%.from on `map` before their source is read. */
-function checkFrom(map: unknown): void {
+function checkFrom<F>(map: F): void {
   if (map !== undefined && typeof map !== "function") {
     throw notFunction(map);
   }
@@ -667,7 +669,7 @@ function defined(result: any, state: any, map: unknown, self: unknown): unknown 
 /** Array.from with the ordinary Array constructor. Native iterables keep their element type. */
 export function arrayFromItems(items, map, self) {
   checkFrom(map);
-  if (instanceOf(items, "Array") || typeof items === "string" || instanceOf(items, "Uint8Array") ||
+  if (instanceOf(items, "Array") || typeof items === "string" || nativeTypedArrayIterator(items) ||
       instanceOf(items, "Set") || instanceOf(items, "Map") || instanceOf(items, "NativeCursor")) {
     if (typeof map === "undefined") { return [...items]; }
     const result = [];
@@ -742,9 +744,9 @@ function sourceValues(source: unknown): any {
 }
 
 /** `result` with `length` values of `values` written in turn, each passed through `map` on `self`. */
-function written<R, V, F, S>(result: R, values: V, length: number, map: F, self: S): R {
+function written<R, V, F, S>(result: R, values: V, length: number, map: F, self: S, offset: number = 0): R {
   for (let k = 0; k < length; k++) {
-    result[k] = toNumber(map === undefined ? values[k] : Reflect.apply(map, self, [values[k], k]));
+    result[offset + k] = toNumber(map === undefined ? values[k] : Reflect.apply(map, self, [values[k], k]));
   }
   return result;
 }

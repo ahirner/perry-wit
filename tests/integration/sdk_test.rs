@@ -449,7 +449,10 @@ fn profiling_names_are_optional_in_cli_components() {
         let functions = crate::world::function_names(&wasm).unwrap();
         if keep_names {
             assert!(functions.contains(&"run"), "{functions:?}");
-            assert!(functions.contains(&"perry_string_concat"), "{functions:?}");
+            assert!(
+                functions.contains(&"perry_string_concat_utf8"),
+                "{functions:?}"
+            );
         } else {
             assert!(functions.is_empty());
         }

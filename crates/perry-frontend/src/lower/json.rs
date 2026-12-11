@@ -241,9 +241,11 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn parse_json_text(
         &mut self,
         ctx: &mut Context,
-        text: Value,
+        input: &'s Expr,
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
+        let value = self.expression(ctx, input)?;
+        let text = self.display(ctx, value)?;
         match expected
             .filter(|ty| !ty.deref(ctx).is::<JsonType>() && JsonSchema::supports_cursor(ctx, *ty))
         {

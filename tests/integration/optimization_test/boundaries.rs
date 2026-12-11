@@ -127,6 +127,22 @@ export function run(n: number) {{
 }
 
 #[test]
+fn typed_array_mapper_keeps_its_native_call() -> Result<()> {
+    let source = r#"
+export function run(n: number) {
+    const ints = new Int32Array([n, -257]);
+    const mapped = Array.from(ints, (value, index) => value + index);
+    return mapped[0] + mapped[1];
+}
+"#;
+    let core = perry_wit::compile_core(source, "case.ts")?;
+    let names = crate::world::function_names(&core)?;
+    assert!(!names.iter().any(|name| name.starts_with("std_json_")));
+    assert_eq!(Program::from_wasm(core).number("run", 3.0), -253.0);
+    Ok(())
+}
+
+#[test]
 fn linked_function_names_identify_executing_frames() {
     let mut program = Program::new(
         "export function spin(n: number) { let text = ''; while (n > 0) { text += String(n); n--; } return text; }",

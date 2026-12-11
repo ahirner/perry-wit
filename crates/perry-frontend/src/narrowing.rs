@@ -102,15 +102,16 @@ impl<'s> DefinedGuard<'s> {
 
 /// The class or tag a narrowing guard tests.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Discriminant {
+pub(crate) enum Discriminant<'s> {
     TypeOf,
     InstanceOf,
-    Tag,
+    Property(&'s str),
 }
 
 #[derive(Clone, Copy)]
 enum Fact<'s> {
-    Tag(Discriminant, &'s str, bool),
+    Tag(Discriminant<'s>, &'s str, bool),
+    Array(bool),
     Excludes(Absence),
 }
 
@@ -244,10 +245,20 @@ impl<'s> Guards<'s> {
     pub(crate) fn tags<'a>(
         &'a self,
         path: &'a Path<'s>,
-        discriminant: Discriminant,
+        discriminant: Discriminant<'s>,
     ) -> impl Iterator<Item = (&'s str, bool)> + Clone + 'a {
         self.facts(path).filter_map(move |fact| match fact {
             Fact::Tag(d, tag, equal) if d == discriminant => Some((tag, equal)),
+            _ => None,
+        })
+    }
+
+    pub(crate) fn properties<'a>(
+        &'a self,
+        path: &'a Path<'s>,
+    ) -> impl Iterator<Item = (&'s str, &'s str, bool)> + Clone + 'a {
+        self.facts(path).filter_map(|fact| match fact {
+            Fact::Tag(Discriminant::Property(name), label, equal) => Some((name, label, equal)),
             _ => None,
         })
     }
@@ -257,9 +268,17 @@ impl<'s> Guards<'s> {
         self.facts(path)
             .filter_map(|fact| match fact {
                 Fact::Excludes(state) => Some(state),
+                Fact::Array(true) => Some(Absence::Both),
                 _ => None,
             })
             .reduce(Absence::join)
+    }
+
+    pub(crate) fn array(&self, path: &Path<'s>) -> Option<bool> {
+        self.facts(path).find_map(|fact| match fact {
+            Fact::Array(truth) => Some(truth),
+            _ => None,
+        })
     }
 
     /// Record the tag guards and absence exclusions `condition` establishes where it evaluates
@@ -271,6 +290,12 @@ impl<'s> Guards<'s> {
                     op, left, right, ..
                 } => (*op, left.as_ref(), right.as_ref()),
                 Expr::IsUndefinedOrBareNan(value) => (CompareOp::Eq, value.as_ref(), &UNDEFINED),
+                Expr::ArrayIsArray(value) => {
+                    if let Expr::LocalGet(local) = value.as_ref() {
+                        self.push(Path::local(*local), Fact::Array(truth));
+                    }
+                    return;
+                }
                 Expr::InstanceOf {
                     expr, ty, ty_expr, ..
                 } => {
@@ -339,7 +364,7 @@ impl<'s> Guards<'s> {
                 Expr::PropertyGet {
                     object, property, ..
                 },
-            ) if property == "tag" => (object, tag, Discriminant::Tag),
+            ) => (object, tag, Discriminant::Property(property)),
             (Expr::TypeOf(object), Expr::String(tag))
             | (Expr::String(tag), Expr::TypeOf(object)) => (object, tag, Discriminant::TypeOf),
             _ => return,
@@ -373,7 +398,7 @@ impl<'s> Guards<'s> {
         let fact = match type_of {
             Some(tag) => Fact::Tag(Discriminant::TypeOf, tag, true),
             None => match literal_tag(value, fields) {
-                Some(tag) => Fact::Tag(Discriminant::Tag, tag, true),
+                Some(tag) => Fact::Tag(Discriminant::Property("tag"), tag, true),
                 None => return,
             },
         };

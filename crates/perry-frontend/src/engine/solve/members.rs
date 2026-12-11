@@ -124,9 +124,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ty = self.types.exclude_absences(ty, ex);
             }
             let tags = s.guards.tags(&path, Discriminant::TypeOf);
-            ty = self.types.typeof_narrowed(self.ctx, ty, tags);
+            ty = self.narrow_typeof(ty, tags);
             let classes = s.guards.tags(&path, Discriminant::InstanceOf);
             ty = self.narrow_instance_test(s.inst, ty, classes);
+            if let Some(truth) = s.guards.array(&path) {
+                ty = self.narrow_array(ty, truth);
+            }
             if let Some(expr) = read
                 && stored != ty
             {
@@ -254,20 +257,28 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(())
     }
 
-    pub(super) fn boxed_members(&self, ty: Ty) -> bool {
+    pub(super) fn boxed_members(&mut self, ty: Ty) -> bool {
+        use crate::shapes::generics::{Resolver, UnionFamily};
+        let ty = if matches!(self.types.kind(ty), TyKind::Named(_)) {
+            Resolver::new(self.ctx, self.decls, self.types)
+                .structure(ty)
+                .unwrap_or(ty)
+        } else {
+            ty
+        };
         match self.types.kind(ty) {
             TyKind::Dynamic | TyKind::Symbol | TyKind::ClassConstructor(_) => true,
+            TyKind::Generic { .. }
+                if builtins::generator_element(self.ctx, self.decls, self.types, ty).is_some() =>
+            {
+                true
+            }
             TyKind::ClassInst(id) => self.class_insts[id].prototype.is_some(),
             TyKind::Union(span) => {
-                let members = self.types.ty_slice(span);
-                members.iter().any(|&m| self.boxed_members(m))
-                    || members.iter().any(|&m| self.type_may_be_array(m))
-                        && members.iter().any(|&m| {
-                            matches!(
-                                self.types.widened(m),
-                                Ty::STRING | Ty::NUMBER | Ty::INT32 | Ty::BIGINT | Ty::BOOLEAN
-                            )
-                        })
+                let members = self.types.ty_slice(span).to_vec();
+                Resolver::new(self.ctx, self.decls, self.types).union_family(&members)
+                    == UnionFamily::Boxed
+                    || members.iter().any(|&m| self.boxed_members(m))
                     || members.iter().all(|&m| {
                         self.types.instance_test(self.ctx, m, "Array") == Some(true)
                             || self.types.kind(m).nominal().is_some_and(|(name, _)| {
@@ -429,7 +440,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 TyKind::ClassInst(_) | TyKind::ClassConstructor(_)
             )
         });
-        if receiver == Ty::DYNAMIC || self.boxed_members(receiver) || is_class {
+        let boxed = self.boxed_members(receiver);
+        if boxed || is_class {
             if self.is_index(idx_ty) {
                 self.record_numeric_class_reads(s.inst, BuiltinRead::Exact);
             } else {
@@ -443,7 +455,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
         }
-        if self.boxed_members(receiver)
+        if boxed
             || receiver == Ty::OPEN && self.dict_cell(obj_def)
             || self.empty_record(receiver)
             || is_class
@@ -461,6 +473,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             s.absent_element = Some(site);
         }
         if position.is_none() && self.dynamic_record_read(receiver) {
+            if let Some(fields) = indexed {
+                self.make_dynamic(fields);
+            }
             self.record_site(s.inst, site, SiteResolution::DynamicMember(None));
             return Ok(Ty::DYNAMIC);
         }
@@ -468,13 +483,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.make_dynamic(obj_def);
             return Ok(Ty::DYNAMIC);
         }
-        let result = indexed.unwrap_or_else(|| {
-            if self.boxed_members(receiver) {
-                Ty::DYNAMIC
-            } else {
-                Ty::OPEN
-            }
-        });
+        let result = indexed.unwrap_or(if boxed { Ty::DYNAMIC } else { Ty::OPEN });
         let result = match position {
             Some(_) => result,
             None => self.element_read(s.inst, receiver, result),
@@ -538,9 +547,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         obj_ty = self.read_dict(s.inst, obj_ty);
         let stripped = self.types.strip_nullish(obj_ty).0;
-        if property == "val"
-            && let Some(path) = crate::narrowing::path(object)
-            && let Some(payload) = self.guarded_payload(s, &path, stripped)
+        if let Some(path) = crate::narrowing::path(object)
+            && let Some(payload) = self.guarded_property(s, &path, stripped, property)
         {
             return Ok(payload);
         }
@@ -597,35 +605,35 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.native_error(receiver) && !matches!(property, Some("payload" | "val"))
     }
 
-    fn guarded_payload(
+    fn guarded_property(
         &mut self,
         s: &EvalState<'h>,
         path: &crate::narrowing::Path<'h>,
         receiver: Ty,
+        property: &str,
     ) -> Option<Ty> {
-        let guards = s.guards.tags(path, Discriminant::Tag);
+        let guards = s.guards.properties(path);
         guards.clone().next()?;
         let shape = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
             .structure(receiver)?;
-        let TyKind::Union(span) = self.types.kind(shape) else {
+        let TyKind::Union(arms) = self.types.kind(shape) else {
             return None;
         };
-        let mut payload = Ty::BOTTOM;
-        for member in self.types.ty_slice(span).to_vec() {
-            let tag = builtins::property_type(self.ctx, self.decls, self.types, member, "tag")?;
-            let TyKind::Literal(tag) = self.types.kind(tag) else {
-                return None;
-            };
-            if guards
-                .clone()
-                .all(|(case, equal)| (case == tag.get(self.ctx)) == equal)
-            {
-                let ty = builtins::property_type(self.ctx, self.decls, self.types, member, "val")
+        let mut result = Ty::BOTTOM;
+        let mut excluded = false;
+        for arm in self.types.ty_slice(arms).to_vec() {
+            if guards.clone().any(|(name, label, equal)| {
+                builtins::property_type(self.ctx, self.decls, self.types, arm, name)
+                    .is_some_and(|ty| matches!(self.types.kind(ty), TyKind::Literal(tag) if (tag.get(self.ctx) == label) != equal))
+            }) {
+                excluded = true;
+            } else {
+                let ty = builtins::property_type(self.ctx, self.decls, self.types, arm, property)
                     .unwrap_or(Ty::VOID);
-                payload = self.types.join(payload, ty);
+                result = self.types.join(result, ty);
             }
         }
-        (payload != Ty::BOTTOM).then_some(payload)
+        (excluded && result != Ty::BOTTOM).then_some(result)
     }
 
     pub(super) fn member_type(
@@ -775,7 +783,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }) {
                 self.make_dynamic(obj_ty);
             }
-            if obj_ty == Ty::DYNAMIC {
+            if obj_ty == Ty::DYNAMIC || self.empty_record(obj_ty) {
                 self.note_dynamic_mutation(s.inst);
             }
             self.note_element_write(obj_ty);
@@ -985,15 +993,28 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             } else {
                 let (stripped, _) = self.types.strip_nullish(val_ty);
-                if stripped == Ty::DYNAMIC {
-                    is_dynamic = true;
-                    continue;
-                }
                 // Lowering boxes a spread source, and a boxed error is its dynamic view.
                 if self.native_error(stripped) {
                     self.make_dynamic(stripped);
+                } else {
+                    self.box_own_methods(stripped);
                 }
-                for sp in self.object_props_of(stripped).into_iter().flatten() {
+                let mut resolver =
+                    crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
+                if resolver.dictionary(stripped).is_some() {
+                    is_dynamic = true;
+                    continue;
+                }
+                let Some(fields) = self.object_props_of(stripped) else {
+                    is_dynamic |= self.may_be_object(stripped)
+                        || self
+                            .types
+                            .alternatives(&stripped)
+                            .iter()
+                            .any(|&ty| self.types.widened(ty) == Ty::STRING);
+                    continue;
+                };
+                for sp in fields {
                     if let Some(ex) = props.iter_mut().find(|p| p.name == sp.name) {
                         *ex = sp;
                     } else {

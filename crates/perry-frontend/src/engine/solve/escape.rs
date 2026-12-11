@@ -15,6 +15,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         // A generator function expression's environment holds the properties of its evaluation.
         let capture_owner = if captures.is_empty()
             && receiver.is_none()
+            && self.type_bindings[owner].is_empty()
             && !view.generator_environment()
             && !self.is_identified(template, owner)
         {
@@ -26,17 +27,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                 || self
                     .types
                     .contains_func_template(instance.args, template, None)
-                || captures.iter().any(|&id| {
-                    self.index
-                        .local_idx(id)
-                        .and_then(|local| self.read_local_value(owner, local))
-                        .is_some_and(|ty| {
-                            self.types.contains_func_template(
-                                ty,
-                                template,
-                                Some(CaptureOwner::Instance(owner)),
-                            )
-                        })
+                || captures.iter().any(|&local| {
+                    self.read_local_value(owner, local).is_some_and(|ty| {
+                        self.types.contains_func_template(
+                            ty,
+                            template,
+                            Some(CaptureOwner::Instance(owner)),
+                        )
+                    })
                 });
             if nested {
                 self.collapse_closure(template, owner_template);
@@ -55,15 +53,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         if !self.collapsed_closures.insert(tid.index()) {
             return;
         }
-        let caps: Vec<LocalId> = self.index.template_captures(tid).to_vec();
-        for cap_id in caps {
-            let Some(lidx) = self.index.local_idx(cap_id) else {
-                continue;
-            };
+        for &lidx in self.index.template_captures(tid) {
             let local = self.index.locals.rows[lidx];
-            if local.flags.contains(LocalFlags::MODULE) {
-                continue;
-            }
             let cloc =
                 *self.collapsed_locals[lidx].get_or_insert_with(|| self.facts.alloc(Ty::BOTTOM));
             for (id, inst) in self.instances.iter_enumerated() {
@@ -143,6 +134,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    pub(super) fn capture_at_call(
+        &mut self,
+        identity: FuncIdentity,
+        caller: Option<InstanceId>,
+        suspends: bool,
+    ) {
+        let owner = identity.capture_owner;
+        if owner.is_some() && (suspends || owner.instance() != caller) {
+            self.facts.escape(self.index, identity);
+        }
+    }
+
     /// The prototype homes that a value of `kind` directly reaches.
     pub(super) fn direct_homes(&self, kind: TyKind) -> Homes {
         match kind {
@@ -188,6 +191,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                         pending.push(value);
                         continue;
                     }
+                    kind if let Some((name, _)) = kind.nominal()
+                        && let Some(class) = self.decls.symbol(name).and_then(|s| s.class_id()) =>
+                    {
+                        for (id, instance) in self.class_insts.iter_enumerated() {
+                            if instance.class == class {
+                                pending.push(self.types.class_inst(id));
+                            }
+                        }
+                        self.index.class(class).identity_template()
+                    }
                     TyKind::Object { .. }
                     | TyKind::Array(_)
                     | TyKind::Tuple(_)
@@ -226,7 +239,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             }
                         }
                         if let Some(parent) = instance.parent {
-                            pending.push(self.class_insts[parent].ty);
+                            pending.push(self.types.class_inst(parent));
                         }
                         if self.facts.reads_constructor && self.facts.mutates_dynamic {
                             self.facts.escape_constructor(self.index, class);
@@ -383,6 +396,51 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// A mutable alias may write any element admitted by its declared type, including through
     /// the fields of a record or nested containers passed into a dynamic context.
     pub(super) fn constrain_array_element(&mut self, source: Ty, destination: Ty) -> Option<Ty> {
+        self.constrain_elements(source, destination, false)
+    }
+
+    fn constrain_elements(
+        &mut self,
+        source: Ty,
+        destination: Ty,
+        erase_signatures: bool,
+    ) -> Option<Ty> {
+        if erase_signatures
+            && matches!(self.types.kind(destination), TyKind::Signature { .. })
+            && self.types.has_func(source)
+        {
+            self.make_dynamic(source);
+            return None;
+        }
+        let target_element = match self.types.kind(destination) {
+            TyKind::Dynamic => Some(Ty::DYNAMIC),
+            TyKind::Array(element) => Some(element),
+            _ => None,
+        };
+        match self.types.kind(source) {
+            TyKind::Array(from) => {
+                self.constrain_elements(from, target_element?, true);
+                return None;
+            }
+            TyKind::Tuple(items) | TyKind::Union(items) => {
+                let target = if matches!(self.types.kind(source), TyKind::Tuple(_)) {
+                    target_element?
+                } else {
+                    destination
+                };
+                let mut i = 0;
+                while let Some(&from) = self.types.ty_slice(items).get(i) {
+                    self.constrain_elements(
+                        from,
+                        target,
+                        erase_signatures || matches!(self.types.kind(source), TyKind::Tuple(_)),
+                    );
+                    i += 1;
+                }
+                return None;
+            }
+            _ => {}
+        }
         if source != destination
             && let Some(fields) = self.types.closed_record(source)
         {
@@ -405,29 +463,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                         .matching_field(target, i, |name| name == field.name)
                     {
                         let (from_ty, to_ty) = (field.ty, to.ty);
-                        self.constrain_array_element(from_ty, to_ty);
+                        self.constrain_elements(
+                            from_ty,
+                            to_ty,
+                            erase_signatures || self.types.kind(destination).nominal().is_some(),
+                        );
                     }
                     i += 1;
                 }
             }
             return None;
-        }
-        if destination == Ty::DYNAMIC {
-            match self.types.kind(source) {
-                TyKind::Array(elem) => {
-                    self.constrain_array_element(elem, Ty::DYNAMIC);
-                    return None;
-                }
-                TyKind::Tuple(span) | TyKind::Union(span) => {
-                    let mut i = 0;
-                    while let Some(&member) = self.types.ty_slice(span).get(i) {
-                        self.constrain_array_element(member, Ty::DYNAMIC);
-                        i += 1;
-                    }
-                    return None;
-                }
-                _ => {}
-            }
         }
         let TyKind::Cell { loc, kind } = self.types.kind(source) else {
             return None;
@@ -633,14 +678,12 @@ impl Facts {
             return;
         }
         self.mark(Fact::Escape(template));
-        for &id in index.template_captures(template) {
-            if let Some(local) = index.local_idx(id) {
-                let flags = index.locals.rows[local].flags;
-                if !flags.contains(LocalFlags::MODULE)
-                    && flags.intersects(LocalFlags::BOXED_TRIGGER)
-                {
-                    self.boxed_locals.insert(local.index());
-                }
+        for &local in index.template_captures(template) {
+            if index.locals.rows[local]
+                .flags
+                .intersects(LocalFlags::BOXED_TRIGGER)
+            {
+                self.boxed_locals.insert(local.index());
             }
         }
     }

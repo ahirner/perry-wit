@@ -109,7 +109,6 @@ fn derived(ctx: &Context, members: &[Ptr<Operation>]) -> Option<HashSet<Value>> 
                     | Intrinsic::BytesGet
                     | Intrinsic::BytesSetFrom
                     | Intrinsic::BytesCopy
-                    | Intrinsic::BytesSlice
                     | Intrinsic::TextDecode
                     | Intrinsic::WriterWrite => {}
                     _ => return None,
