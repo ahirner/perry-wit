@@ -29,6 +29,9 @@ console.log("signed words", words.length, words[0], words[1], words[2], Object.k
 console.log("transcendentals", Math.exp(0), Math.log1p(0), Math.cbrt(-8),
   Math.atan2(-0, -1), Math.pow(2, -3), Math.pow(-1, Infinity), 2 ** (2 ** 3));
 function applyPair(f: (x: number, y: number) => number) { return f(3, 4); }
+const variadicHypot: any = Math.hypot;
+console.log("math-coercion", Math.E === Math.exp(1), Math.PI, (Math.abs as any)("-3"),
+  variadicHypot.length, variadicHypot("3", 4), (Math.max as any)(), (Math.min as any)(undefined));
 console.log("math-references", applyPair(Math.hypot), applyPair(Math.pow), Math.abs === Math["abs"]);
 const textBytes: any = JSON.parse("[]");
 textBytes.push(new Uint8Array([0, 9, 10, 99, 100, 255]));

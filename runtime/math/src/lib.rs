@@ -16,7 +16,6 @@ macro_rules! math_exports {
 }
 
 math_exports! {
-    exp(x),
     expm1(x),
     log(x),
     log1p(x),
@@ -36,4 +35,13 @@ math_exports! {
     acosh(x),
     atanh(x),
     atan2(y, x),
+}
+
+#[unsafe(export_name = "std_math_exp")]
+pub(crate) extern "C" fn exp(x: f64) -> f64 {
+    if x == 1.0 {
+        core::f64::consts::E
+    } else {
+        libm::exp(x)
+    }
 }

@@ -74,7 +74,12 @@ pub(super) fn free_globals(module: &ast::Module, free: SyntaxContext) -> GlobalR
         }
         fn visit_member_expr(&mut self, member: &ast::MemberExpr) {
             if let Some(name) = static_name(&member.prop) {
-                if let Some(id) = self.free(&member.obj, "Math") {
+                if let Some(id) = self.free(&member.obj, "Math")
+                    && !matches!(
+                        name,
+                        "E" | "LN10" | "LN2" | "LOG10E" | "LOG2E" | "PI" | "SQRT1_2" | "SQRT2"
+                    )
+                {
                     self.refs.namespaces.insert(MATH.0, id);
                 } else if let Some(id) = self.free(&member.obj, "Reflect")
                     && !NATIVE_REFLECT.contains(&name)
