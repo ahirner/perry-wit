@@ -257,9 +257,8 @@ function bytesThis<T>(receiver: T, name: string): Uint8Array {
 }
 
 function typedArrayBytes<T>(receiver: T, member: string): Uint8Array {
-  if (representedAs<Uint8Array>(receiver)) { return receiver; }
   const view = json_typed_array_bytes(receiver);
-  if (view === undefined) { return incompatibleCollection(receiver, member); }
+  if (!nativeTypedArray(receiver) && view === undefined) { return incompatibleCollection(receiver, member); }
   return view;
 }
 export function bytesBuffer(this: unknown): ArrayBuffer { return bytes_buffer(typedArrayBytes(this, "get %TypedArray%.prototype.buffer")); }

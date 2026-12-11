@@ -127,18 +127,19 @@ export function run(n: number) {{
 }
 
 #[test]
-fn typed_array_mapper_keeps_its_native_call() -> Result<()> {
+fn typed_array_operations_keep_native_operands() -> Result<()> {
     let source = r#"
 export function run(n: number) {
     const ints = new Int32Array([n, -257]);
     const mapped = Array.from(ints, (value, index) => value + index);
-    return mapped[0] + mapped[1];
+    ints.set([9], 1);
+    return mapped[0] + mapped[1] + ints[1] + ints.byteOffset + ints.byteLength + ints.buffer.byteLength;
 }
 "#;
     let core = perry_wit::compile_core(source, "case.ts")?;
     let names = crate::world::function_names(&core)?;
     assert!(!names.iter().any(|name| name.starts_with("std_json_")));
-    assert_eq!(Program::from_wasm(core).number("run", 3.0), -253.0);
+    assert_eq!(Program::from_wasm(core).number("run", 3.0), -228.0);
     Ok(())
 }
 

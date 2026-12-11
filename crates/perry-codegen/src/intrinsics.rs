@@ -171,7 +171,9 @@ impl FunctionLowering<'_, '_> {
                 Some(self.runtime(ctx, helper, args))
             }
             Intrinsic::ModuleInitialize => Some(self.initialization_promise(ctx)?),
-            Intrinsic::BytesByteInput | Intrinsic::UrlSearchParams => Some(args[0]),
+            Intrinsic::TypedArrayBytes | Intrinsic::BytesByteInput | Intrinsic::UrlSearchParams => {
+                Some(args[0])
+            }
             Intrinsic::PrintOut | Intrinsic::PrintErr => {
                 let (interface, fd) = if intrinsic == Intrinsic::PrintOut {
                     ("wasi:cli/stdout@0.3.0", 0)

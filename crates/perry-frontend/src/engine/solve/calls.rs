@@ -351,6 +351,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                         if let Intrinsic(op, _) = runtime_call
                             && !native
                         {
+                            if let Some(known) = self.types.builtin_test(self.ctx, ty, |name| {
+                                perry_mir::ValueKind::builtin(name)
+                                    .and_then(perry_mir::ValueKind::typed_array)
+                                    .is_some()
+                            }) {
+                                self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
+                                return Ok(self.types.boolean_literal(known));
+                            }
                             self.record_site(s.inst, expr, SiteResolution::ResolvedIntrinsic(op));
                             return self.eval_bridged_intrinsic(s, op, args, &arg_tys);
                         }
