@@ -156,25 +156,19 @@ impl<'a, 'h> Resolver<'a, 'h> {
                 inherits_error = true;
                 continue;
             }
-            if interface.extends.len() == 1
-                && interface.properties.is_empty()
-                && interface.methods.is_empty()
-            {
-                match self.types.kind(parent) {
-                    TyKind::Array(_) => return Ok(parent),
-                    TyKind::Generic { base, args }
-                        if self.decls.unshadowed(base)
-                            && matches!(base.get(self.ctx).as_str(), "Array" | "ReadonlyArray")
-                            && let &[element] = self.types.ty_slice(args) =>
-                    {
-                        return Ok(self.types.array(element));
-                    }
-                    _ => {}
-                }
-            }
             let (parent, _) = self
                 .resolve(parent, Query::Record, depth)
                 .ok_or_else(unresolved)?;
+            if interface.extends.len() == 1
+                && interface.properties.is_empty()
+                && interface.methods.is_empty()
+                && matches!(
+                    self.types.kind(parent),
+                    TyKind::Array(_) | TyKind::Object { .. }
+                )
+            {
+                return Ok(parent);
+            }
             let TyKind::Object {
                 props,
                 index: inherited,
@@ -222,6 +216,14 @@ impl<'a, 'h> Resolver<'a, 'h> {
                     self.types
                         .wit_type(self.ctx, value, crate::engine::types::WitView::Definition);
                 return Some((ty, depth));
+            }
+            if !query.aliases_only()
+                && self.decls.unshadowed(base)
+                && matches!(base.get(self.ctx).as_str(), "Array" | "ReadonlyArray")
+                && let Some(args) = args
+                && let &[element] = self.types.ty_slice(args)
+            {
+                return Some((self.types.array(element), depth));
             }
             let arguments = args.map_or_else(Vec::new, |args| self.types.ty_slice(args).to_vec());
             return self.utility(base.get(self.ctx), &arguments, query, depth);

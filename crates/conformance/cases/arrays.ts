@@ -312,6 +312,12 @@ console.log("destructuring-gaps", gapFirst, gapMissing, tupleText, tupleCount);
 
 interface Parent<T> { value: T }
 interface Child extends Parent<number> { extra: number }
+type Rows<T> = ReadonlyArray<T>;
+interface RowList<T> extends Rows<T> {}
+interface NumberRows extends RowList<number> {}
+function firstRow(values: NumberRows) { return values[0]; }
+console.log("inherited-array", firstRow([23, 42]));
+
 function nestedCollections() {
     if (false) { const skipped = new Map<number, boolean>(); }
     return new Map<string, Set<number>>([['key', new Set<number>([3])]]);
