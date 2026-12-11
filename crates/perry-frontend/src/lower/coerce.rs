@@ -239,6 +239,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let source = present_type(ctx, ty);
         let wanted = present_type(ctx, target);
+        if wanted.deref(ctx).is::<JsonType>() && source != wanted {
+            let boxed = self.box_json(ctx, value)?;
+            return self.fit(ctx, boxed, target);
+        }
         if source != wanted
             && self.is_optional(ctx, value)
             && !perry_mir::can_widen(ctx, ty, target)
@@ -388,9 +392,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else if ty.deref(ctx).is::<JsonType>() && target.deref(ctx).is::<perry_mir::DateType>() {
             // A dynamic value is a date where it has a date's time value, which `JsonDate` checks.
             Ok(self.intrinsic(ctx, Intrinsic::JsonDate, vec![value]))
-        } else if wanted.deref(ctx).is::<JsonType>() && !thrown.deref(ctx).is::<JsonType>() {
-            let boxed = self.box_json(ctx, value)?;
-            self.fit(ctx, boxed, target)
         } else if optional_value(ctx, target) == Some(ty) {
             Ok(self.emit_value(WrapOp::with_type(ctx, value, target), ctx))
         } else if optional_value(ctx, target).is_some()
