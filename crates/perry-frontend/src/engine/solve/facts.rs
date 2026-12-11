@@ -7,7 +7,7 @@ use std::ops::Index;
 pub(super) enum DynamicSource {
     CallableProperty,
     DateValue,
-    IteratorMutation,
+    IteratorProtocol,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

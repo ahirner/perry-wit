@@ -359,7 +359,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         if iterator_key {
             self.facts
-                .observe_dynamic_source(DynamicSource::IteratorMutation);
+                .observe_dynamic_source(DynamicSource::IteratorProtocol);
         }
     }
 
@@ -501,7 +501,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             // A user object's new prototype can replace or remove `Symbol.iterator`, which only
             // the iterator protocol of `runtime.ts` follows.
             self.facts
-                .observe_dynamic_source(DynamicSource::IteratorMutation);
+                .observe_dynamic_source(DynamicSource::IteratorProtocol);
         }
         if matches!(
             op,

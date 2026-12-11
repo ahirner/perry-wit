@@ -403,6 +403,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                         {
                             return Ok(view);
                         }
+                        self.facts
+                            .observe_dynamic_source(DynamicSource::IteratorProtocol);
                         if array {
                             self.read_home(s.inst, Home::ArrayIteratorPrototype);
                         } else {

@@ -202,7 +202,7 @@ impl<'h> Solver<'h, '_> {
         }
         if generator
             || self.dynamic_source(caller, DynamicSource::CallableProperty)
-            || self.dynamic_source(caller, DynamicSource::IteratorMutation)
+            || self.dynamic_source(caller, DynamicSource::IteratorProtocol)
         {
             for function in [
                 Runtime::OpenIterator,
