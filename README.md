@@ -84,6 +84,8 @@ nix run .#bench-perry
 nix run .#bench-perry -- --only effect effect-equivalence
 ```
 
+Run the jq-ts compatibility corpus on Linux with `nix run .#bench-jq-ts`. Each engine processes the same fixtures in source order. The warm row measures prepared filters in a live process, using a precompiled component in Wasmtime. The cold row measures fresh process wall time, including per-fixture filter compilation and Wasmtime JIT compilation. `artifacts/bench-jq-ts/` contains the six medians, individual samples, and byte sizes of the portable component and Wasmtime image.
+
 ## Contributing
 
 Human and AI contributors are welcome: “Act always so as to increase the number of choices” — [Heinz von Foerster](https://de.wikipedia.org/wiki/Heinz_von_Foerster).

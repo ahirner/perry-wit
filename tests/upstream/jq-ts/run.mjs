@@ -30,7 +30,7 @@ try {
   const component = join(work, "driver.cwasm")
   execFileSync(wasmtime, ["compile", "-S", "p3=y", compile("driver"), "-o", component], {stdio: "inherit"})
   execFileSync(process.env.JQ_BIN || "jq", ["--version"], {stdio: "inherit"})
-  for (const file of ["vitest.config.mjs", "bindings.mjs", "after.mjs"]) {
+  for (const file of ["vitest.config.mjs", "bindings.mjs", "after.mjs", "wave.mjs"]) {
     copyFileSync(here(file), join(work, file))
   }
   execFileSync(process.execPath, [

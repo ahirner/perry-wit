@@ -499,6 +499,14 @@
           }}/bin/bump-version";
         };
 
+        apps.bench-jq-ts = {
+          type = "app";
+          meta.description = "Compare native jq and jq-ts on the upstream compatibility corpus";
+          program = "${import ./tests/upstream/jq-ts/bench {
+            inherit pkgs perryWitBin wasmtimeCli wasiP3Wit nodejs;
+          }}/bin/bench-jq-ts";
+        };
+
         apps.bench-perry = {
           type = "app";
           meta.description = "Compare locked upstream Perry benchmarks in Node and Wasmtime";
