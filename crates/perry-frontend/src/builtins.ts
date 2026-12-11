@@ -10,6 +10,8 @@ declare function json_error_to_string(error: unknown): string;
 declare function json_to_object(value: unknown): unknown;
 declare function json_bytes_new(source: unknown, offset: unknown, length: unknown): Uint8Array;
 declare function bytes_new(length: number): Uint8Array;
+declare function int32_array_new(length: number): Int32Array;
+declare function int32_array_from_buffer(buffer: ArrayBuffer): Int32Array;
 declare function matchingArrayLayouts(...sources: unknown[]): boolean;
 declare function appendArraySlot<T, V>(array: T, value: V): void;
 declare function copyArraySlots(...sources: unknown[]): unknown[];
@@ -133,6 +135,19 @@ export function uint8ArrayNew<T, O, L>(source: T, offset: O, length: L): Uint8Ar
   }
   return bytesOf(source, undefined, undefined);
 }
+export function int32ArrayNew<T>(source: T): Int32Array {
+  if (representedAs<number>(source)) { return int32_array_new(source); }
+  if (!isObject(source)) { return int32_array_new(toNumber(source)); }
+  if (source instanceof ArrayBuffer) {
+    if (buffer_length(source) % 4 !== 0) { throw new RangeError("byte length of Int32Array should be a multiple of 4"); }
+    return int32_array_from_buffer(source);
+  }
+  const values = representedAs<number[]>(source) || representedAs<Int32Array>(source)
+    ? source : sourceValues(source);
+  const length = lengthOf(values);
+  return written(int32_array_new(length), values, length, undefined, undefined);
+}
+
 export function bytesOfItems(...items: unknown[]): Uint8Array {
   return written(bytes_new(items.length), items, items.length, undefined, undefined);
 }

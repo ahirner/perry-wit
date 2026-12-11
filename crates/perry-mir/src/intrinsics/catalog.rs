@@ -325,7 +325,10 @@ macro_rules! intrinsic_catalog {
                 StdBytesFill = "std_bytes_fill" [BytesFill = "bytes_fill" (Bytes, Number, Number, Number) -> (), Throws, Conservative;];
                 StdBytesFillRandom = "std_bytes_fill_random" [BytesFillRandom = "bytes_fill_random" (Bytes) -> (Bytes), Effectful, None;];
                 StdBytesFromArray = "std_bytes_from_array" [BytesFromArray = "bytes_from_array" (NumberArray) -> (Bytes), Effectful, Conservative;];
-                StdBytesFromBuffer = "std_bytes_from_buffer" [BytesFromBuffer = "bytes_from_buffer" (ByteBuffer) -> (Bytes), Throws, Conservative;];
+                StdBytesFromBuffer = "std_bytes_from_buffer" [
+                    BytesFromBuffer = "bytes_from_buffer" (ByteBuffer) -> (Bytes), Throws, Conservative;
+                    Int32ArrayFromBuffer = "int32_array_from_buffer" (ByteBuffer) -> (Int32Array), Throws, Conservative;
+                ];
                 StdBytesGet = "std_bytes_get" [BytesGet = "bytes_get" (Bytes, Number) -> (OptNumber), Effectful, None => ByteValue;] -> F64Bits;
                 StdBytesJoin = "std_bytes_join" [BytesJoin = "bytes_join" (Bytes, String) -> (String), Throws, Conservative;];
                 StdBytesCheckedLength = "std_bytes_checked_length" [BytesCheckedLength = "bytes_checked_length" (Bytes) -> (Number), Throws, None => UnsignedCount;];

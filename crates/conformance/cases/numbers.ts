@@ -26,6 +26,10 @@ words[0] = 2147483648;
 words[1] = -4294967297;
 words[2] = 1;
 console.log("signed words", words.length, words[0], words[1], words[2], Object.keys(words).join(","));
+const wordSource: any = JSON.parse('[1,"4294967295",-3.5]');
+const copiedWords = new Int32Array(wordSource);
+wordSource[0] = 9;
+console.log("copied words", copiedWords.length, copiedWords[0], copiedWords[1], copiedWords[2]);
 console.log("transcendentals", Math.exp(0), Math.log1p(0), Math.cbrt(-8),
   Math.atan2(-0, -1), Math.pow(2, -3), Math.pow(-1, Infinity), 2 ** (2 ** 3));
 function applyPair(f: (x: number, y: number) => number) { return f(3, 4); }

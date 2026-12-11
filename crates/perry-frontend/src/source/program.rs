@@ -144,6 +144,15 @@ impl<'s> SourceCall<'s> {
                 &[][..],
                 0,
             ),
+            Expr::TypedArrayNew {
+                kind: perry_hir::ir::TYPED_ARRAY_KIND_INT32,
+                arg,
+            } => (
+                Callee::Builtin("int32ArrayNew"),
+                Arguments::Plain(arg.as_deref().map_or(&[][..], std::slice::from_ref)),
+                &[][..],
+                0,
+            ),
             Expr::New {
                 class_name,
                 args,
