@@ -42,6 +42,10 @@ pub(in crate::engine) trait TypeContext {
         }
         Ok(if original == kind {
             ty
+        } else if let Some(loc) = self.types().tracked_array(ty)
+            && let TyKind::Array(inner) = kind
+        {
+            self.types().tracked_array_ty(inner, loc)
         } else {
             self.types().intern_kind(kind)
         })

@@ -22,6 +22,7 @@ struct TyMeta {
     has_type_parameter: bool,
     may_store_promise: bool,
     view_properties: Option<LocId>,
+    array_storage: Option<LocId>,
     depth: u8,
 }
 
@@ -30,10 +31,13 @@ enum TypeKey {
     Kind(TyKind),
     View(shapes::TypeName, LocId),
     ViewParameter(shapes::TypeName, Ty, usize),
-    /// The ordinal distinguishes aliases in a specialization key. Only the element determines the layout.
+    TrackedArray(Ty, LocId),
+    /// The ordinal distinguishes aliases in a specialization key. Only the element and declared
+    /// status determine the layout and widening behavior.
     ArrayParameter {
         element: Ty,
         ordinal: usize,
+        declared: bool,
     },
 }
 
@@ -111,6 +115,7 @@ impl TypeTable {
             depth,
             may_store_promise,
             view_properties: None,
+            array_storage: None,
         });
         debug_assert_eq!(ty, meta_ty);
         ty
@@ -195,10 +200,14 @@ impl TypeTable {
         let ty = self.push_kind(match key {
             TypeKey::Kind(kind) => kind,
             TypeKey::View(name, _) | TypeKey::ViewParameter(name, ..) => TyKind::Named(name),
-            TypeKey::ArrayParameter { element, .. } => TyKind::Array(element),
+            TypeKey::TrackedArray(element, _) | TypeKey::ArrayParameter { element, .. } => {
+                TyKind::Array(element)
+            }
         });
-        if let TypeKey::View(_, properties) = key {
-            self.meta[ty].view_properties = Some(properties);
+        match key {
+            TypeKey::View(_, properties) => self.meta[ty].view_properties = Some(properties),
+            TypeKey::TrackedArray(_, storage) => self.meta[ty].array_storage = Some(storage),
+            _ => {}
         }
         self.kind_index.insert(key, ty);
         ty
@@ -207,28 +216,68 @@ impl TypeTable {
         self.meta[ty].view_properties
     }
 
+    pub(crate) fn tracked_array(&self, ty: Ty) -> Option<LocId> {
+        self.meta[ty].array_storage
+    }
+
+    pub(crate) fn has_tracked_array(&self, ty: Ty) -> bool {
+        self.tracked_array(ty).is_some()
+            || self.any_child(ty, &mut |child| self.has_tracked_array(child))
+    }
+
+    pub(super) fn tracked_array_ty(&mut self, element: Ty, loc: LocId) -> Ty {
+        self.intern(TypeKey::TrackedArray(element, loc))
+    }
+
+    pub(super) fn array_storage_loc(&self, ty: Ty) -> Option<LocId> {
+        match self.kind(ty) {
+            TyKind::Cell { loc, kind } if kind.is_array() => Some(loc),
+            _ => self.tracked_array(ty),
+        }
+    }
+
     pub(super) fn array_location(&self, ty: Ty) -> Option<LocId> {
         match self.kind(ty) {
             TyKind::Cell {
                 loc,
                 kind: CellKind::Array,
             } => Some(loc),
-            _ => self.view_properties(ty),
+            _ => self.tracked_array(ty).or_else(|| self.view_properties(ty)),
         }
     }
 
     pub(super) fn array_at(&mut self, ty: Ty, loc: LocId) -> Ty {
         match self.kind(ty) {
             TyKind::Named(name) => self.intern(TypeKey::View(name, loc)),
+            TyKind::Array(element) if self.tracked_array(ty).is_some() => {
+                self.tracked_array_ty(element, loc)
+            }
+            _ => self.cell(loc, CellKind::Array),
+        }
+    }
+
+    pub(super) fn array_at_state(&mut self, ty: Ty, state: Ty, loc: LocId) -> Ty {
+        match self.kind(ty) {
+            TyKind::Named(name) => self.intern(TypeKey::View(name, loc)),
+            TyKind::Array(_) if self.tracked_array(ty).is_some() => {
+                self.tracked_array_ty(state, loc)
+            }
             _ => self.cell(loc, CellKind::Array),
         }
     }
 
     pub(super) fn representation(&mut self, ty: Ty) -> Ty {
         self.rewrite(ty, &mut |types, item| {
-            types
-                .view_properties(item)
-                .map(|_| types.intern_kind(types.kind(item)))
+            if types.view_properties(item).is_some() {
+                Some(types.intern_kind(types.kind(item)))
+            } else if types.tracked_array(item).is_some()
+                && let TyKind::Array(inner) = types.kind(item)
+            {
+                let inner = types.representation(inner);
+                Some(types.array(inner))
+            } else {
+                None
+            }
         })
     }
 
@@ -252,12 +301,19 @@ impl TypeTable {
     pub(crate) fn array(&mut self, element: Ty) -> Ty {
         self.intern_kind(TyKind::Array(element))
     }
-    pub(super) fn array_parameter(&mut self, ty: Ty, state: Ty, ordinal: usize) -> Ty {
+    pub(super) fn array_parameter(
+        &mut self,
+        ty: Ty,
+        state: Ty,
+        ordinal: usize,
+        declared: bool,
+    ) -> Ty {
         match self.kind(ty) {
             TyKind::Named(name) => self.intern(TypeKey::ViewParameter(name, state, ordinal)),
             _ => self.intern(TypeKey::ArrayParameter {
                 element: state,
                 ordinal,
+                declared,
             }),
         }
     }
@@ -448,6 +504,8 @@ impl TypeTable {
             let reason = self.join_reasons(left, right);
             self.promise_rejecting(value, reason)
         } else if let (TyKind::Array(left), TyKind::Array(right)) = (self.kind(a), self.kind(b))
+            && self.tracked_array(a).is_none()
+            && self.tracked_array(b).is_none()
             && left != right
             && self.same_shape(left, right, false)
         {
@@ -472,7 +530,20 @@ impl TypeTable {
                 };
             }
             self.object(&props, None)
+        } else if let (TyKind::Tuple(left), TyKind::Tuple(right)) = (self.kind(a), self.kind(b))
+            && self.ty_slice(left).len() == self.ty_slice(right).len()
+        {
+            let len = self.ty_slice(left).len();
+            let mut joined = Vec::with_capacity(len);
+            for index in 0..len {
+                let l = self.ty_slice(left)[index];
+                let r = self.ty_slice(right)[index];
+                joined.push(self.join(l, r));
+            }
+            self.tuple(&joined)
         } else if let (Some(left), Some(right)) = (self.listed(a), self.listed(b))
+            && self.tracked_array(a).is_none()
+            && self.tracked_array(b).is_none()
             && matches!(
                 (self.kind(a), self.kind(b)),
                 (TyKind::Tuple(_), _) | (_, TyKind::Tuple(_))
@@ -498,7 +569,7 @@ impl TypeTable {
 
     /// Rejection and catch summaries share storage. A record field can also widen to a
     /// dynamic value or a set of callable identities; mutable array elements keep that distinction.
-    fn same_shape(&self, a: Ty, b: Ty, widen_fields: bool) -> bool {
+    pub(super) fn same_shape(&self, a: Ty, b: Ty, widen_fields: bool) -> bool {
         if a == b
             || widen_fields
                 && (a == Ty::DYNAMIC
@@ -548,7 +619,22 @@ impl TypeTable {
                 });
             }
             (TyKind::Promise(l, _), TyKind::Promise(r, _)) => return self.same_shape(l, r, false),
-            (TyKind::Array(l), TyKind::Array(r)) => return l != r && self.same_shape(l, r, false),
+            (TyKind::Array(l), TyKind::Array(r)) => {
+                if self.tracked_array(a).is_some() || self.tracked_array(b).is_some() {
+                    let (l, r) = (self.widened(l), self.widened(r));
+                    return widen_fields && (l == r || self.same_shape(l, r, true));
+                }
+                return l != r && self.same_shape(l, r, false);
+            }
+            (TyKind::Tuple(l), TyKind::Tuple(r)) => {
+                return self.ty_slice(l).len() == self.ty_slice(r).len();
+            }
+            _ if widen_fields
+                && self.array_storage_loc(a).is_some()
+                && self.array_storage_loc(b).is_some() =>
+            {
+                return true;
+            }
             _ => {}
         }
         let (Some(left), Some(right)) = (self.closed_record(a), self.closed_record(b)) else {
@@ -788,7 +874,11 @@ impl TypeTable {
         if on_leaf(kind) {
             return true;
         }
-        if let TyKind::Cell { loc, kind: ck } = kind {
+        let cell = match kind {
+            TyKind::Cell { loc, kind: ck } => Some((loc, ck)),
+            _ => self.tracked_array(ty).map(|loc| (loc, CellKind::Array)),
+        };
+        if let Some((loc, ck)) = cell {
             let (loc, elem) = resolve(loc);
             if let Some(res) = on_cell(loc, ck, elem) {
                 return res;
@@ -1061,7 +1151,7 @@ impl TypeTable {
             {
                 *slot = actual;
             }
-            (TyKind::Array(element), TyKind::Cell { loc, kind }) if kind.is_array() => {
+            (TyKind::Array(element), _) if let Some(loc) = self.array_storage_loc(actual) => {
                 self.unify(element, read(loc), type_params, read, bindings);
             }
             (pattern, TyKind::Dynamic) => {

@@ -1404,3 +1404,27 @@ fn temporal_now_uses_the_offset_at_the_sampled_instant() -> Result<()> {
     assert_eq!(time.call(&mut store, (None,))?.0, "RangeError");
     Ok(())
 }
+
+#[test]
+fn writes_through_mixed_array_arguments_reach_the_original_allocation() -> Result<()> {
+    let mut guest = Instance::compile(
+        "package test:alias; world boundary { export direct: func() -> f64; export via-ctor: func() -> f64; }",
+        r#"
+        function set(items) { items[0] = 4; }
+        class Box { items; constructor(items) { this.items = items; } }
+        export function direct() {
+            const xs = [1, 'x'], empty = [];
+            set(xs.length ? xs : empty);
+            return xs[0];
+        }
+        export function viaCtor() {
+            const xs = [1, 'x'];
+            const box = new Box(xs);
+            new Box([]);
+            box.items[0] = 4;
+            return xs[0];
+        }"#,
+    )?;
+    guest.check("direct", (), &4.0f64)?;
+    guest.check("via-ctor", (), &4.0f64)
+}

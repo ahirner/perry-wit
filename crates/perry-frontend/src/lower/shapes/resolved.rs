@@ -189,7 +189,21 @@ impl Shapes<'_, Preparing<'_>> {
                 ctx,
                 TypeName::new(ctx, facts.bodies.classes[id].name.to_owned()),
             )?,
-            TyKind::Array(elem) => ArrayType::get(ctx, slot(self, elem, visiting)?.carrier).into(),
+            TyKind::Array(elem) => {
+                if let Some(loc) = self.types.source.tracked_array(ty) {
+                    if visiting.contains(&loc) {
+                        return Err(missing_type_annotation());
+                    }
+                    visiting.push(loc);
+                    let resolved = facts.locations[loc];
+                    let carrier =
+                        ArrayType::get(ctx, slot(self, resolved, visiting)?.carrier).into();
+                    visiting.pop();
+                    carrier
+                } else {
+                    ArrayType::get(ctx, slot(self, elem, visiting)?.carrier).into()
+                }
+            }
             TyKind::Promise(inner, _) => promise(self, inner, visiting)?,
             TyKind::Tuple(span) => {
                 let elements = self.types.source.ty_slice(span).to_vec();

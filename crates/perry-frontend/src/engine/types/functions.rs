@@ -126,6 +126,12 @@ impl TypeTable {
         self.func_members(&ty).next().is_some()
     }
 
+    /// Whether `ty` contains a function identity anywhere in its structure.
+    pub(crate) fn contains_func(&self, ty: Ty) -> bool {
+        matches!(self.kind(ty), TyKind::Func(_))
+            || self.any_child(ty, &mut |child| self.contains_func(child))
+    }
+
     /// Whether the annotation `ty` admits a function anywhere in it: it has no layout of its
     /// own, as the functions a binding holds decide that.
     pub(crate) fn annotates_function(&self, ty: Ty) -> bool {
@@ -238,8 +244,14 @@ impl TypeTable {
                     None => field.optional,
                 }
             }),
-            (TyKind::Array(wanted), TyKind::Array(element))
-            | (TyKind::Promise(wanted, _), TyKind::Promise(element, _)) => {
+            (TyKind::Array(wanted), TyKind::Array(element)) => {
+                let actual = self
+                    .tracked_array(actual)
+                    .and_then(|loc| context.and_then(|c| (c.storage)(loc)))
+                    .unwrap_or(element);
+                accepts(self, wanted, actual)
+            }
+            (TyKind::Promise(wanted, _), TyKind::Promise(element, _)) => {
                 accepts(self, wanted, element)
             }
             (TyKind::Array(wanted), TyKind::Cell { loc, kind }) if kind.is_array() => context

@@ -35,6 +35,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                             self.types.kind(local.declared),
                             TyKind::Array(Ty::DYNAMIC)
                         )
+                        || self.types.has_tracked_array(t)
                         || matches!(self.types.kind(t), TyKind::ClassInst(_))) =>
             {
                 Some(t)

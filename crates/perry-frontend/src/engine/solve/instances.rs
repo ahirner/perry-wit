@@ -161,9 +161,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 let inferred = self.facts[instance.return_loc];
                 let inferred = self.awaited_type(id, inferred);
+                let normalized = self.resolve_tracked_arrays(inferred);
                 let declared = self.types.export_type(self.ctx, declared);
-                let result = self.boundary_type(inferred, declared);
-                if result == inferred || self.types.is_open(inferred) {
+                let result = self.boundary_type(normalized, declared);
+                if result == normalized || self.types.is_open(normalized) {
                     return witness;
                 }
                 let params: Vec<_> = signature
@@ -186,6 +187,27 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .any(|witness| matches!(witness.target, Some(ExportRoot::Function(direct)) if direct == id));
         }
         exports
+    }
+
+    fn resolve_tracked_arrays(&mut self, ty: Ty) -> Ty {
+        self.resolve_tracked_arrays_inner(ty, &mut Vec::new())
+    }
+
+    fn resolve_tracked_arrays_inner(&mut self, ty: Ty, visiting: &mut Vec<LocId>) -> Ty {
+        if let Some(loc) = self.types.tracked_array(ty) {
+            let (root, elem) = self.facts.resolve(loc);
+            if visiting.contains(&root) {
+                return Ty::OPEN;
+            }
+            visiting.push(root);
+            let elem = self.resolve_tracked_arrays_inner(elem, visiting);
+            visiting.pop();
+            return self.types.array(elem);
+        }
+        let Ok(rebuilt) = self.try_map_children(ty, |solver, child| {
+            Ok::<_, std::convert::Infallible>(solver.resolve_tracked_arrays_inner(child, visiting))
+        });
+        rebuilt
     }
 
     /// An export's inferred result with each dynamic part replaced by that part of its WIT
@@ -214,6 +236,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.boundary_type(present, declared);
         }
         match (self.types.kind(inferred), self.types.kind(wit)) {
+            // A mutable slot can carry several scalar kinds. Check its active value at the
+            // boundary without narrowing internal callers or relaxing explicit annotations.
+            (_, TyKind::Number | TyKind::Boolean | TyKind::String)
+                if let TyKind::Union(members) = self.types.kind(present)
+                    && self.types.ty_slice(members).contains(&wit) =>
+            {
+                declared
+            }
             (TyKind::Array(item), TyKind::Named(name)) if name.get(self.ctx) == "Uint8Array" => {
                 let item = self.boundary_type(item, Ty::NUMBER);
                 self.types.array(item)
@@ -428,10 +458,17 @@ impl<'h, 'a> Solver<'h, 'a> {
             _ if self.types.view_properties(ty).is_some() => true,
             TyKind::ClassConstructor(_) | TyKind::Func(_) => true,
             TyKind::Promise(_, reason) if reason != Ty::BOXED_REASON => true,
-            TyKind::Array(actual)
-                if declared.is_some_and(|annotation| matches!(self.types.kind(annotation),
-                    TyKind::Array(expected) if actual != expected && self.types.accepts(actual, expected)
-                )) => true,
+            TyKind::Array(seed) => {
+                let actual = self
+                    .types
+                    .tracked_array(ty)
+                    .map_or(seed, |loc| self.facts[loc]);
+                declared.is_some_and(|annotation| {
+                    matches!(self.types.kind(annotation),
+                        TyKind::Array(expected) if actual != expected && self.types.accepts(actual, expected)
+                    )
+                })
+            }
             TyKind::Dynamic => declared.is_some_and(|ty| {
                 let structure = shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
                     .structure(ty)
@@ -442,9 +479,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 };
                 self.types.kind(element).nominal().is_some_and(|(name, _)| {
                     self.decls.unshadowed(name)
-                        && crate::source::CollectionKind::from_type_name(name.get(self.ctx)).is_some()
-                })
-                    || self.hierarchy_annotation(ty)
+                        && crate::source::CollectionKind::from_type_name(name.get(self.ctx))
+                            .is_some()
+                }) || self.hierarchy_annotation(ty)
             }),
             TyKind::Regex(_) => {
                 declared.is_none_or(|d| self.types.is_open(d) || self.regex_annotation(d))
@@ -476,7 +513,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Some(declared)
             }
             TyKind::Array(Ty::DYNAMIC) if element.is_some() || value == declared => Some(declared),
-            TyKind::Array(_) if element.is_some() && !self.arrays.contains(self.types, value) => {
+            TyKind::Array(_)
+                if element.is_some()
+                    && self.types.tracked_array(value).is_none()
+                    && !self.arrays.contains(self.types, value) =>
+            {
                 Some(self.resolve_cell_read(caller?, value))
             }
             _ => None,
@@ -618,7 +659,22 @@ impl<'h, 'a> Solver<'h, 'a> {
             && explicit_type_args.is_empty()
             && !view.params.is_empty()
         {
-            canonical_buf = self.declared_arguments(template)?;
+            canonical_buf = self
+                .declared_arguments(template)?
+                .into_iter()
+                .enumerate()
+                .map(|(i, decl)| {
+                    if let Some(&actual) = args.get(i)
+                        && let Some(loc) = self.types.tracked_array(actual)
+                        && let TyKind::Array(expected) = self.types.kind(decl)
+                        && self.facts[loc] == expected
+                    {
+                        actual
+                    } else {
+                        decl
+                    }
+                })
+                .collect();
             canonical_buf.as_slice()
         } else {
             args
@@ -856,7 +912,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                 } else if !self.types.is_open(declared) && !self.types.annotates_function(declared)
                 {
-                    declared
+                    self.preserve_returned_array_cells(declared, incoming)
                 } else {
                     incoming
                 }

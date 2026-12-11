@@ -1025,11 +1025,13 @@ impl<'h, 'a> Solver<'h, 'a> {
             };
             let mut element = Ty::BOTTOM;
             for ty in self.types.alternatives(actual).to_vec() {
-                let item = match self.types.kind(ty) {
-                    TyKind::Dynamic => Ty::DYNAMIC,
-                    TyKind::Array(item) => item,
-                    TyKind::Cell { loc, kind } if kind.is_array() => self.read_loc(loc, reader),
-                    _ => continue,
+                let item = match self.types.array_storage_loc(ty) {
+                    Some(loc) => self.read_loc(loc, reader),
+                    None => match self.types.kind(ty) {
+                        TyKind::Dynamic => Ty::DYNAMIC,
+                        TyKind::Array(item) => item,
+                        _ => continue,
+                    },
                 };
                 if let Some(layout) = self.shared_array_element(declared, item) {
                     element = self.types.join(element, layout);
