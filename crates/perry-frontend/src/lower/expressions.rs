@@ -193,6 +193,22 @@ impl<'s> FunctionBuilder<'s, '_> {
                 Some(value) => value,
                 None => return Ok(None),
             },
+            Expr::AsyncStepDone { value, .. } => self.dynamic_operand(ctx, value)?,
+            Expr::AsyncStepChain { value, .. } => {
+                let value = self.dynamic_operand(ctx, value)?;
+                let action = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
+                self.json_put(ctx, action, "await", value);
+                action
+            }
+            Expr::LinkGeneratorPrototype {
+                obj,
+                is_async: true,
+                ..
+            } => {
+                let step = self.dynamic_operand(ctx, obj)?;
+                self.runtime_call(ctx, crate::engine::solve::Runtime::AsyncGenerator, &[step])?
+                    .ok_or_else(|| internal!("missing async generator driver"))?
+            }
             Expr::LinkGeneratorPrototype {
                 obj,
                 fixed_state: true,
@@ -239,6 +255,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 this_arg,
                 args,
             } => self.reflect_apply(ctx, func, this_arg, args)?,
+            Expr::GetAsyncIterator(input) => {
+                let source = self.dynamic_operand(ctx, input)?;
+                self.runtime_call(ctx, crate::engine::solve::Runtime::AsyncIterator, &[source])?
+                    .ok_or_else(|| internal!("missing async iterator acquisition"))?
+            }
             Expr::GetIterator(input) => {
                 let object = self.dynamic_operand(ctx, input)?;
                 let key = self.well_known_symbol(ctx, "iterator")?;

@@ -26,6 +26,8 @@ runtime_functions! {
     /// `toPrimitive(value, hint)`, ToPrimitive with hint `"default"`, `"number"` or `"string"`.
     ToPrimitive = "toPrimitive",
     AssimilateThenable = "assimilateThenable",
+    AsyncGenerator = "asyncGenerator",
+    AsyncIterator = "asyncIteratorOf",
     /// `join(array, separator)`, Array.prototype.join.
     Join = "join",
     /// `defineProperty(target, key, attributes)`.
@@ -195,8 +197,10 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn iterator_protocol(&mut self, caller: InstanceId, source: Ty) -> Result<()> {
-        let generator =
-            builtins::generator_element(self.ctx, self.decls, self.types, source).is_some();
+        let generator = matches!(
+            builtins::generator(self.ctx, self.decls, self.types, source),
+            Some((builtins::GeneratorKind::Sync, _))
+        );
         if self.runs_natively(caller) || !generator && !matches!(source, Ty::DYNAMIC | Ty::OPEN) {
             return Ok(());
         }

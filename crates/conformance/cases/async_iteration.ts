@@ -23,3 +23,40 @@ function* values() {
 try {
   for await (const value of values()) console.log("sync value", value);
 } catch (error) { console.log("sync rejection", error); }
+
+let wake = (_value: number) => {};
+const gate = new Promise<number>(resolve => { wake = resolve; });
+async function* sequence() {
+  try {
+    yield await gate;
+    yield* [2];
+    yield 3;
+  } finally { yield 4; }
+}
+class Sequence {
+  readonly start: number;
+  constructor(start: number) { this.start = start; }
+  async *[Symbol.asyncIterator]() { yield this.start; yield* sequence(); }
+}
+const iterator = new Sequence(0)[Symbol.asyncIterator]();
+console.log("class start", (await iterator.next()).value);
+const first = iterator.next();
+const second = iterator.next();
+wake(1);
+console.log("queued", (await second).value, (await first).value);
+console.log("delegated", (await iterator.next()).value, (await iterator.next()).value, (await iterator.next()).done);
+
+const closing = sequence();
+await closing.next();
+console.log("closing", (await closing.return(undefined)).value, (await closing.next()).done);
+
+async function* echo(): AsyncGenerator<number, number, number> {
+  try { const sent = yield 1; yield sent; }
+  catch (reason) { yield (reason as number) + 1; }
+  throw new Error("generator failed");
+}
+const messages = echo();
+await messages.next();
+console.log("sent", (await messages.next(7)).value, (await messages.throw(8)).value);
+try { await messages.next(); } catch (reason) { console.log((reason as Error).message); }
+console.log("completed", (await messages.next()).done, (await messages.return(10)).value);

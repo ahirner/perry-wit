@@ -269,7 +269,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         match self.types.kind(ty) {
             TyKind::Dynamic | TyKind::Symbol | TyKind::ClassConstructor(_) => true,
             TyKind::Generic { .. }
-                if builtins::generator_element(self.ctx, self.decls, self.types, ty).is_some() =>
+                if builtins::generator(self.ctx, self.decls, self.types, ty).is_some() =>
             {
                 true
             }

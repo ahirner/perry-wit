@@ -569,6 +569,52 @@ impl<'h> ModuleIndex<'h> {
             self.views[owner].argc = counted;
         }
         if let Expr::LinkGeneratorPrototype {
+            is_async: true,
+            obj,
+            ..
+        } = expr
+            && let Expr::Closure { func_id, body, .. } = obj.as_ref()
+            && let Some(step) = self.template_of_func(*func_id)
+        {
+            // Delegated return and throw can await inside the resume body itself.
+            self.views[step].is_async = true;
+            // Perry emits a bare global reject in the resume guard and its enclosing catch.
+            // Only those two synthetic returns denote the intrinsic Promise.reject.
+            for stmt in body {
+                let branch = match stmt {
+                    Stmt::If { then_branch, .. } => then_branch,
+                    Stmt::Try {
+                        catch: Some(catch), ..
+                    } => &catch.body,
+                    _ => continue,
+                };
+                if let Some(Stmt::Return(
+                    Some(
+                        call @ Expr::Call {
+                            callee,
+                            byte_end: 0,
+                            ..
+                        },
+                    ),
+                    _,
+                )) = branch.last()
+                    && matches!(
+                        hir_compat::member(callee),
+                        Some((
+                            Expr::GlobalGet(0),
+                            hir_compat::MemberKey::Named("reject", _)
+                        ))
+                    )
+                    && let Some(site) = self.expressions.index(call)
+                {
+                    self.expressions.declare(
+                        site,
+                        SiteResolution::Static(crate::source::StaticMethod::Reject),
+                    );
+                }
+            }
+        }
+        if let Expr::LinkGeneratorPrototype {
             obj,
             fixed_state: true,
             ..

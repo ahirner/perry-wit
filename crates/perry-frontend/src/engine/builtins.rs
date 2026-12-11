@@ -32,17 +32,38 @@ pub(super) fn typed_array(
     Kind::builtin(name.get(ctx))?.typed_array()
 }
 
-pub(crate) fn generator_element(
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum GeneratorKind {
+    Sync,
+    Async,
+}
+
+impl GeneratorKind {
+    pub(crate) fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "Generator" => Some(Self::Sync),
+            "AsyncGenerator" => Some(Self::Async),
+            _ => None,
+        }
+    }
+}
+
+pub(crate) fn generator(
     ctx: &Context,
     decls: &Declarations<'_>,
     types: &TypeTable,
     ty: Ty,
-) -> Option<Ty> {
+) -> Option<(GeneratorKind, Ty)> {
     let TyKind::Generic { base, args } = types.kind(ty) else {
         return None;
     };
-    (base.get(ctx) == "Generator" && decls.unshadowed(base))
-        .then(|| types.ty_slice(args).first().copied().unwrap_or(Ty::DYNAMIC))
+    let kind = GeneratorKind::from_name(base.get(ctx))?;
+    decls.unshadowed(base).then(|| {
+        (
+            kind,
+            types.ty_slice(args).first().copied().unwrap_or(Ty::DYNAMIC),
+        )
+    })
 }
 
 fn sequence_element(
@@ -88,7 +109,7 @@ pub(crate) fn iterated_element(
         TyKind::Generic { base, args } => {
             let name = base.get(ctx);
             let arguments = types.ty_slice(args);
-            if let Some(yielded) = generator_element(ctx, decls, types, ty) {
+            if let Some((GeneratorKind::Sync, yielded)) = generator(ctx, decls, types, ty) {
                 return Some(yielded);
             }
             if let Some(method) = IteratorMethod::from_array_name(name)
@@ -615,7 +636,7 @@ pub(crate) fn index_type(
                 types.union(&items)
             })
         }
-        TyKind::Generic { .. } if generator_element(ctx, decls, types, stripped).is_none() => {
+        TyKind::Generic { .. } if generator(ctx, decls, types, stripped).is_none() => {
             iterated_element(ctx, decls, types, stripped)
                 .or_else(|| dict_value_ty(ctx, decls, types, stripped))
         }

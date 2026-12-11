@@ -196,11 +196,8 @@ export function openAsyncIterator<S>(source: S) {
   if (representedAs<ReadableStream<Uint8Array>>(source) || representedAs<ReadableStream>(source)) {
     return readable_get_reader(source);
   }
-  const method = source[Symbol.asyncIterator];
-  const sync = method === null || method === undefined;
-  const state = sync ? openIterator(source, false) : openWithMethod(source, method);
-  state.sync = sync;
-  return state;
+  const iterator = asyncIteratorOf(source);
+  return { i: iterator, n: iterator.next };
 }
 
 export function nextAsyncIterator<S>(state: S) {
@@ -209,9 +206,7 @@ export function nextAsyncIterator<S>(state: S) {
 }
 
 async function nextProtocolResult(state: any) {
-  const result = Reflect.apply(state.n, state.i, []);
-  if (!state.sync) return iteratorResult(await assimilateThenable(result));
-  return await fromSyncResult(state, result, true);
+  return iteratorResult(await assimilateThenable(Reflect.apply(state.n, state.i, [])));
 }
 
 async function fromSyncResult(state: any, result: any, closeOnRejection: boolean) {
@@ -244,15 +239,85 @@ async function closeProtocolIterator(state: any, abrupt: boolean) {
   try {
     const close = state.i.return;
     if (close === null || close === undefined) return;
-    const result = Reflect.apply(close, state.i, []);
-    if (state.sync) {
-      await fromSyncResult(state, result, false);
-    } else {
-      iteratorResult(await assimilateThenable(result));
-    }
+    iteratorResult(await assimilateThenable(Reflect.apply(close, state.i, [])));
   } catch (error) {
     if (!abrupt) throw error;
   }
+}
+
+function forwardIteratorMethod(method: any, receiver: any, value: any, supplied: boolean) {
+  return supplied ? Reflect.apply(method, receiver, [value]) : Reflect.apply(method, receiver, []);
+}
+
+/** GetIterator with the async hint, shared by for-await and yield delegation. */
+export function asyncIteratorOf(source: any): any {
+  const method = source[Symbol.asyncIterator];
+  if (method !== undefined && method !== null) {
+    return iteratorResult(Reflect.apply(method, source, []));
+  }
+  const state = openIterator(source, false);
+  return {
+    [Symbol.asyncIterator]() { return this; },
+    async next(value: any) {
+      return await fromSyncResult(state, forwardIteratorMethod(state.n, state.i, value, arguments.length !== 0), true);
+    },
+    async return(value: any) {
+      const close = state.i.return;
+      if (close === undefined || close === null) return { done: true, value };
+      return await fromSyncResult(state, forwardIteratorMethod(close, state.i, value, arguments.length !== 0), false);
+    },
+    async throw(value: any) {
+      const raise = state.i.throw;
+      if (raise === undefined || raise === null) {
+        closeIterator(state, false);
+        throw new TypeError("The iterator does not provide a throw method");
+      }
+      return await fromSyncResult(state, forwardIteratorMethod(raise, state.i, value, arguments.length !== 0), true);
+    },
+  };
+}
+
+/** Drive Perry's step closure with a next value (0), thrown reason (1), or return value (2). */
+export function asyncGenerator(step: any): any {
+  let tail = Promise.resolve(0);
+  let phase = 0; // 0 before the first next, 1 suspended, 2 completed.
+  async function request(op: number, value: any) {
+    const previous = tail;
+    let unlock = (_value: number) => {};
+    tail = new Promise<number>(resolve => { unlock = resolve; });
+    try {
+      await previous;
+      if (op === 2) {
+        try { value = await assimilateThenable(value); }
+        catch (error) { op = 1; value = error; }
+      }
+      if (phase === 2 || (phase === 0 && op !== 0)) {
+        phase = 2;
+        if (op === 1) throw value;
+        return { done: true, value: op === 2 ? value : undefined };
+      }
+      if (phase === 0) value = undefined;
+      phase = 1;
+      for (;;) {
+        const action = await assimilateThenable(step(value, op));
+        if (Object.hasOwn(action, "done")) {
+          if (action.done) phase = 2;
+          return action;
+        }
+        try { value = await assimilateThenable(action.await); op = 0; }
+        catch (error) { value = error; op = 1; }
+      }
+    } catch (error) {
+      phase = 2;
+      throw error;
+    } finally { unlock(0); }
+  }
+  return {
+    [Symbol.asyncIterator]() { return this; },
+    next(value: any) { return request(0, value); },
+    throw(value: any) { return request(1, value); },
+    return(value: any) { return request(2, value); },
+  };
 }
 
 /** The iterator state of the array-like `source`, which reads its length. */
