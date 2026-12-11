@@ -147,7 +147,7 @@ impl Shapes<'_, Preparing<'_>> {
                             "cancelled".into(),
                             IntegerType::get(ctx, 1, Signedness::Signless).into(),
                         ),
-                        ("ctrl".into(), perry_mir::AbortType::get(ctx).into()),
+                        ("signal".into(), perry_mir::AbortSignalType::get(ctx).into()),
                     ];
                     let timer = self
                         .records

@@ -198,8 +198,16 @@ impl<'s> FunctionBuilder<'s, '_> {
                 fixed_state: true,
                 ..
             } => {
-                let resume = self.dynamic_operand(ctx, obj)?;
-                self.generator_object(ctx, resume)?
+                use crate::engine::builtins::GeneratorKind;
+                let step = self.dynamic_operand(ctx, obj)?;
+                match self.runtime_call(
+                    ctx,
+                    crate::engine::solve::Runtime::AsyncGenerator,
+                    &[step],
+                )? {
+                    Some(resume) => self.generator_object(ctx, resume, GeneratorKind::Async)?,
+                    None => self.generator_object(ctx, step, GeneratorKind::Sync)?,
+                }
             }
             Expr::ObjectFreeze(value)
             | Expr::ObjectSeal(value)
@@ -524,7 +532,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     codes::TYPE_MISMATCH,
                     "new AbortController takes no arguments"
                 );
-                self.intrinsic(ctx, Intrinsic::AbortNew, vec![])
+                self.intrinsic(ctx, Intrinsic::AbortControllerNew, vec![])
             }
             Expr::New {
                 class_name, args, ..

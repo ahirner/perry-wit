@@ -965,6 +965,21 @@ pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
                 }
             }
             descriptor::STRING => node(bits as u32),
+            descriptor::JSON_READ_RESULT => {
+                let read = &mut *node(bits as u32).cast::<perry_rt_sys::ReadResult>();
+                if read.boxed.is_null() {
+                    let value = if read.value.is_null() {
+                        null_mut()
+                    } else {
+                        native_view(address(read.value), word(desc, 4))
+                    };
+                    read.boxed = object::literal([
+                        (keys::DONE.node(), object::boolean(read.done != 0)),
+                        (keys::VALUE.node(), value),
+                    ]);
+                }
+                read.boxed
+            }
             descriptor::RECORD
             | descriptor::JSON_TUPLE
             | descriptor::ARRAY
@@ -973,11 +988,8 @@ pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
             | descriptor::JSON_MAP..=descriptor::JSON_COLLECTION_ENTRIES
             | descriptor::JSON_WEAK_COLLECTION
             | descriptor::JSON_INT32_ARRAY
-            | descriptor::JSON_DATE => {
-                let value = scalar_node(VIEW, bits as u32);
-                set_word(value, 12, address(desc));
-                value
-            }
+            | descriptor::JSON_PROMISE
+            | descriptor::JSON_DATE => native_view(bits as u32, address(desc)),
             descriptor::JSON_VALUE => node(bits as u32),
             descriptor::JSON_BIGINT => scalar_node(BIGINT, bits as u32),
             descriptor::JSON_VALUE_UNION => {

@@ -330,6 +330,29 @@ impl<'s> FunctionBuilder<'s, '_> {
             (ClassValue(id, member), _) if let Some((_, op)) = hir_compat::class_op(expr) => {
                 use hir_compat::ClassOp::*;
                 let source = &self.shapes.specialization.bodies.classes[id];
+                let own = crate::source::ClassId(source.declaration.id);
+                if let (Some(arm), Member(key, _, is_static, kind)) = (member, op) {
+                    let key = self.dynamic_operand(ctx, key)?;
+                    let key = self.property_key(ctx, key)?;
+                    let member = crate::lower::classes::ComputedMember {
+                        key,
+                        is_static,
+                        kind,
+                        arm,
+                    };
+                    if source.per_evaluation {
+                        self.frame
+                            .class_members
+                            .entry(own)
+                            .or_default()
+                            .push(member);
+                    } else {
+                        let class = self.class_object(ctx, source)?;
+                        let env = self.shared_class_environment(ctx, own.0)?;
+                        self.computed_member(ctx, class, env, member)?;
+                    }
+                    return Ok(None);
+                }
                 let class = if let Fresh {
                     parent,
                     captures,
@@ -349,7 +372,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.write_class_captures(ctx, env, captures)?;
                     // The definition reads the variables of the defining function from this
                     // evaluation's class environment.
-                    let own = crate::source::ClassId(source.declaration.id);
                     let outer = self.frame.class_environment.replace((own, env));
                     // The steps compute the keys of computed fields, which this evaluation's
                     // class environment keeps.
@@ -362,6 +384,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                         }
                     }
                     let class = self.new_class(ctx, source, env, parent)?;
+                    if let Some(members) = self.frame.class_members.remove(&own) {
+                        for member in members {
+                            self.computed_member(ctx, class, env, member)?;
+                        }
+                    }
                     self.initialize_statics(ctx, source, class, env, statics)?;
                     self.frame.class_environment = outer;
                     class
@@ -373,19 +400,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                     self.inherit(ctx, class, heritage)?;
                     return Ok(None);
                 }
-                let home = if matches!(op, Home(false) | Member(_, _, false, _)) {
+                if let Home(false) = op {
                     self.json_get(ctx, class, "prototype")
                 } else {
                     class
-                };
-                if let (Some(arm), Member(key, _, _, kind)) = (member, op) {
-                    let key = self.dynamic_operand(ctx, key)?;
-                    let key = self.property_key(ctx, key)?;
-                    let env = self.shared_class_environment(ctx, source.declaration.id)?;
-                    self.class_member(ctx, home, key, env, (kind, arm), true)?;
-                    return Ok(None);
                 }
-                home
             }
             (Environment(value), _) => self.closure_value(ctx, value, expected)?,
             (Boxed { arm, identity, env }, _) => {

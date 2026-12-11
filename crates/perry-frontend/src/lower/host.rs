@@ -49,7 +49,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     "signal",
                 )
                 .ok_or_else(|| unsupported!("setTimeout options must be a literal {{ signal }}"))?;
-                Some(self.typed_operand(ctx, signal, Kind::Abort, "an AbortSignal")?)
+                Some(self.typed_operand(ctx, signal, Kind::AbortSignal, "an AbortSignal")?)
             }
         };
         Ok(self.emit_value(TimerOp::new(ctx, delay, value, signal), ctx))

@@ -443,7 +443,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let (class, binding) = hir_compat::instance_class(ty, ty_expr.as_deref());
                 self.eval_instance_of(s, expr, value, class, binding)
             }
-            Expr::LinkGeneratorPrototype { obj, .. } => {
+            Expr::LinkGeneratorPrototype {
+                obj,
+                fixed_state: true,
+                ..
+            } => {
                 if let Expr::Closure { captures, .. } = obj.as_ref() {
                     for &id in captures {
                         if let Some(local) = self.index.local_idx(id) {
@@ -457,7 +461,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                     }
                 }
-                self.read_home(s.inst, Home::GeneratorPrototype);
+                if self.index.view(self.instances[s.inst].template).generator
+                    == Some(builtins::GeneratorKind::Async)
+                {
+                    self.read_home(s.inst, Home::AsyncGeneratorPrototype);
+                    self.read_home(s.inst, Home::AsyncIteratorPrototype);
+                    self.demand_runtime(s.inst, Runtime::AsyncGenerator)?;
+                } else {
+                    self.read_home(s.inst, Home::GeneratorPrototype);
+                }
                 self.eval_coerced(s, obj, Ty::DYNAMIC)?;
                 Ok(Ty::DYNAMIC)
             }

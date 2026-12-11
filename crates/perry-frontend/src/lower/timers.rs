@@ -22,11 +22,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             Arguments::Plain(args),
             None,
         )?;
-        let controller = self.intrinsic(ctx, Intrinsic::AbortNew, vec![]);
+        let signal = self.intrinsic(ctx, Intrinsic::AbortNew, vec![]);
         let cancelled = self.boolean(ctx, false);
         let record = perry_mir::typed::<RecordType>(ctx, handle.binding.carrier)
             .ok_or_else(|| internal!("expected timer record"))?;
-        let timer = self.emit_value(AllocOp::new(ctx, record, vec![cancelled, controller]), ctx);
+        let timer = self.emit_value(AllocOp::new(ctx, record, vec![cancelled, signal]), ctx);
         operands.insert(0, timer);
         self.emit_signature_call(ctx, signature, operands, None)?;
         Ok(timer)
@@ -51,9 +51,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             FieldSetOp::new(ctx, timer, "cancelled".into(), cancelled),
             ctx,
         );
-        let field = FieldGetOp::new(ctx, timer, "ctrl".into()).to_diag(ctx)?;
-        let controller = self.emit_value(field, ctx);
-        self.intrinsic_void(ctx, Intrinsic::AbortAbort, vec![controller]);
+        let signal = self.record_field(ctx, timer, "signal")?;
+        self.intrinsic_void(ctx, Intrinsic::AbortAbort, vec![signal]);
         self.jump(ctx, done);
         self.switch_to(done);
         Ok(())
@@ -91,7 +90,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let handler = self.catch_handler(ctx);
         self.with_handler(ctx, Some(handler), None, |b, ctx| {
-            let signal = b.record_field(ctx, timer, "ctrl")?;
+            let signal = b.record_field(ctx, timer, "signal")?;
             let undef = b.emit_value(UndefinedOp::new(ctx, FP64Type::get(ctx).into()), ctx);
             let pending = b.emit_value(TimerOp::new(ctx, delay, undef, Some(signal)), ctx);
             let op = AwaitOp::new(ctx, pending).to_diag(ctx)?;

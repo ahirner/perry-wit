@@ -19,9 +19,34 @@ export function isObject<T>(value: T) {
 }
 
 declare function promise_yield(): Promise<void>;
+declare function json_promise_origin(value: unknown): Promise<void> | undefined;
+declare function json_promise_value(value: unknown): unknown;
+
+function promiseReceiver(receiver: any) {
+  if (json_promise_origin(receiver) === undefined) throw new TypeError("Incompatible Promise receiver");
+  return assimilateThenable(receiver);
+}
+
+export function promiseThen(this: any, fulfilled: any, rejected: any) {
+  return promiseReceiver(this).then(fulfilled, rejected);
+}
+
+export function promiseCatch(this: any, rejected: any) {
+  return promiseReceiver(this).catch(rejected);
+}
+
+export function promiseFinally(this: any, cleanup: any) {
+  return promiseReceiver(this).finally(cleanup);
+}
 
 export async function assimilateThenable(value: any): Promise<unknown> {
   while (isObject(value)) {
+    const native = json_promise_origin(value);
+    if (native !== undefined) {
+      await native;
+      value = json_promise_value(value);
+      continue;
+    }
     const receiver = value;
     const then = receiver.then;
     if (typeof then !== "function") break;
@@ -184,6 +209,127 @@ export function openIterator(source: unknown, arrayLike: boolean): any {
   throw new TypeError("value is not iterable");
 }
 
+export function openAsyncIterator<S>(source: S) {
+  if (source === null || source === undefined) throw new TypeError("value is not iterable");
+  if (representedAs<ReadableStream<Uint8Array>>(source) || representedAs<ReadableStream>(source)) {
+    return readable_get_reader(source);
+  }
+  return protocolIterator(source);
+}
+
+export function nextAsyncIterator<S>(state: S) {
+  if (representedAs<ReadableStreamDefaultReader>(state)) return reader_read(state);
+  return protocolStep(state, 0, undefined, false);
+}
+
+async function fromSyncResult(state: any, result: any, closeOnRejection: boolean) {
+  const step = iteratorResult(result);
+  const done = !!step.done;
+  const value = step.value;
+  try {
+    return { done, value: await assimilateThenable(value) };
+  } catch (error) {
+    if (!done && closeOnRejection) closeIterator(state, true);
+    throw error;
+  }
+}
+
+function iteratorResult(step: any) {
+  if (!isObject(step)) throw new TypeError("Iterator result " + text(step, []) + " is not an object");
+  return step;
+}
+
+export function releaseAsyncIterator<S>(state: S) {
+  if (representedAs<ReadableStreamDefaultReader>(state)) reader_release_lock(state);
+}
+
+export function closeAsyncIterator<S>(state: S, abrupt: boolean) {
+  if (representedAs<ReadableStreamDefaultReader>(state)) return reader_cancel(state);
+  return closeProtocolIterator(state, abrupt);
+}
+
+async function closeProtocolIterator(state: any, abrupt: boolean) {
+  try {
+    await protocolStep(state, 1, undefined, false);
+  } catch (error) {
+    if (!abrupt) throw error;
+  }
+}
+
+/** GetIterator with the async hint. Snapshot next, but look up return and throw on demand. */
+export function protocolIterator(source: any) {
+  const method = source[Symbol.asyncIterator];
+  const sync = method === undefined || method === null;
+  const state = sync ? openIterator(source, false) : openWithMethod(source, method);
+  state.sync = sync;
+  return state;
+}
+
+/** A loop calls next and return with no arguments. Delegation forwards even undefined. */
+async function protocolStep(state: any, op: number, value: any, supplied: boolean) {
+  const method = op === 0 ? state.n : op === 1 ? state.i.return : state.i.throw;
+  if (method === undefined || method === null) {
+    if (op === 1) return { done: true, value };
+    if (op === 2) {
+      if (state.sync) closeIterator(state, false);
+      else await closeProtocolIterator(state, false);
+    }
+    throw new TypeError("Missing iterator method");
+  }
+  const result = supplied ? Reflect.apply(method, state.i, [value]) : Reflect.apply(method, state.i, []);
+  if (state.sync) return await fromSyncResult(state, result, op !== 1);
+  return iteratorResult(await assimilateThenable(result));
+}
+
+export function generatorSuspension(kind: string, value: any): any {
+  return { kind, value };
+}
+
+/** The fixed-state frame accepts next (0), return (1) and throw (2). Only that
+ * frame decides which catch or finally runs when a suspension completes. */
+export function asyncGenerator(step: any): any {
+  let tail = Promise.resolve(0);
+  let delegate: any;
+  async function request(op: number, value: any) {
+    const previous = tail;
+    let unlock = (_value: number) => {};
+    tail = new Promise<number>(resolve => { unlock = resolve; });
+    try {
+      await previous;
+      if (op === 1) {
+        try { value = await assimilateThenable(value); }
+        catch (error) { op = 2; value = error; }
+      }
+      for (;;) {
+        if (delegate !== undefined) {
+          try {
+            const result = await protocolStep(delegate, op, value, true);
+            if (!result.done) return { done: false, value: result.value };
+            value = result.value;
+            if (op === 2) op = 0;
+          } catch (error) { op = 2; value = error; }
+          delegate = undefined;
+        }
+        const result = step(op, value);
+        if (result.done) return { done: true, value: await assimilateThenable(result.value) };
+        const action = result.value;
+        try {
+          op = 0;
+          if (action.kind === "delegate") {
+            delegate = protocolIterator(action.value);
+            value = undefined;
+          } else {
+            value = await assimilateThenable(action.value);
+            if (action.kind === "yield") return { done: false, value };
+            if (action.kind === "return") op = 1;
+          }
+        } catch (error) { op = 2; value = error; }
+      }
+    } finally { unlock(0); }
+  }
+  return request;
+}
+
 /** The iterator state of the array-like `source`, which reads its length. */
 function arrayLikeState(source: unknown): any {
   const state: unknown = Object.create(null);
@@ -198,10 +344,7 @@ function arrayLikeState(source: unknown): any {
  */
 export function stepIterator(state: unknown, position: number): number {
   if (state.l < 0) {
-    const step: any = Reflect.apply(state.n, state.i, []);
-    if (!isObject(step)) {
-      throw new TypeError("Iterator result " + text(step, []) + " is not an object");
-    }
+    const step = iteratorResult(Reflect.apply(state.n, state.i, []));
     if (step.done) {
       return Infinity;
     }
@@ -233,10 +376,7 @@ export function closeIterator(state: unknown, abrupt: boolean): number {
     } else {
       const close: any = state.i.return;
       if (close !== undefined && close !== null) {
-        const result: any = Reflect.apply(close, state.i, []);
-        if (!isObject(result)) {
-          throw new TypeError("Iterator result " + text(result, []) + " is not an object");
-        }
+        iteratorResult(Reflect.apply(close, state.i, []));
       }
     }
   }

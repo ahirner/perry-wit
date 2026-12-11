@@ -117,6 +117,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.evaluate_body(inst_id)?;
         let reason = std::mem::replace(&mut self.raised, Ty::BOTTOM);
         self.write_reason(self.instances[inst_id].throw_loc, reason);
+        if self.instances[inst_id].invocation.boxed() {
+            self.make_dynamic(self.facts[self.instances[inst_id].return_loc]);
+        }
         if self.instances[inst_id].is_witness
             || self.instances[inst_id].invocation.boxed()
             || self.instances[inst_id].template == TemplateId::INIT

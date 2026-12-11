@@ -859,6 +859,12 @@ pub(crate) fn std_json_from_number(value: f64) -> *mut u8 {
     numeric_node(Number::Float(value))
 }
 
+fn native_view(origin: u32, schema: u32) -> Json {
+    let value = scalar_node(VIEW, origin);
+    unsafe { set_word(value, 12, schema) };
+    value
+}
+
 /// A scalar or reference node with a single-word payload; booleans are shared.
 #[unsafe(export_name = "std_json_from_scalar")]
 pub(crate) extern "C" fn scalar_node(kind: u32, payload: u32) -> Json {

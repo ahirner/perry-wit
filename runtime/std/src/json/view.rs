@@ -353,6 +353,27 @@ pub(super) fn to_length(value: Json) -> u64 {
     to_length_with(value, true)
 }
 
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_promise_origin(value: Json) -> *mut u8 {
+    native_schema(value, &[d::JSON_PROMISE]).map_or(null_mut(), |_| unsafe { pointer(value, 8) })
+}
+
+/// Called after awaiting the native promise obtained from this view.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn std_json_promise_value(value: Json) -> Json {
+    unsafe {
+        let payload = pointer(pointer(value, 12), 4);
+        let slot = pointer(value, 8).add(perry_rt_sys::layout::promise::VALUE as usize);
+        let kind = word(node(address(payload) & d::SCHEMA_MASK as u32), 0);
+        let slot = if kind == d::JSON_NUMERIC {
+            pointer(slot, 0)
+        } else {
+            slot
+        };
+        read_slot(slot, 0, payload)
+    }
+}
+
 /// The time value of a Date, which its built-in `valueOf` returns.
 pub(super) fn date_time(value: Json) -> Option<f64> {
     native_schema(value, &[d::JSON_DATE]).map(|_| unsafe { pointer(value, 8).cast::<f64>().read() })
@@ -603,11 +624,7 @@ fn boxed_view(value: Json, make: impl FnOnce(crate::bytes::Elements) -> *mut u8)
     if origin.is_null() {
         return null_mut();
     }
-    let result = scalar_node(VIEW, address(origin));
-    unsafe {
-        set_word(result, 12, word(value, 12));
-    }
-    result
+    native_view(address(origin), unsafe { word(value, 12) })
 }
 
 #[unsafe(no_mangle)]

@@ -386,6 +386,10 @@ pub(crate) static ENTRIES: &[CatalogEntry] = &[
         "Standard output and error stream routing via console",
     ),
     cli(
+        "ecma.iteration.async",
+        "Async iterator selection, settlement and closing",
+    ),
+    cli(
         "ecma.promise.all",
         "Concurrent Promise.all settlement ordering",
     ),

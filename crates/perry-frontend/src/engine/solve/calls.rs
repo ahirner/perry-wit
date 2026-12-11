@@ -533,8 +533,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Literal(op, _) => {
                         use hir_compat::LiteralOp::*;
                         self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
-                        if op == Key && arg_tys.first().is_some_and(|&ty| self.may_be_object(ty)) {
-                            self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
+                        if let (Key, [ty]) = (op, arg_tys.as_slice()) {
+                            self.convert_to_primitive(s.inst, *ty)?;
+                            // ToPropertyKey preserves a symbol, including a well-known class key.
+                            return Ok(if *ty == Ty::SYMBOL {
+                                Ty::SYMBOL
+                            } else {
+                                Ty::DYNAMIC
+                            });
                         }
                         if matches!(op, Data | Accessor | Prototype) {
                             for &ty in arg_tys.iter().skip(1) {
@@ -555,7 +561,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 SiteResolution::DynamicMember(Some(target)),
                             );
                         }
-                        return Ok(if op == Key { Ty::DYNAMIC } else { Ty::VOID });
+                        return Ok(Ty::VOID);
                     }
                     Uninitialized(_) => return Ok(Ty::NEVER),
                     Unresolved(_) | CollectionEpoch | CollectionCursor { .. } | ExitCode(_) => {}

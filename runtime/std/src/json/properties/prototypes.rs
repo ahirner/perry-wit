@@ -20,6 +20,8 @@ fn brand(value: Json) -> &'static [u8] {
                 descriptor::JSON_BUFFER => b"ArrayBuffer",
                 descriptor::JSON_DATA_VIEW => b"DataView",
                 descriptor::JSON_DATE => b"Date",
+                descriptor::JSON_OPAQUE => crate::runtime::bytes(pointer(pointer(value, 12), 4)),
+                descriptor::JSON_PROMISE => b"Promise",
                 descriptor::JSON_WEAK_COLLECTION => {
                     let collection = &*pointer(value, 8).cast::<crate::weak::Collection>();
                     if collection.is_set {
@@ -128,34 +130,20 @@ pub(in crate::json) fn object_to_string(value: Json, check_proto: bool) -> *mut 
     } else if tag(value) == NULL {
         b"Null".as_slice()
     } else {
-        // An array's class is `Array`, `Array.prototype` included.
-        let name = match view::array_length(value) {
-            Some(_) => b"Array".as_slice(),
-            None => brand(value),
-        };
-        // ES6+ views/collections derive their `Object.prototype.toString` tag solely from
-        // `Symbol.toStringTag` on their prototype chain; once those tags are installed, falling
-        // through here means the tag was deleted, shadowed by a non-string, or detached.
-        let es6_tag_only = has_tag_registry
-            && unsafe {
-                word(value, 0) == ITERATOR
-                    || word(value, 0) == VIEW
-                        && matches!(
-                            word(pointer(value, 12), 0),
-                            descriptor::JSON_BYTES
-                                | descriptor::JSON_INT32_ARRAY
-                                | descriptor::JSON_BUFFER
-                                | descriptor::JSON_DATA_VIEW
-                                | descriptor::JSON_MAP
-                                | descriptor::JSON_SET
-                                | descriptor::JSON_ARRAY_VALUES
-                                ..=descriptor::JSON_WEAK_COLLECTION
-                        )
-            };
-        if es6_tag_only {
-            b"Object".as_slice()
-        } else {
-            name
+        // Opaque labels only select prototypes. A visible tag comes from Symbol.toStringTag.
+        match tag(value) {
+            VIEW => match unsafe { word(pointer(value, 12), 0) } {
+                descriptor::JSON_OPAQUE | descriptor::JSON_PROMISE => b"Object".as_slice(),
+                descriptor::JSON_DATE
+                | descriptor::JSON_REGEX
+                | descriptor::ARRAY
+                | descriptor::JSON_TUPLE => brand(value),
+                _ if has_tag_registry => b"Object".as_slice(),
+                _ => brand(value),
+            },
+            ITERATOR if has_tag_registry => b"Object".as_slice(),
+            OBJECT if view::array_length(value).is_some() => b"Array".as_slice(),
+            _ => brand(value),
         }
     };
     if custom.is_none() && tag_bytes == b"Object" {

@@ -140,14 +140,19 @@ console.log(JSON.stringify(numeric));
 
 // Aborting cancels the timer and rejects it; an aborted signal rejects a new timer at once.
 const c = new AbortController();
+const signal: any = c.signal;
+console.log("signal", signal === c.signal, signal === c, signal instanceof AbortSignal,
+  Object.getPrototypeOf(signal) === AbortSignal.prototype, typeof signal.abort);
+console.log(Object.prototype.toString.call(c), Object.prototype.toString.call(signal),
+  Object.getPrototypeOf(signal)[Symbol.toStringTag]);
 const t = setTimeout(50, 7, { signal: c.signal });
-console.log(c.signal.aborted);
+console.log(signal.aborted);
 c.abort();
 try {
   await t;
   console.log("resolved");
 } catch (e) {
-  if (e instanceof Error) console.log("rejected", e.message, c.signal.aborted);
+  if (e instanceof Error) console.log("rejected", e.message, signal.aborted);
 }
 const d = new AbortController();
 console.log(await setTimeout(1, 8, { signal: d.signal }));

@@ -473,6 +473,7 @@ pub(crate) struct InstanceClass<'s> {
         Option<crate::engine::types::Ty>,
     )>,
     pub(crate) reflective: bool,
+    pub(crate) per_evaluation: bool,
     pub(crate) boxed: Option<crate::engine::types::BoxedId>,
     pub(crate) members: Vec<(&'s str, super::MemberKind, crate::engine::types::BoxedId)>,
     pub(crate) statics: Vec<(&'s str, crate::engine::types::BoxedId)>,
