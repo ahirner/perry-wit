@@ -100,6 +100,33 @@ impl Prepare<'_> {
 }
 
 impl VisitMut for Prepare<'_> {
+    fn visit_mut_ts_type_element(&mut self, member: &mut ast::TsTypeElement) {
+        member.visit_mut_children_with(self);
+        if let ast::TsTypeElement::TsMethodSignature(method) = member
+            && let Some(result) = method.type_ann.take()
+        {
+            let span = method.span;
+            let signature = ast::TsFnType {
+                span,
+                params: std::mem::take(&mut method.params),
+                type_params: method.type_params.take(),
+                type_ann: result,
+            };
+            *member = ast::TsPropertySignature {
+                span,
+                readonly: false,
+                key: method.key.take(),
+                computed: method.computed,
+                optional: method.optional,
+                type_ann: Some(Box::new(ast::TsTypeAnn {
+                    span,
+                    type_ann: Box::new(signature.into()),
+                })),
+            }
+            .into();
+        }
+    }
+
     fn visit_mut_decl(&mut self, decl: &mut ast::Decl) {
         if let ast::Decl::TsInterface(interface) = decl
             && interface.extends.is_empty()
