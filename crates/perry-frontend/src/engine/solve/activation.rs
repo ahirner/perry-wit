@@ -168,9 +168,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         if read(BuiltinKey::Name("constructor")) {
             self.facts.reads_constructor = true;
         }
-        // `runtime.ts` reads only enumerable properties, which a prototype never is, and a
-        // member observed only as installed holds no prototype.
-        if observed != BuiltinRead::Presence
+        // A computed key alone must not allocate the prototype registry. A wildcard
+        // call that reaches a built-in installs its home with the method.
+        if observed == BuiltinRead::Exact
             && !self.reads_enumerable_keys(reader)
             && (read(BuiltinKey::Name("prototype")) || read(BuiltinKey::Name("__proto__")))
         {

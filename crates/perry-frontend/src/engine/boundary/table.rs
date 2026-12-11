@@ -168,6 +168,7 @@ pub(crate) enum Home {
     URLPrototype,
     URLSearchParamsPrototype,
     AbortControllerPrototype,
+    AbortSignalPrototype,
     HeadersPrototype,
     RequestPrototype,
     ResponsePrototype,
@@ -192,7 +193,8 @@ impl Home {
             "TextDecoder" => &[Self::TextDecoderPrototype],
             "URL" => &[Self::URLPrototype],
             "URLSearchParams" => &[Self::URLSearchParamsPrototype],
-            "AbortController" | "AbortSignal" => &[Self::AbortControllerPrototype],
+            "AbortController" => &[Self::AbortControllerPrototype],
+            "AbortSignal" => &[Self::AbortSignalPrototype],
             "Headers" => &[Self::HeadersPrototype],
             "Request" => &[Self::RequestPrototype],
             "Response" => &[Self::ResponsePrototype],
@@ -283,6 +285,7 @@ impl Home {
             Self::URLPrototype => "URL.prototype",
             Self::URLSearchParamsPrototype => "URLSearchParams.prototype",
             Self::AbortControllerPrototype => "AbortController.prototype",
+            Self::AbortSignalPrototype => "AbortSignal.prototype",
             Self::HeadersPrototype => "Headers.prototype",
             Self::RequestPrototype => "Request.prototype",
             Self::ResponsePrototype => "Response.prototype",
@@ -361,12 +364,15 @@ impl Homes {
         self.0 & other.0 != 0
     }
 
-    /// The homes that an instance of the built-in class `name` reaches: its prototypes, and for
-    /// a byte view that of its `buffer`, an `ArrayBuffer`.
+    /// The prototype homes reachable through a built-in value and its own fields.
     pub(crate) fn instance(name: &str) -> Self {
         let mut homes = Self::of(Home::prototype(name));
-        if matches!(name, "Uint8Array" | "Int32Array" | "DataView") {
-            homes.insert(Self::of(&[Home::ArrayBufferPrototype]));
+        match name {
+            "ReadableStreamReadResult" => homes.insert(Self::instance("Uint8Array")),
+            "Uint8Array" | "Int32Array" | "DataView" => {
+                homes.insert(Self::of(&[Home::ArrayBufferPrototype]));
+            }
+            _ => {}
         }
         homes
     }
@@ -577,7 +583,7 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     URLSearchParamsPrototype, Name("getAll"), 1, false, Script("searchParamsGetAll");
     URLSearchParamsPrototype, Name("append"), 2, false, Script("searchParamsAppend");
     AbortControllerPrototype, Getter("signal"), 0, false, Script("abortSignal");
-    AbortControllerPrototype, Getter("aborted"), 0, false, Script("abortAborted");
+    AbortSignalPrototype, Getter("aborted"), 0, false, Script("abortAborted");
     AbortControllerPrototype, Name("abort"), 0, false, Script("abortAbort");
     ErrorPrototype, Field("error"), 0, false, Script("suppressedError");
     ErrorPrototype, Field("suppressed"), 0, false, Script("suppressedPrior");
@@ -620,8 +626,8 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     ReadableStreamBYOBReaderPrototype, Name("read"), 1, false, Script("readerReadByob");
     ReadableStreamDefaultReaderPrototype, Name("cancel"), 0, false, Script("readerCancel"), also ReadableStreamBYOBReaderPrototype;
     ReadableStreamDefaultReaderPrototype, Name("releaseLock"), 0, false, Script("readerReleaseLock"), also ReadableStreamBYOBReaderPrototype;
-    ReadableStreamReadResultPrototype, Getter("done"), 0, false, Script("readDone");
-    ReadableStreamReadResultPrototype, Getter("value"), 0, false, Script("readValue");
+    ReadableStreamReadResultPrototype, Field("done"), 0, false, Script("readDone");
+    ReadableStreamReadResultPrototype, Field("value"), 0, false, Script("readValue");
     Global, Name("Number"), 1, false, Script("numberCall");
     Global, Name("String"), 1, false, Script("stringCall");
     Global, Name(NATIVE_ERRORS[0]), 1, true, Script("errorCall");

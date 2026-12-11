@@ -624,11 +624,7 @@ fn boxed_view(value: Json, make: impl FnOnce(crate::bytes::Elements) -> *mut u8)
     if origin.is_null() {
         return null_mut();
     }
-    let result = scalar_node(VIEW, address(origin));
-    unsafe {
-        set_word(result, 12, word(value, 12));
-    }
-    result
+    native_view(address(origin), unsafe { word(value, 12) })
 }
 
 #[unsafe(no_mangle)]

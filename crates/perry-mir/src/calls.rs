@@ -215,6 +215,6 @@ op_schema! {
     result(ctx, value: TypeHandle): TypeHandle = PromiseType::get(ctx, value).into();
     error = CallErr::Timer;
     check_before Ty::Number.matches(ctx, operands.get_operand(0).get_type(ctx))
-        && (operands.get_num_operands() == 2 || Ty::Abort.matches(ctx, operands.get_operand(2).get_type(ctx)))
+        && (operands.get_num_operands() == 2 || Ty::AbortSignal.matches(ctx, operands.get_operand(2).get_type(ctx)))
         => CallErr::Timer;
 }

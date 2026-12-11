@@ -58,7 +58,7 @@ macro_rules! intrinsic_catalog {
                 JsonIsUndefined = "json_is_undefined" (Json) -> (Bool), Pure, None;
                 JsonNull = "json_null" () -> (Json), Pure, Atomic;
                 JsonUndefined = "json_undefined" () -> (Json), Pure, None;
-                AbortAbort = "abort_abort" (Abort) -> (), Throws, Conservative;
+                AbortAbort = "abort_abort" (AbortSignal) -> (), Throws, Conservative;
                 NowInstant = "now_instant" () -> (Instant), Throws, Atomic;
                 NowTimeZoneId = "now_time_zone_id" () -> (String), Effectful, Conservative;
                 NowPlainDate = "now_plain_date" () -> (PlainDate), Throws, Atomic;
@@ -166,9 +166,11 @@ macro_rules! intrinsic_catalog {
                 ExitCodeSet = "perry_exit_code_set" [ExitCodeSet = "exit_code_set" (Number) -> (), Effectful, None;];
                 ReportRejection = "perry_report_rejection" (I32);
                 CommandOutcome = "perry_command_outcome" (I32) -> I32;
-                AbortNew = "perry_abort_new" [AbortNew = "abort_new" () -> (Abort), Effectful, Conservative;];
+                AbortNew = "perry_abort_new" [AbortNew = "abort_new" () -> (AbortSignal), Effectful, Conservative;];
+                AbortControllerNew = "perry_abort_controller_new" [AbortControllerNew = "abort_controller_new" () -> (AbortController), Effectful, Conservative;];
+                AbortSignal = "perry_abort_signal" [AbortSignal = "abort_signal" (AbortController) -> (AbortSignal), Pure, None;];
                 Abort = "perry_abort" (I32, I32, I32);
-                AbortAborted = "perry_abort_aborted" [AbortAborted = "abort_aborted" (Abort) -> (Bool), Effectful, None;];
+                AbortAborted = "perry_abort_aborted" [AbortAborted = "abort_aborted" (AbortSignal) -> (Bool), Effectful, None;];
                 AbortReject = "perry_abort_reject" (I32, I32);
                 AbortWatch = "perry_abort_watch" (I32, I32, I32);
                 EnvGet = "perry_env_get" [EnvGet = "env_get" (String) -> (OptString), Effectful, Conservative;];

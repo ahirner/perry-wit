@@ -26,6 +26,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             self.eval_expr(s, operand)?
         };
+        // A typeof probe can ask for a property absent from the known prototype.
+        if op_ty == Ty::OPEN && matches!(operand, Expr::PropertyGet { .. }) {
+            self.record_site(s.inst, operand, SiteResolution::DynamicMember(None));
+            return Ok(Ty::STRING);
+        }
         if op_ty != Ty::BOTTOM && self.types.has_func(op_ty) {
             let has_nullish = self.types.strip_nullish(op_ty).1.is_some();
             self.record_site(

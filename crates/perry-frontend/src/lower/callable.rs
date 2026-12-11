@@ -403,7 +403,25 @@ impl<'s> FunctionBuilder<'s, '_> {
                 "Set",
                 "WeakMap",
                 "WeakSet",
+                "Promise",
+                "AbortController",
+                "AbortSignal",
+                "TextEncoder",
+                "TextDecoder",
+                "URL",
+                "URLSearchParams",
+                "Headers",
+                "Request",
+                "Response",
+                "WritableStream",
+                "WritableStreamDefaultWriter",
+                "ReadableStream",
+                "ReadableStreamDefaultReader",
+                "ReadableStreamBYOBReader",
             ] {
+                if !spec.flags.homes.intersects(Homes::instance(name)) {
+                    continue;
+                }
                 let proto_name = self.string(ctx, name);
                 let proto = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![proto_name]);
                 let tag = self.box_json(ctx, proto_name)?;

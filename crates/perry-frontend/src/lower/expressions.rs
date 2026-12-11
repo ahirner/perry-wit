@@ -532,7 +532,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     codes::TYPE_MISMATCH,
                     "new AbortController takes no arguments"
                 );
-                self.intrinsic(ctx, Intrinsic::AbortNew, vec![])
+                self.intrinsic(ctx, Intrinsic::AbortControllerNew, vec![])
             }
             Expr::New {
                 class_name, args, ..

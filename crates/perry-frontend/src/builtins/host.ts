@@ -1,5 +1,6 @@
-declare function abort_abort(controller: AbortController): void;
-declare function abort_aborted(controller: AbortController): boolean;
+declare function abort_signal(controller: AbortController): AbortSignal;
+declare function abort_abort(signal: AbortSignal): void;
+declare function abort_aborted(signal: AbortSignal): boolean;
 declare function decoder_fatal(decoder: TextDecoder): boolean;
 declare function decoder_ignore_bom(decoder: TextDecoder): boolean;
 declare function exception_view(error: unknown): any;
@@ -71,9 +72,9 @@ export function searchParamsGet(this: unknown, name: string) { return params_get
 export function searchParamsGetAll(this: unknown, name: string) { return params_get_all(this, textOr(name, "undefined")); }
 export function searchParamsAppend(this: unknown, name: string, value: string) { url_append(this, textOr(name, "undefined"), textOr(value, "undefined")); }
 
-export function abortSignal(this: unknown) { return this; }
+export function abortSignal(this: unknown) { return abort_signal(this); }
 export function abortAborted(this: unknown) { return abort_aborted(this); }
-export function abortAbort(this: unknown) { abort_abort(this); }
+export function abortAbort(this: unknown) { abort_abort(abort_signal(this)); }
 
 export function suppressedError(this: unknown) {
   const view = exception_view(this);

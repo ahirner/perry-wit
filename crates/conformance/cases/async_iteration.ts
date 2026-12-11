@@ -113,6 +113,10 @@ async function* responseValues() {
   yield stream.locked;
   const reader = new Response("B").body!.getReader();
   const read = await reader.read();
+  yield Object.getPrototypeOf(read) === Object.prototype;
+  yield Object.prototype.toString.call(read);
+  yield Object.keys(read).join(",");
+  yield read.value!.length;
   yield read.value![0];
   yield (await reader.read()).done;
   reader.releaseLock();

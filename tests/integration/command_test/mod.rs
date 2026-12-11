@@ -340,7 +340,7 @@ console.log((await readText('./sub/../fixture.txt')).toUpperCase() === "É\0ABC"
 await writeFile('/sub/out.bin', new Uint8Array([104, 195, 169, 255]));
 console.log(await readFile('sub/out.bin', 'utf8'), (await readFile('sub/out.bin')).byteLength);
 const info = await stat('sub');
-console.log(info.isDirectory(), info.isFile(), (await readdir('/sub')).length);
+console.log(Object.prototype.toString.call(info), info.isDirectory(), info.isFile(), (await readdir('/sub')).length);
 await unlink('sub/out.bin');
 await rmdir('sub');
 console.log((await readdir('.')).length);
@@ -355,7 +355,7 @@ console.log((await readdir('.')).length);
          EEXIST: file already exists, mkdir '.'\n\
          ENOENT: no such file or directory, rmdir 'nope/deeper'\n\
          ENOENT: no such file or directory, open 'sub/../fixture.txt'\n\
-         true\nhé\u{FFFD} 4\ntrue false 1\n1\n"
+         true\nhé\u{FFFD} 4\n[object Object] true false 1\n1\n"
     );
     Ok(())
 }

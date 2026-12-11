@@ -240,6 +240,7 @@ impl<'s> Specialization<'s> {
             || !self.present_builtins.is_empty()
             || self.flags.uses_global_this
             || self.flags.error_views
+            || self.flags.reads_prototype
             || self.flags.reads_to_string_tag
             || self
                 .instances

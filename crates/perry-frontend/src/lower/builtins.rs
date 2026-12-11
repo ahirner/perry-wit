@@ -204,6 +204,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                     | "Function"
                     | "Date"
                     | "Promise"
+                    | "AbortController"
+                    | "AbortSignal"
                     | "RegExp"
                     | "Array"
                     | "Uint8Array"

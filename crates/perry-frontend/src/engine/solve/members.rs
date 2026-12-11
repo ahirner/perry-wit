@@ -505,6 +505,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Ty> {
         // A built-in constructor's `prototype` reaches the homes of its instances only.
         if let Some(class) = crate::engine::boundary::builtin_prototype(site) {
+            self.facts.reads_prototype = true;
             self.facts.homes.insert(Homes::instance(class));
             return Ok(Ty::DYNAMIC);
         }
