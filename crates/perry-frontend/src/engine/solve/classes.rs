@@ -35,6 +35,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             .is_some_and(|id| self.index.class(id).hierarchy)
     }
 
+    /// Whether the arguments decide the layout of a constructor parameter, as at a call.
+    fn takes_constructor_arguments(&self, class: ClassId) -> bool {
+        self.index.class(class).ctor.is_some_and(|ctor| {
+            self.index.view(ctor).params.iter().any(|param| {
+                self.index
+                    .local_idx(param.id)
+                    .and_then(|local| self.index.locals.rows.get(local))
+                    .is_some_and(|row| !self.types.fixes_layout(row.declared))
+            })
+        })
+    }
+
     pub(super) fn resolve_class_inst(
         &mut self,
         inst_id: InstanceId,
@@ -162,7 +174,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 )?;
             }
             bindings
-        } else if self.index.class(cid).implicit_ctor_params {
+        } else if self.takes_constructor_arguments(cid) {
             arg_tys.to_vec()
         } else {
             Vec::new()
@@ -296,8 +308,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else {
                 ty
             };
-            // Values decide the layout of a field whose annotation admits a function.
-            let declared = !self.types.is_open(ty) && !self.types.annotates_function(ty);
+            let declared = self.types.fixes_layout(ty);
             let loc = self.facts.alloc(if declared { ty } else { Ty::BOTTOM });
             if declared {
                 self.facts.declare(loc, ty);

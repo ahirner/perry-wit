@@ -464,7 +464,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(promise) = self.contextual_promise(reader, declared, value) {
                 return Some(promise);
             }
-            if !self.types.is_open(declared) && !self.types.annotates_function(declared) {
+            if self.types.fixes_layout(declared) {
                 self.observe_erased_rejections(reader, value, declared);
             }
         }
@@ -605,9 +605,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .and_then(|id| index.locals.rows.get(id))
                     .map(|row| row.declared);
                 !matches!(p.ty, HirType::Any | HirType::Unknown)
-                    && declared.is_some_and(|ty| {
-                        !self.types.is_open(ty) && !self.types.annotates_function(ty)
-                    })
+                    && declared.is_some_and(|ty| self.types.fixes_layout(ty))
                     && !p.is_rest
                     && p.default.is_none()
             });
@@ -633,7 +631,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             args
         };
         let inputs = self.types.tuple(args);
-        let (mut args_key, mut args_bindings, args_open) = self.array_argument_key(inputs, caller);
+        // A constructor runs once per class instance, whose arguments hold the caller's array
+        // cells, so its parameters alias those cells instead of copying them.
+        let array_caller =
+            caller.filter(|_| !matches!(view.kind, TemplateKind::ClassConstructor(_)));
+        let (mut args_key, mut args_bindings, args_open) =
+            self.array_argument_key(inputs, array_caller);
         let list_result =
             if self.index.returns_empty_list.contains(template.index()) && !view.explicit_return {
                 let result = match witness {
@@ -854,8 +857,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let s = self.types.exclude_absences(incoming, Absence::Undefined);
                         if s == Ty::NEVER { Ty::BOTTOM } else { s }
                     }
-                } else if !self.types.is_open(declared) && !self.types.annotates_function(declared)
-                {
+                } else if self.types.fixes_layout(declared) {
                     declared
                 } else {
                     incoming

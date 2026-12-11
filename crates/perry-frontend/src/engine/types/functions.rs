@@ -133,6 +133,12 @@ impl TypeTable {
             || self.any_child(ty, &mut |child| self.annotates_function(child))
     }
 
+    /// Whether the annotation `ty` fixes the layout of what it binds. Values decide the layout
+    /// under an open annotation, such as `any`, `object` or `{}`, and one that admits a function.
+    pub(crate) fn fixes_layout(&self, ty: Ty) -> bool {
+        !self.is_open(ty) && !self.annotates_function(ty)
+    }
+
     /// Whether `ty` is a set of function identities, possibly absent.
     pub(crate) fn is_function_set(&self, ty: Ty) -> bool {
         self.has_func(ty)

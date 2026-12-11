@@ -90,10 +90,51 @@ export function throwing() {
 }
 
 #[test]
-fn constructor_assignment_types_private_fields() -> anyhow::Result<()> {
+fn constructor_arguments_decide_unfixed_parameter_layouts() -> anyhow::Result<()> {
     assert_numbers(
-        "class Counter { #value; constructor(n) { this.#value=n; } next() { this.#value+=1; return this.#value; } }
-         export function run() { const counter=new Counter(41); return counter.next()+Object.keys(counter).length; }", &[("run", &[], 42.0)])
+        r#"
+class Counter { #value; constructor(n) { this.#value=n; } next() { this.#value+=1; return this.#value; } }
+class Keys {
+    count: number;
+    constructor(source: object, extra: any, rest: {}, items: any[]) {
+        this.count = Object.keys(source).length + Object.keys(extra).length + Object.keys(rest).length + items.length;
+    }
+}
+class Applied { n: number; constructor(f: (x: number) => number) { this.n = f(2); } }
+const sum = (values: Iterable<number>) => { let total = 0; for (const value of values) total += value; return total; };
+class Patch { constructor(view: object) { Object.defineProperty(view, Symbol.iterator, { value() { return [7, 8].values(); } }); } }
+class Held { view; constructor(view) { this.view = view; } total() { return sum(this.view); } }
+class Append { constructor(items: any) { items.push("s"); } }
+export function run() {
+    const counter = new Counter(41);
+    return counter.next() + Object.keys(counter).length;
+}
+export function keys() {
+    return new Keys({ a: 1 }, { b: "x", c: [2] }, [3], [{ d: 4 }, "e"]).count + new Keys({}, 5, {}, []).count;
+}
+export function applied() { return new Applied((x) => x * 3).n; }
+export function views() {
+    const patched = new Int32Array([1, 2]);
+    const plain = new Int32Array([3, 4]);
+    new Patch(patched);
+    const held = new Held(plain);
+    new Patch(plain);
+    return sum(patched) * 100 + held.total();
+}
+export function appended() {
+    const items: any[] = [1];
+    new Append(items);
+    return items.length;
+}
+"#,
+        &[
+            ("run", &[], 42.0),
+            ("keys", &[], 6.0),
+            ("applied", &[], 6.0),
+            ("views", &[], 1515.0),
+            ("appended", &[], 2.0),
+        ],
+    )
 }
 
 #[test]
