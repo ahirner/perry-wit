@@ -91,6 +91,7 @@ fn entry_alias(name: &str, user_prototypes: bool, tags: bool, unpaired: bool) ->
         return entry;
     }
     match name {
+        "perry_string_compare" if !unpaired => "perry_string_compare_utf8",
         "perry_string_concat" if !unpaired => "perry_string_concat_utf8",
         "perry_string_append" if !unpaired => "perry_string_append_utf8",
         "perry_string_scalar_concat" if !unpaired => "perry_string_scalar_concat_utf8",

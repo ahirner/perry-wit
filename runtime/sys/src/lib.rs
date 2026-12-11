@@ -30,6 +30,7 @@ mod imports {
     );
     crate::wasm_imports!("__perry_helper" => perry_runtime::string;
         fn perry_string_adopt_counted(data: *mut u8, len: u32, scalars: u32) -> *mut u8;
+        fn perry_string_compare(a: *const u8, b: *const u8) -> i32;
         fn perry_string_view(string: *mut u8, from: u32, to: u32) -> *mut u8;
     );
     crate::wasm_imports!("__perry_helper" => perry_runtime::exception;
@@ -258,6 +259,12 @@ pub unsafe fn adopt_counted(data: *mut u8, len: u32, scalars: u32) -> *mut u8 {
 /// `from..to` names valid UTF-8 boundaries within `string`.
 pub unsafe fn string_view(string: *mut u8, from: u32, to: u32) -> *mut u8 {
     unsafe { imports::perry_string_view(string, from, to) }
+}
+
+/// # Safety
+/// Both pointers name live runtime strings.
+pub unsafe fn string_order(a: *const u8, b: *const u8) -> core::cmp::Ordering {
+    unsafe { imports::perry_string_compare(a, b) }.cmp(&0)
 }
 
 /// The UTF-8 bytes of a string.

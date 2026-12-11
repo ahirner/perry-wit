@@ -141,7 +141,8 @@ impl<'a> Key<'a> {
                         && crate::bytes(key) == name
                 }
                 Self::Unpaired(header) => {
-                    word(key, 0) == STRING && header.compare(&*key.cast()).is_eq()
+                    word(key, 0) == STRING
+                        && crate::string_order(core::ptr::from_ref(header).cast(), key).is_eq()
                 }
                 Self::Symbol(id) => word(key, 0) == SYMBOL && word(key, 8) == id,
             }

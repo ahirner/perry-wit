@@ -309,16 +309,25 @@ string_join!(
 /// # Safety
 /// Both arguments must be strings or null.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn perry_string_compare(a: *mut u8, b: *mut u8) -> i32 {
+pub unsafe extern "C" fn perry_string_compare(a: *const u8, b: *const u8) -> i32 {
+    unsafe { compare::<true>(a, b) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn perry_string_compare_utf8(a: *const u8, b: *const u8) -> i32 {
+    unsafe { compare::<false>(a, b) }
+}
+
+unsafe fn compare<const UNPAIRED: bool>(a: *const u8, b: *const u8) -> i32 {
     if a == b {
         return 0;
     }
     if a.is_null() || b.is_null() {
         return 1;
     }
-    let (a, b) = (a as *mut Str, b as *mut Str);
+    let (a, b) = (a.cast::<Str>(), b.cast::<Str>());
     unsafe {
-        if ((*a).flags | (*b).flags) & crate::layout::string::UNPAIRED != 0 {
+        if UNPAIRED && ((*a).flags | (*b).flags) & crate::layout::string::UNPAIRED != 0 {
             return (*a).code_points().cmp((*b).code_points()) as i32;
         }
     }

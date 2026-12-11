@@ -182,19 +182,6 @@ pub mod string {
             })
         }
 
-        /// # Safety
-        /// Both headers and their backing storage are live runtime strings.
-        pub unsafe fn compare(&self, other: &Self) -> core::cmp::Ordering {
-            unsafe {
-                if (self.flags | other.flags) & UNPAIRED != 0 {
-                    self.code_points().cmp(other.code_points())
-                } else {
-                    let bytes = |s: &Self| core::slice::from_raw_parts(s.data, s.len as usize);
-                    bytes(self).cmp(bytes(other))
-                }
-            }
-        }
-
         /// A header for `len` bytes with `scalars` scalars at `data`, kept alive by `owner`.
         pub const fn new(
             data: *mut u8,
