@@ -477,12 +477,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let Some(template) = self.index.template_of_func(*func_id) else {
                     return Ok(Ty::OPEN);
                 };
-                for &lid in self.index.closure_references(template) {
-                    if let Some(ty) = self
-                        .index
-                        .local_idx(lid)
-                        .and_then(|l| self.read_local_value(s.inst, l))
-                    {
+                for local in self.index.closure_references(template) {
+                    if let Some(ty) = self.read_local_value(s.inst, local) {
                         self.invalidate_conservative_cell(ty);
                     }
                 }
@@ -493,10 +489,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 self.record_site(s.inst, expr, SiteResolution::Closure(identity));
                 if self.is_escaping_env(template, s.inst) {
-                    for &cap_id in self.index.template_captures(template) {
-                        if let Some(lidx) = self.index.local_idx(cap_id)
-                            && let Some(cap_ty) = self.read_local_value(s.inst, lidx)
-                        {
+                    for &local in self.index.template_captures(template) {
+                        if let Some(cap_ty) = self.read_local_value(s.inst, local) {
                             self.mark_escaping_env(cap_ty);
                         }
                     }

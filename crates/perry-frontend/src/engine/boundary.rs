@@ -233,7 +233,7 @@ struct TemplateLayout {
     bindings: BindingSpan,
     promises: super::types::PromiseSpan,
     captures: CaptureSpan,
-    references: CaptureSpan,
+    module_references: CaptureSpan,
     activation_slots: u32,
     closure_owner: Option<TemplateId>,
 }
@@ -298,7 +298,7 @@ pub(crate) struct ModuleIndex<'h> {
     pub(super) events: Vec<((TemplateId, ExprIdx), &'h Expr)>,
     promises: Pool<super::types::PromiseSpan, (ExprIdx, PromiseSiteKind, TemplateId, TemplateId)>,
     bindings: Pool<BindingSpan, SourceLocal<'h>>,
-    capture_pool: Pool<CaptureSpan, LocalId>,
+    capture_pool: Pool<CaptureSpan, LocalIdx>,
     pub(crate) classes: indexmap::IndexMap<ClassId, ClassInfo<'h>>,
     pub(crate) locals: hir_compat::Locals<'h>,
     pub(crate) capture_free_templates: BitSet,
@@ -427,11 +427,17 @@ impl<'h> ModuleIndex<'h> {
             _ => false,
         }
     }
-    pub(crate) fn template_captures(&self, t: TemplateId) -> &[LocalId] {
+    pub(crate) fn template_captures(&self, t: TemplateId) -> &[LocalIdx] {
         &self.capture_pool[self.layouts[t].captures]
     }
-    pub(crate) fn closure_references(&self, template: TemplateId) -> &[LocalId] {
-        &self.capture_pool[self.layouts[template].references]
+    pub(super) fn closure_references(
+        &self,
+        template: TemplateId,
+    ) -> impl Iterator<Item = LocalIdx> + '_ {
+        self.template_captures(template)
+            .iter()
+            .chain(&self.capture_pool[self.layouts[template].module_references])
+            .copied()
     }
 
     pub(super) fn activation_slots(&self, t: TemplateId) -> usize {

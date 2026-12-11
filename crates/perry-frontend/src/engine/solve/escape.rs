@@ -26,17 +26,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                 || self
                     .types
                     .contains_func_template(instance.args, template, None)
-                || captures.iter().any(|&id| {
-                    self.index
-                        .local_idx(id)
-                        .and_then(|local| self.read_local_value(owner, local))
-                        .is_some_and(|ty| {
-                            self.types.contains_func_template(
-                                ty,
-                                template,
-                                Some(CaptureOwner::Instance(owner)),
-                            )
-                        })
+                || captures.iter().any(|&local| {
+                    self.read_local_value(owner, local).is_some_and(|ty| {
+                        self.types.contains_func_template(
+                            ty,
+                            template,
+                            Some(CaptureOwner::Instance(owner)),
+                        )
+                    })
                 });
             if nested {
                 self.collapse_closure(template, owner_template);
@@ -55,15 +52,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         if !self.collapsed_closures.insert(tid.index()) {
             return;
         }
-        let caps: Vec<LocalId> = self.index.template_captures(tid).to_vec();
-        for cap_id in caps {
-            let Some(lidx) = self.index.local_idx(cap_id) else {
-                continue;
-            };
+        for &lidx in self.index.template_captures(tid) {
             let local = self.index.locals.rows[lidx];
-            if local.flags.contains(LocalFlags::MODULE) {
-                continue;
-            }
             let cloc =
                 *self.collapsed_locals[lidx].get_or_insert_with(|| self.facts.alloc(Ty::BOTTOM));
             for (id, inst) in self.instances.iter_enumerated() {
@@ -677,14 +667,12 @@ impl Facts {
             return;
         }
         self.mark(Fact::Escape(template));
-        for &id in index.template_captures(template) {
-            if let Some(local) = index.local_idx(id) {
-                let flags = index.locals.rows[local].flags;
-                if !flags.contains(LocalFlags::MODULE)
-                    && flags.intersects(LocalFlags::BOXED_TRIGGER)
-                {
-                    self.boxed_locals.insert(local.index());
-                }
+        for &local in index.template_captures(template) {
+            if index.locals.rows[local]
+                .flags
+                .intersects(LocalFlags::BOXED_TRIGGER)
+            {
+                self.boxed_locals.insert(local.index());
             }
         }
     }

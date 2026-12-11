@@ -351,28 +351,23 @@ impl<'h> ModuleIndex<'h> {
         }
         let mut references = idx.views.filled(BTreeSet::new());
         for &(template, id) in &idx.external_uses {
-            references[template].insert(id);
+            if let Some(local) = idx.local_idx(id) {
+                references[template].insert(local);
+            }
         }
         for tid in idx.views.ids().rev() {
             let view = &idx.views[tid];
             let mut free = std::mem::take(&mut references[tid]);
-            free.extend(view.captures.iter().copied());
-            free.retain(|&id| {
-                idx.local_idx(id)
-                    .is_some_and(|local| idx.locals.rows[local].owner != tid)
-            });
-            let mut captures = free
-                .iter()
-                .copied()
-                .filter(|&id| {
-                    idx.locals.index(id).is_some_and(|local| {
-                        !idx.locals.rows[local].flags.contains(LocalFlags::MODULE)
-                    })
-                })
-                .peekable();
-            if captures.peek().is_some() {
-                idx.layouts[tid].captures = idx.capture_pool.extend(captures);
-            } else if !view.captures_this
+            free.extend(view.captures.iter().filter_map(|&id| idx.local_idx(id)));
+            free.retain(|&local| idx.locals.rows[local].owner != tid);
+            let is_module =
+                |local: &LocalIdx| idx.locals.rows[*local].flags.contains(LocalFlags::MODULE);
+            let captures = idx
+                .capture_pool
+                .extend(free.iter().copied().filter(|local| !is_module(local)));
+            idx.layouts[tid].captures = captures;
+            if idx.capture_pool[captures].is_empty()
+                && !view.captures_this
                 && !view.generator_environment()
                 && !matches!(
                     view.kind,
@@ -382,7 +377,9 @@ impl<'h> ModuleIndex<'h> {
                 idx.capture_free_templates.insert(tid.index());
             }
             if let Some(parent) = idx.closure_owner(tid) {
-                idx.layouts[tid].references = idx.capture_pool.extend(free.iter().copied());
+                idx.layouts[tid].module_references = idx
+                    .capture_pool
+                    .extend(free.iter().copied().filter(is_module));
                 references[parent].extend(free);
             }
         }
