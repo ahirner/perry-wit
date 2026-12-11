@@ -6,27 +6,21 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Tie a fresh record back to a recursive union carried by one of its fields.
     fn recursive_result(&mut self, expr: &'h Expr, stored: Ty) -> Option<Ty> {
         let props = self.types.closed_record(stored)?;
-        let candidates: Vec<_> = self
-            .types
-            .object_slice(props)
-            .iter()
-            .filter_map(|field| {
-                let TyKind::Union(arms) = self.types.kind(field.ty) else {
-                    return None;
-                };
-                Some((field.name, field.ty, arms))
-            })
-            .collect();
-        if candidates.is_empty() {
-            return None;
-        }
-        let fresh = self.fresh_result_type(expr, stored);
-        if fresh == stored {
-            return None;
-        }
-        for (name, union, arms) in candidates {
+        let mut fresh = None;
+        let mut index = 0;
+        while let Some(&field) = self.types.object_slice(props).get(index) {
+            index += 1;
+            let TyKind::Union(arms) = self.types.kind(field.ty) else {
+                continue;
+            };
+            let fresh = *fresh.get_or_insert_with(|| self.fresh_result_type(expr, stored));
+            if fresh == stored {
+                return None;
+            }
             let mut resolver = shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
-            for arm in resolver.types.ty_slice(arms).to_vec() {
+            let mut arm_index = 0;
+            while let Some(&arm) = resolver.types.ty_slice(arms).get(arm_index) {
+                arm_index += 1;
                 let Some(fields) = resolver.record(arm, 0) else {
                     continue;
                 };
@@ -39,10 +33,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                 {
                     continue;
                 }
-                let Some(child) = expected.iter().find(|f| f.name == name) else {
+                let Some(child) = expected.iter().find(|f| f.name == field.name) else {
                     continue;
                 };
-                if resolver.structure(child.ty) == Some(union)
+                if resolver.structure(child.ty) == Some(field.ty)
                     && resolver
                         .types
                         .accepts_result(self.ctx, self.decls, arm, fresh, |_| Ty::BOTTOM)
