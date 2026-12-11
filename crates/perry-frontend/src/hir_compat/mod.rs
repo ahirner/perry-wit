@@ -178,19 +178,25 @@ impl VisitMut for Prepare<'_> {
         self.generator = match (function.is_generator, function.is_async) {
             (false, _) => None,
             (true, false) => Some(GeneratorKind::Sync),
-            (true, true) => {
-                // Both kinds use Perry's fixed-state generator frame. Keep the public
-                // protocol on the signature when lowering suspension points to yields.
-                function.is_async = false;
-                let marker = ast::Ident::new_no_ctxt(ASYNC_GENERATOR.into(), function.span);
-                type_parameters(&mut function.type_params, function.span)
-                    .push(type_parameter(marker, None));
-                Some(GeneratorKind::Async)
-            }
+            (true, true) => Some(GeneratorKind::Async),
         };
         let scope = self.enter_types(function.type_params.as_deref());
         function.visit_mut_children_with(self);
         self.type_scope.truncate(scope);
+        // Keep the protocol on the signature for Perry's fixed-state transform.
+        // Only source type parameters participate in local type captures.
+        if self.generator == Some(GeneratorKind::Async) {
+            function.is_async = false;
+            let marker = ast::Ident::new_no_ctxt(ASYNC_GENERATOR.into(), function.span);
+            type_parameters(&mut function.type_params, function.span)
+                .push(type_parameter(marker, None));
+        }
+        self.generator = outer;
+    }
+
+    fn visit_mut_constructor(&mut self, constructor: &mut ast::Constructor) {
+        let outer = self.generator.take();
+        constructor.visit_mut_children_with(self);
         self.generator = outer;
     }
 

@@ -69,6 +69,17 @@ await closing.next();
 console.log("closing", (await closing.return(5)).value, (await closing.next()).value,
   (await closing.next()).value, (await closing.next()).done);
 
+async function* rows() {
+  type Row = { id: number };
+  class Entry {
+    row: Row;
+    constructor(id: number) { this.row = { id }; return; }
+  }
+  const entry = new Entry(40);
+  yield { get id() { return entry.row.id + 2; } };
+}
+console.log("local row", (await rows().next()).value?.id);
+
 async function* recover() {
   try { return Promise.reject("rejected return"); }
   catch (error) { yield error; }
