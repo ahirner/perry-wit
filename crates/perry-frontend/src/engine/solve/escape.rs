@@ -190,6 +190,16 @@ impl<'h, 'a> Solver<'h, 'a> {
                         pending.push(value);
                         continue;
                     }
+                    kind if let Some((name, _)) = kind.nominal()
+                        && let Some(class) = self.decls.symbol(name).and_then(|s| s.class_id()) =>
+                    {
+                        for (id, instance) in self.class_insts.iter_enumerated() {
+                            if instance.class == class {
+                                pending.push(self.types.class_inst(id));
+                            }
+                        }
+                        self.index.class(class).identity_template()
+                    }
                     TyKind::Object { .. }
                     | TyKind::Array(_)
                     | TyKind::Tuple(_)
@@ -228,7 +238,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             }
                         }
                         if let Some(parent) = instance.parent {
-                            pending.push(self.class_insts[parent].ty);
+                            pending.push(self.types.class_inst(parent));
                         }
                         if self.facts.reads_constructor && self.facts.mutates_dynamic {
                             self.facts.escape_constructor(self.index, class);
