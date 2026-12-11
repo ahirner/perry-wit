@@ -33,13 +33,16 @@ async function* sequence() {
     yield 3;
   } finally { yield 4; }
 }
-class Sequence {
-  readonly start: number;
-  constructor(start: number) { this.start = start; }
-  async *[Symbol.asyncIterator]() { yield this.start; yield* sequence(); }
+function sequenceFrom(start: number) {
+  class Sequence {
+    async *[Symbol.asyncIterator]() { yield start; yield* sequence(); }
+  }
+  return new Sequence();
 }
-const iterator = new Sequence(0)[Symbol.asyncIterator]();
-console.log("class start", (await iterator.next()).value);
+const original = sequenceFrom(0);
+const other = sequenceFrom(9);
+const iterator = original[Symbol.asyncIterator]();
+console.log("class start", (await iterator.next()).value, (await other[Symbol.asyncIterator]().next()).value);
 const first = iterator.next();
 const second = iterator.next();
 wake(1);
