@@ -112,7 +112,7 @@ impl super::Prepare<'_> {
             } else {
                 let step = call("stepIterator", vec![state.clone().as_arg(), 0.0.as_arg()]);
                 (
-                    step.make_eq(f64::INFINITY).into(),
+                    step.make_eq(f64::INFINITY),
                     call("iteratorValue", vec![state.clone().as_arg()]),
                 )
             };
