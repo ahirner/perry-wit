@@ -226,6 +226,14 @@ impl<'s> FunctionBuilder<'s, '_> {
         target: TypeHandle,
     ) -> Result<Value> {
         let ty = value.get_type(ctx);
+        // A value that never materializes takes any type.
+        if self.never_values.contains(&value) {
+            return Ok(if admits_undefined(ctx, target) {
+                self.emit_value(UndefinedOp::with_type(ctx, target), ctx)
+            } else {
+                self.emit_value(UndefOp::new(ctx, target), ctx)
+            });
+        }
         if target.deref(ctx).is::<JsonType>() {
             return self.box_json(ctx, value);
         }
@@ -403,14 +411,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else if perry_mir::can_widen(ctx, ty, target) {
             Ok(self.emit_value(perry_mir::AggregateViewOp::new(ctx, value, target), ctx))
         } else {
-            // A value that never materializes takes any type.
-            if self.never_values.contains(&value) {
-                return Ok(if admits_undefined(ctx, target) {
-                    self.emit_value(UndefinedOp::with_type(ctx, target), ctx)
-                } else {
-                    self.emit_value(UndefOp::new(ctx, target), ctx)
-                });
-            }
             let source = present_type(ctx, ty);
             let wanted = present_type(ctx, target);
             if (ty == source || absence(ctx, ty) == Some(perry_mir::Absence::Undefined))
