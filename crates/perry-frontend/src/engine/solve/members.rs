@@ -997,6 +997,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 // Lowering boxes a spread source, and a boxed error is its dynamic view.
                 if self.native_error(stripped) {
                     self.make_dynamic(stripped);
+                } else {
+                    self.box_own_methods(stripped);
                 }
                 let mut resolver =
                     crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);

@@ -153,6 +153,9 @@ export function run() {
     if (Object.values(wide).join(',') !== '/*VALUES*/') return 11;
     const collision1 = {x: 1}; const collision2 = {x: 'two'}; const collision3 = {x_2: 3};
     if (collision1.x + collision2.x.length + collision3.x_2 !== 7) return 7;
+    const handlers = {read: () => 23};
+    const copied = {...handlers};
+    if (Object.keys(copied).join(',') !== 'read' || copied.read() !== 23) return 23;
     return 0;
 }
 "#;
