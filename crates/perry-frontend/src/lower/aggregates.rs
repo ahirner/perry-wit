@@ -97,6 +97,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: &'s Expr,
     ) -> Result<Value> {
         let array = self.defined_operand(ctx, object)?;
+        if array.get_type(ctx).deref(ctx).is::<JsonType>() {
+            let key = self.dynamic_operand(ctx, index)?;
+            let value = self.dynamic_operand(ctx, value)?;
+            return self.dynamic_property(ctx, array, key, Some(value));
+        }
         if array.get_type(ctx).deref(ctx).is::<BytesType>() {
             return self.set_byte_index(ctx, array, index, value);
         }
