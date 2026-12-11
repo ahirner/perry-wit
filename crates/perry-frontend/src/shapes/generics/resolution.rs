@@ -127,6 +127,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
         };
         let mut properties: Vec<ObjectProp> = Vec::new();
         let mut index = None;
+        let mut inherits_error = false;
         let mut merge = |field: ObjectProp| {
             if let Some(existing) = properties.iter_mut().find(|p| p.name == field.name) {
                 *existing = field;
@@ -144,6 +145,17 @@ impl<'a, 'h> Resolver<'a, 'h> {
         for parent in &interface.extends {
             let parent = substitute(self.ctx, self.types, parent, bindings, &mut remaining)
                 .map_err(|_| unresolved())?;
+            if let TyKind::Named(name) = self.types.kind(parent)
+                && self.decls.unshadowed(name)
+                && perry_mir::ValueKind::builtin(name.get(self.ctx))
+                    == Some(perry_mir::ValueKind::Exception)
+            {
+                for name in ["name", "message", "stack"] {
+                    merge(self.types.property(name, Ty::STRING, name == "stack"));
+                }
+                inherits_error = true;
+                continue;
+            }
             if interface.extends.len() == 1
                 && interface.properties.is_empty()
                 && interface.methods.is_empty()
@@ -186,7 +198,9 @@ impl<'a, 'h> Resolver<'a, 'h> {
                 .map_err(|_| unresolved())?;
             merge(self.types.property(&field.name, ty, field.optional));
         }
-        Ok(self.types.object(&properties, index))
+        Ok(self
+            .types
+            .object(&properties, index.or(inherits_error.then_some(Ty::DYNAMIC))))
     }
 
     fn named(
