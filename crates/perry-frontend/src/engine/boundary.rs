@@ -587,7 +587,6 @@ struct ScanCtx<'h, 'a> {
     types: &'a mut TypeTable,
     promise_sites: Vec<(TemplateId, PromiseSite)>,
     bindings: Vec<(TemplateId, SourceLocal<'h>)>,
-    reserved: HashMap<LocalId, TemplateId>,
     defined_locals: BitSet,
     pending_captures: Vec<(LocalId, bool, bool)>,
 }

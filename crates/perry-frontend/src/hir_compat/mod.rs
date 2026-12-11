@@ -18,8 +18,9 @@ mod classes;
 mod declarations;
 mod dispose;
 pub(crate) use calls::{
-    Delegate, LiteralOp, MemberKey, RuntimeCall, call_arguments, class_receiver, collection_slot,
-    global_name, global_receiver, instance_class, member, member_assignment, runtime_call,
+    Delegate, LiteralOp, MemberKey, RuntimeCall, call_arguments, checked_local, class_receiver,
+    collection_slot, global_name, global_receiver, instance_class, member, member_assignment,
+    runtime_call,
 };
 pub(crate) use classes::{
     ClassOp, FreshStatics, StaticInit, class_op, direct_constructor, hidden_field, is_static_block,
@@ -102,10 +103,20 @@ impl Prepare<'_> {
 impl VisitMut for Prepare<'_> {
     fn visit_mut_ts_type_element(&mut self, member: &mut ast::TsTypeElement) {
         member.visit_mut_children_with(self);
-        if let ast::TsTypeElement::TsMethodSignature(method) = member
-            && let Some(result) = method.type_ann.take()
-        {
+        if let ast::TsTypeElement::TsMethodSignature(method) = member {
             let span = method.span;
+            let result = method.type_ann.take().unwrap_or_else(|| {
+                Box::new(ast::TsTypeAnn {
+                    span,
+                    type_ann: Box::new(
+                        ast::TsKeywordType {
+                            span,
+                            kind: ast::TsKeywordTypeKind::TsAnyKeyword,
+                        }
+                        .into(),
+                    ),
+                })
+            });
             let signature = ast::TsFnType {
                 span,
                 params: std::mem::take(&mut method.params),

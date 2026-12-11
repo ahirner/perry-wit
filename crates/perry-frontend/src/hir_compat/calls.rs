@@ -196,10 +196,6 @@ pub(crate) enum RuntimeCall<'a> {
     Literal(LiteralOp, &'a [Expr]),
     Unresolved(&'a str),
     Uninitialized(&'a str),
-    CheckInitialized {
-        local: LocalId,
-        value: Option<&'a Expr>,
-    },
     Iterator(&'a Expr, crate::collections::IteratorMethod, bool),
     CollectionEpoch,
     CollectionCursor {
@@ -235,8 +231,23 @@ pub(crate) fn collection_slot(op: perry_mir::Intrinsic, args: &[Expr]) -> Option
     (slot == slot.trunc() && (0.0..4.0).contains(&slot)).then_some(slot as usize)
 }
 
+pub(crate) fn checked_local<'a>(
+    callee: &Expr,
+    args: &'a [Expr],
+) -> Option<(LocalId, Option<&'a Expr>)> {
+    use perry_hir::tdz_check::{TDZ_CHECK, TDZ_CHECK_THEN};
+    let Expr::ExternFuncRef { name, .. } = callee else {
+        return None;
+    };
+    match (name.as_str(), args) {
+        (TDZ_CHECK, [Expr::LocalGet(id), Expr::String(_)]) => Some((*id, None)),
+        (TDZ_CHECK_THEN, [Expr::LocalGet(id), Expr::String(_), value]) => Some((*id, Some(value))),
+        _ => None,
+    }
+}
+
 pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<RuntimeCall<'a>> {
-    use perry_hir::tdz_check::{TDZ_CHECK, TDZ_CHECK_THEN, TDZ_THROW};
+    use perry_hir::tdz_check::TDZ_THROW;
     let Expr::ExternFuncRef { name, .. } = callee else {
         return None;
     };
@@ -282,16 +293,6 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
             [Expr::String(name), ..],
         ) => RuntimeCall::Unresolved(name),
         (TDZ_THROW, [Expr::String(name)]) => RuntimeCall::Uninitialized(name),
-        (TDZ_CHECK, [Expr::LocalGet(local), Expr::String(_)]) => RuntimeCall::CheckInitialized {
-            local: *local,
-            value: None,
-        },
-        (TDZ_CHECK_THEN, [Expr::LocalGet(local), Expr::String(_), value]) => {
-            RuntimeCall::CheckInitialized {
-                local: *local,
-                value: Some(value),
-            }
-        }
         ("js_map_compaction_epoch" | "js_set_compaction_epoch", _) => RuntimeCall::CollectionEpoch,
         ("js_map_cursor_next" | "js_set_cursor_next", [collection, index, _]) => {
             RuntimeCall::CollectionCursor { collection, index }

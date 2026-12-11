@@ -56,7 +56,9 @@ impl<'h> ModuleIndex<'h> {
         for stmt in stmts {
             match stmt {
                 Stmt::PreallocateBoxes(ids) | Stmt::PreallocateTdzBoxes(ids) => {
-                    scan.reserved.extend(ids.iter().map(|&id| (id, owner)));
+                    for &id in ids {
+                        self.locals.reserve(id, owner);
+                    }
                 }
                 Stmt::Let {
                     id,
@@ -79,7 +81,7 @@ impl<'h> ModuleIndex<'h> {
                     } else {
                         declared
                     };
-                    let activation = scan.reserved.remove(id).unwrap_or(owner);
+                    let activation = self.locals.declaration_owner(*id, owner);
                     if activation != owner {
                         flags.insert(LocalFlags::FORWARD_CAPTURED);
                         flags.insert(LocalFlags::DEFERRED);
@@ -483,12 +485,8 @@ impl<'h> ModuleIndex<'h> {
                     perry_hir::types::Type::Any | perry_hir::types::Type::Unknown
                 );
                 let body = crate::source::authored_body(params, body);
-                let raw_name = scan.declarations.closure_name(*func_id).unwrap_or("");
-                let js_name = if raw_name.is_empty() {
-                    "".into()
-                } else {
-                    hir_compat::strip_module_prefix(raw_name).into()
-                };
+                let raw_name = scan.declarations.closure_name(*func_id);
+                let js_name = hir_compat::strip_module_prefix(raw_name).into();
                 let tid = self.add_template(TemplateView {
                     name: raw_name.into(),
                     js_name,

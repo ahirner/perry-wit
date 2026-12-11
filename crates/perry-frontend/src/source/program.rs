@@ -277,8 +277,11 @@ impl ModuleDeclarations {
         self.locals.get(id as usize)?.as_ref()
     }
 
-    pub(crate) fn closure_name(&self, id: FuncId) -> Option<&str> {
-        self.closure_names.get(id as usize)?.as_deref()
+    pub(crate) fn closure_name(&self, id: FuncId) -> &str {
+        self.closure_names
+            .get(id as usize)
+            .and_then(Option::as_deref)
+            .unwrap_or_default()
     }
 
     /// Whether the closure at `offset` is a method, getter or setter of an object literal.

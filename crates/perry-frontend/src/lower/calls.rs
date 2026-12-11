@@ -524,6 +524,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         args: &'s [Expr],
         byte_offset: u32,
     ) -> Result<Option<Value>> {
+        if let Some((local, value)) = hir_compat::checked_local(callee, args) {
+            let value = value.map(|value| self.expression(ctx, value)).transpose()?;
+            self.load(ctx, self.local(local)?)?;
+            return Ok(value);
+        }
         if let Some(call) = hir_compat::runtime_call(callee, args) {
             return match call {
                 RuntimeCall::AppendArraySlot(array, value) => {
@@ -558,11 +563,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                         &format!("Cannot access '{name}' before initialization"),
                     );
                     Ok(Some(self.never_value(ctx)))
-                }
-                RuntimeCall::CheckInitialized { local, value } => {
-                    let value = value.map(|value| self.expression(ctx, value)).transpose()?;
-                    self.load(ctx, self.local(local)?)?;
-                    Ok(value)
                 }
                 RuntimeCall::MapStorage(rows) => {
                     let rows = self.defined_operand(ctx, rows)?;

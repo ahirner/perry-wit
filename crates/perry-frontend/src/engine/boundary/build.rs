@@ -16,7 +16,7 @@ impl<'h> ModuleIndex<'h> {
             ..Self::default()
         };
         idx.expressions.dispose_aliases = &bodies.dispose_aliases;
-        idx.locals.ids.resize(local_ids, None);
+        idx.locals.reserve_ids(local_ids);
         let init_tid = idx.add_template(TemplateView {
             body: &bodies.init,
             is_async: declarations.has_top_level_await,
@@ -59,7 +59,6 @@ impl<'h> ModuleIndex<'h> {
             types,
             promise_sites: Vec::new(),
             bindings: Vec::new(),
-            reserved: HashMap::new(),
             defined_locals: BitSet::default(),
             pending_captures: Vec::new(),
         };
@@ -76,7 +75,7 @@ impl<'h> ModuleIndex<'h> {
                 idx.runtime_functions.entry(name).or_insert(tid);
             }
             let js_name = if declarations.is_method_at(f.byte_offset) {
-                declarations.closure_name(f.id).unwrap_or("")
+                declarations.closure_name(f.id)
             } else {
                 hir_compat::strip_module_prefix(&f.name)
             };
@@ -249,7 +248,7 @@ impl<'h> ModuleIndex<'h> {
                         declared
                     },
                 );
-                let id = idx.locals.ids.len() as LocalId;
+                let id = idx.locals.next_id();
                 let local = idx.locals.insert(LocalInfo {
                     iteration: None,
                     element: None,

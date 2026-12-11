@@ -2,13 +2,21 @@
 use super::*;
 use std::collections::HashMap;
 
-use crate::engine::types::{IdxVec, LocalFlags, LocalIdx, LocalInfo};
+use crate::engine::types::{IdxVec, LocalFlags, LocalIdx, LocalInfo, TemplateId};
 
 #[derive(Default)]
 pub(crate) struct Locals<'h> {
     pub(crate) rows: IdxVec<LocalIdx, LocalInfo<'h>>,
-    pub(crate) ids: Vec<Option<LocalIdx>>,
+    ids: Vec<LocalSlot>,
     elements: Vec<Element<'h>>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum LocalSlot {
+    #[default]
+    Vacant,
+    Reserved(TemplateId),
+    Bound(LocalIdx),
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -110,7 +118,36 @@ impl<'h> Locals<'h> {
     }
 
     pub(crate) fn index(&self, id: LocalId) -> Option<LocalIdx> {
-        self.ids.get(id as usize).copied().flatten()
+        match self.ids.get(id as usize)? {
+            LocalSlot::Bound(index) => Some(*index),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn reserve_ids(&mut self, len: usize) {
+        if self.ids.len() < len {
+            self.ids.resize(len, LocalSlot::Vacant);
+        }
+    }
+
+    pub(crate) fn next_id(&self) -> LocalId {
+        self.ids.len() as LocalId
+    }
+
+    pub(crate) fn reserve(&mut self, id: LocalId, owner: TemplateId) {
+        self.reserve_ids(id as usize + 1);
+        if let Some(slot @ (LocalSlot::Vacant | LocalSlot::Reserved(_))) =
+            self.ids.get_mut(id as usize)
+        {
+            *slot = LocalSlot::Reserved(owner);
+        }
+    }
+
+    pub(crate) fn declaration_owner(&self, id: LocalId, current: TemplateId) -> TemplateId {
+        match self.ids.get(id as usize) {
+            Some(LocalSlot::Reserved(owner)) => *owner,
+            _ => current,
+        }
     }
     pub(crate) fn row(&self, id: LocalId) -> Option<&LocalInfo<'h>> {
         Some(&self.rows[self.index(id)?])
@@ -118,10 +155,8 @@ impl<'h> Locals<'h> {
     pub(crate) fn insert(&mut self, row: LocalInfo<'h>) -> LocalIdx {
         let id = row.id as usize;
         let index = self.rows.push(row);
-        if id >= self.ids.len() {
-            self.ids.resize(id + 1, None);
-        }
-        self.ids[id] = Some(index);
+        self.reserve_ids(id + 1);
+        self.ids[id] = LocalSlot::Bound(index);
         index
     }
 
