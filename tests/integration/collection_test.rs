@@ -511,6 +511,33 @@ function deferredArrayOrUndef(flag:boolean) {
  else y=undefined;
  return y===undefined ? -1 : y.length;
 }
+interface Finding {
+ severity:string;
+ stage?:string;
+ message:string;
+}
+interface CheckResult {
+ compatible:boolean;
+ findings:Finding[];
+}
+interface AnalysisResult extends CheckResult {
+ warnings:Finding[];
+}
+function checkFindings(flag:boolean):CheckResult {
+ if(flag)return {compatible:true,findings:[]};
+ return {compatible:false,findings:[{severity:'error',message:'bad'}]};
+}
+function collectFindings():Finding[] {
+ const result:Finding[]=[];
+ result.push({severity:'warning',stage:'validate',message:'ok'});
+ return result;
+}
+function analyzeFindings(flag:boolean):AnalysisResult {
+ const check=checkFindings(flag);
+ if(!check.compatible)return {...check,warnings:[]};
+ const warnings=collectFindings();
+ return {compatible:true,findings:warnings,warnings};
+}
 interface GeneratorSpec {
  name:string;
  apply:()=>Generator<number>;
@@ -543,6 +570,7 @@ export function tupleJoinAliases() {
  if(boxes.map(b=>b.first()).join(',')!=='1,2')return 14;
  if(tupleElemLen(makeEmptyPair())!==0)return 15;
  if(nullableTupleSize(true)!==3 || nullableTupleSize(false)!==3)return 16;
+ if(analyzeFindings(true).findings.length!==1 || analyzeFindings(false).findings[0].severity!=='error')return 17;
  return 0;
 }
 "#,

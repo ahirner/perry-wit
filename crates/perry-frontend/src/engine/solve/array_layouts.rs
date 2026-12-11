@@ -104,6 +104,7 @@ impl Solver<'_, '_> {
                 let (root, elem) = self.facts.resolve(loc);
                 let declared_storage = self.facts.declared_arrays.contains(root.index());
                 if !self.types.has_func(elem)
+                    && (elem != Ty::DYNAMIC || d_elem == Ty::DYNAMIC)
                     && self.facts.can_share_elements(self.types, d_elem, elem)
                     && (declared_storage
                         || !(self.types.may_be_undefined(elem)
@@ -509,8 +510,7 @@ impl Solver<'_, '_> {
             && let Some(src) = self.types.array_storage_loc(source)
         {
             let before = self.facts.resolve(dest);
-            let (_, src_val) = self.facts.resolve(src);
-            if self.facts.can_share_elements(self.types, before.1, src_val) {
+            if self.facts.can_share_locations(self.types, dest, src) {
                 self.facts.share_elements(self.types, dest, src);
                 return self.facts.resolve(dest) != before;
             }

@@ -1194,9 +1194,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.facts.declared_arrays.insert(root.index());
                     self.types.tracked_array_ty(target, root)
                 } else if already_tracked
-                    || self
-                        .facts
-                        .can_share_elements(self.types, decl_elem, existing)
+                    || (existing != Ty::DYNAMIC
+                        && self
+                            .facts
+                            .can_share_elements(self.types, decl_elem, existing))
                 {
                     if !already_tracked {
                         self.facts.write(self.types, root, decl_elem);

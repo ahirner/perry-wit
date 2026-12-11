@@ -311,6 +311,22 @@ impl Facts {
         }
     }
 
+    /// Whether two storage locations can be unified into one backing array layout without
+    /// widening a declared array into `Ty::DYNAMIC`.
+    pub(super) fn can_share_locations(&self, types: &mut TypeTable, a: LocId, b: LocId) -> bool {
+        let (ra, va) = self.resolve(a);
+        let (rb, vb) = self.resolve(b);
+        if ra == rb {
+            return true;
+        }
+        if (self.declared_arrays.contains(ra.index()) && vb == Ty::DYNAMIC)
+            || (self.declared_arrays.contains(rb.index()) && va == Ty::DYNAMIC)
+        {
+            return false;
+        }
+        self.can_share_elements(types, va, vb)
+    }
+
     /// Merge compatible mutable array storages that meet in a union (directly or inside tuples,
     /// records, or nested containers) so every alias observes writes through the shared layout.
     pub(super) fn share_joined_arrays(&mut self, types: &mut TypeTable, ty: Ty) -> Ty {
@@ -359,7 +375,7 @@ impl Facts {
                         return true;
                     }
                     let rep_val = self.values[rep_root];
-                    self.can_share_elements(types, rep_val, val)
+                    self.can_share_locations(types, rep_root, root)
                         && !types.contains_cell(val, rep_root, |l| self.resolve(l))
                         && !types.contains_cell(rep_val, root, |l| self.resolve(l))
                 });

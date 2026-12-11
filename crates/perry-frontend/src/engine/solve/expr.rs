@@ -338,11 +338,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 if let (Some(loc), Some(src)) = (
                                     self.types.tracked_array(existing),
                                     self.types.array_storage_loc(val_ty),
-                                ) && self.facts.can_share_elements(
-                                    self.types,
-                                    self.facts.resolve(loc).1,
-                                    self.facts.resolve(src).1,
-                                ) {
+                                ) && self.facts.can_share_locations(self.types, loc, src)
+                                {
                                     self.facts.share_elements(self.types, loc, src);
                                 } else {
                                     let widened_val = self.types.widened(val_ty);
@@ -993,9 +990,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> bool {
         let (def, _) = self.types.strip_nullish(val_ty);
         if let Some(src) = self.types.array_storage_loc(def) {
-            let (_, dst_val) = self.facts.resolve(loc);
-            let (_, src_val) = self.facts.resolve(src);
-            if allow_share && self.facts.can_share_elements(self.types, dst_val, src_val) {
+            if allow_share && self.facts.can_share_locations(self.types, loc, src) {
                 self.facts.share_elements(self.types, loc, src);
             } else {
                 let elem = self.read_loc(src, inst);
