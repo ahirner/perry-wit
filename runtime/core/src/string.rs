@@ -166,11 +166,15 @@ unsafe fn shared(string: *mut Str) -> *mut u8 {
 unsafe fn concat<const REUSE: bool, const UNPAIRED: bool>(a: *mut u8, b: *mut u8) -> *mut u8 {
     unsafe {
         let (s, t) = (a.cast::<Str>(), b.cast::<Str>());
-        if (*t).len == 0 {
-            return if REUSE { a } else { shared(s) };
-        }
-        if (*s).len == 0 {
-            return shared(t);
+        if REUSE {
+            if (*t).len == 0 {
+                return a;
+            }
+            if (*s).buffer.is_null() || (*s).len == 0 {
+                return perry_string_concat(a, b);
+            }
+        } else if (*t).len == 0 || (*s).len == 0 {
+            return shared(if (*t).len == 0 { s } else { t });
         }
         append_text::<REUSE, UNPAIRED>(s, t)
     }
@@ -263,6 +267,7 @@ unsafe fn append_scalar<const REUSE: bool, const UNPAIRED: bool>(
 // when the program has no producer of isolated UTF-16 units.
 macro_rules! string_join {
     ($name:ident, $utf8:ident, $join:ident, $reuse:literal, $suffix:ty) => {
+        #[inline(never)]
         #[unsafe(no_mangle)]
         pub(crate) unsafe extern "C" fn $name(left: *mut u8, right: $suffix) -> *mut u8 {
             unsafe { $join::<$reuse, true>(left, right) }
@@ -369,8 +374,18 @@ fn compare_bytes(a: &[u8], b: &[u8]) -> i32 {
 ///
 /// # Safety
 /// `[from, to]` are ordered UTF-8 boundaries in a live string.
+#[inline(never)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn perry_string_view(string: *mut u8, from: u32, to: u32) -> *mut u8 {
+    unsafe { view::<true>(string, from, to) }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn perry_string_view_utf8(string: *mut u8, from: u32, to: u32) -> *mut u8 {
+    unsafe { view::<false>(string, from, to) }
+}
+
+unsafe fn view<const UNPAIRED: bool>(string: *mut u8, from: u32, to: u32) -> *mut u8 {
     unsafe {
         let source = &*(string as *const Str);
         let scalars = scalars_length(core::slice::from_raw_parts(
@@ -386,9 +401,11 @@ pub unsafe extern "C" fn perry_string_view(string: *mut u8, from: u32, to: u32) 
             source.owner,
             source.offset + from,
         ));
-        (*view).flags = source.flags & crate::layout::string::UNPAIRED;
-        if (*view).flags != 0 && (*view).unpaired().is_empty() {
-            (*view).flags = 0;
+        if UNPAIRED {
+            (*view).flags = source.flags & crate::layout::string::UNPAIRED;
+            if (*view).flags != 0 && (*view).unpaired().is_empty() {
+                (*view).flags = 0;
+            }
         }
         view.cast()
     }

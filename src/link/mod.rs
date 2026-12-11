@@ -86,16 +86,11 @@ pub(crate) fn error_view_entry(name: &str) -> Option<&'static str> {
 /// `builtin_prototype` from the single `perry-std` artifact. A user prototype can hold index keys
 /// and conversion methods; `tags` keeps the object renderings, which also read the installed
 /// `Symbol.toStringTag` members.
-fn entry_alias(name: &str, user_prototypes: bool, tags: bool, unpaired: bool) -> &str {
+fn entry_alias(name: &str, user_prototypes: bool, tags: bool) -> &str {
     if let Some(entry) = error_view_entry(name) {
         return entry;
     }
     match name {
-        "perry_string_compare" if !unpaired => "perry_string_compare_utf8",
-        "perry_string_concat" if !unpaired => "perry_string_concat_utf8",
-        "perry_string_append" if !unpaired => "perry_string_append_utf8",
-        "perry_string_scalar_concat" if !unpaired => "perry_string_scalar_concat_utf8",
-        "perry_string_scalar_append" if !unpaired => "perry_string_scalar_append_utf8",
         "std_json_index" if !user_prototypes => "std_json_index_own",
         "std_json_for_in_keys" if !user_prototypes => "std_json_for_in_keys_own",
         "std_json_array_join" if !user_prototypes => "std_json_array_join_own",
@@ -172,7 +167,7 @@ pub(crate) fn link_helpers_with(
     let tags = user_prototypes || links(&["std_json_install_to_string_tag"]);
     let unpaired = links(&["perry_string_surrogate"]);
     for (_, callee) in &mut helper_imports {
-        let name = entry_alias(callee.1, user_prototypes, tags, unpaired);
+        let name = entry_alias(callee.1, user_prototypes, tags);
         if name != callee.1 {
             *callee = (LibraryId::for_entry(name)?, name);
         }
@@ -201,7 +196,10 @@ pub(crate) fn link_helpers_with(
         let prep = match selected.entry(id) {
             std::collections::btree_map::Entry::Occupied(entry) => entry.into_mut(),
             std::collections::btree_map::Entry::Vacant(entry) => {
-                let lib = Library::parse(id.for_memory(collectible, weak))?;
+                let mut lib = Library::parse(id.for_memory(collectible, weak))?;
+                if !unpaired && id == LibraryId::Runtime {
+                    lib.specialize_exports("_utf8")?;
+                }
                 let type_indices = vec![None; lib.module.types.len()];
                 entry.insert(PreparedLibrary {
                     id,
@@ -235,7 +233,7 @@ pub(crate) fn link_helpers_with(
                 continue;
             }
             if module == HELPER_MODULE {
-                let name = entry_alias(name, user_prototypes, tags, unpaired);
+                let name = entry_alias(name, user_prototypes, tags);
                 let callee = (LibraryId::for_entry(name)?, name);
                 pending.insert(callee);
                 prep.helper_calls.push((orig, callee));
