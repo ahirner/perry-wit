@@ -263,8 +263,22 @@ fn source_and_interface_types_resolve_in_their_own_modules() -> anyhow::Result<(
     )?;
     fs::write(
         directory.path().join("sdk_reexport.ts"),
-        "import type { Doc } from './types/world';\n\
-         export type { Doc };",
+        "import type { Doc, WitInput } from './types/world';\n\
+         export type { Doc, WitInput };",
+    )?;
+    fs::write(
+        directory.path().join("shadow_reexport.ts"),
+        "interface Doc { count: number }\n\
+         export function localCount(d: Doc): number { return d.count; }\n\
+         export type { Doc, WitInput as InputBytes } from './types/world';",
+    )?;
+    fs::write(
+        directory.path().join("bad_foreign.ts"),
+        "export type { Doc } from 'unrelated:thing/unknown';",
+    )?;
+    fs::write(
+        directory.path().join("bad_missing.ts"),
+        "export type { Doc } from './missing';",
     )?;
     let reexport_entry = directory
         .path()
@@ -277,6 +291,9 @@ fn source_and_interface_types_resolve_in_their_own_modules() -> anyhow::Result<(
     let used_world = "package repro:reexport;\n\
                       interface types { record doc { text: string } }\n\
                       world repro { use types.{doc}; export run: func(doc: doc) -> u32; }";
+    let bytes_world = "package repro:reexport;\n\
+                       interface types { record doc { text: string } }\n\
+                       world repro { use types.{doc}; export run: func(doc: doc) -> list<u8>; }";
     for (wit, source) in [
         (
             unused_world,
@@ -296,12 +313,39 @@ fn source_and_interface_types_resolve_in_their_own_modules() -> anyhow::Result<(
              export function run(doc: DirectDoc): number { return doc.text.length + size(0n); }",
         ),
         (
-            used_world,
-            "import type { Doc } from './sdk_reexport.ts';\n\
-             export function run(doc: Doc): number { return doc.text.length; }",
+            bytes_world,
+            "import type { Doc, WitInput } from './sdk_reexport.ts';\n\
+             function pass(value: WitInput<Uint8Array>): WitInput<Uint8Array> { return value; }\n\
+             export function run(doc: Doc): WitInput<Uint8Array> { return pass(doc.text); }",
+        ),
+        (
+            bytes_world,
+            "import { localCount } from './shadow_reexport.ts';\n\
+             import type { Doc, InputBytes } from './shadow_reexport.ts';\n\
+             function pass(value: InputBytes<Uint8Array>): InputBytes<Uint8Array> { return value; }\n\
+             export function run(doc: Doc): InputBytes<Uint8Array> { return localCount({ count: 1 }) > 0 ? pass(doc.text) : pass('fallback'); }",
         ),
     ] {
         Standard.compile(wit, "repro", &reexport_entry, source)?;
+    }
+    for (source, expected) in [
+        (
+            "import type { Doc } from './bad_foreign.ts';\n\
+             export function run(doc: Doc): number { return doc.text.length; }",
+            "unrelated foreign module must not supply world types",
+        ),
+        (
+            "import type { Doc } from './bad_missing.ts';\n\
+             export function run(doc: Doc): number { return doc.text.length; }",
+            "missing local module must not become an SDK import",
+        ),
+    ] {
+        assert!(
+            Standard
+                .compile(used_world, "repro", &reexport_entry, source)
+                .is_err(),
+            "{expected}"
+        );
     }
 
     // Imported WIT types whose name collides with a JS built-in (`Error`) stay bound to the WIT
