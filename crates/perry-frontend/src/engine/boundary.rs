@@ -177,19 +177,19 @@ impl<'h> TemplateView<'h> {
     fn from_function(
         kind: TemplateKind,
         f: &'h Function,
-        type_params: &'h [perry_hir::types::TypeParam],
         explicit_return: bool,
-        result: Ty,
+        scan: &mut ScanCtx<'h, '_>,
     ) -> Self {
+        let signature = hir_compat::Signature::function(f);
         let body = crate::source::authored_body(&f.params, &f.body);
         Self {
             js_name: "".into(),
             func_id: f.id,
             params: &f.params,
-            result,
+            result: scan.types.intern_hir(scan.ctx, signature.result, true),
             body,
             captures: &f.captures,
-            type_params,
+            type_params: signature.type_params,
             is_async: f.is_async,
             is_generator: f.is_generator,
             constructible: matches!(kind, TemplateKind::Function) && !f.is_async && !f.is_generator,
@@ -515,11 +515,8 @@ impl<'h> ModuleIndex<'h> {
         func: &'h Function,
         explicit_return: bool,
     ) -> TemplateId {
-        let (type_params, annotation) = hir_compat::signature(&func.type_params, &func.return_type);
-        let result = scan.types.intern_hir(scan.ctx, annotation, true);
         self.max_func_id = self.max_func_id.max(func.id);
-        let mut view =
-            TemplateView::from_function(kind, func, type_params, explicit_return, result);
+        let mut view = TemplateView::from_function(kind, func, explicit_return, scan);
         // Perry makes a method of an object literal that captures nothing a module function.
         view.constructible &= !scan.declarations.is_method_at(func.byte_offset);
         let tid = self.add_template(view);

@@ -528,20 +528,42 @@ fn type_parameter(name: ast::Ident, default: Option<Box<ast::TsType>>) -> ast::T
     }
 }
 
-pub(crate) fn signature<'a>(
-    params: &'a [perry_hir::types::TypeParam],
-    result: &'a perry_hir::types::Type,
-) -> (
-    &'a [perry_hir::types::TypeParam],
-    &'a perry_hir::types::Type,
-) {
-    if let Some((last, authored)) = params.split_last()
-        && last.name == SOURCE_ANNOTATION
-        && let Some(result) = last.default.as_deref()
-    {
-        (authored, result)
-    } else {
-        (params, result)
+pub(crate) struct Signature<'h> {
+    pub(crate) type_params: &'h [perry_hir::types::TypeParam],
+    pub(crate) result: &'h perry_hir::types::Type,
+}
+
+impl<'h> Signature<'h> {
+    fn new(params: &'h [perry_hir::types::TypeParam], result: &'h perry_hir::types::Type) -> Self {
+        if let Some((last, type_params)) = params.split_last()
+            && last.name == SOURCE_ANNOTATION
+            && let Some(result) = last.default.as_deref()
+        {
+            Self {
+                type_params,
+                result,
+            }
+        } else {
+            Self {
+                type_params: params,
+                result,
+            }
+        }
+    }
+
+    pub(crate) fn function(function: &'h perry_hir::ir::Function) -> Self {
+        Self::new(&function.type_params, &function.return_type)
+    }
+
+    pub(crate) fn closure(expr: &'h Expr) -> Option<Self> {
+        match expr {
+            Expr::Closure {
+                type_params,
+                return_type,
+                ..
+            } => Some(Self::new(type_params, return_type)),
+            _ => None,
+        }
     }
 }
 
