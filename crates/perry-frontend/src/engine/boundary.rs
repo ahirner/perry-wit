@@ -15,7 +15,7 @@ use perry_hir::{
     walker::{stmt_any_expr, walk_expr_children},
 };
 use pliron::context::Context;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeSet, HashMap};
 
 pub(super) type Origins = IdxVec<TemplateId, Vec<(super::BodyOwner, CallerKind, Option<FuncId>)>>;
 
@@ -426,10 +426,6 @@ impl<'h> ModuleIndex<'h> {
                 .is_some_and(|fields| fields.is_empty()),
             _ => false,
         }
-    }
-    pub(crate) fn is_non_global_local(&self, id: LocalId) -> bool {
-        self.local_idx(id)
-            .is_some_and(|li| !self.locals.rows[li].flags.contains(LocalFlags::MODULE))
     }
     pub(crate) fn template_captures(&self, t: TemplateId) -> &[LocalId] {
         &self.capture_pool[self.layouts[t].captures]

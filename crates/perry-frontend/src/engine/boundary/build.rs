@@ -349,25 +349,26 @@ impl<'h> ModuleIndex<'h> {
                 }
             }
         }
-        let mut references = idx.views.filled(BTreeMap::new());
+        let mut references = idx.views.filled(BTreeSet::new());
         for &(template, id) in &idx.external_uses {
-            references[template].insert(id, false);
+            references[template].insert(id);
         }
         for tid in idx.views.ids().rev() {
             let view = &idx.views[tid];
             let mut free = std::mem::take(&mut references[tid]);
-            free.extend(
-                view.captures
-                    .iter()
-                    .map(|&id| (id, idx.is_non_global_local(id))),
-            );
-            free.retain(|&id, _| {
+            free.extend(view.captures.iter().copied());
+            free.retain(|&id| {
                 idx.local_idx(id)
                     .is_some_and(|local| idx.locals.rows[local].owner != tid)
             });
             let mut captures = free
                 .iter()
-                .filter_map(|(&id, &captured)| captured.then_some(id))
+                .copied()
+                .filter(|&id| {
+                    idx.locals.index(id).is_some_and(|local| {
+                        !idx.locals.rows[local].flags.contains(LocalFlags::MODULE)
+                    })
+                })
                 .peekable();
             if captures.peek().is_some() {
                 idx.layouts[tid].captures = idx.capture_pool.extend(captures);
@@ -381,10 +382,8 @@ impl<'h> ModuleIndex<'h> {
                 idx.capture_free_templates.insert(tid.index());
             }
             if let Some(parent) = idx.closure_owner(tid) {
-                idx.layouts[tid].references = idx.capture_pool.extend(free.keys().copied());
-                for (id, captured) in free {
-                    *references[parent].entry(id).or_default() |= captured;
-                }
+                idx.layouts[tid].references = idx.capture_pool.extend(free.iter().copied());
+                references[parent].extend(free);
             }
         }
         for local in idx.locals.rows.as_mut_slice() {
