@@ -67,8 +67,9 @@ pub(crate) fn load<'s>(
             body: graph.body,
             ..Default::default()
         };
-        // Preserve lexical references when the next resolver reads the flattened module.
-        module.visit_mut_with(&mut hygiene());
+        // Preserve lexical references when the next resolver reads the flattened module,
+        // keeping TypeScript type references aligned with any bindings hygiene renames.
+        hygiene_with_types(&mut module);
         module.visit_mut_with(&mut ClearContexts);
         Ok(Loaded {
             module,
@@ -538,7 +539,7 @@ impl<'a> Graph<'a, '_> {
             self.next
         };
         let unresolved = Mark::new();
-        module.visit_mut_with(&mut resolver(unresolved, Mark::new(), true));
+        resolve_module_scopes(&mut module, unresolved);
         // The embedded modules that implement globals use the native ones.
         let globals = if [RUNTIME.0, WEB_GLOBALS.0, REFLECT.0, MATH.0]
             .map(Path::new)
@@ -1114,6 +1115,157 @@ impl VisitMut for Rename {
         }
     }
 }
+/// Resolve lexical scopes while keeping `import type` and `import { type ... }` specifiers in
+/// the TypeScript type namespace so global value references such as `new Error(...)` remain
+/// unresolved globals instead of binding to a same-named imported type.
+fn resolve_module_scopes(module: &mut ast::Module, unresolved: Mark) {
+    enum StashedImport {
+        Whole(usize, ast::ImportDecl),
+        Specifiers(usize, Vec<ast::ImportNamedSpecifier>),
+    }
+
+    let mut stashed = Vec::new();
+    let mut dummies = Vec::new();
+    let mut push_dummy = |local: &ast::Ident| {
+        dummies.push(ast::ModuleItem::Stmt(ast::Stmt::Decl(
+            ast::Decl::TsTypeAlias(Box::new(ast::TsTypeAliasDecl {
+                span: local.span,
+                declare: true,
+                id: local.clone(),
+                type_params: None,
+                type_ann: Box::new(ast::TsType::TsKeywordType(ast::TsKeywordType {
+                    span: local.span,
+                    kind: ast::TsKeywordTypeKind::TsUnknownKeyword,
+                })),
+            })),
+        )));
+    };
+    for (index, item) in module.body.iter_mut().enumerate() {
+        let ast::ModuleItem::ModuleDecl(ast::ModuleDecl::Import(import)) = item else {
+            continue;
+        };
+        if import.type_only {
+            for specifier in &import.specifiers {
+                push_dummy(specifier.local());
+            }
+            let span = import.span;
+            stashed.push(StashedImport::Whole(index, import.take()));
+            *item = ast::ModuleItem::Stmt(ast::Stmt::Empty(ast::EmptyStmt { span }));
+        } else if import
+            .specifiers
+            .iter()
+            .any(|s| matches!(s, ast::ImportSpecifier::Named(named) if named.is_type_only))
+        {
+            let mut removed = Vec::new();
+            let mut kept = Vec::new();
+            for specifier in import.specifiers.take() {
+                match specifier {
+                    ast::ImportSpecifier::Named(named) if named.is_type_only => {
+                        push_dummy(&named.local);
+                        removed.push(named);
+                    }
+                    other => kept.push(other),
+                }
+            }
+            import.specifiers = kept;
+            stashed.push(StashedImport::Specifiers(index, removed));
+        }
+    }
+    let dummy_count = dummies.len();
+    module.body.extend(dummies);
+    module.visit_mut_with(&mut resolver(unresolved, Mark::new(), true));
+    let mut resolved_ctxts = module
+        .body
+        .drain(module.body.len() - dummy_count..)
+        .map(|item| match item {
+            ast::ModuleItem::Stmt(ast::Stmt::Decl(ast::Decl::TsTypeAlias(alias))) => alias.id.ctxt,
+            _ => SyntaxContext::empty(),
+        })
+        .collect::<Vec<_>>()
+        .into_iter();
+    for entry in stashed {
+        match entry {
+            StashedImport::Whole(index, mut import) => {
+                for specifier in &mut import.specifiers {
+                    let ctxt = resolved_ctxts.next().unwrap_or_default();
+                    match specifier {
+                        ast::ImportSpecifier::Named(named) => named.local.ctxt = ctxt,
+                        ast::ImportSpecifier::Default(default) => default.local.ctxt = ctxt,
+                        ast::ImportSpecifier::Namespace(ns) => ns.local.ctxt = ctxt,
+                    }
+                }
+                module.body[index] = ast::ModuleItem::ModuleDecl(ast::ModuleDecl::Import(import));
+            }
+            StashedImport::Specifiers(index, mut removed) => {
+                for named in &mut removed {
+                    named.local.ctxt = resolved_ctxts.next().unwrap_or_default();
+                }
+                if let ast::ModuleItem::ModuleDecl(ast::ModuleDecl::Import(import)) =
+                    &mut module.body[index]
+                {
+                    import
+                        .specifiers
+                        .extend(removed.into_iter().map(ast::ImportSpecifier::Named));
+                }
+            }
+        }
+    }
+}
+
+fn hygiene_with_types(module: &mut ast::Module) {
+    let mut before = Vec::new();
+    for_each_hygiene_binding(module, |ident| before.push(ident.to_id()));
+    module.visit_mut_with(&mut hygiene());
+    let mut renamed = HashMap::new();
+    let mut index = 0;
+    for_each_hygiene_binding(module, |ident| {
+        let old = &before[index];
+        index += 1;
+        if ident.sym != old.0 {
+            renamed.insert(old.clone(), ident.clone());
+        }
+    });
+    if !renamed.is_empty() {
+        module.visit_mut_with(&mut RenameTypeRefs(renamed));
+    }
+}
+
+fn for_each_hygiene_binding(module: &ast::Module, mut visit: impl FnMut(&ast::Ident)) {
+    struct Bindings<F>(F);
+    impl<F: FnMut(&ast::Ident)> Visit for Bindings<F> {
+        fn visit_import_specifier(&mut self, specifier: &ast::ImportSpecifier) {
+            (self.0)(specifier.local());
+        }
+        fn visit_class_decl(&mut self, class: &ast::ClassDecl) {
+            (self.0)(&class.ident);
+            class.class.visit_children_with(self);
+        }
+    }
+    module.visit_with(&mut Bindings(&mut visit));
+}
+
+struct RenameTypeRefs(HashMap<ast::Id, ast::Ident>);
+impl VisitMut for RenameTypeRefs {
+    fn visit_mut_ts_entity_name(&mut self, name: &mut ast::TsEntityName) {
+        match name {
+            ast::TsEntityName::Ident(id) => {
+                if let Some(renamed) = self.0.get(&id.to_id()) {
+                    id.sym = renamed.sym.clone();
+                }
+            }
+            ast::TsEntityName::TsQualifiedName(qual) => qual.left.visit_mut_with(self),
+        }
+    }
+    fn visit_mut_ts_expr_with_type_args(&mut self, node: &mut ast::TsExprWithTypeArgs) {
+        if let ast::Expr::Ident(id) = &mut *node.expr
+            && let Some(renamed) = self.0.get(&id.to_id())
+        {
+            id.sym = renamed.sym.clone();
+        }
+        node.type_args.visit_mut_with(self);
+    }
+}
+
 struct ClearContexts;
 impl VisitMut for ClearContexts {
     fn visit_mut_syntax_context(&mut self, context: &mut SyntaxContext) {

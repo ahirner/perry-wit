@@ -303,5 +303,26 @@ fn source_and_interface_types_resolve_in_their_own_modules() -> anyhow::Result<(
     ] {
         Standard.compile(wit, "repro", &reexport_entry, source)?;
     }
+
+    // Imported WIT types whose name collides with a JS built-in (`Error`) stay bound to the WIT
+    // type without shadowing built-in `Error` values in the same module.
+    let error_wit = "package repro:case@0.1.0;\n\
+                     interface types { variant error { conflict(string), unavailable(string) } }\n\
+                     world repro {\n\
+                       use types.{error};\n\
+                       export apply: func(fail: bool) -> result<_, error>;\n\
+                     }";
+    Standard.compile(
+        error_wit,
+        "repro",
+        "wit-error-name.ts",
+        "import type { Error } from 'repro:case/types@0.1.0';\n\
+         export function apply(fail: boolean): { ok: true } | { ok: false; error: Error } {\n\
+           if (fail) return { ok: false, error: { tag: 'conflict', val: 'taken' } };\n\
+           const check = new Error('builtin');\n\
+           if (check.message.length === 0) return { ok: false, error: { tag: 'unavailable', val: 'empty' } };\n\
+           return { ok: true };\n\
+         }",
+    )?;
     Ok(())
 }
