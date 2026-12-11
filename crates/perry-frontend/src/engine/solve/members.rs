@@ -784,7 +784,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }) {
                 self.make_dynamic(obj_ty);
             }
-            if obj_ty == Ty::DYNAMIC {
+            if obj_ty == Ty::DYNAMIC || self.empty_record(obj_ty) {
                 self.note_dynamic_mutation(s.inst);
             }
             self.note_element_write(obj_ty);

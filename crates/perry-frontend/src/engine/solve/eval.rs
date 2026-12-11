@@ -899,7 +899,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                         Some(declared) if callable.is_none() => self
                             .contextual_promise(s.inst, declared, norm)
                             .unwrap_or(declared),
-                        _ => self.types.join(self.facts[inst.return_loc], s.returned),
+                        _ => {
+                            let previous = self.read_loc(inst.return_loc, s.inst);
+                            self.types.join(previous, s.returned)
+                        }
                     };
                     self.record_coercion(s.inst, e, norm, dst);
                 }
