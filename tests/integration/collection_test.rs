@@ -14,7 +14,8 @@ function* forward(input: number) {
     }
 }
 function* unpack(input: number): Generator<number, void, undefined> {
-    for (const {n} of forward(input)) yield n;
+    const offsets = [input];
+    for (const {n} of forward(input)) yield [n].map(value => value + offsets[0])[0];
 }
 function* countdown(input: number) {
     for (const n of values(input)) {
@@ -32,7 +33,7 @@ function sum(input: number, make: (n: number) => Generator<number, void, undefin
 export function run(n: number) { return sum(n, x => unpack(x)); }
 export function recursive(n: number) { return sum(n, x => countdown(x)); }
 "#,
-        &[("run", &[7.0], 32.0), ("recursive", &[7.0], 30.0)],
+        &[("run", &[7.0], 60.0), ("recursive", &[7.0], 30.0)],
     )
 }
 

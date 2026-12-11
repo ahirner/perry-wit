@@ -59,6 +59,7 @@ impl<'h> ModuleIndex<'h> {
             types,
             promise_sites: Vec::new(),
             bindings: Vec::new(),
+            reserved: HashMap::new(),
             defined_locals: BitSet::default(),
             pending_captures: Vec::new(),
         };

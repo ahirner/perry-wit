@@ -55,6 +55,9 @@ impl<'h> ModuleIndex<'h> {
         let module_root = owner == TemplateId::INIT && std::ptr::eq(stmts, self.view(owner).body);
         for stmt in stmts {
             match stmt {
+                Stmt::PreallocateBoxes(ids) | Stmt::PreallocateTdzBoxes(ids) => {
+                    scan.reserved.extend(ids.iter().map(|&id| (id, owner)));
+                }
                 Stmt::Let {
                     id,
                     ty,
@@ -76,7 +79,12 @@ impl<'h> ModuleIndex<'h> {
                     } else {
                         declared
                     };
-                    let local = self.ensure_local(*id, owner, declared, flags);
+                    let activation = scan.reserved.remove(id).unwrap_or(owner);
+                    if activation != owner {
+                        flags.insert(LocalFlags::FORWARD_CAPTURED);
+                        flags.insert(LocalFlags::DEFERRED);
+                    }
+                    let local = self.ensure_local(*id, activation, declared, flags);
                     let own = self.locals.rows[local].owner == owner;
                     if !own && init.is_some() {
                         self.record_local_use(*id, owner, true);
@@ -87,8 +95,11 @@ impl<'h> ModuleIndex<'h> {
                     } else {
                         scan.types.intern_hir(scan.ctx, ty, true)
                     };
-                    if own && !flags.contains(LocalFlags::FOR_OF) {
-                        scan.bindings.push((owner, SourceLocal { local, name }));
+                    if self.locals.rows[local].owner == activation
+                        && !flags.contains(LocalFlags::FOR_OF)
+                    {
+                        scan.bindings
+                            .push((activation, SourceLocal { local, name }));
                     }
                     if let Some(init) = init {
                         if matches!(init, Expr::Null | Expr::Undefined) {

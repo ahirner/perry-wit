@@ -376,7 +376,20 @@ impl<'s> FunctionBuilder<'s, '_> {
                 finally,
                 ..
             } => self.try_(ctx, body, catch.as_ref(), finally.as_deref())?,
-            Stmt::PreallocateBoxes { .. } | Stmt::PreallocateTdzBoxes(_) => {}
+            Stmt::PreallocateBoxes(ids) | Stmt::PreallocateTdzBoxes(ids) => {
+                for &id in ids {
+                    if self.locals.get(id).is_none()
+                        && let Some(
+                            storage @ Storage::Boxed {
+                                init: CellInit::Hoisted,
+                                ..
+                            },
+                        ) = self.local_storage(id)
+                    {
+                        self.binding(ctx, id, None, Some(storage))?;
+                    }
+                }
+            }
             _ => bail_unsupported!("this statement form is not supported yet"),
         }
         Ok(())
