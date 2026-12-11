@@ -36,6 +36,17 @@ console.log("word iterator", boxedWords.values === new Uint8Array()[Symbol.itera
   Array.from(copiedWords).join(","), [...copiedWords].join(","));
 copiedWords[1] = -9;
 console.log("live word iterator", wordIterator.next().value, Array.from(boxedWords, (value: number, index) => value + index).join(","));
+console.log("remaining words", [...wordIterator].join(","), [...copiedWords.keys()].join(","));
+const wordWindow = copiedWords.subarray(1);
+const snapshot = wordWindow.slice();
+wordWindow.fill(-66000, 0, 1);
+copiedWords.set(copiedWords.subarray(0, 2), 1);
+console.log("word views", snapshot.join(":"), copiedWords.join(":"), wordWindow.byteOffset,
+  copiedWords.every((value, i, source) => source === copiedWords && value === source[i]));
+copiedWords[0] = 0x01020304;
+const overlappingBytes = new Uint8Array(copiedWords.buffer).subarray(0, 3);
+copiedWords.set(overlappingBytes);
+console.log("converted words", copiedWords.join(","));
 Object.defineProperty(boxedWords, Symbol.iterator, { value() { return [-10].values(); } });
 console.log("custom word iterator", Array.from(boxedWords).join(","));
 console.log("transcendentals", Math.exp(0), Math.log1p(0), Math.cbrt(-8),

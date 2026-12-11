@@ -68,7 +68,7 @@ impl crate::ValueKind {
                 Int32ArrayGet,
                 Int32ArraySet,
                 Int32ArrayLength,
-                Int32ArrayLength,
+                Int32ArrayCheckedLength,
             ),
             _ => return None,
         };

@@ -321,7 +321,8 @@ macro_rules! intrinsic_catalog {
                 StdBytesBoundary = "std_bytes_boundary" (I32) -> I32;
                 StdBytesBuffer = "std_bytes_buffer" [BytesBuffer = "bytes_buffer" (Bytes) -> (ByteBuffer), Pure, None;
                     DataViewBuffer = "data_view_buffer" (DataView) -> (ByteBuffer), Pure, None;];
-                StdBytesCopy = "std_bytes_copy" [BytesCopy = "bytes_copy" (Bytes) -> (Bytes), Throws, Conservative;];
+                StdBytesCopy = "std_bytes_copy" [BytesCopy = "bytes_copy" (Bytes) -> (Bytes), Throws, Conservative;
+                    Int32ArrayCopy = "int32_array_copy" (Int32Array) -> (Int32Array), Throws, Conservative;];
                 StdBytesFill = "std_bytes_fill" [BytesFill = "bytes_fill" (Bytes, Number, Number, Number) -> (), Throws, Conservative;];
                 StdBytesFillRandom = "std_bytes_fill_random" [BytesFillRandom = "bytes_fill_random" (Bytes) -> (Bytes), Effectful, None;];
                 StdBytesFromArray = "std_bytes_from_array" [BytesFromArray = "bytes_from_array" (NumberArray) -> (Bytes), Effectful, Conservative;];
@@ -337,11 +338,14 @@ macro_rules! intrinsic_catalog {
                 StdBytesOffset = "std_bytes_offset" [BytesOffset = "bytes_offset" (Bytes) -> (Number), Effectful, None => UnsignedCount;];
                 StdBytesSet = "std_bytes_set" [BytesSet = "bytes_set" (Bytes, Number, Number) -> (), Effectful, None;];
                 StdBytesSetFrom = "std_bytes_set_from" [BytesSetFrom = "bytes_set_from" (Bytes, Bytes, Number) -> (), Throws, Conservative;];
-                StdBytesSlice = "std_bytes_slice" [BytesSlice = "bytes_slice" (Bytes, Number, Number) -> (Bytes), Throws, Conservative;];
                 StdBytesSubarray = "std_bytes_subarray" [BytesSubarray = "bytes_subarray" (Bytes, Number, Number) -> (Bytes), Throws, Conservative;];
+                StdInt32ArraySubarray = "std_int32_array_subarray" [Int32ArraySubarray = "int32_array_subarray" (Int32Array, Number, Number) -> (Int32Array), Throws, Conservative;];
                 StdInt32ArrayNew = "std_int32_array_new" [Int32ArrayNew = "int32_array_new" (Number) -> (Int32Array), Throws, Conservative;];
+                StdInt32ArrayFill = "std_int32_array_fill" [Int32ArrayFill = "int32_array_fill" (Int32Array, Number, Number, Number) -> (), Throws, None;];
+                StdInt32ArraySetFrom = "std_int32_array_set_from" [Int32ArraySetFrom = "int32_array_set_from" (Int32Array, Int32Array, Number) -> (), Throws, None;];
                 StdInt32ArrayGet = "std_int32_array_get" [Int32ArrayGet = "int32_array_get" (Int32Array, Number) -> (OptNumber), Effectful, None;] -> F64Bits;
                 StdInt32ArraySet = "std_int32_array_set" [Int32ArraySet = "int32_array_set" (Int32Array, Number, Number) -> (), Effectful, None;];
+                StdInt32ArrayCheckedLength = "std_int32_array_checked_length" [Int32ArrayCheckedLength = "int32_array_checked_length" (Int32Array) -> (Number), Throws, None => UnsignedCount;];
                 StdInt32ArrayLength = "std_int32_array_length" [Int32ArrayLength = "int32_array_length" (Int32Array) -> (Number), Effectful, None => UnsignedCount;];
                 StdDataViewNew = "std_data_view_new" [DataViewNew = "data_view_new" (ByteBuffer, Number, OptNumber) -> (DataView), Throws, Conservative;];
                 StdDataViewOffset = "std_data_view_offset" [DataViewOffset = "data_view_offset" (DataView) -> (Number), Throws, None => UnsignedCount;];

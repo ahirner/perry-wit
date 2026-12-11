@@ -753,9 +753,9 @@ function sourceValues(source: unknown): any {
 }
 
 /** `result` with `length` values of `values` written in turn, each passed through `map` on `self`. */
-function written<R, V, F, S>(result: R, values: V, length: number, map: F, self: S): R {
+function written<R, V, F, S>(result: R, values: V, length: number, map: F, self: S, offset: number = 0): R {
   for (let k = 0; k < length; k++) {
-    result[k] = toNumber(map === undefined ? values[k] : Reflect.apply(map, self, [values[k], k]));
+    result[offset + k] = toNumber(map === undefined ? values[k] : Reflect.apply(map, self, [values[k], k]));
   }
   return result;
 }

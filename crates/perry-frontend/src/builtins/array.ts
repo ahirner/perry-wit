@@ -319,16 +319,16 @@ export function arraySome<F, S>(this: unknown, predicate: F, self: S): boolean {
   return false;
 }
 export function arrayEvery<F, S>(this: unknown, predicate: F, self: S): boolean {
-  return everyElement(objectThis(this, "every"), predicate, self);
+  const array = objectThis(this, "every");
+  return everyElement(array, predicate, self, lengthOf(array), false);
 }
 export function bytesEvery<F, S>(this: unknown, predicate: F, self: S): boolean {
-  return everyElement(bytesThis(this), predicate, self);
+  return everyElement(this, predicate, self, checkedTypedLength(this), true);
 }
-function everyElement<A, F, S>(array: A, predicate: F, self: S): boolean {
-  const length = lengthOf(array);
+function everyElement<A, F, S>(array: A, predicate: F, self: S, length: number, dense: boolean): boolean {
   const test = callable(predicate);
   for (let i = 0; i < length; i++) {
-    if (i in array && !Reflect.apply(test, self, [array[i], i, array])) { return false; }
+    if ((dense || i in array) && !Reflect.apply(test, self, [array[i], i, array])) { return false; }
   }
   return true;
 }
