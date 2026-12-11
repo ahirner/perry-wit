@@ -70,15 +70,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.may_be_object(source)
     }
 
-    /// The element type produced by iterating `ty` in `reader`. Iterating a dynamic value
-    /// follows the iterator protocol of `runtime.ts` once guest hooks are reachable.
-    pub(super) fn iterated_element_of(&mut self, reader: InstanceId, ty: Ty) -> Result<Option<Ty>> {
-        self.iterator_protocol(reader, ty)?;
-        Ok(builtins::iterated_element(
-            self.ctx, self.decls, self.types, ty,
-        ))
-    }
-
     /// Records that a property read or write touches function `name` or `length` metadata.
     pub(super) fn note_function_meta_name(&mut self, property: &str) {
         if property == "name" {
@@ -344,7 +335,13 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Records that `reader` writes, defines or deletes a key of type `key`, written as `index`
     /// when known. Changing a user object's own `Symbol.iterator` replaces or exposes the
     /// iterator that only the iterator protocol of `runtime.ts` follows.
-    pub(super) fn note_symbol_key(&mut self, reader: InstanceId, index: Option<&Expr>, key: Ty) {
+    pub(super) fn note_symbol_key(
+        &mut self,
+        reader: InstanceId,
+        target: Ty,
+        index: Option<&Expr>,
+        key: Ty,
+    ) {
         if self.reads_enumerable_keys(reader) {
             return;
         }
@@ -358,8 +355,23 @@ impl<'h, 'a> Solver<'h, 'a> {
             }),
         };
         if iterator_key {
-            self.facts
-                .observe_dynamic_source(DynamicSource::IteratorProtocol);
+            self.note_iterator_write(target);
+        }
+    }
+
+    fn note_iterator_write(&mut self, target: Ty) {
+        self.facts
+            .observe_dynamic_source(DynamicSource::IteratorProtocol);
+        for &ty in self.types.alternatives(&target) {
+            let kind = if matches!(ty, Ty::OPEN | Ty::DYNAMIC) {
+                Some(perry_mir::ValueKind::Json)
+            } else {
+                builtins::native_kind(self.ctx, self.decls, self.types.kind(ty))
+            };
+            if let Some(kind) = kind {
+                self.facts
+                    .observe_dynamic_source(DynamicSource::IteratorWrite(kind));
+            }
         }
     }
 
@@ -494,14 +506,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         if op == JsonGetPrototype {
             self.facts.reads_prototype = true;
         }
-        if op == JsonSetPrototype {
-            if !self.reads_enumerable_keys(reader) {
-                self.mark_mutates_then();
-            }
-            // A user object's new prototype can replace or remove `Symbol.iterator`, which only
-            // the iterator protocol of `runtime.ts` follows.
-            self.facts
-                .observe_dynamic_source(DynamicSource::IteratorProtocol);
+        if op == JsonSetPrototype && !self.reads_enumerable_keys(reader) {
+            self.mark_mutates_then();
+            self.note_iterator_write(target.unwrap_or(Ty::DYNAMIC));
         }
         if matches!(
             op,
@@ -510,7 +517,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             let (index, key) = second.flatten().unzip();
             self.note_then_write_key(key.unwrap_or(Ty::DYNAMIC));
-            self.note_symbol_key(reader, index, key.unwrap_or(Ty::DYNAMIC));
+            self.note_symbol_key(
+                reader,
+                target.unwrap_or(Ty::DYNAMIC),
+                index,
+                key.unwrap_or(Ty::DYNAMIC),
+            );
             if target.is_none_or(|t| t == Ty::DYNAMIC || self.types.has_func(t)) {
                 // The target is an argument of a reflective operation, so it reaches dynamic code.
                 if let Some((_, key)) = second.flatten() {

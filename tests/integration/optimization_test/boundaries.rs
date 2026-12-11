@@ -144,6 +144,22 @@ export function run(n: number) {
 }
 
 #[test]
+fn boxed_iterator_leaves_typed_array_iteration_native() -> Result<()> {
+    let source = r#"
+export function run(n: number) {
+    const cursor = Array.prototype.values.call(JSON.parse("[3]"));
+    const mapped = Array.from(new Int32Array([n]), value => value * 2);
+    return Number(cursor.next().value) + mapped[0];
+}
+"#;
+    let core = perry_wit::compile_core(source, "case.ts")?;
+    let names = crate::world::function_names(&core)?;
+    assert!(names.contains(&"std_int32_array_checked_length"));
+    assert_eq!(Program::from_wasm(core).number("run", 5.0), 13.0);
+    Ok(())
+}
+
+#[test]
 fn linked_function_names_identify_executing_frames() {
     let mut program = Program::new(
         "export function spin(n: number) { let text = ''; while (n > 0) { text += String(n); n--; } return text; }",

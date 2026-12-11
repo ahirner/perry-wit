@@ -194,15 +194,33 @@ impl<'h> Solver<'h, '_> {
         self.record_runtime_call(caller, function, types, Some(hooks))
     }
 
-    pub(super) fn iterator_protocol(&mut self, caller: InstanceId, source: Ty) -> Result<()> {
+    pub(super) fn iterator_overridden(&mut self, caller: InstanceId, source: Ty) -> bool {
+        self.types
+            .alternatives(&source)
+            .iter()
+            .filter_map(|&ty| builtins::typed_array(self.ctx, self.decls, self.types.kind(ty)))
+            .flat_map(DynamicSource::iterator_writes)
+            .any(|write| self.subscriptions.read_source(caller, write, &self.facts))
+    }
+
+    /// Infer the yielded element and register the guest protocol where iteration can call it.
+    pub(super) fn iterated_element_of(
+        &mut self,
+        caller: InstanceId,
+        source: Ty,
+    ) -> Result<Option<Ty>> {
+        let element = builtins::iterated_element(self.ctx, self.decls, self.types, source);
+        if self.runs_natively(caller) {
+            return Ok(element);
+        }
+        let overridden = self.iterator_overridden(caller, source);
         let generator =
             builtins::generator_element(self.ctx, self.decls, self.types, source).is_some();
-        if self.runs_natively(caller) || !generator && !matches!(source, Ty::DYNAMIC | Ty::OPEN) {
-            return Ok(());
-        }
-        if generator
-            || self.dynamic_source(caller, DynamicSource::CallableProperty)
-            || self.dynamic_source(caller, DynamicSource::IteratorProtocol)
+        if overridden
+            || generator
+            || matches!(source, Ty::DYNAMIC | Ty::OPEN)
+                && (self.dynamic_source(caller, DynamicSource::CallableProperty)
+                    || self.dynamic_source(caller, DynamicSource::IteratorProtocol))
         {
             for function in [
                 Runtime::OpenIterator,
@@ -213,7 +231,11 @@ impl<'h> Solver<'h, '_> {
                 self.demand_runtime(caller, function)?;
             }
         }
-        Ok(())
+        Ok(if overridden {
+            Some(Ty::DYNAMIC)
+        } else {
+            element
+        })
     }
 
     fn reflective_sources(&mut self, caller: InstanceId, date: bool) -> bool {
@@ -222,8 +244,7 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn dynamic_source(&mut self, caller: InstanceId, source: DynamicSource) -> bool {
-        self.subscriptions.read(caller, Fact::DynamicSource(source));
-        self.facts.dynamic_sources.contains(source as usize)
+        self.subscriptions.read_source(caller, source, &self.facts)
     }
 
     /// Mark that an array element may have been deleted or written sparsely.

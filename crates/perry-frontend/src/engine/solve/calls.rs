@@ -346,10 +346,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                             return Ok(Ty::BOTTOM);
                         }
                         let native =
-                            builtins::typed_array(self.ctx, self.decls, self.types.kind(ty))
-                                .is_some();
+                            builtins::typed_array(self.ctx, self.decls, self.types.kind(ty));
                         if let Intrinsic(op, _) = runtime_call
-                            && !native
+                            && native.is_none()
                         {
                             if let Some(known) = self.types.builtin_test(self.ctx, ty, |name| {
                                 perry_mir::ValueKind::builtin(name)
@@ -362,9 +361,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.record_site(s.inst, expr, SiteResolution::ResolvedIntrinsic(op));
                             return self.eval_bridged_intrinsic(s, op, args, &arg_tys);
                         }
-                        let known = native
+                        let known = native.is_some()
                             && !(matches!(runtime_call, NativeTypedArray { iterator: true })
-                                && self.dynamic_source(s.inst, DynamicSource::IteratorProtocol));
+                                && self.iterator_overridden(s.inst, ty));
                         self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                         return Ok(self.types.boolean_literal(known));
                     }
@@ -488,8 +487,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                             }
                             let resolved = common
                                 .and_then(|ty| {
-                                    builtins::typed_array(self.ctx, self.decls, self.types.kind(ty))
+                                    builtins::native_kind(self.ctx, self.decls, self.types.kind(ty))
                                 })
+                                .and_then(perry_mir::ValueKind::typed_array)
                                 .map_or(op, select);
                             self.record_site(
                                 s.inst,

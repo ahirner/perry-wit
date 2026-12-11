@@ -1,5 +1,6 @@
 use super::*;
 use crate::engine::types::{NameId, PropertiesId};
+use perry_mir::ValueKind;
 use std::ops::Index;
 
 /// Dynamic values and writes that can change the protocol used by reflective reads.
@@ -8,6 +9,25 @@ pub(super) enum DynamicSource {
     CallableProperty,
     DateValue,
     IteratorProtocol,
+    IteratorWrite(ValueKind),
+}
+
+impl DynamicSource {
+    fn index(self) -> usize {
+        match self {
+            Self::CallableProperty => 0,
+            Self::DateValue => 1,
+            Self::IteratorProtocol => 2,
+            Self::IteratorWrite(kind) => 3 + kind as usize,
+        }
+    }
+
+    pub(super) fn iterator_writes(kind: ValueKind) -> [Self; 2] {
+        [
+            Self::IteratorWrite(kind),
+            Self::IteratorWrite(ValueKind::Json),
+        ]
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -47,7 +67,7 @@ impl Fact {
             Self::EscapedConstructor(id) => (3, id.0 as usize),
             Self::Identity(id) => (4, id.index()),
             Self::MutatesCallOrApply => (5, 0),
-            Self::DynamicSource(source) => (6, source as usize),
+            Self::DynamicSource(source) => (6, source.index()),
             Self::SparseWrites => (7, 0),
             Self::HasBoxedCall => (8, 0),
             Self::MutatesThen => (9, 0),
@@ -98,7 +118,7 @@ pub(super) struct Facts {
     pub(super) tests_integrity: bool,
     /// Whether any reachable expression may mutate a `.call` or `.apply` property on a function.
     pub(super) mutates_call_or_apply: bool,
-    pub(super) dynamic_sources: BitSet,
+    dynamic_sources: BitSet,
     /// Whether a boxed callable dispatcher has been requested.
     pub(super) has_boxed_call: bool,
     /// Whether a `"then"` property or prototype may have been written dynamically.
@@ -116,8 +136,9 @@ pub(super) struct ResolvedFacts {
 }
 
 /// What reachable code observes of built-in objects and function metadata, program-wide.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub(crate) struct ProgramFlags {
+    dynamic_sources: BitSet,
     pub(crate) homes: Homes,
     pub(crate) reads_function_name: bool,
     /// An unknown thrown value or rejection can carry a symbol where its source boxes one.
@@ -133,6 +154,14 @@ pub(crate) struct ProgramFlags {
     /// properties dynamic code can change and whose name its prototype holds.
     pub(crate) error_views: bool,
     pub(crate) reads_to_string_tag: bool,
+}
+
+impl ProgramFlags {
+    pub(crate) fn iterator_overridden(&self, kind: ValueKind) -> bool {
+        DynamicSource::iterator_writes(kind)
+            .into_iter()
+            .any(|write| self.dynamic_sources.contains(write.index()))
+    }
 }
 
 impl Facts {
@@ -156,7 +185,7 @@ impl Facts {
     }
 
     pub(super) fn observe_dynamic_source(&mut self, source: DynamicSource) {
-        if self.dynamic_sources.insert(source as usize) {
+        if self.dynamic_sources.insert(source.index()) {
             self.mark(Fact::DynamicSource(source));
         }
     }
@@ -289,6 +318,7 @@ impl Facts {
             escaping_env_templates: self.escaping,
             boxed_locals: self.boxed_locals,
             flags: ProgramFlags {
+                dynamic_sources: self.dynamic_sources,
                 homes: self.homes,
                 reads_function_name: self.reads_function_name,
                 throws_symbol: self.throws_symbol,
@@ -320,6 +350,16 @@ pub(super) struct Subscriptions {
 }
 
 impl Subscriptions {
+    pub(super) fn read_source(
+        &mut self,
+        reader: InstanceId,
+        source: DynamicSource,
+        facts: &Facts,
+    ) -> bool {
+        self.read(reader, Fact::DynamicSource(source));
+        facts.dynamic_sources.contains(source.index())
+    }
+
     pub(super) fn read(&mut self, reader: InstanceId, fact: Fact) {
         let (kind, id) = fact.key();
         let column = &mut self.readers[kind];

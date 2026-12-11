@@ -772,7 +772,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if obj_ty == Ty::DYNAMIC {
                     self.read_key(s.inst, index, idx_ty);
                 }
-                self.note_symbol_key(s.inst, Some(index), idx_ty);
+                self.note_symbol_key(s.inst, obj_ty, Some(index), idx_ty);
             }
             // A delete from an error removes an own property of its dynamic view.
             if self.types.alternatives(&obj_ty).iter().any(|&a| {

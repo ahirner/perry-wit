@@ -147,7 +147,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 hir_compat::RecordExpr::Payload(_, inner) => {
                     let ty = self.eval_expr(s, inner)?;
                     let resolved = self.resolve_cell_read(s.inst, ty);
-                    self.iterator_protocol(s.inst, resolved)?;
+                    self.iterated_element_of(s.inst, resolved)?;
                     Ok(ty)
                 }
                 hir_compat::RecordExpr::RequireObject(inner) => {
@@ -161,7 +161,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 hir_compat::RecordExpr::Close { source, done, .. } => {
                     let src_ty = self.eval_expr(s, source)?;
                     let resolved = self.resolve_cell_read(s.inst, src_ty);
-                    self.iterator_protocol(s.inst, resolved)?;
+                    self.iterated_element_of(s.inst, resolved)?;
                     self.eval_expr(s, done)?;
                     Ok(Ty::VOID)
                 }
@@ -276,7 +276,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         })
                     {
                         let resolved = self.resolve_cell_read(s.inst, receiver);
-                        self.iterator_protocol(s.inst, resolved)?;
+                        self.iterated_element_of(s.inst, resolved)?;
                     }
                     self.eval_index(s, expr, receiver, index, offset)
                 }
