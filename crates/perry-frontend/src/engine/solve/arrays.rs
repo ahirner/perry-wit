@@ -117,6 +117,7 @@ impl<'h> Solver<'h, '_> {
                 }
                 perry_hir::ir::ArrayElement::Spread(e) => {
                     let input = self.eval_expr(s, e)?;
+                    let input = self.tuple_elements(s.inst, e, input);
                     let src = self.resolve_cell_read(s.inst, input);
                     if src == Ty::BOTTOM {
                         has_bottom = true;

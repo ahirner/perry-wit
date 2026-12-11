@@ -153,6 +153,8 @@ console.log("last-index", series.lastIndexOf(20), series.lastIndexOf(99), series
 console.log("last-index-bounds", series.lastIndexOf(10, undefined), series.lastIndexOf(10, NaN), series.lastIndexOf(20, -2), series.lastIndexOf(20, -Infinity), series.lastIndexOf(20, Infinity));
 console.log("with", series.with(1, 99).join(","), series.join(","), series.with(-1, 77).join(","));
 console.log("math-spread", Math.max(...series), Math.min(...series), Math.max(1, 5, 3, 9, 2));
+function pair(): [string, number] { return ["left", 2]; }
+console.log("tuple spread", [...pair(), 3].join(","));
 let visited = 0;
 outer: for (let i = 0; i < 5; i++) {
   for (let j = 0; j < 5; j++) {
