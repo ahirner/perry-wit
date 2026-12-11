@@ -662,7 +662,9 @@ pub(crate) extern "C" fn std_json_typed_array_set_from(receiver: Json, source: J
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_typed_array_join(value: Json, separator: *mut u8) -> *mut u8 {
-    typed_elements(value).map_or(null_mut(), |elements| elements.join(separator))
+    typed_elements(value).map_or(null_mut(), |elements| {
+        elements.join(unsafe { bytes(separator) })
+    })
 }
 
 pub(super) fn indexed_length(value: Json) -> Option<u32> {

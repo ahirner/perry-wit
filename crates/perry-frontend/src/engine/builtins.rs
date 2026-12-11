@@ -18,18 +18,18 @@ pub(crate) const URL_STRING_FIELDS: &[&str] = &[
 
 pub(crate) const SETTLED: &str = "PromiseSettledResult";
 
-pub(super) fn typed_array(
-    ctx: &Context,
-    decls: &Declarations<'_>,
-    kind: TyKind,
-) -> Option<&'static perry_mir::TypedArrayOps> {
+pub(super) fn native_kind(ctx: &Context, decls: &Declarations<'_>, kind: TyKind) -> Option<Kind> {
     let TyKind::Named(name) = kind else {
         return None;
     };
     if !decls.unshadowed(name) {
         return None;
     }
-    Kind::builtin(name.get(ctx))?.typed_array()
+    Kind::builtin(name.get(ctx))
+}
+
+pub(super) fn typed_array(ctx: &Context, decls: &Declarations<'_>, kind: TyKind) -> Option<Kind> {
+    native_kind(ctx, decls, kind).filter(|kind| kind.typed_array().is_some())
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

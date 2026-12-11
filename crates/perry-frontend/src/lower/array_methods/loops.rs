@@ -17,9 +17,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 b.collect_items(
                     ctx,
                     Input::Array(array, Holes::Dense),
-                    |b, ctx, item, _, _| {
-                        Ok(ArrayOutput::Item(b.hole_as_element(ctx, item, element)?))
-                    },
+                    |b, ctx, item, _, _| b.fit(ctx, item, element).map(ArrayOutput::Item),
                 )
             },
         )
@@ -42,22 +40,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         let element = crate::lower::coerce::admitting(ctx, element, perry_mir::Absence::Undefined);
         let target = ArrayType::get(ctx, element).into();
         self.fit(ctx, array, target)
-    }
-
-    /// A [Holes::Dense] item as `element`. A hole is `undefined`, which throws `TypeError` when
-    /// `element` excludes it: a `T[]` copy stays `T[]` even if `delete` or `map` left holes.
-    pub(crate) fn hole_as_element(
-        &mut self,
-        ctx: &mut Context,
-        item: Value,
-        element: TypeHandle,
-    ) -> Result<Value> {
-        let item = if perry_mir::admits_undefined(ctx, element) {
-            item
-        } else {
-            self.defined(ctx, item)?
-        };
-        self.fit(ctx, item, element)
     }
 
     pub(crate) fn array_value(

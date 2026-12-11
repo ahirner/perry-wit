@@ -123,7 +123,9 @@ impl<'h> Solver<'h, '_> {
                         has_bottom = true;
                         Ty::BOTTOM
                     } else {
-                        let element = self.iterated_element_of(s.inst, src)?.unwrap_or(Ty::OPEN);
+                        let element = self
+                            .iterated_element_of(s.inst, src, e)?
+                            .unwrap_or(Ty::OPEN);
                         if self.types.has_func(element) {
                             functions.push((e, input, true));
                         }

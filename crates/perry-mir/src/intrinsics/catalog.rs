@@ -48,6 +48,7 @@ macro_rules! intrinsic_catalog {
                 StringLower = "string_lower" (String) -> (String), Pure, Atomic;
                 StringUpper = "string_upper" (String) -> (String), Pure, Atomic;
                 BytesAt = "bytes_at" (Bytes, Index) -> (NumberOrInteger), Pure, None => ByteValue;
+                TypedArrayBytes = "typed_array_bytes" (TypedArray) -> (Bytes), Pure, None;
                 BytesByteInput = "bytes_byte_input" (Bytes) -> (ByteInput), Effectful, None;
                 UrlSearchParams = "url_search_params" (Url) -> (SearchParams), Pure, None;
                 EncoderNew = "encoder_new" () -> (Encoder), Pure, None;

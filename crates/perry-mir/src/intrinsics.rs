@@ -34,6 +34,7 @@ enum Operand {
     Value(Ty),
     /// Records and tagged unions retaining their original JSON graph.
     Aggregate,
+    TypedArray,
     Reference,
 }
 
@@ -41,6 +42,9 @@ impl TypePattern for Operand {
     fn accepts_type(self, ctx: &Context, ty: TypeHandle) -> bool {
         match self {
             Operand::Value(kind) => kind.matches(ctx, ty),
+            Operand::TypedArray => crate::ValueKind::of(ctx, ty)
+                .and_then(crate::ValueKind::typed_array)
+                .is_some(),
             Operand::Reference => crate::types::is_reference(ctx, ty),
             Operand::Aggregate => {
                 let deref = ty.deref(ctx);
@@ -68,6 +72,7 @@ impl TypedArrayOps {
     pub fn overload(boxed: Intrinsic) -> Option<fn(&Self) -> Intrinsic> {
         use Intrinsic::*;
         Some(match boxed {
+            JsonTypedArrayBytes => |_| TypedArrayBytes,
             JsonTypedArrayLength => |ops| ops.length,
             JsonTypedArrayCheckedLength => |ops| ops.iter_length,
             JsonTypedArraySubarray => |ops| ops.subarray,
@@ -115,6 +120,9 @@ impl crate::ValueKind {
 macro_rules! operand {
     (Reference) => {
         Operand::Reference
+    };
+    (TypedArray) => {
+        Operand::TypedArray
     };
     (Aggregate) => {
         Operand::Aggregate
@@ -226,7 +234,7 @@ impl Intrinsic {
     pub fn operand_type(self, ctx: &Context, operand: usize) -> Option<TypeHandle> {
         match self.types().0.get(operand)? {
             Operand::Value(ty) => Some(ty.canonical(ctx)),
-            Operand::Aggregate | Operand::Reference => None,
+            Operand::Aggregate | Operand::Reference | Operand::TypedArray => None,
         }
     }
 

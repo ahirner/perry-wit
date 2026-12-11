@@ -7,7 +7,7 @@ pub(super) struct ArgumentKey(pub(super) Ty);
 #[derive(Clone, Copy)]
 pub(super) struct ArrayBinding {
     loc: LocId,
-    element: Ty,
+    state: Ty,
     literal: bool,
 }
 
@@ -19,6 +19,7 @@ pub(super) struct InstanceArrayParams {
 
 #[derive(Default)]
 pub(super) struct ArrayLayouts {
+    views: crate::engine::plans::SiteRows<LocId>,
     literals: HashMap<Ty, (LocId, Ty)>,
     arguments: HashMap<Ty, Box<[LocId]>>,
     instance_params: IdxVec<InstanceId, InstanceArrayParams>,
@@ -37,6 +38,18 @@ impl ArrayLayouts {
 }
 
 impl Solver<'_, '_> {
+    /// The view's cell records the types of its written iterator keys. An untouched view has none.
+    pub(super) fn view_storage(&mut self, expr: &Expr, ty: Ty) -> Ty {
+        let Some(site) = self.index.expressions.index(expr) else {
+            return ty;
+        };
+        let loc = *self
+            .arrays
+            .views
+            .entry(site, || self.facts.alloc(Ty::NEVER));
+        self.types.array_at(ty, loc)
+    }
+
     /// The storage of the array `expr` creates with elements of type `element`, whose element
     /// type also takes what code writes into the array.
     pub(super) fn array_storage(
@@ -52,7 +65,7 @@ impl Solver<'_, '_> {
         Ok(array)
     }
 
-    /// Fresh arrays share a specialization once their element layouts agree. Each specialization
+    /// Arrays share a specialization with the same element layout or view property state. Each specialization
     /// owns fresh parameter cells so unrelated callers keep independent storage.
     pub(super) fn array_argument_key(
         &mut self,
@@ -66,13 +79,7 @@ impl Solver<'_, '_> {
         let mut parameters = HashMap::new();
         let mut has_open = false;
         let key = self.types.rewrite(inputs, &mut |types, ty| {
-            let TyKind::Cell {
-                loc,
-                kind: CellKind::Array,
-            } = types.kind(ty)
-            else {
-                return None;
-            };
+            let loc = types.array_location(ty)?;
             let (root, value) = self.facts.resolve(loc);
             self.subscriptions.read(caller, Fact::Storage(root));
             if types.is_open(value) {
@@ -86,10 +93,10 @@ impl Solver<'_, '_> {
                             .arrays
                             .literals
                             .contains_key(&types.cell(root, CellKind::Array)));
-                let parameter = types.array_parameter(value, bindings.len());
+                let parameter = types.array_parameter(ty, value, bindings.len());
                 bindings.push(ArrayBinding {
                     loc: root,
-                    element: value,
+                    state: value,
                     literal,
                 });
                 parameter
@@ -104,16 +111,10 @@ impl Solver<'_, '_> {
         let mut locations = Vec::new();
         let mut parameters = HashMap::new();
         let key = self.types.rewrite(inputs, &mut |types, ty| {
-            let TyKind::Cell {
-                loc,
-                kind: CellKind::Array,
-            } = types.kind(ty)
-            else {
-                return None;
-            };
+            let loc = types.array_location(ty)?;
             let &(_, seed) = self.arrays.literals.get(&ty)?;
             Some(*parameters.entry(loc).or_insert_with(|| {
-                let parameter = types.array_parameter(seed, locations.len());
+                let parameter = types.array_parameter(ty, seed, locations.len());
                 locations.push(loc);
                 parameter
             }))
@@ -139,24 +140,19 @@ impl Solver<'_, '_> {
             return type_arguments;
         }
         self.types.rewrite(type_arguments, &mut |types, leaf| {
-            let TyKind::Cell {
-                loc,
-                kind: CellKind::Array,
-            } = types.kind(leaf)
-            else {
-                return None;
-            };
+            let loc = types.array_location(leaf)?;
             let (root, _) = self.facts.resolve(loc);
-            let (ordinal, element) =
-                args.iter()
-                    .enumerate()
-                    .find_map(|(i, b)| (b.loc == root).then_some((i, b.element)))
-                    .or_else(|| {
-                        receiver.iter().enumerate().find_map(|(i, b)| {
-                            (b.loc == root).then_some((args.len() + i, b.element))
-                        })
-                    })?;
-            Some(types.array_parameter(element, ordinal))
+            let (ordinal, element) = args
+                .iter()
+                .enumerate()
+                .find_map(|(i, b)| (b.loc == root).then_some((i, b.state)))
+                .or_else(|| {
+                    receiver
+                        .iter()
+                        .enumerate()
+                        .find_map(|(i, b)| (b.loc == root).then_some((args.len() + i, b.state)))
+                })?;
+            Some(types.array_parameter(leaf, element, ordinal))
         })
     }
 
@@ -171,12 +167,12 @@ impl Solver<'_, '_> {
         }
         let mut params = Vec::with_capacity(bindings.len());
         for binding in bindings {
-            let param_loc = self.facts.alloc(binding.element);
+            let param_loc = self.facts.alloc(binding.state);
             if binding.literal {
                 let param_cell = self.types.cell(param_loc, CellKind::Array);
                 self.arrays
                     .literals
-                    .insert(param_cell, (param_loc, binding.element));
+                    .insert(param_cell, (param_loc, binding.state));
             }
             params.push(param_loc);
         }
@@ -194,19 +190,13 @@ impl Solver<'_, '_> {
             return ty;
         }
         self.types.rewrite(ty, &mut |types, leaf| {
-            let TyKind::Cell {
-                loc,
-                kind: CellKind::Array,
-            } = types.kind(leaf)
-            else {
-                return None;
-            };
+            let loc = types.array_location(leaf)?;
             let (root, _) = self.facts.resolve(loc);
             let mapped = bindings
                 .iter()
                 .zip(params)
                 .find_map(|(binding, &param)| (binding.loc == root).then_some(param))?;
-            Some(types.cell(mapped, CellKind::Array))
+            Some(types.array_at(leaf, mapped))
         })
     }
 
@@ -296,20 +286,14 @@ impl Solver<'_, '_> {
         }
         let params = &self.arrays.instance_params[inst_id];
         self.types.rewrite(result, &mut |types, leaf| {
-            let TyKind::Cell {
-                loc,
-                kind: CellKind::Array,
-            } = types.kind(leaf)
-            else {
-                return None;
-            };
+            let loc = types.array_location(leaf)?;
             let mapped = params
                 .receiver
                 .iter()
                 .zip(receiver)
                 .chain(params.args.iter().zip(args))
                 .find_map(|(&param, binding)| (param == loc).then_some(binding.loc))?;
-            Some(types.cell(mapped, CellKind::Array))
+            Some(types.array_at(leaf, mapped))
         })
     }
 
@@ -370,6 +354,15 @@ impl Solver<'_, '_> {
         shared
     }
 
+    pub(super) fn shared_array_element(&mut self, stored: Ty, incoming: Ty) -> Option<Ty> {
+        (stored == incoming
+            || incoming == Ty::DYNAMIC
+            || stored == Ty::DYNAMIC
+            || self.types.is_nullish_only(incoming)
+            || self.types.strip_nullish(stored).0 == self.types.strip_nullish(incoming).0)
+            .then(|| self.types.join(stored, incoming))
+    }
+
     /// Constructor parameters and fields alias the caller's array. All reads must admit the
     /// absence states stored through any of those aliases.
     pub(super) fn share_array_absences(
@@ -389,9 +382,8 @@ impl Solver<'_, '_> {
         };
         self.subscriptions.read(reader, Fact::Storage(slot));
         if stored != incoming
-            && self.types.strip_nullish(stored).0 == self.types.strip_nullish(incoming).0
+            && let Some(element) = self.shared_array_element(stored, incoming)
         {
-            let element = self.types.join(stored, incoming);
             let layout = self.types.array(element);
             self.constrain_array_element(source, layout);
             if layout != array {

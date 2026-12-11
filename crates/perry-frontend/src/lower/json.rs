@@ -192,13 +192,14 @@ impl<'s> FunctionBuilder<'s, '_> {
             let value = if op.takes_json(index) {
                 self.dynamic_operand(ctx, arg)?
             } else {
-                let ty = (op.operand_type(ctx, index))
-                    .ok_or_else(|| internal!("{op:?} takes no value as operand {index}"))?;
-                let value = self.expression_with(ctx, arg, Some(ty))?;
+                let expected = op.operand_type(ctx, index);
+                let value = self.expression_with(ctx, arg, expected)?;
                 if op.accepts_operand(ctx, index, value.get_type(ctx)) {
                     value
-                } else {
+                } else if let Some(ty) = expected {
                     self.fit(ctx, value, ty)?
+                } else {
+                    bail_internal!("unexpected operand {index} for {op:?}");
                 }
             };
             values.push(value);

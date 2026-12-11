@@ -129,13 +129,23 @@ impl TypeTable {
         if !builtin_class(class) {
             return None;
         }
+        self.builtin_test(ctx, ty, |name| name == class)
+    }
+
+    pub(crate) fn builtin_test(
+        &self,
+        ctx: &Context,
+        ty: Ty,
+        matches: impl Fn(&str) -> bool,
+    ) -> Option<bool> {
         let mut answers = self.alternatives(&ty).iter().map(|&t| match self.kind(t) {
-            TyKind::Array(_) | TyKind::Tuple(_) => Some(class == "Array"),
-            TyKind::Cell { kind, .. } if kind.is_array() => Some(class == "Array"),
-            TyKind::Regex(_) => Some(class == "RegExp"),
+            TyKind::Array(_) | TyKind::Tuple(_) => Some(matches("Array")),
+            TyKind::Cell { kind, .. } if kind.is_array() => Some(matches("Array")),
+            TyKind::Regex(_) => Some(matches("RegExp")),
             TyKind::ClassInst(_) => None,
+            _ if self.caught_reason(t).is_some() => None,
             kind => match kind.nominal() {
-                Some((name, _)) if builtin_class(name.get(ctx)) => Some(name.get(ctx) == class),
+                Some((name, _)) if builtin_class(name.get(ctx)) => Some(matches(name.get(ctx))),
                 _ => self.typeof_tag(ctx, t).map(|_| false),
             },
         });

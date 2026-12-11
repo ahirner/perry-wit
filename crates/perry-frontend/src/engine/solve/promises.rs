@@ -147,8 +147,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let element = match args {
                     [Expr::Array(items, _)] if items.is_empty() => Ty::VOID,
                     [_] if source == Ty::BOTTOM => return Ok(Ty::BOTTOM),
-                    [_] => self
-                        .iterated_element_of(s.inst, source)?
+                    [operand] => self
+                        .iterated_element_of(s.inst, source, operand)?
                         .unwrap_or(Ty::OPEN),
                     _ => Ty::OPEN,
                 };

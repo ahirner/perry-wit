@@ -21,12 +21,15 @@ struct TyMeta {
     open: bool,
     has_type_parameter: bool,
     may_store_promise: bool,
+    view_properties: Option<LocId>,
     depth: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum TypeKey {
     Kind(TyKind),
+    View(shapes::TypeName, LocId),
+    ViewParameter(shapes::TypeName, Ty, usize),
     /// The ordinal distinguishes aliases in a specialization key. Only the element determines the layout.
     ArrayParameter {
         element: Ty,
@@ -107,6 +110,7 @@ impl TypeTable {
             has_type_parameter,
             depth,
             may_store_promise,
+            view_properties: None,
         });
         debug_assert_eq!(ty, meta_ty);
         ty
@@ -190,11 +194,44 @@ impl TypeTable {
         }
         let ty = self.push_kind(match key {
             TypeKey::Kind(kind) => kind,
+            TypeKey::View(name, _) | TypeKey::ViewParameter(name, ..) => TyKind::Named(name),
             TypeKey::ArrayParameter { element, .. } => TyKind::Array(element),
         });
+        if let TypeKey::View(_, properties) = key {
+            self.meta[ty].view_properties = Some(properties);
+        }
         self.kind_index.insert(key, ty);
         ty
     }
+    pub(super) fn view_properties(&self, ty: Ty) -> Option<LocId> {
+        self.meta[ty].view_properties
+    }
+
+    pub(super) fn array_location(&self, ty: Ty) -> Option<LocId> {
+        match self.kind(ty) {
+            TyKind::Cell {
+                loc,
+                kind: CellKind::Array,
+            } => Some(loc),
+            _ => self.view_properties(ty),
+        }
+    }
+
+    pub(super) fn array_at(&mut self, ty: Ty, loc: LocId) -> Ty {
+        match self.kind(ty) {
+            TyKind::Named(name) => self.intern(TypeKey::View(name, loc)),
+            _ => self.cell(loc, CellKind::Array),
+        }
+    }
+
+    pub(super) fn representation(&mut self, ty: Ty) -> Ty {
+        self.rewrite(ty, &mut |types, item| {
+            types
+                .view_properties(item)
+                .map(|_| types.intern_kind(types.kind(item)))
+        })
+    }
+
     pub(crate) fn named(&mut self, ctx: &Context, name: &str) -> Ty {
         self.intern_kind(TyKind::Named(shapes::TypeName::new(ctx, name.into())))
     }
@@ -215,8 +252,14 @@ impl TypeTable {
     pub(crate) fn array(&mut self, element: Ty) -> Ty {
         self.intern_kind(TyKind::Array(element))
     }
-    pub(super) fn array_parameter(&mut self, element: Ty, ordinal: usize) -> Ty {
-        self.intern(TypeKey::ArrayParameter { element, ordinal })
+    pub(super) fn array_parameter(&mut self, ty: Ty, state: Ty, ordinal: usize) -> Ty {
+        match self.kind(ty) {
+            TyKind::Named(name) => self.intern(TypeKey::ViewParameter(name, state, ordinal)),
+            _ => self.intern(TypeKey::ArrayParameter {
+                element: state,
+                ordinal,
+            }),
+        }
     }
     pub(crate) fn cell(&mut self, loc: LocId, kind: CellKind) -> Ty {
         self.intern_kind(TyKind::Cell { loc, kind })
@@ -390,6 +433,10 @@ impl TypeTable {
             let joined = self.finish_union(&mut members);
             self.scratch = members;
             joined
+        } else if self.kind(a) == self.kind(b)
+            && (self.view_properties(a).is_some() || self.view_properties(b).is_some())
+        {
+            self.intern_kind(self.kind(a))
         } else if let (Some(left), Some(right)) = (self.caught_reason(a), self.caught_reason(b)) {
             let reason = self.join_reasons(left, right);
             self.caught_value(reason)
