@@ -330,6 +330,14 @@ pub(crate) fn contract() -> Contract {
             "reassigned-alias",
             "const a:any[]=[];let alias=a;a.push('s');alias=[2];alias.push(3);console.log(JSON.stringify(a),JSON.stringify(alias));",
         ),
+        (
+            "conflicting-conditional-field",
+            "function run(flag:boolean){const a:any[]=[];a.push({value:flag?1:'bad'});console.log(JSON.stringify(a));}run(true);run(false);",
+        ),
+        (
+            "conflicting-nested-array",
+            "const a:any[]=[];a.push({values:[1,'bad']});console.log(JSON.stringify(a));",
+        ),
         // An array that no element reaches holds nothing.
         ("no-writes", "const a:any[]=[];console.log(a.length);"),
         // Serialization reads the array as a dynamic value, which gives it dynamic storage.
@@ -342,14 +350,6 @@ pub(crate) fn contract() -> Contract {
     }
     for (partition, source) in [
         ("string-key-write", "const a:any[]=[];a.push(1);a['k']=2;"),
-        (
-            "conflicting-conditional-field",
-            "const a:any[]=[];a.push({value:Date.now()>0?1:'bad'});",
-        ),
-        (
-            "conflicting-nested-array",
-            "const a:any[]=[];a.push({values:[1,'bad']});",
-        ),
         (
             "unknown-call",
             "function mutate(a:number[]):void{a.push(2);}const a:any[]=[];a.push(1);mutate(a);",
