@@ -34,6 +34,7 @@ ecma.command.numbers
 ecma.command.temporal
 ecma.command.web
 ecma.command.narrowing
+ecma.iteration.async
 ecma.promise.all
 ecma.date.clock
 web.crypto.random
