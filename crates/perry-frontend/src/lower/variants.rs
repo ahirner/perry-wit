@@ -107,7 +107,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             if let Some(path) = &path
                 && !self
                     .variant_guards
-                    .tags(path, Discriminant::Tag)
+                    .tags(path, Discriminant::Property("tag"))
                     .all(|(guard, equal)| (tag == guard) == equal)
             {
                 continue;

@@ -18,6 +18,7 @@ pub(crate) struct Application {
     pub(crate) key: InstanceKey,
     pub(crate) ty: Ty,
     pub(crate) reads_class_fields: bool,
+    pub(crate) native_base: Option<perry_mir::ValueKind>,
 }
 
 /// The generic declaration an instantiation expands.

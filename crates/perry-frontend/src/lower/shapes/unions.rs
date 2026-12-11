@@ -138,6 +138,9 @@ impl Shapes<'_, Preparing<'_>> {
             let record = self.types.source.result_record(payloads);
             return Ok(self.project_type(ctx, record, visiting)?.carrier);
         }
+        if let Some(props) = self.discriminated_fields(&records) {
+            return self.declared_record(ctx, props, None);
+        }
         let mut cases = indexmap::IndexMap::with_capacity(records.len());
         for props in records {
             let Some((tag, payload)) = self.variant_case(props) else {
@@ -148,6 +151,114 @@ impl Shapes<'_, Preparing<'_>> {
             }
         }
         self.variant_layout(ctx, cases, visiting)
+    }
+
+    pub(super) fn discriminated_record(
+        &mut self,
+        ctx: &Context,
+        members: &[Ty],
+    ) -> Option<PropertiesId> {
+        let mut resolver = Resolver::new(ctx, self.decls, self.types.source);
+        let records = members
+            .iter()
+            .map(|&arm| resolver.record(arm, 0))
+            .collect::<Option<Vec<_>>>()?;
+        self.discriminated_fields(&records)
+    }
+
+    pub(super) fn plan_union_records(&mut self, ctx: &Context) {
+        let mut groups = pliron::utils::union_find::UnionFind::default();
+        let mut roots = indexmap::IndexSet::new();
+        for ty in self.types.source.ids() {
+            let TyKind::Union(arms) = self.types.source.kind(ty) else {
+                continue;
+            };
+            let mut resolver = Resolver::new(ctx, self.decls, self.types.source);
+            let members = resolver.types.ty_slice(arms).to_vec();
+            let members = resolver.flatten(&members, 0);
+            let Some(records) = members
+                .into_iter()
+                .filter(|&m| !matches!(m, Ty::VOID | Ty::NULL))
+                .map(|m| resolver.record(m, 0))
+                .collect::<Option<Vec<_>>>()
+            else {
+                continue;
+            };
+            if let Some((&first, rest)) = records.split_first()
+                && self.has_discriminant(&records)
+            {
+                roots.insert(first);
+                for &arm in rest {
+                    groups.union(first, arm);
+                }
+            }
+        }
+        for first in roots {
+            if self.types.union_records.contains_key(&first) {
+                continue;
+            }
+            let arms = groups.set_members(first);
+            let layout = self.merge_fields(arms);
+            self.types
+                .union_records
+                .extend(arms.iter().map(|&arm| (arm, layout)));
+        }
+    }
+
+    fn has_discriminant(&self, records: &[PropertiesId]) -> bool {
+        let Some((first, rest)) = records.split_first() else {
+            return false;
+        };
+        if rest.is_empty()
+            || records
+                .iter()
+                .all(|&props| self.variant_case(props).is_some())
+        {
+            return false;
+        }
+        let types = &self.types.source;
+        types.object_slice(*first).iter().any(|candidate| {
+            let mut labels = std::collections::HashSet::with_capacity(records.len());
+            records.iter().all(|&props| {
+                let field = types
+                    .object_slice(props)
+                    .iter()
+                    .find(|f| f.name == candidate.name);
+                field.is_some_and(|field| !field.optional &&
+                    matches!(types.kind(field.ty), TyKind::Literal(label) if labels.insert(label)))
+            })
+        })
+    }
+
+    fn discriminated_fields(&self, records: &[PropertiesId]) -> Option<PropertiesId> {
+        let (first, rest) = records.split_first()?;
+        let layout = self.types.union_records.get(first)?;
+        rest.iter()
+            .all(|p| self.types.union_records.get(p) == Some(layout))
+            .then_some(*layout)
+    }
+
+    fn merge_fields(&mut self, records: &[PropertiesId]) -> PropertiesId {
+        let types = &mut self.types.source;
+        let mut fields = indexmap::IndexMap::new();
+        for &record in records {
+            for field in types.object_slice(record) {
+                let (alternatives, required) =
+                    fields.entry(field.name).or_insert_with(|| (Vec::new(), 0));
+                alternatives.push(field.ty);
+                *required += usize::from(!field.optional);
+            }
+        }
+        let properties: Vec<_> = fields
+            .into_iter()
+            .map(|(name, (alternatives, required))| ObjectProp {
+                name,
+                ty: types.union(&alternatives),
+                optional: required < records.len(),
+                readonly: false,
+            })
+            .collect();
+        types.intern_properties(&properties)
     }
 
     fn result_payloads(&self, alternatives: &[PropertiesId]) -> Option<[Option<Ty>; 2]> {

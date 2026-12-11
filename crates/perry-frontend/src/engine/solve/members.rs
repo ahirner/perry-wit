@@ -547,9 +547,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         obj_ty = self.read_dict(s.inst, obj_ty);
         let stripped = self.types.strip_nullish(obj_ty).0;
-        if property == "val"
-            && let Some(path) = crate::narrowing::path(object)
-            && let Some(payload) = self.guarded_payload(s, &path, stripped)
+        if let Some(path) = crate::narrowing::path(object)
+            && let Some(payload) = self.guarded_property(s, &path, stripped, property)
         {
             return Ok(payload);
         }
@@ -606,35 +605,35 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.native_error(receiver) && !matches!(property, Some("payload" | "val"))
     }
 
-    fn guarded_payload(
+    fn guarded_property(
         &mut self,
         s: &EvalState<'h>,
         path: &crate::narrowing::Path<'h>,
         receiver: Ty,
+        property: &str,
     ) -> Option<Ty> {
-        let guards = s.guards.tags(path, Discriminant::Tag);
+        let guards = s.guards.properties(path);
         guards.clone().next()?;
         let shape = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
             .structure(receiver)?;
-        let TyKind::Union(span) = self.types.kind(shape) else {
+        let TyKind::Union(arms) = self.types.kind(shape) else {
             return None;
         };
-        let mut payload = Ty::BOTTOM;
-        for member in self.types.ty_slice(span).to_vec() {
-            let tag = builtins::property_type(self.ctx, self.decls, self.types, member, "tag")?;
-            let TyKind::Literal(tag) = self.types.kind(tag) else {
-                return None;
-            };
-            if guards
-                .clone()
-                .all(|(case, equal)| (case == tag.get(self.ctx)) == equal)
-            {
-                let ty = builtins::property_type(self.ctx, self.decls, self.types, member, "val")
+        let mut result = Ty::BOTTOM;
+        let mut excluded = false;
+        for arm in self.types.ty_slice(arms).to_vec() {
+            if guards.clone().any(|(name, label, equal)| {
+                builtins::property_type(self.ctx, self.decls, self.types, arm, name)
+                    .is_some_and(|ty| matches!(self.types.kind(ty), TyKind::Literal(tag) if (tag.get(self.ctx) == label) != equal))
+            }) {
+                excluded = true;
+            } else {
+                let ty = builtins::property_type(self.ctx, self.decls, self.types, arm, property)
                     .unwrap_or(Ty::VOID);
-                payload = self.types.join(payload, ty);
+                result = self.types.join(result, ty);
             }
         }
-        (payload != Ty::BOTTOM).then_some(payload)
+        (excluded && result != Ty::BOTTOM).then_some(result)
     }
 
     pub(super) fn member_type(

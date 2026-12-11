@@ -12,7 +12,7 @@ export function run(n: number): number {
     const leaf: Tree = { kind: 'leaf', value: n };
     const t = fold([leaf, leaf, leaf]);
     if (t.kind !== 'pair' || t.left.kind !== 'pair' || t.right.kind !== 'leaf') return -1;
-    return Number(t.right.value);
+    return t.right.value;
 }
 "#,
         &[("run", &[7.0], 7.0)],
@@ -26,7 +26,10 @@ fn structural_union_keeps_discriminant_and_payload() -> anyhow::Result<()> {
 type Token = { kind: 'word', text: string } | { kind: 'end', offset: number };
 function scan(n: number): Token {
     if (n === 0) return { kind: 'word', text: 'a' };
-    return { kind: 'end', offset: n };
+    const arm: { kind: 'end', offset: number } = { kind: 'end', offset: 0 };
+    const tokens: Token[] = [arm];
+    arm.offset = n;
+    return tokens[0];
 }
 export function run(n: number) {
     const token = scan(n);

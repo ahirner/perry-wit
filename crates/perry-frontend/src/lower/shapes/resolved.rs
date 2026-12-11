@@ -200,6 +200,11 @@ impl Shapes<'_, Preparing<'_>> {
                 self.positional_record(ctx, RecordKind::Tuple, fields)?
                     .into()
             }
+            TyKind::Object { props, index: None }
+                if self.types.union_records.contains_key(&props) =>
+            {
+                self.declared_record(ctx, props, None)?
+            }
             TyKind::Object { props, index } => {
                 let mut fields: Vec<_> = {
                     let types = &self.types.source;
