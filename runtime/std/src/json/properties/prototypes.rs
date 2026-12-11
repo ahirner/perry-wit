@@ -20,6 +20,8 @@ fn brand(value: Json) -> &'static [u8] {
                 descriptor::JSON_BUFFER => b"ArrayBuffer",
                 descriptor::JSON_DATA_VIEW => b"DataView",
                 descriptor::JSON_DATE => b"Date",
+                descriptor::JSON_OPAQUE => crate::runtime::bytes(pointer(pointer(value, 12), 4)),
+                descriptor::JSON_PROMISE => b"Promise",
                 descriptor::JSON_WEAK_COLLECTION => {
                     let collection = &*pointer(value, 8).cast::<crate::weak::Collection>();
                     if collection.is_set {

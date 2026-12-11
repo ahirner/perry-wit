@@ -611,6 +611,7 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     WritableStreamDefaultWriterPrototype, Name("write"), 1, false, Script("writerWrite");
     WritableStreamDefaultWriterPrototype, Name("close"), 0, false, Script("writerClose");
     WritableStreamDefaultWriterPrototype, Name("releaseLock"), 0, false, Script("writerReleaseLock");
+    ReadableStreamPrototype, Symbol("asyncIterator"), 0, false, Script("readableValues");
     ReadableStreamPrototype, Getter("locked"), 0, false, Script("readableLocked");
     ReadableStreamPrototype, Name("getReader"), 0, false, Script("readableGetReader");
     ReadableStreamPrototype, Name("cancel"), 0, false, Script("readableCancel");
@@ -618,8 +619,8 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     ReadableStreamBYOBReaderPrototype, Name("read"), 1, false, Script("readerReadByob");
     ReadableStreamDefaultReaderPrototype, Name("cancel"), 0, false, Script("readerCancel"), also ReadableStreamBYOBReaderPrototype;
     ReadableStreamDefaultReaderPrototype, Name("releaseLock"), 0, false, Script("readerReleaseLock"), also ReadableStreamBYOBReaderPrototype;
-    ReadableStreamReadResultPrototype, Field("done"), 0, false, Script("readDone");
-    ReadableStreamReadResultPrototype, Field("value"), 0, false, Script("readValue");
+    ReadableStreamReadResultPrototype, Getter("done"), 0, false, Script("readDone");
+    ReadableStreamReadResultPrototype, Getter("value"), 0, false, Script("readValue");
     Global, Name("Number"), 1, false, Script("numberCall");
     Global, Name("String"), 1, false, Script("stringCall");
     Global, Name(NATIVE_ERRORS[0]), 1, true, Script("errorCall");

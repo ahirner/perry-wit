@@ -86,6 +86,29 @@ async function* recover() {
 }
 console.log("recovered", (await recover().next()).value);
 
+async function* responseValues() {
+  const response = await Promise.resolve(new Response("body", { headers: { "x-id": "42" } }));
+  yield response.headers.get("x-id");
+  yield await response.text();
+  const stream = new Response("A").body!;
+  for await (const chunk of stream) yield chunk[0];
+  yield stream.locked;
+  const reader = new Response("B").body!.getReader();
+  const read = await reader.read();
+  yield read.value![0];
+  yield (await reader.read()).done;
+  reader.releaseLock();
+}
+for await (const item of responseValues()) console.log("resumed", item);
+
+const holder: any = Object.create(null);
+holder.body = new Response("C").body;
+for await (const chunk of holder.body) {
+  console.log("boxed stream", chunk[0], holder.body.locked);
+  break;
+}
+console.log("released", holder.body.locked);
+
 async function* echo(): AsyncGenerator<number, number, number> {
   try { const sent = yield 1; yield sent; }
   catch (reason) { yield (reason as number) + 1; }

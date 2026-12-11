@@ -149,6 +149,37 @@ function readerForMode<S, M>(stream: S, mode: M) {
   if (mode !== "byob") { throw new TypeError("Invalid reader mode"); }
   return readable_get_byob_reader(stream);
 }
+export function readableValues(this: unknown) {
+  const reader = readable_get_reader(this);
+  let closed = false;
+  function release() {
+    closed = true;
+    reader_release_lock(reader);
+  }
+  return {
+    [Symbol.asyncIterator]() { return this; },
+    async next() {
+      if (closed) return { done: true, value: undefined };
+      try {
+        const result = await reader_read(reader);
+        const done = read_done(result);
+        if (done) release();
+        return { done, value: read_value(result) };
+      } catch (error) {
+        release();
+        throw error;
+      }
+    },
+    async return(value: any) {
+      if (!closed) {
+        try { await reader_cancel(reader); }
+        finally { release(); }
+      }
+      return { done: true, value };
+    },
+  };
+}
+
 export function readableCancel(this: unknown) { return readable_cancel(this); }
 export function readerRead(this: unknown) { return reader_read(this); }
 export function readerReadByob<O>(this: unknown, view: Uint8Array, options: O) { return reader_read_byob(this, view, numberOr(options?.min, 1)); }

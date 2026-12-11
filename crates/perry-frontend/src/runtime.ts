@@ -240,7 +240,7 @@ async function closeProtocolIterator(state: any, abrupt: boolean) {
 }
 
 /** GetIterator with the async hint. Snapshot next, but look up return and throw on demand. */
-function protocolIterator(source: any) {
+export function protocolIterator(source: any) {
   const method = source[Symbol.asyncIterator];
   const sync = method === undefined || method === null;
   const state = sync ? openIterator(source, false) : openWithMethod(source, method);

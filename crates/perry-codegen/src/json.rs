@@ -182,11 +182,14 @@ impl FunctionLowering<'_, '_> {
                 unsupported!("unsupported native cause field type {}", ty.disp(ctx))
             })?;
             self.state.bigint_values |= kind == descriptor::JSON_BIGINT;
-            let width = ty
-                .deref(ctx)
-                .downcast_ref::<IntegerType>()
-                .map_or(0, |ty| ty.width());
-            vec![kind, width]
+            let detail = if kind == descriptor::JSON_OPAQUE {
+                let class = perry_mir::ValueKind::of(ctx, ty)
+                    .ok_or_else(|| Diagnostic::internal("missing opaque value class"))?;
+                self.state.data.string(class.label())
+            } else {
+                definition.downcast_ref::<IntegerType>().map_or(0, |ty| ty.width())
+            };
+            vec![kind, detail]
         };
         self.write_data_words(address, words);
         Ok(address)
