@@ -100,6 +100,7 @@ pub fn boolean(value: bool) -> *mut u8 {
 #[derive(Clone, Copy)]
 pub enum Key<'a> {
     String(&'a [u8]),
+    Unpaired(&'a crate::layout::string::Header),
     Symbol(u32),
 }
 
@@ -112,6 +113,8 @@ impl<'a> Key<'a> {
         unsafe {
             if word(key, 0) == SYMBOL {
                 Key::Symbol(word(key, 8))
+            } else if word(key, super::STRING_FLAGS) & crate::layout::string::UNPAIRED != 0 {
+                Key::Unpaired(&*key.cast())
             } else {
                 Key::String(crate::bytes(key))
             }
@@ -122,6 +125,7 @@ impl<'a> Key<'a> {
     fn length(self) -> u32 {
         match self {
             Self::String(bytes) => u32::try_from(bytes.len()).map_or(LENGTHS, |n| n.min(LENGTHS)),
+            Self::Unpaired(header) => header.len.min(LENGTHS),
             Self::Symbol(_) => 0,
         }
     }
@@ -131,7 +135,14 @@ impl<'a> Key<'a> {
     unsafe fn names(self, key: *mut u8) -> bool {
         unsafe {
             match self {
-                Self::String(name) => word(key, 0) == STRING && crate::bytes(key) == name,
+                Self::String(name) => {
+                    word(key, 0) == STRING
+                        && word(key, super::STRING_FLAGS) & crate::layout::string::UNPAIRED == 0
+                        && crate::bytes(key) == name
+                }
+                Self::Unpaired(header) => {
+                    word(key, 0) == STRING && header.compare(&*key.cast()).is_eq()
+                }
                 Self::Symbol(id) => word(key, 0) == SYMBOL && word(key, 8) == id,
             }
         }
@@ -141,8 +152,15 @@ impl<'a> Key<'a> {
     fn bits(self) -> u32 {
         match self {
             Self::Symbol(_) => member::SYMBOL_KEY,
-            Self::String(bytes) if super::array_index(bytes).is_some() => INDEX,
-            Self::String(_) => 0,
+            _ if self.index().is_some() => INDEX,
+            Self::String(_) | Self::Unpaired(_) => 0,
+        }
+    }
+
+    fn index(self) -> Option<u32> {
+        match self {
+            Self::String(bytes) => super::array_index(bytes),
+            _ => None,
         }
     }
 }
@@ -347,7 +365,7 @@ unsafe fn position(layout: *mut u8, count: u32, key: Key) -> u32 {
     };
     match key {
         Key::Symbol(_) => count,
-        Key::String(bytes) => match super::array_index(bytes) {
+        _ => match key.index() {
             Some(index) => entries.partition_point(|&[meta, key]| {
                 meta & INDEX != 0
                     && unsafe { super::array_index(crate::bytes(super::node(key))) }

@@ -10,6 +10,7 @@ use crate::utf8::scalars_length;
 #[cfg(feature = "collectible")]
 use crate::utf8::scalars_length_wide as scalars_length;
 use core::ptr;
+mod utf16;
 
 const MIN_BUFFER: u32 = 32;
 
@@ -142,22 +143,6 @@ trim!(perry_string_trim, trim_bytes);
 trim!(perry_string_trim_start, trim_start_bytes);
 trim!(perry_string_trim_end, trim_end_bytes);
 
-/// `a + b`.
-///
-/// # Safety
-/// Both arguments must be strings.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn perry_string_concat(a: *mut u8, b: *mut u8) -> *mut u8 {
-    // SAFETY: both inputs are live; their headers remain immutable.
-    unsafe {
-        let (s, t) = (a as *mut Str, b as *mut Str);
-        if (*t).len == 0 || (*s).len == 0 {
-            return shared(if (*t).len == 0 { s } else { t });
-        }
-        append_text::<false>(s, t)
-    }
-}
-
 /// `string` itself when its header is immutable (no buffer: constants and adopted text),
 /// otherwise a copy of the header. A header with a buffer is only ever reachable from the
 /// value that [perry_string_concat] or [perry_string_append] returned, which is what lets
@@ -178,33 +163,30 @@ unsafe fn shared(string: *mut Str) -> *mut u8 {
     }
 }
 
-/// Append `b` to `a` when `a` has no subsequent uses (`perry.concat_reuse`), updating a
-/// concatenation header in place so a loop of `text = text + x` reallocates only when its
-/// buffer doubles.
-///
-/// # Safety
-/// Both arguments must be strings. The caller owns `a`'s header exclusively and must not
-/// read its old value afterwards.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn perry_string_append(a: *mut u8, b: *mut u8) -> *mut u8 {
-    // SAFETY: the caller owns a's header; b's payload remains readable until copying finishes.
+unsafe fn concat<const REUSE: bool, const UNPAIRED: bool>(a: *mut u8, b: *mut u8) -> *mut u8 {
     unsafe {
-        let (s, t) = (a as *mut Str, b as *mut Str);
+        let (s, t) = (a.cast::<Str>(), b.cast::<Str>());
         if (*t).len == 0 {
-            return a;
+            return if REUSE { a } else { shared(s) };
         }
-        if (*s).buffer.is_null() || (*s).len == 0 {
-            return perry_string_concat(a, b);
+        if (*s).len == 0 {
+            return shared(t);
         }
-        append_text::<true>(s, t)
+        append_text::<REUSE, UNPAIRED>(s, t)
     }
 }
 
 /// Copy immutable text into append storage. The suffix header is only borrowed, so it may
 /// reside on the caller's stack. No collection occurs during the operation.
 #[inline(always)]
-unsafe fn append_text<const REUSE: bool>(s: *mut Str, suffix: *const Str) -> *mut u8 {
+unsafe fn append_text<const REUSE: bool, const UNPAIRED: bool>(
+    s: *mut Str,
+    suffix: *const Str,
+) -> *mut u8 {
     unsafe {
+        if UNPAIRED && ((*s).flags | (*suffix).flags) & crate::layout::string::UNPAIRED != 0 {
+            return utf16::concat(&*s, &*suffix);
+        }
         let len = crate::sequence_length((*s).len, (*suffix).len);
         let scalars = (*s).scalars + (*suffix).scalars;
         let buffer = (*s).buffer;
@@ -250,12 +232,18 @@ unsafe fn append_text<const REUSE: bool>(s: *mut Str, suffix: *const Str) -> *mu
     }
 }
 
-unsafe fn append_scalar<const REUSE: bool>(string: *mut u8, scalar: i32) -> *mut u8 {
+unsafe fn append_scalar<const REUSE: bool, const UNPAIRED: bool>(
+    string: *mut u8,
+    scalar: i32,
+) -> *mut u8 {
     unsafe {
         if scalar < 0 {
             return if REUSE { string } else { shared(string.cast()) };
         }
-        // MIR scalar producers establish validity before crossing this runtime boundary.
+        if UNPAIRED && (0xd800..=0xdfff).contains(&scalar) {
+            let unit = utf16::perry_string_surrogate(f64::from(scalar));
+            return append_text::<REUSE, UNPAIRED>(string.cast(), unit.cast());
+        }
         let scalar = char::from_u32_unchecked(scalar as u32);
         let mut bytes = [0; 4];
         let len = scalar.encode_utf8(&mut bytes).len() as u32;
@@ -267,33 +255,53 @@ unsafe fn append_scalar<const REUSE: bool>(string: *mut u8, scalar: i32) -> *mut
             ptr::null_mut(),
             0,
         );
-        append_text::<REUSE>(string.cast(), &suffix)
+        append_text::<REUSE, UNPAIRED>(string.cast(), &suffix)
     }
 }
 
-/// Concatenate an unboxed Unicode scalar onto `string`.
-///
-/// # Safety
-/// `string` is live and `scalar` is a Unicode scalar or -1 for empty text.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn perry_string_scalar_concat(
-    string: *mut u8,
-    scalar: i32,
-) -> *mut u8 {
-    unsafe { append_scalar::<false>(string, scalar) }
+// A consuming append may reuse the left header. The linker selects the UTF-8 entry
+// when the program has no producer of isolated UTF-16 units.
+macro_rules! string_join {
+    ($name:ident, $utf8:ident, $join:ident, $reuse:literal, $suffix:ty) => {
+        #[unsafe(no_mangle)]
+        pub(crate) unsafe extern "C" fn $name(left: *mut u8, right: $suffix) -> *mut u8 {
+            unsafe { $join::<$reuse, true>(left, right) }
+        }
+        #[unsafe(no_mangle)]
+        unsafe extern "C" fn $utf8(left: *mut u8, right: $suffix) -> *mut u8 {
+            unsafe { $join::<$reuse, false>(left, right) }
+        }
+    };
 }
 
-/// Append an unboxed MIR character to an exclusively owned string header.
-///
-/// # Safety
-/// `string` obeys `perry_string_append`'s ownership contract, and `scalar` is a Unicode scalar or `-1`.
-#[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn perry_string_scalar_append(
-    string: *mut u8,
-    scalar: i32,
-) -> *mut u8 {
-    unsafe { append_scalar::<true>(string, scalar) }
-}
+string_join!(
+    perry_string_concat,
+    perry_string_concat_utf8,
+    concat,
+    false,
+    *mut u8
+);
+string_join!(
+    perry_string_append,
+    perry_string_append_utf8,
+    concat,
+    true,
+    *mut u8
+);
+string_join!(
+    perry_string_scalar_concat,
+    perry_string_scalar_concat_utf8,
+    append_scalar,
+    false,
+    i32
+);
+string_join!(
+    perry_string_scalar_append,
+    perry_string_scalar_append_utf8,
+    append_scalar,
+    true,
+    i32
+);
 
 /// Compare two strings in Unicode scalar order (the byte order of valid UTF-8):
 /// negative, zero or positive. Null (`undefined` in `string | undefined`) equals only null.
@@ -309,6 +317,11 @@ pub(crate) unsafe extern "C" fn perry_string_compare(a: *mut u8, b: *mut u8) -> 
         return 1;
     }
     let (a, b) = (a as *mut Str, b as *mut Str);
+    unsafe {
+        if ((*a).flags | (*b).flags) & crate::layout::string::UNPAIRED != 0 {
+            return (*a).code_points().cmp((*b).code_points()) as i32;
+        }
+    }
     // SAFETY: the caller passes live strings of valid UTF-8.
     let (a, b) = unsafe {
         (
@@ -364,6 +377,10 @@ pub unsafe extern "C" fn perry_string_view(string: *mut u8, from: u32, to: u32) 
             source.owner,
             source.offset + from,
         ));
+        (*view).flags = source.flags & crate::layout::string::UNPAIRED;
+        if (*view).flags != 0 && (*view).unpaired().is_empty() {
+            (*view).flags = 0;
+        }
         view.cast()
     }
 }

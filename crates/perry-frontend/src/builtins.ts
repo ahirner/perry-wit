@@ -81,6 +81,7 @@ declare function json_iter_advance(iterator: unknown, length: number): number;
 declare function json_iter_next(iterator: unknown, done: unknown): unknown;
 declare function json_collection_iter_next(iterator: unknown, done: unknown): unknown;
 declare function string_from_code_point(point: number): string;
+declare function string_surrogate(unit: number): string;
 declare function string_char_at(text: string, index: number): string;
 declare function string_char_code_at(text: string, index: number): number;
 declare function string_code_point_at(text: string, index: number): number | undefined;
@@ -192,20 +193,10 @@ export function values<T>(object: T) {
 
 export function fromCharCode<T>(...codes: T[]): string {
   let result = "";
-  let high = 0;
   for (let i = 0; i < codes.length; i++) {
     const unit = toNumber(codes[i]) & 65535;
-    if (high !== 0) {
-      if (unit < 0xdc00 || unit > 0xdfff) throw new RangeError("Unpaired UTF-16 surrogate");
-      result += string_from_code_point(0x10000 + (high - 0xd800) * 1024 + unit - 0xdc00);
-      high = 0;
-    } else if (unit >= 0xd800 && unit <= 0xdbff) {
-      high = unit;
-    } else {
-      result += string_from_code_point(unit);
-    }
+    result += unit >= 0xd800 && unit <= 0xdfff ? string_surrogate(unit) : string_from_code_point(unit);
   }
-  if (high !== 0) throw new RangeError("Unpaired UTF-16 surrogate");
   return result;
 }
 

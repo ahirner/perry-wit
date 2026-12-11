@@ -173,6 +173,12 @@ pub(crate) extern "C" fn std_string_scalar_at(string: *mut u8, position: f64) ->
     if position < 0 || position as u64 >= view.scalars {
         return -1;
     }
+    let header = unsafe { &*string.cast::<perry_rt_sys::layout::string::Header>() };
+    if header.flags & perry_rt_sys::layout::string::UNPAIRED != 0 {
+        return unsafe { header.code_points() }
+            .nth(position as usize)
+            .map_or(-1, |code| code as i32);
+    }
     view.text
         .get(view.offset(position as u64)..)
         .expect("scalar offset")
@@ -188,6 +194,29 @@ extern "C" fn std_string_char_code_at(string: *mut u8, position: f64) -> f64 {
     let Ok(position) = usize::try_from(integer(position)) else {
         return f64::NAN;
     };
+    let header = unsafe { &*string.cast::<perry_rt_sys::layout::string::Header>() };
+    if header.flags & perry_rt_sys::layout::string::UNPAIRED != 0 {
+        let mut index = position;
+        for code in unsafe { header.code_points() } {
+            if code <= 0xffff {
+                if index == 0 {
+                    return f64::from(code);
+                }
+                index -= 1;
+            } else {
+                if index < 2 {
+                    let pair = code - 0x10000;
+                    return f64::from(if index == 0 {
+                        0xd800 + (pair >> 10)
+                    } else {
+                        0xdc00 + (pair & 1023)
+                    });
+                }
+                index -= 2;
+            }
+        }
+        return f64::NAN;
+    }
     let unit = if view.ascii {
         view.text.as_bytes().get(position).copied().map(u16::from)
     } else {

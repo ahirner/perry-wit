@@ -295,6 +295,7 @@ macro_rules! intrinsic_catalog {
                 RootsState = "perry_roots_state" () -> I32;
                 Status = "perry_status" () -> I32;
                 StringScalarConcat = "perry_string_scalar_concat" [StringScalarConcat = "string_scalar_concat" (String, Scalar) -> (String), Pure, Atomic;];
+                StringSurrogate = "perry_string_surrogate" [StringSurrogate = "string_surrogate" (Number) -> (String), Pure, Atomic;];
                 StringScalarAppend = "perry_string_scalar_append" [StringScalarAppend = "string_scalar_append" (String, Scalar) -> (String), Effectful, Atomic;];
                 StdStringScalarAt = "std_string_scalar_at" [StringScalarAt = "string_scalar_at" (String, Number) -> (Scalar), Pure, None;];
                 StringAppend = "perry_string_append" (I32, I32) -> I32;

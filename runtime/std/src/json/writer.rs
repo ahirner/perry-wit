@@ -22,7 +22,33 @@ pub(super) fn append_number(text: &mut Buffer, number: Number) {
 }
 
 /// Append a JSON string literal, quotes included.
-pub(super) fn quote(text: &mut Buffer, bytes: &[u8]) {
+fn quote(text: &mut Buffer, string: *mut u8) {
+    let header = unsafe { &*string.cast::<perry_rt_sys::layout::string::Header>() };
+    let bytes = string_bytes(string);
+    if header.flags & perry_rt_sys::layout::string::UNPAIRED != 0 {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        text.push(b'"');
+        let mut from = 0;
+        for entry in unsafe { header.unpaired() } {
+            let to = (entry.offset - header.offset) as usize;
+            perry_rt_sys::json::quote_contents(&bytes[from..to], |part| {
+                text.extend_from_slice(part)
+            });
+            let unit = usize::from(entry.unit);
+            text.extend_from_slice(&[
+                b'\\',
+                b'u',
+                b'd',
+                HEX[(unit >> 8) & 15],
+                HEX[(unit >> 4) & 15],
+                HEX[unit & 15],
+            ]);
+            from = to + 3;
+        }
+        perry_rt_sys::json::quote_contents(&bytes[from..], |part| text.extend_from_slice(part));
+        text.push(b'"');
+        return;
+    }
     let prefix = perry_rt_sys::json::unescaped_prefix(bytes);
     // The prefix lies within a slice, so adding the quotes cannot overflow.
     text.reserve(prefix + 2);
@@ -56,7 +82,7 @@ pub(super) unsafe fn write_scalar(text: &mut Buffer, value: *mut u8) -> Option<b
         } else {
             b"false"
         }),
-        STRING => quote(text, string_bytes(value)),
+        STRING => quote(text, value),
         BIGINT => {
             perry_rt_sys::raise_static!(TYPE_ERROR, "Do not know how to serialize a BigInt");
             return Some(false);
@@ -148,7 +174,7 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
                 }
                 current = if let Some((member, entry)) = member {
                     let key = perry_rt_sys::json::object::key(node, member);
-                    quote(text, string_bytes(key));
+                    quote(text, key);
                     text.push(b':');
                     entry.data()
                 } else {

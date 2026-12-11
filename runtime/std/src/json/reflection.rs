@@ -725,7 +725,9 @@ fn order(left: Json, right: Json, integer: impl Fn(&Integer, Json) -> Option<Ord
     } else if let Some(b) = bigint(right) {
         integer(b, left).map(Ordering::reverse)
     } else if tag(left) == STRING && tag(right) == STRING {
-        Some(string_bytes(left).cmp(string_bytes(right)))
+        Some(unsafe {
+            (&*left.cast::<perry_rt_sys::layout::string::Header>()).compare(&*right.cast())
+        })
     } else {
         order_number(left).order(order_number(right))
     };
@@ -778,7 +780,9 @@ pub(crate) extern "C" fn std_json_strict_equal(left: Json, right: Json) -> u32 {
         u32::from(match left_kind {
             NULL => true,
             BOOLEAN => word(left, 8) == word(right, 8),
-            STRING => string_bytes(left) == string_bytes(right),
+            STRING => (&*left.cast::<perry_rt_sys::layout::string::Header>())
+                .compare(&*right.cast())
+                .is_eq(),
             BIGINT => {
                 crate::integers::std_bigint_compare(
                     &*pointer(left, 8).cast(),

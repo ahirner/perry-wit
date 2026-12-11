@@ -237,6 +237,7 @@ fn settable(value: Json, name: properties::Name) -> bool {
 fn key_text(name: properties::Name) -> crate::runtime::Buffer {
     match name.key() {
         Key::String(bytes) => crate::runtime::Buffer::join([bytes], b""),
+        Key::Unpaired(_) => crate::runtime::Buffer::join([string_bytes(name.node())], b""),
         Key::Symbol(_) => reflection::symbol_descriptive(name.node()),
     }
 }
