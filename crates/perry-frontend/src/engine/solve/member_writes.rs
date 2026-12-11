@@ -328,7 +328,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.is_index(key) {
             return Ok(());
         }
-        self.note_symbol_key(reader, None, key);
+        self.note_symbol_key(reader, receiver, None, key);
         if !matches!(self.types.kind(key), TyKind::Literal(name) if !matches!(name.get(self.ctx).as_str(), "__proto__" | "toString" | "valueOf"))
             && matches!(self.types.kind(receiver), TyKind::Object { .. })
         {

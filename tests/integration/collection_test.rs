@@ -62,9 +62,17 @@ fn annotated_constructor_preserves_mapped_array_elements() -> anyhow::Result<()>
         r#"
 class View {
     readonly data: number[];
-    constructor(data: number[]) { this.data = data; }
+    constructor(data: number[], label?: string) { this.data = data; }
     at(index = 0) { return this.data[index]; }
 }
+class Forwarded extends View {
+    constructor(data: number[]) { super([...data, 1]); }
+}
+class RestView extends View {
+    constructor(...args: [number[], string]) { super(...args); }
+}
+function forward(...args: [number[], string]) { return read(...args); }
+function read(data: number[], tag: string) { return tag === "function" ? data[0] : -1; }
 class Reader {
     readonly view: View;
     constructor(text: string, offset: number) {
@@ -74,7 +82,15 @@ class Reader {
 export function run(offset: number) {
     const exact = new View([42]);
     const mapped = new Reader("A", offset).view;
-    return exact.at() + (mapped.at() ?? -1);
+    const nulls = [1].map(() => null as unknown as number);
+    const missing = [1].map(() => undefined as unknown as number);
+    if (new View(nulls).at() !== null || new View(missing).at() !== undefined) return -100;
+    if (forward(nulls, "function") !== null || forward(missing, "function") !== undefined) return -104;
+    const data = ["A"].map(s => s.codePointAt(offset) as number);
+    if (new Forwarded(data).at() !== mapped.at()) return -101;
+    if (new RestView(data, "view").at() !== mapped.at()) return -102;
+    if (forward(data, "function") !== mapped.at()) return -103;
+    return Number(exact.at()) + Number(mapped.at() ?? -1);
 }
 "#,
         &[("run", &[0.0], 107.0), ("run", &[1.0], 41.0)],

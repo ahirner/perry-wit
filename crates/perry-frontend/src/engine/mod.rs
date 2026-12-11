@@ -228,7 +228,7 @@ impl<'s> Specialization<'s> {
             .builtin_arms()
             .map(|(_, _, builtin)| builtin)
             .peekable();
-        let flags = self.flags;
+        let flags = &self.flags;
         let holds = flags.reads_prototype || flags.uses_global_this || members.peek().is_some();
         holds && (flags.observes_integrity || members.any(|builtin| builtin.writes_receiver()))
     }

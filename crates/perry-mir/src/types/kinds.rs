@@ -27,7 +27,7 @@ macro_rules! value_types {
         )*
 
         /// Language-level value family of a concrete MIR type.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub enum ValueKind { Number, Boolean, $($variant,)* $($family,)* }
 
         impl ValueKind {

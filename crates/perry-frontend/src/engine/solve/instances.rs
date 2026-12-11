@@ -425,6 +425,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn specialized_argument(&mut self, ty: Ty, declared: Option<Ty>) -> bool {
         match self.types.kind(ty) {
+            _ if self.types.view_properties(ty).is_some() => true,
             TyKind::ClassConstructor(_) | TyKind::Func(_) => true,
             TyKind::Promise(_, reason) if reason != Ty::BOXED_REASON => true,
             TyKind::Array(actual)
@@ -443,9 +444,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.decls.unshadowed(name)
                         && crate::source::CollectionKind::from_type_name(name.get(self.ctx)).is_some()
                 })
-                    || self.types.kind(ty).nominal()
-                        .and_then(|(name, _)| self.decls.symbol(name)?.class_id())
-                        .is_some_and(|id| self.index.class(id).hierarchy)
+                    || self.hierarchy_annotation(ty)
             }),
             TyKind::Regex(_) => {
                 declared.is_none_or(|d| self.types.is_open(d) || self.regex_annotation(d))
