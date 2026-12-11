@@ -449,10 +449,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         let array = self.defined(ctx, array)?;
         let ty = array.get_type(ctx);
         match kind(ctx, array)? {
-            Kind::Json => {
-                let key = self.dynamic_operand(ctx, index)?;
-                self.dynamic_property(ctx, array, key, None)
-            }
             Kind::String => {
                 let index = self.number_operand(ctx, index)?;
                 Ok(self.intrinsic(ctx, Intrinsic::StringIndex, vec![array, index]))
@@ -492,7 +488,10 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let val = self.emit_value(op, ctx);
                 Ok(val)
             }
-            _ => bail_unsupported!("indexing is only supported on arrays so far"),
+            _ => {
+                let key = self.dynamic_operand(ctx, index)?;
+                self.dynamic_property(ctx, array, key, None)
+            }
         }
     }
 
