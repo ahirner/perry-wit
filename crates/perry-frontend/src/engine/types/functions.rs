@@ -238,8 +238,14 @@ impl TypeTable {
                     None => field.optional,
                 }
             }),
-            (TyKind::Array(wanted), TyKind::Array(element))
-            | (TyKind::Promise(wanted, _), TyKind::Promise(element, _)) => {
+            (TyKind::Array(wanted), TyKind::Array(element)) => {
+                let actual = self
+                    .tracked_array(actual)
+                    .and_then(|loc| context.and_then(|c| (c.storage)(loc)))
+                    .unwrap_or(element);
+                accepts(self, wanted, actual)
+            }
+            (TyKind::Promise(wanted, _), TyKind::Promise(element, _)) => {
                 accepts(self, wanted, element)
             }
             (TyKind::Array(wanted), TyKind::Cell { loc, kind }) if kind.is_array() => context

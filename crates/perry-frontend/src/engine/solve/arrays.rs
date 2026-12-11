@@ -29,13 +29,52 @@ impl<'h> Solver<'h, '_> {
         Some(element.is_some())
     }
 
+    /// Evaluate an array literal in a declared tuple context without flattening its slots into a
+    /// homogeneous array.
+    pub(super) fn eval_tuple_literal(
+        &mut self,
+        s: &mut EvalState<'h>,
+        elements: &'h [Expr],
+        expected: crate::engine::types::TypeListId,
+    ) -> Result<Ty> {
+        let mut elem_tys = Vec::with_capacity(elements.len());
+        for (i, item) in elements.iter().enumerate() {
+            let slot = self.types.ty_slice(expected)[i];
+            let ty = match (item, self.types.kind(slot)) {
+                (Expr::Array(sub, _), TyKind::Tuple(sub_expected))
+                    if sub.len() == self.types.ty_slice(sub_expected).len() =>
+                {
+                    self.eval_tuple_literal(s, sub, sub_expected)?
+                }
+                _ => self.eval_expr(s, item)?,
+            };
+            if ty == Ty::BOTTOM {
+                return Ok(Ty::BOTTOM);
+            }
+            self.mark_escaping_env(ty);
+            elem_tys.push(ty);
+        }
+        Ok(self.types.tuple(&elem_tys))
+    }
+
     pub(super) fn eval_array_literal(
         &mut self,
         s: &mut EvalState<'h>,
         expr: &'h Expr,
         elements: &'h [Expr],
     ) -> Result<Ty> {
-        self.array_literal(s, expr, elements, false)
+        self.array_literal(s, expr, elements, false, true)
+    }
+
+    /// Evaluate an array literal in a declared `T[]` context so a 2-element literal such as
+    /// `[undefined, 7]` stays a tracked homogeneous array instead of becoming a 2-tuple.
+    pub(super) fn eval_typed_array_literal(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        elements: &'h [Expr],
+    ) -> Result<Ty> {
+        self.array_literal(s, expr, elements, false, false)
     }
 
     /// The array literal `expr`. As `storage`, it is an array whose element also takes what
@@ -46,6 +85,7 @@ impl<'h> Solver<'h, '_> {
         expr: &'h Expr,
         elements: &'h [Expr],
         storage: bool,
+        allow_tuple: bool,
     ) -> Result<Ty> {
         if elements.is_empty() {
             return self.alloc_expr_cell(s.inst, expr, CellKind::Array);
@@ -58,29 +98,30 @@ impl<'h> Solver<'h, '_> {
             self.mark_escaping_env(et);
         }
         if let [a, b] = elem_tys.as_slice()
+            && allow_tuple
             && !storage
-            && self.types.strip_nullish(*a).0 != self.types.strip_nullish(*b).0
             && !self.types.is_open(*a)
             && !self.types.is_open(*b)
             && !(self.types.has_func(*a) && self.types.has_func(*b))
         {
-            return Ok(self.types.tuple(&[*a, *b]));
+            let left = self.resolve_cell_read(s.inst, *a);
+            let right = self.resolve_cell_read(s.inst, *b);
+            if self.types.strip_nullish(left).0 != self.types.strip_nullish(right).0 {
+                return Ok(self.types.tuple(&[*a, *b]));
+            }
         }
         let joined = elem_tys
             .iter()
             .copied()
-            .fold(Ty::BOTTOM, |acc, t| self.types.join(acc, t));
+            .fold(Ty::BOTTOM, |acc, t| self.join_values(acc, t));
         let joined = self.escaping_type(s.inst, joined);
         if storage || self.types.has_func(joined) || joined == Ty::DYNAMIC {
             let array = self.array_storage(s.inst, expr, joined)?;
             self.coerce_array_write(s.inst, array, elements, &elem_tys);
             return Ok(array);
         }
-        let array = self.types.array(joined);
-        let (present, absence) = self.types.strip_nullish(joined);
-        if absence.is_some() && present != Ty::VOID {
-            self.record_site(s.inst, expr, SiteResolution::TypedArray(array));
-        }
+        let array = self.tracked_array_storage(s.inst, expr, joined)?;
+        self.coerce_array_write(s.inst, array, elements, &elem_tys);
         Ok(array)
     }
 
@@ -133,7 +174,7 @@ impl<'h> Solver<'h, '_> {
                     }
                 }
             };
-            joined = self.types.join(joined, t);
+            joined = self.join_values(joined, t);
         }
         if has_bottom {
             return Ok(Ty::BOTTOM);
@@ -149,8 +190,6 @@ impl<'h> Solver<'h, '_> {
             }
             return Ok(array);
         }
-        let array = self.types.array(joined);
-        self.record_site(s.inst, expr, SiteResolution::TypedArray(array));
-        Ok(array)
+        self.tracked_array_storage(s.inst, expr, joined)
     }
 }

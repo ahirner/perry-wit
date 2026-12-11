@@ -209,7 +209,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.mark_exception_observed(alternative);
                         }
                         self.facts.dynamic_arrays |= matches!(kind, TyKind::Array(_));
-                        pending.extend(self.types.children(kind));
+                        if let Some(loc) = self.types.tracked_array(alternative) {
+                            let (root, stored) = self.facts.resolve(loc);
+                            if self.facts.escaped.insert(root.index()) {
+                                self.facts.mark(Fact::Storage(root));
+                                pending.push(stored);
+                            }
+                        } else {
+                            pending.extend(self.types.children(kind));
+                        }
                         continue;
                     }
                     TyKind::Cell { loc, kind } => {
@@ -419,22 +427,46 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         match self.types.kind(source) {
             TyKind::Array(from) => {
-                self.constrain_elements(from, target_element?, true);
+                let target = target_element?;
+                self.constrain_elements(from, target, true);
+                if let Some(loc) = self.types.tracked_array(source)
+                    && let TyKind::Array(dest_elem) = self.types.kind(destination)
+                    && !self.types.is_open(dest_elem)
+                {
+                    let root = self.facts.root(loc);
+                    if !(self.facts.declared_arrays.contains(root.index())
+                        && dest_elem == Ty::DYNAMIC)
+                    {
+                        self.write_cell(loc, dest_elem);
+                        return Some(dest_elem);
+                    }
+                }
                 return None;
             }
-            TyKind::Tuple(items) | TyKind::Union(items) => {
-                let target = if matches!(self.types.kind(source), TyKind::Tuple(_)) {
-                    target_element?
-                } else {
-                    destination
-                };
+            TyKind::Tuple(items) => {
+                if let TyKind::Tuple(dest_items) = self.types.kind(destination)
+                    && self.types.ty_slice(items).len() == self.types.ty_slice(dest_items).len()
+                {
+                    let len = self.types.ty_slice(items).len();
+                    for i in 0..len {
+                        let from = self.types.ty_slice(items)[i];
+                        let to = self.types.ty_slice(dest_items)[i];
+                        self.constrain_elements(from, to, erase_signatures);
+                    }
+                    return None;
+                }
+                let target = target_element?;
                 let mut i = 0;
                 while let Some(&from) = self.types.ty_slice(items).get(i) {
-                    self.constrain_elements(
-                        from,
-                        target,
-                        erase_signatures || matches!(self.types.kind(source), TyKind::Tuple(_)),
-                    );
+                    self.constrain_elements(from, target, true);
+                    i += 1;
+                }
+                return None;
+            }
+            TyKind::Union(items) => {
+                let mut i = 0;
+                while let Some(&from) = self.types.ty_slice(items).get(i) {
+                    self.constrain_elements(from, destination, erase_signatures);
                     i += 1;
                 }
                 return None;

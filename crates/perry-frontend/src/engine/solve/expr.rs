@@ -315,23 +315,27 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.contextual_promise(s.inst, existing, val_ty)
                         {
                             self.write_local_value(s, lidx, promise)?;
-                        } else if let TyKind::Cell { loc, kind } = self.types.kind(existing) {
-                            if kind.is_array() {
-                                let (def, _) = self.types.strip_nullish(val_ty);
-                                match self.types.kind(def) {
-                                    TyKind::Array(elem) => self.write_cell(loc, elem),
-                                    TyKind::Cell { loc: src, kind: sk } if sk.is_array() => {
-                                        let elem = self.read_loc(src, s.inst);
-                                        self.write_cell(loc, elem);
-                                    }
-                                    _ if val_ty != Ty::BOTTOM => {
-                                        self.write_loc(loc, Ty::OPEN);
-                                    }
-                                    _ => {}
+                        } else if let Some(loc) = self.types.array_storage_loc(existing) {
+                            let (def, _) = self.types.strip_nullish(val_ty);
+                            if let Some(src) = self.types.array_storage_loc(def) {
+                                let (_, dst_val) = self.facts.resolve(loc);
+                                let (_, src_val) = self.facts.resolve(src);
+                                if self.facts.can_share_elements(self.types, dst_val, src_val) {
+                                    self.facts.share_elements(self.types, loc, src);
+                                } else {
+                                    let elem = self.read_loc(src, s.inst);
+                                    self.write_cell(loc, elem);
                                 }
-                            } else {
+                            } else if let TyKind::Array(elem) = self.types.kind(def) {
+                                self.write_cell(loc, elem);
+                            } else if matches!(self.types.kind(existing), TyKind::Cell { .. })
+                                && val_ty != Ty::BOTTOM
+                                && !self.types.is_nullish_only(val_ty)
+                            {
                                 self.write_loc(loc, Ty::OPEN);
                             }
+                        } else if let TyKind::Cell { loc, .. } = self.types.kind(existing) {
+                            self.write_loc(loc, Ty::OPEN);
                         } else if flags.is_explicit()
                             && (!flags.contains(LocalFlags::PARAM)
                                 || flags.contains(LocalFlags::PARAM_ANNOTATED))
@@ -616,7 +620,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 s.guards.join(branch, then_arm, true, true);
                 then_ty = self.contextual_branch(then_expr, then_ty, else_ty);
                 else_ty = self.contextual_branch(else_expr, else_ty, then_ty);
-                let joined = self.types.join(then_ty, else_ty);
+                let joined = self.join_values(then_ty, else_ty);
                 let joined = self.escaping_type(s.inst, joined);
                 self.record_site(s.inst, expr, SiteResolution::BranchResult(joined));
                 self.record_coercion(s.inst, then_expr, then_ty, joined);

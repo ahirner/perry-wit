@@ -353,6 +353,11 @@ export function liveGrouping() {
  trace='';
  Map.groupBy(numbers,(value,index)=>{trace+=String(index)+':'+String(value)+';';return 0;});
  if(trace!=='0:20;1:30;')return 8;
+ const parity=Map.groupBy([1,2,3],(value)=>value%2===0 ? 'even' : 'odd');
+ const odd=parity.get('odd');
+ const even=parity.get('even');
+ if(parity.size!==2 || odd===undefined || even===undefined)return 9;
+ if(odd.join(',')!=='1,3' || even.join(',')!=='2')return 10;
  return 0;
 }
 
@@ -451,6 +456,42 @@ export function dictionaryKeyPrefixes() {
  if(Object.keys(dictionary).join('|')!==keys.join('|'))return 3;
  return 0;
 }
+
+function row<T>(xs:T[]):[string,T[]] { return ['bucket',xs]; }
+function readAliased(flag:boolean) {
+ const values:number[]=[4,5];
+ const other:(number|undefined)[]=[undefined,7];
+ let selected;
+ if(flag)selected=row(values);
+ else selected=row(other);
+ selected[1][0]=undefined;
+ return selected[0]+':'+String(values[0]);
+}
+function mutateThroughTuple(flag:boolean, values:number[]) {
+ const other:(number|undefined)[]=[undefined,7];
+ const selected=flag ? row(values) : row(other);
+ selected[1].push(undefined);
+ return selected[0];
+}
+function readPlainAliased(flag:boolean) {
+ const plain=[4,5];
+ const other=[undefined,7,8];
+ const picked=flag ? row(plain) : row(other);
+ picked[1][0]=undefined;
+ return String(plain[0]);
+}
+export function tupleJoinAliases() {
+ if(readAliased(true)!=='bucket:undefined')return 1;
+ if(readAliased(false)!=='bucket:4')return 2;
+ if(readPlainAliased(true)!=='undefined' || readPlainAliased(false)!=='4')return 3;
+ const forwarded:number[]=[4,5];
+ if(mutateThroughTuple(true,forwarded)!=='bucket')return 4;
+ if(forwarded.length!==3 || forwarded[2]!==undefined)return 5;
+ const untouched:number[]=[4,5];
+ if(mutateThroughTuple(false,untouched)!=='bucket')return 6;
+ if(untouched.length!==2 || untouched[0]!==4)return 7;
+ return 0;
+}
 "#,
         &[
             ("argumentOrder", &[], 0.0),
@@ -462,6 +503,7 @@ export function dictionaryKeyPrefixes() {
             ("unknownAbsence", &[], 0.0),
             ("tupleCallbacks", &[], 0.0),
             ("dictionaryKeyPrefixes", &[], 0.0),
+            ("tupleJoinAliases", &[], 0.0),
             ("lateDictionaryWrite", &[], 2.0),
             ("mixedValues", &[0.0], 0.0),
             ("mixedValues", &[129.0], 0.0),

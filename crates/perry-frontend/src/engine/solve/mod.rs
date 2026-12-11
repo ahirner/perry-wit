@@ -452,7 +452,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 SiteResolution::Cell(loc) | SiteResolution::PromiseReaction { result: loc, .. },
             ) => loc,
             Some(SiteResolution::TypedArray(ty))
-                if let TyKind::Cell { loc, .. } = self.types.kind(ty) =>
+                if let Some(loc) = self.types.array_storage_loc(ty) =>
             {
                 loc
             }
