@@ -64,7 +64,7 @@ impl TypeTable {
     /// The `typeof` tag of one alternative, when its static type decides it. Every built-in
     /// value type, such as `Uint8Array` or `Date`, is an object, except `Error`, which also
     /// carries a caught value of any kind.
-    fn typeof_tag(&self, ctx: &Context, ty: Ty) -> Option<&'static str> {
+    pub(crate) fn typeof_tag(&self, ctx: &Context, ty: Ty) -> Option<&'static str> {
         Some(match self.kind(self.widened(ty)) {
             TyKind::Number | TyKind::Int32 | TyKind::Integer(_) => "number",
             TyKind::String => "string",
@@ -88,44 +88,6 @@ impl TypeTable {
             }
             _ => return None,
         })
-    }
-
-    /// `typeof` of a value of `ty`: the union of its possible tags as literal types, so a
-    /// specialized instance can decide kind tests, or `string` when a tag is unknown.
-    pub(crate) fn typeof_result(&mut self, ctx: &Context, ty: Ty) -> Ty {
-        let tags: Option<Vec<&'static str>> = self
-            .alternatives(&ty)
-            .iter()
-            .map(|&alternative| self.typeof_tag(ctx, alternative))
-            .collect();
-        match tags {
-            Some(tags) if !tags.is_empty() => tags.into_iter().fold(Ty::BOTTOM, |result, tag| {
-                let tag = self.literal(ctx, tag);
-                self.join(result, tag)
-            }),
-            _ => Ty::STRING,
-        }
-    }
-
-    /// The alternatives of the union `ty` whose `typeof` tag passes every guard, given as a tag
-    /// and whether the test held, as TypeScript narrows. An alternative whose static type
-    /// leaves its tag open stays.
-    pub(crate) fn typeof_narrowed<'g>(
-        &mut self,
-        ctx: &Context,
-        ty: Ty,
-        guards: impl Iterator<Item = (&'g str, bool)> + Clone,
-    ) -> Ty {
-        let TyKind::Union(span) = self.kind(ty) else {
-            return ty;
-        };
-        let kept: Vec<Ty> = (self.ty_slice(span).iter().copied())
-            .filter(|&member| {
-                self.typeof_tag(ctx, member)
-                    .is_none_or(|tag| guards.clone().all(|(guard, equal)| (tag == guard) == equal))
-            })
-            .collect();
-        self.union(&kept)
     }
 
     /// Whether a value of `ty` is an instance of the built-in class `class`, such as `Array`,

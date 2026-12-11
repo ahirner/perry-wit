@@ -258,6 +258,11 @@ impl<'a, 'h> Resolver<'a, 'h> {
         Some(self.resolve(ty, Query::Record, 0)?.0)
     }
 
+    pub(crate) fn typeof_tag(&mut self, member: Ty) -> Option<&'static str> {
+        let layout = self.structure(member).unwrap_or(member);
+        self.types.typeof_tag(self.ctx, layout)
+    }
+
     pub(crate) fn union_family(&mut self, members: &[Ty]) -> UnionFamily {
         let mut scalar = false;
         let mut array = false;

@@ -34,26 +34,45 @@ impl<'h, 'a> Solver<'h, 'a> {
                 SiteResolution::FuncTypeOf(has_nullish.then_some(op_ty)),
             );
         }
-        // A declared interface or alias has the `typeof` of the structure it names.
-        let structural =
-            (self.types.alternatives(&op_ty).to_vec().into_iter()).fold(Ty::BOTTOM, |all, ty| {
-                let resolved = match self.types.kind(ty) {
-                    TyKind::Named(_) => {
-                        crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-                            .structure(ty)
-                            .unwrap_or(ty)
-                    }
-                    _ => ty,
-                };
-                self.types.join(all, resolved)
-            });
-        let result = self.types.typeof_result(self.ctx, structural);
+        let mut resolver = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
+        let mut result = Ty::BOTTOM;
+        for member in resolver.flatten(&[op_ty], 0) {
+            let Some(tag) = resolver.typeof_tag(member) else {
+                result = Ty::STRING;
+                break;
+            };
+            let tag = resolver.types.literal(self.ctx, tag);
+            result = resolver.types.join(result, tag);
+        }
         Ok(if s.may_read_missing_element(operand) {
             let undefined = self.types.literal(self.ctx, "undefined");
             self.types.join(result, undefined)
         } else {
             result
         })
+    }
+
+    pub(super) fn narrow_typeof(
+        &mut self,
+        ty: Ty,
+        guards: impl Iterator<Item = (&'h str, bool)> + Clone,
+    ) -> Ty {
+        if guards.clone().next().is_none() {
+            return ty;
+        }
+        let mut resolver = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
+        let mut members = resolver.flatten(&[ty], 0);
+        let original = members.len();
+        members.retain(|&member| {
+            resolver
+                .typeof_tag(member)
+                .is_none_or(|tag| guards.clone().all(|(guard, equal)| (tag == guard) == equal))
+        });
+        if members.len() == original {
+            ty
+        } else {
+            resolver.types.union(&members)
+        }
     }
 
     /// `Array.isArray(value)`, `isUint8Array(value)` or `value instanceof class` at `expr` for

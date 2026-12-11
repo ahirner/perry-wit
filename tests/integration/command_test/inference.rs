@@ -281,8 +281,15 @@ function count(start) {
   return fold(3, () => increment(2));
 }
 console.log(count(5), count(9));
+interface Branch { [name: string]: Tree }
+type Tree = number | Branch;
+const formatTree = (node: Tree): string => {
+  if (typeof node === "number") return node.toString(16);
+  return Object.keys(node).sort().map(key => key + "=" + formatTree(node[key])).join(",");
+};
+console.log(formatTree(JSON.parse('{"b":31,"a":{"x":16}}')));
 "#,
-            "2,3 as,bs true true\n6 10\n",
+            "2,3 as,bs true true\n6 10\na=x=10,b=1f\n",
         ),
         (
             "empty_array_cells_and_reassignment",

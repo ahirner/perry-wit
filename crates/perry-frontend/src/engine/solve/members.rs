@@ -124,7 +124,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ty = self.types.exclude_absences(ty, ex);
             }
             let tags = s.guards.tags(&path, Discriminant::TypeOf);
-            ty = self.types.typeof_narrowed(self.ctx, ty, tags);
+            ty = self.narrow_typeof(ty, tags);
             let classes = s.guards.tags(&path, Discriminant::InstanceOf);
             ty = self.narrow_instance_test(s.inst, ty, classes);
             if let Some(truth) = s.guards.array(&path) {
