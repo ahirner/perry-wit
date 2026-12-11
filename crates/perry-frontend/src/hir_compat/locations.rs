@@ -108,6 +108,31 @@ impl<'s> Locations<'s> {
         if expr.span().is_dummy() {
             return;
         }
+        let asserted = match expr {
+            ast::Expr::TsAs(cast) => Some((&*cast.expr, &*cast.type_ann)),
+            ast::Expr::TsTypeAssertion(cast) => Some((&*cast.expr, &*cast.type_ann)),
+            _ => None,
+        };
+        if let Some((ast::Expr::Member(member), ast::TsType::TsKeywordType(keyword))) = asserted
+            && matches!(member.prop, ast::MemberProp::Computed(_))
+            && matches!(
+                keyword.kind,
+                ast::TsKeywordTypeKind::TsNumberKeyword
+                    | ast::TsKeywordTypeKind::TsStringKeyword
+                    | ast::TsKeywordTypeKind::TsBooleanKeyword
+                    | ast::TsKeywordTypeKind::TsBigIntKeyword
+                    | ast::TsKeywordTypeKind::TsSymbolKeyword
+                    | ast::TsKeywordTypeKind::TsObjectKeyword
+            )
+        {
+            // Keep the asserted read distinct from a possibly missing indexed result in HIR.
+            *expr = ast::SeqExpr {
+                span: expr.span(),
+                exprs: vec![Box::new(0.into()), Box::new(expr.take())],
+            }
+            .into();
+            return;
+        }
         match expr {
             ast::Expr::TsNonNull(assertion) => {
                 *expr = ast::SeqExpr {
