@@ -351,6 +351,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         active.pop();
         let instance = self.construct_class(resource.class, &args, Vec::new(), 0, None)?;
+        self.bind_constructor(instance, &args, classes::Construction::Resource);
         self.resources.insert(owner, resource.with_class(instance));
         Ok(instance)
     }
@@ -501,7 +502,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(promise) = self.contextual_promise(reader, declared, value) {
                 return Some(promise);
             }
-            if !self.types.is_open(declared) && !self.types.annotates_function(declared) {
+            if self.types.fixes_layout(declared) {
                 self.observe_erased_rejections(reader, value, declared);
             }
         }
@@ -646,9 +647,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .and_then(|id| index.locals.rows.get(id))
                     .map(|row| row.declared);
                 !matches!(p.ty, HirType::Any | HirType::Unknown)
-                    && declared.is_some_and(|ty| {
-                        !self.types.is_open(ty) && !self.types.annotates_function(ty)
-                    })
+                    && declared.is_some_and(|ty| self.types.fixes_layout(ty))
                     && !p.is_rest
                     && p.default.is_none()
             });
@@ -887,6 +886,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } else {
                     self.types.array(Ty::NEVER)
                 }
+            } else if args.is_empty()
+                && matches!(view.kind, TemplateKind::ClassConstructor(_))
+                && !self.types.fixes_layout(declared)
+            {
+                // Each construction joins its argument (see `bind_constructor`).
+                Ty::BOTTOM
             } else {
                 let incoming = args.get(p_idx).copied().unwrap_or(Ty::VOID);
                 let incoming = if self.index.locals.rows[local]
@@ -910,8 +915,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let s = self.types.exclude_absences(incoming, Absence::Undefined);
                         if s == Ty::NEVER { Ty::BOTTOM } else { s }
                     }
-                } else if !self.types.is_open(declared) && !self.types.annotates_function(declared)
-                {
+                } else if self.types.fixes_layout(declared) {
                     self.preserve_returned_array_cells(declared, incoming)
                 } else {
                     incoming
@@ -1052,97 +1056,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.read_instance_result(reader, inst_id, &args_bindings, &recv_bindings)
         });
         Ok((inst_id, result))
-    }
-
-    pub(super) fn unify_params(
-        &mut self,
-        params: &[perry_hir::ir::Param],
-        args: &[Ty],
-        owner: GenericOwner,
-        bindings: &mut [Ty],
-        reader: Option<InstanceId>,
-    ) -> Result<()> {
-        for skip_open in [true, false] {
-            for (index, param) in params.iter().enumerate() {
-                // A rest parameter holds the array of the arguments from its position on.
-                let arg_ty = match args.get(index..) {
-                    Some(rest @ [_, ..]) if param.is_rest => {
-                        let element = rest.iter().fold(Ty::NEVER, |element, &ty| {
-                            let ty = self.types.widened(ty);
-                            self.types.join(element, ty)
-                        });
-                        self.types.array(element)
-                    }
-                    Some([arg_ty, ..]) => *arg_ty,
-                    _ => continue,
-                };
-                let cell_rejection = match self.types.kind(arg_ty) {
-                    TyKind::Cell {
-                        loc,
-                        kind: CellKind::Promise,
-                    } => Some(self.rejection_location(loc)),
-                    _ => None,
-                };
-                let mut read = |loc| {
-                    let (root, value) = self.facts.resolve(loc);
-                    if let Some(reader) = reader {
-                        self.subscriptions.read(reader, Fact::Storage(root));
-                    }
-                    (root, value)
-                };
-                // An array that holds nothing is TypeScript's `never[]`, which any other
-                // argument outranks.
-                let holds_nothing = match self.types.kind(arg_ty) {
-                    TyKind::Cell { loc, kind } => kind.is_array() && read(loc).1 == Ty::NEVER,
-                    _ => false,
-                };
-                if skip_open
-                    && (holds_nothing
-                        || self.types.is_open_with(arg_ty, &mut read, &self.dict_reads))
-                {
-                    continue;
-                }
-                let pat = self.index.locals.rows[self.index.param_local(param)?].declared;
-                let pat = if matches!(self.types.kind(pat), TyKind::Generic { .. })
-                    && matches!(self.types.kind(arg_ty), TyKind::Object { .. })
-                {
-                    // A pattern still contains the callee's free parameters. Keep them
-                    // symbolic while expanding the declaration under its own bindings.
-                    let pat = self
-                        .types
-                        .rewrite(pat, &mut |types, ty| match types.kind(ty) {
-                            TyKind::TypeVar(name) => {
-                                Some(types.named(self.ctx, name.get(self.ctx)))
-                            }
-                            _ => None,
-                        });
-                    shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-                        .structure(pat)
-                        .unwrap_or(pat)
-                } else {
-                    pat
-                };
-                let resolved_arg = match (self.types.kind(arg_ty), cell_rejection) {
-                    (TyKind::Cell { loc, .. }, Some(rejected)) => {
-                        let value = read(loc).1;
-                        let reason = read(rejected).1;
-                        self.types.promise_rejecting(
-                            if value == Ty::BOTTOM { Ty::VOID } else { value },
-                            reason,
-                        )
-                    }
-                    _ => arg_ty,
-                };
-                self.types.unify(
-                    pat,
-                    resolved_arg,
-                    &|name| self.index.type_slots.get(&(owner, name)).copied(),
-                    &mut |loc| read(loc).1,
-                    bindings,
-                );
-            }
-        }
-        Ok(())
     }
 
     fn budget_error(

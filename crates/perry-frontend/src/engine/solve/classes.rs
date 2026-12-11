@@ -1,6 +1,13 @@
 //! Class instances and the operations of class definitions.
 use super::*;
 
+pub(super) enum Construction<'a> {
+    Direct(InstanceId, &'a [Expr]),
+    Super(InstanceId, Option<usize>),
+    Dynamic(InstanceId),
+    Resource,
+}
+
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn class_call(
         &mut self,
@@ -88,9 +95,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.mark_escaping_env(ty);
             }
             self.record_site(s.inst, expr, SiteResolution::ClassNew(class_inst));
-            if self.class_insts[class_inst].prototype.is_some() {
-                self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
-            }
+            self.bind_constructor(class_inst, &arg_tys, Construction::Direct(s.inst, args));
             return Ok(self.instance_type(s.inst, class_inst));
         }
         if class_name == "Array" {
@@ -139,14 +144,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         caller: Option<InstanceId>,
     ) -> Result<ClassInstId> {
         let count = self.index.class(cid).declaration.type_params.len();
+        let params = (self.index.class(cid).ctor).map_or(0, |id| self.index.view(id).params.len());
         let class_args = if self.index.class(cid).hierarchy {
-            vec![
-                Ty::DYNAMIC;
-                self.index
-                    .class(cid)
-                    .ctor
-                    .map_or(0, |id| self.index.view(id).params.len())
-            ]
+            vec![Ty::DYNAMIC; params]
         } else if !explicit.is_empty() {
             explicit
         } else if count != 0 {
@@ -162,14 +162,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                 )?;
             }
             bindings
-        } else if self.index.class(cid).implicit_ctor_params {
-            arg_tys.to_vec()
         } else {
             Vec::new()
         };
         let instance = self.request_class_inst(cid, &class_args, byte_offset, caller)?;
-        if let Some(reader) = caller {
-            self.share_constructor_arrays(reader, instance, arg_tys, None);
+        // Dynamic code that reaches the constructor object constructs with any arguments.
+        if let Some(reader) = caller
+            && self.is_constructor_escaped(cid, reader)
+        {
+            self.bind_constructor(instance, &[], Construction::Dynamic(reader));
         }
         if self.class_insts[instance].prototype.is_none()
             && let Some(reader) = caller
@@ -202,22 +203,63 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(instance)
     }
 
-    pub(super) fn share_constructor_arrays(
+    /// One constructor activation serves all ordinary constructions. Only parameters
+    /// without a fixed layout accumulate the values written by those calls.
+    pub(super) fn bind_constructor(
         &mut self,
-        reader: InstanceId,
         class: ClassInstId,
         args: &[Ty],
-        spread: Option<usize>,
+        call: Construction<'_>,
     ) {
+        let reflective = self.class_insts[class].prototype.is_some();
+        if reflective && let Construction::Direct(reader, expressions) = call {
+            self.coerce_arguments(reader, expressions, args, Ty::DYNAMIC);
+        }
         let Some(ctor) = self.class_insts[class].ctor_inst else {
             return;
         };
+        let reader = match call {
+            Construction::Direct(reader, _)
+            | Construction::Super(reader, _)
+            | Construction::Dynamic(reader) => reader,
+            Construction::Resource => ctor,
+        };
+        let ordinary = self
+            .types
+            .tuple_slice(self.class_insts[class].args)
+            .is_empty();
         let instance = &self.instances[ctor];
+        let slots = instance.activation.locations();
         let view = self.index.view(instance.template);
-        let slots = instance.activation.locations().take(view.fixed_params());
-        let expanded = spread.map(|start| self.spread_parameters(reader, args, start, view));
-        for (slot, &source) in slots.zip(expanded.as_deref().unwrap_or(args)) {
-            if self.share_array_absences(reader, slot, source) {
+        let expanded = match call {
+            Construction::Super(_, Some(start)) => {
+                Some(self.spread_parameters(reader, args, start, view))
+            }
+            _ => None,
+        };
+        let args = expanded.as_deref().unwrap_or(args);
+        for (i, (slot, param)) in slots.take(view.fixed_params()).zip(view.params).enumerate() {
+            let source = match call {
+                Construction::Dynamic(_) => Ty::DYNAMIC,
+                _ => args.get(i).copied().unwrap_or(Ty::VOID),
+            };
+            let before = self.facts[slot];
+            if ordinary
+                && let Some(local) = self.index.local_idx(param.id)
+                && !self
+                    .types
+                    .fixes_layout(self.index.locals.rows[local].declared)
+            {
+                self.write_joined(reader, slot, self.types.widened(source));
+                if !reflective
+                    && let Construction::Direct(_, expressions) = call
+                    && let Some(expr) = expressions.get(i)
+                {
+                    let parameter = self.read_loc(slot, reader);
+                    self.record_coercion(reader, expr, source, parameter);
+                }
+            }
+            if self.share_array_absences(reader, slot, source) || before != self.facts[slot] {
                 self.enqueue(ctor);
             }
         }
@@ -296,8 +338,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else {
                 ty
             };
-            // Values decide the layout of a field whose annotation admits a function.
-            let declared = !self.types.is_open(ty) && !self.types.annotates_function(ty);
+            let declared = self.types.fixes_layout(ty);
             let loc = self.facts.alloc(if declared { ty } else { Ty::BOTTOM });
             if declared {
                 self.facts.declare(loc, ty);

@@ -206,9 +206,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                         .types
                         .normalize_for_storage(self.ctx, self.decls, def_ty);
                     let mut read = |loc| {
-                        let (root, value) = self.facts.resolve(loc);
-                        self.subscriptions.read(inst_id, Fact::Storage(root));
-                        (root, value)
+                        self.subscriptions
+                            .read_storage(&self.facts, Some(inst_id), loc)
                     };
                     if matches!(default_expr, Expr::Undefined) {
                         if !is_witness {

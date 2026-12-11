@@ -49,8 +49,16 @@ The compiler workspace separates these responsibilities:
 
 ## Type inference
 
+Module resolution keeps type bindings separate from runtime bindings. A type-only re-export carries the declaration through hygiene without adding an evaluation dependency. Foreign declarations belong to a WIT resolver and interface. The generated SDK and the resolver use the same eligibility rule for input aliases.
+
 The inference engine indexes templates, locals, storage cells, and call sites into dense tables and iterates a monotone worklist solver to fixed point.
 Unannotated empty containers (`[]` and non-reassigned `{}` local initializers) and promises allocate storage cells whose value types flow from writes across branches, loops, and aliases. Arrays can widen to value unions, inferred dictionaries require a single value type, and `any`-annotated containers stay dynamic.
+Generic inference matches the declaration pattern to the argument. A free parameter retains the entire argument, including its storage origins. A container pattern projects fields, tuple slots, elements or fulfillment types. Callback checks use the resulting substitution. A tuple annotation or a const assertion supplies positional context. Literal length alone does not.
+
+An array's logical element type describes the source view. Its storage location records the layout required by writes through any alias. At a control-flow join the solver shares compatible element layouts across possible origins. The generated code still writes only to the selected object. A specialization uses formal storage locations and substitutes the caller's locations back into results. Incompatible references can share a boxed layout.
+
+An ordinary class evaluation owns one constructor and prototype. Direct calls, inherited calls, dynamic construction and WIT resource signatures constrain the same open parameter slots. Only class type arguments specialize a generic class. Export witnesses adapt inferred results to the WIT representation while internal calls retain the solved type.
+
 Each function specialization has a storage cell for the values it can throw. Synchronous calls propagate them to the enclosing handler. Async calls carry them on the returned promise until an await or rejection handler consumes them. At a catch, the solver keeps the possible payloads distinct so conversion can use their original types. Uses that inspect a value dynamically preserve its JavaScript identity through the boxed representation.
 
 A function identity names its template and capture owner. Statically resolved calls specialize directly, including finite sets of function identities. A finite set lowers to a record with one field per identity that holds its environment. Strict equality compares identity and environment for the identities both operands can hold, and a closure that is compared gets an environment, so each evaluation is a distinct function. A call through a set with an array spread passes the array to each member, which binds it as a direct call does. Functions that escape into dynamic storage are boxed at creation. Each callable JSON node holds its dispatch arm and captured environment. A shared dispatcher invokes ordinary functions, reflective constructors and generator methods, preserving receiver and argument count. Mutable captures share cells across invocations.

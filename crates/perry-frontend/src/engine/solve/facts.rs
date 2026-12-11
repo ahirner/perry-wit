@@ -496,6 +496,19 @@ pub(super) struct Subscriptions {
 }
 
 impl Subscriptions {
+    pub(super) fn read_storage(
+        &mut self,
+        facts: &Facts,
+        reader: Option<InstanceId>,
+        loc: LocId,
+    ) -> (LocId, Ty) {
+        let (root, value) = facts.resolve(loc);
+        if let Some(reader) = reader {
+            self.read(reader, Fact::Storage(root));
+        }
+        (root, value)
+    }
+
     pub(super) fn read_source(
         &mut self,
         reader: InstanceId,

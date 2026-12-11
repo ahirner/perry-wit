@@ -90,10 +90,80 @@ export function throwing() {
 }
 
 #[test]
-fn constructor_assignment_types_private_fields() -> anyhow::Result<()> {
+fn constructor_arguments_decide_unfixed_parameter_layouts() -> anyhow::Result<()> {
     assert_numbers(
-        "class Counter { #value; constructor(n) { this.#value=n; } next() { this.#value+=1; return this.#value; } }
-         export function run() { const counter=new Counter(41); return counter.next()+Object.keys(counter).length; }", &[("run", &[], 42.0)])
+        r#"
+class Counter { #value; constructor(n) { this.#value=n; } next() { this.#value+=1; return this.#value; } }
+class Keys {
+    count: number;
+    constructor(source: object, extra: any, rest: {}, items: any[]) {
+        this.count = Object.keys(source).length + Object.keys(extra).length + Object.keys(rest).length + items.length;
+    }
+}
+class Applied { n: number; constructor(f: (x: number) => number) { this.n = f(2); } }
+const sum = (values: Iterable<number>) => { let total = 0; for (const value of values) total += value; return total; };
+class Patch { constructor(view: object) { Object.defineProperty(view, Symbol.iterator, { value() { return [7, 8].values(); } }); } }
+class Held { view; constructor(view) { this.view = view; } total() { return sum(this.view); } }
+class Append { constructor(items: any) { items.push("s"); } }
+class Defaulted { n: number; constructor(n: any = 3) { this.n = n; } }
+class Link { n: number; constructor(n: any, prev: { n: number }) { this.n = n + prev.n; } }
+function chain(i: number, prev: any): number { return i === 0 ? prev.n : chain(i - 1, new Link(i, prev)); }
+class Tagged { v; constructor(v) { this.v = v; } }
+class Unbuilt { v; constructor(v) { this.v = v; } }
+class Stack { items; constructor(items) { this.items = items; } size() { return this.items.length; } }
+class Bag { items; }
+export function run() {
+    const counter = new Counter(41);
+    return counter.next() + Object.keys(counter).length;
+}
+export function keys() {
+    return new Keys({ a: 1 }, { b: "x", c: [2] }, [3], [{ d: 4 }, "e"]).count + new Keys({}, 5, {}, []).count;
+}
+export function applied() { return new Applied((x) => x * 3).n; }
+export function views() {
+    const patched = new Int32Array([1, 2]);
+    const plain = new Int32Array([3, 4]);
+    new Patch(patched);
+    const held = new Held(plain);
+    new Patch(plain);
+    return sum(patched) * 100 + held.total();
+}
+export function appended() {
+    const items: any[] = [1];
+    new Append(items);
+    return items.length;
+}
+export function defaulted(): number {
+    const annotated: Defaulted = new Defaulted(42);
+    const boxed: any[] = [annotated, new Defaulted()];
+    return boxed[0].n + boxed[1].n * 100;
+}
+export function chained() { return chain(2, new Link(3, { n: 0 })); }
+export function escaped(): number {
+    const constructor: any = Tagged;
+    return new constructor("s").v.length + new Tagged(7).v;
+}
+export function arrays() {
+    const none: Unbuilt | undefined = undefined;
+    const tuple = new Bag();
+    tuple.items = [{ d: 4 }, "e"];
+    const empty = new Bag();
+    empty.items = [];
+    return new Stack([1, 2]).size() * 1000 + new Stack([]).size() * 100 + tuple.items.length * 10 + empty.items.length + (none === undefined ? 10000 : 0);
+}
+"#,
+        &[
+            ("run", &[], 42.0),
+            ("keys", &[], 6.0),
+            ("applied", &[], 6.0),
+            ("views", &[], 1515.0),
+            ("appended", &[], 2.0),
+            ("defaulted", &[], 342.0),
+            ("chained", &[], 6.0),
+            ("escaped", &[], 8.0),
+            ("arrays", &[], 12020.0),
+        ],
+    )
 }
 
 #[test]

@@ -52,7 +52,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         if inferred == target {
             return true;
         }
-        let wit_id = |name| self.decls.foreign_type(self.ctx, name)?.canonical_id();
+        let wit_id = |name| {
+            let value = self.decls.foreign_type(self.ctx, name)?;
+            Some(crate::wit::WitValue {
+                ty: wit_parser::Type::Id(value.canonical_id()?),
+                ..value
+            })
+        };
         if let (TyKind::Named(left), TyKind::Named(right)) =
             (self.types.kind(inferred), self.types.kind(target))
             && wit_id(left).is_some_and(|id| wit_id(right) == Some(id))
@@ -673,6 +679,18 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_expr(s, value)?;
                 Ok(Ty::BOOLEAN)
             }
+            Expr::Sequence(parts) if let Some(items) = hir_compat::const_tuple(parts) => {
+                let slots = self.eval_args(s, items)?;
+                if slots.contains(&Ty::BOTTOM) {
+                    return Ok(Ty::BOTTOM);
+                }
+                for &slot in &slots {
+                    self.mark_escaping_env(slot);
+                }
+                let tuple = self.types.tuple(&slots);
+                self.record_site(s.inst, expr, SiteResolution::BranchResult(tuple));
+                Ok(tuple)
+            }
             Expr::Sequence(parts) => {
                 let mut last = Ty::VOID;
                 for part in parts {
@@ -799,7 +817,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let ty = self.push_input(s, &mut inputs, argument, spread, None)?;
                         self.record_coercion(s.inst, argument, ty, Ty::DYNAMIC);
                     }
-                    self.share_constructor_arrays(s.inst, parent, &inputs.0, inputs.1);
+                    self.bind_constructor(
+                        parent,
+                        &inputs.0,
+                        classes::Construction::Super(s.inst, inputs.1),
+                    );
                 } else {
                     for (argument, _) in args {
                         self.eval_coerced(s, argument, Ty::DYNAMIC)?;
@@ -839,6 +861,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                         *byte_offset,
                         Some(s.inst),
                     )?;
+                    self.bind_constructor(
+                        id,
+                        &arg_tys,
+                        classes::Construction::Direct(s.inst, args),
+                    );
                     self.record_site(s.inst, expr, SiteResolution::ClassNew(id));
                     return Ok(self.instance_type(s.inst, id));
                 }

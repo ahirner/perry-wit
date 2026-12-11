@@ -78,9 +78,8 @@ pub(crate) fn load<'s>(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum ImportedType {
-    Value(*const wit_parser::Resolve, wit_parser::Type),
-    Input(*const wit_parser::Resolve, wit_parser::Type),
+enum ImportedType<'r> {
+    Foreign(crate::wit::Foreign<'r>),
     Integer(wit_parser::Type),
 }
 
@@ -322,7 +321,7 @@ struct Evaluation {
 struct Graph<'a, 'f> {
     sources: &'a BTreeMap<String, String>,
     foreign: &'f HashMap<String, crate::wit::Foreign<'f>>,
-    type_imports: HashMap<ImportedType, ast::Ident>,
+    type_imports: HashMap<ImportedType<'f>, ast::Ident>,
     loaded: BTreeMap<PathBuf, Rc<Exports>>,
     /// Loaded modules that no evaluating import has reached yet.
     pending: BTreeMap<PathBuf, Evaluation>,
@@ -829,7 +828,6 @@ impl<'a> Graph<'a, '_> {
         name: &str,
         span: swc_common::Span,
     ) -> Result<Option<ast::Ident>> {
-        use crate::wit::Foreign;
         let source = src.value.to_string_lossy();
         if !crate::shapes::imports::is_foreign_source(&source) {
             return Ok(None);
@@ -845,8 +843,7 @@ impl<'a> Graph<'a, '_> {
             ImportedType::Integer(ty)
         } else {
             match self.foreign.get(&format!("{module}#{name}")) {
-                Some(Foreign::Type(value)) => ImportedType::Value(value.resolve, value.ty),
-                Some(Foreign::Input(value)) => ImportedType::Input(value.resolve, value.ty),
+                Some(&foreign) => ImportedType::Foreign(foreign),
                 None if module == "perry:wit-types"
                     && matches!(name, "WitInput" | "WitResource") =>
                 {

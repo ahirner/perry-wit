@@ -254,7 +254,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         self.share_array_absences(inst_id, loc, ty);
         if !self.types.is_open(storage) || self.types.is_open(existing) {
-            self.write_loc(loc, storage);
+            self.write_joined(inst_id, loc, storage);
         }
         if self
             .index

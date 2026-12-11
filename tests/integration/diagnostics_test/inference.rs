@@ -85,9 +85,10 @@ fn named_generic_functions_specialize_through_aliases_and_builtin_callbacks() ->
         assert_eq!(program.call("run", &[]).0[0].unwrap_f64(), 6.0);
     }
     let structural = r#"
-        type Cursor<Q> = { items: Q[], next: number };
-        function at<Q>(cursor: Cursor<Q>): Q { return cursor.items[cursor.next]; }
-        function first<T>(items: T[]): T { return at({ items, next: 0 }); }
+        interface Page<Q> { items: Q[] }
+        type Cursor<Q> = { page: Page<Q>, next: number };
+        function at<Q>(cursor: Cursor<Q>): Q { return cursor.page.items[cursor.next]; }
+        function first<T>(items: T[]): T { return at({ page: { items }, next: 0 }); }
         function apply<T>(items: T[], show: (item: T) => string) {
             return items.map(show).join(',');
         }
