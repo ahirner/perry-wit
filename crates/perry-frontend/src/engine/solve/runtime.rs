@@ -221,7 +221,7 @@ impl<'h> Solver<'h, '_> {
             || date && self.dynamic_source(caller, DynamicSource::DateValue)
     }
 
-    fn dynamic_source(&mut self, caller: InstanceId, source: DynamicSource) -> bool {
+    pub(super) fn dynamic_source(&mut self, caller: InstanceId, source: DynamicSource) -> bool {
         self.subscriptions.read(caller, Fact::DynamicSource(source));
         self.facts.dynamic_sources.contains(source as usize)
     }

@@ -16,7 +16,7 @@ pub(crate) enum Input {
     Array(Value, Holes),
     LiveArray(Value),
     Dynamic(DynamicInput),
-    TypedArray(Value, perry_mir::TypedArrayOps),
+    TypedArray(Value, &'static perry_mir::TypedArrayOps),
     String(Value),
     Slice(Value, Span, Holes),
     Collection(Value),
@@ -67,7 +67,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             ),
             Input::TypedArray(value, ops) => (
                 self.number(ctx, 0.0),
-                LoopBound::Fixed(self.intrinsic(ctx, ops.iter_length, vec![*value])),
+                LoopBound::TypedArray(*value, ops.iter_length),
             ),
             Input::Dynamic(input) => (self.number(ctx, 0.0), LoopBound::Dynamic(*input)),
             Input::LiveArray(value) => (self.number(ctx, 0.0), LoopBound::Array(*value)),

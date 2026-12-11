@@ -260,52 +260,127 @@ fn to_uint8(value: f64) -> u8 {
     to_uint32(value) as u8
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum ElementKind {
+    Uint8 = 1,
+    Int32 = 4,
+}
+
+impl ElementKind {
+    pub fn view(self, raw: *mut u8) -> Elements {
+        Elements { raw, kind: self }
+    }
+}
+
 /// Integer-indexed elements of a live byte view. Length and access observe detachment.
 #[derive(Clone, Copy)]
-pub enum Elements {
-    Bytes(*mut u8),
-    Int32(*mut u8),
+pub struct Elements {
+    pub raw: *mut u8,
+    kind: ElementKind,
 }
 
 impl Elements {
     pub fn length(self) -> u32 {
-        match self {
-            Self::Bytes(view) => slice(view).len() as u32,
-            Self::Int32(view) => (slice(view).len() / 4) as u32,
-        }
+        slice(self.raw).len() as u32 / self.kind as u32
     }
 
-    fn checked_length(self) -> f64 {
-        let view = match self {
-            Self::Bytes(view) | Self::Int32(view) => view,
-        };
-        if attached(view) {
+    pub fn checked_length(self) -> f64 {
+        if attached(self.raw) {
             f64::from(self.length())
         } else {
             0.0
         }
     }
 
+    #[inline(always)]
+    pub fn subarray(self, start: f64, end: f64) -> *mut u8 {
+        if !attached(self.raw) {
+            return ptr::null_mut();
+        }
+        let (start, end) = range(self.length() as usize, start, end);
+        let width = self.kind as u32;
+        // SAFETY: element bounds lie inside the attached source view.
+        unsafe {
+            perry_rt_sys::bytes_subview(
+                self.raw,
+                start as u32 * width,
+                (end - start) as u32 * width,
+            )
+        }
+    }
+
+    pub fn fill(self, value: f64, start: f64, end: f64) {
+        match self.kind {
+            ElementKind::Uint8 => std_bytes_fill(self.raw, value, start, end),
+            ElementKind::Int32 => std_int32_array_fill(self.raw, value, start, end),
+        }
+    }
+
+    #[inline(always)]
+    pub fn set_from(self, source: Self, offset: f64) {
+        // SAFETY: the receiver and source stay live throughout the copy.
+        let Some(target) = (unsafe { Bytes::attached_view(self.raw) }) else {
+            return;
+        };
+        let Some(from) = (unsafe { Bytes::attached_view(source.raw) }) else {
+            return;
+        };
+        let offset = integer(offset);
+        let length = from.len / source.kind as u32;
+        let capacity = target.len / self.kind as u32;
+        if offset < 0 || offset as u64 + u64::from(length) > u64::from(capacity) {
+            offset_out_of_bounds();
+            return;
+        }
+        let offset = offset as u32;
+        if self.kind == source.kind {
+            // SAFETY: both ranges are attached and in bounds. They can overlap.
+            unsafe {
+                let to = target.data.add(offset as usize * self.kind as usize);
+                ptr::copy(from.data, to, from.len as usize);
+            }
+            return;
+        }
+        let source = if target.owner == from.owner {
+            source.kind.view(std_bytes_copy(source.raw))
+        } else {
+            source
+        };
+        for i in 0..length {
+            if let Some(value) = source.get(i) {
+                self.set(offset + i, value);
+            }
+        }
+    }
+
+    pub fn join(self, separator: *mut u8) -> *mut u8 {
+        match self.kind {
+            ElementKind::Uint8 => std_bytes_join(self.raw, separator),
+            ElementKind::Int32 => std_int32_array_join(self.raw, separator),
+        }
+    }
+
     pub fn get(self, index: u32) -> Option<f64> {
         let i = index as usize;
-        match self {
-            Self::Bytes(view) => Some(f64::from(*slice(view).get(i)?)),
-            Self::Int32(view) => Some(f64::from(i32::from_le_bytes(
-                *slice(view).as_chunks::<4>().0.get(i)?,
+        match self.kind {
+            ElementKind::Uint8 => Some(f64::from(*slice(self.raw).get(i)?)),
+            ElementKind::Int32 => Some(f64::from(i32::from_le_bytes(
+                *slice(self.raw).as_chunks::<4>().0.get(i)?,
             ))),
         }
     }
 
     pub fn set(self, index: u32, value: f64) {
         let i = index as usize;
-        match self {
-            Self::Bytes(view) => {
-                if let Some(byte) = slice(view).get_mut(i) {
+        match self.kind {
+            ElementKind::Uint8 => {
+                if let Some(byte) = slice(self.raw).get_mut(i) {
                     *byte = to_uint8(value);
                 }
             }
-            Self::Int32(view) => {
-                if let Some(word) = slice(view).as_chunks_mut::<4>().0.get_mut(i) {
+            ElementKind::Int32 => {
+                if let Some(word) = slice(self.raw).as_chunks_mut::<4>().0.get_mut(i) {
                     *word = to_uint32(value).to_le_bytes();
                 }
             }
@@ -346,18 +421,18 @@ pub extern "C" fn std_int32_array_new(length: f64) -> *mut u8 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn std_int32_array_length(view: *mut u8) -> f64 {
-    f64::from(Elements::Int32(view).length())
+    f64::from(ElementKind::Int32.view(view).length())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn std_int32_array_get(view: *mut u8, position: f64) -> u64 {
-    Elements::Int32(view).get_number(position)
+    ElementKind::Int32.view(view).get_number(position)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn std_int32_array_set(view: *mut u8, position: f64, value: f64) {
     if let Some(i) = index(position) {
-        Elements::Int32(view).set(i, value);
+        ElementKind::Int32.view(view).set(i, value);
     }
 }
 
@@ -398,24 +473,47 @@ pub extern "C" fn std_bytes_copy(bytes: *mut u8) -> *mut u8 {
 /// `bytes[index]`: the bits of a number, or of `undefined` (an `f64` sNaN payload).
 #[unsafe(no_mangle)]
 pub extern "C" fn std_bytes_get(bytes: *mut u8, position: f64) -> u64 {
-    Elements::Bytes(bytes).get_number(position)
+    ElementKind::Uint8.view(bytes).get_number(position)
 }
 
 /// `bytes.join(separator)`: the decimal digits of each byte, with `separator` between them.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_bytes_join(bytes: *mut u8, separator: *mut u8) -> *mut u8 {
-    if !attached(bytes) {
+    join(bytes, separator, |text, &[byte]| {
+        let digits = [byte / 100, byte / 10 % 10, byte % 10].map(|digit| b'0' + digit);
+        let leading = usize::from(byte < 100) + usize::from(byte < 10);
+        text.extend_from_slice(digits.get(leading..).unwrap_or_default());
+    })
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_int32_array_join(view: *mut u8, separator: *mut u8) -> *mut u8 {
+    join(view, separator, |text, word| {
+        let value = i32::from_le_bytes(*word);
+        text.extend_from_slice(perry_rt_sys::number::format_integer(
+            u64::from(value.unsigned_abs()),
+            value < 0,
+            10,
+            &mut [0; 66],
+        ));
+    })
+}
+
+fn join<const WIDTH: usize>(
+    view: *mut u8,
+    separator: *mut u8,
+    append: impl Fn(&mut Buffer, &[u8; WIDTH]),
+) -> *mut u8 {
+    if !attached(view) {
         return ptr::null_mut();
     }
     let separator = unsafe { string_bytes(separator) };
     let mut text = Buffer::new();
-    for (index, &byte) in slice(bytes).iter().enumerate() {
+    for (index, element) in slice(view).as_chunks::<WIDTH>().0.iter().enumerate() {
         if index > 0 {
             text.extend_from_slice(separator);
         }
-        let digits = [byte / 100, byte / 10 % 10, byte % 10].map(|digit| b'0' + digit);
-        let leading = usize::from(byte < 100) + usize::from(byte < 10);
-        text.extend_from_slice(digits.get(leading..).unwrap_or_default());
+        append(&mut text, element);
     }
     unsafe { text.into_string() }
 }
@@ -424,25 +522,25 @@ pub(crate) extern "C" fn std_bytes_join(bytes: *mut u8, separator: *mut u8) -> *
 #[unsafe(no_mangle)]
 pub extern "C" fn std_bytes_set(bytes: *mut u8, position: f64, value: f64) {
     if let Some(i) = index(position) {
-        Elements::Bytes(bytes).set(i, value);
+        ElementKind::Uint8.view(bytes).set(i, value);
     }
 }
 
 /// Validate the typed-array receiver before capturing its iteration length.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_bytes_checked_length(bytes: *mut u8) -> f64 {
-    Elements::Bytes(bytes).checked_length()
+    ElementKind::Uint8.view(bytes).checked_length()
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_int32_array_checked_length(view: *mut u8) -> f64 {
-    Elements::Int32(view).checked_length()
+    ElementKind::Int32.view(view).checked_length()
 }
 
 /// `bytes.length` and `bytes.byteLength`.
 #[unsafe(no_mangle)]
 pub extern "C" fn std_bytes_length(bytes: *mut u8) -> f64 {
-    f64::from(Elements::Bytes(bytes).length())
+    f64::from(ElementKind::Uint8.view(bytes).length())
 }
 
 fn range(length: usize, start: f64, end: f64) -> (usize, usize) {
@@ -451,57 +549,28 @@ fn range(length: usize, start: f64, end: f64) -> (usize, usize) {
     (start as usize, end.max(start) as usize)
 }
 
-fn subarray<const WIDTH: usize>(view: *mut u8, start: f64, end: f64) -> *mut u8 {
-    if !attached(view) {
-        return core::ptr::null_mut();
-    }
-    let (start, end) = range(slice(view).len() / WIDTH, start, end);
-    // SAFETY: element bounds lie inside the attached source view.
-    unsafe {
-        perry_rt_sys::bytes_subview(view, (start * WIDTH) as u32, ((end - start) * WIDTH) as u32)
-    }
-}
-
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_bytes_subarray(view: *mut u8, start: f64, end: f64) -> *mut u8 {
-    subarray::<1>(view, start, end)
+    ElementKind::Uint8.view(view).subarray(start, end)
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_int32_array_subarray(view: *mut u8, start: f64, end: f64) -> *mut u8 {
-    subarray::<{ size_of::<i32>() }>(view, start, end)
-}
-
-/// Copy views of the same element type, including overlapping subarrays.
-fn copy_elements<const WIDTH: usize>(target: *mut u8, source: *mut u8, offset: f64) {
-    if !attached(target) || !attached(source) {
-        return;
-    }
-    let offset = integer(offset);
-    let target_len = unsafe { (*target.cast::<Bytes>()).len as usize };
-    let source_len = unsafe { (*source.cast::<Bytes>()).len as usize };
-    if offset < 0 || offset as u64 + (source_len / WIDTH) as u64 > (target_len / WIDTH) as u64 {
-        offset_out_of_bounds();
-        return;
-    }
-    // SAFETY: validated attached ranges; raw pointers permit overlapping aliases.
-    unsafe {
-        ptr::copy(
-            (*source.cast::<Bytes>()).data,
-            (*target.cast::<Bytes>()).data.add(offset as usize * WIDTH),
-            source_len,
-        );
-    }
+    ElementKind::Int32.view(view).subarray(start, end)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn std_bytes_set_from(target: *mut u8, source: *mut u8, offset: f64) {
-    copy_elements::<1>(target, source, offset)
+    ElementKind::Uint8
+        .view(target)
+        .set_from(ElementKind::Uint8.view(source), offset)
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_int32_array_set_from(target: *mut u8, source: *mut u8, offset: f64) {
-    copy_elements::<{ size_of::<i32>() }>(target, source, offset)
+    ElementKind::Int32
+        .view(target)
+        .set_from(ElementKind::Int32.view(source), offset)
 }
 
 fn fill<T: Copy>(elements: &mut [T], value: T, start: f64, end: f64) {

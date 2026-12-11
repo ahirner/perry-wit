@@ -557,10 +557,10 @@ pub(super) fn element(value: Json, index: u32) -> Json {
 }
 
 fn elements(origin: *mut u8, schema: u32) -> Option<crate::bytes::Elements> {
-    use crate::bytes::Elements;
+    use crate::bytes::ElementKind;
     match schema {
-        d::JSON_BYTES => Some(Elements::Bytes(origin)),
-        d::JSON_INT32_ARRAY => Some(Elements::Int32(origin)),
+        d::JSON_BYTES => Some(ElementKind::Uint8.view(origin)),
+        d::JSON_INT32_ARRAY => Some(ElementKind::Int32.view(origin)),
         _ => None,
     }
 }
@@ -575,16 +575,73 @@ pub(crate) fn typed_array_length(value: Json) -> Option<u32> {
 }
 
 #[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_is_typed_array(value: Json) -> bool {
+    typed_elements(value).is_some()
+}
+
+#[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_typed_array_length(value: Json) -> f64 {
     typed_array_length(value).map_or(-1.0, f64::from)
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_json_typed_array_bytes(value: Json) -> *mut u8 {
-    match typed_elements(value) {
-        Some(crate::bytes::Elements::Bytes(view) | crate::bytes::Elements::Int32(view)) => view,
-        None => null_mut(),
+    typed_elements(value).map_or(null_mut(), |elements| elements.raw)
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_typed_array_checked_length(value: Json) -> f64 {
+    typed_elements(value).map_or(-1.0, crate::bytes::Elements::checked_length)
+}
+
+/// New views and copies keep the original element descriptor.
+fn boxed_view(value: Json, make: impl FnOnce(crate::bytes::Elements) -> *mut u8) -> Json {
+    let Some(elements) = typed_elements(value) else {
+        return null_mut();
+    };
+    let origin = make(elements);
+    if origin.is_null() {
+        return null_mut();
     }
+    let result = scalar_node(VIEW, address(origin));
+    unsafe {
+        set_word(result, 12, word(value, 12));
+    }
+    result
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_typed_array_subarray(value: Json, start: f64, end: f64) -> Json {
+    boxed_view(value, |elements| elements.subarray(start, end))
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_typed_array_copy(value: Json) -> Json {
+    boxed_view(value, |elements| crate::bytes::std_bytes_copy(elements.raw))
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_typed_array_fill(
+    receiver: Json,
+    value: f64,
+    start: f64,
+    end: f64,
+) {
+    if let Some(elements) = typed_elements(receiver) {
+        elements.fill(value, start, end);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_typed_array_set_from(receiver: Json, source: Json, offset: f64) {
+    if let (Some(target), Some(source)) = (typed_elements(receiver), typed_elements(source)) {
+        target.set_from(source, offset);
+    }
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_typed_array_join(value: Json, separator: *mut u8) -> *mut u8 {
+    typed_elements(value).map_or(null_mut(), |elements| elements.join(separator))
 }
 
 pub(super) fn indexed_length(value: Json) -> Option<u32> {

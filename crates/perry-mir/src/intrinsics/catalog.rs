@@ -421,6 +421,14 @@ macro_rules! intrinsic_catalog {
                 JsonFreezeIntrinsics = "std_json_freeze_intrinsics" [JsonFreezeIntrinsics = "json_freeze_intrinsics" (Json, Json) -> (), Effectful, Conservative;];
                 JsonOverrideMembers = "std_json_override_members" [JsonOverrideMembers = "json_override_members" () -> (JsonArray), Effectful, Conservative;];
                 JsonInstallToStringTag = "std_json_install_to_string_tag" [JsonInstallToStringTag = "json_install_to_string_tag" (Json, Json) -> (), Effectful, Atomic;];
+                JsonIsTypedArray = "std_json_is_typed_array" [JsonIsTypedArray = "json_is_typed_array" (Json) -> (Bool), Pure, None;];
+                JsonTypedArrayCheckedLength = "std_json_typed_array_checked_length" [JsonTypedArrayCheckedLength = "json_typed_array_checked_length" (Json) -> (Number), Throws, None;];
+                JsonTypedArraySubarray = "std_json_typed_array_subarray" [JsonTypedArraySubarray = "json_typed_array_subarray" (Json, Number, Number) -> (Json), Throws, Conservative;];
+                JsonTypedArrayCopy = "std_json_typed_array_copy" [JsonTypedArrayCopy = "json_typed_array_copy" (Json) -> (Json), Throws, Conservative;];
+                JsonTypedArrayFill = "std_json_typed_array_fill" [JsonTypedArrayFill = "json_typed_array_fill" (Json, Number, Number, Number) -> (), Throws, None;];
+                JsonTypedArraySetFrom = "std_json_typed_array_set_from" [JsonTypedArraySetFrom = "json_typed_array_set_from" (Json, Json, Number) -> (), Throws, Conservative;];
+                JsonTypedArrayJoin = "std_json_typed_array_join" [JsonTypedArrayJoin = "json_typed_array_join" (Json, String) -> (String), Throws, Conservative;];
+                StdInt32ArrayJoin = "std_int32_array_join" [Int32ArrayJoin = "int32_array_join" (Int32Array, String) -> (String), Throws, Conservative;];
                 JsonTypedArrayBytes = "std_json_typed_array_bytes" [JsonTypedArrayBytes = "json_typed_array_bytes" (Json) -> (OptBytes), Pure, None;];
                 JsonTypedArrayLength = "std_json_typed_array_length" [JsonTypedArrayLength = "json_typed_array_length" (Json) -> (Number), Effectful, None;];
                 JsonBytesToStringTag = "std_json_bytes_to_string_tag" [JsonBytesToStringTag = "json_bytes_to_string_tag" (Json) -> (Json), Pure, None;];

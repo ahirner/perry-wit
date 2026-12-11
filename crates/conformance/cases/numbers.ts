@@ -48,7 +48,8 @@ const overlappingBytes = new Uint8Array(copiedWords.buffer).subarray(0, 3);
 copiedWords.set(overlappingBytes);
 console.log("converted words", copiedWords.join(","));
 Object.defineProperty(boxedWords, Symbol.iterator, { value() { return [-10].values(); } });
-console.log("custom word iterator", Array.from(boxedWords).join(","));
+console.log("custom word iterator", Array.from(boxedWords).join(","),
+  Array.from(copiedWords, (value, index) => value + index).join(","));
 console.log("transcendentals", Math.exp(0), Math.log1p(0), Math.cbrt(-8),
   Math.atan2(-0, -1), Math.pow(2, -3), Math.pow(-1, Infinity), 2 ** (2 ** 3));
 function applyPair(f: (x: number, y: number) => number) { return f(3, 4); }

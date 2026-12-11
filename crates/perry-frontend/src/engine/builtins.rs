@@ -18,11 +18,18 @@ pub(crate) const URL_STRING_FIELDS: &[&str] = &[
 
 pub(crate) const SETTLED: &str = "PromiseSettledResult";
 
-fn typed_array(ctx: &Context, decls: &Declarations<'_>, name: shapes::TypeName) -> bool {
-    decls.unshadowed(name)
-        && Kind::builtin(name.get(ctx))
-            .and_then(Kind::typed_array)
-            .is_some()
+pub(super) fn typed_array(
+    ctx: &Context,
+    decls: &Declarations<'_>,
+    kind: TyKind,
+) -> Option<&'static perry_mir::TypedArrayOps> {
+    let TyKind::Named(name) = kind else {
+        return None;
+    };
+    if !decls.unshadowed(name) {
+        return None;
+    }
+    Kind::builtin(name.get(ctx))?.typed_array()
 }
 
 pub(crate) fn generator_element(
@@ -77,7 +84,7 @@ pub(crate) fn iterated_element(
             (!elems.is_empty()).then(|| types.union(&elems))
         }
         TyKind::Literal(_) => Some(Ty::STRING),
-        TyKind::Named(id) if typed_array(ctx, decls, id) => Some(Ty::NUMBER),
+        kind if typed_array(ctx, decls, kind).is_some() => Some(Ty::NUMBER),
         TyKind::Generic { base, args } => {
             let name = base.get(ctx);
             let arguments = types.ty_slice(args);
@@ -472,9 +479,7 @@ pub(crate) fn property_type(
         TyKind::Symbol if property == "description" => {
             Some(types.with_absences(Ty::STRING, Absence::Undefined))
         }
-        TyKind::Named(id) if typed_array(ctx, decls, id) && property == "length" => {
-            Some(Ty::NUMBER)
-        }
+        kind if typed_array(ctx, decls, kind).is_some() && property == "length" => Some(Ty::NUMBER),
         TyKind::String | TyKind::Literal(_) if property == "length" => Some(Ty::NUMBER),
         kind if property == "length"
             && (matches!(kind, TyKind::Array(_) | TyKind::Tuple(_))
@@ -595,7 +600,7 @@ pub(crate) fn index_type(
     match types.kind(stripped) {
         TyKind::Dynamic | TyKind::Func(_) => Some(Ty::DYNAMIC),
         TyKind::String => Some(Ty::STRING),
-        TyKind::Named(id) if typed_array(ctx, decls, id) => {
+        kind if typed_array(ctx, decls, kind).is_some() => {
             Some(types.with_absences(Ty::NUMBER, Absence::Undefined))
         }
         TyKind::Named(_) => dict_value_ty(ctx, decls, types, stripped),

@@ -54,6 +54,7 @@ pub(crate) enum DynamicInput {
 pub(super) enum LoopBound {
     Dynamic(DynamicInput),
     Fixed(Value),
+    TypedArray(Value, Intrinsic),
     Array(Value),
     Collection(Value),
 }
@@ -471,6 +472,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                         current = self.dynamic_step(ctx, input, current)?;
                         self.store(ctx, index, current);
                         self.number(ctx, f64::INFINITY)
+                    }
+                    LoopBound::TypedArray(view, checked_length) => {
+                        self.intrinsic(ctx, checked_length, vec![view])
                     }
                     LoopBound::Array(array) => self.array_length(ctx, array),
                     LoopBound::Collection(collection) => {

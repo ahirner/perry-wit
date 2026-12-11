@@ -266,6 +266,9 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Option<Value>> {
         use SiteResolution::*;
         let result = match (site, expr) {
+            (ResolvedIntrinsic(op), Expr::Call { args, .. }) => {
+                return self.bridged_intrinsic(ctx, op, args);
+            }
             (Unsupported(message), _) => bail_unsupported!("{message}"),
             (
                 RuntimeCall { target, hooks },

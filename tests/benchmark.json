@@ -53,8 +53,8 @@
     "helper_functions": 108,
     "optimization": {
       "cleanup_rounds": 5,
-      "constraint_visits": 175,
-      "numeric_contexts": 8,
+      "constraint_visits": 169,
+      "numeric_contexts": 7,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
       "range_widenings": 2,
@@ -76,7 +76,7 @@
     "helper_functions": 133,
     "optimization": {
       "cleanup_rounds": 4,
-      "constraint_visits": 631,
+      "constraint_visits": 616,
       "numeric_contexts": 20,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
@@ -99,7 +99,7 @@
     "helper_functions": 133,
     "optimization": {
       "cleanup_rounds": 4,
-      "constraint_visits": 631,
+      "constraint_visits": 616,
       "numeric_contexts": 20,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
@@ -122,8 +122,8 @@
     "helper_functions": 138,
     "optimization": {
       "cleanup_rounds": 3,
-      "constraint_visits": 68,
-      "numeric_contexts": 5,
+      "constraint_visits": 61,
+      "numeric_contexts": 4,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
       "range_widenings": 0,
@@ -320,8 +320,8 @@
     "helper_functions": 41,
     "optimization": {
       "cleanup_rounds": 4,
-      "constraint_visits": 107,
-      "numeric_contexts": 5,
+      "constraint_visits": 101,
+      "numeric_contexts": 4,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
       "range_widenings": 2,
@@ -408,12 +408,12 @@
     "helper_functions": 142,
     "optimization": {
       "cleanup_rounds": 7,
-      "constraint_visits": 1945,
-      "numeric_contexts": 28,
+      "constraint_visits": 1931,
+      "numeric_contexts": 26,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
       "range_widenings": 2,
-      "specializations": 4,
+      "specializations": 3,
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     }
@@ -426,20 +426,20 @@
     "helper_functions": 160,
     "optimization": {
       "cleanup_rounds": 5,
-      "constraint_visits": 2501,
-      "numeric_contexts": 32,
+      "constraint_visits": 2479,
+      "numeric_contexts": 30,
       "parse_stringify_missed": 0,
       "parse_stringify_rewrites": 0,
       "range_widenings": 2,
-      "specializations": 6,
+      "specializations": 5,
       "summarized_contexts": 0,
       "summarized_heap_sets": 0
     }
   },
   {
     "workload": "example: merge_docs",
-    "bytes": 136764,
-    "core_bytes": 130295,
+    "bytes": 136708,
+    "core_bytes": 130239,
     "defined_functions": 246,
     "helper_functions": 239,
     "optimization": {

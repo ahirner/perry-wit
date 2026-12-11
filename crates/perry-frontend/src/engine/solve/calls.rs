@@ -334,6 +334,32 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.push_argument(s.inst, arg_tys[0], value, arg_tys[1], false)?;
                         return Ok(Ty::VOID);
                     }
+                    NativeTypedArray { .. }
+                    | Intrinsic(perry_mir::Intrinsic::JsonIsTypedArray, _) => {
+                        let [receiver] = arg_tys.as_slice() else {
+                            return Err(Diagnostic::internal(
+                                "typed-array test takes one receiver",
+                            ));
+                        };
+                        let ty = self.resolve_cell_read(s.inst, *receiver);
+                        if ty == Ty::BOTTOM {
+                            return Ok(Ty::BOTTOM);
+                        }
+                        let native =
+                            builtins::typed_array(self.ctx, self.decls, self.types.kind(ty))
+                                .is_some();
+                        if let Intrinsic(op, _) = runtime_call
+                            && !native
+                        {
+                            self.record_site(s.inst, expr, SiteResolution::ResolvedIntrinsic(op));
+                            return self.eval_bridged_intrinsic(s, op, args, &arg_tys);
+                        }
+                        let known = native
+                            && !(matches!(runtime_call, NativeTypedArray { iterator: true })
+                                && self.dynamic_source(s.inst, DynamicSource::IteratorProtocol));
+                        self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
+                        return Ok(self.types.boolean_literal(known));
+                    }
                     MatchingArrays => {
                         let Some(matches) = self.matching_array_layouts(s.inst, &arg_tys) else {
                             return Ok(Ty::BOTTOM);
@@ -435,6 +461,34 @@ impl<'h, 'a> Solver<'h, 'a> {
                         {
                             self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                             return Ok(self.types.boolean_literal(known));
+                        }
+                        if let Some(select) = perry_mir::TypedArrayOps::overload(op) {
+                            if arg_tys.contains(&Ty::BOTTOM) {
+                                return Ok(Ty::BOTTOM);
+                            }
+                            // The boxed operands in these signatures are the typed-array views.
+                            let mut views = arg_tys
+                                .iter()
+                                .enumerate()
+                                .filter(|(i, _)| op.takes_json(*i))
+                                .map(|(_, &ty)| self.resolve_cell_read(s.inst, ty));
+                            let common = views
+                                .next()
+                                .filter(|first| views.all(|other| other == *first));
+                            if common == Some(Ty::BOTTOM) {
+                                return Ok(Ty::BOTTOM);
+                            }
+                            let resolved = common
+                                .and_then(|ty| {
+                                    builtins::typed_array(self.ctx, self.decls, self.types.kind(ty))
+                                })
+                                .map_or(op, select);
+                            self.record_site(
+                                s.inst,
+                                expr,
+                                SiteResolution::ResolvedIntrinsic(resolved),
+                            );
+                            return self.eval_bridged_intrinsic(s, resolved, args, &arg_tys);
                         }
                         let result = self.eval_bridged_intrinsic(s, op, args, &arg_tys)?;
                         if matches!(
