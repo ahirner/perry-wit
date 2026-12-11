@@ -19,9 +19,17 @@ export function isObject<T>(value: T) {
 }
 
 declare function promise_yield(): Promise<void>;
+declare function json_promise_origin(value: unknown): Promise<void> | undefined;
+declare function json_promise_value(value: unknown): unknown;
 
 export async function assimilateThenable(value: any): Promise<unknown> {
   while (isObject(value)) {
+    const native = json_promise_origin(value);
+    if (native !== undefined) {
+      await native;
+      value = json_promise_value(value);
+      continue;
+    }
     const receiver = value;
     const then = receiver.then;
     if (typeof then !== "function") break;

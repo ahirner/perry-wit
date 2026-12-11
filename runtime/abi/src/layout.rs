@@ -392,6 +392,7 @@ pub mod descriptor {
     pub const JSON_COLLECTION_ENTRIES: u32 = 31;
     pub const JSON_WEAK_COLLECTION: u32 = 32;
     pub const JSON_INT32_ARRAY: u32 = 33;
+    pub const JSON_PROMISE: u32 = 34;
 
     pub const BRAND_MISMATCH: i32 = -5;
     pub const UNDEFINED_ALLOWED: u32 = 1;

@@ -409,6 +409,8 @@ macro_rules! intrinsic_catalog {
                 StdJsonForInKeys = "std_json_for_in_keys" [JsonForInKeys = "json_for_in_keys" (Json) -> (StringArray), Throws, Conservative;];
                 ArrayConstructorLength = "std_array_constructor_length" [ArrayConstructorLength = "array_constructor_length" (Json) -> (Number), Throws, None;];
                 JsonToObject = "std_json_to_object" [JsonToObject = "json_to_object" (Json) -> (Json), Effectful, Conservative;];
+                JsonPromiseOrigin = "std_json_promise_origin" [JsonPromiseOrigin = "json_promise_origin" (Json) -> (OptPromiseVoid), Pure, None;];
+                JsonPromiseValue = "std_json_promise_value" [JsonPromiseValue = "json_promise_value" (Json) -> (Json), Effectful, Conservative;];
                 JsonIsView = "std_json_is_view" [JsonIsView = "json_is_view" (Json) -> (Bool), Pure, None;];
                 JsonIsBytes = "std_json_is_bytes" [JsonIsBytes = "json_is_bytes" (Json) -> (Bool), Pure, None;];
                 JsonIsFinite = "std_json_is_finite" [JsonIsFinite = "json_is_finite" (Json) -> (Bool), Pure, None;];

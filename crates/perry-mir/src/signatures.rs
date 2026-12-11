@@ -116,6 +116,7 @@ type_kinds! {
     PromiseVoid = PromiseType::get(ctx, Ty::OptNumber.get(ctx)).into(),
         accepts crate::typed::<PromiseType>(ctx, ty)
             .is_some_and(|promise| optional_of(ctx, promise.deref(ctx).value(), Ty::Number));
+    OptPromiseVoid = OptionalType::get_with(ctx, Ty::PromiseVoid.get(ctx), crate::attrs::Absence::Undefined).into();
     OptBytes = OptionalType::get(ctx, Ty::Bytes.get(ctx)).into(),
         accepts optional_of(ctx, ty, Ty::Bytes);
     Headers = HeadersType::get(ctx).into();

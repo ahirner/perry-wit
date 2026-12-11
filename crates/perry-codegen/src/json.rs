@@ -162,6 +162,11 @@ impl FunctionLowering<'_, '_> {
             let table = self.state.data.field_names(["tag", "val"].into_iter());
             words.extend([shape, table, u32::from(self.state.retains_json)]);
             words
+        } else if let Some(promise) = perry_mir::typed::<perry_mir::PromiseType>(ctx, ty) {
+            vec![
+                descriptor::JSON_PROMISE,
+                self.layout_descriptor(ctx, promise.deref(ctx).value())?,
+            ]
         } else if let Some(array) = perry_mir::typed::<ArrayType>(ctx, ty) {
             let element = array.deref(ctx).element();
             let kind = Self::array_element_kind(ctx, element)? as u32;
