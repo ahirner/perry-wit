@@ -189,6 +189,20 @@ impl TypeTable {
                 return fits;
             }
         }
+        if actual == Ty::DYNAMIC && let Some(context) = context {
+            // Generator objects and heterogeneous JS unions keep their original boxed value.
+            if crate::engine::builtins::generator_element(context.ctx, context.decls, self, expected).is_some() {
+                return true;
+            }
+            if let TyKind::Union(arms) = self.kind(expected) {
+                let members = self.ty_slice(arms).to_vec();
+                let mut resolver = shapes::generics::Resolver::new(context.ctx, context.decls, self);
+                let members = resolver.flatten(&members, 0);
+                if resolver.union_family(&members) == shapes::generics::UnionFamily::Boxed {
+                    return true;
+                }
+            }
+        }
         let mut accepts =
             |types: &mut Self, wanted, value| types.accepts_in(wanted, value, context, visiting);
         match (self.kind(expected), self.kind(actual)) {
