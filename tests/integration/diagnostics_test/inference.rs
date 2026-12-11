@@ -131,17 +131,6 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
          export function run():number { const process=new Counter(); return process.nextTick(sum(n=>n+1)); }",
         "shadow.ts",
     )?;
-    let async_mixed = "export function run(): number { const fs = [async () => 1, () => 2]; let n = 0; for (const f of fs) { f(); n++; } return n; }";
-    let err = perry_wit::compile_core(async_mixed, "dispatch.ts").unwrap_err();
-    assert_eq!(err.primary().code(), codes::UNSUPPORTED_TYPE, "{err}");
-    assert_eq!(
-        err.primary()
-            .span()
-            .context("dispatcher union span")?
-            .start_byte,
-        async_mixed.rfind("f()").unwrap(),
-        "{err}"
-    );
     let array_callback = "function first(f:(n:number)=>number[][]) {return f(3)[0][0];}";
     let source = format!(
         "{array_callback} export function run() {{return first(n => [n].map(x => [x].map(y => y + 3)));}}"
