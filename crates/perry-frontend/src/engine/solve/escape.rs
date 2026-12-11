@@ -15,6 +15,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         // A generator function expression's environment holds the properties of its evaluation.
         let capture_owner = if captures.is_empty()
             && receiver.is_none()
+            && self.type_bindings[owner].is_empty()
             && !view.generator_environment()
             && !self.is_identified(template, owner)
         {
