@@ -873,7 +873,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 }
 
-/// A named destination record whose fields all exist in the named source record.
+/// A destination record whose required fields exist on the source.
 fn record_projection(
     ctx: &Context,
     source: TypeHandle,
@@ -894,7 +894,9 @@ fn record_projection(
     dst.fields()
         .ok()?
         .iter()
-        .all(|(name, _)| fields.iter().any(|(source, _)| source == name))
+        .all(|(name, ty)| {
+            admits_undefined(ctx, *ty) || fields.iter().any(|(source, _)| source == name)
+        })
         .then_some(dst_rec)
 }
 

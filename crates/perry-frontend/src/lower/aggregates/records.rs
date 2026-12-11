@@ -342,12 +342,9 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<Value> {
         let fields = record.deref(ctx).fields().to_diag(ctx)?.to_vec();
         let mut values = Vec::with_capacity(fields.len());
-        let callable = record.deref(ctx).kind() == RecordKind::Callable;
+        let source_shape = perry_mir::typed::<RecordType>(ctx, source.get_type(ctx));
         for (name, ty) in fields {
-            if callable
-                && perry_mir::typed::<RecordType>(ctx, source.get_type(ctx))
-                    .is_some_and(|r| r.deref(ctx).field(&name).is_none())
-            {
+            if source_shape.is_some_and(|r| r.deref(ctx).field(&name).is_none()) {
                 values.push(self.emit_value(OmittedOp::with_type(ctx, ty), ctx));
                 continue;
             }
