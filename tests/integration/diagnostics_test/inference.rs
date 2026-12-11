@@ -5,14 +5,25 @@ fn return_annotations_resolve_block_scoped_types() -> anyhow::Result<()> {
     crate::node_oracle::assert_numbers(
         r#"
         type Out = string;
+        function wrap<T>(value: T) {
+            type Box = { value: T };
+            const make = <T>(tag: T): Box => ({ value });
+            return make<boolean>(true).value;
+        }
+        export function copy(n: number) {
+            const base = { a: n, b: "x" };
+            type Base = typeof base;
+            const copy = (): Base => ({ a: base.a + 1, b: base.b });
+            return copy().a;
+        }
         export function run(n: number) {
             type Out = number;
             function make(): Pair { return { left: n, right: n + 1 }; }
             const sum = (p: Pair): Out => p.left + p.right;
             interface Pair { left: Out; right: Out }
-            return sum(make());
+            return sum(make()) + wrap(n) + wrap("ab").length;
         }"#,
-        &[("run", &[4.0], 9.0)],
+        &[("run", &[4.0], 15.0), ("copy", &[4.0], 5.0)],
     )
 }
 

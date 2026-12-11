@@ -48,7 +48,8 @@ pub(crate) use witnesses::{
 struct Prepare<'a> {
     analysis: &'a mut crate::source::Analysis,
     local_types: Vec<ast::ModuleItem>,
-    type_names: HashMap<ast::Id, swc_atoms::Atom>,
+    type_names: LocalTypeNames,
+    type_scope: Vec<ast::Ident>,
     unresolved: SyntaxContext,
     error: Option<Diagnostic>,
     generators: bool,
@@ -59,6 +60,15 @@ struct Prepare<'a> {
 }
 
 impl Prepare<'_> {
+    fn enter_types(&mut self, params: Option<&ast::TsTypeParamDecl>) -> usize {
+        let start = self.type_scope.len();
+        if let Some(params) = params {
+            self.type_scope
+                .extend(params.params.iter().map(|p| p.name.clone()));
+        }
+        start
+    }
+
     /// Perry makes a generator function declaration without captures a module function, which
     /// has one identity and one `prototype`; each evaluation of the declaration has its own.
     /// Such a declaration becomes a `let` of a generator function expression at the start of
@@ -155,16 +165,26 @@ impl VisitMut for Prepare<'_> {
         }
     }
 
+    fn visit_mut_class(&mut self, class: &mut ast::Class) {
+        let scope = self.enter_types(class.type_params.as_deref());
+        class.visit_mut_children_with(self);
+        self.type_scope.truncate(scope);
+    }
+
     fn visit_mut_function(&mut self, function: &mut ast::Function) {
         self.generators |= function.is_generator;
         let outer = std::mem::replace(&mut self.in_generator, function.is_generator);
+        let scope = self.enter_types(function.type_params.as_deref());
         function.visit_mut_children_with(self);
+        self.type_scope.truncate(scope);
         self.in_generator = outer;
     }
 
     fn visit_mut_arrow_expr(&mut self, arrow: &mut ast::ArrowExpr) {
         let outer = std::mem::take(&mut self.in_generator);
+        let scope = self.enter_types(arrow.type_params.as_deref());
         arrow.visit_mut_children_with(self);
+        self.type_scope.truncate(scope);
         if let Some(result) = arrow.return_type.take() {
             preserve_annotation(&mut arrow.type_params, result.span, result.type_ann);
         }
@@ -175,16 +195,16 @@ impl VisitMut for Prepare<'_> {
         let case = std::mem::take(&mut self.case);
         stmts.visit_mut_children_with(self);
         stmts.retain_mut(|stmt| {
-            let id = match stmt {
-                ast::Stmt::Decl(ast::Decl::TsTypeAlias(alias)) => &mut alias.id,
-                ast::Stmt::Decl(ast::Decl::TsInterface(interface)) => &mut interface.id,
+            let (id, params) = match stmt {
+                ast::Stmt::Decl(ast::Decl::TsTypeAlias(alias)) => {
+                    (&mut alias.id, &mut alias.type_params)
+                }
+                ast::Stmt::Decl(ast::Decl::TsInterface(interface)) => {
+                    (&mut interface.id, &mut interface.type_params)
+                }
                 _ => return true,
             };
-            // HIR has one type namespace. Preserve the resolved lexical identity when lifting
-            // declarations out of blocks, including references preceding their declaration.
-            let binding = id.to_id();
-            id.sym = format!("{}:{}", id.sym, id.ctxt.as_u32()).into();
-            self.type_names.insert(binding, id.sym.clone());
+            self.type_names.bind(id, params, &self.type_scope);
             self.local_types.push(ast::ModuleItem::Stmt(stmt.take()));
             false
         });
@@ -286,7 +306,8 @@ pub(crate) fn lower<'s, 'r>(
     let mut prepare = Prepare {
         analysis: &mut analysis,
         local_types: Vec::new(),
-        type_names: HashMap::new(),
+        type_names: LocalTypeNames::default(),
+        type_scope: Vec::new(),
         unresolved,
         error: None,
         generators: false,
@@ -299,8 +320,8 @@ pub(crate) fn lower<'s, 'r>(
     }
     let generators = prepare.generators;
     ast.body.extend(prepare.local_types);
-    if !prepare.type_names.is_empty() {
-        ast.visit_mut_with(&mut LocalTypeNames(prepare.type_names));
+    if !prepare.type_names.bindings.is_empty() {
+        ast.visit_mut_with(&mut prepare.type_names);
     }
     perry_hir::ir::set_current_module_source(locations.module_text());
     let result = perry_hir::lower_module(&ast, "main", identity);
@@ -363,25 +384,109 @@ pub(crate) fn lower<'s, 'r>(
     ))
 }
 
-struct LocalTypeNames(HashMap<ast::Id, swc_atoms::Atom>);
+#[derive(Default)]
+struct LocalTypeNames {
+    bindings: HashMap<ast::Id, TypeBinding>,
+}
+
+struct TypeBinding {
+    name: swc_atoms::Atom,
+    captures: Vec<ast::Ident>,
+}
+
+impl LocalTypeNames {
+    fn binding(&mut self, id: &ast::Ident) -> &mut TypeBinding {
+        self.bindings
+            .entry(id.to_id())
+            .or_insert_with(|| TypeBinding {
+                name: format!("{}:{}", id.sym, id.ctxt.as_u32()).into(),
+                captures: Vec::new(),
+            })
+    }
+
+    /// HIR only exports module type declarations. Pass the lexical parameters to each
+    /// block declaration explicitly so its meaning survives registration in that namespace.
+    fn bind(
+        &mut self,
+        id: &mut ast::Ident,
+        params: &mut Option<Box<ast::TsTypeParamDecl>>,
+        scope: &[ast::Ident],
+    ) {
+        let captures: Vec<_> = scope
+            .iter()
+            .map(|parameter| {
+                let mut capture = parameter.clone();
+                capture.sym = self.binding(parameter).name.clone();
+                capture
+            })
+            .collect();
+        if !captures.is_empty() {
+            type_parameters(params, id.span).splice(
+                ..0,
+                captures
+                    .iter()
+                    .cloned()
+                    .map(|name| type_parameter(name, None)),
+            );
+        }
+        let binding = self.binding(id);
+        id.sym = binding.name.clone();
+        binding.captures = captures;
+    }
+
+    fn reference(
+        &self,
+        id: &mut ast::Ident,
+        args: &mut Option<Box<ast::TsTypeParamInstantiation>>,
+    ) {
+        let Some(binding) = self.bindings.get(&id.to_id()) else {
+            return;
+        };
+        id.sym = binding.name.clone();
+        if !binding.captures.is_empty() {
+            let args = args.get_or_insert_with(|| {
+                Box::new(ast::TsTypeParamInstantiation {
+                    span: id.span,
+                    params: Vec::new(),
+                })
+            });
+            args.params.splice(
+                ..0,
+                binding.captures.iter().map(|name| {
+                    Box::new(
+                        ast::TsTypeRef {
+                            span: name.span,
+                            type_name: ast::TsEntityName::Ident(name.clone()),
+                            type_params: None,
+                        }
+                        .into(),
+                    )
+                }),
+            );
+        }
+    }
+}
 
 impl VisitMut for LocalTypeNames {
-    fn visit_mut_ts_entity_name(&mut self, name: &mut ast::TsEntityName) {
-        if let ast::TsEntityName::Ident(id) = name
-            && let Some(binding) = self.0.get(&id.to_id())
-        {
-            id.sym = binding.clone();
+    fn visit_mut_ts_type_param(&mut self, param: &mut ast::TsTypeParam) {
+        if let Some(binding) = self.bindings.get(&param.name.to_id()) {
+            param.name.sym = binding.name.clone();
         }
-        name.visit_mut_children_with(self);
+        param.visit_mut_children_with(self);
+    }
+
+    fn visit_mut_ts_type_ref(&mut self, reference: &mut ast::TsTypeRef) {
+        reference.visit_mut_children_with(self);
+        if let ast::TsEntityName::Ident(id) = &mut reference.type_name {
+            self.reference(id, &mut reference.type_params);
+        }
     }
 
     fn visit_mut_ts_expr_with_type_args(&mut self, heritage: &mut ast::TsExprWithTypeArgs) {
-        if let ast::Expr::Ident(id) = heritage.expr.as_mut()
-            && let Some(binding) = self.0.get(&id.to_id())
-        {
-            id.sym = binding.clone();
-        }
         heritage.visit_mut_children_with(self);
+        if let ast::Expr::Ident(id) = heritage.expr.as_mut() {
+            self.reference(id, &mut heritage.type_args);
+        }
     }
 }
 
@@ -393,21 +498,34 @@ fn preserve_annotation(
     span: swc_common::Span,
     ty: Box<ast::TsType>,
 ) {
-    let params = params.get_or_insert_with(|| {
-        Box::new(ast::TsTypeParamDecl {
-            span,
-            params: Vec::new(),
+    let name = ast::Ident::new_no_ctxt(SOURCE_ANNOTATION.into(), span);
+    type_parameters(params, span).push(type_parameter(name, Some(ty)));
+}
+
+fn type_parameters(
+    params: &mut Option<Box<ast::TsTypeParamDecl>>,
+    span: swc_common::Span,
+) -> &mut Vec<ast::TsTypeParam> {
+    &mut params
+        .get_or_insert_with(|| {
+            Box::new(ast::TsTypeParamDecl {
+                span,
+                params: Vec::new(),
+            })
         })
-    });
-    params.params.push(ast::TsTypeParam {
-        span,
-        name: ast::Ident::new_no_ctxt(SOURCE_ANNOTATION.into(), span),
+        .params
+}
+
+fn type_parameter(name: ast::Ident, default: Option<Box<ast::TsType>>) -> ast::TsTypeParam {
+    ast::TsTypeParam {
+        span: name.span,
+        name,
         is_in: false,
         is_out: false,
         is_const: false,
         constraint: None,
-        default: Some(ty),
-    });
+        default,
+    }
 }
 
 pub(crate) fn signature<'a>(

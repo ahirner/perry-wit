@@ -886,7 +886,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let ret = if self.types.kind(ret).nominal().is_some() {
                 crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
                     .structure(ret)
-                    .filter(|&layout| self.types.annotates_function(layout))
+                    .filter(|&layout| layout == Ty::OPEN || self.types.annotates_function(layout))
                     .unwrap_or(ret)
             } else {
                 ret
