@@ -201,8 +201,7 @@ export function fromCharCode<T>(...codes: T[]): string {
 }
 
 /**
- * String.fromCodePoint of `points`, each converted with ToNumber and checked. A surrogate code
- * point throws, since Perry strings hold Unicode scalars.
+ * String.fromCodePoint of `points`, each converted with ToNumber and checked. Isolated surrogate code points map to U+FFFD.
  */
 export function fromCodePoint<T>(...points: T[]): string {
   let result = "";

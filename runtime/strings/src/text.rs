@@ -173,12 +173,6 @@ pub(crate) extern "C" fn std_string_scalar_at(string: *mut u8, position: f64) ->
     if position < 0 || position as u64 >= view.scalars {
         return -1;
     }
-    let header = unsafe { &*string.cast::<perry_rt_sys::layout::string::Header>() };
-    if header.flags & perry_rt_sys::layout::string::UNPAIRED != 0 {
-        return unsafe { header.code_points() }
-            .nth(position as usize)
-            .map_or(-1, |code| code as i32);
-    }
     view.text
         .get(view.offset(position as u64)..)
         .expect("scalar offset")
@@ -194,29 +188,6 @@ extern "C" fn std_string_char_code_at(string: *mut u8, position: f64) -> f64 {
     let Ok(position) = usize::try_from(integer(position)) else {
         return f64::NAN;
     };
-    let header = unsafe { &*string.cast::<perry_rt_sys::layout::string::Header>() };
-    if header.flags & perry_rt_sys::layout::string::UNPAIRED != 0 {
-        let mut index = position;
-        for code in unsafe { header.code_points() } {
-            if code <= 0xffff {
-                if index == 0 {
-                    return f64::from(code);
-                }
-                index -= 1;
-            } else {
-                if index < 2 {
-                    let pair = code - 0x10000;
-                    return f64::from(if index == 0 {
-                        0xd800 + (pair >> 10)
-                    } else {
-                        0xdc00 + (pair & 1023)
-                    });
-                }
-                index -= 2;
-            }
-        }
-        return f64::NAN;
-    }
     let unit = if view.ascii {
         view.text.as_bytes().get(position).copied().map(u16::from)
     } else {
@@ -499,14 +470,8 @@ pub(crate) extern "C" fn std_ascii_strings() -> *const u8 {
             while index < 128 {
                 let entry = base.add(index);
                 let byte_ptr = (&raw mut (*entry).cursor_byte).cast::<u8>();
-                let mut header = AsciiString::new(
-                    byte_ptr,
-                    1,
-                    1,
-                    core::ptr::null_mut(),
-                    core::ptr::null_mut(),
-                    0,
-                );
+                let mut header =
+                    AsciiString::new(byte_ptr, 1, 1, core::ptr::null_mut(), core::ptr::null_mut());
                 header.cursor_byte = index as u32;
                 entry.write(header);
                 index += 1;
@@ -524,20 +489,14 @@ fn ascii_character(byte: u8) -> *mut u8 {
     }
 }
 
-/// Implement `String.fromCodePoint(value)` for a single Unicode scalar, rejecting surrogate code points.
+/// Implement `String.fromCodePoint(value)` for a single code point, projecting isolated surrogates to U+FFFD.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_string_from_code_point(value: f64) -> *mut u8 {
     if value < 0.0 || value > 0x10ffff as f64 || value != value as u32 as f64 {
         perry_rt_sys::raise_static!(crate::runtime::RANGE_ERROR, "Invalid Unicode scalar value");
         return from_static(perry_rt_sys::static_text!(""));
     }
-    let Some(scalar) = char::from_u32(value as u32) else {
-        perry_rt_sys::raise_static!(
-            crate::runtime::RANGE_ERROR,
-            "Surrogate code points are outside UTF-8 strings"
-        );
-        return from_static(perry_rt_sys::static_text!(""));
-    };
+    let scalar = char::from_u32(value as u32).unwrap_or(char::REPLACEMENT_CHARACTER);
     if scalar.is_ascii() {
         return ascii_character(scalar as u8);
     }

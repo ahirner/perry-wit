@@ -96,8 +96,7 @@ pub fn boolean(value: bool) -> *mut u8 {
         .cast_mut()
 }
 
-/// A lookup uses UTF-8 bytes when available. Symbols and strings containing isolated
-/// UTF-16 units retain their node for identity or code-point comparison.
+/// Property names compare by UTF-8 bytes and symbols by identity.
 #[derive(Clone, Copy)]
 pub struct Name<'a> {
     bytes: Option<&'a [u8]>,
@@ -130,7 +129,7 @@ impl<'a> Name<'a> {
             let meta = ((bytes.len() as u32).min(LENGTHS) << LENGTH_SHIFT)
                 | if flags & super::ATOM != 0 { ATOM } else { 0 };
             Self {
-                bytes: (flags & crate::layout::string::UNPAIRED == 0).then_some(bytes),
+                bytes: Some(bytes),
                 node,
                 meta,
             }
@@ -157,12 +156,9 @@ impl<'a> Name<'a> {
         }
         unsafe {
             if let Some(bytes) = self.bytes {
-                word(other, super::STRING_FLAGS) & crate::layout::string::UNPAIRED == 0
-                    && crate::bytes(other) == bytes
-            } else if self.meta & member::SYMBOL_KEY != 0 {
-                word(self.node, 8) == word(other, 8)
+                crate::bytes(other) == bytes
             } else {
-                crate::string_order(self.node, other).is_eq()
+                word(self.node, 8) == word(other, 8)
             }
         }
     }
@@ -244,6 +240,7 @@ unsafe fn set_slot(object: *mut u8, member: Member, value: *mut u8) {
 ///
 /// # Safety
 /// `object` is a live `OBJECT` node.
+#[inline(never)]
 pub unsafe fn find(object: *mut u8, name: Name) -> Option<Member> {
     unsafe {
         let layout = pointer(object, LAYOUT);

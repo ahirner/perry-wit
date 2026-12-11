@@ -33,7 +33,8 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 ## Strings
 
 - Strings are UTF-8. Length and indexing count Unicode scalar values and agree with Node.js for text in the Basic Multilingual Plane. Only `charCodeAt` indexes UTF-16 code units, so past a character outside that plane its positions differ from `length` and `indexOf`: `'😀x'.length` is 2, yet `'😀x'.charCodeAt(2)` reads the `x`.
-- `String.fromCharCode` retains unpaired UTF-16 units. Concatenating a high surrogate with a low surrogate forms one scalar, including across calls. `charCodeAt` reads either unit. JSON serialization escapes a lone surrogate, and a WIT string carries U+FFFD in its place. Lone surrogate escapes in source literals are compile errors.
+- `String.fromCharCode` keeps a trailing high surrogate and a leading low surrogate long enough to pair across concatenation. An isolated unit reads as U+FFFD in comparisons, searches, property keys, `charCodeAt`, JSON output and WIT strings. Lone surrogate escapes in TypeScript literals are compile errors.
+- JSON decoding follows jq 1.8.2 for escaped surrogates. A high surrogate requires a following low surrogate, and an isolated low surrogate decodes to U+FFFD.
 - Text arriving through the Canonical ABI, `JSON.parse` or `TextDecoder` is validated as UTF-8.
 
 ## Regular Expressions
@@ -69,6 +70,8 @@ Synchronous `using` declarations release owned WIT resources and call local clas
 - `ReadableStream` supports default readers (`getReader()`), `for await` loops, BYOB readers (`getReader({ mode: "byob" })` with `read(view, { min })` into a caller-provided `Uint8Array`), and explicit cancellation. `for await` over a byte stream releases the reader lock and cancels the stream on early exit, and releasing a reader lock rejects pending reads while keeping buffered chunks (plus in-flight bytes for BYOB readers) for the next reader. `Writable.toWeb` wraps `process.stdout` and `process.stderr` as Web `WritableStream`s with acknowledged writes.
 
 ## Numbers
+
+Math transcendental functions use the portable `libm` implementation. The linker includes only the functions a component uses. Results can differ from Node or the host math library in the last bits. `Math.exp(1)` returns `Math.E` exactly.
 
 WIT provides fixed-width integers (`u8`..`u64`, `s8`..`s64`) alongside `f32` and `f64`, while TypeScript provides `number` (IEEE 754 `f64`) and `bigint`.
 

@@ -117,15 +117,7 @@ console.log("from-char-code", String.fromCharCode(-1).charCodeAt(0),
   String.fromCharCode(0xd83d, 0xde00, 65), String.fromCharCode(...[66, 0x10043]));
 const highUnit = String.fromCharCode(0xd83d);
 const lowUnit = String.fromCharCode(0xde00);
-console.log("surrogates", "x" + highUnit + lowUnit, highUnit.charCodeAt(0),
-  JSON.stringify(("x" + lowUnit + "y").slice(1, 2)), highUnit === "\ufffd");
-
-const unitKeys = JSON.parse("{}");
-unitKeys[highUnit] = 1;
-unitKeys["\ufffd"] = 2;
-unitKeys[lowUnit] = 3;
-console.log("surrogate-keys", unitKeys[String.fromCharCode(0xd83d)], unitKeys["\ufffd"],
-  unitKeys[("x" + lowUnit).slice(1)], JSON.stringify(unitKeys));
+console.log("paired-units", "x" + highUnit + lowUnit, highUnit + (lowUnit + "y"));
 
 // Unicode casing across final-sigma contexts and every ASCII neighbour.
 const casing = ["", "AbC", "Straße", "ﬀﬁﬂ", "İIıi", "ΣΑΣ", "AΣ", "AΣ́", "AΣ́A", "aͅΣ", "𐐀𐐨🙂", "\0aΣ\0", "漢É雪"];

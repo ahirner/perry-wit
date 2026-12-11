@@ -57,6 +57,22 @@ async fn execute_output(
     })
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn isolated_units_project_to_one_scalar_in_guest_strings_and_keys() -> Result<()> {
+    let run = execute(r#"
+const high = String.fromCharCode(0xd83d), replacement = "�";
+const o: Record<string, number> = {};
+o[high] = 1;
+o[replacement] += 1;
+console.log(high === replacement, high.indexOf(replacement), high.repeat(2).charCodeAt(1));
+console.log(JSON.parse(JSON.stringify({k: high})).k, JSON.parse('"\\ude00"'), String.fromCodePoint(0xd83d));
+for (const k in o) console.log(k, o[k], high in o, Object.hasOwn(o, high));
+"#).await?;
+    assert!(run.ok, "{}", run.stderr);
+    assert_eq!(run.stdout, "true 0 65533\n� � �\n� 2 true true\n");
+    Ok(())
+}
+
 /// One command compiled against the default world and against a world importing
 /// `wasi:clocks/timezone`, on stock Wasmtime WASI at New York's winter and summer offsets.
 #[tokio::test(flavor = "current_thread")]

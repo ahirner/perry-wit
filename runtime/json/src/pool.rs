@@ -158,7 +158,6 @@ pub(super) fn json_text(value: Text<'_>, residue: &mut Residue) -> *mut u8 {
         value.scalar_count(),
         core::ptr::null_mut(),
         data,
-        0,
     );
     unsafe {
         node.cast::<runtime::layout::string::Header>().write(header);

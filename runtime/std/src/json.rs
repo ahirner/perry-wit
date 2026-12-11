@@ -237,10 +237,8 @@ fn settable(value: Json, name: properties::Name) -> bool {
 fn key_text(name: properties::Name) -> crate::runtime::Buffer {
     if let Some(bytes) = name.bytes() {
         crate::runtime::Buffer::join([bytes], b"")
-    } else if tag(name.node()) == SYMBOL {
-        reflection::symbol_descriptive(name.node())
     } else {
-        crate::runtime::Buffer::join([string_bytes(name.node())], b"")
+        reflection::symbol_descriptive(name.node())
     }
 }
 

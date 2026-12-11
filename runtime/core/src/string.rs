@@ -1,5 +1,5 @@
 //! Immutable UTF-8 strings with cached scalar counts and shared append storage.
-//! Views retain an owner, byte offset, and length. The cached data pointer keeps boundary
+//! Views retain an owner, data pointer, and length. The cached data pointer keeps boundary
 //! transfers direct, and a scalar-position cursor makes sequential non-ASCII indexing linear.
 use crate::layout::string::AppendBuffer as Buffer;
 pub(crate) use crate::layout::string::Header as Str;
@@ -56,16 +56,7 @@ fn new(len: u32, scalars: u32, data: *mut u8, buffer: *mut Buffer) -> *mut u8 {
         buffer.cast()
     };
     // SAFETY: freshly allocated, 8-aligned and SIZE bytes long.
-    unsafe {
-        string.write(Str::new(
-            data,
-            len,
-            scalars,
-            buffer,
-            owner,
-            (data as usize).wrapping_sub(owner as usize) as u32,
-        ))
-    };
+    unsafe { string.write(Str::new(data, len, scalars, buffer, owner)) };
     string as *mut u8
 }
 
@@ -188,7 +179,13 @@ unsafe fn append_text<const REUSE: bool, const UNPAIRED: bool>(
     suffix: *const Str,
 ) -> *mut u8 {
     unsafe {
-        if UNPAIRED && ((*s).flags | (*suffix).flags) & crate::layout::string::UNPAIRED != 0 {
+        if UNPAIRED
+            && ((*s).leading_low
+                | (*s).trailing_high
+                | (*suffix).leading_low
+                | (*suffix).trailing_high)
+                != 0
+        {
             return utf16::concat(&*s, &*suffix);
         }
         let len = crate::sequence_length((*s).len, (*suffix).len);
@@ -224,7 +221,6 @@ unsafe fn append_text<const REUSE: bool, const UNPAIRED: bool>(
             (*s).data = bytes;
             (*s).buffer = fresh;
             (*s).owner = fresh.cast();
-            (*s).offset = 8;
             (*s).cursor_scalar = 0;
             (*s).cursor_byte = 0;
             (*s).len = len;
@@ -244,21 +240,10 @@ unsafe fn append_scalar<const REUSE: bool, const UNPAIRED: bool>(
         if scalar < 0 {
             return if REUSE { string } else { shared(string.cast()) };
         }
-        if UNPAIRED && (0xd800..=0xdfff).contains(&scalar) {
-            let unit = utf16::perry_string_surrogate(f64::from(scalar));
-            return append_text::<REUSE, UNPAIRED>(string.cast(), unit.cast());
-        }
         let scalar = char::from_u32_unchecked(scalar as u32);
         let mut bytes = [0; 4];
         let len = scalar.encode_utf8(&mut bytes).len() as u32;
-        let suffix = Str::new(
-            bytes.as_mut_ptr(),
-            len,
-            1,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            0,
-        );
+        let suffix = Str::new(bytes.as_mut_ptr(), len, 1, ptr::null_mut(), ptr::null_mut());
         append_text::<REUSE, UNPAIRED>(string.cast(), &suffix)
     }
 }
@@ -315,15 +300,6 @@ string_join!(
 /// Both arguments must be strings or null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn perry_string_compare(a: *const u8, b: *const u8) -> i32 {
-    unsafe { compare::<true>(a, b) }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn perry_string_compare_utf8(a: *const u8, b: *const u8) -> i32 {
-    unsafe { compare::<false>(a, b) }
-}
-
-unsafe fn compare<const UNPAIRED: bool>(a: *const u8, b: *const u8) -> i32 {
     if a == b {
         return 0;
     }
@@ -331,11 +307,6 @@ unsafe fn compare<const UNPAIRED: bool>(a: *const u8, b: *const u8) -> i32 {
         return 1;
     }
     let (a, b) = (a.cast::<Str>(), b.cast::<Str>());
-    unsafe {
-        if UNPAIRED && ((*a).flags | (*b).flags) & crate::layout::string::UNPAIRED != 0 {
-            return (*a).code_points().cmp((*b).code_points()) as i32;
-        }
-    }
     // SAFETY: the caller passes live strings of valid UTF-8.
     let (a, b) = unsafe {
         (
@@ -377,15 +348,6 @@ fn compare_bytes(a: &[u8], b: &[u8]) -> i32 {
 #[inline(never)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn perry_string_view(string: *mut u8, from: u32, to: u32) -> *mut u8 {
-    unsafe { view::<true>(string, from, to) }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn perry_string_view_utf8(string: *mut u8, from: u32, to: u32) -> *mut u8 {
-    unsafe { view::<false>(string, from, to) }
-}
-
-unsafe fn view<const UNPAIRED: bool>(string: *mut u8, from: u32, to: u32) -> *mut u8 {
     unsafe {
         let source = &*(string as *const Str);
         let scalars = scalars_length(core::slice::from_raw_parts(
@@ -399,14 +361,7 @@ unsafe fn view<const UNPAIRED: bool>(string: *mut u8, from: u32, to: u32) -> *mu
             scalars,
             source.buffer,
             source.owner,
-            source.offset + from,
         ));
-        if UNPAIRED {
-            (*view).flags = source.flags & crate::layout::string::UNPAIRED;
-            if (*view).flags != 0 && (*view).unpaired().is_empty() {
-                (*view).flags = 0;
-            }
-        }
         view.cast()
     }
 }

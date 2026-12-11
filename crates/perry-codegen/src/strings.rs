@@ -1,8 +1,6 @@
 //! Inline string comparisons, character reads and owned single-byte appends.
 use crate::{function::FunctionLowering, repr::i32_type, runtime::Runtime};
-use perry_abi::layout::string::{
-    BUFFER, CURSOR_BYTE, CURSOR_SCALAR, DATA, FLAGS, LEN, SCALARS, SIZE, UNPAIRED,
-};
+use perry_abi::layout::string::{BUFFER, CURSOR_BYTE, CURSOR_SCALAR, DATA, LEN, SCALARS, SIZE};
 use perry_mir::{CompareKind, StringConstOp};
 use pliron::{
     builtin::types::{IntegerType, Signedness},
@@ -87,12 +85,6 @@ impl FunctionLowering<'_, '_> {
         self.block = prefixed;
         let eight = self.i32_const(ctx, 8);
         let short = self.num(ctx, NumOpcode::I32LeU, vec![length, eight]);
-        let left_flags = self.load(ctx, MemKind::I32, a, FLAGS);
-        let right_flags = self.load(ctx, MemKind::I32, b, FLAGS);
-        let flags = self.num(ctx, NumOpcode::I32Or, vec![left_flags, right_flags]);
-        let units = self.i32_const(ctx, UNPAIRED as i32);
-        let ordinary = self.num(ctx, NumOpcode::I32LtU, vec![flags, units]);
-        let short = self.num(ctx, NumOpcode::I32And, vec![short, ordinary]);
         self.cond_br(ctx, short, (done, vec![yes]), (long, vec![]));
         self.block = long;
         let order = self.runtime(ctx, Runtime::StringCompare, vec![a, b]);
@@ -275,14 +267,6 @@ impl FunctionLowering<'_, '_> {
         let at_cursor = self.num(ctx, NumOpcode::I32Eq, vec![index, cursor]);
         let after = self.num(ctx, NumOpcode::I32Eq, vec![index, next]);
         let near = self.num(ctx, NumOpcode::I32Or, vec![at_cursor, after]);
-        let near = if matches!(representation, Character::Scalar) {
-            let flags = self.load(ctx, MemKind::I32, string, FLAGS);
-            let units = self.i32_const(ctx, UNPAIRED as i32);
-            let ordinary = self.num(ctx, NumOpcode::I32LtU, vec![flags, units]);
-            self.num(ctx, NumOpcode::I32And, vec![near, ordinary])
-        } else {
-            near
-        };
         let near = self.num(ctx, NumOpcode::I32And, vec![near, valid]);
         self.cond_br(ctx, near, (sequential, vec![]), (call, vec![]));
         self.block = sequential;

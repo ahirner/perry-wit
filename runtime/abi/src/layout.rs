@@ -102,16 +102,6 @@ pub mod variant {
 /// the JSON `STRING` node of its value: it starts with that kind, and its data, length and
 /// scalar count sit where JSON nodes keep them, so boxing and unboxing a string are the identity.
 pub mod string {
-    /// The owner starts with a count and sorted offsets of unpaired UTF-16 units.
-    pub const UNPAIRED: u32 = 2;
-
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    pub struct Unpaired {
-        pub offset: u32,
-        pub unit: u16,
-    }
-
     pub const KIND: u32 = 0;
     pub const FLAGS: u32 = 4;
     pub const DATA: u32 = 8;
@@ -141,47 +131,14 @@ pub mod string {
         pub scalars: u32,
         pub buffer: *mut AppendBuffer,
         pub owner: *mut u8,
-        pub offset: u32,
+        /// Surrogates eligible to pair at a concatenation boundary. Zero means absent.
+        pub leading_low: u16,
+        pub trailing_high: u16,
         pub cursor_scalar: u32,
         pub cursor_byte: u32,
     }
 
     impl Header {
-        /// Entries within this view, with byte offsets relative to the allocation owner.
-        ///
-        /// # Safety
-        /// The header and its owner must remain live and satisfy the runtime string layout.
-        pub unsafe fn unpaired(&self) -> &[Unpaired] {
-            if self.flags & UNPAIRED == 0 {
-                return &[];
-            }
-            unsafe {
-                let count = self.owner.cast::<u32>().read();
-                let entries = core::slice::from_raw_parts(
-                    self.owner.add(4).cast::<Unpaired>(),
-                    count as usize,
-                );
-                let start = entries.partition_point(|entry| entry.offset < self.offset);
-                let end = entries.partition_point(|entry| entry.offset < self.offset + self.len);
-                &entries[start..end]
-            }
-        }
-
-        /// Code points of the guest string, including isolated UTF-16 surrogate values.
-        ///
-        /// # Safety
-        /// The header, UTF-8 bytes and optional unit table must remain live.
-        pub unsafe fn code_points(&self) -> impl Iterator<Item = u32> + '_ {
-            let bytes = unsafe { core::slice::from_raw_parts(self.data, self.len as usize) };
-            let text = unsafe { core::str::from_utf8_unchecked(bytes) };
-            let mut units = unsafe { self.unpaired() }.iter().peekable();
-            text.char_indices().map(move |(offset, ch)| {
-                units
-                    .next_if(|unit| unit.offset == self.offset + offset as u32)
-                    .map_or(ch as u32, |unit| u32::from(unit.unit))
-            })
-        }
-
         /// A header for `len` bytes with `scalars` scalars at `data`, kept alive by `owner`.
         pub const fn new(
             data: *mut u8,
@@ -189,7 +146,6 @@ pub mod string {
             scalars: u32,
             buffer: *mut AppendBuffer,
             owner: *mut u8,
-            offset: u32,
         ) -> Self {
             Self {
                 kind: crate::json::kind::STRING,
@@ -199,7 +155,8 @@ pub mod string {
                 scalars,
                 buffer,
                 owner,
-                offset,
+                leading_low: 0,
+                trailing_high: 0,
                 cursor_scalar: 0,
                 cursor_byte: 0,
             }
