@@ -38,7 +38,9 @@ impl super::Prepare<'_> {
         let [declarator] = declaration.decls.as_mut_slice() else {
             bail_unsupported!("{ONE_BINDING}");
         };
-        if !iteration.is_await && !self.in_generator && self.analysis.array_source(&iteration.right)
+        if !iteration.is_await
+            && self.generator.is_none()
+            && self.analysis.array_source(&iteration.right)
         {
             return Ok(label_loop(iteration.into()));
         }
@@ -48,19 +50,12 @@ impl super::Prepare<'_> {
         let source = iteration.right;
         let body = *iteration.body;
         let asynchronous = iteration.is_await;
-        let statements = if asynchronous || self.in_generator {
+        let statements = if asynchronous || self.generator.is_some() {
             let state = ident("iterator");
             let active = ident("active");
             let item = ident("value");
             let error = ident("error");
             let threw = ident("threw");
-            let call = |name, args| {
-                ast::Ident::new_no_ctxt(
-                    crate::source::module_binding_name(0, name).into(),
-                    DUMMY_SP,
-                )
-                .as_call(DUMMY_SP, args)
-            };
             let open = if asynchronous {
                 call("openAsyncIterator", vec![source.as_arg()])
             } else {
@@ -201,6 +196,43 @@ impl super::Prepare<'_> {
         }
         .into())
     }
+}
+
+fn call(name: &str, args: Vec<ast::ExprOrSpread>) -> ast::Expr {
+    ast::Ident::new_no_ctxt(crate::source::module_binding_name(0, name).into(), DUMMY_SP)
+        .as_call(DUMMY_SP, args)
+}
+
+pub(super) fn suspension(expr: &mut ast::Expr) {
+    *expr = match expr {
+        ast::Expr::Await(a) => suspend(a.span, "await", Some(a.arg.take())),
+        ast::Expr::Yield(y) => suspend(
+            y.span,
+            if y.delegate { "delegate" } else { "yield" },
+            y.arg.take(),
+        ),
+        _ => return,
+    };
+}
+
+pub(super) fn suspend(
+    span: swc_common::Span,
+    kind: &str,
+    value: Option<Box<ast::Expr>>,
+) -> ast::Expr {
+    let kind = ast::Lit::Str(ast::Str {
+        span,
+        value: kind.into(),
+        raw: None,
+    });
+    let value = value.unwrap_or_else(|| ast::Expr::undefined(span));
+    let action = call("generatorSuspension", vec![kind.as_arg(), value.as_arg()]);
+    ast::YieldExpr {
+        span,
+        arg: Some(Box::new(action)),
+        delegate: false,
+    }
+    .into()
 }
 
 fn when(test: impl ExprFactory, body: impl Into<ast::Stmt>) -> ast::Stmt {

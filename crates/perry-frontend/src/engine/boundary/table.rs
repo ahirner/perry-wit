@@ -915,8 +915,8 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     SetIteratorPrototype, Name("next"), 0, false, Script("setIteratorNext");
     AsyncIteratorPrototype, Symbol("asyncIterator"), 0, false, Script("receiverOf");
     AsyncGeneratorPrototype, Name("next"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Async, 0);
-    AsyncGeneratorPrototype, Name("throw"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Async, 1);
-    AsyncGeneratorPrototype, Name("return"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Async, 2);
+    AsyncGeneratorPrototype, Name("throw"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Async, 2);
+    AsyncGeneratorPrototype, Name("return"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Async, 1);
     GeneratorPrototype, Name("next"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Sync, 0);
     GeneratorPrototype, Name("return"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Sync, 1);
     GeneratorPrototype, Name("throw"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Sync, 2);

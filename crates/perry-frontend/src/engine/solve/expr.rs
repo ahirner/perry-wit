@@ -430,11 +430,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .as_deref()
                 .map_or(Ok(Ty::DYNAMIC), |e| self.eval_expr(s, e)),
             Expr::ClassEnvSet { value, .. } => self.eval_coerced(s, value, Ty::DYNAMIC),
-            Expr::GetAsyncIterator(input) => {
-                self.demand_runtime(s.inst, Runtime::AsyncIterator)?;
-                self.eval_coerced(s, input, Ty::DYNAMIC)?;
-                Ok(Ty::DYNAMIC)
-            }
             Expr::GetIterator(input) => {
                 self.eval_coerced(s, input, Ty::DYNAMIC)?;
                 Ok(Ty::DYNAMIC)
@@ -448,11 +443,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let (class, binding) = hir_compat::instance_class(ty, ty_expr.as_deref());
                 self.eval_instance_of(s, expr, value, class, binding)
             }
-            Expr::AsyncStepDone { value, .. } | Expr::AsyncStepChain { value, .. } => {
-                self.eval_coerced(s, value, Ty::DYNAMIC)?;
-                Ok(Ty::DYNAMIC)
-            }
-            Expr::LinkGeneratorPrototype { obj, is_async, .. } => {
+            Expr::LinkGeneratorPrototype {
+                obj,
+                fixed_state: true,
+                ..
+            } => {
                 if let Expr::Closure { captures, .. } = obj.as_ref() {
                     for &id in captures {
                         if let Some(local) = self.index.local_idx(id) {
@@ -466,7 +461,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                         }
                     }
                 }
-                if *is_async {
+                if self.index.view(self.instances[s.inst].template).generator
+                    == Some(builtins::GeneratorKind::Async)
+                {
                     self.read_home(s.inst, Home::AsyncGeneratorPrototype);
                     self.read_home(s.inst, Home::AsyncIteratorPrototype);
                     self.demand_runtime(s.inst, Runtime::AsyncGenerator)?;

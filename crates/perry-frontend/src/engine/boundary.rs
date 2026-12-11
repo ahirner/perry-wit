@@ -191,6 +191,7 @@ impl<'h> TemplateView<'h> {
             body,
             captures: &f.captures,
             type_params: signature.type_params,
+            generator: signature.generator,
             is_async: f.is_async,
             is_generator: f.is_generator,
             constructible: matches!(kind, TemplateKind::Function) && !f.is_async && !f.is_generator,

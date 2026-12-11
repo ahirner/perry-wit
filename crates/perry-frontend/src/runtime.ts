@@ -251,7 +251,7 @@ function forwardIteratorMethod(method: any, receiver: any, value: any, supplied:
 }
 
 /** GetIterator with the async hint, shared by for-await and yield delegation. */
-export function asyncIteratorOf(source: any): any {
+function asyncIteratorOf(source: any): any {
   const method = source[Symbol.asyncIterator];
   if (method !== undefined && method !== null) {
     return iteratorResult(Reflect.apply(method, source, []));
@@ -278,39 +278,61 @@ export function asyncIteratorOf(source: any): any {
   };
 }
 
-/** Drive Perry's step closure with a next value (0), thrown reason (1), or return value (2). */
+export function generatorSuspension(kind: string, value: any): any {
+  return { kind, value };
+}
+
+/** Forward a completion to a yield* delegate. A missing throw must close it first. */
+async function delegateStep(state: any, op: number, value: any) {
+  const method = op === 0 ? state.n : op === 1 ? state.i.return : state.i.throw;
+  if (method === undefined || method === null) {
+    if (op === 1) return { done: true, value };
+    if (op === 2) await closeProtocolIterator(state, false);
+    throw new TypeError("Missing iterator method");
+  }
+  return iteratorResult(await assimilateThenable(Reflect.apply(method, state.i, [value])));
+}
+
+/** The fixed-state frame accepts next (0), return (1) and throw (2). Only that
+ * frame decides which catch or finally runs when a suspension completes. */
 export function asyncGenerator(step: any): any {
   let tail = Promise.resolve(0);
-  let phase = 0; // 0 before the first next, 1 suspended, 2 completed.
+  let delegate: any;
   async function request(op: number, value: any) {
     const previous = tail;
     let unlock = (_value: number) => {};
     tail = new Promise<number>(resolve => { unlock = resolve; });
     try {
       await previous;
-      if (op === 2) {
+      if (op === 1) {
         try { value = await assimilateThenable(value); }
-        catch (error) { op = 1; value = error; }
+        catch (error) { op = 2; value = error; }
       }
-      if (phase === 2 || (phase === 0 && op !== 0)) {
-        phase = 2;
-        if (op === 1) throw value;
-        return { done: true, value: op === 2 ? value : undefined };
-      }
-      if (phase === 0) value = undefined;
-      phase = 1;
       for (;;) {
-        const action = await assimilateThenable(step(value, op));
-        if (Object.hasOwn(action, "done")) {
-          if (action.done) phase = 2;
-          return action;
+        if (delegate !== undefined) {
+          try {
+            const result = await delegateStep(delegate, op, value);
+            if (!result.done) return { done: false, value: await assimilateThenable(result.value) };
+            value = result.value;
+            if (op === 2) op = 0;
+          } catch (error) { op = 2; value = error; }
+          delegate = undefined;
         }
-        try { value = await assimilateThenable(action.await); op = 0; }
-        catch (error) { value = error; op = 1; }
+        const result = step(op, value);
+        if (result.done) return { done: true, value: await assimilateThenable(result.value) };
+        const action = result.value;
+        try {
+          op = 0;
+          if (action.kind === "delegate") {
+            delegate = openAsyncIterator(action.value);
+            value = undefined;
+          } else {
+            value = await assimilateThenable(action.value);
+            if (action.kind === "yield") return { done: false, value };
+            if (action.kind === "return") op = 1;
+          }
+        } catch (error) { op = 2; value = error; }
       }
-    } catch (error) {
-      phase = 2;
-      throw error;
     } finally { unlock(0); }
   }
   return request;

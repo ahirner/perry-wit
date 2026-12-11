@@ -27,7 +27,6 @@ runtime_functions! {
     ToPrimitive = "toPrimitive",
     AssimilateThenable = "assimilateThenable",
     AsyncGenerator = "asyncGenerator",
-    AsyncIterator = "asyncIteratorOf",
     /// `join(array, separator)`, Array.prototype.join.
     Join = "join",
     /// `defineProperty(target, key, attributes)`.

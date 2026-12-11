@@ -46,9 +46,24 @@ wake(1);
 console.log("queued", (await second).value, (await first).value);
 console.log("delegated", (await iterator.next()).value, (await iterator.next()).value, (await iterator.next()).done);
 
-const closing = sequence();
+async function* inner() {
+  try { yield* [1, 2]; return 0; }
+  finally { yield 3; }
+}
+async function* outer() {
+  try { return yield* inner(); }
+  finally { yield 4; }
+}
+const closing = outer();
 await closing.next();
-console.log("closing", (await closing.return(undefined)).value, (await closing.next()).done);
+console.log("closing", (await closing.return(5)).value, (await closing.next()).value,
+  (await closing.next()).value, (await closing.next()).done);
+
+async function* recover() {
+  try { return Promise.reject("rejected return"); }
+  catch (error) { yield error; }
+}
+console.log("recovered", (await recover().next()).value);
 
 async function* echo(): AsyncGenerator<number, number, number> {
   try { const sent = yield 1; yield sent; }
