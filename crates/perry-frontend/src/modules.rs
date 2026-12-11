@@ -487,17 +487,12 @@ impl<'a> Graph<'a, '_> {
         } else {
             Some(self.require(PathBuf::from(WEB_GLOBALS.0))?)
         };
-        let mut members = HashMap::new();
         let mut evaluated: Vec<PathBuf> = globals_path.iter().cloned().collect();
-        for (specifier, reads) in globals.members {
+        let mut embedded = Vec::new();
+        for (specifier, id) in globals.namespaces {
             let path = self.require(PathBuf::from(specifier))?;
-            let exports = &self.loaded[&path];
-            for (span, name) in reads {
-                if let Some(binding) = exports.get(&name) {
-                    members.insert(span, binding.clone());
-                }
-            }
-            evaluated.push(path);
+            evaluated.push(path.clone());
+            embedded.push((id, path));
         }
         let mut dependencies = HashMap::new();
         for item in &module.body {
@@ -523,10 +518,17 @@ impl<'a> Graph<'a, '_> {
             }
         }
         let entry = path == self.entry_path;
-        let (mut renamer, exports) =
-            bind_module(&module, index, entry, &self.locations, |source| {
-                &self.loaded[&dependencies[&source.value]]
-            })?;
+        let (mut renamer, exports) = bind_module(
+            &module,
+            index,
+            entry,
+            &self.locations,
+            embedded
+                .into_iter()
+                .map(|(id, path)| (id, &self.loaded[&path]))
+                .collect(),
+            |source| &self.loaded[&dependencies[&source.value]],
+        )?;
         let mut items = Vec::new();
         if let Some(path) = globals_path {
             let exports = self
@@ -543,7 +545,6 @@ impl<'a> Graph<'a, '_> {
                 self.global_this_web.insert(name);
             }
         }
-        renamer.members = members;
         for item in module.body {
             let mut item = match item {
                 ast::ModuleItem::ModuleDecl(ast::ModuleDecl::Import(import))
@@ -598,6 +599,7 @@ fn bind_module<'a>(
     index: usize,
     entry: bool,
     locations: &Locations<'_>,
+    embedded: HashMap<ast::Id, &'a Exports>,
     dependency_exports: impl Fn(&ast::Str) -> &'a Exports,
 ) -> Result<(Rename<'a>, Exports)> {
     let mut names = HashMap::new();
@@ -740,7 +742,7 @@ fn bind_module<'a>(
         Rename {
             names,
             namespaces,
-            members: HashMap::new(),
+            embedded,
             error: None,
         },
         exports,
@@ -799,8 +801,7 @@ struct Namespace<'a> {
 struct Rename<'a> {
     names: HashMap<ast::Id, ast::Ident>,
     namespaces: HashMap<ast::Id, Namespace<'a>>,
-    /// Embedded function bindings selected at lexical namespace reads.
-    members: HashMap<swc_common::Span, ast::Ident>,
+    embedded: HashMap<ast::Id, &'a Exports>,
     error: Option<(Diagnostic, swc_common::Span)>,
 }
 impl Rename<'_> {
@@ -810,6 +811,9 @@ impl Rename<'_> {
             return None;
         };
         let id = object.to_id();
+        if let Some(exports) = self.embedded.get(&id) {
+            return exports.get(globals::static_name(&member.prop)?).cloned();
+        }
         let Namespace { specifier, exports } = self.namespaces.get(&id)?;
         let error = match globals::static_name(&member.prop) {
             Some(name) => match exports.get(name) {
@@ -889,15 +893,20 @@ impl VisitMut for Rename<'_> {
     }
     fn visit_mut_expr(&mut self, expression: &mut ast::Expr) {
         if let ast::Expr::Member(member) = expression
-            && let Some(binding) = self
-                .members
-                .remove(&member.span)
-                .or_else(|| self.member_binding(member))
+            && let Some(binding) = self.member_binding(member)
         {
             *expression = ast::Expr::Ident(ast::Ident::new(binding.sym, member.span, binding.ctxt));
             return;
         }
         expression.visit_mut_children_with(self);
+    }
+    fn visit_mut_call_expr(&mut self, call: &mut ast::CallExpr) {
+        if globals::native_math_call(call, |id| self.embedded.contains_key(&id.to_id())) {
+            call.args.visit_mut_with(self);
+            call.type_args.visit_mut_with(self);
+        } else {
+            call.visit_mut_children_with(self);
+        }
     }
     fn visit_mut_unary_expr(&mut self, unary: &mut ast::UnaryExpr) {
         if unary.op == ast::UnaryOp::Delete {
