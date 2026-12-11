@@ -340,17 +340,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let l = self.literal_type(left).unwrap_or(l);
         let r = self.literal_type(right).unwrap_or(r);
-        // An unchecked index read may still produce `undefined`: keep those tests, but not of a
-        // parameter, which holds its argument converted to the instance's parameter type.
-        let undefined_test = matches!(
-            (left, right),
-            (Expr::TypeOf(value), Expr::String(tag)) | (Expr::String(tag), Expr::TypeOf(value))
-                if tag == "undefined" && !self.unassigned_parameter(value)
-        );
-        if !undefined_test && let Some(truth) = self.types.compare_literals(op, l, r) {
-            return Ok(self.types.boolean_literal(truth));
-        }
-        // Such a parameter of a type without `null` or `undefined` is neither.
+        // A parameter holds its argument converted to its storage type, even if that
+        // parameter is a known function with no runtime slot.
         let present =
             |value, ty| self.unassigned_parameter(value) && self.types.never_absent(self.ctx, ty);
         let decided = match (left, right) {
@@ -365,7 +356,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             )
         {
             let unequal = matches!(op, CompareOp::Ne | CompareOp::LooseNe);
+            self.record_site(s.inst, expr, SiteResolution::FoldBool(unequal));
             return Ok(self.types.boolean_literal(unequal));
+        }
+        // An unchecked index read may still produce `undefined`: keep those tests, but not of a
+        // parameter, which holds its argument converted to the instance's parameter type.
+        let undefined_test = matches!(
+            (left, right),
+            (Expr::TypeOf(value), Expr::String(tag)) | (Expr::String(tag), Expr::TypeOf(value))
+                if tag == "undefined" && !self.unassigned_parameter(value)
+        );
+        if !undefined_test && let Some(truth) = self.types.compare_literals(op, l, r) {
+            return Ok(self.types.boolean_literal(truth));
         }
         if matches!(
             op,

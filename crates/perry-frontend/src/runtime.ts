@@ -633,7 +633,7 @@ function collect(state: any, callback: unknown, self: unknown, groups: unknown):
 
 /** The check of Array.from and %TypedArray%.from on `map` before their source is read. */
 function checkFrom<F>(map: F): void {
-  if (typeof map !== "undefined" && typeof map !== "function") {
+  if (map !== undefined && typeof map !== "function") {
     throw notFunction(map);
   }
 }
