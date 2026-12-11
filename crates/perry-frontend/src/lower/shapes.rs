@@ -83,7 +83,6 @@ pub(super) struct Preparing<'h> {
     /// A record guards recursion through the aliases above it.
     applications: Vec<Option<InstanceKey>>,
     projections: HashMap<(ShapeKey, bool), Option<TypeHandle>>,
-    union_records: HashMap<PropertiesId, PropertiesId>,
 }
 
 pub(super) struct Shapes<'h, T = Prepared<'h>> {
@@ -131,7 +130,6 @@ impl<'h> Shapes<'h, Preparing<'h>> {
                 timer: None,
                 applications: Vec::new(),
                 projections: HashMap::new(),
-                union_records: HashMap::new(),
             },
             module,
             foreign_wrappers: HashMap::new(),
@@ -513,11 +511,7 @@ impl<'h> Shapes<'h, Preparing<'_>> {
         class: Option<(InstanceKey, crate::shapes::ClassShape<'h>)>,
     ) -> Result<TypeHandle> {
         let props = if class.is_none() {
-            self.types
-                .union_records
-                .get(&props)
-                .copied()
-                .unwrap_or(props)
+            self.types.source.union_layout(props).unwrap_or(props)
         } else {
             props
         };

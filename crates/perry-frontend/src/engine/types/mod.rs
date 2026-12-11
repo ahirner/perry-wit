@@ -40,6 +40,8 @@ pub(crate) struct TypeTable {
     kind_index: HashMap<TypeKey, Ty>,
     members: indexmap::IndexSet<Box<[Ty]>>,
     properties: indexmap::IndexSet<Box<[ObjectProp]>>,
+    record_layouts: Vec<Option<PropertiesId>>,
+    unions: Vec<Ty>,
     cases: indexmap::IndexSet<Box<[VariantCase]>>,
     names: indexmap::IndexSet<Box<str>>,
     scratch: Vec<Ty>,
@@ -94,6 +96,9 @@ impl TypeTable {
             depth = depth.saturating_add(1);
         }
         let ty = self.kinds.push(kind);
+        if matches!(kind, TyKind::Union(_)) {
+            self.unions.push(ty);
+        }
         let meta_ty = self.meta.push(TyMeta {
             open,
             depth,
@@ -122,8 +127,20 @@ impl TypeTable {
     pub(crate) fn variant_cases(&self, id: CasesId) -> &[VariantCase] {
         id.get(&self.cases)
     }
-    pub(crate) fn object_slice(&self, span: PropertiesId) -> &[ObjectProp] {
-        span.get(&self.properties)
+    pub(crate) fn object_slice(&self, id: PropertiesId) -> &[ObjectProp] {
+        id.get(&self.properties)
+    }
+
+    pub(crate) fn union_layout(&self, id: PropertiesId) -> Option<PropertiesId> {
+        self.record_layouts[id.index()]
+    }
+
+    pub(crate) fn set_union_layout(&mut self, id: PropertiesId, layout: PropertiesId) {
+        self.record_layouts[id.index()] = Some(layout);
+    }
+
+    pub(crate) fn take_unions(&mut self) -> Vec<Ty> {
+        std::mem::take(&mut self.unions)
     }
     pub(in crate::engine) fn matching_field(
         &self,
@@ -251,7 +268,11 @@ impl TypeTable {
     }
 
     pub(crate) fn intern_properties(&mut self, props: &[ObjectProp]) -> PropertiesId {
-        PropertiesId::intern(&mut self.properties, props)
+        let id = PropertiesId::intern(&mut self.properties, props);
+        if id.index() == self.record_layouts.len() {
+            self.record_layouts.push(None);
+        }
+        id
     }
 
     pub(crate) fn object(&mut self, props: &[ObjectProp], index: Option<Ty>) -> Ty {

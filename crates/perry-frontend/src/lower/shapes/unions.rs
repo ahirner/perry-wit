@@ -168,14 +168,10 @@ impl Shapes<'_, Preparing<'_>> {
 
     pub(super) fn plan_union_records(&mut self, ctx: &Context) {
         let mut groups = pliron::utils::union_find::UnionFind::default();
-        let mut roots = indexmap::IndexSet::new();
-        for ty in self.types.source.ids() {
-            let TyKind::Union(arms) = self.types.source.kind(ty) else {
-                continue;
-            };
+        let mut roots = Vec::new();
+        for ty in self.types.source.take_unions() {
             let mut resolver = Resolver::new(ctx, self.decls, self.types.source);
-            let members = resolver.types.ty_slice(arms).to_vec();
-            let members = resolver.flatten(&members, 0);
+            let members = resolver.flatten(&[ty], 0);
             let Some(records) = members
                 .into_iter()
                 .filter(|&m| !matches!(m, Ty::VOID | Ty::NULL))
@@ -187,21 +183,21 @@ impl Shapes<'_, Preparing<'_>> {
             if let Some((&first, rest)) = records.split_first()
                 && self.has_discriminant(&records)
             {
-                roots.insert(first);
+                roots.push(first);
                 for &arm in rest {
                     groups.union(first, arm);
                 }
             }
         }
         for first in roots {
-            if self.types.union_records.contains_key(&first) {
+            if self.types.source.union_layout(first).is_some() {
                 continue;
             }
             let arms = groups.set_members(first);
             let layout = self.merge_fields(arms);
-            self.types
-                .union_records
-                .extend(arms.iter().map(|&arm| (arm, layout)));
+            for &arm in arms {
+                self.types.source.set_union_layout(arm, layout);
+            }
         }
     }
 
@@ -232,10 +228,10 @@ impl Shapes<'_, Preparing<'_>> {
 
     fn discriminated_fields(&self, records: &[PropertiesId]) -> Option<PropertiesId> {
         let (first, rest) = records.split_first()?;
-        let layout = self.types.union_records.get(first)?;
+        let layout = self.types.source.union_layout(*first)?;
         rest.iter()
-            .all(|p| self.types.union_records.get(p) == Some(layout))
-            .then_some(*layout)
+            .all(|&p| self.types.source.union_layout(p) == Some(layout))
+            .then_some(layout)
     }
 
     fn merge_fields(&mut self, records: &[PropertiesId]) -> PropertiesId {

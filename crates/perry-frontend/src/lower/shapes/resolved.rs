@@ -201,7 +201,7 @@ impl Shapes<'_, Preparing<'_>> {
                     .into()
             }
             TyKind::Object { props, index: None }
-                if self.types.union_records.contains_key(&props) =>
+                if self.types.source.union_layout(props).is_some() =>
             {
                 self.declared_record(ctx, props, None)?
             }
