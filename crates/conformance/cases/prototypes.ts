@@ -573,7 +573,7 @@ class Scale {
   const objCompGetDesc = Object.getOwnPropertyDescriptor(obj, kg)!;
   const arrValues: any = Array.prototype.values;
   function __obj_method_abc_123() {}
-  const compMethodObj: any = { [k]() {} };
+  const compMethodObj: any = { [k]() {}, computed_0() {} };
   const genClosed: string[] = [];
   function* closable() {
     try { yield 10; yield 20; } finally { genClosed.push("closed"); }
@@ -654,7 +654,7 @@ class Scale {
     objGetDesc.get!.name, objGetDesc.set!.name, objCompGetDesc.get!.name,
     arrValues.name, Object.getOwnPropertyNames(declared).join(","),
     desc.writable, desc.enumerable, desc.configurable,
-    __obj_method_abc_123.name, compMethodObj[k].name,
+    __obj_method_abc_123.name, compMethodObj[k].name, compMethodObj.computed_0.name,
     genClosed.join(","), firstOnly, bodyErrMsg + ":" + closeGetterCount, JSON.stringify(borrowedNext),
     Object.prototype.toString.call(tagged), byteIdx["0"], typeof byteIdx[symKey],
     readerInst[readKey](), readerInst[7](), directInherited, aliasInherited, afterCtorWrite,

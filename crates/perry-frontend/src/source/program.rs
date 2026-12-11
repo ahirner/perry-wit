@@ -257,15 +257,13 @@ pub(crate) struct ModuleDeclarations {
     pub(crate) imports: Vec<Import>,
     pub(crate) interfaces: Vec<Interface>,
     pub(crate) type_aliases: Vec<TypeAlias>,
-    pub(crate) arrow_results: std::collections::HashMap<u32, perry_hir::types::Type>,
+    arrow_results: std::collections::HashMap<u32, perry_hir::types::Type>,
     /// Indexed by `LocalId`. Perry records source spans for authored declarations only.
     pub(crate) locals: Vec<Option<LocalDeclaration>>,
     /// Indexed by `FuncId`. Anonymous closures have no name, and neither does one that no
     /// binding, property or default names, whose display name Perry takes from an enclosing
     /// binding.
     closure_names: Vec<Option<String>>,
-    /// Indexed by `FuncId`: the methods of object literals that Perry makes module functions.
-    closure_methods: Vec<Option<()>>,
     /// The start offsets of the methods, getters and setters of object literals, where Perry's
     /// closures of them start.
     method_offsets: std::collections::HashSet<u32>,
@@ -284,12 +282,12 @@ impl ModuleDeclarations {
         self.closure_names.get(id as usize)?.as_deref()
     }
 
-    /// Whether the module function `id` is a method of an object literal, which is no
-    /// constructor.
-    pub(crate) fn is_method(&self, id: FuncId) -> bool {
-        self.closure_methods
-            .get(id as usize)
-            .is_some_and(Option::is_some)
+    pub(crate) fn return_type<'a>(
+        &'a self,
+        offset: u32,
+        hir: &'a perry_hir::types::Type,
+    ) -> &'a perry_hir::types::Type {
+        self.arrow_results.get(&offset).unwrap_or(hir)
     }
 
     /// Whether the closure at `offset` is a method, getter or setter of an object literal.
@@ -364,12 +362,6 @@ impl<'s> SourceModule<'s> {
                 None => None,
             };
         }
-        let closure_methods = dense((module.closure_source_text.iter()).filter_map(
-            |(&id, text)| {
-                let (lo, _) = text.source_span?;
-                analysis.methods.contains(&lo).then_some((id, ()))
-            },
-        ));
         let mut class_names = std::mem::take(&mut module.class_display_names);
         for (&id, text) in &module.class_source_text {
             let start = u32::try_from(text.source_range().start).ok();
@@ -393,16 +385,6 @@ impl<'s> SourceModule<'s> {
                 true
             }
         });
-        for function in &mut module.functions {
-            if let Some(ty) = module
-                .closure_source_text
-                .get(&function.id)
-                .and_then(|source| source.source_span)
-                .and_then(|(lo, _)| arrow_results.get(&lo))
-            {
-                function.return_type = ty.clone();
-            }
-        }
         Self {
             locations,
             resources,
@@ -417,7 +399,6 @@ impl<'s> SourceModule<'s> {
                 arrow_results,
                 locals,
                 closure_names: dense(closure_names),
-                closure_methods,
                 method_offsets: analysis.methods,
                 class_names: dense(class_names),
                 has_top_level_await: module.has_top_level_await,

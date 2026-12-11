@@ -394,12 +394,6 @@ impl<'s> Locations<'s> {
             .is_some_and(|info| info.explicit_return)
     }
 
-    pub(crate) fn has_authored_function(&self, name: &str) -> bool {
-        self.functions
-            .get(self.template_name(name))
-            .is_some_and(|info| info.label.is_none())
-    }
-
     pub(crate) fn declaration_span(&self, name: &str) -> Option<SourceSpan> {
         self.functions
             .get(self.template_name(name))

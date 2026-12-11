@@ -75,22 +75,10 @@ impl<'h> ModuleIndex<'h> {
             if let Some(name) = crate::modules::runtime_member(&f.name) {
                 idx.runtime_functions.entry(name).or_insert(tid);
             }
-            let stripped = hir_compat::strip_module_prefix(&f.name);
-            let js_name = if !locations.has_authored_function(&f.name)
-                && let Some(rest) = stripped.strip_prefix("__obj_method_")
-                && let Some((key, suffix)) = rest.rsplit_once('_')
-                && suffix.parse::<u32>().ok() == Some(f.id)
-            {
-                if key
-                    .strip_prefix("computed_")
-                    .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
-                {
-                    ""
-                } else {
-                    key
-                }
+            let js_name = if declarations.is_method_at(f.byte_offset) {
+                declarations.closure_name(f.id).unwrap_or("")
             } else {
-                stripped
+                hir_compat::strip_module_prefix(&f.name)
             };
             idx.views[tid].js_name = js_name.into();
         }

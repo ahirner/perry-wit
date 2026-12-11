@@ -161,7 +161,7 @@ impl VisitMut for Prepare<'_> {
     fn visit_mut_arrow_expr(&mut self, arrow: &mut ast::ArrowExpr) {
         let outer = std::mem::take(&mut self.in_generator);
         arrow.visit_mut_children_with(self);
-        if let Some(result) = &arrow.return_type {
+        if let Some(result) = arrow.return_type.take() {
             // Lower the annotation in the same type environment. Perry's arrow closure drops it.
             let name = format!("{ARROW_RESULT}{}", arrow.span.lo.0);
             self.result_aliases.push(
@@ -170,7 +170,7 @@ impl VisitMut for Prepare<'_> {
                     declare: false,
                     id: ast::Ident::new_no_ctxt(name.into(), result.span),
                     type_params: arrow.type_params.clone(),
-                    type_ann: result.type_ann.clone(),
+                    type_ann: result.type_ann,
                 }
                 .into(),
             );

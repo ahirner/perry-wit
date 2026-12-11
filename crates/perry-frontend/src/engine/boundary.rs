@@ -514,11 +514,14 @@ impl<'h> ModuleIndex<'h> {
         func: &'h Function,
         explicit_return: bool,
     ) -> TemplateId {
-        let result = scan.types.intern_hir(scan.ctx, &func.return_type, true);
+        let annotation = scan
+            .declarations
+            .return_type(func.byte_offset, &func.return_type);
+        let result = scan.types.intern_hir(scan.ctx, annotation, true);
         self.max_func_id = self.max_func_id.max(func.id);
         let mut view = TemplateView::from_function(kind, func, explicit_return, result);
         // Perry makes a method of an object literal that captures nothing a module function.
-        view.constructible &= !scan.declarations.is_method(func.id);
+        view.constructible &= !scan.declarations.is_method_at(func.byte_offset);
         let tid = self.add_template(view);
         self.set_func_template(func.id, tid);
         self.scan_params(scan, &func.params, tid);
