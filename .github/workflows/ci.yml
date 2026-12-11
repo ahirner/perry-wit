@@ -213,7 +213,11 @@ jobs:
     if: >-
       (github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
       (github.event_name == 'push' && github.ref == 'refs/heads/main')
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     permissions:
       contents: read
     steps:
@@ -235,7 +239,7 @@ jobs:
       if: ${{ !cancelled() && hashFiles('artifacts/bench-jq-ts/summary.md') != '' }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
-        name: bench-jq-ts-linux
+        name: bench-jq-ts-${{ matrix.os }}
         path: artifacts/bench-jq-ts/
         if-no-files-found: error
     - name: Summarize benchmarks

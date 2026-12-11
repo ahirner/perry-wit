@@ -17,6 +17,12 @@ const precompiled = join(work, "bench.cwasm")
 const options = {encoding: "utf8", timeout: 120_000, env: {...process.env, TZ: "UTC", LC_ALL: "C"}}
 const engines = ["Native jq", "jq-ts / Node", "jq-ts / Wasmtime"]
 
+// libjq on Darwin can reject a colon in a %z offset. Linux libjq supplies these streams.
+const offsetResults = new Map([
+  ["strptime tz offset consumed", [[2015, 2, 5, 23, 51, 47, 4, 63]]],
+  ["strptime then mktime via offset", [1425599507]],
+])
+
 function execute(engine, warm) {
   const count = warm ? samples : 0
   let command, args
@@ -42,15 +48,22 @@ function execute(engine, warm) {
   return {...report, elapsed}
 }
 
-function verify({results, counts, times}, reference, warm) {
+function verify({results, counts, times}, reference, warm, engine) {
   if (results.length !== fixtures.length) throw new Error(`Received ${results.length} fixture results`)
   let count = 0
   const mismatches = []
   for (const [i, fixture] of fixtures.entries()) {
     const values = results[i]
     if (Array.isArray(values)) count += 1 + values.length
-    if ((fixture.expectError ? values !== null : !Array.isArray(values))
-        || (reference && !isDeepStrictEqual(values, reference[i]))) {
+    const nativeOffsetError = process.platform === "darwin" && engine === "Native jq"
+      && offsetResults.has(fixture.name) && reference[i] === null
+    if (nativeOffsetError && values === null) {
+      nativeDifferences.add(fixture.name)
+      continue
+    }
+    const expected = offsetResults.get(fixture.name) ?? reference[i]
+    if (nativeOffsetError || (fixture.expectError ? values !== null : !Array.isArray(values))
+        || !isDeepStrictEqual(values, expected)) {
       mismatches.push(fixture.name)
     }
   }
@@ -65,7 +78,9 @@ function median(values) {
   return values.toSorted((a, b) => a - b)[Math.floor(values.length / 2)]
 }
 
+const nativeDifferences = new Set()
 const report = {
+  platform: process.platform, arch: process.arch,
   revision, fixtures: fixtures.length, filters: new Set(fixtures.map(f => f.expr)).size,
   expected_errors: fixtures.filter(f => f.expectError).length, node: process.version,
   jq: execFileSync("jq", ["--version"], options).trim(),
@@ -88,7 +103,7 @@ try {
           // Native jq's first cold pass supplies the ordered stream for each fixture.
           if (engine === "Native jq" && !warm && i === 0) reference = result.results
           if (!reference) throw new Error("Native jq oracle unavailable")
-          verify(result, reference, warm)
+          verify(result, reference, warm, engine)
           row.samples_ms.push(...(warm ? result.times : [result.elapsed]))
         }
         row.median_ms = median(row.samples_ms)
@@ -101,8 +116,9 @@ try {
   }
 } finally {
   rmSync(work, {recursive: true, force: true})
+  report.native_differences = [...nativeDifferences]
   writeFileSync(join(output, "report.json"), JSON.stringify(report, null, 2) + "\n")
-  const lines = ["## jq-ts upstream benchmark", "",
+  const lines = [`## jq-ts upstream benchmark (${report.platform}/${report.arch})`, "",
     `${report.fixtures} fixtures · ${report.filters} filters · ${report.expected_errors} expected errors. Medians of ${samples} corpus passes.`, "",
     "| Mode | Native jq (ms) | jq-ts / Node (ms) | jq-ts / Wasmtime (ms) |",
     "| --- | ---: | ---: | ---: |"]
@@ -115,6 +131,9 @@ try {
   }
   lines.push("", `Wasm component: **${report.component_bytes} bytes**. Wasmtime precompiled image: **${report.precompiled_bytes ?? "unavailable"} bytes**.`, "",
     "Warm measures in-process evaluation of prepared filters. Cold measures one fresh process from launch to exit, including per-fixture filter compilation and Wasmtime JIT compilation.", "")
+  if (nativeDifferences.size) {
+    lines.push(`Native jq rejected ${nativeDifferences.size} timezone-offset fixtures on macOS: ${[...nativeDifferences].join(", ")}. Both jq-ts engines are checked against the Linux reference streams for these inputs.`, "")
+  }
   for (const row of report.results.filter(r => r.error)) lines.push(`- ${row.mode} / ${row.engine}: ${row.error}`)
   const summary = lines.join("\n") + "\n"
   writeFileSync(join(output, "summary.md"), summary)
