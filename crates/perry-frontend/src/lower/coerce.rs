@@ -239,7 +239,11 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let source = present_type(ctx, ty);
         let wanted = present_type(ctx, target);
-        if wanted.deref(ctx).is::<JsonType>() && source != wanted {
+        if wanted.deref(ctx).is::<JsonType>()
+            && ty != wanted
+            && !perry_mir::can_widen(ctx, ty, target)
+            && ty != target
+        {
             let boxed = self.box_json(ctx, value)?;
             return self.fit(ctx, boxed, target);
         }
