@@ -3,8 +3,6 @@ use crate::layout::string::{UNPAIRED, Unpaired};
 use crate::region::perry_alloc;
 use core::{mem::size_of, ptr, slice};
 
-const REPLACEMENT: &[u8] = "\u{fffd}".as_bytes();
-
 /// The byte projection is always valid UTF-8, including for canonical ABI transfers.
 unsafe fn allocate(len: u32, scalars: u32, count: u32) -> (*mut Str, *mut Unpaired) {
     if count == 0 {
@@ -34,8 +32,9 @@ unsafe fn allocate(len: u32, scalars: u32, count: u32) -> (*mut Str, *mut Unpair
 #[unsafe(no_mangle)]
 pub(super) extern "C" fn perry_string_surrogate(unit: f64) -> *mut u8 {
     unsafe {
-        let (string, entry) = allocate(REPLACEMENT.len() as u32, 1, 1);
-        ptr::copy_nonoverlapping(REPLACEMENT.as_ptr(), (*string).data, REPLACEMENT.len());
+        let len = char::REPLACEMENT_CHARACTER.len_utf8();
+        let (string, entry) = allocate(len as u32, 1, 1);
+        char::REPLACEMENT_CHARACTER.encode_utf8(slice::from_raw_parts_mut((*string).data, len));
         entry.write(Unpaired {
             offset: (*string).offset,
             unit: unit as u16,
