@@ -138,7 +138,9 @@ impl Shapes<'_, Preparing<'_>> {
             let record = self.types.source.result_record(payloads);
             return Ok(self.project_type(ctx, record, visiting)?.carrier);
         }
-        if let Some(props) = self.discriminated_fields(&records) {
+        if let Some(props) =
+            common_layout(records.iter().map(|&id| self.types.source.union_layout(id)))
+        {
             return self.declared_record(ctx, props, None);
         }
         let mut cases = indexmap::IndexMap::with_capacity(records.len());
@@ -159,29 +161,31 @@ impl Shapes<'_, Preparing<'_>> {
         members: &[Ty],
     ) -> Option<PropertiesId> {
         let mut resolver = Resolver::new(ctx, self.decls, self.types.source);
-        let records = members
-            .iter()
-            .map(|&arm| resolver.record(arm, 0))
-            .collect::<Option<Vec<_>>>()?;
-        self.discriminated_fields(&records)
+        common_layout(members.iter().map(|&arm| {
+            let record = resolver.record(arm, 0)?;
+            resolver.types.union_layout(record)
+        }))
     }
 
     pub(super) fn plan_union_records(&mut self, ctx: &Context) {
         let mut groups = pliron::utils::union_find::UnionFind::default();
         let mut roots = Vec::new();
-        for ty in self.types.source.take_unions() {
+        let mut labels = std::collections::HashSet::new();
+        let mut records = Vec::new();
+        'unions: for ty in self.types.source.take_unions() {
             let mut resolver = Resolver::new(ctx, self.decls, self.types.source);
-            let members = resolver.flatten(&[ty], 0);
-            let Some(records) = members
-                .into_iter()
-                .filter(|&m| !matches!(m, Ty::VOID | Ty::NULL))
-                .map(|m| resolver.record(m, 0))
-                .collect::<Option<Vec<_>>>()
-            else {
-                continue;
-            };
+            records.clear();
+            for member in resolver.flatten(&[ty], 0) {
+                if matches!(member, Ty::VOID | Ty::NULL) {
+                    continue;
+                }
+                let Some(record) = resolver.record(member, 0) else {
+                    continue 'unions;
+                };
+                records.push(record);
+            }
             if let Some((&first, rest)) = records.split_first()
-                && self.has_discriminant(&records)
+                && self.has_discriminant(&records, &mut labels)
             {
                 roots.push(first);
                 for &arm in rest {
@@ -201,7 +205,11 @@ impl Shapes<'_, Preparing<'_>> {
         }
     }
 
-    fn has_discriminant(&self, records: &[PropertiesId]) -> bool {
+    fn has_discriminant(
+        &self,
+        records: &[PropertiesId],
+        labels: &mut std::collections::HashSet<crate::shapes::TypeName>,
+    ) -> bool {
         let Some((first, rest)) = records.split_first() else {
             return false;
         };
@@ -214,8 +222,15 @@ impl Shapes<'_, Preparing<'_>> {
         }
         let types = &self.types.source;
         types.object_slice(*first).iter().any(|candidate| {
-            let mut labels = std::collections::HashSet::with_capacity(records.len());
-            records.iter().all(|&props| {
+            let TyKind::Literal(label) = types.kind(candidate.ty) else {
+                return false;
+            };
+            if candidate.optional {
+                return false;
+            }
+            labels.clear();
+            labels.insert(label);
+            rest.iter().all(|&props| {
                 let field = types
                     .object_slice(props)
                     .iter()
@@ -224,14 +239,6 @@ impl Shapes<'_, Preparing<'_>> {
                     matches!(types.kind(field.ty), TyKind::Literal(label) if labels.insert(label)))
             })
         })
-    }
-
-    fn discriminated_fields(&self, records: &[PropertiesId]) -> Option<PropertiesId> {
-        let (first, rest) = records.split_first()?;
-        let layout = self.types.source.union_layout(*first)?;
-        rest.iter()
-            .all(|&p| self.types.source.union_layout(p) == Some(layout))
-            .then_some(layout)
     }
 
     fn merge_fields(&mut self, records: &[PropertiesId]) -> PropertiesId {
@@ -314,4 +321,9 @@ impl Shapes<'_, Preparing<'_>> {
             .collect::<Result<_>>()?;
         Ok(perry_mir::VariantType::get(ctx, cases).into())
     }
+}
+
+fn common_layout(mut layouts: impl Iterator<Item = Option<PropertiesId>>) -> Option<PropertiesId> {
+    let first = layouts.next()??;
+    layouts.all(|layout| layout == Some(first)).then_some(first)
 }

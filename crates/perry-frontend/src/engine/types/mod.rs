@@ -19,6 +19,7 @@ const MAX_TYPE_DEPTH: u8 = 16;
 #[derive(Clone, Copy, Default)]
 struct TyMeta {
     open: bool,
+    has_type_parameter: bool,
     may_store_promise: bool,
     depth: u8,
 }
@@ -84,9 +85,11 @@ impl TypeTable {
             TyKind::Promise(..) | TyKind::Named(_) | TyKind::Generic { .. }
         );
         let mut depth: u8 = 0;
-        if !matches!(kind, TyKind::Signature { .. }) {
-            for child in self.children(kind) {
-                let meta = self.meta[child];
+        let mut has_type_parameter = matches!(kind, TyKind::TypeVar(_));
+        for child in self.children(kind) {
+            let meta = self.meta[child];
+            has_type_parameter |= meta.has_type_parameter;
+            if !matches!(kind, TyKind::Signature { .. }) {
                 open |= meta.open && !matches!(kind, TyKind::Caught(_));
                 may_store_promise |= meta.may_store_promise;
                 depth = depth.max(meta.depth);
@@ -96,11 +99,12 @@ impl TypeTable {
             depth = depth.saturating_add(1);
         }
         let ty = self.kinds.push(kind);
-        if matches!(kind, TyKind::Union(_)) {
+        if matches!(kind, TyKind::Union(_)) && !has_type_parameter {
             self.unions.push(ty);
         }
         let meta_ty = self.meta.push(TyMeta {
             open,
+            has_type_parameter,
             depth,
             may_store_promise,
         });
@@ -132,11 +136,16 @@ impl TypeTable {
     }
 
     pub(crate) fn union_layout(&self, id: PropertiesId) -> Option<PropertiesId> {
-        self.record_layouts[id.index()]
+        self.record_layouts.get(id.index()).copied().flatten()
     }
 
     pub(crate) fn set_union_layout(&mut self, id: PropertiesId, layout: PropertiesId) {
-        self.record_layouts[id.index()] = Some(layout);
+        if let Some(slot) = self.record_layouts.get_mut(id.index()) {
+            *slot = Some(layout);
+        } else {
+            self.record_layouts.resize(id.index(), None);
+            self.record_layouts.push(Some(layout));
+        }
     }
 
     pub(crate) fn take_unions(&mut self) -> Vec<Ty> {
@@ -268,11 +277,7 @@ impl TypeTable {
     }
 
     pub(crate) fn intern_properties(&mut self, props: &[ObjectProp]) -> PropertiesId {
-        let id = PropertiesId::intern(&mut self.properties, props);
-        if id.index() == self.record_layouts.len() {
-            self.record_layouts.push(None);
-        }
-        id
+        PropertiesId::intern(&mut self.properties, props)
     }
 
     pub(crate) fn object(&mut self, props: &[ObjectProp], index: Option<Ty>) -> Ty {
@@ -1084,13 +1089,6 @@ impl TypeTable {
                 || self.any_child(ty, &mut |child| {
                     self.any_descendant(child, visited, predicate)
                 }))
-    }
-
-    pub(crate) fn has_type_parameter(&self, ty: Ty) -> bool {
-        self.is_open(ty)
-            && self.any_descendant(ty, &mut BitSet::default(), &|child| {
-                matches!(self.kind(child), TyKind::TypeVar(_))
-            })
     }
 
     pub(crate) fn contains_ty(&self, haystack: Ty, needle: Ty) -> bool {

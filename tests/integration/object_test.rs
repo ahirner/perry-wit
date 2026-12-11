@@ -23,11 +23,11 @@ export function run(n: number): number {
 fn structural_union_keeps_discriminant_and_payload() -> anyhow::Result<()> {
     assert_numbers(
         r#"
-type Token = { kind: 'word', text: string } | { kind: 'end', offset: number };
-function scan(n: number): Token {
+type Token<T> = { kind: 'word', text: T } | { kind: 'end', offset: number };
+function scan(n: number): Token<string> {
     if (n === 0) return { kind: 'word', text: 'a' };
     const arm: { kind: 'end', offset: number } = { kind: 'end', offset: 0 };
-    const tokens: Token[] = [arm];
+    const tokens: Token<string>[] = [arm];
     arm.offset = n;
     return tokens[0];
 }

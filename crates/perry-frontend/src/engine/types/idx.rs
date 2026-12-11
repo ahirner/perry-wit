@@ -152,7 +152,7 @@ pub(crate) type VariantCase = (shapes::TypeName, Option<Ty>);
 interned_ids!(NameId => str, TypeListId => [Ty], PropertiesId => [ObjectProp], CasesId => [VariantCase]);
 
 impl PropertiesId {
-    pub(crate) fn index(self) -> usize {
+    pub(super) fn index(self) -> usize {
         self.0
     }
 }
