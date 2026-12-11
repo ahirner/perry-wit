@@ -203,6 +203,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     | "Object"
                     | "Function"
                     | "Date"
+                    | "Promise"
                     | "RegExp"
                     | "Array"
                     | "Uint8Array"

@@ -78,7 +78,10 @@ async function* rows() {
   const entry = new Entry(40);
   yield { get id() { return entry.row.id + 2; } };
 }
-console.log("local row", (await rows().next()).value?.id);
+const dynamicRows: any = rows();
+const row = dynamicRows.next();
+console.log("local row", row instanceof Promise, Object.getPrototypeOf(row) === Promise.prototype,
+  await row.then((step: any) => step.value.id));
 
 async function* recover() {
   try { return Promise.reject("rejected return"); }
@@ -121,4 +124,7 @@ const incompatible = Reflect.apply(messages.next, {}, []);
 try { await incompatible; } catch (reason) { console.log("incompatible", reason instanceof TypeError); }
 console.log("sent", (await messages.next(7)).value, (await messages.throw(8)).value);
 try { await messages.next(); } catch (reason) { console.log((reason as Error).message); }
-console.log("completed", (await messages.next()).done, (await messages.return(10)).value);
+const closed: any = messages;
+console.log("completed", (await closed.next()).done, await closed.return(10).then((step: any) => step.value));
+console.log("rejected", await closed.throw("reason").catch((reason: string) => reason));
+console.log("cleanup", await closed.next().finally(() => Promise.reject("cleanup failed")).catch((e: string) => e));

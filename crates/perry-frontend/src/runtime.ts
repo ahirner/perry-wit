@@ -22,6 +22,23 @@ declare function promise_yield(): Promise<void>;
 declare function json_promise_origin(value: unknown): Promise<void> | undefined;
 declare function json_promise_value(value: unknown): unknown;
 
+function promiseReceiver(receiver: any) {
+  if (json_promise_origin(receiver) === undefined) throw new TypeError("Incompatible Promise receiver");
+  return assimilateThenable(receiver);
+}
+
+export function promiseThen(this: any, fulfilled: any, rejected: any) {
+  return promiseReceiver(this).then(fulfilled, rejected);
+}
+
+export function promiseCatch(this: any, rejected: any) {
+  return promiseReceiver(this).catch(rejected);
+}
+
+export function promiseFinally(this: any, cleanup: any) {
+  return promiseReceiver(this).finally(cleanup);
+}
+
 export async function assimilateThenable(value: any): Promise<unknown> {
   while (isObject(value)) {
     const native = json_promise_origin(value);

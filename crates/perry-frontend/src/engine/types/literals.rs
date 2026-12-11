@@ -142,6 +142,7 @@ impl TypeTable {
             TyKind::Array(_) | TyKind::Tuple(_) => Some(matches("Array")),
             TyKind::Cell { kind, .. } if kind.is_array() => Some(matches("Array")),
             TyKind::Regex(_) => Some(matches("RegExp")),
+            _ if self.is_promise_ty(t) => Some(matches("Promise")),
             TyKind::ClassInst(_) => None,
             _ if self.caught_reason(t).is_some() => None,
             kind => match kind.nominal() {
@@ -218,7 +219,7 @@ impl TypeTable {
 
 /// Whether `name` is a built-in class whose instances have a type of their own.
 fn builtin_class(name: &str) -> bool {
-    matches!(name, "Array" | "Map" | "Set" | "RegExp")
+    matches!(name, "Array" | "Map" | "Set" | "RegExp" | "Promise")
         || perry_mir::ValueKind::builtin(name)
             .is_some_and(|kind| kind != perry_mir::ValueKind::Exception)
 }

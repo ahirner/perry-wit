@@ -177,6 +177,7 @@ pub(crate) enum Home {
     ReadableStreamDefaultReaderPrototype,
     ReadableStreamBYOBReaderPrototype,
     ReadableStreamReadResultPrototype,
+    PromisePrototype,
     AsyncGeneratorPrototype,
     AsyncIteratorPrototype,
 }
@@ -205,6 +206,7 @@ impl Home {
             "BigInt" => &[Self::BigIntPrototype],
             "RegExp" => &[Self::RegExpPrototype],
             "Generator" => &[Self::GeneratorPrototype, Self::IteratorPrototype],
+            "Promise" => &[Self::PromisePrototype],
             "AsyncGenerator" => &[Self::AsyncGeneratorPrototype, Self::AsyncIteratorPrototype],
             "Date" => &[Self::DatePrototype],
             name if crate::collections::IteratorMethod::from_array_name(name).is_some() => {
@@ -307,6 +309,7 @@ impl Home {
             Self::BigIntPrototype => "BigInt.prototype",
             Self::RegExpPrototype => "RegExp.prototype",
             Self::FunctionPrototype => "Function.prototype",
+            Self::PromisePrototype => "Promise.prototype",
             Self::AsyncGeneratorPrototype => "AsyncGenerator.prototype",
             Self::AsyncIteratorPrototype => "%AsyncIterator%.prototype",
             Self::GeneratorPrototype => "Generator.prototype",
@@ -467,17 +470,15 @@ pub(crate) fn global_parent(parent: &perry_hir::ir::Expr) -> Option<&'static Bui
 
 /// The built-in class whose `prototype` `expr` reads from its global constructor: the object
 /// its instances inherit from, which the runtime holds under the class name.
-pub(crate) fn builtin_prototype(expr: &perry_hir::ir::Expr) -> Option<&'static str> {
+pub(crate) fn builtin_prototype(expr: &perry_hir::ir::Expr) -> Option<&str> {
     let (object, crate::hir_compat::MemberKey::Named("prototype", _)) =
         crate::hir_compat::member(expr)?
     else {
         return None;
     };
     let name = crate::hir_compat::global_name(object)?;
-    let row = BUILTINS
-        .iter()
-        .find(|row| row.is_global_constructor() && row.key.named(name))?;
-    (!Home::prototype(name).is_empty()).then(|| row.key.name())
+    // A prototype can exist independently of a first-class constructor.
+    (!Home::prototype(name).is_empty()).then_some(name)
 }
 
 /// Whether evaluating `expr` has no effect: a read of a built-in global binding, a data
@@ -914,6 +915,9 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     StringIteratorPrototype, Name("next"), 0, false, Script("stringIteratorNext");
     MapIteratorPrototype, Name("next"), 0, false, Script("mapIteratorNext");
     SetIteratorPrototype, Name("next"), 0, false, Script("setIteratorNext");
+    PromisePrototype, Name("then"), 2, false, Script("promiseThen");
+    PromisePrototype, Name("catch"), 1, false, Script("promiseCatch");
+    PromisePrototype, Name("finally"), 1, false, Script("promiseFinally");
     AsyncIteratorPrototype, Symbol("asyncIterator"), 0, false, Script("receiverOf");
     AsyncGeneratorPrototype, Name("next"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Async, 0);
     AsyncGeneratorPrototype, Name("throw"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Async, 2);

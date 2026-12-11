@@ -147,7 +147,7 @@ impl<'h> Solver<'h, '_> {
         Ok(())
     }
 
-    fn runtime_instance(
+    pub(super) fn runtime_instance(
         &mut self,
         function: Runtime,
         caller: Option<InstanceId>,

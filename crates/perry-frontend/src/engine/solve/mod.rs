@@ -567,6 +567,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     for (call, _) in reaction.arguments().into_iter().flatten() {
                         callback(call);
                     }
+                    if let Some(target) = reaction.assimilate {
+                        instance(target);
+                    }
                 }
                 helper(id);
             }
