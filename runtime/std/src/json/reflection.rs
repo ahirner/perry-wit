@@ -973,7 +973,6 @@ pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
             | descriptor::JSON_MAP..=descriptor::JSON_COLLECTION_ENTRIES
             | descriptor::JSON_WEAK_COLLECTION
             | descriptor::JSON_INT32_ARRAY
-            | descriptor::JSON_OPAQUE
             | descriptor::JSON_PROMISE
             | descriptor::JSON_DATE => {
                 let value = scalar_node(VIEW, bits as u32);
