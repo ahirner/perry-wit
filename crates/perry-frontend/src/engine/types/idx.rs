@@ -415,6 +415,7 @@ impl Ty {
 pub(crate) struct LocalFlags(u32);
 
 impl LocalFlags {
+    pub(in crate::engine) const ELEMENT_WRITTEN: Self = Self(1 << 23);
     pub(in crate::engine) const INSPECT: Self = Self(1 << 22);
     pub(in crate::engine) const INSPECT_TYPED: Self = Self(Self::INSPECT.0 | Self::TYPED_USE.0);
     pub(in crate::engine) const OBSERVES_EXCEPTION: Self =

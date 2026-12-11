@@ -583,6 +583,14 @@ impl<'h> ModuleIndex<'h> {
             scan.pending_captures
                 .extend(controls.map(|id| (id, true, false)));
         }
+        if let Some((Expr::LocalGet(id), hir_compat::MemberKey::Computed(..), _)) =
+            hir_compat::member_assignment(expr)
+            && let Some(local) = self.local_idx(*id)
+        {
+            self.locals.rows[local]
+                .flags
+                .insert(LocalFlags::ELEMENT_WRITTEN);
+        }
         if let Expr::ClassExprFresh { template, .. } = expr {
             scan.per_evaluation.push(template);
         }

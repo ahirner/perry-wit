@@ -697,7 +697,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     // a class's own code reads the class, holds what code writes into it later.
                     let bare_array =
                         matches!(self.types.kind(declared), TyKind::Array(e) if e == Ty::OPEN);
-                    if (!is_inferred || local.flags.contains(LocalFlags::GENERATED))
+                    if (!is_inferred
+                        || local.flags.contains(LocalFlags::GENERATED)
+                        || local.flags.contains(LocalFlags::ELEMENT_WRITTEN))
                         && bare_array
                         && let Expr::Array(items, _) = init_expr
                         && !items.is_empty()

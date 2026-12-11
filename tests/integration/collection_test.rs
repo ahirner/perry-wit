@@ -12,14 +12,23 @@ function* forward(input: number) {
 function* unpack(input: number): Generator<number, void, undefined> {
     for (const {n} of forward(input)) yield n;
 }
+function* countdown(input: number) {
+    for (const n of values(input)) {
+        const walk = function* (i: number): Generator<number> {
+            if (i > 0) { yield n; yield* walk(i - 1); }
+        };
+        yield* walk(2);
+    }
+}
 function sum(input: number, make: (n: number) => Generator<number, void, undefined>) {
     let total = 0;
     for (const n of make(input)) total += n;
     return total;
 }
 export function run(n: number) { return sum(n, x => unpack(x)); }
+export function recursive(n: number) { return sum(n, x => countdown(x)); }
 "#,
-        &[("run", &[7.0], 15.0)],
+        &[("run", &[7.0], 15.0), ("recursive", &[7.0], 30.0)],
     )
 }
 
