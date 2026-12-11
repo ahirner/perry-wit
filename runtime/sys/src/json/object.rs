@@ -718,7 +718,7 @@ pub unsafe fn literal<const N: usize>(members: [(*mut u8, *mut u8); N]) -> *mut 
     let slots = inline(object);
     unsafe {
         for (i, (key, value)) in members.into_iter().enumerate() {
-            let meta = Name::of(key).meta | member::ENUMERABLE;
+            let meta = Name::from_bytes(crate::bytes(key)).meta | member::ENUMERABLE;
             set_word(layout, HEADER + 8 * i, meta);
             set_word(layout, HEADER + 8 * i + 4, address(key));
             set_word(slots, 4 * i, address(value));

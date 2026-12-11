@@ -260,13 +260,57 @@ fn to_uint8(value: f64) -> u8 {
     to_uint32(value) as u8
 }
 
-/// A canonical numeric index in `0..len`, if `index` is one.
-fn index(index: f64, len: usize) -> Option<usize> {
-    if index.is_finite() && libm::trunc(index) == index && index >= 0.0 && index < len as f64 {
-        Some(index as usize)
-    } else {
-        None
+/// Integer-indexed elements of a live byte view. Length and access observe detachment.
+#[derive(Clone, Copy)]
+pub enum Elements {
+    Bytes(*mut u8),
+    Int32(*mut u8),
+}
+
+impl Elements {
+    pub fn length(self) -> u32 {
+        match self {
+            Self::Bytes(view) => slice(view).len() as u32,
+            Self::Int32(view) => (slice(view).len() / 4) as u32,
+        }
     }
+
+    pub fn get(self, index: u32) -> Option<f64> {
+        let i = index as usize;
+        match self {
+            Self::Bytes(view) => Some(f64::from(*slice(view).get(i)?)),
+            Self::Int32(view) => Some(f64::from(i32::from_le_bytes(
+                *slice(view).as_chunks::<4>().0.get(i)?,
+            ))),
+        }
+    }
+
+    pub fn set(self, index: u32, value: f64) {
+        let i = index as usize;
+        match self {
+            Self::Bytes(view) => {
+                if let Some(byte) = slice(view).get_mut(i) {
+                    *byte = to_uint8(value);
+                }
+            }
+            Self::Int32(view) => {
+                if let Some(word) = slice(view).as_chunks_mut::<4>().0.get_mut(i) {
+                    *word = to_uint32(value).to_le_bytes();
+                }
+            }
+        }
+    }
+
+    fn get_number(self, position: f64) -> u64 {
+        index(position)
+            .and_then(|i| self.get(i))
+            .map_or(runtime::UNDEFINED_BITS, f64::to_bits)
+    }
+}
+
+fn index(position: f64) -> Option<u32> {
+    let i = position as u32;
+    (f64::from(i) == position).then_some(i)
 }
 
 /// `new Uint8Array(length)`.
@@ -291,22 +335,18 @@ pub extern "C" fn std_int32_array_new(length: f64) -> *mut u8 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn std_int32_array_length(view: *mut u8) -> f64 {
-    (slice(view).len() / 4) as f64
+    f64::from(Elements::Int32(view).length())
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn std_int32_array_get(view: *mut u8, position: f64) -> u64 {
-    let (words, _) = slice(view).as_chunks::<4>();
-    index(position, words.len()).map_or(runtime::UNDEFINED_BITS, |i| {
-        f64::from(i32::from_le_bytes(words[i])).to_bits()
-    })
+    Elements::Int32(view).get_number(position)
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn std_int32_array_set(view: *mut u8, position: f64, value: f64) {
-    let (words, _) = slice(view).as_chunks_mut::<4>();
-    if let Some(i) = index(position, words.len()) {
-        words[i] = to_uint32(value).to_le_bytes();
+    if let Some(i) = index(position) {
+        Elements::Int32(view).set(i, value);
     }
 }
 
@@ -347,11 +387,7 @@ pub extern "C" fn std_bytes_copy(bytes: *mut u8) -> *mut u8 {
 /// `bytes[index]`: the bits of a number, or of `undefined` (an `f64` sNaN payload).
 #[unsafe(no_mangle)]
 pub extern "C" fn std_bytes_get(bytes: *mut u8, position: f64) -> u64 {
-    let bytes = slice(bytes);
-    match index(position, bytes.len()) {
-        Some(i) => f64::from(bytes[i]).to_bits(),
-        None => crate::runtime::UNDEFINED_BITS,
-    }
+    Elements::Bytes(bytes).get_number(position)
 }
 
 /// `bytes.join(separator)`: the decimal digits of each byte, with `separator` between them.
@@ -376,9 +412,8 @@ pub(crate) extern "C" fn std_bytes_join(bytes: *mut u8, separator: *mut u8) -> *
 /// Write `bytes[index] = value`, ignoring out-of-bounds indices per typed-array semantics.
 #[unsafe(no_mangle)]
 pub extern "C" fn std_bytes_set(bytes: *mut u8, position: f64, value: f64) {
-    let bytes = slice(bytes);
-    if let Some(i) = index(position, bytes.len()) {
-        bytes[i] = to_uint8(value);
+    if let Some(i) = index(position) {
+        Elements::Bytes(bytes).set(i, value);
     }
 }
 
@@ -395,7 +430,7 @@ pub(crate) extern "C" fn std_bytes_checked_length(bytes: *mut u8) -> f64 {
 /// `bytes.length` and `bytes.byteLength`.
 #[unsafe(no_mangle)]
 pub extern "C" fn std_bytes_length(bytes: *mut u8) -> f64 {
-    slice(bytes).len() as f64
+    f64::from(Elements::Bytes(bytes).length())
 }
 
 fn range(bytes: *mut u8, start: f64, end: f64) -> (usize, usize) {

@@ -612,9 +612,9 @@ pub(crate) extern "C" fn std_json_property_write(
         && let Some(element) = array_key(name)
     {
         write_array(array, element, value, Some(Message::AddProperty));
-    } else if let Some(elements) = view::TypedElements::of(object)
+    } else if let Some(elements) = view::typed_elements(object)
         && let element @ (ElementKey::Element(_) | ElementKey::Invalid) =
-            element_key(name, elements.len())
+            element_key(name, elements.length())
     {
         // The value converts before the key is checked, so a BigInt throws at any key.
         if let Some(number) = to_number(value)

@@ -133,7 +133,7 @@ pub(super) fn property_integrity(value: Json, name: Name) -> Integrity {
 /// data property, whose value converts as an element write does. False when refused or after
 /// a raise.
 fn define_element(
-    elements: view::TypedElements,
+    elements: crate::bytes::Elements,
     name: &[u8],
     element: ElementKey,
     desc: &Descriptor,
@@ -273,10 +273,10 @@ fn define(object: Json, key: Json, desc: &Descriptor, throw: bool) -> bool {
     {
         return define_array(array, text, element, desc, throw);
     }
-    if let Some(elements) = view::TypedElements::of(object)
+    if let Some(elements) = view::typed_elements(object)
         && let Some(text) = name.bytes()
         && let element @ (ElementKey::Element(_) | ElementKey::Invalid) =
-            element_key(name, elements.len())
+            element_key(name, elements.length())
     {
         return define_element(elements, text, element, desc, throw);
     }
