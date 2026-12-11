@@ -551,6 +551,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                         ParameterUse::Typed => {}
                     }
                 }
+                if let TyKind::Func(identity) = self.types.kind(ty) {
+                    self.capture_at_call(identity, caller, view.is_async);
+                }
                 let ty = if runtime {
                     self.runtime_argument(ty)
                 } else {

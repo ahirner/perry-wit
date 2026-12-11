@@ -274,8 +274,15 @@ function addAll(k, arr) { return arr.map(x => x + k); }
 function isEven(n) { return n === 0 ? true : isOdd(n - 1); }
 function isOdd(n) { return n === 0 ? false : isEven(n - 1); }
 console.log(addAll(1, [1, 2]).join(","), addAll("s", ["a", "b"]).join(","), isEven(4), isOdd(3));
+function fold(n, f) { return n > 0 ? step(n - 1, f) : f(); }
+function step(n, f) { return fold(n, f); }
+function count(start) {
+  const increment = (n: number): number => n > 0 ? increment(n - 1) : ++start;
+  return fold(3, () => increment(2));
+}
+console.log(count(5), count(9));
 "#,
-            "2,3 as,bs true true\n",
+            "2,3 as,bs true true\n6 10\n",
         ),
         (
             "empty_array_cells_and_reassignment",

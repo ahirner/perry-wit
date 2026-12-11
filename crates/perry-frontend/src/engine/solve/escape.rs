@@ -143,6 +143,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    pub(super) fn capture_at_call(
+        &mut self,
+        identity: FuncIdentity,
+        caller: Option<InstanceId>,
+        suspends: bool,
+    ) {
+        let owner = identity.capture_owner;
+        if owner.is_some() && (suspends || owner.instance() != caller) {
+            self.facts.escape(self.index, identity);
+        }
+    }
+
     /// The prototype homes that a value of `kind` directly reaches.
     pub(super) fn direct_homes(&self, kind: TyKind) -> Homes {
         match kind {

@@ -782,6 +782,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.callback_dispatcher(s, callee, &identities, inputs, receiver, invocation)?;
             (FunctionTarget::Dispatcher(helper).call(receiver), result)
         } else if let TyKind::Func(identity) = self.types.kind(callee) {
+            self.capture_at_call(
+                identity,
+                Some(s.inst),
+                self.index.view(identity.template).is_async,
+            );
             if !self.index.in_runtime(identity.template) {
                 for &input in inputs {
                     self.invalidate_conservative_cell(input);

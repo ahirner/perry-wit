@@ -514,7 +514,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
         }
 
         let captures_frame = inst.capture_owner.is_some() || self.types.tuple_slice(inst.args).iter().any(|&arg| {
-            matches!(self.types.kind(arg), TyKind::Func(id) if !self.index.template_captures(id.template).is_empty())
+            matches!(self.types.kind(arg), TyKind::Func(id) if !self.is_env_template(id.template) && !self.index.template_captures(id.template).is_empty())
         });
         let inline = constructed.is_none() && !is_env_fn && captures_frame;
         self.plans.targets.instances[inst_id] = Some(inst.emitted_func_id);
