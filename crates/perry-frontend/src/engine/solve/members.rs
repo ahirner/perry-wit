@@ -994,15 +994,26 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             } else {
                 let (stripped, _) = self.types.strip_nullish(val_ty);
-                if stripped == Ty::DYNAMIC {
-                    is_dynamic = true;
-                    continue;
-                }
                 // Lowering boxes a spread source, and a boxed error is its dynamic view.
                 if self.native_error(stripped) {
                     self.make_dynamic(stripped);
                 }
-                for sp in self.object_props_of(stripped).into_iter().flatten() {
+                let mut resolver =
+                    crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
+                if resolver.dictionary(stripped).is_some() {
+                    is_dynamic = true;
+                    continue;
+                }
+                let Some(fields) = self.object_props_of(stripped) else {
+                    is_dynamic |= self.may_be_object(stripped)
+                        || self
+                            .types
+                            .alternatives(&stripped)
+                            .iter()
+                            .any(|&ty| self.types.widened(ty) == Ty::STRING);
+                    continue;
+                };
+                for sp in fields {
                     if let Some(ex) = props.iter_mut().find(|p| p.name == sp.name) {
                         *ex = sp;
                     } else {
