@@ -226,6 +226,8 @@ impl<'r> WorldTypes<'r> {
     /// Expose additional named WIT types from another world (used by `perry:http-handler`
     /// adapters so user modules keep their SDK record types alongside `wasi:http/types`).
     pub fn merge_types_from(&mut self, resolve: &'r Resolve, world: WorldId) {
+        self.foreign
+            .retain(|name, _| !name.starts_with("perry:wit-types#"));
         for (name, entry) in types::foreign(resolve, Some(world)) {
             if !name.contains('#') {
                 self.foreign.insert(name, entry);

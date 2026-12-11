@@ -23,6 +23,10 @@ pub(super) enum Module {
     Other,
 }
 
+pub(crate) fn is_foreign_source(source: &str) -> bool {
+    matches!(Module::classify(source), Ok(Module::Other))
+}
+
 impl Module {
     pub(super) fn classify(source: &str) -> Result<Self> {
         Ok(match source {

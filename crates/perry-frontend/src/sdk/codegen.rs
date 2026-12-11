@@ -75,7 +75,7 @@ fn type_to_ts(names: &TsNames<'_>, input: Input) -> String {
     )
 }
 
-fn has_bytes(resolve: &Resolve, ty: &Type) -> bool {
+pub(crate) fn has_bytes(resolve: &Resolve, ty: &Type) -> bool {
     let mut live = wit_parser::LiveTypes::default();
     live.add_type(resolve, ty);
     live.iter()

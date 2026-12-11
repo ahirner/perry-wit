@@ -6,7 +6,7 @@ use perry_wit_diagnostics::Result;
 use pliron::context::Context;
 use std::collections::{HashMap, HashSet};
 pub(crate) mod generics;
-mod imports;
+pub(crate) mod imports;
 mod records;
 pub(crate) use imports::Imported;
 pub(crate) use records::ClassShape;
@@ -93,8 +93,7 @@ impl<'h> Declarations<'h> {
                     if matches!(value, Imported::Other) {
                         symbol.import = Some(Imported::Foreign(function));
                     }
-                } else if let Some(entry) = foreign.get(&binding).or_else(|| foreign.get(imported))
-                {
+                } else if let Some(entry) = foreign.get(&binding) {
                     symbol.foreign = Some(entry);
                 }
             }
