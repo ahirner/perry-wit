@@ -57,6 +57,30 @@ export function run(value: number) {
 }
 
 #[test]
+fn annotated_constructor_preserves_mapped_array_elements() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+class View {
+    constructor(readonly data: number[]) {}
+    at(index = 0) { return this.data[index]; }
+}
+class Reader {
+    readonly view: View;
+    constructor(text: string, offset: number) {
+        this.view = new View([text].map(ch => ch.codePointAt(offset) as number));
+    }
+}
+export function run(offset: number) {
+    const exact = new View([42]);
+    const mapped = new Reader("A", offset).view;
+    return exact.at() + (mapped.at() ?? -1);
+}
+"#,
+        &[("run", &[0.0], 107.0), ("run", &[1.0], 41.0)],
+    )
+}
+
+#[test]
 fn iterator_prototypes_preserve_their_receiver_brand() -> anyhow::Result<()> {
     assert_numbers(
         r#"

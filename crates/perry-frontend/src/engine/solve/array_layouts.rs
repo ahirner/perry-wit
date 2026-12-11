@@ -370,6 +370,38 @@ impl Solver<'_, '_> {
         shared
     }
 
+    /// Constructor parameters and fields alias the caller's array. All reads must admit the
+    /// absence states stored through any of those aliases.
+    pub(super) fn share_array_absences(
+        &mut self,
+        reader: InstanceId,
+        slot: LocId,
+        source: Ty,
+    ) -> bool {
+        let array = self.facts[slot];
+        let TyKind::Array(stored) = self.types.kind(array) else {
+            return false;
+        };
+        let incoming = match self.types.kind(source) {
+            TyKind::Array(element) => element,
+            TyKind::Cell { loc, kind } if kind.is_array() => self.read_loc(loc, reader),
+            _ => return false,
+        };
+        self.subscriptions.read(reader, Fact::Storage(slot));
+        if stored != incoming
+            && self.types.strip_nullish(stored).0 == self.types.strip_nullish(incoming).0
+        {
+            let element = self.types.join(stored, incoming);
+            let layout = self.types.array(element);
+            self.constrain_array_element(source, layout);
+            if layout != array {
+                self.facts.set(slot, layout);
+                return true;
+            }
+        }
+        false
+    }
+
     pub(super) fn share_array_layouts(&mut self, actual: Ty, original: Ty) {
         if actual != original {
             for (&left, &right) in self
