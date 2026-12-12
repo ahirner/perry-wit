@@ -218,10 +218,7 @@ impl<'h> ModuleIndex<'h> {
             }
         }
         if !stmts.is_empty() {
-            self.locals.index_elements(stmts, |index, position| {
-                let site = self.expressions.register(index);
-                self.expressions.tuple_positions.set(site, position);
-            });
+            self.locals.index_elements(stmts);
             let region = self.record_region(owner, start);
             self.regions
                 .bodies
@@ -510,6 +507,7 @@ impl<'h> ModuleIndex<'h> {
                 }
                 self.scan_params(scan, params, tid);
                 self.scan_stmts(scan, body, tid);
+                self.views[owner].uses_class_environment |= self.views[tid].uses_class_environment;
                 let lexical_this = *captures_this || (*is_arrow && self.views[tid].uses_this);
                 self.views[tid].captures_this = lexical_this;
                 if lexical_this {

@@ -118,8 +118,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         // An object names the field of a numeric key by the key's string.
         if perry_mir::typed::<RecordType>(ctx, array.get_type(ctx)).is_some()
             && self.shapes.collection(ctx, array.get_type(ctx)).is_none()
-            && let Some(position) =
-                (self.shapes.specialization.instances.expressions()).tuple_position(index)
+            && let Some(position) = hir_compat::tuple_position(index)
         {
             return Member::field(ctx, array, &position.to_string(), None)?
                 .write(self, ctx, Assigned::Expression(value))?

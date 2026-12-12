@@ -370,13 +370,23 @@ impl<'h> ModuleIndex<'h> {
         self.layouts[t].closure_owner
     }
 
-    /// Whether `template` is a function of `runtime.ts` or a closure inside one.
-    pub(crate) fn in_runtime(&self, template: TemplateId) -> bool {
-        let mut outer = template;
-        while let Some(owner) = self.closure_owner(outer) {
-            outer = owner;
+    fn enclosing_function(&self, mut template: TemplateId) -> &TemplateView<'h> {
+        while let Some(owner) = self.closure_owner(template) {
+            template = owner;
         }
-        crate::modules::runtime_member(&self.views[outer].name).is_some()
+        self.view(template)
+    }
+
+    pub(crate) fn in_runtime(&self, template: TemplateId) -> bool {
+        crate::modules::runtime_member(&self.enclosing_function(template).name).is_some()
+    }
+
+    pub(super) fn captured_class(&self, template: TemplateId) -> Option<ClassId> {
+        if !self.view(template).uses_class_environment {
+            return None;
+        }
+        self.enclosing_function(self.closure_owner(template)?)
+            .class_environment()
     }
     pub(super) fn parameter_use(&self, template: TemplateId, param: &Param) -> ParameterUse {
         let view = self.view(template);

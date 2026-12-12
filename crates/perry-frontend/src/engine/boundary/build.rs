@@ -348,6 +348,7 @@ impl<'h> ModuleIndex<'h> {
             if idx.capture_pool[captures].is_empty()
                 && !view.captures_this
                 && view.generator_environment().is_none()
+                && idx.captured_class(tid).is_none()
                 && !matches!(
                     view.kind,
                     TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_)

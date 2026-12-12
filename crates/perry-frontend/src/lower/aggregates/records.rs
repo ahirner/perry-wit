@@ -159,6 +159,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .expected_type(ctx);
             let value = match field {
                 EnvironmentField::Receiver(_) => self.class_this(ctx)?,
+                EnvironmentField::ClassEnvironment(_) => self.frame.class_env()?,
                 EnvironmentField::Unit => self.number(ctx, 0.0),
                 EnvironmentField::GeneratorProperties(kind) => {
                     self.new_generator_properties(ctx, closure.identity.template, kind)

@@ -35,7 +35,7 @@ pub(crate) use locations::{display_name, function_label, has_source_offset, stri
 mod iteration;
 pub(crate) use iteration::selected_operand;
 mod methods;
-pub(crate) use iteration::{Availability, Binding, Locals, RecordExpr};
+pub(crate) use iteration::{Availability, Binding, Locals, RecordExpr, tuple_position};
 mod streams;
 mod timers;
 mod witnesses;
@@ -768,12 +768,3 @@ pub(crate) fn error_class(code: u32) -> Result<perry_mir::ErrorKind> {
 
 mod objects;
 pub(crate) use objects::{literal_option, object_literal_pairs, read_file_text};
-
-pub(crate) fn tuple_position(index: &perry_hir::ir::Expr) -> Option<usize> {
-    use perry_hir::ir::Expr;
-    match index {
-        Expr::Number(n) if *n >= 0.0 && n.fract() == 0.0 => Some(*n as usize),
-        Expr::Integer(n) => usize::try_from(*n).ok(),
-        _ => None,
-    }
-}
