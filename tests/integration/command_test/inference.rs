@@ -118,8 +118,13 @@ const ops: Op[] = [{ apply: (x, f) => f(x) }, { apply: (x, f) => f(x + x) }];
 console.log(ops.map(op => invoke(op, "z")).join(" "));
 console.log(invoke(make(), "x"), invoke(left.op, "x"), invoke(right.op, "x"),
     left.count, right.count, left.label, invoke(await later("c"), "x"));
+
+interface Table { entries: Array<[string, () => number]> }
+const table: Table = { entries: [] }
+table.entries.push(["x", () => 2])
+console.log(table.entries[0][0], table.entries[0][1]())
 "#,
-            "z! zz!\nx! ax! bcx! 1 2 undefined cx!\n",
+            "z! zz!\nx! ax! bcx! 1 2 undefined cx!\nx 2\n",
         ),
         (
             "empty_array_aliases_take_the_writers_element_type",
@@ -158,8 +163,20 @@ function indexed(xs: number[]): Indexed { return { rows: xs.map(n => n + 1) } }
 const table = indexed([1, 2])
 table.rows[0] = 4
 console.log(table["rows"][0], table.rows[1])
+
+interface State { pos: number; tokens: number[] }
+const state = (): State => ({ tokens: [], pos: 0 })
+const add = (s: State) => { s.pos++; s.tokens.push(1) }
+const skip = (s: State) => { s.pos++ }
+const actions: Record<string, (s: State) => void> = { add, skip }
+function dispatch(s: State, key: string) { actions[key](s) }
+const current = state()
+dispatch(current, "add")
+const tokens: (number | undefined)[] = current.tokens
+tokens[0] = undefined
+console.log(current.pos, current.tokens.length, current.tokens[0])
 "#,
-            "undefined 2 3 undefined\n4 3\n",
+            "undefined 2 3 undefined\n4 3\n1 1 undefined\n",
         ),
         (
             "a_diverging_argument_preserves_the_evaluated_prefix",

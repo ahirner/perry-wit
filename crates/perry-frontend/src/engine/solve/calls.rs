@@ -144,10 +144,21 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         s: &mut EvalState<'h>,
         pairs: impl Iterator<Item = (&'b str, &'h Expr)>,
+        expected: Option<Ty>,
     ) -> Result<Ty> {
+        let fields = expected.and_then(|ty| {
+            shapes::generics::Resolver::new(self.ctx, self.decls, self.types).record(ty, 0)
+        });
         let mut props: Vec<crate::engine::types::ObjectProp> = Vec::new();
-        for (name, expr) in pairs {
-            let ty = self.eval_expr(s, expr)?;
+        for (position, (name, expr)) in pairs.enumerate() {
+            let context = fields
+                .and_then(|props| {
+                    self.types
+                        .matching_field(props, position, |id| self.types.name_str(id) == name)
+                })
+                .map(|field| field.ty)
+                .filter(|&ty| self.types.fixes_layout(ty));
+            let ty = self.eval_expected(s, expr, context)?;
             self.invalidate_conservative_cell(ty);
             let ty = self.escaping_type(s.inst, ty);
             // An object the runtime module makes, such as an iterator result, holds values the

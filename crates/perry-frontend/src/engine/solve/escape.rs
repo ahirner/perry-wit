@@ -557,7 +557,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.observe_erased_rejections(inst_id, src_ty, dst_ty);
         // An array written where a dynamic value or an array of them is wanted holds dynamic
         // values, so its functions become function objects.
-        if self.constrain_array_element(src_ty, dst_ty) == Some(Ty::DYNAMIC)
+        if self.constrain_elements(src_ty, dst_ty, true) == Some(Ty::DYNAMIC)
             || dst_ty == Ty::DYNAMIC
         {
             return self.read_dynamic(inst_id, expr, src_ty);

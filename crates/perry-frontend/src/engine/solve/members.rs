@@ -955,9 +955,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         s: &mut EvalState<'h>,
         parts: &'h [perry_hir::ir::ObjectPart],
     ) -> Result<Ty> {
-        if let Some(fields) = hir_compat::literal_properties(parts) {
-            return self.eval_object_fields(s, fields.into_iter());
-        }
         if parts
             .iter()
             .any(|part| part.defines_key() && hir_compat::static_property(part).is_none())

@@ -69,7 +69,7 @@ Array literals are growable by default. Tuple annotations and `as const` supply 
 
 `ChildPairs` matches fields by name, tuple slots and parameters by position, arrays by element and promises by fulfillment. Record indexes and callable results have separate positions. Inference binds variables and subscribes to projected cells. Storage propagation uses the same pairs with `TypeContext::try_map_children` to rebuild annotations while preserving field flags and promise rejection types.
 
-A free parameter binds the original argument with its nested origins. Matching generic declarations pair their arguments directly. Other aliases expand under their own bindings with a bounded budget. Caller variables remain symbolic until substitution. Array method constraints give fresh literals context before the solver records conversions.
+A free parameter binds the original argument with its nested origins. Matching generic declarations pair their arguments directly. Other aliases expand under their own bindings with a bounded budget. Caller variables remain symbolic until substitution. Record fields and array method parameters give fresh literals context before conversion. A concrete element type fixes the layout of an empty literal. A callable signature leaves the layout to the functions stored there.
 
 ### Classes
 

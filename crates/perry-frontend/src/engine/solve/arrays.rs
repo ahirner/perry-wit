@@ -66,20 +66,19 @@ impl<'h> Solver<'h, '_> {
                 return Ok(Ty::BOTTOM);
             }
             self.mark_escaping_env(ty);
-            let ty = if self.types.has_func(slot) && self.types.has_func(ty) {
-                let joined = self.types.join(slot, ty);
-                self.record_coercion(s.inst, item, ty, joined);
-                joined
+            let stored = if self.types.has_func(slot) && self.types.has_func(ty) {
+                self.types.join(slot, ty)
             } else {
                 ty
             };
+            self.record_coercion(s.inst, item, ty, stored);
             if self
                 .types
-                .is_zero_sized_func(ty, &self.index.capture_free_templates)
+                .is_zero_sized_func(stored, &self.index.capture_free_templates)
             {
                 self.record_conversion(s.inst, item, ValueCoercion::Zero);
             }
-            elem_tys.push(ty);
+            elem_tys.push(stored);
         }
         Ok(self.types.tuple(&elem_tys))
     }
@@ -100,6 +99,9 @@ impl<'h> Solver<'h, '_> {
                 site.resolution = Some(SiteResolution::TypedArray(cell));
                 let array = self.types.tracked_array_ty(item, loc);
                 (Some(self.array_context(s.inst, array, item)), Some(array))
+            }
+            Some(TyKind::Array(item)) if elements.is_empty() && self.types.fixes_layout(item) => {
+                return Ok(self.types.array(item));
             }
             _ if elements.is_empty() => return self.alloc_expr_cell(s.inst, expr, CellKind::Array),
             Some(TyKind::Array(item)) => (Some(item), None),

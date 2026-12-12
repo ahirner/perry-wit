@@ -744,8 +744,17 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::StructuredClone { value, .. } => self.eval_expr(s, value),
             Expr::Array(elements, _) => self.array_literal(s, expr, elements, expected),
             Expr::ArraySpread(items) => self.eval_array_spread(s, expr, items),
-            Expr::Object(fields) => {
-                self.eval_object_fields(s, fields.iter().map(|(n, v)| (n.as_str(), v)))
+            Expr::Object(_) | Expr::ObjectSpread { .. } | Expr::New { .. }
+                if let Some(pairs) = hir_compat::object_literal_pairs(
+                    expr,
+                    self.index.expressions.literal(expr),
+                ) =>
+            {
+                let ty = self.eval_object_fields(s, pairs, expected)?;
+                if matches!(expr, Expr::ObjectSpread { .. }) {
+                    self.record_site(s.inst, expr, SiteResolution::ObjectSpread(ty));
+                }
+                Ok(ty)
             }
             Expr::ObjectSpread { parts } => {
                 let ty = self.eval_object_spread(s, parts)?;

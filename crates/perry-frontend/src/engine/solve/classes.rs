@@ -69,12 +69,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         type_args: &'h [HirType],
         byte_offset: u32,
     ) -> Result<Ty> {
-        if let Some(fields) = self.index.expressions.literal(expr) {
-            return self.eval_object_fields(
-                s,
-                fields.iter().zip(args).map(|(f, a)| (f.name.as_str(), a)),
-            );
-        }
         let class = self
             .index
             .expressions
