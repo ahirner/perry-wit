@@ -153,6 +153,20 @@ impl TypeContext for TypeTable {
 }
 
 impl TypeTable {
+    pub(in crate::engine) fn paired_tuples(
+        &self,
+        left: TyKind,
+        right: TyKind,
+    ) -> Option<ChildPairs> {
+        let (TyKind::Tuple(a), TyKind::Tuple(b)) = (left, right) else {
+            return None;
+        };
+        if self.ty_slice(a).len() != self.ty_slice(b).len() {
+            return None;
+        }
+        ChildPairs::new(left, right)
+    }
+
     /// The storage that the explicit annotation `ty` of a local binding names. The solver infers
     /// a bare `any` and the element of a bare `any[]` from what the binding stores; an `any`
     /// anywhere else outside a function type holds any value, as `unknown` does.

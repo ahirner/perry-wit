@@ -43,13 +43,9 @@ impl ArrayLayouts {
 
 impl TypeTable {
     pub(super) fn storage_pairs(&self, left: TyKind, right: TyKind) -> Option<ChildPairs> {
-        match (left, right) {
-            (TyKind::Tuple(a), TyKind::Tuple(b))
-                if self.ty_slice(a).len() != self.ty_slice(b).len() =>
-            {
-                None
-            }
-            (TyKind::Signature { .. }, _) => None,
+        match left {
+            TyKind::Tuple(_) => self.paired_tuples(left, right),
+            TyKind::Signature { .. } => None,
             _ => ChildPairs::new(left, right),
         }
     }

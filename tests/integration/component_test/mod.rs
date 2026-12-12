@@ -1431,7 +1431,10 @@ fn temporal_now_uses_the_offset_at_the_sampled_instant() -> Result<()> {
 #[test]
 fn writes_through_mixed_array_arguments_reach_the_original_allocation() -> Result<()> {
     let mut guest = Instance::compile(
-        "package test:alias; world boundary { export direct: func() -> f64; export via-ctor: func() -> f64; }",
+        "package test:alias; world boundary {
+            export direct: func() -> f64; export via-ctor: func() -> f64;
+            export choose: func(first: bool) -> f64;
+        }",
         r#"
         function set(items) { items[0] = 4; }
         class Box { items; constructor(items) { this.items = items; } }
@@ -1443,12 +1446,26 @@ fn writes_through_mixed_array_arguments_reach_the_original_allocation() -> Resul
         export function viaCtor() {
             const xs: [number, string] = [1, 'x'];
             const alias: [number, string] = xs;
+            const ys: [number, string] = [2, 'y'];
             const box = new Box(alias);
+            const other = new Box(ys);
             new Box([]);
             box.items[0] = 4;
-            return xs[0];
+            other.items.push(5);
+            return ys.length === 3 && xs.length === 2 ? xs[0] : 0;
+        }
+        function grow(first: boolean, items: (string | number)[]) {
+            const xs: [number, string] = [1, 'x'];
+            const selected = first ? xs : items;
+            selected.push(3);
+            return xs.length * 10 + items.length;
+        }
+        export function choose(first: boolean) {
+            return grow(first, [2]);
         }"#,
     )?;
     guest.check("direct", (), &4.0f64)?;
-    guest.check("via-ctor", (), &4.0f64)
+    guest.check("via-ctor", (), &4.0f64)?;
+    guest.check("choose", (true,), &31.0f64)?;
+    guest.check("choose", (false,), &22.0f64)
 }

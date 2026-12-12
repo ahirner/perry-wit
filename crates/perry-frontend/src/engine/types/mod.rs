@@ -246,6 +246,10 @@ impl TypeTable {
         }
     }
 
+    pub(super) fn list_origin(&self, ty: Ty) -> Option<LocId> {
+        self.array_storage_loc(ty).or_else(|| self.tuple_origin(ty))
+    }
+
     pub(super) fn array_location(&self, ty: Ty) -> Option<LocId> {
         match self.kind(ty) {
             TyKind::Cell {
@@ -541,17 +545,17 @@ impl TypeTable {
                 };
             }
             self.object(&props, None)
-        } else if let (TyKind::Tuple(left), TyKind::Tuple(right)) = (self.kind(a), self.kind(b))
-            && self.ty_slice(left).len() == self.ty_slice(right).len()
-        {
-            let len = self.ty_slice(left).len();
-            let mut joined = Vec::with_capacity(len);
-            for index in 0..len {
-                let l = self.ty_slice(left)[index];
-                let r = self.ty_slice(right)[index];
-                joined.push(self.join(l, r));
+        } else if let Some(mut pairs) = self.paired_tuples(self.kind(a), self.kind(b)) {
+            let origin = match (self.tuple_origin(a), self.tuple_origin(b)) {
+                (Some(l), Some(r)) if l != r => return self.union(&[a, b]),
+                (l, r) => l.or(r),
+            };
+            let mut items = Vec::with_capacity(self.tuple_slice(a).len());
+            while let Some((l, r)) = pairs.next_match(self) {
+                items.push(self.join(l, r));
             }
-            self.tuple(&joined)
+            let tuple = self.tuple(&items);
+            origin.map_or(tuple, |loc| self.array_at(tuple, loc))
         } else if let (Some(left), Some(right)) = (self.listed(a), self.listed(b))
             && self.meta[a].origin.is_none()
             && self.meta[b].origin.is_none()
@@ -638,7 +642,8 @@ impl TypeTable {
                 return l != r && self.same_shape(l, r, false);
             }
             (TyKind::Tuple(l), TyKind::Tuple(r)) => {
-                return self.ty_slice(l).len() == self.ty_slice(r).len();
+                return self.ty_slice(l).len() == self.ty_slice(r).len()
+                    && (widen_fields || self.tuple_origin(a) == self.tuple_origin(b));
             }
             _ if widen_fields
                 && self.array_storage_loc(a).is_some()
