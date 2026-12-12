@@ -12,14 +12,14 @@ impl TemplateView<'_> {
         }
     }
 
-    /// The source parameters before a rest parameter, without the hidden argument count.
+    pub(super) fn source_params(&self) -> impl Iterator<Item = &perry_hir::ir::Param> {
+        self.params.iter().filter(|p| Some(p.id) != self.argc)
+    }
+
     pub(super) fn fixed_params(&self) -> usize {
-        let declared = self.params.len() - usize::from(self.argc.is_some());
-        self.params
-            .iter()
-            .take(declared)
-            .position(|param| param.is_rest)
-            .unwrap_or(declared)
+        self.source_params()
+            .take_while(|param| !param.is_rest)
+            .count()
     }
 }
 

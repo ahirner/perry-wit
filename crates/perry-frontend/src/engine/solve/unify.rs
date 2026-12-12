@@ -1,6 +1,7 @@
 //! Match declaration patterns against arguments. Only a container pattern projects storage.
 //! A free parameter binds the argument itself, including any nested origins.
 use super::*;
+use crate::engine::types::ChildPairs;
 use std::collections::VecDeque;
 
 impl Solver<'_, '_> {
@@ -126,18 +127,10 @@ impl Solver<'_, '_> {
                     }
                 }
 
-                (TyKind::Generic { base: left, .. }, TyKind::Generic { base: right, .. })
-                    if left != right => {}
-                (TyKind::Array(_), TyKind::Array(_))
-                | (TyKind::Signature { .. }, TyKind::Signature { .. })
-                | (TyKind::Promise(..), TyKind::Promise(..))
-                | (TyKind::Tuple(_), TyKind::Tuple(_))
-                | (TyKind::Generic { .. }, TyKind::Generic { .. }) => {
-                    pending.extend(self.types.children(pair.0).zip(self.types.children(pair.1)));
-                }
                 (TyKind::Signature { params, result, .. }, TyKind::Func(identity)) => {
                     let view = self.index.view(identity.template);
-                    for (input, param) in self.types.object_slice(params).iter().zip(view.params) {
+                    let inputs = self.types.object_slice(params);
+                    for (input, param) in inputs.iter().zip(view.source_params()) {
                         let ty = self.index.locals.rows[self.index.param_local(param)?].declared;
                         pending.push_back((input.ty, ty));
                     }
@@ -145,45 +138,26 @@ impl Solver<'_, '_> {
                         pending.push_back((result, view.result));
                     }
                 }
-                (TyKind::Generic { .. }, _) => {
-                    // Keep the callee's free parameters symbolic while expanding the
-                    // declaration under its own bindings.
-                    let symbolic =
-                        self.types
-                            .rewrite(pattern, &mut |types, ty| match types.kind(ty) {
-                                TyKind::TypeVar(name) => {
-                                    Some(types.named(self.ctx, name.get(self.ctx)))
-                                }
-                                _ => None,
-                            });
-                    if let Some(shape) =
-                        shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-                            .structure(symbolic)
-                        && shape != symbolic
-                    {
-                        pending.push_back((shape, actual));
-                    }
-                }
-                (
-                    TyKind::Object { props, index },
-                    TyKind::Object {
-                        props: fields,
-                        index: actual_index,
-                    },
-                ) => {
-                    for (i, prop) in self.types.object_slice(props).iter().enumerate() {
-                        if let Some(field) = self
-                            .types
-                            .matching_field(fields, i, |name| name == prop.name)
+                (left, right) => {
+                    if let Some(mut pairs) = ChildPairs::new(left, right) {
+                        pending.extend(std::iter::from_fn(|| pairs.next_match(self.types)));
+                    } else if left.nominal().is_some() {
+                        if let Some(expanded) =
+                            shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                                .pattern(pattern)
+                                .filter(|&expanded| expanded != pattern)
                         {
-                            pending.push_back((prop.ty, field.ty));
+                            pending.push_back((expanded, actual));
                         }
-                    }
-                    if let (Some(pt), Some(at)) = (index, actual_index) {
-                        pending.push_back((pt, at));
+                    } else if right.nominal().is_some()
+                        && let Some(expanded) =
+                            shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                                .structure(actual)
+                                .filter(|&expanded| expanded != actual)
+                    {
+                        pending.push_back((pattern, expanded));
                     }
                 }
-                _ => {}
             }
         }
         Ok(())

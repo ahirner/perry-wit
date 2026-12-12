@@ -1,4 +1,100 @@
-use super::{Ty, TyKind, TypeListId, TypeTable};
+use super::{PropertiesId, Ty, TyKind, TypeListId, TypeTable};
+
+/// Holds pool handles so a consumer can intern types between successive pairs.
+pub(in crate::engine) struct ChildPairs {
+    positions: Positions,
+    next: usize,
+    tail: Option<(Option<Ty>, Option<Ty>)>,
+}
+
+enum Positions {
+    Single,
+    Fields(PropertiesId, PropertiesId),
+    Parameters(PropertiesId, PropertiesId),
+    Items(TypeListId, TypeListId),
+}
+
+impl ChildPairs {
+    pub(in crate::engine) fn new(left: TyKind, right: TyKind) -> Option<Self> {
+        use Positions::*;
+        let (positions, tail) = match (left, right) {
+            (TyKind::Array(a), TyKind::Array(b))
+            | (TyKind::Promise(a, _), TyKind::Promise(b, _)) => {
+                (Positions::Single, Some((Some(a), Some(b))))
+            }
+            (TyKind::Object { props: a, index: i }, TyKind::Object { props: b, index: j }) => {
+                (Fields(a, b), (i.is_some() || j.is_some()).then_some((i, j)))
+            }
+            (TyKind::Tuple(a), TyKind::Tuple(b)) => (Items(a, b), None),
+            (
+                TyKind::Generic { base, args: a },
+                TyKind::Generic {
+                    base: other,
+                    args: b,
+                },
+            ) if base == other => (Items(a, b), None),
+            (
+                TyKind::Signature {
+                    params: a,
+                    result: x,
+                    ..
+                },
+                TyKind::Signature {
+                    params: b,
+                    result: y,
+                    ..
+                },
+            ) => (Parameters(a, b), Some((Some(x), Some(y)))),
+            _ => return None,
+        };
+        Some(Self {
+            positions,
+            next: 0,
+            tail,
+        })
+    }
+
+    pub(in crate::engine) fn next_match(&mut self, types: &TypeTable) -> Option<(Ty, Ty)> {
+        while let Some((left, right)) = self.next(types) {
+            if let Some(pair) = left.zip(right) {
+                return Some(pair);
+            }
+        }
+        None
+    }
+
+    /// Missing positions stay visible. A callable result or record index is always separate.
+    pub(in crate::engine) fn next(
+        &mut self,
+        types: &TypeTable,
+    ) -> Option<(Option<Ty>, Option<Ty>)> {
+        let i = self.next;
+        self.next += 1;
+        let pair = match self.positions {
+            Positions::Single => return self.tail.take(),
+            Positions::Fields(a, b) => {
+                let Some(field) = types.object_slice(a).get(i) else {
+                    return self.tail.take();
+                };
+                let other = types.matching_field(b, i, |name| name == field.name);
+                (Some(field.ty), other.map(|p| p.ty))
+            }
+            Positions::Parameters(a, b) => {
+                let param = |id| types.object_slice(id).get(i).map(|p| p.ty);
+                (param(a), param(b))
+            }
+            Positions::Items(a, b) => {
+                let item = |id| types.ty_slice(id).get(i).copied();
+                (item(a), item(b))
+            }
+        };
+        if pair == (None, None) {
+            self.tail.take()
+        } else {
+            Some(pair)
+        }
+    }
+}
 
 pub(in crate::engine) trait TypeContext {
     fn types(&mut self) -> &mut TypeTable;
@@ -79,4 +175,28 @@ impl TypeTable {
         });
         ty
     }
+}
+
+#[test]
+fn unmatched_parameters_never_consume_a_result() {
+    let mut types = TypeTable::new();
+    let mut signature = |params: &[Ty], result| {
+        let params = params
+            .iter()
+            .map(|&ty| types.property("x", ty, false))
+            .collect::<Vec<_>>();
+        TyKind::Signature {
+            params: types.intern_properties(&params),
+            result,
+            is_async: false,
+            is_generator: false,
+        }
+    };
+    let long = signature(&[Ty::NUMBER, Ty::BOOLEAN], Ty::STRING);
+    let short = signature(&[Ty::INT32], Ty::VOID);
+    let mut pairs = ChildPairs::new(long, short).expect("two signatures");
+    assert_eq!(pairs.next_match(&types), Some((Ty::NUMBER, Ty::INT32)));
+    assert_eq!(pairs.next(&types), Some((Some(Ty::BOOLEAN), None)));
+    assert_eq!(pairs.next_match(&types), Some((Ty::STRING, Ty::VOID)));
+    assert_eq!(pairs.next(&types), None);
 }

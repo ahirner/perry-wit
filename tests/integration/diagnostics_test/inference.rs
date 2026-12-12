@@ -85,7 +85,11 @@ fn named_generic_functions_specialize_through_aliases_and_builtin_callbacks() ->
         assert_eq!(program.call("run", &[]).0[0].unwrap_f64(), 6.0);
     }
     let structural = r#"
+        type Q = number;
+        type Id<X> = X;
+        function keep<Q>(x: Id<Q>): Q { return x; }
         interface Page<Q> { items: Q[] }
+        type Source<P> = { next: number, page: { items: P[] } };
         type Cursor<Q> = { page: Page<Q>, next: number };
         function at<Q>(cursor: Cursor<Q>): Q { return cursor.page.items[cursor.next]; }
         function first<T>(items: T[]): T { return at({ page: { items }, next: 0 }); }
@@ -94,6 +98,8 @@ fn named_generic_functions_specialize_through_aliases_and_builtin_callbacks() ->
         }
         function label(n: number) { return 'n' + n; }
         export function run(): number {
+            const cursor: Source<string> = { next: 1, page: { items: ['a','b'] } };
+            if (keep(at(cursor)) !== 'b') return -1;
             if (first<string>(['a','b']) !== 'a') return 0;
             if (apply<number>([1,2], label) !== 'n1,n2') return 1;
             return apply([3,4], label) === 'n3,n4' ? 2 : 3;

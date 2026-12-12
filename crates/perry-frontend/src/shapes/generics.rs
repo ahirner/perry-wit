@@ -29,35 +29,47 @@ pub(crate) enum Declaration<'a> {
     Class(crate::shapes::ClassShape<'a>),
 }
 
-fn validate(types: &TypeTable, ctx: &Context, ty: Ty, remaining: &mut usize) -> Result<Ty> {
-    ensure_unsupported!(*remaining > 1, "generic type arguments expand indefinitely");
-    *remaining -= 1;
-    let kind = types.kind(ty);
-    if let TyKind::TypeVar(name) = kind {
-        return Err(diag!(
-            codes::TYPE_MISMATCH,
-            "unresolved type argument {}",
-            name.get(ctx)
-        ));
-    }
-    if !matches!(kind, TyKind::Variant(_)) {
-        for child in types.children(kind) {
-            validate(types, ctx, child, remaining)?;
-        }
-    }
-    Ok(ty)
+struct Expansion {
+    remaining: usize,
+    symbolic: bool,
 }
 
-pub(crate) fn substitute(
-    ctx: &Context,
-    types: &mut TypeTable,
-    source: &HirType,
-    bindings: &[(TypeName, Ty)],
-    remaining: &mut usize,
-) -> Result<Ty> {
-    let declared = types.intern_hir(ctx, source, true);
-    let bound = types.substitute(declared, bindings);
-    validate(types, ctx, bound, remaining)
+impl Expansion {
+    fn validate(&mut self, types: &TypeTable, ctx: &Context, ty: Ty) -> Result<Ty> {
+        ensure_unsupported!(
+            self.remaining > 1,
+            "generic type arguments expand indefinitely"
+        );
+        self.remaining -= 1;
+        let kind = types.kind(ty);
+        if !self.symbolic
+            && let TyKind::TypeVar(name) = kind
+        {
+            return Err(diag!(
+                codes::TYPE_MISMATCH,
+                "unresolved type argument {}",
+                name.get(ctx)
+            ));
+        }
+        if !matches!(kind, TyKind::Variant(_)) {
+            for child in types.children(kind) {
+                self.validate(types, ctx, child)?;
+            }
+        }
+        Ok(ty)
+    }
+
+    fn substitute(
+        &mut self,
+        ctx: &Context,
+        types: &mut TypeTable,
+        source: &HirType,
+        bindings: &[(TypeName, Ty)],
+    ) -> Result<Ty> {
+        let declared = types.intern_hir(ctx, source, true);
+        let bound = types.substitute(declared, bindings);
+        self.validate(types, ctx, bound)
+    }
 }
 
 impl<'a> Symbol<'a> {
@@ -84,6 +96,7 @@ impl<'a> Declaration<'a> {
         base: &str,
         types: &mut TypeTable,
         arguments: TypeListId,
+        symbolic: bool,
     ) -> Result<Vec<(TypeName, Ty)>> {
         let parameters = self.parameters();
         ensure_diag!(
@@ -92,11 +105,14 @@ impl<'a> Declaration<'a> {
             "too many type arguments for {base}"
         );
         let mut bindings = Vec::with_capacity(parameters.len());
-        let mut remaining = ARGUMENT_LIMIT;
+        let mut expansion = Expansion {
+            remaining: ARGUMENT_LIMIT,
+            symbolic,
+        };
         for (index, parameter) in parameters.iter().enumerate() {
             let argument = match types.ty_slice(arguments).get(index) {
-                Some(&argument) => validate(types, ctx, argument, &mut remaining)?,
-                None => substitute(
+                Some(&argument) => expansion.validate(types, ctx, argument)?,
+                None => expansion.substitute(
                     ctx,
                     types,
                     parameter
@@ -111,7 +127,6 @@ impl<'a> Declaration<'a> {
                             )
                         })?,
                     &bindings,
-                    &mut remaining,
                 )?,
             };
             bindings.push((TypeName::new(ctx, parameter.name.clone()), argument));

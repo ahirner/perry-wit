@@ -29,6 +29,7 @@ pub(crate) struct Resolver<'a, 'h> {
     decls: &'a Declarations<'h>,
     pub(crate) types: &'a mut TypeTable,
     reads_class_fields: bool,
+    symbolic: bool,
     native_base: Option<perry_mir::ValueKind>,
 }
 
@@ -43,6 +44,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
             decls,
             types,
             reads_class_fields: false,
+            symbolic: false,
             native_base: None,
         }
     }
@@ -55,14 +57,21 @@ impl<'a, 'h> Resolver<'a, 'h> {
     ) -> Result<Application> {
         let (base, args) = written;
         // Inherited fields are resolved recursively. A cached parent must respect the caller's depth budget.
-        let cacheable = depth == 0
-            || !matches!(declaration, Declaration::Interface(i) if !i.extends.is_empty());
+        let cacheable = !self.symbolic
+            && (depth == 0
+                || !matches!(declaration, Declaration::Interface(i) if !i.extends.is_empty()));
         if cacheable && let Some(&app) = self.types.applications.get(&written) {
             self.reads_class_fields |= app.reads_class_fields;
             self.native_base = self.native_base.or(app.native_base);
             return Ok(app);
         }
-        let bindings = declaration.bind(self.ctx, base.get(self.ctx), self.types, args)?;
+        let bindings = declaration.bind(
+            self.ctx,
+            base.get(self.ctx),
+            self.types,
+            args,
+            self.symbolic,
+        )?;
         let key = if bindings.len() == self.types.ty_slice(args).len() {
             written
         } else {
@@ -76,6 +85,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
             app
         } else {
             let mut nested = Resolver::new(self.ctx, self.decls, self.types);
+            nested.symbolic = self.symbolic;
             let ty = nested.expand(declaration, &bindings, depth + 1)?;
             let reads_class_fields =
                 matches!(declaration, Declaration::Class(_)) || nested.reads_class_fields;
@@ -103,25 +113,24 @@ impl<'a, 'h> Resolver<'a, 'h> {
         bindings: &[(TypeName, Ty)],
         depth: usize,
     ) -> Result<Ty> {
-        let mut remaining = ARGUMENT_LIMIT;
+        let mut expansion = Expansion {
+            remaining: ARGUMENT_LIMIT,
+            symbolic: self.symbolic,
+        };
         let interface = match declaration {
             Declaration::Alias(alias) => {
-                return substitute(self.ctx, self.types, &alias.ty, bindings, &mut remaining);
+                return expansion.substitute(self.ctx, self.types, &alias.ty, bindings);
             }
             Declaration::Class(class) => {
-                let mut remaining = usize::MAX;
+                expansion.remaining = usize::MAX;
                 let fields = class
                     .fields()
                     .map(|(field, solved)| {
                         let ty = match solved {
                             Some(ty) => ty,
-                            None => substitute(
-                                self.ctx,
-                                self.types,
-                                &field.ty,
-                                bindings,
-                                &mut remaining,
-                            )?,
+                            None => {
+                                expansion.substitute(self.ctx, self.types, &field.ty, bindings)?
+                            }
                         };
                         Ok(self.types.property(&field.name, ty, false))
                     })
@@ -147,7 +156,8 @@ impl<'a, 'h> Resolver<'a, 'h> {
             )
         };
         for parent in &interface.extends {
-            let parent = substitute(self.ctx, self.types, parent, bindings, &mut remaining)
+            let parent = expansion
+                .substitute(self.ctx, self.types, parent, bindings)
                 .map_err(|_| unresolved())?;
             if let TyKind::Named(name) = self.types.kind(parent)
                 && self.decls.unshadowed(name)
@@ -191,7 +201,8 @@ impl<'a, 'h> Resolver<'a, 'h> {
             }
         }
         for field in &interface.properties {
-            let ty = substitute(self.ctx, self.types, &field.ty, bindings, &mut remaining)
+            let ty = expansion
+                .substitute(self.ctx, self.types, &field.ty, bindings)
                 .map_err(|_| unresolved())?;
             merge(self.types.property(&field.name, ty, field.optional));
         }
@@ -255,6 +266,12 @@ impl<'a, 'h> Resolver<'a, 'h> {
                 .or_else(|| (query == Query::Union).then_some((ty, depth)));
         }
         Some((ty, depth))
+    }
+
+    /// Free variables belong to the caller. Their expansions cannot enter the concrete cache.
+    pub(crate) fn pattern(mut self, ty: Ty) -> Option<Ty> {
+        self.symbolic = true;
+        self.structure(ty)
     }
 
     pub(crate) fn structure(&mut self, ty: Ty) -> Option<Ty> {

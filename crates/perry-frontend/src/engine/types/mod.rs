@@ -3,7 +3,7 @@ mod functions;
 mod idx;
 mod literals;
 mod rewrite;
-pub(super) use rewrite::TypeContext;
+pub(super) use rewrite::{ChildPairs, TypeContext};
 mod wit;
 use super::BitSet;
 pub(crate) use crate::source::ClassId;
