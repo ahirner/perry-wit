@@ -26,6 +26,7 @@ runtime_functions! {
     /// `toPrimitive(value, hint)`, ToPrimitive with hint `"default"`, `"number"` or `"string"`.
     ToPrimitive = "toPrimitive",
     AssimilateThenable = "assimilateThenable",
+    AsyncGenerator = "asyncGenerator",
     /// `join(array, separator)`, Array.prototype.join.
     Join = "join",
     /// `defineProperty(target, key, attributes)`.
@@ -127,6 +128,11 @@ impl<'h> Solver<'h, '_> {
             .filter(|&(owner, _)| owner == caller)
             .map(|(_, site)| site);
         let target = self.runtime_instance(function, Some(caller), operands, hooks)?;
+        if function == Runtime::AsyncGenerator {
+            // AsyncGenerator.prototype methods call the returned closure through the receiver.
+            let result = self.read_loc(self.instances[target].return_loc, caller);
+            self.make_dynamic(result);
+        }
         let reason = self.callee_throws(caller, target);
         self.raise_type(reason);
         self.generated_calls[caller].insert((site, function), GeneratedCall { target, hooks });
@@ -141,7 +147,7 @@ impl<'h> Solver<'h, '_> {
         Ok(())
     }
 
-    fn runtime_instance(
+    pub(super) fn runtime_instance(
         &mut self,
         function: Runtime,
         caller: Option<InstanceId>,
@@ -230,8 +236,10 @@ impl<'h> Solver<'h, '_> {
             return Ok(element);
         }
         let overridden = self.iterator_overridden(caller, source);
-        let generator =
-            builtins::generator_element(self.ctx, self.decls, self.types, source).is_some();
+        let generator = matches!(
+            builtins::generator(self.ctx, self.decls, self.types, source),
+            Some((builtins::GeneratorKind::Sync, _))
+        );
         if overridden
             || generator
             || matches!(source, Ty::DYNAMIC | Ty::OPEN)

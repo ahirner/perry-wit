@@ -95,7 +95,7 @@ pub(crate) enum EnvironmentField {
     Settler(types::Ty),
     /// The own properties of a generator function expression's evaluation, which its function
     /// object and its generator objects share.
-    GeneratorProperties,
+    GeneratorProperties(builtins::GeneratorKind),
     Unit,
 }
 
@@ -107,7 +107,7 @@ impl EnvironmentField {
             }
             Self::Receiver(ty) => Storage::Value(ty),
             Self::Settler(ty) => Storage::Promise(ty),
-            Self::GeneratorProperties => Storage::Value(types::Ty::DYNAMIC),
+            Self::GeneratorProperties(_) => Storage::Value(types::Ty::DYNAMIC),
             Self::Unit => Storage::Value(types::Ty::NUMBER),
         }
     }
@@ -240,6 +240,7 @@ impl<'s> Specialization<'s> {
             || !self.present_builtins.is_empty()
             || self.flags.uses_global_this
             || self.flags.error_views
+            || self.flags.reads_prototype
             || self.flags.reads_to_string_tag
             || self
                 .instances

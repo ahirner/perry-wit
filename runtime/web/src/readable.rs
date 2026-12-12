@@ -7,6 +7,7 @@
 //! completion (such as a fetched body whose trailers determine whether it arrived intact or
 //! truncated) holds its final read until [complete] reports the outcome.
 use crate::*;
+use perry_rt_sys::ReadResult;
 
 mod byob;
 
@@ -86,13 +87,6 @@ pub(crate) struct Reader {
     /// Collects the whole body for `bytes()`/`text()`.
     drain: *mut Drain,
     next: *mut Reader,
-}
-
-/// `{ done, value }`.
-#[repr(C)]
-struct ReadResult {
-    done: u32,
-    value: *mut u8,
 }
 
 /// A body read to its end: the promise of `bytes()`, `text()` or `json()`.
@@ -316,15 +310,6 @@ pub(crate) extern "C" fn web_readable_cancel(stream: *mut u8) -> *mut u8 {
 
 /// Settle the caller's read with `{ done, value }`, reusing the reader's objects for leased reads.
 fn settle_read(r: &mut Reader, promise: *mut u8, leased: bool, data: *mut u8, count: u32) {
-    let result = if leased && !r.result.is_null() {
-        r.result
-    } else {
-        let result = perry_rt_sys::object!(ReadResult; value);
-        if leased {
-            r.result = result;
-        }
-        result
-    };
     let value = if count == 0 {
         core::ptr::null_mut()
     } else if leased && !r.view.is_null() {
@@ -344,9 +329,24 @@ fn settle_read(r: &mut Reader, promise: *mut u8, leased: bool, data: *mut u8, co
         }
         value
     };
+    resolve_read(promise, count == 0, value, leased.then_some(&mut r.result));
+}
+
+fn resolve_read(promise: *mut u8, done: bool, value: *mut u8, lease: Option<&mut *mut ReadResult>) {
+    let result = match lease {
+        Some(slot) if !slot.is_null() => *slot,
+        _ => {
+            let result = perry_rt_sys::object!(ReadResult; value, boxed);
+            if let Some(slot) = lease {
+                *slot = result;
+            }
+            result
+        }
+    };
     unsafe {
         result.write(ReadResult {
-            done: u32::from(count == 0),
+            done: u32::from(done),
+            boxed: core::ptr::null_mut(),
             value,
         })
     };

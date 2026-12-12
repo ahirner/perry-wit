@@ -209,6 +209,7 @@ pub(crate) struct PromiseReaction {
     pub(crate) inner_ty: Ty,
     pub(crate) on_fulfilled: Option<(CallTarget, Ty)>,
     pub(crate) on_rejected: Option<(CallTarget, Ty)>,
+    pub(crate) assimilate: Option<InstanceId>,
     pub(crate) ret_ty: Ty,
 }
 

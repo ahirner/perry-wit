@@ -127,7 +127,7 @@ value_types! {
         /// A `ReadableStreamDefaultReader`.
         Reader "ReadableStreamDefaultReader" => ReaderType("perry.reader", ["ReadableStreamDefaultReader"]);
         /// A reader's `{ done, value }`.
-        ReadResult "ReadableStreamReadResult" => ReadResultType("perry.read_result", ["ReadableStreamReadResult"]);
+        ReadResult "ReadableStreamReadResult" => ReadResultType("perry.read_result", ["ReadableStreamReadResult"]) => JSON_READ_RESULT;
         /// A `Temporal.Instant`: 16 opaque bytes, little-endian `i128` epoch nanoseconds
         /// (the `perry-time` codec).
         Instant "Temporal.Instant" => InstantType("perry.instant", ["Temporal.Instant"]);
@@ -136,9 +136,8 @@ value_types! {
         /// A `Temporal.PlainDateTime`: 16 opaque bytes, an `i32` epoch day and the `u64`
         /// nanosecond of that day.
         PlainDateTime "Temporal.PlainDateTime" => PlainDateTimeType("perry.plain_date_time", ["Temporal.PlainDateTime"]);
-        /// An `AbortController` and its `AbortSignal` (one object): aborting rejects the timers that
-        /// watch it.
-        Abort "AbortController" => AbortType("perry.abort", ["AbortController","AbortSignal"]);
+        AbortController "AbortController" => AbortControllerType("perry.abort_controller", ["AbortController"]);
+        AbortSignal "AbortSignal" => AbortSignalType("perry.abort_signal", ["AbortSignal"]);
         /// A caught exception (`catch (e)`): an `Error` object or a boxed thrown value.
         Exception "Error" => ExceptionType("perry.exception", ["Error","TypeError","RangeError","ReferenceError","SyntaxError"]) => EXCEPTION;
         /// A `TextEncoder`: stateless, so every instance is the same static UTF-8 encoder.

@@ -58,7 +58,7 @@ macro_rules! intrinsic_catalog {
                 JsonIsUndefined = "json_is_undefined" (Json) -> (Bool), Pure, None;
                 JsonNull = "json_null" () -> (Json), Pure, Atomic;
                 JsonUndefined = "json_undefined" () -> (Json), Pure, None;
-                AbortAbort = "abort_abort" (Abort) -> (), Throws, Conservative;
+                AbortAbort = "abort_abort" (AbortSignal) -> (), Throws, Conservative;
                 NowInstant = "now_instant" () -> (Instant), Throws, Atomic;
                 NowTimeZoneId = "now_time_zone_id" () -> (String), Effectful, Conservative;
                 NowPlainDate = "now_plain_date" () -> (PlainDate), Throws, Atomic;
@@ -166,9 +166,11 @@ macro_rules! intrinsic_catalog {
                 ExitCodeSet = "perry_exit_code_set" [ExitCodeSet = "exit_code_set" (Number) -> (), Effectful, None;];
                 ReportRejection = "perry_report_rejection" (I32);
                 CommandOutcome = "perry_command_outcome" (I32) -> I32;
-                AbortNew = "perry_abort_new" [AbortNew = "abort_new" () -> (Abort), Effectful, Conservative;];
+                AbortNew = "perry_abort_new" [AbortNew = "abort_new" () -> (AbortSignal), Effectful, Conservative;];
+                AbortControllerNew = "perry_abort_controller_new" [AbortControllerNew = "abort_controller_new" () -> (AbortController), Effectful, Conservative;];
+                AbortSignal = "perry_abort_signal" [AbortSignal = "abort_signal" (AbortController) -> (AbortSignal), Pure, None;];
                 Abort = "perry_abort" (I32, I32, I32);
-                AbortAborted = "perry_abort_aborted" [AbortAborted = "abort_aborted" (Abort) -> (Bool), Effectful, None;];
+                AbortAborted = "perry_abort_aborted" [AbortAborted = "abort_aborted" (AbortSignal) -> (Bool), Effectful, None;];
                 AbortReject = "perry_abort_reject" (I32, I32);
                 AbortWatch = "perry_abort_watch" (I32, I32, I32);
                 EnvGet = "perry_env_get" [EnvGet = "env_get" (String) -> (OptString), Effectful, Conservative;];
@@ -410,6 +412,8 @@ macro_rules! intrinsic_catalog {
                 StdJsonForInKeys = "std_json_for_in_keys" [JsonForInKeys = "json_for_in_keys" (Json) -> (StringArray), Throws, Conservative;];
                 ArrayConstructorLength = "std_array_constructor_length" [ArrayConstructorLength = "array_constructor_length" (Json) -> (Number), Throws, None;];
                 JsonToObject = "std_json_to_object" [JsonToObject = "json_to_object" (Json) -> (Json), Effectful, Conservative;];
+                JsonPromiseOrigin = "std_json_promise_origin" [JsonPromiseOrigin = "json_promise_origin" (Json) -> (OptPromiseVoid), Pure, None;];
+                JsonPromiseValue = "std_json_promise_value" [JsonPromiseValue = "json_promise_value" (Json) -> (Json), Effectful, Conservative;];
                 JsonIsView = "std_json_is_view" [JsonIsView = "json_is_view" (Json) -> (Bool), Pure, None;];
                 JsonIsBytes = "std_json_is_bytes" [JsonIsBytes = "json_is_bytes" (Json) -> (Bool), Pure, None;];
                 JsonIsFinite = "std_json_is_finite" [JsonIsFinite = "json_is_finite" (Json) -> (Bool), Pure, None;];
@@ -442,8 +446,8 @@ macro_rules! intrinsic_catalog {
                 JsonHasBrand = "std_json_has_brand" [JsonHasBrand = "json_has_brand" (Json, String) -> (Bool), Pure, None;];
                 JsonInstanceOf = "std_json_instanceof" [JsonInstanceOf = "json_instanceof" (Json, String) -> (Bool), Pure, Conservative;];
                 JsonInstallBuiltin = "std_json_install_builtin" [JsonInstallBuiltin = "json_install_builtin" (Json, String, Json, Json, Index) -> (), Effectful, Conservative;];
-                JsonGenerator = "std_json_generator" [JsonGenerator = "json_generator" (WeakCollection, Json, Json) -> (Json), Effectful, Conservative;];
-                JsonGeneratorProperties = "std_json_generator_properties" [JsonGeneratorProperties = "json_generator_properties" (Index) -> (Json), Effectful, Atomic;];
+                JsonGenerator = "std_json_generator" [JsonGenerator = "json_generator" (WeakCollection, Json, Json, String) -> (Json), Effectful, Conservative;];
+                JsonGeneratorProperties = "std_json_generator_properties" [JsonGeneratorProperties = "json_generator_properties" (Index, String) -> (Json), Effectful, Atomic;];
                 JsonIterNew = "std_json_iter_new" [JsonIterNew = "json_iter_new" (Json, Index) -> (Json), Effectful, Conservative;];
                 JsonIterBegin = "std_json_iter_begin" [JsonIterBegin = "json_iter_begin" (Json) -> (Json), Throws, Conservative;];
                 JsonIterAdvance = "std_json_iter_advance" [JsonIterAdvance = "json_iter_advance" (Json, Number) -> (Number), Effectful, None;];

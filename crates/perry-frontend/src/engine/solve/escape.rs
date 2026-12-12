@@ -16,7 +16,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let capture_owner = if captures.is_empty()
             && receiver.is_none()
             && self.type_bindings[owner].is_empty()
-            && !view.generator_environment()
+            && view.generator_environment().is_none()
             && !self.is_identified(template, owner)
         {
             CaptureOwner::None
@@ -150,6 +150,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn direct_homes(&self, kind: TyKind) -> Homes {
         match kind {
             TyKind::Caught(_) => Homes::of(&[Home::ErrorPrototype]),
+            TyKind::Promise(..)
+            | TyKind::Cell {
+                kind: CellKind::Promise,
+                ..
+            } => Homes::of(&[Home::PromisePrototype]),
             TyKind::Named(name) | TyKind::Generic { base: name, .. }
                 if self.decls.unshadowed(name) =>
             {

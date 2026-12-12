@@ -626,6 +626,10 @@ export function run(x: number): {value: number, trace: number[]} {
             "web.console.routing",
             include_str!("../cases/console_streams.ts"),
         ),
+        (
+            "ecma.iteration.async",
+            include_str!("../cases/async_iteration.ts"),
+        ),
         ("ecma.promise.all", include_str!("../cases/promise_all.ts")),
         (
             "web.performance.monotonic",

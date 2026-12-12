@@ -1,5 +1,6 @@
 //! Native record construction and projection.
 use super::*;
+use crate::engine::builtins::GeneratorKind;
 use crate::engine::types::{BoxedId, FuncIdentity, Idx, TemplateId};
 
 impl<'s> FunctionBuilder<'s, '_> {
@@ -19,15 +20,16 @@ impl<'s> FunctionBuilder<'s, '_> {
         let Some(&(_, dispatch)) = arms.get(pos).filter(|(id, _)| *id == arm) else {
             bail_internal!("unreachable function object");
         };
-        let (kind, shared) =
-            if self.shapes.specialization.templates[dispatch.identity.template].makes_generators {
-                (
-                    3,
-                    Some(self.generator_properties(ctx, dispatch.identity, env)?),
-                )
-            } else {
-                (kind, prototype)
-            };
+        let (kind, shared) = if let Some(generator) =
+            self.shapes.specialization.templates[dispatch.identity.template].generator
+        {
+            (
+                3,
+                Some(self.generator_properties(ctx, dispatch.identity, env, generator)?),
+            )
+        } else {
+            (kind, prototype)
+        };
         let index = self.i32(ctx, pos as u64);
         let kind = self.i32(ctx, kind);
         let shared =
@@ -39,19 +41,28 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// its generator objects share. Each evaluation of a generator function expression makes
     /// its own, which its environment `env` holds; another generator function has one set, in
     /// a global.
-    pub(in crate::lower) fn generator_properties(
+    fn generator_properties(
         &mut self,
         ctx: &mut Context,
         identity: FuncIdentity,
         env: Value,
+        kind: GeneratorKind,
     ) -> Result<Value> {
-        if !self.shapes.specialization.templates[identity.template].generator_environment() {
-            return self.global_generator_properties(ctx, identity.template);
+        if self.shapes.specialization.templates[identity.template]
+            .generator_environment()
+            .is_none()
+        {
+            return self.global_generator_properties(ctx, identity.template, kind);
         }
         let layout = self.shapes.environment(identity)?;
         let slot = self.shapes.specialization.instances.environment_fields[layout.fields]
             .iter()
-            .position(|field| matches!(field, crate::engine::EnvironmentField::GeneratorProperties))
+            .position(|field| {
+                matches!(
+                    field,
+                    crate::engine::EnvironmentField::GeneratorProperties(_)
+                )
+            })
             .ok_or_else(|| internal!("generator environment without its properties"))?;
         self.capture_field(ctx, env, slot)
     }
@@ -62,8 +73,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         resume: Value,
+        kind: GeneratorKind,
     ) -> Result<Value> {
-        let table = self.weak_table(ctx, "generator_records")?;
+        let table = self.weak_table(ctx, kind.name())?;
         let properties = match self.frame.generator_properties {
             Some(properties) => properties,
             None => {
@@ -72,38 +84,46 @@ impl<'s> FunctionBuilder<'s, '_> {
                 };
                 let function = self.signature(id)?.source();
                 let function = function.ok_or_else(|| internal!("native generator"))?;
-                self.global_generator_properties(ctx, function.template)?
+                self.global_generator_properties(ctx, function.template, kind)?
             }
         };
+        let name = self.string(ctx, kind.name());
         Ok(self.intrinsic(
             ctx,
             Intrinsic::JsonGenerator,
-            vec![table, resume, properties],
+            vec![table, resume, properties, name],
         ))
     }
 
     /// The own properties of the generator function `template`, which is no function expression.
-    pub(in crate::lower) fn global_generator_properties(
+    fn global_generator_properties(
         &mut self,
         ctx: &mut Context,
         template: TemplateId,
+        kind: GeneratorKind,
     ) -> Result<Value> {
         let name = format!("generator_properties_{}", template.index());
         self.cached_json(ctx, name, |b, ctx| {
-            Ok(b.new_generator_properties(ctx, template))
+            Ok(b.new_generator_properties(ctx, template, kind))
         })
     }
 
     /// New own properties of the generator function `template`: `length` and `name` for the
     /// function object of one of its arms, and a new `prototype`.
-    fn new_generator_properties(&mut self, ctx: &mut Context, template: TemplateId) -> Value {
+    fn new_generator_properties(
+        &mut self,
+        ctx: &mut Context,
+        template: TemplateId,
+        kind: GeneratorKind,
+    ) -> Value {
         let arms = &self.shapes.specialization.instances.boxed;
         let index = arms
             .iter()
             .position(|(_, arm)| arm.identity.template == template)
             .map_or(u64::from(u32::MAX), |position| position as u64);
         let index = self.i32(ctx, index);
-        self.intrinsic(ctx, Intrinsic::JsonGeneratorProperties, vec![index])
+        let name = self.string(ctx, kind.name());
+        self.intrinsic(ctx, Intrinsic::JsonGeneratorProperties, vec![index, name])
     }
 
     pub(in crate::lower) fn closure_value(
@@ -140,8 +160,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             let value = match field {
                 EnvironmentField::Receiver(_) => self.class_this(ctx)?,
                 EnvironmentField::Unit => self.number(ctx, 0.0),
-                EnvironmentField::GeneratorProperties => {
-                    self.new_generator_properties(ctx, closure.identity.template)
+                EnvironmentField::GeneratorProperties(kind) => {
+                    self.new_generator_properties(ctx, closure.identity.template, kind)
                 }
                 EnvironmentField::Settler(_) => {
                     bail_internal!("promise settlement handle in a source closure")

@@ -16,6 +16,8 @@ pub(super) struct Frame<'s> {
     /// ([FunctionBuilder::generator_properties]).
     pub(super) generator_properties: Option<Value>,
     pub(super) class_environment: Option<(crate::source::ClassId, Value)>,
+    /// Keys evaluated before the fresh class and its prototype exist.
+    pub(super) class_members: HashMap<crate::source::ClassId, Vec<classes::ComputedMember>>,
     pub(super) controls: Vec<Control<'s>>,
     pub(super) return_to: Option<Ptr<BasicBlock>>,
 }
@@ -27,6 +29,7 @@ impl<'s> Frame<'s> {
             this_slot,
             generator_properties: None,
             class_environment: None,
+            class_members: HashMap::new(),
             patterns: Vec::new(),
             controls: Vec::new(),
             return_to: None,

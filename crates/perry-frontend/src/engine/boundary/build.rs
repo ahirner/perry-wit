@@ -353,7 +353,7 @@ impl<'h> ModuleIndex<'h> {
             idx.layouts[tid].captures = captures;
             if idx.capture_pool[captures].is_empty()
                 && !view.captures_this
-                && !view.generator_environment()
+                && view.generator_environment().is_none()
                 && !matches!(
                     view.kind,
                     TemplateKind::PromiseResolve(_) | TemplateKind::PromiseReject(_)

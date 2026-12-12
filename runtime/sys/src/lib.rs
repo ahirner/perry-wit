@@ -321,6 +321,14 @@ pub use byte_buffer::{
     view_bytes,
 };
 
+/// A stream read keeps its ordinary iterator result object once it escapes to dynamic code.
+#[repr(C)]
+pub struct ReadResult {
+    pub done: u32,
+    pub value: *mut u8,
+    pub boxed: *mut u8,
+}
+
 /// A string over static text.
 // Always inline: the text, length and count stay constants instead of an aggregate that
 // the Wasm ABI passes by reference from read-only data.

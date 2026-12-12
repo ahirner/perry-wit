@@ -62,7 +62,7 @@ impl JsonSchema {
             } else if definition.is::<crate::NumericType>() {
                 d::JSON_NUMERIC
             } else if definition.is::<crate::PromiseType>() {
-                d::JSON_OPAQUE
+                d::JSON_PROMISE
             } else {
                 return crate::types::opaque_descriptor(ctx, ty);
             },

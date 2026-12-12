@@ -269,7 +269,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         match self.types.kind(ty) {
             TyKind::Dynamic | TyKind::Symbol | TyKind::ClassConstructor(_) => true,
             TyKind::Generic { .. }
-                if builtins::generator_element(self.ctx, self.decls, self.types, ty).is_some() =>
+                if builtins::generator(self.ctx, self.decls, self.types, ty).is_some() =>
             {
                 true
             }
@@ -505,6 +505,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Ty> {
         // A built-in constructor's `prototype` reaches the homes of its instances only.
         if let Some(class) = crate::engine::boundary::builtin_prototype(site) {
+            self.facts.reads_prototype = true;
             self.facts.homes.insert(Homes::instance(class));
             return Ok(Ty::DYNAMIC);
         }

@@ -1,0 +1,149 @@
+export {};
+
+const source = {
+  [Symbol.asyncIterator]() { return this; },
+  [Symbol.iterator]() { throw new Error("sync fallback"); },
+  async next() { return { done: false, value: 42 + arguments.length }; },
+  async return(): Promise<{ done: boolean; value: number }> { console.log("close"); throw new Error("close"); },
+};
+for (const abrupt of [false, true]) {
+  try {
+    for await (const value of source) {
+      console.log("value", value);
+      if (abrupt) throw new Error("body");
+      break;
+    }
+  } catch (error) { console.log("caught", (error as Error).message); }
+}
+
+async function* forward() {
+  try { yield* source; }
+  catch (error) { yield (error as Error).message; }
+}
+const forwarded = forward();
+console.log("missing throw", (await forwarded.next()).value, (await forwarded.throw(1)).value);
+
+async function promisedValue(reject: boolean) {
+  if (reject) throw "rejected";
+  return 7;
+}
+async function* promisedValues(reject: boolean) {
+  yield* {
+    [Symbol.asyncIterator]() { return this; },
+    async next() { return { done: false, value: promisedValue(reject) }; },
+  };
+}
+for (const reject of [false, true]) {
+  const step: any = await promisedValues(reject).next();
+  console.log("delegated promise", step.value instanceof Promise, await step.value.catch((reason: string) => reason));
+}
+
+function* values() {
+  try { yield Promise.resolve(7); yield Promise.reject("rejected"); }
+  finally { console.log("sync closed"); }
+}
+try {
+  for await (const value of values()) console.log("sync value", value);
+} catch (error) { console.log("sync rejection", error); }
+
+let wake = (_value: number) => {};
+const gate = new Promise<number>(resolve => { wake = resolve; });
+async function* sequence() {
+  try {
+    yield await gate;
+    yield* [2];
+    yield 3;
+  } finally { yield 4; }
+}
+function sequenceFrom(start: number) {
+  class Sequence {
+    async *[Symbol.asyncIterator]() { yield start; yield* sequence(); }
+  }
+  return new Sequence();
+}
+const original = sequenceFrom(0);
+const other = sequenceFrom(9);
+const iterator = original[Symbol.asyncIterator]();
+console.log("class start", (await iterator.next()).value, (await other[Symbol.asyncIterator]().next()).value);
+const first = iterator.next();
+const second = iterator.next();
+wake(1);
+console.log("queued", (await second).value, (await first).value);
+console.log("delegated", (await iterator.next()).value, (await iterator.next()).value, (await iterator.next()).done);
+
+async function* inner() {
+  try { yield* [1, 2]; return 0; }
+  finally { yield 3; }
+}
+async function* outer() {
+  try { return yield* inner(); }
+  finally { yield 4; }
+}
+const closing = outer();
+await closing.next();
+console.log("closing", (await closing.return(5)).value, (await closing.next()).value,
+  (await closing.next()).value, (await closing.next()).done);
+
+async function* rows() {
+  type Row = { id: number };
+  class Entry {
+    row: Row;
+    constructor(id: number) { this.row = { id }; return; }
+  }
+  const entry = new Entry(40);
+  yield { get id() { return entry.row.id + 2; } };
+}
+const dynamicRows: any = rows();
+const row = dynamicRows.next();
+console.log("local row", row instanceof Promise, Object.getPrototypeOf(row) === Promise.prototype,
+  await row.then((step: any) => step.value.id));
+
+async function* recover() {
+  try { return Promise.reject("rejected return"); }
+  catch (error) { yield error; }
+}
+console.log("recovered", (await recover().next()).value);
+
+async function* responseValues() {
+  const response = await Promise.resolve(new Response("body", { headers: { "x-id": "42" } }));
+  yield response.headers.get("x-id");
+  yield await response.text();
+  const stream = new Response("A").body!;
+  for await (const chunk of stream) yield chunk[0];
+  yield stream.locked;
+  const reader = new Response("B").body!.getReader();
+  const read = await reader.read();
+  yield Object.getPrototypeOf(read) === Object.prototype;
+  yield Object.prototype.toString.call(read);
+  yield Object.keys(read).join(",");
+  yield read.value!.length;
+  yield read.value![0];
+  yield (await reader.read()).done;
+  reader.releaseLock();
+}
+for await (const item of responseValues()) console.log("resumed", item);
+
+const holder: any = Object.create(null);
+holder.body = new Response("C").body;
+for await (const chunk of holder.body) {
+  console.log("boxed stream", chunk[0], holder.body.locked);
+  break;
+}
+console.log("released", holder.body.locked);
+
+async function* echo(): AsyncGenerator<number, number, number> {
+  try { const sent = yield 1; yield sent; }
+  catch (reason) { yield (reason as number) + 1; }
+  throw new Error("generator failed");
+}
+const messages = echo();
+console.log("receiver", (await Reflect.apply(iterator.next, messages, [])).value,
+  Object.getPrototypeOf(messages) === echo.prototype, Object.hasOwn(messages, "next"));
+const incompatible = Reflect.apply(messages.next, {}, []);
+try { await incompatible; } catch (reason) { console.log("incompatible", reason instanceof TypeError); }
+console.log("sent", (await messages.next(7)).value, (await messages.throw(8)).value);
+try { await messages.next(); } catch (reason) { console.log((reason as Error).message); }
+const closed: any = messages;
+console.log("completed", (await closed.next()).done, await closed.return(10).then((step: any) => step.value));
+console.log("rejected", await closed.throw("reason").catch((reason: string) => reason));
+console.log("cleanup", await closed.next().finally(() => Promise.reject("cleanup failed")).catch((e: string) => e));

@@ -193,13 +193,8 @@ impl TypeTable {
             && let Some(context) = context
         {
             // Generator objects and heterogeneous JS unions keep their original boxed value.
-            if crate::engine::builtins::generator_element(
-                context.ctx,
-                context.decls,
-                self,
-                expected,
-            )
-            .is_some()
+            if crate::engine::builtins::generator(context.ctx, context.decls, self, expected)
+                .is_some()
             {
                 return true;
             }
