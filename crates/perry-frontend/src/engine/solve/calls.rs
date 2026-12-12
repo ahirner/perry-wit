@@ -378,7 +378,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(runtime_call) = hir_compat::runtime_call(callee, args) {
                 use hir_compat::RuntimeCall::*;
                 match runtime_call {
-                    AppendArraySlot(_, value) => {
+                    AppendArraySlot(array, value) => {
+                        let base = self.operand(array);
+                        self.facts.store(
+                            self.types,
+                            base.refs,
+                            Selector::Element,
+                            self.operand(value),
+                        );
                         self.push_argument(s.inst, arg_tys[0], value, arg_tys[1], false)?;
                         return Ok(Ty::VOID);
                     }

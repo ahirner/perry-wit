@@ -19,6 +19,7 @@ mod ir;
 mod member_writes;
 mod members;
 mod methods;
+mod origins;
 mod promises;
 mod runtime;
 mod unify;
@@ -44,6 +45,7 @@ use eval::first_type_var_name;
 pub(crate) use facts::ProgramFlags;
 use facts::{DynamicSource, Fact, Facts, Subscriptions};
 pub(crate) use ir::*;
+use origins::{Origins, Refs, Selector, Value};
 use perry_hir::{
     ir::{CompareOp, Expr, LogicalOp, Stmt},
     types::{LocalId, Type as HirType},
@@ -316,6 +318,7 @@ struct Solver<'h, 'a> {
     generated_calls: IdxVec<InstanceId, GeneratedCalls>,
     init_calls: std::collections::BTreeMap<Runtime, InstanceId>,
     active_site: Option<(InstanceId, super::types::ExprIdx)>,
+    operands: HashMap<super::types::ExprIdx, Value>,
     /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
     places_dynamic: bool,
     raised: Ty,
@@ -431,6 +434,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             generated_calls: IdxVec::default(),
             init_calls: Default::default(),
             active_site: None,
+            operands: HashMap::new(),
             places_dynamic: false,
             raised: Ty::BOTTOM,
         }
@@ -788,6 +792,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             .collect();
         let prev_inst_count = self.instances.len();
         let prev_loc_count = self.facts.len();
+        let origin_sizes = self.facts.origins.sizes();
         let prev_collapsed = self.collapsed_closures.clone();
         self.facts.dirty.iter_mut().for_each(BitSet::make_empty);
         for id in live_ids {
@@ -801,6 +806,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.instances.len() != prev_inst_count {
             return Err(Diagnostic::internal(
                 "fixed-point check spawned a new instance",
+            ));
+        }
+        if self.facts.origins.sizes() != origin_sizes {
+            return Err(Diagnostic::internal(
+                "fixed-point check extended the origin graph",
             ));
         }
         if self.facts.len() != prev_loc_count {

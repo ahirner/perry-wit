@@ -15,11 +15,10 @@ pub(super) struct ArrayBinding {
     declared: bool,
 }
 
-struct DeclaredArray {
-    element: Ty,
-    value: Ty,
-    loc: LocId,
-    current: Option<Ty>,
+#[derive(Clone, Copy)]
+enum Annotation {
+    View(Option<InstanceId>),
+    Local(InstanceId),
 }
 
 #[derive(Default)]
@@ -121,9 +120,7 @@ impl Solver<'_, '_> {
         declared: Ty,
         value: Ty,
     ) -> Ty {
-        self.map_storage(declared, value, None, |solver, array| {
-            solver.preserve_array(reader, array)
-        })
+        self.annotated_layout(Annotation::View(reader), declared, value, None)
     }
 
     pub(super) fn local_storage(
@@ -133,17 +130,15 @@ impl Solver<'_, '_> {
         value: Ty,
         current: Option<Ty>,
     ) -> Ty {
-        self.map_storage(declared, value, current, |solver, array| {
-            solver.bind_local_array(inst, array)
-        })
+        self.annotated_layout(Annotation::Local(inst), declared, value, current)
     }
 
-    fn map_storage(
+    fn annotated_layout(
         &mut self,
+        annotation: Annotation,
         declared: Ty,
         value: Ty,
         current: Option<Ty>,
-        array: impl Fn(&mut Self, DeclaredArray) -> Option<Ty> + Copy,
     ) -> Ty {
         let kind = self.types.kind(declared);
         if let TyKind::Array(element) = kind {
@@ -157,13 +152,59 @@ impl Solver<'_, '_> {
             {
                 return declared;
             }
-            let matched = DeclaredArray {
-                element,
-                value,
-                loc,
-                current,
+            let reader = match annotation {
+                Annotation::View(reader) => reader,
+                Annotation::Local(reader) => Some(reader),
             };
-            return array(self, matched).unwrap_or(declared);
+            let (root, stored) = self.subscriptions.read_storage(&self.facts, reader, loc);
+            match annotation {
+                Annotation::View(_) => {
+                    if matches!(self.types.kind(value), TyKind::Cell { .. }) {
+                        return value;
+                    }
+                    if self.types.has_func(stored)
+                        || stored == Ty::DYNAMIC && element != Ty::DYNAMIC
+                        || self.types.may_be_undefined(stored)
+                            && !self.types.may_be_undefined(element)
+                            && !self.facts.declared_arrays.contains(root.index())
+                        || !self.facts.can_share_elements(self.types, element, stored)
+                    {
+                        return declared;
+                    }
+                }
+                Annotation::Local(_) => {
+                    if element == Ty::DYNAMIC || self.types.contains_func(stored) {
+                        return declared;
+                    }
+                    let (present, absence) = self.types.strip_nullish(stored);
+                    let (expected, _) = self.types.strip_nullish(element);
+                    if self.types.kind(expected).nominal().is_some()
+                        && (stored == Ty::BOTTOM || self.types.closed_record(present).is_some())
+                    {
+                        let target =
+                            absence.map_or(element, |abs| self.types.with_absences(element, abs));
+                        self.facts.set(root, target);
+                    } else if !current
+                        .and_then(|ty| self.types.array_storage_loc(ty))
+                        .is_some_and(|prev| self.facts.root(prev) == root)
+                    {
+                        if stored == Ty::DYNAMIC
+                            || !self.facts.can_share_elements(self.types, element, stored)
+                        {
+                            return declared;
+                        }
+                        let layout = if stored == Ty::BOTTOM {
+                            self.declaration_layout(element)
+                        } else {
+                            self.require_layout(stored, element);
+                            element
+                        };
+                        self.facts.write(self.types, root, layout);
+                    }
+                    self.facts.declared_arrays.insert(root.index());
+                }
+            }
+            return self.types.tracked_array_ty(element, loc);
         }
         let Some(pairs) = self.types.storage_pairs(kind, self.types.kind(value)) else {
             if self.structural_annotation(declared)
@@ -180,7 +221,7 @@ impl Solver<'_, '_> {
                         | TyKind::Promise(..)
                 )
             {
-                let storage = self.map_storage(shape, value, current, array);
+                let storage = self.annotated_layout(annotation, shape, value, current);
                 if storage != shape {
                     return storage;
                 }
@@ -189,78 +230,12 @@ impl Solver<'_, '_> {
         };
         let previous = current.and_then(|ty| self.types.storage_pairs(kind, self.types.kind(ty)));
         let mapped = pairs.map_left(self, declared, previous, |solver, child, source, prior| {
-            solver.map_storage(child, source, prior, array)
+            solver.annotated_layout(annotation, child, source, prior)
         });
         match self.types.tuple_layout(value) {
             Some(loc) => self.types.array_at(mapped, loc),
             None => mapped,
         }
-    }
-
-    /// Arguments and results may retain an existing origin without constraining its writes.
-    fn preserve_array(&mut self, reader: Option<InstanceId>, array: DeclaredArray) -> Option<Ty> {
-        if matches!(self.types.kind(array.value), TyKind::Cell { .. }) {
-            return Some(array.value);
-        }
-        let (root, stored) = self
-            .subscriptions
-            .read_storage(&self.facts, reader, array.loc);
-        let adds_undefined =
-            self.types.may_be_undefined(stored) && !self.types.may_be_undefined(array.element);
-        if self.types.has_func(stored)
-            || stored == Ty::DYNAMIC && array.element != Ty::DYNAMIC
-            || adds_undefined && !self.facts.declared_arrays.contains(root.index())
-            || !self
-                .facts
-                .can_share_elements(self.types, array.element, stored)
-        {
-            return None;
-        }
-        Some(self.types.tracked_array_ty(array.element, array.loc))
-    }
-
-    /// A local constrains each new initializer origin once across solver iterations.
-    fn bind_local_array(&mut self, inst: InstanceId, array: DeclaredArray) -> Option<Ty> {
-        let element = array.element;
-        if element == Ty::DYNAMIC {
-            return None;
-        }
-        let resolved = self.resolve_cell_read(inst, array.value);
-        if self.types.contains_func(resolved) {
-            return None;
-        }
-        let root = self.facts.root(array.loc);
-        let existing = self.read_loc(array.loc, inst);
-        let (decl_present, _) = self.types.strip_nullish(element);
-        let (ex_present, ex_abs) = self.types.strip_nullish(existing);
-        if self.types.kind(decl_present).nominal().is_some()
-            && (existing == Ty::BOTTOM || self.types.closed_record(ex_present).is_some())
-        {
-            let target = ex_abs.map_or(element, |abs| self.types.with_absences(element, abs));
-            self.facts.set(root, target);
-            self.facts.declared_arrays.insert(root.index());
-            return Some(self.types.tracked_array_ty(target, root));
-        }
-        let tracked = array
-            .current
-            .and_then(|ty| self.types.array_storage_loc(ty))
-            .is_some_and(|prev| self.facts.root(prev) == root);
-        if !tracked {
-            if existing == Ty::DYNAMIC
-                || !self.facts.can_share_elements(self.types, element, existing)
-            {
-                return None;
-            }
-            let layout = if existing == Ty::BOTTOM {
-                self.declaration_layout(element)
-            } else {
-                self.require_layout(existing, element);
-                element
-            };
-            self.facts.write(self.types, root, layout);
-            self.facts.declared_arrays.insert(root.index());
-        }
-        Some(self.types.tracked_array_ty(element, array.loc))
     }
 
     /// Arrays share a specialization with the same element layout or view property state. Each specialization

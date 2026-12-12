@@ -1,5 +1,5 @@
 use super::*;
-use crate::engine::types::{NameId, PropertiesId};
+use crate::engine::types::{NameId, OriginId, PropertiesId};
 use perry_mir::ValueKind;
 use std::ops::Index;
 
@@ -31,6 +31,7 @@ impl DynamicSource {
 pub(super) enum Fact {
     Escape(TemplateId),
     Storage(LocId),
+    Origin(OriginId),
     /// The template's function values are dynamic objects from their creation.
     Dynamic(TemplateId),
     /// The class constructor itself escaped as a dynamic value.
@@ -53,7 +54,7 @@ pub(super) enum Fact {
 }
 
 /// The number of [Fact] kinds.
-const KINDS: usize = 12;
+const KINDS: usize = 13;
 
 impl Fact {
     fn key(self) -> (usize, usize) {
@@ -70,13 +71,15 @@ impl Fact {
             Self::MutatesThen => (9, 0),
             Self::Exception(ty) => (10, ty.index()),
             Self::WidenedRecord(id) => (11, id.index()),
+            Self::Origin(id) => (12, id.index()),
         }
     }
 }
 
 #[derive(Default)]
 pub(super) struct Facts {
-    values: IdxVec<LocId, Ty>,
+    pub(super) values: IdxVec<LocId, Value>,
+    pub(super) origins: Origins,
     parents: IdxVec<LocId, LocId>,
     pub(super) dirty: [BitSet; KINDS],
     pub(super) escaping: BitSet,
@@ -160,7 +163,7 @@ impl Facts {
             parents.push(id);
         }
         Self {
-            values,
+            values: values.map(|&ty| Value::pending(ty)),
             parents,
             // Every object reaches `Object.prototype`, and the runtime makes arrays and strings
             // from dynamic values, as `JSON.parse` and string concatenation do.
@@ -211,13 +214,15 @@ impl Facts {
     }
 
     pub(super) fn alloc(&mut self, initial: Ty) -> LocId {
-        let id = self.values.push(initial);
+        let id = self.values.push(Value::pending(initial));
         self.parents.push(id);
         id
     }
 
     pub(super) fn activation(&mut self, values: Vec<Ty>) -> ActivationSpan {
-        let span = self.values.append_activation(values);
+        let span = self
+            .values
+            .append_activation(values.into_iter().map(Value::pending));
         for id in span.locations() {
             self.parents.push(id);
         }
@@ -237,7 +242,7 @@ impl Facts {
         while self.parents[loc] != loc {
             loc = self.parents[loc];
         }
-        (loc, self.values[loc])
+        (loc, self.values[loc].ty)
     }
 
     pub(super) fn write(&mut self, types: &mut TypeTable, loc: LocId, value: Ty) {
@@ -251,13 +256,13 @@ impl Facts {
         if self.declared.contains(root.index()) {
             return false;
         }
-        let old = self.values[root];
+        let old = self.values[root].ty;
         let (next, nested) = types.join_bounded(old, value);
         if nested {
             self.self_nested.insert(root.index());
         }
         let next = self.join_layouts(types, next);
-        self.values[root] = next;
+        self.values[root].ty = next;
         old != next
     }
 
@@ -396,7 +401,7 @@ impl Facts {
             if let Some((rep, ty)) = group {
                 self.merge_layouts(types, *rep, root);
                 *rep = self.root(*rep);
-                let state = self.values[*rep];
+                let state = self.values[*rep].ty;
                 *ty = if positional {
                     let a = types.array_at(*ty, *rep);
                     let b = types.array_at(member, *rep);
@@ -420,11 +425,11 @@ impl Facts {
             if let TyKind::Array(element) = types.kind(member)
                 && let Some((rep, ty)) = groups.iter_mut().find(|(rep, ty)| {
                     types.array_storage_loc(*ty).is_some()
-                        && self.accepts_context(types, *rep, self.values[*rep], element)
+                        && self.accepts_context(types, *rep, self.values[*rep].ty, element)
                 })
             {
                 self.write(types, *rep, element);
-                *ty = types.array_at_state(*ty, self.values[*rep], *rep);
+                *ty = types.array_at_state(*ty, self.values[*rep].ty, *rep);
             } else {
                 kept.push(member);
             }
@@ -440,8 +445,8 @@ impl Facts {
     }
 
     pub(super) fn set(&mut self, loc: LocId, value: Ty) {
-        if self.values[loc] != value {
-            self.values[loc] = value;
+        if self.values[loc].ty != value {
+            self.values[loc].ty = value;
             self.mark(Fact::Storage(loc));
         }
     }
@@ -454,9 +459,11 @@ impl Facts {
         }
         let root = left.min(right);
         let alias = left.max(right);
-        let merged = self.values[alias];
+        debug_assert_eq!(self.values[alias].refs, Refs::Pending);
+        debug_assert_eq!(self.values[root].refs, Refs::Pending);
+        let merged = self.values[alias].ty;
         let self_nested = types.contains_cell(merged, root, |loc| self.resolve(loc))
-            || types.contains_cell(self.values[root], alias, |loc| self.resolve(loc));
+            || types.contains_cell(self.values[root].ty, alias, |loc| self.resolve(loc));
         self.parents[alias] = root;
         // Readers of the retired location must resubscribe even when its type matched.
         self.mark(Fact::Storage(alias));
@@ -481,13 +488,13 @@ impl Facts {
     pub(super) fn finish(mut self) -> ResolvedFacts {
         for alias in self.parents.ids() {
             let root = self.root(alias);
-            self.values[alias] = self.values[root];
+            self.values[alias].ty = self.values[root].ty;
             if self.self_nested.contains(root.index()) {
                 self.self_nested.insert(alias.index());
             }
         }
         ResolvedFacts {
-            locations: self.values,
+            locations: self.values.map(|v| v.ty),
             self_nested_locs: self.self_nested,
             escaping_env_templates: self.escaping,
             boxed_locals: self.boxed_locals,
@@ -512,7 +519,7 @@ impl Index<LocId> for Facts {
     type Output = Ty;
 
     fn index(&self, loc: LocId) -> &Ty {
-        &self.values[self.resolve(loc).0]
+        &self.values[self.resolve(loc).0].ty
     }
 }
 

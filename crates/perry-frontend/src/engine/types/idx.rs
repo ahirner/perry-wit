@@ -133,6 +133,7 @@ id_type!(
     InstanceId,
     ClassInstId,
     LocId,
+    OriginId,
     LocalIdx,
     BoxedId,
     HelperId,
@@ -247,8 +248,11 @@ span_type!(
     WriteSpan,
 );
 
-impl IdxVec<LocId, Ty> {
-    pub(in crate::engine) fn append_activation(&mut self, values: Vec<Ty>) -> ActivationSpan {
+impl<T> IdxVec<LocId, T> {
+    pub(in crate::engine) fn append_activation(
+        &mut self,
+        values: impl ExactSizeIterator<Item = T>,
+    ) -> ActivationSpan {
         let span = sealed::MintSpan::from_range(self.data.len(), values.len());
         self.data.extend(values);
         span

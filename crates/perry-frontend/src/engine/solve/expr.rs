@@ -139,6 +139,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         expr: &'h Expr,
         expected: Option<Ty>,
     ) -> Result<Ty> {
+        Ok(self.eval_operand(s, expr, expected)?.ty)
+    }
+
+    pub(super) fn eval_operand(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        expected: Option<Ty>,
+    ) -> Result<Value> {
         let previous_site = std::mem::replace(
             &mut self.active_site,
             self.index
@@ -151,6 +160,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let result = self
             .eval_value(s, expr, expected)
             .map(|ty| ty.guarded(s.guards.primitive(expr)));
+        let result = result.map(|ty| self.complete_value(s.inst, expr, ty));
         s.current_span = previous;
         self.active_site = previous_site;
         self.invalidate_call(s, expr);
@@ -726,6 +736,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let val_ty = self.eval_expr(s, value)?;
                 if let Some(lidx) = self.index.local_idx(*id) {
                     self.write_local_value(s, lidx, val_ty)?;
+                    self.bind_value(s.inst, lidx, self.operand(value));
                     self.mark_written(s.inst, lidx);
                 }
                 self.eval_expr(s, body)

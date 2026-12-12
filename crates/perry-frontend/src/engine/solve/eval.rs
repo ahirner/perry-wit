@@ -132,6 +132,7 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn evaluate_body(&mut self, inst_id: InstanceId) -> Result<()> {
         self.subscriptions.forget(inst_id);
+        self.operands.clear();
         let inst = &self.instances[inst_id];
         let is_witness = inst.is_witness;
         let activation = inst.activation;
@@ -200,6 +201,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && let Some(ploc) = activation.locations().nth(p_idx)
                 {
                     let def_ty = self.eval_expr(&mut s, default_expr)?;
+                    self.facts.write_refs(ploc, self.operand(default_expr).refs);
                     // An annotated parameter is the context of its default.
                     let annotated = self.types.strip_nullish(self.facts[ploc]).0;
                     let def_ty = self
@@ -624,6 +626,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                 };
                 if let Some(local) = self.index.local_idx(element.id) {
+                    self.bind_value(s.inst, local, self.operand(element.value));
                     self.write_local_value(s, local, ty)?;
                     self.mark_written(s.inst, local);
                 }
@@ -673,6 +676,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.element_read(s.inst, ty, elem)
                     };
                     self.mark_written(s.inst, lidx);
+                    let bases = self.operand(source).refs;
+                    let refs =
+                        self.facts
+                            .load(&mut self.subscriptions, s.inst, bases, Selector::Element);
+                    self.bind_value(s.inst, lidx, Value { ty: item, refs });
                     self.write_local_value(s, lidx, item)?;
                     return Ok(FALLTHROUGH);
                 }
@@ -735,6 +743,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                         && (callable_array || open_array && !items.is_empty())
                     {
                         let array = self.array_literal(s, init_expr, items, Some(declared))?;
+                        let value = self.complete_value(s.inst, init_expr, array);
+                        self.bind_value(s.inst, lidx, value);
                         self.write_local_value(s, lidx, array)?;
                         self.mark_written(s.inst, lidx);
                         return Ok(FALLTHROUGH);
@@ -764,18 +774,23 @@ impl<'h, 'a> Solver<'h, 'a> {
                     };
                     if let Some(kind) = cell_kind {
                         let cell = self.alloc_expr_cell(s.inst, init_expr, kind)?;
+                        let value = self.complete_value(s.inst, init_expr, cell);
+                        self.bind_value(s.inst, lidx, value);
                         self.write_local_value(s, lidx, cell)?;
                         self.mark_written(s.inst, lidx);
                         return Ok(FALLTHROUGH);
                     }
-                    let init_ty = if matches!(init_expr, Expr::MapNew)
+                    let initial = if matches!(init_expr, Expr::MapNew)
                         && matches!(self.types.kind(declared), TyKind::Generic { .. })
                         && !self.types.is_open(declared)
                     {
-                        self.instantiate_annotated_class(declared, 0, Some(s.inst))?
+                        let ty = self.instantiate_annotated_class(declared, 0, Some(s.inst))?;
+                        self.complete_value(s.inst, init_expr, ty)
                     } else {
-                        self.eval_expected(s, init_expr, (!is_inferred).then_some(declared))?
+                        self.eval_operand(s, init_expr, (!is_inferred).then_some(declared))?
                     };
+                    self.bind_value(s.inst, lidx, initial);
+                    let init_ty = initial.ty;
                     let init_ty = if is_inferred && !local.flags.intersects(LocalFlags::WRITTEN) {
                         self.literal_type(init_expr).unwrap_or(init_ty)
                     } else {
@@ -848,6 +863,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             Stmt::Throw(e) => {
                 let value = self.eval_expr(s, e)?;
+                self.facts
+                    .write_refs(self.instances[s.inst].throw_loc, self.operand(e).refs);
                 let reason = self.caught_reason(value).unwrap_or(value);
                 self.raise_type(reason);
                 self.record_throw(s, e, value)?;
@@ -870,10 +887,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     _ => annotation,
                 };
-                let mut ty = match value {
-                    Some(e) => self.eval_expected(s, e, declared)?,
-                    None => Ty::VOID,
+                let returned = match value {
+                    Some(e) => self.eval_operand(s, e, declared)?,
+                    None => Value::scalar(Ty::VOID),
                 };
+                self.facts
+                    .write_refs(self.instances[s.inst].return_loc, returned.refs);
+                let mut ty = returned.ty;
                 if self.pending_runtime_value(s.inst, ty) {
                     s.deferred = true;
                     return Ok(RETURN);
