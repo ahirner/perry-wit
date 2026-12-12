@@ -662,7 +662,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             let mut declared = self.declared_arguments(template)?;
             for (slot, &actual) in declared.iter_mut().zip(args) {
-                *slot = self.declared_storage(*slot, actual, None);
+                *slot = self.declared_storage(*slot, actual);
             }
             canonical_buf = declared;
             canonical_buf.as_slice()
@@ -912,7 +912,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.defaulted_argument(incoming)
                     }
                 } else if self.types.fixes_layout(declared) {
-                    self.declared_storage(declared, incoming, None)
+                    self.declared_storage(declared, incoming)
                 } else {
                     incoming
                 }

@@ -28,7 +28,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(inferred);
         }
         self.record_coercion(s.inst, expr, inferred, target);
-        Ok(self.declared_storage(target, inferred, None))
+        Ok(self.declared_storage(target, inferred))
     }
 
     fn contextual_branch(&mut self, expr: &Expr, inferred: Ty, other: Ty) -> Ty {

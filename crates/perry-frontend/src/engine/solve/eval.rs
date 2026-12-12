@@ -287,7 +287,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     } else {
                         self.awaited_type(inst_id, s.returned)
                     };
-                    self.declared_storage(value, fulfilled, None)
+                    self.declared_storage(value, fulfilled)
                 } else {
                     value
                 };
@@ -295,7 +295,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else if !s.has_return_value && !falls_through {
                 Ty::NEVER
             } else if preserve {
-                self.declared_storage(declared, s.returned, None)
+                self.declared_storage(declared, s.returned)
             } else {
                 declared
             };
@@ -803,8 +803,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.write_local_value(s, lidx, promise)?;
                     } else if defer_storage {
                         let current = self.read_local_value(s.inst, lidx);
-                        let stored =
-                            self.declared_storage(declared, init_ty, Some((s.inst, current)));
+                        let stored = self.local_storage(s.inst, declared, init_ty, current);
                         // An annotated tuple needs a common array layout only if it meets
                         // another list. Keep the allocation separate from its slot types.
                         let stored = if matches!(init_expr, Expr::Array(..))

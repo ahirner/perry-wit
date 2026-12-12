@@ -15,6 +15,13 @@ pub(super) struct ArrayBinding {
     declared: bool,
 }
 
+struct DeclaredArray {
+    element: Ty,
+    value: Ty,
+    loc: LocId,
+    current: Option<Ty>,
+}
+
 #[derive(Default)]
 pub(super) struct InstanceArrayParams {
     args: Box<[LocId]>,
@@ -113,20 +120,50 @@ impl Solver<'_, '_> {
         })
     }
 
-    /// Map an annotation onto an existing value. A local may also constrain its
-    /// initializer, but only once per origin across solver iterations.
-    pub(super) fn declared_storage(
+    pub(super) fn declared_storage(&mut self, declared: Ty, value: Ty) -> Ty {
+        self.map_storage(declared, value, None, Self::preserve_array)
+    }
+
+    pub(super) fn local_storage(
+        &mut self,
+        inst: InstanceId,
+        declared: Ty,
+        value: Ty,
+        current: Option<Ty>,
+    ) -> Ty {
+        self.map_storage(declared, value, current, |solver, array| {
+            solver.bind_local_array(inst, array)
+        })
+    }
+
+    fn map_storage(
         &mut self,
         declared: Ty,
         value: Ty,
-        local: Option<(InstanceId, Option<Ty>)>,
+        current: Option<Ty>,
+        array: impl Fn(&mut Self, DeclaredArray) -> Option<Ty> + Copy,
     ) -> Ty {
         let kind = self.types.kind(declared);
-        let actual = self.types.kind(value);
         if let TyKind::Array(element) = kind {
-            return self.declared_array(declared, element, value, local);
+            let Some(loc) = self.types.array_storage_loc(value) else {
+                return declared;
+            };
+            if self
+                .types
+                .integer_domain(self.ctx, self.decls, element)
+                .is_some()
+            {
+                return declared;
+            }
+            let matched = DeclaredArray {
+                element,
+                value,
+                loc,
+                current,
+            };
+            return array(self, matched).unwrap_or(declared);
         }
-        let Some(mut pairs) = self.types.storage_pairs(kind, actual) else {
+        let Some(pairs) = self.types.storage_pairs(kind, self.types.kind(value)) else {
             if self.structural_annotation(declared)
                 && self.types.has_tracked_array(value)
                 && let Some(shape) =
@@ -141,23 +178,16 @@ impl Solver<'_, '_> {
                         | TyKind::Promise(..)
                 )
             {
-                let storage = self.declared_storage(shape, value, local);
+                let storage = self.map_storage(shape, value, current, array);
                 if storage != shape {
                     return storage;
                 }
             }
             return declared;
         };
-        let mut previous = local
-            .and_then(|(_, current)| self.types.storage_pairs(kind, self.types.kind(current?)));
-        let mapped = self.map_children(declared, |solver, child| {
-            let prior = previous.as_mut().and_then(|p| p.next(solver.types)?.1);
-            match pairs.next(solver.types) {
-                Some((_, Some(source))) => {
-                    solver.declared_storage(child, source, local.map(|(inst, _)| (inst, prior)))
-                }
-                _ => child,
-            }
+        let previous = current.and_then(|ty| self.types.storage_pairs(kind, self.types.kind(ty)));
+        let mapped = pairs.map_left(self, declared, previous, |solver, child, source, prior| {
+            solver.map_storage(child, source, prior, array)
         });
         match self.types.tuple_origin(value) {
             Some(loc) => self.types.array_at(mapped, loc),
@@ -165,74 +195,62 @@ impl Solver<'_, '_> {
         }
     }
 
-    fn declared_array(
-        &mut self,
-        declared: Ty,
-        element: Ty,
-        value: Ty,
-        local: Option<(InstanceId, Option<Ty>)>,
-    ) -> Ty {
-        let Some(loc) = self.types.array_storage_loc(value) else {
-            return declared;
-        };
-        if self
-            .types
-            .integer_domain(self.ctx, self.decls, element)
-            .is_some()
+    /// Arguments and results may retain an existing origin without constraining its writes.
+    fn preserve_array(&mut self, array: DeclaredArray) -> Option<Ty> {
+        if matches!(self.types.kind(array.value), TyKind::Cell { .. }) {
+            return Some(array.value);
+        }
+        let (root, stored) = self.facts.resolve(array.loc);
+        let adds_undefined =
+            self.types.may_be_undefined(stored) && !self.types.may_be_undefined(array.element);
+        if self.types.has_func(stored)
+            || stored == Ty::DYNAMIC && array.element != Ty::DYNAMIC
+            || adds_undefined && !self.facts.declared_arrays.contains(root.index())
+            || !self
+                .facts
+                .can_share_elements(self.types, array.element, stored)
         {
-            return declared;
+            return None;
         }
-        if let Some((inst, current)) = local {
-            if element == Ty::DYNAMIC {
-                return declared;
-            }
-            let resolved_init = self.resolve_cell_read(inst, value);
-            if self.types.contains_func(resolved_init) {
-                return declared;
-            }
-            let root = self.facts.root(loc);
-            let existing = self.read_loc(loc, inst);
-            let already_tracked = current
-                .and_then(|ty| self.types.array_storage_loc(ty))
-                .is_some_and(|prev| self.facts.root(prev) == root);
-            let (decl_present, _) = self.types.strip_nullish(element);
-            let (ex_present, ex_abs) = self.types.strip_nullish(existing);
-            if self.types.kind(decl_present).nominal().is_some()
-                && (existing == Ty::BOTTOM || self.types.closed_record(ex_present).is_some())
-            {
-                let target = ex_abs.map_or(element, |abs| self.types.with_absences(element, abs));
-                self.facts.set(root, target);
-                self.facts.declared_arrays.insert(root.index());
-                self.types.tracked_array_ty(target, root)
-            } else if already_tracked
-                || (existing != Ty::DYNAMIC
-                    && self.facts.can_share_elements(self.types, element, existing))
-            {
-                if !already_tracked {
-                    self.facts.write(self.types, root, element);
-                    self.facts.declared_arrays.insert(root.index());
-                }
-                self.types.tracked_array_ty(element, loc)
-            } else {
-                declared
-            }
-        } else if matches!(self.types.kind(value), TyKind::Cell { .. }) {
-            value
-        } else {
-            let (root, elem) = self.facts.resolve(loc);
-            let declared_storage = self.facts.declared_arrays.contains(root.index());
-            if !self.types.has_func(elem)
-                && (elem != Ty::DYNAMIC || element == Ty::DYNAMIC)
-                && self.facts.can_share_elements(self.types, element, elem)
-                && (declared_storage
-                    || !(self.types.may_be_undefined(elem)
-                        && !self.types.may_be_undefined(element)))
-            {
-                self.types.tracked_array_ty(elem, root)
-            } else {
-                declared
-            }
+        Some(self.types.tracked_array_ty(stored, root))
+    }
+
+    /// A local constrains each new initializer origin once across solver iterations.
+    fn bind_local_array(&mut self, inst: InstanceId, array: DeclaredArray) -> Option<Ty> {
+        let element = array.element;
+        if element == Ty::DYNAMIC {
+            return None;
         }
+        let resolved = self.resolve_cell_read(inst, array.value);
+        if self.types.contains_func(resolved) {
+            return None;
+        }
+        let root = self.facts.root(array.loc);
+        let existing = self.read_loc(array.loc, inst);
+        let (decl_present, _) = self.types.strip_nullish(element);
+        let (ex_present, ex_abs) = self.types.strip_nullish(existing);
+        if self.types.kind(decl_present).nominal().is_some()
+            && (existing == Ty::BOTTOM || self.types.closed_record(ex_present).is_some())
+        {
+            let target = ex_abs.map_or(element, |abs| self.types.with_absences(element, abs));
+            self.facts.set(root, target);
+            self.facts.declared_arrays.insert(root.index());
+            return Some(self.types.tracked_array_ty(target, root));
+        }
+        let tracked = array
+            .current
+            .and_then(|ty| self.types.array_storage_loc(ty))
+            .is_some_and(|prev| self.facts.root(prev) == root);
+        if !tracked {
+            if existing == Ty::DYNAMIC
+                || !self.facts.can_share_elements(self.types, element, existing)
+            {
+                return None;
+            }
+            self.facts.write(self.types, root, element);
+            self.facts.declared_arrays.insert(root.index());
+        }
+        Some(self.types.tracked_array_ty(element, array.loc))
     }
 
     /// Arrays share a specialization with the same element layout or view property state. Each specialization
