@@ -187,7 +187,7 @@
             mkdir -p "$out/share/doc"
             cp -r target/doc "$out/share/doc/perry-wit"
             mkdir -p "$out/lib/perry-wit-runtime"
-            runtime_marker=$(find target -path '*/build/perry-wit-*/out/runtime/runtime.wasm' -print -quit)
+            runtime_marker=$(find target -path '*/out/runtime/runtime.wasm' -print -quit)
             test -n "$runtime_marker"
             cp "$(dirname "$runtime_marker")"/*.wasm "$out/lib/perry-wit-runtime/"
           '';

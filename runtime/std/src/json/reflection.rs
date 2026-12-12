@@ -974,8 +974,8 @@ pub(super) extern "C" fn box_slot(bits: u64, tag: i32, desc: *mut u8) -> Json {
                         native_view(address(read.value), word(desc, 4))
                     };
                     read.boxed = object::literal([
-                        (keys::DONE.node(), object::boolean(read.done != 0)),
                         (keys::VALUE.node(), value),
+                        (keys::DONE.node(), object::boolean(read.done != 0)),
                     ]);
                 }
                 read.boxed
