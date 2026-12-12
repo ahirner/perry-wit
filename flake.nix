@@ -32,13 +32,13 @@
 
         # Node.js 26 enables Temporal by default, which the conformance oracle compares against.
         nodejs = pkgs.nodejs_26;
-        wasmtimeVersion = "50.0.1";
+        wasmtimeVersion = "50.0.4";
         cargoManifest = builtins.fromTOML (builtins.readFile ./Cargo.toml);
         wasmtimeAsset = {
-          aarch64-darwin = { target = "aarch64-macos"; hash = "sha256-lg5SFsfr1+m0XmVh0VghuLgBt9VK7ijHuRkhrrMMZcg="; };
-          x86_64-darwin = { target = "x86_64-macos"; hash = "sha256-6hgY+oy7UVJIR6sq0iGX4AUVlP3JbL0Mwq+2WDLhGSU="; };
-          aarch64-linux = { target = "aarch64-linux"; hash = "sha256-1zfgd0FtePv7CgCCKewn1qD9Wkkkh0uMOLKTyFDPQJQ="; };
-          x86_64-linux = { target = "x86_64-linux"; hash = "sha256-aFRmRV3UKhR3SobDbI8uRcu5vW2SqFATkxXfYKdUmKU="; };
+          aarch64-darwin = { target = "aarch64-macos"; hash = "sha256-5RktMKu/T76/u85g/bfo0h+pCVK96/H6AiAKQjMLvxI="; };
+          x86_64-darwin = { target = "x86_64-macos"; hash = "sha256-6GJOlh/1V26r3oIEUyqJtG64/rHs6P0c144g2Chev+o="; };
+          aarch64-linux = { target = "aarch64-linux"; hash = "sha256-cLnHG4h3ApyXXeMtx2eoCDqwPqSGw8F5lF5+8FOibBQ="; };
+          x86_64-linux = { target = "x86_64-linux"; hash = "sha256-DxW4CN8birQb8LXYp6EhihjI62RYCkE8ff2yPgfFr2Y="; };
         }.${system};
         wasmtimeCli = assert cargoManifest.workspace.dependencies.wasmtime.version == "=${wasmtimeVersion}";
           pkgs.stdenvNoCC.mkDerivation {

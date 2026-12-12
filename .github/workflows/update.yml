@@ -64,7 +64,7 @@ jobs:
           perry=$(git ls-remote https://github.com/PerryTS/perry HEAD | cut -f1)
           pliron=$(git ls-remote https://github.com/pliron-org/pliron HEAD | cut -f1)
           [[ "$perry" =~ ^[0-9a-f]{40}$ && "$pliron" =~ ^[0-9a-f]{40}$ ]]
-          sed -i -E "/^perry-(hir|parser) = /s/rev = \"[^\"]+\"/rev = \"$perry\"/; /^pliron = /s/rev = \"[^\"]+\"/rev = \"$pliron\"/" Cargo.toml
+          sed -i -E "/^perry-(hir|parser|transform) = /s/rev = \"[^\"]+\"/rev = \"$perry\"/; /^pliron = /s/rev = \"[^\"]+\"/rev = \"$pliron\"/" Cargo.toml
           nix develop -c bash -euo pipefail -c 'cargo update; cargo update --manifest-path runtime/Cargo.toml'
           git add Cargo.toml Cargo.lock runtime/Cargo.lock
           git diff --cached --quiet || git commit -m 'chore: update Rust dependencies and upstream revisions'
@@ -89,14 +89,16 @@ jobs:
             mkdir -p "$directory"
             cp "${case%.json}".* "$directory/"
           done
+          runs=(target/{before,after}/conformance/run-*)
+          if (( ${#runs[@]} )); then
+            tar -czf target/conformance-evidence.tar.gz "${runs[@]}"
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         id: evidence
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && hashFiles('target/conformance-evidence.tar.gz') != '' }}
         with:
           name: conformance-evidence
-          path: |
-            target/before/conformance/
-            target/after/conformance/
+          path: target/conformance-evidence.tar.gz
           retention-days: 14
       - uses: DeterminateSystems/update-flake-lock@c5930b397a673a70ca70be06020e943aeac310a1 # v27
         id: pr

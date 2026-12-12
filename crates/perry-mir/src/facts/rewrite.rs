@@ -488,9 +488,7 @@ fn verify_lossless_context(
         }
     }
     let orig_res_types = body.signature.deref(ctx).res_types();
-    let actual_res_types = TypedHandle::<FunctionType>::from_handle(function.get_type(ctx), ctx)?
-        .deref(ctx)
-        .res_types();
+    let actual_res_types = function.get_type(ctx).deref(ctx).res_types();
     for (pos, res_fact) in state.results.iter().enumerate() {
         let orig_ty = orig_res_types[pos];
         let actual_ty = actual_res_types[pos];

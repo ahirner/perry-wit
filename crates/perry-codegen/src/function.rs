@@ -121,7 +121,7 @@ impl<'s, 'e> FunctionLowering<'s, 'e> {
             .function_summary(ctx, mir)
             .to_diag(ctx)?
             .effects;
-        let (mir_params, mir_results) = crate::analysis::function_signature(ctx, mir)?;
+        let (mir_params, mir_results) = crate::analysis::function_signature(ctx, mir);
         let params = values::signature(ctx, mir_params)?;
         let results = values::signature(ctx, mir_results)?;
         let mut signature_results = results.clone();

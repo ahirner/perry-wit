@@ -1,17 +1,15 @@
 //! Reachable MIR functions and their signatures.
 use crate::Exports;
-use perry_mir::{PlironResultExt as _, is_exported};
-use perry_wit_diagnostics::Result;
+use perry_mir::is_exported;
 use pliron::{
     builtin::{
         op_interfaces::SymbolOpInterface,
         ops::{FuncOp, ModuleOp},
         type_interfaces::FunctionTypeInterface,
-        types::FunctionType,
     },
     context::Context,
     op::Op,
-    r#type::{TypeHandle, TypedHandle},
+    r#type::TypeHandle,
 };
 
 /// Collect functions reachable from boundary exports and module initialization, preserving
@@ -33,15 +31,10 @@ pub(crate) fn reachable_functions(
     })
 }
 
-pub(crate) fn function_type(ctx: &Context, function: &FuncOp) -> Result<TypedHandle<FunctionType>> {
-    TypedHandle::from_handle(function.get_type(ctx), ctx).to_diag(ctx)
-}
-
 pub(crate) fn function_signature(
     ctx: &Context,
     function: &FuncOp,
-) -> Result<(Vec<TypeHandle>, Vec<TypeHandle>)> {
-    let ty = function_type(ctx, function)?;
-    let ty = ty.deref(ctx);
-    Ok((ty.arg_types(), ty.res_types()))
+) -> (Vec<TypeHandle>, Vec<TypeHandle>) {
+    let ty = function.get_type(ctx).deref(ctx);
+    (ty.arg_types(), ty.res_types())
 }

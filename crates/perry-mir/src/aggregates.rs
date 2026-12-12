@@ -481,9 +481,7 @@ fn promote(
         .arguments()
         .map(|argument| argument.get_type(ctx))
         .collect();
-    let results = TypedHandle::<FunctionType>::from_handle(function.get_type(ctx), ctx)?
-        .deref(ctx)
-        .res_types();
+    let results = function.get_type(ctx).deref(ctx).res_types();
     let ty = FunctionType::get(ctx, arguments, results);
     function.set_attr_builtin_func_type(ctx, TypeAttr::new(ty.into()));
     // The callers read the fields at the call.

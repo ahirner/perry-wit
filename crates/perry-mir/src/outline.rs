@@ -51,7 +51,7 @@ use pliron::{
     pass::PassResult,
     result::Result,
     symbol_table::SymbolTableCollection,
-    r#type::{TypeHandle, Typed, TypedHandle},
+    r#type::{TypeHandle, Typed},
     value::Value,
 };
 use std::{
@@ -578,9 +578,7 @@ fn split(
     if parts.is_empty() {
         return Ok(chained);
     }
-    let returned = TypedHandle::<FunctionType>::from_handle(function.get_type(ctx), ctx)?
-        .deref(ctx)
-        .res_types();
+    let returned = function.get_type(ctx).deref(ctx).res_types();
     let name = function.get_symbol_name(ctx);
     // Deeper parts first: each leaves a stub inside any enclosing part.
     parts.sort_by_key(|part| Reverse(part.root));

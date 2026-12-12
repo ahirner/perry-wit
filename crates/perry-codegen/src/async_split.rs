@@ -97,7 +97,7 @@ pub(crate) fn lower(
     kind: i32,
 ) -> Result<FuncOp> {
     let name = mir.get_symbol_name(ctx);
-    let (mir_params, mir_results) = crate::analysis::function_signature(ctx, mir)?;
+    let (mir_params, mir_results) = crate::analysis::function_signature(ctx, mir);
     let &[result_ty] = mir_results.as_slice() else {
         bail_internal!("async function {name} returns {} values", mir_results.len());
     };

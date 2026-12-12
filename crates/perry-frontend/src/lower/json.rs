@@ -346,7 +346,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         object: Value,
         source: Value,
-        excluded: &[String],
+        excluded: &[Value],
     ) -> Result<()> {
         use crate::lower::control_flow::{Holes, Input};
         if excluded.is_empty() && self.shapes.specialization.instances.dispatcher.is_none() {
@@ -359,8 +359,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             Input::Array(keys, Holes::Dense),
             |b, ctx, key, _, next, _| {
                 let key = key.into_value(b, ctx)?;
-                for name in excluded {
-                    let name = b.string(ctx, name);
+                for &name in excluded {
                     let equal = b.intrinsic(ctx, Intrinsic::JsonStrictEqual, vec![name, key]);
                     let copy = b.new_block(ctx, "copy_property");
                     b.branch(ctx, equal, next, copy);
