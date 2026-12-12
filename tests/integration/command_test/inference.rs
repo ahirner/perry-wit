@@ -152,8 +152,14 @@ const z: (number | undefined)[] = await later(b)
 y[0] = undefined
 z[1] = undefined
 console.log(a[0], a[1], b[0], b[1])
+
+interface Indexed { [key: string]: number[]; rows: number[] }
+function indexed(xs: number[]): Indexed { return { rows: xs.map(n => n + 1) } }
+const table = indexed([1, 2])
+table.rows[0] = 4
+console.log(table["rows"][0], table.rows[1])
 "#,
-            "undefined 2 3 undefined\n",
+            "undefined 2 3 undefined\n4 3\n",
         ),
         (
             "a_diverging_argument_preserves_the_evaluated_prefix",

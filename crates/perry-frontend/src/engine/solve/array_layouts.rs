@@ -43,9 +43,13 @@ impl ArrayLayouts {
 
 impl TypeTable {
     pub(super) fn storage_pairs(&self, left: TyKind, right: TyKind) -> Option<ChildPairs> {
-        match left {
-            TyKind::Tuple(_) => self.paired_tuples(left, right),
-            TyKind::Signature { .. } => None,
+        // A dictionary's named fields refine its indexed values. Only closed
+        // records have independent field storage.
+        match (left, right) {
+            (TyKind::Tuple(_), _) => self.paired_tuples(left, right),
+            (TyKind::Object { index: Some(_), .. }, _)
+            | (_, TyKind::Object { index: Some(_), .. })
+            | (TyKind::Signature { .. }, _) => None,
             _ => ChildPairs::new(left, right),
         }
     }
