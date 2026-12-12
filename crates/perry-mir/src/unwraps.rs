@@ -1,5 +1,5 @@
 //! Reuse successful optional unwraps within their dominance scope.
-use crate::{aggregates::functions, exceptions::CaughtOp, optional::UnwrapOp};
+use crate::{aggregates::functions, exceptions::caught, optional::UnwrapOp};
 use pliron::{
     builtin::op_interfaces::OneRegionInterface,
     context::{Context, Ptr},
@@ -12,7 +12,7 @@ use pliron::{
         listener::DummyListener,
         rewriter::{IRRewriter, Rewriter},
     },
-    linked_list::{ContainsLinkedList, LinkedList},
+    linked_list::ContainsLinkedList,
     operation::Operation,
     pass::{AnalysisManager, PassResult},
     result::Result,
@@ -42,11 +42,7 @@ pub(crate) fn reuse_unwraps(
                 let operations: Vec<_> = block.deref(ctx).iter(ctx).collect();
                 let mut introduced = Vec::new();
                 for op in operations {
-                    if Operation::get_op::<UnwrapOp>(op, ctx).is_none()
-                        || op
-                            .deref(ctx)
-                            .get_next()
-                            .is_some_and(|next| Operation::get_op::<CaughtOp>(next, ctx).is_some())
+                    if Operation::get_op::<UnwrapOp>(op, ctx).is_none() || caught(ctx, op).is_some()
                     {
                         continue;
                     }

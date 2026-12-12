@@ -4,8 +4,8 @@ use pliron::{
     irbuild::{IRStatus, match_rewrite::PassWrapper},
     operation::{Operation, verify_operation},
     opts::{
-        constants::sccp::SCCPPass, dce::DCEPass, mem2reg::Mem2RegPass,
-        simplify_cfg::SimplifyCFGPass,
+        canonicalize::CanonicalizeRewrite, constants::sccp::SCCPPass, dce::DCEPass,
+        mem2reg::Mem2RegPass, simplify_cfg::SimplifyCFGPass,
     },
     pass::{AnalysisManager, PMConfig, Pass, PassResult, Passes},
     result::Result,
@@ -107,18 +107,24 @@ pub(crate) fn run_to_fixpoint(
     analyses: &mut AnalysisManager,
 ) -> Result<u64> {
     let mut rounds = 0;
+    let mut before = IrPotential::measure(root, ctx);
     loop {
         rounds += 1;
-        let before = IrPotential::measure(root, ctx);
-        if passes.run(root, ctx, analyses)?.ir_changed == IRStatus::Unchanged {
-            debug_assert_eq!(IrPotential::measure(root, ctx), before);
+        let changed = passes.run(root, ctx, analyses)?.ir_changed;
+        if cfg!(any(test, debug_assertions)) {
+            let after = IrPotential::measure(root, ctx);
+            assert!(
+                match changed {
+                    IRStatus::Changed => after < before,
+                    IRStatus::Unchanged => after == before,
+                },
+                "non-monotonic cleanup round {rounds}: {before:?} -> {after:?}"
+            );
+            before = after;
+        }
+        if changed == IRStatus::Unchanged {
             return Ok(rounds);
         }
-        let after = IrPotential::measure(root, ctx);
-        debug_assert!(
-            after < before,
-            "non-monotonic cleanup round {rounds}: {before:?} -> {after:?}"
-        );
     }
 }
 
@@ -148,10 +154,8 @@ pub fn canonicalize(root: Ptr<Operation>, ctx: &mut Context) -> Result<AnalysisM
     preparation.run(root, ctx, &mut analyses)?;
 
     let mut cleanup = Passes::default();
-    cleanup.add_pass(PassWrapper::new(
-        "optional-conversions",
-        crate::fold::Canonicalize,
-    ));
+    // The outer loop owns the fixed point. Run one worklist per round.
+    cleanup.add_pass(PassWrapper::new("canonicalize", CanonicalizeRewrite));
     cleanup.add_pass(SCCPPass);
     cleanup.add_pass(FnPass("simplify-block-arguments", |root, ctx, _| {
         let mut result = PassResult::default();

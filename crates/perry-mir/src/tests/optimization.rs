@@ -1,4 +1,9 @@
 use super::*;
+use pliron::{
+    graph::walkers::WALKCONFIG_PREORDER_REVERSE,
+    irbuild::match_rewrite::{RewriterOrder, apply_match_rewrite},
+    opts::canonicalize::CanonicalizeRewrite,
+};
 
 /// An edge passing `x` as a block argument to one successor while the other reads it directly.
 const LIVE_EDGES: &str = r#"
@@ -240,6 +245,88 @@ builtin.module @optional {
         normalized(&printed).contains("perry.binary Add wrapped, wrapped"),
         "{printed}"
     );
+    Ok(())
+}
+
+#[test]
+fn local_folds_revisit_users_and_keep_caught_unwraps() -> Result<()> {
+    let ctx = &mut Context::new();
+    let module = parse(
+        ctx,
+        &single_block(
+            r#"
+        wrapped = perry.wrap v : perry.optional <builtin.fp64,Both>;
+        alias = perry.numeric_cast wrapped : perry.optional <builtin.fp64,Both>;
+        value = perry.to_number alias : builtin.fp64;
+        checked = perry.unwrap alias : builtin.fp64;
+        status = perry.caught : builtin.integer i32;
+        omitted = perry.omitted : perry.optional <builtin.fp64,Both>;
+        nullish = perry.null : perry.optional <builtin.fp64,Both>;
+        missing = perry.is_undefined omitted : builtin.integer i1;
+        isnull = perry.is_null nullish : builtin.integer i1;
+        distinct = perry.is_undefined nullish : builtin.integer i1;
+        present = perry.is_null alias : builtin.integer i1;
+        sum = perry.binary Add value, checked : builtin.fp64;
+        "#,
+        ),
+    );
+    verify_operation(module, ctx)?;
+    // Visit users before the identity cast that exposes their wrapped input.
+    let order = RewriterOrder {
+        collect: WALKCONFIG_PREORDER_REVERSE,
+        ..Default::default()
+    };
+    assert_eq!(
+        apply_match_rewrite(ctx, &mut CanonicalizeRewrite, order, module)?,
+        IRStatus::Changed
+    );
+    verify_operation(module, ctx)?;
+    let ir = normalized(&print(ctx, module));
+    assert!(ir.contains("perry.binary Add v, checked"), "{ir}");
+    assert!(ir.contains("perry.unwrap wrapped"), "{ir}");
+    let predicates: Vec<_> = crate::aggregates::operations(ctx, &function(ctx, module, "f"))
+        .into_iter()
+        .filter_map(|op| Operation::get_op::<ConstantOp>(op, ctx))
+        .filter_map(|constant| {
+            let attr = constant.get_attr_builtin_constant_value(ctx)?;
+            Some(attr.downcast_ref::<IntegerAttr>()?.value().to_u64())
+        })
+        .collect();
+    assert_eq!(predicates, [1, 1, 0, 0], "{ir}");
+    assert_eq!(
+        apply_match_rewrite(ctx, &mut CanonicalizeRewrite, Default::default(), module)?,
+        IRStatus::Unchanged
+    );
+    Ok(())
+}
+
+#[test]
+fn local_folds_preserve_rounding_and_saturation() -> Result<()> {
+    let ctx = &mut Context::new();
+    let module = parse(
+        ctx,
+        r#"
+builtin.module @casts {
+  ^module():
+    builtin.func @run: builtin.function <(builtin.integer si32, builtin.integer si64) -> ()> {
+      ^entry(x: builtin.integer si32, y: builtin.integer si64):
+        exact = perry.numeric_cast x : builtin.fp64;
+        wider = perry.numeric_cast exact : builtin.integer si64;
+        saturated = perry.numeric_cast exact : builtin.integer ui64;
+        rounded = perry.numeric_cast y : builtin.fp64;
+        back = perry.numeric_cast rounded : builtin.integer si64;
+        perry.return
+    }
+}
+"#,
+    );
+    verify_operation(module, ctx)?;
+    apply_match_rewrite(ctx, &mut CanonicalizeRewrite, Default::default(), module)?;
+    verify_operation(module, ctx)?;
+    let ir = normalized(&print(ctx, module));
+    assert!(ir.contains("wider = perry.numeric_cast x"), "{ir}");
+    assert!(ir.contains("saturated = perry.numeric_cast exact"), "{ir}");
+    assert!(ir.contains("back = perry.numeric_cast rounded"), "{ir}");
     Ok(())
 }
 
@@ -511,6 +598,12 @@ builtin.module @cascade {
         assert!(!printed.contains(removed), "{removed} survived:\n{printed}");
     }
     assert!(crate::pipeline::optimization_statistics(root, ctx).cleanup_rounds >= 3);
+    canonicalize(root, ctx)?;
+    // Both cleanup phases stop after their first, unchanged round.
+    assert_eq!(
+        crate::pipeline::optimization_statistics(root, ctx).cleanup_rounds,
+        2
+    );
     Ok(())
 }
 
