@@ -1,12 +1,30 @@
 //! Component bindings for the same byte-oriented API used by native embedders.
 
-wit_bindgen::generate!({ path: "wit/compiler", world: "compiler" });
+wit_bindgen::generate!({
+    path: "wit/compiler",
+    world: "compiler",
+    disable_run_ctors_once_workaround: true,
+});
 
 use exports::perry::compiler::api::{
     Artifact, CompileOptions, Compiled, ComponentOutput, Diagnostic, ErrorKind, Guest, Module,
     Note, Program, Source, SourceSpan, WitInput, WitPackage,
 };
 use perry_wit::api;
+
+// This WASI command also exports a library API. Calling an export bypasses the
+// command's startup, and only a cdylib supplies the _initialize wit-bindgen expects.
+fn initialize() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        unsafe extern "C" {
+            fn __wasm_call_ctors();
+        }
+        // SAFETY: wasm-ld supplies this initializer. Run it once per API instance
+        // before Pliron looks up the interfaces registered by static constructors.
+        unsafe { __wasm_call_ctors() }
+    });
+}
 
 impl From<Source> for api::Source {
     fn from(source: Source) -> Self {
@@ -110,6 +128,7 @@ impl Guest for Compiler {
         wit: WitInput,
         options: CompileOptions,
     ) -> Result<Compiled, Vec<Diagnostic>> {
+        initialize();
         api::compile(
             &program.into(),
             &wit.into(),
@@ -129,12 +148,14 @@ impl Guest for Compiler {
         .map_err(into_wit_errors)
     }
     fn compile_core(program: Program) -> Result<Vec<u8>, Vec<Diagnostic>> {
+        initialize();
         api::compile_core(&program.into()).map_err(into_wit_errors)
     }
     fn generate_sdk(
         wit: WitInput,
         world: Option<String>,
     ) -> Result<Vec<Artifact>, Vec<Diagnostic>> {
+        initialize();
         api::generate_sdk(&wit.into(), world.as_deref())
             .map(|artifacts| {
                 artifacts
