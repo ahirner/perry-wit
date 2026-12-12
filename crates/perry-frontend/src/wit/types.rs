@@ -26,6 +26,18 @@ pub(super) fn foreign(resolve: &Resolve, world: Option<WorldId>) -> HashMap<Stri
             resolve,
             ty: Type::Id(id),
         };
+        if let Some(scope) = &world_types
+            && scope.contains(&id)
+        {
+            let name = named.in_scope(scope.iter().copied());
+            types.insert(format!("perry:wit-types#{name}"), Foreign::Type(value));
+            if crate::sdk::has_bytes(resolve, &value.ty) {
+                types.insert(
+                    format!("perry:wit-types#{name}Input"),
+                    Foreign::Input(value),
+                );
+            }
+        }
         let qualified = named.qualified();
         types.insert(qualified.clone(), Foreign::Type(value));
         types.insert(format!("{qualified}Input"), Foreign::Input(value));
@@ -46,10 +58,21 @@ pub(super) fn foreign(resolve: &Resolve, world: Option<WorldId>) -> HashMap<Stri
             }
         }
     }
-    for (id, interface) in &resolve.interfaces {
-        let Some(module) = resolve.id_of(id) else {
-            continue;
-        };
+    let named = resolve
+        .interfaces
+        .iter()
+        .filter_map(|(id, _)| Some((resolve.id_of(id)?, id)));
+    let inline = world.into_iter().flat_map(|id| {
+        let w = &resolve.worlds[id];
+        [&w.imports, &w.exports].into_iter().flat_map(|items| {
+            perry_contract::world_interfaces(items).filter_map(|(key, id)| match key {
+                wit_parser::WorldKey::Name(name) => Some((name.clone(), id)),
+                _ => None,
+            })
+        })
+    });
+    for (module, id) in named.chain(inline) {
+        let interface = &resolve.interfaces[id];
         for (name, id) in &interface.types {
             let decl = declaration_id(resolve, *id);
             let Some(named) = NamedType::get(resolve, decl) else {
@@ -63,11 +86,17 @@ pub(super) fn foreign(resolve: &Resolve, world: Option<WorldId>) -> HashMap<Stri
                     ty: Type::Id(decl),
                 };
                 types.insert(format!("{module}#{local}"), Foreign::Type(value));
-                types.insert(format!("{module}#{local}Input"), Foreign::Input(value));
+                if crate::sdk::has_bytes(resolve, &value.ty) {
+                    types.insert(format!("{module}#{local}Input"), Foreign::Input(value));
+                }
             }
         }
     }
     for &(key, ty, _) in perry_contract::types::INTEGERS {
+        types.insert(
+            format!("perry:wit-types#{key}"),
+            Foreign::Type(WitValue { resolve, ty }),
+        );
         types
             .entry(key.into())
             .or_insert(Foreign::Type(WitValue { resolve, ty }));

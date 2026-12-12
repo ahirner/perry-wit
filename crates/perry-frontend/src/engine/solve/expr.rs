@@ -3,6 +3,36 @@ use super::*;
 use crate::source::constructors;
 
 impl<'h, 'a> Solver<'h, 'a> {
+    pub(super) fn contextual_literal(
+        &mut self,
+        inst: InstanceId,
+        expr: &'h Expr,
+        inferred: Ty,
+        target: Ty,
+    ) -> Ty {
+        let eligible = match (expr, self.types.kind(target)) {
+            (Expr::Array(items, _), TyKind::Tuple(fields)) => {
+                items.len() == self.types.ty_slice(fields).len()
+            }
+            _ if self.types.closed_record(inferred).is_some()
+                && hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
+                    .is_some() =>
+            {
+                let fresh = self.fresh_result_type(expr, inferred);
+                self.types
+                    .accepts_result(self.ctx, self.decls, target, fresh, |loc| {
+                        Some(self.facts.resolve(loc).1)
+                    })
+            }
+            _ => false,
+        };
+        if !eligible {
+            return inferred;
+        }
+        self.record_coercion(inst, expr, inferred, target);
+        target
+    }
+
     fn contextual_branch(&mut self, expr: &Expr, inferred: Ty, other: Ty) -> Ty {
         let (present, _) = self.types.strip_nullish(other);
         if self.is_shaped_as(inferred, present) {
@@ -18,7 +48,13 @@ impl<'h, 'a> Solver<'h, 'a> {
         if inferred == target {
             return true;
         }
-        let wit_id = |name| self.decls.foreign_type(self.ctx, name)?.canonical_id();
+        let wit_id = |name| {
+            let value = self.decls.foreign_type(self.ctx, name)?;
+            Some(crate::wit::WitValue {
+                ty: wit_parser::Type::Id(value.canonical_id()?),
+                ..value
+            })
+        };
         if let (TyKind::Named(left), TyKind::Named(right)) =
             (self.types.kind(inferred), self.types.kind(target))
             && wit_id(left).is_some_and(|id| wit_id(right) == Some(id))
@@ -316,20 +352,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                         {
                             self.write_local_value(s, lidx, promise)?;
                         } else if let TyKind::Cell { loc, kind } = self.types.kind(existing) {
-                            if kind.is_array() {
-                                let (def, _) = self.types.strip_nullish(val_ty);
-                                match self.types.kind(def) {
-                                    TyKind::Array(elem) => self.write_cell(loc, elem),
-                                    TyKind::Cell { loc: src, kind: sk } if sk.is_array() => {
-                                        let elem = self.read_loc(src, s.inst);
-                                        self.write_cell(loc, elem);
-                                    }
-                                    _ if val_ty != Ty::BOTTOM => {
-                                        self.write_loc(loc, Ty::OPEN);
-                                    }
-                                    _ => {}
-                                }
-                            } else {
+                            if !kind.is_array()
+                                || (!self.assign_array_storage(
+                                    s.inst,
+                                    loc,
+                                    val_ty,
+                                    !kind.is_conservative(),
+                                ) && val_ty != Ty::BOTTOM)
+                            {
                                 self.write_loc(loc, Ty::OPEN);
                             }
                         } else if flags.is_explicit()
@@ -340,10 +370,22 @@ impl<'h, 'a> Solver<'h, 'a> {
                         {
                             // An `any` or `unknown` binding keeps its first value's type until a
                             // write of another type makes it hold dynamic values.
-                            if val_ty != Ty::BOTTOM
-                                && self.types.widened(val_ty) != self.types.widened(existing)
-                            {
-                                self.write_local_value(s, lidx, Ty::DYNAMIC)?;
+                            if val_ty != Ty::BOTTOM {
+                                if let (Some(loc), Some(src)) = (
+                                    self.types.tracked_array(existing),
+                                    self.types.array_storage_loc(val_ty),
+                                ) && self.facts.can_share_locations(self.types, loc, src)
+                                {
+                                    self.facts.share_elements(self.types, loc, src);
+                                } else {
+                                    let widened_val = self.types.widened(val_ty);
+                                    let widened_existing = self.types.widened(existing);
+                                    if self.types.representation(widened_val)
+                                        != self.types.representation(widened_existing)
+                                    {
+                                        self.write_local_value(s, lidx, Ty::DYNAMIC)?;
+                                    }
+                                }
                             }
                         } else if (!flags.is_explicit()
                             && flags.intersects(LocalFlags::DEFERRED_OR_NULLISH))
@@ -357,6 +399,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 .types
                                 .normalize_for_storage(self.ctx, self.decls, val_ty);
                             self.write_local_value(s, lidx, norm)?;
+                        } else if let Some(loc) = self.types.tracked_array(existing) {
+                            self.assign_array_storage(s.inst, loc, val_ty, true);
                         }
                     }
                     if let Some(cur) = self.read_local_value(s.inst, lidx) {
@@ -628,7 +672,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 s.guards.join(branch, then_arm, true, true);
                 then_ty = self.contextual_branch(then_expr, then_ty, else_ty);
                 else_ty = self.contextual_branch(else_expr, else_ty, then_ty);
-                let joined = self.types.join(then_ty, else_ty);
+                let joined = self.join_values(then_ty, else_ty);
                 let joined = self.escaping_type(s.inst, joined);
                 self.record_site(s.inst, expr, SiteResolution::BranchResult(joined));
                 self.record_coercion(s.inst, then_expr, then_ty, joined);
@@ -642,6 +686,18 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::IsUndefinedOrBareNan(value) => {
                 self.eval_expr(s, value)?;
                 Ok(Ty::BOOLEAN)
+            }
+            Expr::Sequence(parts) if let Some(items) = hir_compat::const_tuple(parts) => {
+                let slots = self.eval_args(s, items)?;
+                if slots.contains(&Ty::BOTTOM) {
+                    return Ok(Ty::BOTTOM);
+                }
+                for &slot in &slots {
+                    self.mark_escaping_env(slot);
+                }
+                let tuple = self.types.tuple(&slots);
+                self.record_site(s.inst, expr, SiteResolution::BranchResult(tuple));
+                Ok(tuple)
             }
             Expr::Sequence(parts) => {
                 let mut last = Ty::VOID;
@@ -674,7 +730,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ))
             }
             Expr::StructuredClone { value, .. } => self.eval_expr(s, value),
-            Expr::Array(elements, _) => self.eval_array_literal(s, expr, elements),
+            Expr::Array(elements, _) => self.array_literal(s, expr, elements, false),
             Expr::ArraySpread(items) => self.eval_array_spread(s, expr, items),
             Expr::Object(fields) => {
                 self.eval_object_fields(s, fields.iter().map(|(n, v)| (n.as_str(), v)))
@@ -769,7 +825,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let ty = self.push_input(s, &mut inputs, argument, spread, None)?;
                         self.record_coercion(s.inst, argument, ty, Ty::DYNAMIC);
                     }
-                    self.share_constructor_arrays(s.inst, parent, &inputs.0, inputs.1);
+                    self.bind_constructor(
+                        parent,
+                        &inputs.0,
+                        classes::Construction::Super(s.inst, inputs.1),
+                    );
                 } else {
                     for (argument, _) in args {
                         self.eval_coerced(s, argument, Ty::DYNAMIC)?;
@@ -809,6 +869,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                         *byte_offset,
                         Some(s.inst),
                     )?;
+                    self.bind_constructor(
+                        id,
+                        &arg_tys,
+                        classes::Construction::Direct(s.inst, args),
+                    );
                     self.record_site(s.inst, expr, SiteResolution::ClassNew(id));
                     return Ok(self.instance_type(s.inst, id));
                 }
@@ -982,6 +1047,30 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let ty = builtins::leaf_expr_type(self.ctx, self.types, expr);
                 self.fresh_array(s.inst, expr, ty)
             }
+        }
+    }
+
+    fn assign_array_storage(
+        &mut self,
+        inst: InstanceId,
+        loc: LocId,
+        val_ty: Ty,
+        allow_share: bool,
+    ) -> bool {
+        let (def, _) = self.types.strip_nullish(val_ty);
+        if let Some(src) = self.types.array_storage_loc(def) {
+            if allow_share && self.facts.can_share_locations(self.types, loc, src) {
+                self.facts.share_elements(self.types, loc, src);
+            } else {
+                let elem = self.read_loc(src, inst);
+                self.write_cell(loc, elem);
+            }
+            true
+        } else if let TyKind::Array(elem) = self.types.kind(def) {
+            self.write_cell(loc, elem);
+            true
+        } else {
+            false
         }
     }
 }

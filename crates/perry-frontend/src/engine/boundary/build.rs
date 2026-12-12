@@ -93,12 +93,6 @@ impl<'h> ModuleIndex<'h> {
                     ty: scan.types.named(scan.ctx, &class.name),
                     field_init: None,
                     ctor: None,
-                    implicit_ctor_params: class.constructor.iter().flat_map(|f| &f.params).any(
-                        |p| {
-                            hir_compat::declaration_flags(scan.declarations, p.id)
-                                .implicit_parameter(p)
-                        },
-                    ),
                     direct_constructor: hir_compat::direct_constructor(class),
                     parent: None,
                     hierarchy: crate::source::has_parent(class),

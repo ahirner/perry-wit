@@ -241,6 +241,10 @@ async function contains<T>(p: Promise<T>) {
 }
 async function source() { return "abc"; }
 console.log(await contains(source()));
+async function perform<T>(items: T[], show: (item:T) => Promise<string>) {
+    return await show(items[0]);
+}
+console.log(await perform([1], async (n: number): Promise<string> => 'n' + n));
 class Gate {
   constructor() {
     this.open = null;
@@ -265,7 +269,7 @@ const work: Work = {pending: Promise.resolve(0)};
 work.pending = Promise.reject([3,5]);
 try { await work.pending; } catch (reason) { console.log(String(reason)); }
 "#,
-            "true\ngo\nnull 7\n1\n2\ncaught 1\n3\ncaught:x\n3,5\n",
+            "true\nn1\ngo\nnull 7\n1\n2\ncaught 1\n3\ncaught:x\n3,5\n",
         ),
         (
             "capture_owners_and_mutual_recursion",

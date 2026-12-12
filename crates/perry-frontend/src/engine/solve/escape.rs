@@ -214,7 +214,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.mark_exception_observed(alternative);
                         }
                         self.facts.dynamic_arrays |= matches!(kind, TyKind::Array(_));
-                        pending.extend(self.types.children(kind));
+                        if let Some(loc) = self.types.tracked_array(alternative) {
+                            let (root, stored) = self.facts.resolve(loc);
+                            if self.facts.escaped.insert(root.index()) {
+                                self.facts.mark(Fact::Storage(root));
+                                pending.push(stored);
+                            }
+                        } else {
+                            pending.extend(self.types.children(kind));
+                        }
                         continue;
                     }
                     TyKind::Cell { loc, kind } => {
@@ -424,22 +432,52 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         match self.types.kind(source) {
             TyKind::Array(from) => {
-                self.constrain_elements(from, target_element?, true);
+                let target = target_element?;
+                self.constrain_elements(from, target, true);
+                if let Some(loc) = self.types.tracked_array(source)
+                    && let TyKind::Array(dest_elem) = self.types.kind(destination)
+                    && !self.types.is_open(dest_elem)
+                {
+                    let (root, existing) = self.facts.resolve(loc);
+                    if self
+                        .facts
+                        .can_share_elements(self.types, existing, dest_elem)
+                    {
+                        if !self.facts.declared_arrays.contains(root.index()) {
+                            self.write_cell(loc, dest_elem);
+                            return Some(dest_elem);
+                        } else if dest_elem != Ty::DYNAMIC {
+                            self.facts.write(self.types, root, dest_elem);
+                            return Some(dest_elem);
+                        }
+                    }
+                }
                 return None;
             }
-            TyKind::Tuple(items) | TyKind::Union(items) => {
-                let target = if matches!(self.types.kind(source), TyKind::Tuple(_)) {
-                    target_element?
-                } else {
-                    destination
-                };
+            TyKind::Tuple(items) => {
+                if let TyKind::Tuple(dest_items) = self.types.kind(destination)
+                    && self.types.ty_slice(items).len() == self.types.ty_slice(dest_items).len()
+                {
+                    let len = self.types.ty_slice(items).len();
+                    for i in 0..len {
+                        let from = self.types.ty_slice(items)[i];
+                        let to = self.types.ty_slice(dest_items)[i];
+                        self.constrain_elements(from, to, erase_signatures);
+                    }
+                    return None;
+                }
+                let target = target_element?;
                 let mut i = 0;
                 while let Some(&from) = self.types.ty_slice(items).get(i) {
-                    self.constrain_elements(
-                        from,
-                        target,
-                        erase_signatures || matches!(self.types.kind(source), TyKind::Tuple(_)),
-                    );
+                    self.constrain_elements(from, target, true);
+                    i += 1;
+                }
+                return None;
+            }
+            TyKind::Union(items) => {
+                let mut i = 0;
+                while let Some(&from) = self.types.ty_slice(items).get(i) {
+                    self.constrain_elements(from, destination, erase_signatures);
                     i += 1;
                 }
                 return None;
@@ -538,14 +576,17 @@ impl<'h, 'a> Solver<'h, 'a> {
             return self.read_dynamic(inst_id, expr, src_ty);
         }
         self.clear_value_use(inst_id, expr);
-        if let (Some(source), Some(destination)) = (
-            self.types.closed_record(src_ty),
-            self.types.closed_record(dst_ty),
-        ) && source != destination
+        let destination_record = self.types.closed_record(dst_ty).or_else(|| {
+            crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                .record(dst_ty, 0)
+        });
+        if let (Some(source), Some(destination)) =
+            (self.types.closed_record(src_ty), destination_record)
             && let Some(fields) =
                 hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
         {
-            // A literal written into another shape writes each operand into its field.
+            // Refresh field conversions even when the shapes now agree. An earlier pass
+            // may have seen only the nullish branch of a field initializer.
             for (i, (name, value)) in fields.enumerate() {
                 if let Some(from) = self
                     .types

@@ -15,6 +15,29 @@ pub(crate) enum WitView {
     Input,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) struct WitKey {
+    resolve: *const wit_parser::Resolve,
+    ty: Type,
+    view: WitView,
+}
+
+impl WitKey {
+    fn new(value: WitValue<'_>, view: WitView) -> Self {
+        let ty = match (value.ty, view) {
+            (Type::Id(id), WitView::Reference) => {
+                Type::Id(perry_contract::names::declaration_id(value.resolve, id))
+            }
+            _ => value.ty,
+        };
+        Self {
+            resolve: value.resolve,
+            ty,
+            view,
+        }
+    }
+}
+
 impl TypeTable {
     pub(crate) fn result_record(&mut self, payloads: [Option<Ty>; 2]) -> Ty {
         let mut fields = vec![self.property(perry_mir::RESULT_TAG, Ty::BOOLEAN, false)];
@@ -59,8 +82,19 @@ impl TypeTable {
         }
     }
 
+    /// Source annotations and lifted values must name the same declaration before any join.
+    pub(in crate::engine) fn bind_imports(&mut self, decls: &shapes::Declarations<'_>) {
+        for (name, value) in decls.imported_types() {
+            if matches!(value.ty, Type::Id(_)) {
+                let ty = self.intern_kind(TyKind::Named(name));
+                self.wit_shapes
+                    .insert(WitKey::new(value, WitView::Reference), ty);
+            }
+        }
+    }
+
     pub(crate) fn wit_type(&mut self, ctx: &Context, value: WitValue<'_>, view: WitView) -> Ty {
-        let key = (value.ty, view);
+        let key = WitKey::new(value, view);
         if let Some(&ty) = self.wit_shapes.get(&key) {
             return ty;
         }
@@ -232,7 +266,7 @@ impl TypeTable {
         view: WitView,
     ) -> perry_wit_diagnostics::Result<Ty> {
         self.wit_shapes
-            .get(&(value.ty, view))
+            .get(&WitKey::new(value, view))
             .copied()
             .ok_or_else(|| perry_wit_diagnostics::internal!("missing WIT import type"))
     }

@@ -206,7 +206,6 @@ pub(crate) struct ClassInfo<'h> {
     pub(crate) ty: Ty,
     pub(crate) field_init: Option<TemplateId>,
     pub(crate) ctor: Option<TemplateId>,
-    pub(super) implicit_ctor_params: bool,
     pub(super) direct_constructor: bool,
     pub(super) parent: Option<ClassId>,
     pub(super) hierarchy: bool,

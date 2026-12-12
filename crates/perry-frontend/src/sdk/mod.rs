@@ -1,5 +1,6 @@
 //! TypeScript declarations for a resolved component contract.
 mod codegen;
+pub(crate) use codegen::has_bytes;
 
 use perry_wit_diagnostics::Result;
 use wit_parser::{Resolve, WorldId};

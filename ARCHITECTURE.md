@@ -47,17 +47,55 @@ The compiler workspace separates these responsibilities:
 
 `perry-frontend` owns Stages 1–3 and returns an eager SSA MIR module with bound export targets. Stages 4–8 handle contract checks, MIR optimization, WebAssembly lowering, Canonical ABI marshalling, linking, and component encoding.
 
+## Module resolution
+
+The loader flattens the module graph before HIR lowering. Type-only imports and re-exports carry declarations without evaluating their modules or shadowing runtime values such as the built-in `Error`.
+
+A WIT resolver and declaration ID identify one type across SDK paths, re-exports, and imported function results. A supplied SDK may describe a wider world. Its extra declarations remain ordinary TypeScript types. The SDK generator and resolver expose `*Input` aliases for types that transitively contain `list<u8>`.
+
 ## Type inference
 
-The inference engine indexes templates, locals, storage cells, and call sites into dense tables and iterates a monotone worklist solver to fixed point.
-Unannotated empty containers (`[]` and non-reassigned `{}` local initializers) and promises allocate storage cells whose value types flow from writes across branches, loops, and aliases. Arrays can widen to value unions, inferred dictionaries require a single value type, and `any`-annotated containers stay dynamic.
-Each function specialization has a storage cell for the values it can throw. Synchronous calls propagate them to the enclosing handler. Async calls carry them on the returned promise until an await or rejection handler consumes them. At a catch, the solver keeps the possible payloads distinct so conversion can use their original types. Uses that inspect a value dynamically preserve its JavaScript identity through the boxed representation.
+A worklist solver iterates over templates, locals, storage cells, and call sites until their types stabilize. Writes through aliases constrain empty arrays, non-reassigned `{}` initializers, and promises across branches and loops. Arrays can widen to unions, inferred dictionaries require a single value type, and `any` containers stay dynamic.
 
-A function identity names its template and capture owner. Statically resolved calls specialize directly, including finite sets of function identities. A finite set lowers to a record with one field per identity that holds its environment. Strict equality compares identity and environment for the identities both operands can hold, and a closure that is compared gets an environment, so each evaluation is a distinct function. A call through a set with an array spread passes the array to each member, which binds it as a direct call does. Functions that escape into dynamic storage are boxed at creation. Each callable JSON node holds its dispatch arm and captured environment. A shared dispatcher invokes ordinary functions, reflective constructors and generator methods, preserving receiver and argument count. Mutable captures share cells across invocations.
+### Storage origins
 
-Dictionaries lower to arrays of key-value entry records, so MIR heap analysis tracks dictionary values uniformly with array elements. Open heap summaries mark parsed JSON, spreads, external inputs, and overflowed alias sets so the optimizer preserves retained JSON fields whenever downstream operations can observe them.
+A logical type determines which operations a reference permits. Its storage origin tracks the layout required by writes through any alias. A branch can require compatible layouts for several origins while writing to only the selected object. Incompatible references in an open slot share a boxed representation.
 
-Scalar unions use a tag, a traced reference slot, and an eight-byte payload, with an additional JSON slot when retention is active. Structural object unions with distinct string literals in a shared field can use a native record. Fields absent from an arm carry the omitted-property sentinel, preserving the original property names and presence. WIT variants use their declared case and payload layout. Unions that mix arrays, dictionaries, and scalars use the dynamic representation.
+A specialization uses formal origins so independent allocations can share code. Writes propagate to the caller's storage, and results substitute the caller's origins back into nested fields and slots.
+
+Array literals are growable by default. Tuple annotations and `as const` supply positional context. A tuple can use a record layout in isolation or share an array layout with a mutable alias.
+
+### Generic inference
+
+The solver matches parameter patterns against arguments. A free type parameter binds the whole argument, including nested origins. Structured patterns project fields, tuple slots, elements, promise results, and callable signatures. Alias expansion is bounded. Callback checks use the resolved substitution.
+
+### Classes
+
+Each ordinary class evaluation owns one constructor and prototype. Direct construction, `super`, dynamic construction, and WIT resource signatures constrain the same open parameter slots. Only class type arguments specialize a generic class.
+
+### Export adaptation
+
+Each WIT export binds to a witness specialization. A boundary adapter checks and converts inferred results when the Canonical ABI requires a narrower representation. Internal calls retain the solved guest type.
+
+### Exceptions
+
+Each specialization tracks thrown values in a storage cell. Synchronous calls propagate them to the enclosing handler. Async calls carry them on the promise until an `await` or rejection handler consumes them. At a `catch`, lowering converts each payload using its original type. Dynamic inspection preserves identity through boxing.
+
+### Functions
+
+A function identity names its template and capture owner. Static calls specialize directly. A finite set of callees stores one environment per identity. Strict equality compares both identity and environment, so closures used in comparisons get a distinct environment for each evaluation.
+
+Functions that escape into dynamic storage become callable JSON nodes with a dispatch arm and captured environment. A shared dispatcher preserves the receiver and argument count for calls, reflective construction, and generator methods. Mutable captures share cells across invocations.
+
+### Composite layouts
+
+Dictionaries lower to arrays of key-value entry records, allowing MIR heap analysis to track dictionary values uniformly with array elements. Open heap summaries mark parsed JSON, spreads, external inputs, and overflowed alias sets so the optimizer preserves retained JSON fields whenever downstream operations can observe them.
+
+- **Scalar unions** use a tag, a traced reference, and an eight-byte payload. Retention adds a JSON slot.
+- **Discriminated object unions** can share a native record. The omitted-property sentinel marks fields absent from an arm.
+- **WIT variants** use their declared case and payload layout.
+- **Arrays, promises, and built-ins** can reuse a native layout when all arms share it.
+- **Mixed unions** of arrays, dictionaries, and scalars use boxed values.
 
 ## Optimization
 

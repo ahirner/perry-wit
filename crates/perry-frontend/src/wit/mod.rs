@@ -21,6 +21,20 @@ pub(crate) struct WitValue<'r> {
     pub(crate) ty: Type,
 }
 
+// WIT indices are scoped to a resolver. A world and the HTTP adapter may both own type 0.
+impl PartialEq for WitValue<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        std::ptr::eq(self.resolve, other.resolve) && self.ty == other.ty
+    }
+}
+impl Eq for WitValue<'_> {}
+impl std::hash::Hash for WitValue<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::ptr::hash(self.resolve, state);
+        self.ty.hash(state);
+    }
+}
+
 impl<'r> WitValue<'r> {
     pub(crate) fn canonical_id(self) -> Option<TypeId> {
         let Type::Id(id) = self.ty else { return None };
@@ -80,6 +94,7 @@ pub(crate) struct ImportSignature<'r> {
     pub(crate) is_async: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Foreign<'r> {
     Type(WitValue<'r>),
     Input(WitValue<'r>),
@@ -226,6 +241,8 @@ impl<'r> WorldTypes<'r> {
     /// Expose additional named WIT types from another world (used by `perry:http-handler`
     /// adapters so user modules keep their SDK record types alongside `wasi:http/types`).
     pub fn merge_types_from(&mut self, resolve: &'r Resolve, world: WorldId) {
+        self.foreign
+            .retain(|name, _| !name.starts_with("perry:wit-types#"));
         for (name, entry) in types::foreign(resolve, Some(world)) {
             if !name.contains('#') {
                 self.foreign.insert(name, entry);

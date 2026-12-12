@@ -254,7 +254,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         self.share_array_absences(inst_id, loc, ty);
         if !self.types.is_open(storage) || self.types.is_open(existing) {
-            self.write_loc(loc, storage);
+            self.write_joined(inst_id, loc, storage);
         }
         if self
             .index
@@ -296,6 +296,12 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// Writing a symbol key (such as `Symbol.iterator = null`) can also disable iteration even
     /// without a boxed guest function.
     pub(super) fn write_cell_indexed(&mut self, obj_def: Ty, idx_ty: Ty, val_ty: Ty) {
+        if let Some(loc) = self.types.tracked_array(obj_def) {
+            if CellKind::Array.accepts_index(self.types.widened(idx_ty)) {
+                self.write_cell(loc, val_ty);
+            }
+            return;
+        }
         match self.types.kind(obj_def) {
             TyKind::Union(span) => {
                 for member in self.types.ty_slice(span).to_vec() {

@@ -174,7 +174,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let declared = (self.index.expressions.static_field(site))
             .map_or(Ty::OPEN, |local| self.index.locals.rows[local].declared);
-        if self.types.is_open(declared) || self.types.annotates_function(declared) {
+        if !self.types.fixes_layout(declared) {
             let norm = self
                 .types
                 .normalize_for_storage(self.ctx, self.decls, val_ty);

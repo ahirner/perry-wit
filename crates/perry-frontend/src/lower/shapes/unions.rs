@@ -99,7 +99,8 @@ impl Shapes<'_, Preparing<'_>> {
                     | TyKind::Promise(..)
                     | TyKind::Generic { .. }
                     | TyKind::Caught(_)
-            ) || has_catch && matches!(types.kind(member), TyKind::Named(_))
+            ) || matches!(types.kind(member), TyKind::Named(name) if has_catch
+                || self.decls.unshadowed(name) && perry_mir::ValueKind::builtin(name.get(ctx)).is_some())
         }) && !members.is_empty()
         {
             let carriers = members
