@@ -165,18 +165,22 @@ table.rows[0] = 4
 console.log(table["rows"][0], table.rows[1])
 
 interface State { pos: number; tokens: number[] }
-const state = (): State => ({ tokens: [], pos: 0 })
+function seed() { return 42 }
+function state(empty: boolean): State {
+    if (empty) return { tokens: [], pos: 0 }
+    return { tokens: [seed()], pos: 0 }
+}
 const add = (s: State) => { s.pos++; s.tokens.push(1) }
 const skip = (s: State) => { s.pos++ }
 const actions: Record<string, (s: State) => void> = { add, skip }
 function dispatch(s: State, key: string) { actions[key](s) }
-const current = state()
+const current = state(true)
 dispatch(current, "add")
 const tokens: (number | undefined)[] = current.tokens
 tokens[0] = undefined
-console.log(current.pos, current.tokens.length, current.tokens[0])
+console.log(current.pos, current.tokens.length, current.tokens[0], state(false).tokens[0])
 "#,
-            "undefined 2 3 undefined\n4 3\n1 1 undefined\n",
+            "undefined 2 3 undefined\n4 3\n1 1 undefined 42\n",
         ),
         (
             "a_diverging_argument_preserves_the_evaluated_prefix",

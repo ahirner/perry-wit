@@ -159,6 +159,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .map(|field| field.ty)
                 .filter(|&ty| self.types.fixes_layout(ty));
             let ty = self.eval_expected(s, expr, context)?;
+            let ty = context
+                .and_then(|target| self.contextual_array(expr, ty, target))
+                .unwrap_or(ty);
             self.invalidate_conservative_cell(ty);
             let ty = self.escaping_type(s.inst, ty);
             // An object the runtime module makes, such as an iterator result, holds values the

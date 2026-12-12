@@ -66,25 +66,29 @@ impl<'h, 'a> Solver<'h, 'a> {
                 == Some(inferred)
     }
 
-    /// The type of `expr`, an empty array literal of type `inferred`, written where a list of
-    /// type `target` is wanted: TypeScript gives it the list's element.
+    /// A fresh literal can take its contextual array layout. Keep the allocation
+    /// site for lowering and never transfer another value's origin to it.
     pub(super) fn contextual_array(&mut self, expr: &Expr, inferred: Ty, target: Ty) -> Option<Ty> {
         let Expr::Array(elements, _) = expr else {
             return None;
         };
-        let TyKind::Cell {
-            loc,
-            kind: CellKind::Array,
-        } = self.types.kind(inferred)
-        else {
-            return None;
-        };
-        let element = self.types.listed(target)?;
-        if !elements.is_empty() {
-            return None;
+        match self.types.kind(inferred) {
+            kind @ TyKind::Array(_)
+                if kind == self.types.kind(target)
+                    && self.types.tracked_array(target).is_none() =>
+            {
+                Some(target)
+            }
+            TyKind::Cell {
+                loc,
+                kind: CellKind::Array,
+            } if elements.is_empty() => {
+                let element = self.types.listed(target)?;
+                self.write_cell(loc, element);
+                Some(self.types.array(element))
+            }
+            _ => None,
         }
-        self.write_cell(loc, element);
-        Some(self.types.array(element))
     }
 
     /// The literal type of a literal expression. Only tests, switch cases and arguments of

@@ -100,9 +100,6 @@ impl<'h> Solver<'h, '_> {
                 let array = self.types.tracked_array_ty(item, loc);
                 (Some(self.array_context(s.inst, array, item)), Some(array))
             }
-            Some(TyKind::Array(item)) if elements.is_empty() && self.types.fixes_layout(item) => {
-                return Ok(self.types.array(item));
-            }
             _ if elements.is_empty() => return self.alloc_expr_cell(s.inst, expr, CellKind::Array),
             Some(TyKind::Array(item)) => (Some(item), None),
             _ => (None, None),
