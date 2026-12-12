@@ -58,7 +58,10 @@ pub(super) fn fold<'a>(
                     let left = stack.pop()?;
                     stack.push(left.wrapping_add(right));
                 }
-                Operator::I32Store { memarg } if memarg.memory == 0 => {
+                Operator::I32Store { memarg }
+                    if memarg.target == wasmparser::MemArgTarget::Memory(0)
+                        && memarg.ordering.is_none() =>
+                {
                     let value = stack.pop()?;
                     let address = stack
                         .pop()?
@@ -127,6 +130,9 @@ mod tests {
         assert_eq!(&folded.segments[0].1[4..], &203_u32.to_le_bytes());
         assert_eq!(lib.data[0].1, b"abcdefgh");
         for body in [
+            "global.get 0 i32.const 7 i32.store 1",
+            "global.get 0 i32.const 7 i32.store (type 0)",
+            "global.get 0 i32.const 7 i32.atomic.store acqrel",
             "global.get 0 i32.const 7 i32.store offset=5",
             "global.get 0 i32.const 7 i32.store i32.const 0 drop",
             "i32.const -1 i32.const 7 i32.store offset=1",

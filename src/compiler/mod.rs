@@ -188,7 +188,7 @@ fn compile_resolved(
 ) -> Result<Compiled> {
     let ctx = &mut Context::new();
     let mut layouts = abi::Layouts::for_world(resolve, world)?;
-    let (mut foreign, mut bindings) = imports::bindings(&mut layouts, world);
+    let (mut foreign, mut bindings) = imports::bindings(&mut layouts);
     if let Some((types_resolve, types_world)) = extra_types {
         foreign.merge_types_from(types_resolve, types_world);
     }
@@ -229,7 +229,7 @@ fn compile_resolved(
     let (core, helpers) = finish(
         core,
         layouts.byte_stream.as_ref(),
-        &link::canonical::Requirements::for_world(resolve, world),
+        &link::canonical::Requirements::for_world(layouts.world),
         |module, name| match module {
             "wasi:cli/stdout@0.3.0" => !stdout,
             "wasi:cli/stderr@0.3.0" => !stderr,
