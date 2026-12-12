@@ -29,7 +29,7 @@ struct Counts {
 fn exported_class_handles_keep_the_instance_until_canonical_drop() -> Result<()> {
     let wit = "package test:counter; interface counters {
         resource counter {constructor(value:u32); get:func()->u32; twice:static func(value:u32)->counter;}
-        resource label {constructor(); text:func()->string;}
+        resource label {constructor(text:string, sizes:list<u32>); text:func()->string;}
         copy:func(value:borrow<counter>)->counter;
         visit:func(values:list<u32>);
         drops:func()->u32;
@@ -43,7 +43,7 @@ fn exported_class_handles_keep_the_instance_until_canonical_drop() -> Result<()>
         static twice(value:number) {return new Local(value*2);}
         [Symbol.dispose]() {disposed++;} }",
     )?;
-    let source = "import { Local as Counter, drops } from './counter'; class Label { text(){return 'label';} } const api={Counter,Label,drops,copy(value){return new Counter(value.get());},visit(values){for (const n of values) { if(n) continue; }}}; export {api as counters};";
+    let source = "import { Local as Counter, drops } from './counter'; class Label { constructor(text, sizes) {this.value=sizes.length ? text : '';} text(){return this.value;} } const api={Counter,Label,drops,copy(value){return new Counter(value.get());},visit(values){for (const n of values) { if(n) continue; }}}; export {api as counters};";
     let entry = directory.path().join("entry.ts");
     let engine = Engine::default();
     let inherited = source.replace("class Label", "class Base {} class Label extends Base");
@@ -75,6 +75,15 @@ fn exported_class_handles_keep_the_instance_until_canonical_drop() -> Result<()>
         .get_typed_func::<(u32,), (ResourceAny,)>(&mut store, &member("[static]counter.twice")?)?;
     let copy =
         instance.get_typed_func::<(ResourceAny,), (ResourceAny,)>(&mut store, &member("copy")?)?;
+    let label = instance.get_typed_func::<(String, Vec<u32>), (ResourceAny,)>(
+        &mut store,
+        &member("[constructor]label")?,
+    )?;
+    let text = instance
+        .get_typed_func::<(ResourceAny,), (String,)>(&mut store, &member("[method]label.text")?)?;
+    let (value,) = label.call(&mut store, ("from host".into(), vec![1]))?;
+    assert_eq!(text.call(&mut store, (value,))?.0, "from host");
+    value.resource_drop(&mut store)?;
     let (a,) = new.call(&mut store, (42,))?;
     let (b,) = twice.call(&mut store, (7,))?;
     let (c,) = copy.call(&mut store, (b,))?;

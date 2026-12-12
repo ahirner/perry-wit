@@ -1,7 +1,7 @@
 //! Guest promise creation, settlement, and reaction handlers.
 use super::*;
 use crate::engine::{
-    solve::{CallTarget, PromiseReaction, ReactionKind},
+    solve::{CallTarget, FunctionTarget, PromiseReaction, ReactionKind},
     types::Ty,
 };
 use crate::lower::calls::CallArguments::Values;
@@ -252,12 +252,19 @@ impl<'s> FunctionBuilder<'s, '_> {
     fn if_callable(
         &mut self,
         ctx: &mut Context,
+        call: CallTarget,
         value: Option<Value>,
     ) -> Result<Option<Ptr<BasicBlock>>> {
-        let Some(value) = value.filter(|v| absence(ctx, v.get_type(ctx)).is_some()) else {
+        let Some(value) = value else { return Ok(None) };
+        let test = if matches!(call.callee(), Some(FunctionTarget::Boxed(_))) {
+            let tag = self.intrinsic(ctx, Intrinsic::JsonTypeOf, vec![value]);
+            let function = self.string(ctx, "function");
+            self.compare(ctx, CompareKind::Eq, tag, function)
+        } else if absence(ctx, value.get_type(ctx)).is_some() {
+            self.truthy(ctx, value)?
+        } else {
             return Ok(None);
         };
-        let test = self.truthy(ctx, value)?;
         let invoke = self.new_block(ctx, "handler_present");
         let skip = self.new_block(ctx, "handler_absent");
         self.branch(ctx, test, invoke, skip);
@@ -265,14 +272,32 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(Some(skip))
     }
 
+    fn invoke_reaction(
+        &mut self,
+        ctx: &mut Context,
+        reaction: PromiseReaction,
+        call: CallTarget,
+        callback: Option<Value>,
+        args: &[Value],
+    ) -> Result<Option<Value>> {
+        let result = call.invoke(self, ctx, callback, None, Values(args))?;
+        if let (Some(target), Some(value)) = (reaction.assimilate, result)
+            && value.get_type(ctx).deref(ctx).is::<JsonType>()
+        {
+            return self.call_instance(ctx, target, &[value]);
+        }
+        Ok(result)
+    }
+
     fn finalizer(
         &mut self,
         ctx: &mut Context,
+        reaction: PromiseReaction,
         call: CallTarget,
         value: Option<Value>,
     ) -> Result<()> {
-        let skip = self.if_callable(ctx, value)?;
-        if let Some(result) = call.invoke(self, ctx, value, None, Values(&[]))? {
+        let skip = self.if_callable(ctx, call, value)?;
+        if let Some(result) = self.invoke_reaction(ctx, reaction, call, value, &[])? {
             self.adopt(ctx, result)?;
         }
         if let Some(skip) = skip {
@@ -309,11 +334,11 @@ impl<'s> FunctionBuilder<'s, '_> {
             Ok(b.emit_value(op, ctx))
         })?;
         if let Some(callback) = finalizer {
-            self.finalizer(ctx, callback, f)?;
+            self.finalizer(ctx, reaction, callback, f)?;
             self.return_callback(ctx, Some(settled), discard)?;
         } else if let Some(callback) = fulfilled {
-            let skip = self.if_callable(ctx, f)?;
-            let result = callback.invoke(self, ctx, f, None, Values(&[settled]))?;
+            let skip = self.if_callable(ctx, callback, f)?;
+            let result = self.invoke_reaction(ctx, reaction, callback, f, &[settled])?;
             self.return_callback(ctx, result, discard)?;
             if let Some(skip) = skip {
                 self.switch_to(skip);
@@ -330,10 +355,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some(handler) = handler {
             let reason = self.catch_exception(ctx, handler);
             if let Some(callback) = finalizer {
-                self.finalizer(ctx, callback, f)?;
+                self.finalizer(ctx, reaction, callback, f)?;
             } else if let Some(callback) = rejected {
-                let skip = self.if_callable(ctx, g)?;
-                let result = callback.invoke(self, ctx, g, None, Values(&[reason]))?;
+                let skip = self.if_callable(ctx, callback, g)?;
+                let result = self.invoke_reaction(ctx, reaction, callback, g, &[reason])?;
                 self.return_callback(ctx, result, discard)?;
                 let Some(skip) = skip else { return Ok(()) };
                 self.switch_to(skip);

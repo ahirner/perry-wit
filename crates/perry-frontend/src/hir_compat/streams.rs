@@ -1,4 +1,4 @@
-//! Lower array/string iteration and byte-stream async iteration before HIR erases types.
+//! Preserve iterator acquisition, stepping and abrupt completion across HIR lowering.
 use perry_parser::swc_ecma_ast as ast;
 use perry_wit_diagnostics::{Diagnostic, Result};
 use perry_wit_diagnostics::{bail_unsupported, ensure_unsupported};
@@ -38,7 +38,9 @@ impl super::Prepare<'_> {
         let [declarator] = declaration.decls.as_mut_slice() else {
             bail_unsupported!("{ONE_BINDING}");
         };
-        if !iteration.is_await && !self.in_generator && self.analysis.array_source(&iteration.right)
+        if !iteration.is_await
+            && self.generator.is_none()
+            && self.analysis.array_source(&iteration.right)
         {
             return Ok(label_loop(iteration.into()));
         }
@@ -47,89 +49,95 @@ impl super::Prepare<'_> {
         let ident = |suffix| ast::Ident::new_no_ctxt(format!("{prefix}{suffix}").into(), DUMMY_SP);
         let source = iteration.right;
         let body = *iteration.body;
-        let statements = if iteration.is_await {
-            let reader = ident("reader");
-            let done = ident("done");
-            let step = ident("step");
-            let acquired = method(source, "getReader")
-                .into_var_decl(ast::VarDeclKind::Const, reader.clone().into());
-            let exhausted = false.into_var_decl(ast::VarDeclKind::Let, done.clone().into());
-            let read = awaited(method(reader.clone(), "read"))
-                .into_var_decl(ast::VarDeclKind::Const, step.clone().into());
-            let finish = when(
-                step.clone().make_member("done".into()),
-                block(vec![
-                    true.make_assign_to(ast::AssignOp::Assign, done.clone().into())
-                        .into_stmt(),
-                    ast::BreakStmt::default().into(),
-                ]),
-            );
-            let item = step
-                .make_member("value".into())
-                .into_var_decl(kind, binding);
-            let read_loop = ast::WhileStmt {
-                span: DUMMY_SP,
-                test: true.into(),
-                body: Box::new(block(vec![read.into(), finish, item.into(), body]).into()),
-            };
-            let cancel = when(
-                done.make_eq(false),
-                awaited(method(reader.clone(), "cancel")).into_stmt(),
-            );
-            let cleanup = try_finally(cancel, method(reader, "releaseLock").into_stmt());
-            vec![
-                acquired.into(),
-                exhausted.into(),
-                try_finally(label_loop(read_loop.into()), cleanup),
-            ]
-        } else if self.in_generator {
+        let asynchronous = iteration.is_await;
+        let statements = if asynchronous || self.generator.is_some() {
             let state = ident("iterator");
             let active = ident("active");
             let item = ident("value");
             let error = ident("error");
-            let call = |name, args| {
-                ast::Ident::new_no_ctxt(
-                    crate::source::module_binding_name(0, name).into(),
-                    DUMMY_SP,
-                )
-                .as_call(DUMMY_SP, args)
+            let threw = ident("threw");
+            let open = if asynchronous {
+                // A generator stores its iterator in a dynamic frame between steps.
+                // Keep native reader leasing for loops with a typed iterator local.
+                let acquire = if self.generator.is_some() {
+                    "protocolIterator"
+                } else {
+                    "openAsyncIterator"
+                };
+                call(acquire, vec![source.as_arg()])
+            } else {
+                call("openIterator", vec![source.as_arg(), false.as_arg()])
             };
-            let open = call("openIterator", vec![source.as_arg(), false.as_arg()]);
-            let step = call("stepIterator", vec![state.clone().as_arg(), 0.0.as_arg()]);
-            let value = call("iteratorValue", vec![state.clone().as_arg()]);
-            let close = |abrupt: bool| {
-                call(
-                    "closeIterator",
-                    vec![state.clone().as_arg(), abrupt.as_arg()],
+            let close = if asynchronous {
+                ast::TryStmt {
+                    span: DUMMY_SP,
+                    block: block(vec![when(
+                        active.clone(),
+                        awaited(call(
+                            "closeAsyncIterator",
+                            vec![state.clone().as_arg(), threw.clone().as_arg()],
+                        ))
+                        .into_stmt(),
+                    )]),
+                    handler: None,
+                    finalizer: Some(block(vec![
+                        call("releaseAsyncIterator", vec![state.clone().as_arg()]).into_stmt(),
+                    ])),
+                }
+                .into()
+            } else {
+                when(
+                    active.clone(),
+                    call(
+                        "closeIterator",
+                        vec![state.clone().as_arg(), threw.clone().as_arg()],
+                    )
+                    .into_stmt(),
                 )
-                .into_stmt()
             };
             let set_active = |flag: bool| {
                 flag.make_assign_to(ast::AssignOp::Assign, active.clone().into())
                     .into_stmt()
             };
+            let mut loop_body = vec![set_active(false)];
+            let (done, value): (ast::Expr, ast::Expr) = if asynchronous {
+                let step = ident("step");
+                let next = awaited(call("nextAsyncIterator", vec![state.clone().as_arg()]));
+                loop_body.push(
+                    next.into_var_decl(ast::VarDeclKind::Const, step.clone().into())
+                        .into(),
+                );
+                (
+                    step.clone().make_member("done".into()).into(),
+                    step.make_member("value".into()).into(),
+                )
+            } else {
+                let step = call("stepIterator", vec![state.clone().as_arg(), 0.0.as_arg()]);
+                (
+                    step.make_eq(f64::INFINITY),
+                    call("iteratorValue", vec![state.clone().as_arg()]),
+                )
+            };
+            loop_body.extend([
+                when(done, ast::BreakStmt::default()),
+                value
+                    .into_var_decl(ast::VarDeclKind::Const, item.clone().into())
+                    .into(),
+                set_active(true),
+                item.into_var_decl(kind, binding).into(),
+                body,
+            ]);
             let read = ast::WhileStmt {
                 span: iteration.span,
                 test: true.into(),
-                body: Box::new(
-                    block(vec![
-                        set_active(false),
-                        when(step.make_eq(f64::INFINITY), ast::BreakStmt::default()),
-                        value
-                            .into_var_decl(ast::VarDeclKind::Const, item.clone().into())
-                            .into(),
-                        set_active(true),
-                        item.into_var_decl(kind, binding).into(),
-                        body,
-                    ])
-                    .into(),
-                ),
+                body: Box::new(block(loop_body).into()),
             };
             let on_error = ast::CatchClause {
                 span: DUMMY_SP,
                 param: Some(error.clone().into()),
                 body: block(vec![
-                    when(active.clone(), block(vec![set_active(false), close(true)])),
+                    true.make_assign_to(ast::AssignOp::Assign, threw.clone().into())
+                        .into_stmt(),
                     ast::ThrowStmt {
                         span: DUMMY_SP,
                         arg: Box::new(error.into()),
@@ -141,13 +149,16 @@ impl super::Prepare<'_> {
                 open.into_var_decl(ast::VarDeclKind::Const, state.clone().into())
                     .into(),
                 false
-                    .into_var_decl(ast::VarDeclKind::Let, active.clone().into())
+                    .into_var_decl(ast::VarDeclKind::Let, threw.into())
+                    .into(),
+                false
+                    .into_var_decl(ast::VarDeclKind::Let, active.into())
                     .into(),
                 ast::TryStmt {
                     span: iteration.span,
                     block: block(vec![label_loop(read.into())]),
                     handler: Some(on_error),
-                    finalizer: Some(block(vec![when(active, close(false))])),
+                    finalizer: Some(block(vec![close])),
                 }
                 .into(),
             ]
@@ -194,6 +205,43 @@ impl super::Prepare<'_> {
     }
 }
 
+fn call(name: &str, args: Vec<ast::ExprOrSpread>) -> ast::Expr {
+    ast::Ident::new_no_ctxt(crate::source::module_binding_name(0, name).into(), DUMMY_SP)
+        .as_call(DUMMY_SP, args)
+}
+
+pub(super) fn suspension(expr: &mut ast::Expr) {
+    *expr = match expr {
+        ast::Expr::Await(a) => suspend(a.span, "await", Some(a.arg.take())),
+        ast::Expr::Yield(y) => suspend(
+            y.span,
+            if y.delegate { "delegate" } else { "yield" },
+            y.arg.take(),
+        ),
+        _ => return,
+    };
+}
+
+pub(super) fn suspend(
+    span: swc_common::Span,
+    kind: &str,
+    value: Option<Box<ast::Expr>>,
+) -> ast::Expr {
+    let kind = ast::Lit::Str(ast::Str {
+        span,
+        value: kind.into(),
+        raw: None,
+    });
+    let value = value.unwrap_or_else(|| ast::Expr::undefined(span));
+    let action = call("generatorSuspension", vec![kind.as_arg(), value.as_arg()]);
+    ast::YieldExpr {
+        span,
+        arg: Some(Box::new(action)),
+        delegate: false,
+    }
+    .into()
+}
+
 fn when(test: impl ExprFactory, body: impl Into<ast::Stmt>) -> ast::Stmt {
     ast::IfStmt {
         span: DUMMY_SP,
@@ -211,27 +259,11 @@ fn block(stmts: Vec<ast::Stmt>) -> ast::BlockStmt {
     }
 }
 
-fn method(receiver: impl ExprFactory, name: &str) -> ast::Expr {
-    receiver
-        .make_member(name.into())
-        .as_call(DUMMY_SP, Vec::new())
-}
-
 fn awaited(call: ast::Expr) -> ast::AwaitExpr {
     ast::AwaitExpr {
         span: DUMMY_SP,
         arg: call.into(),
     }
-}
-
-fn try_finally(body: ast::Stmt, finalizer: ast::Stmt) -> ast::Stmt {
-    ast::TryStmt {
-        span: DUMMY_SP,
-        block: block(vec![body]),
-        handler: None,
-        finalizer: Some(block(vec![finalizer])),
-    }
-    .into()
 }
 
 pub(super) fn preserve_options(

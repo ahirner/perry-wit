@@ -9,6 +9,7 @@ use std::{
 use swc_common::{Span, Spanned};
 use swc_ecma_visit::{Visit, VisitWith};
 
+const CONST_TUPLE: &str = "\0perry_const_tuple";
 const NON_NULL: &str = "\0perry_non_null";
 
 pub(crate) fn has_source_offset(offset: u32) -> bool {
@@ -63,6 +64,13 @@ enum CallSite {
         offset: u32,
         priority: crate::source::CallerKind,
     },
+}
+
+pub(crate) fn const_tuple(parts: &[Expr]) -> Option<&[Expr]> {
+    match parts {
+        [Expr::String(token), Expr::Array(items, _)] if token == CONST_TUPLE => Some(items),
+        _ => None,
+    }
 }
 
 pub(crate) fn non_null_assertion(expr: &Expr) -> Option<&Expr> {
@@ -134,6 +142,15 @@ impl<'s> Locations<'s> {
             return;
         }
         match expr {
+            ast::Expr::TsConstAssertion(assertion)
+                if matches!(assertion.expr.unwrap_parens(), ast::Expr::Array(_)) =>
+            {
+                *expr = ast::SeqExpr {
+                    span: assertion.span,
+                    exprs: vec![Box::new(CONST_TUPLE.into()), assertion.expr.take()],
+                }
+                .into();
+            }
             ast::Expr::TsNonNull(assertion) => {
                 *expr = ast::SeqExpr {
                     span: assertion.span,

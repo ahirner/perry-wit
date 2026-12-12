@@ -21,16 +21,22 @@ struct TyMeta {
     open: bool,
     has_type_parameter: bool,
     may_store_promise: bool,
+    origin: Option<LocId>,
     depth: u8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum TypeKey {
     Kind(TyKind),
-    /// The ordinal distinguishes aliases in a specialization key. Only the element determines the layout.
+    At(TyKind, LocId),
+    ViewParameter(shapes::TypeName, Ty, usize),
+    TupleParameter(Ty, usize),
+    /// The ordinal distinguishes aliases in a specialization key. Only the element and declared
+    /// status determine the layout and widening behavior.
     ArrayParameter {
         element: Ty,
         ordinal: usize,
+        declared: bool,
     },
 }
 
@@ -47,7 +53,7 @@ pub(crate) struct TypeTable {
     names: indexmap::IndexSet<Box<str>>,
     scratch: Vec<Ty>,
     pub(crate) applications: HashMap<shapes::generics::InstanceKey, shapes::generics::Application>,
-    wit_shapes: HashMap<(wit_parser::Type, WitView), Ty>,
+    wit_shapes: HashMap<wit::WitKey, Ty>,
 }
 
 impl TypeTable {
@@ -107,6 +113,7 @@ impl TypeTable {
             has_type_parameter,
             depth,
             may_store_promise,
+            origin: None,
         });
         debug_assert_eq!(ty, meta_ty);
         ty
@@ -189,12 +196,101 @@ impl TypeTable {
             return ty;
         }
         let ty = self.push_kind(match key {
-            TypeKey::Kind(kind) => kind,
+            TypeKey::Kind(kind) | TypeKey::At(kind, _) => kind,
+            TypeKey::ViewParameter(name, ..) => TyKind::Named(name),
+            TypeKey::TupleParameter(shape, _) => self.kind(shape),
             TypeKey::ArrayParameter { element, .. } => TyKind::Array(element),
         });
+        if let TypeKey::At(_, loc) = key {
+            self.meta[ty].origin = Some(loc);
+        }
         self.kind_index.insert(key, ty);
         ty
     }
+    pub(super) fn view_properties(&self, ty: Ty) -> Option<LocId> {
+        self.meta[ty]
+            .origin
+            .filter(|_| matches!(self.kind(ty), TyKind::Named(_)))
+    }
+
+    pub(crate) fn tracked_array(&self, ty: Ty) -> Option<LocId> {
+        self.meta[ty]
+            .origin
+            .filter(|_| matches!(self.kind(ty), TyKind::Array(_)))
+    }
+
+    pub(crate) fn tuple_origin(&self, ty: Ty) -> Option<LocId> {
+        self.meta[ty]
+            .origin
+            .filter(|_| matches!(self.kind(ty), TyKind::Tuple(_)))
+    }
+
+    pub(super) fn tuple_shape(&mut self, ty: Ty) -> Option<Ty> {
+        self.tuple_origin(ty)?;
+        Some(self.intern_kind(self.kind(ty)))
+    }
+
+    pub(crate) fn has_tracked_array(&self, ty: Ty) -> bool {
+        self.meta[ty].origin.is_some() && self.view_properties(ty).is_none()
+            || self.any_child(ty, &mut |child| self.has_tracked_array(child))
+    }
+
+    pub(super) fn tracked_array_ty(&mut self, element: Ty, loc: LocId) -> Ty {
+        self.intern(TypeKey::At(TyKind::Array(element), loc))
+    }
+
+    pub(super) fn array_storage_loc(&self, ty: Ty) -> Option<LocId> {
+        match self.kind(ty) {
+            TyKind::Cell { loc, kind } if kind.is_array() => Some(loc),
+            _ => self.tracked_array(ty),
+        }
+    }
+
+    pub(super) fn array_location(&self, ty: Ty) -> Option<LocId> {
+        match self.kind(ty) {
+            TyKind::Cell {
+                loc,
+                kind: CellKind::Array,
+            } => Some(loc),
+            _ => self.meta[ty].origin,
+        }
+    }
+
+    pub(super) fn array_at(&mut self, ty: Ty, loc: LocId) -> Ty {
+        match self.kind(ty) {
+            kind @ (TyKind::Named(_) | TyKind::Tuple(_)) => self.intern(TypeKey::At(kind, loc)),
+            TyKind::Array(element) if self.tracked_array(ty).is_some() => {
+                self.tracked_array_ty(element, loc)
+            }
+            _ => self.cell(loc, CellKind::Array),
+        }
+    }
+
+    pub(super) fn array_at_state(&mut self, ty: Ty, state: Ty, loc: LocId) -> Ty {
+        match self.kind(ty) {
+            kind @ (TyKind::Named(_) | TyKind::Tuple(_)) => self.intern(TypeKey::At(kind, loc)),
+            TyKind::Array(_) if self.tracked_array(ty).is_some() => {
+                self.tracked_array_ty(state, loc)
+            }
+            _ => self.cell(loc, CellKind::Array),
+        }
+    }
+
+    pub(super) fn representation(&mut self, ty: Ty) -> Ty {
+        self.rewrite(ty, &mut |types, item| {
+            if types.view_properties(item).is_some() || types.tuple_origin(item).is_some() {
+                Some(types.intern_kind(types.kind(item)))
+            } else if types.tracked_array(item).is_some()
+                && let TyKind::Array(inner) = types.kind(item)
+            {
+                let inner = types.representation(inner);
+                Some(types.array(inner))
+            } else {
+                None
+            }
+        })
+    }
+
     pub(crate) fn named(&mut self, ctx: &Context, name: &str) -> Ty {
         self.intern_kind(TyKind::Named(shapes::TypeName::new(ctx, name.into())))
     }
@@ -215,8 +311,22 @@ impl TypeTable {
     pub(crate) fn array(&mut self, element: Ty) -> Ty {
         self.intern_kind(TyKind::Array(element))
     }
-    pub(super) fn array_parameter(&mut self, element: Ty, ordinal: usize) -> Ty {
-        self.intern(TypeKey::ArrayParameter { element, ordinal })
+    pub(super) fn array_parameter(
+        &mut self,
+        ty: Ty,
+        state: Ty,
+        ordinal: usize,
+        declared: bool,
+    ) -> Ty {
+        match self.kind(ty) {
+            TyKind::Named(name) => self.intern(TypeKey::ViewParameter(name, state, ordinal)),
+            TyKind::Tuple(_) => self.intern(TypeKey::TupleParameter(state, ordinal)),
+            _ => self.intern(TypeKey::ArrayParameter {
+                element: state,
+                ordinal,
+                declared,
+            }),
+        }
     }
     pub(crate) fn cell(&mut self, loc: LocId, kind: CellKind) -> Ty {
         self.intern_kind(TyKind::Cell { loc, kind })
@@ -390,6 +500,10 @@ impl TypeTable {
             let joined = self.finish_union(&mut members);
             self.scratch = members;
             joined
+        } else if self.kind(a) == self.kind(b)
+            && (self.view_properties(a).is_some() || self.view_properties(b).is_some())
+        {
+            self.intern_kind(self.kind(a))
         } else if let (Some(left), Some(right)) = (self.caught_reason(a), self.caught_reason(b)) {
             let reason = self.join_reasons(left, right);
             self.caught_value(reason)
@@ -401,6 +515,8 @@ impl TypeTable {
             let reason = self.join_reasons(left, right);
             self.promise_rejecting(value, reason)
         } else if let (TyKind::Array(left), TyKind::Array(right)) = (self.kind(a), self.kind(b))
+            && self.tracked_array(a).is_none()
+            && self.tracked_array(b).is_none()
             && left != right
             && self.same_shape(left, right, false)
         {
@@ -425,7 +541,20 @@ impl TypeTable {
                 };
             }
             self.object(&props, None)
+        } else if let (TyKind::Tuple(left), TyKind::Tuple(right)) = (self.kind(a), self.kind(b))
+            && self.ty_slice(left).len() == self.ty_slice(right).len()
+        {
+            let len = self.ty_slice(left).len();
+            let mut joined = Vec::with_capacity(len);
+            for index in 0..len {
+                let l = self.ty_slice(left)[index];
+                let r = self.ty_slice(right)[index];
+                joined.push(self.join(l, r));
+            }
+            self.tuple(&joined)
         } else if let (Some(left), Some(right)) = (self.listed(a), self.listed(b))
+            && self.meta[a].origin.is_none()
+            && self.meta[b].origin.is_none()
             && matches!(
                 (self.kind(a), self.kind(b)),
                 (TyKind::Tuple(_), _) | (_, TyKind::Tuple(_))
@@ -451,7 +580,7 @@ impl TypeTable {
 
     /// Rejection and catch summaries share storage. A record field can also widen to a
     /// dynamic value or a set of callable identities; mutable array elements keep that distinction.
-    fn same_shape(&self, a: Ty, b: Ty, widen_fields: bool) -> bool {
+    pub(super) fn same_shape(&self, a: Ty, b: Ty, widen_fields: bool) -> bool {
         if a == b
             || widen_fields
                 && (a == Ty::DYNAMIC
@@ -501,7 +630,22 @@ impl TypeTable {
                 });
             }
             (TyKind::Promise(l, _), TyKind::Promise(r, _)) => return self.same_shape(l, r, false),
-            (TyKind::Array(l), TyKind::Array(r)) => return l != r && self.same_shape(l, r, false),
+            (TyKind::Array(l), TyKind::Array(r)) => {
+                if self.tracked_array(a).is_some() || self.tracked_array(b).is_some() {
+                    let (l, r) = (self.widened(l), self.widened(r));
+                    return widen_fields && (l == r || self.same_shape(l, r, true));
+                }
+                return l != r && self.same_shape(l, r, false);
+            }
+            (TyKind::Tuple(l), TyKind::Tuple(r)) => {
+                return self.ty_slice(l).len() == self.ty_slice(r).len();
+            }
+            _ if widen_fields
+                && self.array_storage_loc(a).is_some()
+                && self.array_storage_loc(b).is_some() =>
+            {
+                return true;
+            }
             _ => {}
         }
         let (Some(left), Some(right)) = (self.closed_record(a), self.closed_record(b)) else {
@@ -741,7 +885,11 @@ impl TypeTable {
         if on_leaf(kind) {
             return true;
         }
-        if let TyKind::Cell { loc, kind: ck } = kind {
+        let cell = match kind {
+            TyKind::Cell { loc, kind: ck } => Some((loc, ck)),
+            _ => self.tracked_array(ty).map(|loc| (loc, CellKind::Array)),
+        };
+        if let Some((loc, ck)) = cell {
             let (loc, elem) = resolve(loc);
             if let Some(res) = on_cell(loc, ck, elem) {
                 return res;
@@ -986,90 +1134,18 @@ impl TypeTable {
         ty: Ty,
         replace: &mut impl FnMut(&mut TypeTable, Ty) -> Option<Ty>,
     ) -> Ty {
-        if let Some(bound) = replace(self, ty) {
+        // A tuple has both its own origin and independent origins in its slots.
+        let tuple = self.tuple_origin(ty).is_some();
+        if !tuple && let Some(bound) = replace(self, ty) {
             return bound;
         }
         let Ok(result) = self.try_map_children(ty, |table, child| {
             Ok::<_, std::convert::Infallible>(table.rewrite(child, replace))
         });
-        result
-    }
-
-    pub(crate) fn unify(
-        &self,
-        pattern: Ty,
-        actual: Ty,
-        type_params: &impl Fn(shapes::TypeName) -> Option<usize>,
-        bindings: &mut [Ty],
-    ) {
-        if actual == Ty::OPEN {
-            return;
-        }
-        let pair = (self.kind(pattern), self.kind(actual));
-        match pair {
-            (TyKind::TypeVar(name) | TyKind::Named(name), _)
-                if let Some(slot) = type_params(name).and_then(|i| bindings.get_mut(i))
-                    && *slot == Ty::OPEN =>
-            {
-                *slot = actual;
-            }
-            (pattern, TyKind::Dynamic) => {
-                for child in self.children(pattern) {
-                    self.unify(child, Ty::DYNAMIC, type_params, bindings);
-                }
-            }
-            (TyKind::Union(members), _) => {
-                // TypeScript infers the one type parameter of a union pattern from the
-                // alternatives its other members leave, as `T` from `number` in `T | undefined`.
-                let members = self.ty_slice(members);
-                let mut params = members.iter().copied().filter(|&member| {
-                    matches!(self.kind(member), TyKind::TypeVar(name) | TyKind::Named(name)
-                        if type_params(name).is_some())
-                });
-                let (Some(param), None) = (params.next(), params.next()) else {
-                    return;
-                };
-                let alternatives = self.alternatives(&actual);
-                let covered = |alternative: &Ty| members.contains(alternative);
-                let mut rest = alternatives.iter().copied().filter(|a| !covered(a));
-                match (rest.next(), rest.next()) {
-                    (Some(single), None) => self.unify(param, single, type_params, bindings),
-                    (Some(_), Some(_)) if !alternatives.iter().any(covered) => {
-                        self.unify(param, actual, type_params, bindings);
-                    }
-                    _ => {}
-                }
-            }
-            (TyKind::Generic { base: left, .. }, TyKind::Generic { base: right, .. })
-                if left != right => {}
-            (TyKind::Array(_), TyKind::Array(_))
-            | (TyKind::Promise(..), TyKind::Promise(..))
-            | (TyKind::Tuple(_), TyKind::Tuple(_))
-            | (TyKind::Generic { .. }, TyKind::Generic { .. }) => {
-                for (pattern, actual) in self.children(pair.0).zip(self.children(pair.1)) {
-                    self.unify(pattern, actual, type_params, bindings);
-                }
-            }
-            (
-                TyKind::Object {
-                    props: pp,
-                    index: pi,
-                },
-                TyKind::Object {
-                    props: ap,
-                    index: ai,
-                },
-            ) => {
-                for (i, prop) in self.object_slice(pp).iter().enumerate() {
-                    if let Some(field) = self.matching_field(ap, i, |name| name == prop.name) {
-                        self.unify(prop.ty, field.ty, type_params, bindings);
-                    }
-                }
-                if let (Some(pt), Some(at)) = (pi, ai) {
-                    self.unify(pt, at, type_params, bindings);
-                }
-            }
-            _ => {}
+        if tuple {
+            replace(self, result).unwrap_or(result)
+        } else {
+            result
         }
     }
 

@@ -298,6 +298,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
             name: instantiated.map_or(&orig.name, |i| &i.emitted_name).clone(),
             fields: Vec::new(),
             reflective: instantiated.is_some_and(|i| i.prototype.is_some()),
+            per_evaluation: class.per_evaluation,
             boxed: instantiated.and_then(|i| i.boxed),
             members: Vec::new(),
             statics: Vec::new(),

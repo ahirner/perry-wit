@@ -61,6 +61,7 @@ pub mod keys {
     use super::StaticKey;
     pub static CONFIGURABLE: StaticKey = StaticKey::new("configurable");
     pub static CONSTRUCTOR: StaticKey = StaticKey::new("constructor");
+    pub static DONE: StaticKey = StaticKey::new("done");
     pub static ENUMERABLE: StaticKey = StaticKey::new("enumerable");
     pub static GET: StaticKey = StaticKey::new("get");
     pub static GLOBAL_THIS: StaticKey = StaticKey::new("globalThis");

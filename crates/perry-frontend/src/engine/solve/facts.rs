@@ -1,5 +1,6 @@
 use super::*;
 use crate::engine::types::{NameId, PropertiesId};
+use perry_mir::ValueKind;
 use std::ops::Index;
 
 /// Dynamic values and writes that can change the protocol used by reflective reads.
@@ -8,6 +9,22 @@ pub(super) enum DynamicSource {
     CallableProperty,
     DateValue,
     IteratorProtocol,
+    /// Includes writes through known allocations, for readers without an origin.
+    IteratorWrite(ValueKind),
+    /// A write whose receiver could be any allocation of this kind.
+    UnknownIteratorWrite(ValueKind),
+}
+
+impl DynamicSource {
+    fn index(self) -> usize {
+        match self {
+            Self::CallableProperty => 0,
+            Self::DateValue => 1,
+            Self::IteratorProtocol => 2,
+            Self::IteratorWrite(kind) => 3 + 2 * kind as usize,
+            Self::UnknownIteratorWrite(kind) => 4 + 2 * kind as usize,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -47,7 +64,7 @@ impl Fact {
             Self::EscapedConstructor(id) => (3, id.0 as usize),
             Self::Identity(id) => (4, id.index()),
             Self::MutatesCallOrApply => (5, 0),
-            Self::DynamicSource(source) => (6, source as usize),
+            Self::DynamicSource(source) => (6, source.index()),
             Self::SparseWrites => (7, 0),
             Self::HasBoxedCall => (8, 0),
             Self::MutatesThen => (9, 0),
@@ -69,6 +86,7 @@ pub(super) struct Facts {
     pub(super) identified: BitSet,
     declared: BitSet,
     pub(super) self_nested: BitSet,
+    pub(super) declared_arrays: BitSet,
     /// Roots of the cells and class fields that a dynamic value reaches: a value written into
     /// one later becomes dynamic too.
     pub(super) escaped: BitSet,
@@ -98,7 +116,7 @@ pub(super) struct Facts {
     pub(super) tests_integrity: bool,
     /// Whether any reachable expression may mutate a `.call` or `.apply` property on a function.
     pub(super) mutates_call_or_apply: bool,
-    pub(super) dynamic_sources: BitSet,
+    dynamic_sources: BitSet,
     /// Whether a boxed callable dispatcher has been requested.
     pub(super) has_boxed_call: bool,
     /// Whether a `"then"` property or prototype may have been written dynamically.
@@ -116,7 +134,7 @@ pub(super) struct ResolvedFacts {
 }
 
 /// What reachable code observes of built-in objects and function metadata, program-wide.
-#[derive(Clone, Copy, Debug)]
+#[derive(Debug)]
 pub(crate) struct ProgramFlags {
     pub(crate) homes: Homes,
     pub(crate) reads_function_name: bool,
@@ -156,7 +174,7 @@ impl Facts {
     }
 
     pub(super) fn observe_dynamic_source(&mut self, source: DynamicSource) {
-        if self.dynamic_sources.insert(source as usize) {
+        if self.dynamic_sources.insert(source.index()) {
             self.mark(Fact::DynamicSource(source));
         }
     }
@@ -238,8 +256,164 @@ impl Facts {
         if nested {
             self.self_nested.insert(root.index());
         }
+        let next = self.share_joined_arrays(types, next);
         self.values[root] = next;
         old != next
+    }
+
+    /// Whether two array element layouts can share one backing array storage (same shape or
+    /// compatible nullish/dynamic widening, without unifying unrelated representations).
+    pub(super) fn can_share_elements(&self, types: &mut TypeTable, a: Ty, b: Ty) -> bool {
+        if a == b
+            || matches!(a, Ty::BOTTOM | Ty::NEVER | Ty::DYNAMIC)
+            || matches!(b, Ty::BOTTOM | Ty::NEVER | Ty::DYNAMIC)
+            || types.is_nullish_only(a)
+            || types.is_nullish_only(b)
+            || (types.is_function_set(a) && types.is_function_set(b))
+        {
+            return true;
+        }
+        let (pa, _) = types.strip_nullish(a);
+        let (pb, _) = types.strip_nullish(b);
+        if pa == pb {
+            return true;
+        }
+        let array_elem = |ty| match types.array_storage_loc(ty) {
+            Some(loc) => Some(self.resolve(loc).1),
+            None => match types.kind(ty) {
+                TyKind::Array(elem) => Some(elem),
+                _ => None,
+            },
+        };
+        if let (Some(la), Some(lb)) = (types.array_storage_loc(pa), types.array_storage_loc(pb))
+            && self.resolve(la).0 == self.resolve(lb).0
+        {
+            return true;
+        }
+        if let (Some(la), Some(lb)) = (array_elem(pa), array_elem(pb)) {
+            return self.can_share_elements(types, la, lb);
+        }
+        match (types.kind(pa), types.kind(pb)) {
+            (TyKind::Tuple(ls), TyKind::Tuple(rs))
+                if types.ty_slice(ls).len() == types.ty_slice(rs).len() =>
+            {
+                let len = types.ty_slice(ls).len();
+                for i in 0..len {
+                    let l = types.ty_slice(ls)[i];
+                    let r = types.ty_slice(rs)[i];
+                    if !self.can_share_elements(types, l, r) {
+                        return false;
+                    }
+                }
+                true
+            }
+            _ => types.same_shape(pa, pb, true),
+        }
+    }
+
+    /// Whether two storage locations can be unified into one backing array layout without
+    /// widening a declared array into `Ty::DYNAMIC`.
+    pub(super) fn can_share_locations(&self, types: &mut TypeTable, a: LocId, b: LocId) -> bool {
+        let (ra, va) = self.resolve(a);
+        let (rb, vb) = self.resolve(b);
+        if ra == rb {
+            return true;
+        }
+        if (self.declared_arrays.contains(ra.index()) && vb == Ty::DYNAMIC)
+            || (self.declared_arrays.contains(rb.index()) && va == Ty::DYNAMIC)
+        {
+            return false;
+        }
+        self.can_share_elements(types, va, vb)
+    }
+
+    /// Merge compatible mutable array storages that meet in a union (directly or inside tuples,
+    /// records, or nested containers) so every alias observes writes through the shared layout.
+    pub(super) fn share_joined_arrays(&mut self, types: &mut TypeTable, ty: Ty) -> Ty {
+        match types.kind(ty) {
+            TyKind::Union(_)
+            | TyKind::Tuple(_)
+            | TyKind::Array(_)
+            | TyKind::Object { .. }
+            | TyKind::Promise(..)
+            | TyKind::Generic { .. } => {}
+            _ => return ty,
+        }
+        let Ok(rebuilt) = types.try_map_children(ty, |types, child| {
+            Ok::<_, std::convert::Infallible>(self.share_joined_arrays(types, child))
+        });
+        let TyKind::Union(span) = types.kind(rebuilt) else {
+            return rebuilt;
+        };
+        if !types
+            .ty_slice(span)
+            .iter()
+            .any(|&ty| types.array_storage_loc(ty).is_some())
+        {
+            return rebuilt;
+        }
+        // Keep the logical alternatives apart until their element layouts can share writes.
+        // Process storage before context-only lists so interning order cannot select a layout.
+        let mut members = types.ty_slice(span).to_vec();
+        for member in &mut members {
+            if let Some(loc) = types.tuple_origin(*member)
+                && let TyKind::Tuple(slots) = types.kind(*member)
+            {
+                let element = types.union_span(slots);
+                self.write(types, loc, element);
+                *member = types.tracked_array_ty(element, loc);
+            }
+        }
+        let mut groups: Vec<(LocId, Ty)> = Vec::new();
+        let mut kept = Vec::new();
+        for &member in &members {
+            let Some(loc) = types.array_storage_loc(member) else {
+                continue;
+            };
+            let (root, value) = self.resolve(loc);
+            let group = groups.iter_mut().find(|(other, _)| {
+                let (rep, stored) = self.resolve(*other);
+                root == rep
+                    || self.can_share_locations(types, root, rep)
+                        && !types.contains_cell(value, rep, |l| self.resolve(l))
+                        && !types.contains_cell(stored, root, |l| self.resolve(l))
+            });
+            if let Some((rep, ty)) = group {
+                self.share_elements(types, *rep, root);
+                *rep = self.root(*rep);
+                let state = self.values[*rep];
+                *ty = if types.is_open(state)
+                    || types.tracked_array(*ty).is_none() && types.tracked_array(member).is_none()
+                {
+                    types.cell(*rep, CellKind::Array)
+                } else {
+                    types.tracked_array_ty(state, *rep)
+                };
+            } else {
+                groups.push((root, member));
+            }
+        }
+        for member in members {
+            if types.array_storage_loc(member).is_some() {
+                continue;
+            }
+            if let TyKind::Array(element) = types.kind(member)
+                && let Some((rep, ty)) = groups.iter_mut().find(|(rep, _)| {
+                    let stored = self.values[*rep];
+                    (stored == Ty::BOTTOM
+                        || self.can_share_elements(types, stored, element)
+                            && types.accepts(element, stored))
+                        && !types.contains_cell(element, *rep, |l| self.resolve(l))
+                })
+            {
+                self.write(types, *rep, element);
+                *ty = types.array_at_state(*ty, self.values[*rep], *rep);
+            } else {
+                kept.push(member);
+            }
+        }
+        kept.extend(groups.into_iter().map(|(_, ty)| ty));
+        types.union(&kept)
     }
 
     pub(super) fn declare(&mut self, loc: LocId, value: Ty) {
@@ -263,12 +437,23 @@ impl Facts {
         }
         let root = left.min(right);
         let alias = left.max(right);
-        self.write(types, root, self.values[alias]);
+        let merged = self.values[alias];
+        let self_nested = types.contains_cell(merged, root, |loc| self.resolve(loc))
+            || types.contains_cell(self.values[root], alias, |loc| self.resolve(loc));
         self.parents[alias] = root;
         // Readers of the retired location must resubscribe even when its type matched.
         self.mark(Fact::Storage(alias));
+        if self_nested {
+            self.self_nested.insert(root.index());
+            self.set(root, Ty::OPEN);
+        } else {
+            self.write(types, root, merged);
+        }
         if self.self_nested.contains(alias.index()) {
             self.self_nested.insert(root.index());
+        }
+        if self.declared_arrays.contains(alias.index()) {
+            self.declared_arrays.insert(root.index());
         }
         if self.escaped.contains(alias.index()) {
             self.escaped.insert(root.index());
@@ -320,6 +505,29 @@ pub(super) struct Subscriptions {
 }
 
 impl Subscriptions {
+    pub(super) fn read_storage(
+        &mut self,
+        facts: &Facts,
+        reader: Option<InstanceId>,
+        loc: LocId,
+    ) -> (LocId, Ty) {
+        let (root, value) = facts.resolve(loc);
+        if let Some(reader) = reader {
+            self.read(reader, Fact::Storage(root));
+        }
+        (root, value)
+    }
+
+    pub(super) fn read_source(
+        &mut self,
+        reader: InstanceId,
+        source: DynamicSource,
+        facts: &Facts,
+    ) -> bool {
+        self.read(reader, Fact::DynamicSource(source));
+        facts.dynamic_sources.contains(source.index())
+    }
+
     pub(super) fn read(&mut self, reader: InstanceId, fact: Fact) {
         let (kind, id) = fact.key();
         let column = &mut self.readers[kind];

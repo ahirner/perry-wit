@@ -366,15 +366,8 @@ pub(crate) fn contract() -> Contract {
             "stored-alias",
             "const a:any[]=[];a.push(1);const holder={items:a};holder.items.push('bad');",
         ),
-        (
-            "mutable-element-alias",
-            "const a:any[]=[];a.push({tags:['ok']});a[0].tags.push(1);",
-        ),
     ] {
-        let diagnostic = if matches!(
-            partition,
-            "mutable-element-alias" | "reassigned-typed-alias"
-        ) {
+        let diagnostic = if partition == "reassigned-typed-alias" {
             "differs from the expected type"
         } else {
             REQUIRES_ELEMENT_TYPE
@@ -382,6 +375,10 @@ pub(crate) fn contract() -> Contract {
         witnesses.push((partition, Case::reject(source, diagnostic)));
     }
 
+    witnesses.push((
+        "mutable-element-alias",
+        Case::command("const a:any[]=[];a.push({tags:['ok']});const tags=a[0].tags;a[0].tags.push(1);console.log(JSON.stringify(a),JSON.stringify(tags));"),
+    ));
     witnesses.push((
         "conditional-temporary",
         Case::InferredAggregate(AggregateCase {

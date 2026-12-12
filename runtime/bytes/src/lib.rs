@@ -261,13 +261,77 @@ fn to_uint8(value: f64) -> u8 {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(u8)]
 pub enum ElementKind {
-    Uint8 = 1,
-    Int32 = 4,
+    Uint8,
+    Int32,
+}
+
+trait Element<const WIDTH: usize> {
+    const WIDTH: u32 = WIDTH as u32;
+
+    fn slots(view: *mut u8) -> &'static mut [[u8; WIDTH]] {
+        slice(view).as_chunks_mut::<WIDTH>().0
+    }
+
+    fn encode(value: f64) -> [u8; WIDTH];
+    fn decode(bytes: [u8; WIDTH]) -> f64;
+    fn append(text: &mut Buffer, bytes: [u8; WIDTH]);
+}
+
+impl Element<1> for u8 {
+    fn encode(value: f64) -> [u8; 1] {
+        [to_uint8(value)]
+    }
+    fn decode([byte]: [u8; 1]) -> f64 {
+        f64::from(byte)
+    }
+
+    fn append(text: &mut Buffer, [byte]: [u8; 1]) {
+        let digits = [byte / 100, byte / 10 % 10, byte % 10].map(|digit| b'0' + digit);
+        let leading = usize::from(byte < 100) + usize::from(byte < 10);
+        text.extend_from_slice(digits.get(leading..).unwrap_or_default());
+    }
+}
+
+impl Element<4> for i32 {
+    fn encode(value: f64) -> [u8; 4] {
+        to_uint32(value).to_le_bytes()
+    }
+    fn decode(bytes: [u8; 4]) -> f64 {
+        f64::from(i32::from_le_bytes(bytes))
+    }
+
+    fn append(text: &mut Buffer, bytes: [u8; 4]) {
+        let value = i32::from_le_bytes(bytes);
+        text.extend_from_slice(perry_rt_sys::number::format_integer(
+            u64::from(value.unsigned_abs()),
+            value < 0,
+            10,
+            &mut [0; 66],
+        ));
+    }
+}
+
+macro_rules! element {
+    ($kind:expr, |$ty:ident| $body:expr) => {
+        match $kind {
+            ElementKind::Uint8 => {
+                type $ty = u8;
+                $body
+            }
+            ElementKind::Int32 => {
+                type $ty = i32;
+                $body
+            }
+        }
+    };
 }
 
 impl ElementKind {
+    fn width(self) -> u32 {
+        element!(self, |E| E::WIDTH)
+    }
+
     pub fn view(self, raw: *mut u8) -> Elements {
         Elements { raw, kind: self }
     }
@@ -282,7 +346,7 @@ pub struct Elements {
 
 impl Elements {
     pub fn length(self) -> u32 {
-        slice(self.raw).len() as u32 / self.kind as u32
+        slice(self.raw).len() as u32 / self.kind.width()
     }
 
     pub fn checked_length(self) -> f64 {
@@ -299,7 +363,7 @@ impl Elements {
             return ptr::null_mut();
         }
         let (start, end) = range(self.length() as usize, start, end);
-        let width = self.kind as u32;
+        let width = self.kind.width();
         // SAFETY: element bounds lie inside the attached source view.
         unsafe {
             perry_rt_sys::bytes_subview(
@@ -310,10 +374,17 @@ impl Elements {
         }
     }
 
+    #[inline(always)]
     pub fn fill(self, value: f64, start: f64, end: f64) {
-        match self.kind {
-            ElementKind::Uint8 => std_bytes_fill(self.raw, value, start, end),
-            ElementKind::Int32 => std_int32_array_fill(self.raw, value, start, end),
+        if attached(self.raw) {
+            element!(self.kind, |E| {
+                let slots = E::slots(self.raw);
+                let (start, end) = range(slots.len(), start, end);
+                let encoded = E::encode(value);
+                for slot in slots.iter_mut().take(end).skip(start) {
+                    *slot = encoded;
+                }
+            });
         }
     }
 
@@ -327,8 +398,8 @@ impl Elements {
             return;
         };
         let offset = integer(offset);
-        let length = from.len / source.kind as u32;
-        let capacity = target.len / self.kind as u32;
+        let length = from.len / source.kind.width();
+        let capacity = target.len / self.kind.width();
         if offset < 0 || offset as u64 + u64::from(length) > u64::from(capacity) {
             offset_out_of_bounds();
             return;
@@ -337,7 +408,9 @@ impl Elements {
         if self.kind == source.kind {
             // SAFETY: both ranges are attached and in bounds. They can overlap.
             unsafe {
-                let to = target.data.add(offset as usize * self.kind as usize);
+                let to = target
+                    .data
+                    .add(offset as usize * self.kind.width() as usize);
                 ptr::copy(from.data, to, from.len as usize);
             }
             return;
@@ -354,37 +427,38 @@ impl Elements {
         }
     }
 
-    pub fn join(self, separator: *mut u8) -> *mut u8 {
-        match self.kind {
-            ElementKind::Uint8 => std_bytes_join(self.raw, separator),
-            ElementKind::Int32 => std_int32_array_join(self.raw, separator),
+    #[inline(always)]
+    pub fn join(self, separator: &[u8]) -> *mut u8 {
+        if !attached(self.raw) {
+            return ptr::null_mut();
         }
+        let mut text = Buffer::new();
+        element!(self.kind, |E| {
+            let slots = E::slots(self.raw);
+            for (index, &slot) in slots.iter().enumerate() {
+                if index > 0 {
+                    text.extend_from_slice(separator);
+                }
+                E::append(&mut text, slot);
+            }
+        });
+        unsafe { text.into_string() }
     }
 
     pub fn get(self, index: u32) -> Option<f64> {
-        let i = index as usize;
-        match self.kind {
-            ElementKind::Uint8 => Some(f64::from(*slice(self.raw).get(i)?)),
-            ElementKind::Int32 => Some(f64::from(i32::from_le_bytes(
-                *slice(self.raw).as_chunks::<4>().0.get(i)?,
-            ))),
-        }
+        element!(self.kind, |E| {
+            let slots = E::slots(self.raw);
+            slots.get(index as usize).copied().map(E::decode)
+        })
     }
 
     pub fn set(self, index: u32, value: f64) {
-        let i = index as usize;
-        match self.kind {
-            ElementKind::Uint8 => {
-                if let Some(byte) = slice(self.raw).get_mut(i) {
-                    *byte = to_uint8(value);
-                }
+        element!(self.kind, |E| {
+            let slots = E::slots(self.raw);
+            if let Some(slot) = slots.get_mut(index as usize) {
+                *slot = E::encode(value);
             }
-            ElementKind::Int32 => {
-                if let Some(word) = slice(self.raw).as_chunks_mut::<4>().0.get_mut(i) {
-                    *word = to_uint32(value).to_le_bytes();
-                }
-            }
-        }
+        });
     }
 
     fn get_number(self, position: f64) -> u64 {
@@ -402,7 +476,7 @@ fn index(position: f64) -> Option<u32> {
 /// `new Uint8Array(length)`.
 #[unsafe(no_mangle)]
 pub extern "C" fn std_bytes_new(length: f64) -> *mut u8 {
-    allocate_elements(length, 1)
+    allocate_elements(length, ElementKind::Uint8.width())
 }
 
 fn allocate_elements(length: f64, width: u32) -> *mut u8 {
@@ -416,7 +490,7 @@ fn allocate_elements(length: f64, width: u32) -> *mut u8 {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn std_int32_array_new(length: f64) -> *mut u8 {
-    allocate_elements(length, 4)
+    allocate_elements(length, ElementKind::Int32.width())
 }
 
 #[unsafe(no_mangle)]
@@ -479,43 +553,16 @@ pub extern "C" fn std_bytes_get(bytes: *mut u8, position: f64) -> u64 {
 /// `bytes.join(separator)`: the decimal digits of each byte, with `separator` between them.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_bytes_join(bytes: *mut u8, separator: *mut u8) -> *mut u8 {
-    join(bytes, separator, |text, &[byte]| {
-        let digits = [byte / 100, byte / 10 % 10, byte % 10].map(|digit| b'0' + digit);
-        let leading = usize::from(byte < 100) + usize::from(byte < 10);
-        text.extend_from_slice(digits.get(leading..).unwrap_or_default());
-    })
+    ElementKind::Uint8
+        .view(bytes)
+        .join(unsafe { string_bytes(separator) })
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_int32_array_join(view: *mut u8, separator: *mut u8) -> *mut u8 {
-    join(view, separator, |text, word| {
-        let value = i32::from_le_bytes(*word);
-        text.extend_from_slice(perry_rt_sys::number::format_integer(
-            u64::from(value.unsigned_abs()),
-            value < 0,
-            10,
-            &mut [0; 66],
-        ));
-    })
-}
-
-fn join<const WIDTH: usize>(
-    view: *mut u8,
-    separator: *mut u8,
-    append: impl Fn(&mut Buffer, &[u8; WIDTH]),
-) -> *mut u8 {
-    if !attached(view) {
-        return ptr::null_mut();
-    }
-    let separator = unsafe { string_bytes(separator) };
-    let mut text = Buffer::new();
-    for (index, element) in slice(view).as_chunks::<WIDTH>().0.iter().enumerate() {
-        if index > 0 {
-            text.extend_from_slice(separator);
-        }
-        append(&mut text, element);
-    }
-    unsafe { text.into_string() }
+    ElementKind::Int32
+        .view(view)
+        .join(unsafe { string_bytes(separator) })
 }
 
 /// Write `bytes[index] = value`, ignoring out-of-bounds indices per typed-array semantics.
@@ -573,30 +620,14 @@ pub(crate) extern "C" fn std_int32_array_set_from(target: *mut u8, source: *mut 
         .set_from(ElementKind::Int32.view(source), offset)
 }
 
-fn fill<T: Copy>(elements: &mut [T], value: T, start: f64, end: f64) {
-    let (start, end) = range(elements.len(), start, end);
-    for slot in elements.iter_mut().take(end).skip(start) {
-        *slot = value;
-    }
-}
-
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_bytes_fill(view: *mut u8, value: f64, start: f64, end: f64) {
-    if attached(view) {
-        fill(slice(view), to_uint8(value), start, end);
-    }
+    ElementKind::Uint8.view(view).fill(value, start, end);
 }
 
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_int32_array_fill(view: *mut u8, value: f64, start: f64, end: f64) {
-    if attached(view) {
-        fill(
-            slice(view).as_chunks_mut::<4>().0,
-            to_uint32(value).to_le_bytes(),
-            start,
-            end,
-        );
-    }
+    ElementKind::Int32.view(view).fill(value, start, end);
 }
 
 /// `new TextEncoder().encode(text)`.

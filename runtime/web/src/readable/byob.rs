@@ -103,17 +103,13 @@ pub(super) fn destination(r: &mut Reader) -> (*mut u8, u32) {
 fn finish(r: &mut Reader, done: bool, cancelled: bool) {
     unsafe {
         let request = &mut *r.reads;
-        let result = perry_rt_sys::object!(ReadResult; value);
         (*request.view).len = request.written;
-        result.write(ReadResult {
-            done: u32::from(done),
-            value: if cancelled {
-                ptr::null_mut()
-            } else {
-                request.view.cast()
-            },
-        });
-        resolve(request.promise, result as usize as u64);
+        let value = if cancelled {
+            ptr::null_mut()
+        } else {
+            request.view.cast()
+        };
+        resolve_read(request.promise, done, value, None);
         r.reads = request.next;
         request.next = ptr::null_mut();
         request.view = ptr::null_mut();

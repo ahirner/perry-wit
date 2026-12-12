@@ -1,6 +1,6 @@
 //! Call resolution and argument binding.
 use super::*;
-use crate::engine::boundary::{BoxedBuiltin, Builtin};
+use crate::engine::boundary::{BoxedBuiltin, Builtin, TemplateView};
 use crate::engine::types::WitView;
 
 #[derive(Clone, Copy)]
@@ -214,12 +214,23 @@ impl<'h, 'a> Solver<'h, 'a> {
         } = call;
         let callee = match callee {
             crate::source::Callee::Value(callee) => callee,
-            crate::source::Callee::Builtin(function) => {
+            crate::source::Callee::Builtin(function)
+            | crate::source::Callee::Constructor(function) => {
                 let Some((arg_tys, _)) = self.reachable_call_inputs(s, call, None)? else {
                     return Ok(Ty::NEVER);
                 };
                 let template = self.index.runtime_template(function)?;
-                return self.member_call(s.inst, call.site, template, None, arg_tys);
+                let result = self.member_call(s.inst, call.site, template, None, arg_tys)?;
+                return Ok(
+                    if matches!(callee, crate::source::Callee::Constructor(_))
+                        && builtins::typed_array(self.ctx, self.decls, self.types.kind(result))
+                            .is_some()
+                    {
+                        self.view_storage(expr, result)
+                    } else {
+                        result
+                    },
+                );
             }
             crate::source::Callee::Static { method, .. } => {
                 let arg_tys = self.call_argument_types(s, call.args)?;
@@ -346,17 +357,24 @@ impl<'h, 'a> Solver<'h, 'a> {
                             return Ok(Ty::BOTTOM);
                         }
                         let native =
-                            builtins::typed_array(self.ctx, self.decls, self.types.kind(ty))
-                                .is_some();
+                            builtins::typed_array(self.ctx, self.decls, self.types.kind(ty));
                         if let Intrinsic(op, _) = runtime_call
-                            && !native
+                            && native.is_none()
                         {
+                            if let Some(known) = self.types.builtin_test(self.ctx, ty, |name| {
+                                perry_mir::ValueKind::builtin(name)
+                                    .and_then(perry_mir::ValueKind::typed_array)
+                                    .is_some()
+                            }) {
+                                self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
+                                return Ok(self.types.boolean_literal(known));
+                            }
                             self.record_site(s.inst, expr, SiteResolution::ResolvedIntrinsic(op));
                             return self.eval_bridged_intrinsic(s, op, args, &arg_tys);
                         }
-                        let known = native
+                        let known = native.is_some()
                             && !(matches!(runtime_call, NativeTypedArray { iterator: true })
-                                && self.dynamic_source(s.inst, DynamicSource::IteratorProtocol));
+                                && self.iterator_overridden(s.inst, ty));
                         self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                         return Ok(self.types.boolean_literal(known));
                     }
@@ -392,7 +410,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 "representedAs requires a type argument",
                             ));
                         };
-                        let known = actual == expected;
+                        let known = self.types.representation(actual)
+                            == self.types.representation(expected);
                         self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
                         return Ok(self.types.boolean_literal(known));
                     }
@@ -471,17 +490,19 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 .iter()
                                 .enumerate()
                                 .filter(|(i, _)| op.takes_json(*i))
-                                .map(|(_, &ty)| self.resolve_cell_read(s.inst, ty));
+                                .map(|(_, &ty)| {
+                                    let ty = self.resolve_cell_read(s.inst, ty);
+                                    self.types.kind(ty)
+                                });
                             let common = views
                                 .next()
-                                .filter(|first| views.all(|other| other == *first));
-                            if common == Some(Ty::BOTTOM) {
+                                .filter(|first| views.all(|kind| kind == *first));
+                            if common == Some(TyKind::Bottom) {
                                 return Ok(Ty::BOTTOM);
                             }
                             let resolved = common
-                                .and_then(|ty| {
-                                    builtins::typed_array(self.ctx, self.decls, self.types.kind(ty))
-                                })
+                                .and_then(|kind| builtins::typed_array(self.ctx, self.decls, kind))
+                                .and_then(perry_mir::ValueKind::typed_array)
                                 .map_or(op, select);
                             self.record_site(
                                 s.inst,
@@ -512,8 +533,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Literal(op, _) => {
                         use hir_compat::LiteralOp::*;
                         self.coerce_arguments(s.inst, args, &arg_tys, Ty::DYNAMIC);
-                        if op == Key && arg_tys.first().is_some_and(|&ty| self.may_be_object(ty)) {
-                            self.reflective_call(s.inst, Runtime::ToPrimitive, None)?;
+                        if let (Key, [ty]) = (op, arg_tys.as_slice()) {
+                            self.convert_to_primitive(s.inst, *ty)?;
+                            // ToPropertyKey preserves a symbol, including a well-known class key.
+                            return Ok(if *ty == Ty::SYMBOL {
+                                Ty::SYMBOL
+                            } else {
+                                Ty::DYNAMIC
+                            });
                         }
                         if matches!(op, Data | Accessor | Prototype) {
                             for &ty in arg_tys.iter().skip(1) {
@@ -534,7 +561,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                 SiteResolution::DynamicMember(Some(target)),
                             );
                         }
-                        return Ok(if op == Key { Ty::DYNAMIC } else { Ty::VOID });
+                        return Ok(Ty::VOID);
                     }
                     Uninitialized(_) => return Ok(Ty::NEVER),
                     Unresolved(_) | CollectionEpoch | CollectionCursor { .. } | ExitCode(_) => {}
@@ -949,6 +976,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             Some(literal) => literal,
             None => self.eval_expr(s, expr)?,
         };
+        let ty = if !spread && let Some(target) = rest_element {
+            self.contextual_literal(s.inst, expr, ty, target)
+        } else {
+            ty
+        };
         let ty = if !spread && s.may_read_missing_element(expr) {
             self.types.with_absences(ty, Absence::Undefined)
         } else {
@@ -963,7 +995,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => {
                     first_spread.get_or_insert(expanded.len());
                     let element = self
-                        .iterated_element_of(s.inst, present)?
+                        .iterated_element_of(s.inst, present, expr)?
                         .unwrap_or(Ty::OPEN);
                     let element = if rest_element.is_none_or(|ty| self.types.may_be_undefined(ty)) {
                         self.element_read(s.inst, present, element)
@@ -977,6 +1009,45 @@ impl<'h, 'a> Solver<'h, 'a> {
             expanded.push(ty);
         }
         Ok(ty)
+    }
+
+    /// A spread can supply any of its elements to each remaining parameter. For an array
+    /// parameter, retain the element layouts of the alternatives that are themselves arrays.
+    pub(super) fn spread_parameters(
+        &mut self,
+        reader: InstanceId,
+        inputs: &[Ty],
+        spread: usize,
+        view: &TemplateView<'_>,
+    ) -> Vec<Ty> {
+        let mut expanded = self.spread_inputs(inputs, spread, view.fixed_params());
+        for (actual, param) in expanded.iter_mut().zip(view.params).skip(spread) {
+            let Some(local) = self.index.local_idx(param.id) else {
+                continue;
+            };
+            let TyKind::Array(declared) = self.types.kind(self.index.locals.rows[local].declared)
+            else {
+                continue;
+            };
+            let mut element = Ty::BOTTOM;
+            for ty in self.types.alternatives(actual).to_vec() {
+                let item = match self.types.array_storage_loc(ty) {
+                    Some(loc) => self.read_loc(loc, reader),
+                    None => match self.types.kind(ty) {
+                        TyKind::Dynamic => Ty::DYNAMIC,
+                        TyKind::Array(item) => item,
+                        _ => continue,
+                    },
+                };
+                if let Some(layout) = self.shared_array_element(declared, item) {
+                    element = self.types.join(element, layout);
+                }
+            }
+            if element != Ty::BOTTOM {
+                *actual = self.types.array(element);
+            }
+        }
+        expanded
     }
 
     /// The inputs of `width` positional parameters bound from a call whose inputs from `spread`
@@ -1010,13 +1081,24 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn check_callback_params(
         &mut self,
         caller: InstanceId,
-        target_view: &super::super::boundary::TemplateView<'h>,
+        target: InstanceId,
         arg_tys: &[Ty],
         byte_offset: u32,
     ) -> Result<()> {
+        let target_view = self.index.view(self.instances[target].template);
         let fn_display = hir_compat::display_name(&target_view.name);
         for (param, &actual) in target_view.params.iter().zip(arg_tys) {
-            let HirType::Function(expected) = &param.ty else {
+            let declared = self.index.locals.rows[self.index.param_local(param)?].declared;
+            let expected = self
+                .index
+                .substitute(self.types, declared, &self.type_bindings[target]);
+            let TyKind::Signature {
+                params,
+                result: exp_ret,
+                is_async,
+                is_generator,
+            } = self.types.kind(expected)
+            else {
                 continue;
             };
             // Each function the argument may be checks against the parameter.
@@ -1038,6 +1120,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
                 continue;
             }
+            let expected_inputs: Vec<_> = self
+                .types
+                .object_slice(params)
+                .iter()
+                .map(|p| p.ty)
+                .collect();
             for ident in idents {
                 let cb_view = self.index.view(ident.template);
                 let mismatch = || {
@@ -1055,17 +1143,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .iter()
                     .filter(|p| p.default.is_none() && !p.is_rest && Some(p.id) != cb_view.argc)
                     .count();
-                if (!cb_view.is_async && expected.is_async)
-                    || cb_view.is_generator != expected.is_generator
-                    || required > expected.params.len()
+                if (!cb_view.is_async && is_async)
+                    || cb_view.is_generator != is_generator
+                    || required > expected_inputs.len()
                 {
                     return Err(mismatch());
                 }
-                let expected_inputs = expected
-                    .params
-                    .iter()
-                    .map(|(_, ty, _)| self.types.intern_hir(self.ctx, ty, true))
-                    .collect::<Vec<_>>();
                 let mut inputs = expected_inputs.iter().copied();
                 for cb_p in cb_view.params.iter().filter(|p| Some(p.id) != cb_view.argc) {
                     let declared = self.types.intern_hir(self.ctx, &cb_p.ty, true);
@@ -1093,7 +1176,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .owner(ident.capture_owner)
                     .at(byte_offset),
                 )?;
-                let exp_ret = self.types.intern_hir(self.ctx, &expected.return_type, true);
                 if exp_ret != Ty::VOID {
                     if self.instances[bound_cb].declared_result.is_none()
                         && let std::collections::hash_map::Entry::Vacant(slot) =

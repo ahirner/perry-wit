@@ -29,12 +29,12 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 if self.is_resolved(t)
                     && (is_inferred
                         || local.declared == Ty::DYNAMIC
-                        || self.types.is_open(local.declared)
-                        || self.types.annotates_function(local.declared)
+                        || !self.types.fixes_layout(local.declared)
                         || matches!(
                             self.types.kind(local.declared),
                             TyKind::Array(Ty::DYNAMIC)
                         )
+                        || self.types.has_tracked_array(t)
                         || matches!(self.types.kind(t), TyKind::ClassInst(_))) =>
             {
                 Some(t)

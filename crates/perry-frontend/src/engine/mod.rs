@@ -95,7 +95,7 @@ pub(crate) enum EnvironmentField {
     Settler(types::Ty),
     /// The own properties of a generator function expression's evaluation, which its function
     /// object and its generator objects share.
-    GeneratorProperties,
+    GeneratorProperties(builtins::GeneratorKind),
     Unit,
 }
 
@@ -107,7 +107,7 @@ impl EnvironmentField {
             }
             Self::Receiver(ty) => Storage::Value(ty),
             Self::Settler(ty) => Storage::Promise(ty),
-            Self::GeneratorProperties => Storage::Value(types::Ty::DYNAMIC),
+            Self::GeneratorProperties(_) => Storage::Value(types::Ty::DYNAMIC),
             Self::Unit => Storage::Value(types::Ty::NUMBER),
         }
     }
@@ -228,7 +228,7 @@ impl<'s> Specialization<'s> {
             .builtin_arms()
             .map(|(_, _, builtin)| builtin)
             .peekable();
-        let flags = self.flags;
+        let flags = &self.flags;
         let holds = flags.reads_prototype || flags.uses_global_this || members.peek().is_some();
         holds && (flags.observes_integrity || members.any(|builtin| builtin.writes_receiver()))
     }
@@ -240,6 +240,7 @@ impl<'s> Specialization<'s> {
             || !self.present_builtins.is_empty()
             || self.flags.uses_global_this
             || self.flags.error_views
+            || self.flags.reads_prototype
             || self.flags.reads_to_string_tag
             || self
                 .instances
@@ -319,6 +320,7 @@ pub(crate) fn lower_module<'r>(
         world,
         &source.locations,
     )?;
+    types.bind_imports(&decls);
     let mut index = ModuleIndex::build(
         ctx,
         &source.bodies,

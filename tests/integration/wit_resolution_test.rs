@@ -247,5 +247,246 @@ fn source_and_interface_types_resolve_in_their_own_modules() -> anyhow::Result<(
     ] {
         Standard.compile(wit, "run", path, source)?;
     }
+
+    // WIT types re-exported by a local module resolve even when the module is only type-imported
+    // and never evaluated, whether or not the world itself mentions the type.
+    fs::write(
+        directory.path().join("docs.ts"),
+        "throw new Error('type-only module must not evaluate');\n\
+         import type { Doc } from 'repro:reexport/types';\n\
+         export type { Doc };",
+    )?;
+    fs::write(
+        directory.path().join("direct.ts"),
+        "export type { Doc as DirectDoc } from 'repro:reexport/types';\n\
+         export type { u64 as Wide } from 'perry:types';",
+    )?;
+    fs::write(
+        directory.path().join("sdk_reexport.ts"),
+        "import type { Doc, WitInput } from './types/world';\n\
+         export type { Doc, WitInput };",
+    )?;
+    fs::write(
+        directory.path().join("shadow_reexport.ts"),
+        "interface Doc { count: number }\n\
+         export function localCount(d: Doc): number { return d.count; }\n\
+         export type { Doc, WitInput as InputBytes } from './types/world';",
+    )?;
+    fs::write(
+        directory.path().join("bad_foreign.ts"),
+        "export type { Doc } from 'unrelated:thing/unknown';",
+    )?;
+    fs::write(
+        directory.path().join("bad_missing.ts"),
+        "export type { Doc } from './missing';",
+    )?;
+    let reexport_entry = directory
+        .path()
+        .join("repro.ts")
+        .to_string_lossy()
+        .into_owned();
+    let unused_world = "package repro:reexport;\n\
+                        interface types { record doc { text: string } }\n\
+                        world repro { export run: func() -> u32; }";
+    let used_world = "package repro:reexport;\n\
+                      interface types { record doc { text: string } }\n\
+                      world repro { use types.{doc}; export run: func(doc: doc) -> u32; }";
+    let bytes_world = "package repro:reexport;\n\
+                       interface types { record doc { text: string } }\n\
+                       world repro { use types.{doc}; export run: func(doc: doc) -> list<u8>; }";
+    let sdk = directory.path().join("types");
+    fs::create_dir_all(&sdk)?;
+    let full = format!("{used_world}
+        interface other {{ record date {{ day: string }} }}
+        world full {{ use types.{{doc}}; use other.{{date}}; export all: func(d: doc, value: date); }}");
+    for file in api::generate_sdk(
+        &Wit {
+            application: full.as_bytes().into(),
+            dependencies: vec![],
+        },
+        Some("full"),
+    )? {
+        fs::write(sdk.join(file.name), file.contents)?;
+    }
+    fs::write(
+        directory.path().join("bad_sdk.ts"),
+        "export type { DocInput as Doc } from './types/world';",
+    )?;
+    fs::write(
+        directory.path().join("inline.ts"),
+        "export type { Doc } from 'api';",
+    )?;
+    fs::write(
+        directory.path().join("inline_via.ts"),
+        "import type { Doc } from 'api'; export type { Doc };",
+    )?;
+    for (wit, source) in [
+        (
+            full.as_str(),
+            "import type { Doc, Date as OtherDate } from './types/world.js';
+             function day(value: OtherDate): string { return value.day; }
+             export function run(doc: Doc): number { return doc.text.length; }",
+        ),
+        (
+            "package repro:reexport; world repro { import api: interface { record doc { text: string } } export run: func() -> u32; }",
+            "import type { Doc } from './inline'; import type { Doc as Other } from './inline_via'; function read(doc:Doc, other:Other) {return doc.text.length + other.text.length;} export function run(){return read({text:'a'}, {text:'b'});}",
+        ),
+        (
+            unused_world,
+            "import type { Doc } from './docs.ts';\n\
+             function count(docs: Doc[]): number { return docs.length; }\n\
+             export function run(): number { return count([]); }",
+        ),
+        (
+            used_world,
+            "import type { Doc } from './docs.ts';\n\
+             export function run(doc: Doc): number { return doc.text.length; }",
+        ),
+        (
+            used_world,
+            "import type { DirectDoc, Wide } from './direct.ts';\n\
+             function size(value: Wide): number { return Number(value); }\n\
+             export function run(doc: DirectDoc): number { return doc.text.length + size(0n); }",
+        ),
+        (
+            bytes_world,
+            "import type { Doc, WitInput } from './sdk_reexport.ts';\n\
+             function pass(value: WitInput<Uint8Array>): WitInput<Uint8Array> { return value; }\n\
+             export function run(doc: Doc): WitInput<Uint8Array> { return pass(doc.text); }",
+        ),
+        (
+            bytes_world,
+            "import { localCount } from './shadow_reexport.ts';\n\
+             import type { Doc, InputBytes } from './shadow_reexport.ts';\n\
+             function pass(value: InputBytes<Uint8Array>): InputBytes<Uint8Array> { return value; }\n\
+             export function run(doc: Doc): InputBytes<Uint8Array> { return localCount({ count: 1 }) > 0 ? pass(doc.text) : pass('fallback'); }",
+        ),
+    ] {
+        Standard.compile(wit, "repro", &reexport_entry, source)?;
+    }
+    for (source, expected) in [
+        (
+            "import type {Doc} from './bad_sdk'; export function run(doc:Doc) {return doc.text.length;}",
+            "undeclared SDK input alias",
+        ),
+        (
+            "import type { Doc } from './bad_foreign.ts';\n\
+             export function run(doc: Doc): number { return doc.text.length; }",
+            "unrelated foreign module must not supply world types",
+        ),
+        (
+            "import type { Doc } from './bad_missing.ts';\n\
+             export function run(doc: Doc): number { return doc.text.length; }",
+            "missing local module must not become an SDK import",
+        ),
+    ] {
+        assert!(
+            Standard
+                .compile(used_world, "repro", &reexport_entry, source)
+                .is_err(),
+            "{expected}"
+        );
+    }
+
+    // Imported WIT types whose name collides with a JS built-in (`Error`) stay bound to the WIT
+    // type without shadowing built-in `Error` values in the same module.
+    let error_wit = "package repro:case@0.1.0;\n\
+                     interface types { variant error { conflict(string), unavailable(string) } }\n\
+                     world repro {\n\
+                       use types.{error};\n\
+                       export apply: func(fail: bool) -> result<_, error>;\n\
+                     }";
+    Standard.compile(
+        error_wit,
+        "repro",
+        "wit-error-name.ts",
+        "import type { Error } from 'repro:case/types@0.1.0';\n\
+         export function apply(fail: boolean): { ok: true } | { ok: false; error: Error } {\n\
+           if (fail) return { ok: false, error: { tag: 'conflict', val: 'taken' } };\n\
+           const check = new Error('builtin');\n\
+           if (check.message.length === 0) return { ok: false, error: { tag: 'unavailable', val: 'empty' } };\n\
+           return { ok: true };\n\
+         }",
+    )?;
+    let variants = "package repro:case@0.1.0;
+        interface types {
+            record pause { note: option<string> }
+            variant entry { item(string), skip(pause) }
+            record row { label: string, note: option<string>, state: entry }
+        }
+        world repro { use types.{entry}; export run: func(names: list<string>) -> list<entry>; }";
+    fs::write(
+        directory.path().join("entry.ts"),
+        "import type { Entry } from 'repro:case/types@0.1.0';
+         export function itemEntry(name: string): Entry { return { tag: 'item', val: name }; }",
+    )?;
+    Standard.compile(
+        variants,
+        "repro",
+        &reexport_entry,
+        "import type { Entry, Row } from 'repro:case/types@0.1.0';
+         export function run(names: string[]): Entry[] {
+             const entries: Entry[] = [];
+             entries.push({ tag: 'skip', val: { note: null } });
+             const state: Entry = { tag: 'item', val: names.join(',') };
+             const rows: Row[] = [];
+             rows.push({ label: 'a', note: null, state });
+             entries.push(rows[0].state);
+             return entries;
+         }",
+    )?;
+    for callback in ["itemEntry", "name => itemEntry(name)"] {
+        Standard.compile(
+            variants,
+            "repro",
+            &reexport_entry,
+            &format!(
+                "import type {{ Entry as E }} from 'repro:case/types@0.1.0';
+             import {{ itemEntry }} from './entry.ts';
+             export function run(names: string[]): E[] {{ return names.map({callback}); }}"
+            ),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+fn wit_declarations_keep_their_identity_across_generic_and_async_joins() -> anyhow::Result<()> {
+    let wit = "package test:batch;
+        interface types {
+            record row { label: string }
+            record batch { items: list<row>, day: option<string> }
+        }
+        interface vendor { use types.{batch}; load: async func() -> batch; }
+        world keys { use types.{batch}; export run: func(b: batch) -> bool; }
+        world repro { import vendor; export run: async func() -> string; }";
+    Standard.compile(
+        wit,
+        "keys",
+        "keys.ts",
+        "import type { Row, Batch } from 'test:batch/types';
+         function index<T extends { label: string }>(rows: readonly T[]): Map<string, T> {
+             return new Map(rows.map(row => [row.label, row] as const));
+         }
+         function has(keys: Set<string>) { return keys.has('a'); }
+         export function run(b: Batch) {
+             const first = index(b.items);
+             const next = b.items.length ? index<Row>([{label: 'z'}]) : first;
+             return has(new Set([...first.keys(), ...next.keys()]));
+         }",
+    )?;
+    Standard.compile(
+        wit,
+        "repro",
+        "join.ts",
+        "import { load } from 'test:batch/vendor';
+         import type { Batch } from 'test:batch/types';
+         async function local(): Promise<Batch> { return { items: [{label: 'a'}], day: null }; }
+         function merge(batches: Batch[]) { return batches.map(b => b.items[0].label).join(','); }
+         export async function run(): Promise<string> {
+             try { return merge(await Promise.all([local(), load()])); }
+             catch { return 'error'; }
+         }",
+    )?;
     Ok(())
 }

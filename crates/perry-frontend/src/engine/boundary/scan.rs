@@ -259,14 +259,12 @@ impl<'h> ModuleIndex<'h> {
             Expr::ObjectFreeze(_) | Expr::ObjectSeal(_) | Expr::ObjectPreventExtensions(_)
         );
         // A generator function's body makes its generator objects; it is no constructor.
-        if matches!(
-            expr,
-            Expr::LinkGeneratorPrototype {
-                fixed_state: true,
-                ..
-            }
-        ) {
-            view.makes_generators = true;
+        if let Expr::LinkGeneratorPrototype {
+            fixed_state: true, ..
+        } = expr
+        {
+            view.generator
+                .get_or_insert(crate::engine::builtins::GeneratorKind::Sync);
             view.constructible = false;
         }
         view.uses_class_environment |= matches!(
@@ -488,6 +486,7 @@ impl<'h> ModuleIndex<'h> {
                     body,
                     captures,
                     type_params: signature.type_params,
+                    generator: signature.generator,
                     is_async: *is_async,
                     is_generator: *is_generator,
                     constructible: !*is_arrow

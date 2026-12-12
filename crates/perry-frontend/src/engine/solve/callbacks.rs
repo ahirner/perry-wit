@@ -104,7 +104,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let expanded;
         let arg_tys = match spread {
             Some(at) if at < view.fixed_params() => {
-                let mut inputs = self.spread_inputs(arg_tys, at, view.fixed_params());
+                let mut inputs = self.spread_parameters(s.inst, arg_tys, at, view);
                 if view.params.iter().any(|param| param.is_rest) {
                     inputs.extend(arg_tys.iter().skip(at).copied());
                 }
@@ -133,7 +133,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 byte_offset,
             ));
         }
-        self.check_callback_params(s.inst, view, arg_tys, byte_offset)?;
         let recv = recv_ty
             .filter(|_| view.takes_receiver())
             .map(Receiver::Object);
@@ -160,6 +159,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .type_args(&type_args)
                 .at(byte_offset),
         )?;
+        self.check_callback_params(s.inst, target, arg_tys, byte_offset)?;
         self.propagate_writes(s.inst, target);
         Ok((
             DispatchArm {

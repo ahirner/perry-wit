@@ -271,7 +271,7 @@
               ./js/site/package.json
             ];
           };
-          hash = "sha256-iznaYbVDqFL7ghQd7Y58f4znRDN5Uyzpb+y2deHOSoU=";
+          hash = "sha256-61li67el8BSqiV1P6ULPml34uJcCOzyi3PJhlCNJc+8=";
         };
 
         # npm package as the tarball `npm pack` writes, with bindings generated from the compiler component

@@ -59,6 +59,7 @@ pub(crate) enum Callee<'s> {
     /// A function of `builtins.ts`: a static of a built-in constructor that the global binding
     /// names, or a built-in that perry-hir represents as its own expression.
     Builtin(&'static str),
+    Constructor(&'static str),
 }
 
 impl<'s> Callee<'s> {
@@ -139,7 +140,7 @@ impl<'s> SourceCall<'s> {
                 *byte_offset,
             ),
             Expr::Uint8ArrayNew(source) => (
-                Callee::Builtin("uint8ArrayNew"),
+                Callee::Constructor("uint8ArrayNew"),
                 Arguments::Plain(source.as_deref().map_or(&[][..], std::slice::from_ref)),
                 &[][..],
                 0,
@@ -148,7 +149,7 @@ impl<'s> SourceCall<'s> {
                 kind: perry_hir::ir::TYPED_ARRAY_KIND_INT32,
                 arg,
             } => (
-                Callee::Builtin("int32ArrayNew"),
+                Callee::Constructor("int32ArrayNew"),
                 Arguments::Plain(arg.as_deref().map_or(&[][..], std::slice::from_ref)),
                 &[][..],
                 0,
@@ -159,7 +160,7 @@ impl<'s> SourceCall<'s> {
                 byte_offset,
                 ..
             } if class_name == "Uint8Array" => (
-                Callee::Builtin("uint8ArrayNew"),
+                Callee::Constructor("uint8ArrayNew"),
                 Arguments::Plain(args),
                 &[][..],
                 *byte_offset,
@@ -208,7 +209,7 @@ impl<'s> SourceCall<'s> {
                 0,
             ),
             Expr::DateNew(args) => (
-                Callee::Builtin("dateNew"),
+                Callee::Constructor("dateNew"),
                 Arguments::Plain(args),
                 &[][..],
                 0,
@@ -472,6 +473,7 @@ pub(crate) struct InstanceClass<'s> {
         Option<crate::engine::types::Ty>,
     )>,
     pub(crate) reflective: bool,
+    pub(crate) per_evaluation: bool,
     pub(crate) boxed: Option<crate::engine::types::BoxedId>,
     pub(crate) members: Vec<(&'s str, super::MemberKind, crate::engine::types::BoxedId)>,
     pub(crate) statics: Vec<(&'s str, crate::engine::types::BoxedId)>,

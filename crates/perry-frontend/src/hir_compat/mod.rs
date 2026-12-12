@@ -1,4 +1,5 @@
 //! The boundary for source facts and compiler-generated forms that Perry HIR erases.
+use crate::engine::builtins::GeneratorKind;
 use crate::modules;
 use perry_hir::{
     ir::{CompareOp, Expr, Stmt},
@@ -29,7 +30,7 @@ pub(crate) use classes::{
 pub(crate) use dispose::{dispose_method, is_dispose_symbol, take_dispose_aliases};
 mod locations;
 pub(crate) use calls::{is_array_insertion, is_response_json, is_source_extern, is_uint8_array};
-pub(crate) use locations::{Locations, non_null_assertion};
+pub(crate) use locations::{Locations, const_tuple, non_null_assertion};
 pub(crate) use locations::{display_name, function_label, has_source_offset, strip_module_prefix};
 mod iteration;
 pub(crate) use iteration::selected_operand;
@@ -53,7 +54,7 @@ struct Prepare<'a> {
     unresolved: SyntaxContext,
     error: Option<Diagnostic>,
     generators: bool,
-    in_generator: bool,
+    generator: Option<GeneratorKind>,
     /// Whether the statement list visited next is the consequent of a `switch` case, whose
     /// declarations the whole `switch` block holds.
     case: bool,
@@ -173,22 +174,48 @@ impl VisitMut for Prepare<'_> {
 
     fn visit_mut_function(&mut self, function: &mut ast::Function) {
         self.generators |= function.is_generator;
-        let outer = std::mem::replace(&mut self.in_generator, function.is_generator);
+        let outer = self.generator;
+        self.generator = match (function.is_generator, function.is_async) {
+            (false, _) => None,
+            (true, false) => Some(GeneratorKind::Sync),
+            (true, true) => Some(GeneratorKind::Async),
+        };
         let scope = self.enter_types(function.type_params.as_deref());
         function.visit_mut_children_with(self);
         self.type_scope.truncate(scope);
-        self.in_generator = outer;
+        // Keep the protocol on the signature for Perry's fixed-state transform.
+        // Only source type parameters participate in local type captures.
+        if self.generator == Some(GeneratorKind::Async) {
+            function.is_async = false;
+            let marker = ast::Ident::new_no_ctxt(ASYNC_GENERATOR.into(), function.span);
+            type_parameters(&mut function.type_params, function.span)
+                .push(type_parameter(marker, None));
+        }
+        self.generator = outer;
+    }
+
+    fn visit_mut_constructor(&mut self, constructor: &mut ast::Constructor) {
+        let outer = self.generator.take();
+        constructor.visit_mut_children_with(self);
+        self.generator = outer;
+    }
+
+    fn visit_mut_expr(&mut self, expr: &mut ast::Expr) {
+        expr.visit_mut_children_with(self);
+        if self.generator == Some(GeneratorKind::Async) {
+            streams::suspension(expr);
+        }
     }
 
     fn visit_mut_arrow_expr(&mut self, arrow: &mut ast::ArrowExpr) {
-        let outer = std::mem::take(&mut self.in_generator);
+        let outer = self.generator.take();
         let scope = self.enter_types(arrow.type_params.as_deref());
         arrow.visit_mut_children_with(self);
         self.type_scope.truncate(scope);
         if let Some(result) = arrow.return_type.take() {
             preserve_annotation(&mut arrow.type_params, result.span, result.type_ann);
         }
-        self.in_generator = outer;
+        self.generator = outer;
     }
 
     fn visit_mut_stmts(&mut self, stmts: &mut Vec<ast::Stmt>) {
@@ -261,6 +288,17 @@ impl VisitMut for Prepare<'_> {
             }
         }
         statement.visit_mut_children_with(self);
+        if self.generator == Some(GeneratorKind::Async)
+            && let ast::Stmt::Return(ret) = statement
+        {
+            // Await the operand inside its enclosing try block, then resume with
+            // the same completion as an external .return() or .throw().
+            *statement = ast::ExprStmt {
+                span: ret.span,
+                expr: Box::new(streams::suspend(ret.span, "return", ret.arg.take())),
+            }
+            .into();
+        }
     }
 
     fn visit_mut_call_expr(&mut self, call: &mut ast::CallExpr) {
@@ -311,7 +349,7 @@ pub(crate) fn lower<'s, 'r>(
         unresolved,
         error: None,
         generators: false,
-        in_generator: false,
+        generator: None,
         case: false,
     };
     ast.visit_mut_with(&mut prepare);
@@ -490,6 +528,7 @@ impl VisitMut for LocalTypeNames {
     }
 }
 
+const ASYNC_GENERATOR: &str = "perry:async-generator";
 const SOURCE_ANNOTATION: &str = "perry:annotation";
 
 /// Carry annotations erased by Perry on their declaration's surviving type-parameter list.
@@ -529,26 +568,30 @@ fn type_parameter(name: ast::Ident, default: Option<Box<ast::TsType>>) -> ast::T
 }
 
 pub(crate) struct Signature<'h> {
+    pub(crate) generator: Option<GeneratorKind>,
     pub(crate) type_params: &'h [perry_hir::types::TypeParam],
     pub(crate) result: &'h perry_hir::types::Type,
 }
 
 impl<'h> Signature<'h> {
     fn new(params: &'h [perry_hir::types::TypeParam], result: &'h perry_hir::types::Type) -> Self {
-        if let Some((last, type_params)) = params.split_last()
-            && last.name == SOURCE_ANNOTATION
-            && let Some(result) = last.default.as_deref()
-        {
-            Self {
-                type_params,
-                result,
-            }
-        } else {
-            Self {
-                type_params: params,
-                result,
+        let mut signature = Self {
+            type_params: params,
+            result,
+            generator: None,
+        };
+        if let Some((last, type_params)) = params.split_last() {
+            if last.name == ASYNC_GENERATOR {
+                signature.type_params = type_params;
+                signature.generator = Some(GeneratorKind::Async);
+            } else if last.name == SOURCE_ANNOTATION
+                && let Some(result) = last.default.as_deref()
+            {
+                signature.type_params = type_params;
+                signature.result = result;
             }
         }
+        signature
     }
 
     pub(crate) fn function(function: &'h perry_hir::ir::Function) -> Self {

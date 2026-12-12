@@ -42,6 +42,8 @@ pub(in crate::engine) trait TypeContext {
         }
         Ok(if original == kind {
             ty
+        } else if let Some(loc) = self.types().meta[ty].origin {
+            self.types().intern(super::TypeKey::At(kind, loc))
         } else {
             self.types().intern_kind(kind)
         })

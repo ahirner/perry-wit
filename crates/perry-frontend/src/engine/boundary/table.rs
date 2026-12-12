@@ -1,10 +1,12 @@
 //! The built-in members a dynamic value can reach, by the object that holds them.
 
+use crate::engine::builtins::GeneratorKind;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BoxedBuiltin {
     Call,
     Apply,
-    Resume(u8),
+    Resume(GeneratorKind, u8),
     StringIterator,
     /// `Object.preventExtensions`, `Object.seal` or `Object.freeze`, by the node flag of its
     /// integrity level.
@@ -166,6 +168,7 @@ pub(crate) enum Home {
     URLPrototype,
     URLSearchParamsPrototype,
     AbortControllerPrototype,
+    AbortSignalPrototype,
     HeadersPrototype,
     RequestPrototype,
     ResponsePrototype,
@@ -175,6 +178,9 @@ pub(crate) enum Home {
     ReadableStreamDefaultReaderPrototype,
     ReadableStreamBYOBReaderPrototype,
     ReadableStreamReadResultPrototype,
+    PromisePrototype,
+    AsyncGeneratorPrototype,
+    AsyncIteratorPrototype,
 }
 
 impl Home {
@@ -187,7 +193,8 @@ impl Home {
             "TextDecoder" => &[Self::TextDecoderPrototype],
             "URL" => &[Self::URLPrototype],
             "URLSearchParams" => &[Self::URLSearchParamsPrototype],
-            "AbortController" | "AbortSignal" => &[Self::AbortControllerPrototype],
+            "AbortController" => &[Self::AbortControllerPrototype],
+            "AbortSignal" => &[Self::AbortSignalPrototype],
             "Headers" => &[Self::HeadersPrototype],
             "Request" => &[Self::RequestPrototype],
             "Response" => &[Self::ResponsePrototype],
@@ -201,6 +208,8 @@ impl Home {
             "BigInt" => &[Self::BigIntPrototype],
             "RegExp" => &[Self::RegExpPrototype],
             "Generator" => &[Self::GeneratorPrototype, Self::IteratorPrototype],
+            "Promise" => &[Self::PromisePrototype],
+            "AsyncGenerator" => &[Self::AsyncGeneratorPrototype, Self::AsyncIteratorPrototype],
             "Date" => &[Self::DatePrototype],
             name if crate::collections::IteratorMethod::from_array_name(name).is_some() => {
                 &[Self::ArrayIteratorPrototype]
@@ -276,6 +285,7 @@ impl Home {
             Self::URLPrototype => "URL.prototype",
             Self::URLSearchParamsPrototype => "URLSearchParams.prototype",
             Self::AbortControllerPrototype => "AbortController.prototype",
+            Self::AbortSignalPrototype => "AbortSignal.prototype",
             Self::HeadersPrototype => "Headers.prototype",
             Self::RequestPrototype => "Request.prototype",
             Self::ResponsePrototype => "Response.prototype",
@@ -302,6 +312,9 @@ impl Home {
             Self::BigIntPrototype => "BigInt.prototype",
             Self::RegExpPrototype => "RegExp.prototype",
             Self::FunctionPrototype => "Function.prototype",
+            Self::PromisePrototype => "Promise.prototype",
+            Self::AsyncGeneratorPrototype => "AsyncGenerator.prototype",
+            Self::AsyncIteratorPrototype => "%AsyncIterator%.prototype",
             Self::GeneratorPrototype => "Generator.prototype",
             Self::IteratorPrototype => "%Iterator%.prototype",
             Self::ArrayIteratorPrototype => "Array Iterator.prototype",
@@ -351,12 +364,15 @@ impl Homes {
         self.0 & other.0 != 0
     }
 
-    /// The homes that an instance of the built-in class `name` reaches: its prototypes, and for
-    /// a byte view that of its `buffer`, an `ArrayBuffer`.
+    /// The prototype homes reachable through a built-in value and its own fields.
     pub(crate) fn instance(name: &str) -> Self {
         let mut homes = Self::of(Home::prototype(name));
-        if matches!(name, "Uint8Array" | "Int32Array" | "DataView") {
-            homes.insert(Self::of(&[Home::ArrayBufferPrototype]));
+        match name {
+            "ReadableStreamReadResult" => homes.insert(Self::instance("Uint8Array")),
+            "Uint8Array" | "Int32Array" | "DataView" => {
+                homes.insert(Self::of(&[Home::ArrayBufferPrototype]));
+            }
+            _ => {}
         }
         homes
     }
@@ -460,17 +476,15 @@ pub(crate) fn global_parent(parent: &perry_hir::ir::Expr) -> Option<&'static Bui
 
 /// The built-in class whose `prototype` `expr` reads from its global constructor: the object
 /// its instances inherit from, which the runtime holds under the class name.
-pub(crate) fn builtin_prototype(expr: &perry_hir::ir::Expr) -> Option<&'static str> {
+pub(crate) fn builtin_prototype(expr: &perry_hir::ir::Expr) -> Option<&str> {
     let (object, crate::hir_compat::MemberKey::Named("prototype", _)) =
         crate::hir_compat::member(expr)?
     else {
         return None;
     };
     let name = crate::hir_compat::global_name(object)?;
-    let row = BUILTINS
-        .iter()
-        .find(|row| row.is_global_constructor() && row.key.named(name))?;
-    (!Home::prototype(name).is_empty()).then(|| row.key.name())
+    // A prototype can exist independently of a first-class constructor.
+    (!Home::prototype(name).is_empty()).then_some(name)
 }
 
 /// Whether evaluating `expr` has no effect: a read of a built-in global binding, a data
@@ -569,7 +583,7 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     URLSearchParamsPrototype, Name("getAll"), 1, false, Script("searchParamsGetAll");
     URLSearchParamsPrototype, Name("append"), 2, false, Script("searchParamsAppend");
     AbortControllerPrototype, Getter("signal"), 0, false, Script("abortSignal");
-    AbortControllerPrototype, Getter("aborted"), 0, false, Script("abortAborted");
+    AbortSignalPrototype, Getter("aborted"), 0, false, Script("abortAborted");
     AbortControllerPrototype, Name("abort"), 0, false, Script("abortAbort");
     ErrorPrototype, Field("error"), 0, false, Script("suppressedError");
     ErrorPrototype, Field("suppressed"), 0, false, Script("suppressedPrior");
@@ -604,6 +618,7 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     WritableStreamDefaultWriterPrototype, Name("write"), 1, false, Script("writerWrite");
     WritableStreamDefaultWriterPrototype, Name("close"), 0, false, Script("writerClose");
     WritableStreamDefaultWriterPrototype, Name("releaseLock"), 0, false, Script("writerReleaseLock");
+    ReadableStreamPrototype, Symbol("asyncIterator"), 0, false, Script("readableValues");
     ReadableStreamPrototype, Getter("locked"), 0, false, Script("readableLocked");
     ReadableStreamPrototype, Name("getReader"), 0, false, Script("readableGetReader");
     ReadableStreamPrototype, Name("cancel"), 0, false, Script("readableCancel");
@@ -906,9 +921,16 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     StringIteratorPrototype, Name("next"), 0, false, Script("stringIteratorNext");
     MapIteratorPrototype, Name("next"), 0, false, Script("mapIteratorNext");
     SetIteratorPrototype, Name("next"), 0, false, Script("setIteratorNext");
-    GeneratorPrototype, Name("next"), 1, false, BoxedBuiltin::Resume(0);
-    GeneratorPrototype, Name("return"), 1, false, BoxedBuiltin::Resume(1);
-    GeneratorPrototype, Name("throw"), 1, false, BoxedBuiltin::Resume(2);
+    PromisePrototype, Name("then"), 2, false, Script("promiseThen");
+    PromisePrototype, Name("catch"), 1, false, Script("promiseCatch");
+    PromisePrototype, Name("finally"), 1, false, Script("promiseFinally");
+    AsyncIteratorPrototype, Symbol("asyncIterator"), 0, false, Script("receiverOf");
+    AsyncGeneratorPrototype, Name("next"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Async, 0);
+    AsyncGeneratorPrototype, Name("throw"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Async, 2);
+    AsyncGeneratorPrototype, Name("return"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Async, 1);
+    GeneratorPrototype, Name("next"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Sync, 0);
+    GeneratorPrototype, Name("return"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Sync, 1);
+    GeneratorPrototype, Name("throw"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Sync, 2);
     FunctionPrototype, Name("call"), 1, false, BoxedBuiltin::Call;
     FunctionPrototype, Name("apply"), 2, false, BoxedBuiltin::Apply;
     ObjectPrototype, Name("toString"), 0, false, Script("objectToString");

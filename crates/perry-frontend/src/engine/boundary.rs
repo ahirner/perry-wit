@@ -86,7 +86,7 @@ pub(crate) struct TemplateView<'h> {
     pub(super) uses_this: bool,
     pub(crate) generator_controls: Option<[LocalId; 5]>,
     /// Whether the body makes generator objects: a generator function.
-    pub(crate) makes_generators: bool,
+    pub(crate) generator: Option<super::builtins::GeneratorKind>,
     pub(crate) explicit_return: bool,
 }
 
@@ -98,8 +98,9 @@ impl<'h> TemplateView<'h> {
     /// Whether each evaluation of this generator function expression makes its own function
     /// properties, which its environment holds ([crate::engine::EnvironmentField]); another
     /// generator function has one set, in a global.
-    pub(crate) fn generator_environment(&self) -> bool {
-        self.makes_generators && matches!(self.kind, TemplateKind::Closure(_))
+    pub(crate) fn generator_environment(&self) -> Option<super::builtins::GeneratorKind> {
+        self.generator
+            .filter(|_| matches!(self.kind, TemplateKind::Closure(_)))
     }
 
     pub(crate) fn class_capture(&self, local: LocalId) -> Option<u32> {
@@ -169,7 +170,7 @@ impl<'h> TemplateView<'h> {
             argc: None,
             uses_this: false,
             generator_controls: None,
-            makes_generators: false,
+            generator: None,
             explicit_return: !matches!(kind, TemplateKind::ModuleInit),
         }
     }
@@ -190,6 +191,7 @@ impl<'h> TemplateView<'h> {
             body,
             captures: &f.captures,
             type_params: signature.type_params,
+            generator: signature.generator,
             is_async: f.is_async,
             is_generator: f.is_generator,
             constructible: matches!(kind, TemplateKind::Function) && !f.is_async && !f.is_generator,
@@ -204,7 +206,6 @@ pub(crate) struct ClassInfo<'h> {
     pub(crate) ty: Ty,
     pub(crate) field_init: Option<TemplateId>,
     pub(crate) ctor: Option<TemplateId>,
-    pub(super) implicit_ctor_params: bool,
     pub(super) direct_constructor: bool,
     pub(super) parent: Option<ClassId>,
     pub(super) hierarchy: bool,

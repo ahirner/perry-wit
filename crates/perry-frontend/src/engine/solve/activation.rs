@@ -59,24 +59,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// Whether `source` passed to `Object.assign(target, source)` can carry an own `"then"`
-    /// property.
-    pub(super) fn source_may_write_then(&self, expr: &'h Expr, source: Ty) -> bool {
-        if let Some(mut pairs) =
+    /// Effects of copying all enumerable own keys from a source to the target of Object.assign.
+    pub(super) fn note_assigned_keys(&mut self, target: Ty, expr: &'h Expr, source: Ty) {
+        if let Some(mut fields) =
             hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
         {
-            return pairs.any(|(name, _)| name == "then");
+            if fields.any(|(name, _)| name == "then") {
+                self.mark_mutates_then();
+            }
+        } else if self.may_be_object(source) {
+            self.mark_mutates_then();
+            self.note_iterator_write(target);
         }
-        self.may_be_object(source)
-    }
-
-    /// The element type produced by iterating `ty` in `reader`. Iterating a dynamic value
-    /// follows the iterator protocol of `runtime.ts` once guest hooks are reachable.
-    pub(super) fn iterated_element_of(&mut self, reader: InstanceId, ty: Ty) -> Result<Option<Ty>> {
-        self.iterator_protocol(reader, ty)?;
-        Ok(builtins::iterated_element(
-            self.ctx, self.decls, self.types, ty,
-        ))
     }
 
     /// Records that a property read or write touches function `name` or `length` metadata.
@@ -174,9 +168,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         if read(BuiltinKey::Name("constructor")) {
             self.facts.reads_constructor = true;
         }
-        // `runtime.ts` reads only enumerable properties, which a prototype never is, and a
-        // member observed only as installed holds no prototype.
-        if observed != BuiltinRead::Presence
+        // A computed key alone must not allocate the prototype registry. A wildcard
+        // call that reaches a built-in installs its home with the method.
+        if observed == BuiltinRead::Exact
             && !self.reads_enumerable_keys(reader)
             && (read(BuiltinKey::Name("prototype")) || read(BuiltinKey::Name("__proto__")))
         {
@@ -341,11 +335,28 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.index.in_runtime(self.instances[reader].template)
     }
 
+    /// Guest operations summarize writes before their runtime implementations erase operands.
+    /// A receiver with known storage still carries that write back to its caller.
+    fn observes_property_write(&self, reader: InstanceId, target: Ty) -> bool {
+        !self.runs_natively(reader)
+            || self
+                .types
+                .alternatives(&target)
+                .iter()
+                .any(|&ty| self.types.view_properties(ty).is_some())
+    }
+
     /// Records that `reader` writes, defines or deletes a key of type `key`, written as `index`
     /// when known. Changing a user object's own `Symbol.iterator` replaces or exposes the
     /// iterator that only the iterator protocol of `runtime.ts` follows.
-    pub(super) fn note_symbol_key(&mut self, reader: InstanceId, index: Option<&Expr>, key: Ty) {
-        if self.reads_enumerable_keys(reader) {
+    pub(super) fn note_symbol_key(
+        &mut self,
+        reader: InstanceId,
+        target: Ty,
+        index: Option<&Expr>,
+        key: Ty,
+    ) {
+        if !self.observes_property_write(reader, target) {
             return;
         }
         let iterator_key = match index {
@@ -358,8 +369,29 @@ impl<'h, 'a> Solver<'h, 'a> {
             }),
         };
         if iterator_key {
-            self.facts
-                .observe_dynamic_source(DynamicSource::IteratorProtocol);
+            self.note_iterator_write(target);
+        }
+    }
+
+    fn note_iterator_write(&mut self, target: Ty) {
+        self.facts
+            .observe_dynamic_source(DynamicSource::IteratorProtocol);
+        for &ty in self.types.alternatives(&target) {
+            let kind = if matches!(ty, Ty::OPEN | Ty::DYNAMIC) {
+                Some(perry_mir::ValueKind::Json)
+            } else {
+                builtins::typed_array(self.ctx, self.decls, self.types.kind(ty))
+            };
+            if let Some(kind) = kind {
+                self.facts
+                    .observe_dynamic_source(DynamicSource::IteratorWrite(kind));
+                if let Some(properties) = self.types.view_properties(ty) {
+                    self.facts.set(properties, Ty::SYMBOL);
+                } else {
+                    self.facts
+                        .observe_dynamic_source(DynamicSource::UnknownIteratorWrite(kind));
+                }
+            }
         }
     }
 
@@ -494,23 +526,24 @@ impl<'h, 'a> Solver<'h, 'a> {
         if op == JsonGetPrototype {
             self.facts.reads_prototype = true;
         }
-        if op == JsonSetPrototype {
-            if !self.reads_enumerable_keys(reader) {
-                self.mark_mutates_then();
-            }
-            // A user object's new prototype can replace or remove `Symbol.iterator`, which only
-            // the iterator protocol of `runtime.ts` follows.
-            self.facts
-                .observe_dynamic_source(DynamicSource::IteratorProtocol);
+        let receiver = target.unwrap_or(Ty::DYNAMIC);
+        if op == JsonSetPrototype && self.observes_property_write(reader, receiver) {
+            self.mark_mutates_then();
+            self.note_iterator_write(receiver);
         }
         if matches!(
             op,
             JsonDefineProperty | JsonDefineProperties | JsonReflectDelete
-        ) && !self.reads_enumerable_keys(reader)
+        ) && self.observes_property_write(reader, receiver)
         {
             let (index, key) = second.flatten().unzip();
             self.note_then_write_key(key.unwrap_or(Ty::DYNAMIC));
-            self.note_symbol_key(reader, index, key.unwrap_or(Ty::DYNAMIC));
+            self.note_symbol_key(
+                reader,
+                target.unwrap_or(Ty::DYNAMIC),
+                index,
+                key.unwrap_or(Ty::DYNAMIC),
+            );
             if target.is_none_or(|t| t == Ty::DYNAMIC || self.types.has_func(t)) {
                 // The target is an argument of a reflective operation, so it reaches dynamic code.
                 if let Some((_, key)) = second.flatten() {

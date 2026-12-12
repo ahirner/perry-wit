@@ -127,18 +127,40 @@ export function run(n: number) {{
 }
 
 #[test]
-fn typed_array_mapper_keeps_its_native_call() -> Result<()> {
+fn typed_array_operations_keep_native_operands() -> Result<()> {
     let source = r#"
 export function run(n: number) {
     const ints = new Int32Array([n, -257]);
     const mapped = Array.from(ints, (value, index) => value + index);
-    return mapped[0] + mapped[1];
+    ints.set([9], 1);
+    return mapped[0] + mapped[1] + ints[1] + ints.byteOffset + ints.byteLength + ints.buffer.byteLength;
 }
 "#;
     let core = perry_wit::compile_core(source, "case.ts")?;
     let names = crate::world::function_names(&core)?;
     assert!(!names.iter().any(|name| name.starts_with("std_json_")));
-    assert_eq!(Program::from_wasm(core).number("run", 3.0), -253.0);
+    assert_eq!(Program::from_wasm(core).number("run", 3.0), -228.0);
+    Ok(())
+}
+
+#[test]
+fn boxed_iterator_leaves_typed_array_iteration_native() -> Result<()> {
+    let source = r#"
+export function run(n: number) {
+    const changed = new Int32Array([n]);
+    const untouched = new Int32Array([n]);
+    const alias = changed;
+    Object.assign(alias, { [Symbol.iterator]() { return [3].values(); } });
+    let total = 0;
+    for (const value of changed) total += Number(value);
+    for (const value of untouched) total += value;
+    return total + Number([...changed][0]) + Array.from(untouched, value => value * 2)[0];
+}
+"#;
+    let core = perry_wit::compile_core(source, "case.ts")?;
+    let names = crate::world::function_names(&core)?;
+    assert!(names.contains(&"std_int32_array_checked_length"));
+    assert_eq!(Program::from_wasm(core).number("run", 5.0), 21.0);
     Ok(())
 }
 

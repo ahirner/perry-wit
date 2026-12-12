@@ -147,8 +147,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let element = match args {
                     [Expr::Array(items, _)] if items.is_empty() => Ty::VOID,
                     [_] if source == Ty::BOTTOM => return Ok(Ty::BOTTOM),
-                    [_] => self
-                        .iterated_element_of(s.inst, source)?
+                    [operand] => self
+                        .iterated_element_of(s.inst, source, operand)?
                         .unwrap_or(Ty::OPEN),
                     _ => Ty::OPEN,
                 };
@@ -589,7 +589,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         if f_ty == Some(Ty::BOTTOM) || g_ty == Some(Ty::BOTTOM) {
             return Ok(Ty::BOTTOM);
         }
-        let is_handler = |ty: Ty| self.types.has_func(ty) || self.types.is_open(ty);
+        let is_handler =
+            |ty: Ty| ty == Ty::DYNAMIC || self.types.has_func(ty) || self.types.is_open(ty);
         let f_present = f_ty.filter(|&t| is_handler(t));
         let g_present = g_ty.filter(|&t| is_handler(t));
         if g_ty.is_some_and(|ty| self.types.is_open(ty) || ty == Ty::DYNAMIC) {
@@ -626,6 +627,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .map(|_| &[][..])
         };
         let caught = g_present.map(|_| self.types.caught_value(incoming_reason));
+        let mut assimilate = None;
         let mut handler = |callback: Option<Ty>, inputs: Option<&[Ty]>| -> Result<_> {
             if let Some(ty) = callback {
                 self.mark_escaping_env(ty);
@@ -634,7 +636,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.resolve_callback_call(s, ty, None, args, byte_offset)?
                 {
                     let thrown = self.call_throws(s.inst, call);
-                    let adopted = self.promise_reason(s.inst, result);
+                    let adopted = if result == Ty::DYNAMIC {
+                        assimilate = Some(self.runtime_instance(
+                            Runtime::AssimilateThenable,
+                            Some(s.inst),
+                            [],
+                            None,
+                        )?);
+                        Ty::BOXED_REASON
+                    } else {
+                        self.promise_reason(s.inst, result)
+                    };
                     reason = self.types.join_reasons(reason, thrown);
                     reason = self.types.join_reasons(reason, adopted);
                     return Ok((Some((call, ty)), self.awaited_type(s.inst, result)));
@@ -665,6 +677,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 inner_ty: inner_raw,
                 on_fulfilled,
                 on_rejected,
+                assimilate,
                 ret_ty: ret_settled,
             }),
             byte_offset,

@@ -21,6 +21,7 @@ mod members;
 mod methods;
 mod promises;
 mod runtime;
+mod unify;
 mod writes;
 use super::BitSet;
 use super::boundary::{
@@ -452,7 +453,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 SiteResolution::Cell(loc) | SiteResolution::PromiseReaction { result: loc, .. },
             ) => loc,
             Some(SiteResolution::TypedArray(ty))
-                if let TyKind::Cell { loc, .. } = self.types.kind(ty) =>
+                if let Some(loc) = self.types.array_storage_loc(ty) =>
             {
                 loc
             }
@@ -472,14 +473,27 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn read_loc(&mut self, loc: LocId, reader: InstanceId) -> Ty {
-        let (loc, ty) = self.facts.resolve(loc);
-        self.subscriptions.read(reader, Fact::Storage(loc));
-        ty
+        self.subscriptions
+            .read_storage(&self.facts, Some(reader), loc)
+            .1
     }
 
     fn write_loc(&mut self, loc: LocId, value: Ty) {
         self.facts.write(self.types, loc, value);
         self.absorb(loc, value);
+    }
+
+    /// Open parameters and fields share one layout across writes. Incompatible references
+    /// must keep their identity when read through the shared slot.
+    pub(super) fn write_joined(&mut self, reader: InstanceId, loc: LocId, value: Ty) {
+        self.write_loc(loc, value);
+        let (root, joined) = self.facts.resolve(loc);
+        if matches!(self.types.kind(joined), TyKind::Union(_))
+            && (self.escaping_type(reader, joined) == Ty::DYNAMIC
+                || self.array_receiver(reader, joined) == Ty::DYNAMIC)
+        {
+            self.facts.set(root, Ty::DYNAMIC);
+        }
     }
 
     /// A value written into a dynamic location, or into a cell or class field that a dynamic value
@@ -566,6 +580,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 if let HelperSpec::PromiseReaction(reaction) = self.helpers[id].spec {
                     for (call, _) in reaction.arguments().into_iter().flatten() {
                         callback(call);
+                    }
+                    if let Some(target) = reaction.assimilate {
+                        instance(target);
                     }
                 }
                 helper(id);
@@ -716,7 +733,8 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     /// At the fixed point, an empty array has element type `never`, and an uninitialized
-    /// declared field that no assignment reached holds `undefined`.
+    /// declared field that no assignment reached, or a constructor parameter that no
+    /// construction reached, holds `undefined`.
     fn settle_empty_storage(&mut self) -> bool {
         let empty: Vec<LocId> = (self.types.ids())
             .filter_map(|ty| match self.types.kind(ty) {
@@ -736,6 +754,19 @@ impl<'h, 'a> Solver<'h, 'a> {
                     && !matches!(field.ty, HirType::Any | HirType::Unknown)
                     && self.facts.resolve(loc).1 == Ty::BOTTOM
                 {
+                    self.facts.write(self.types, loc, Ty::VOID);
+                    changed = true;
+                }
+            }
+            let Some(ctor) = instance.ctor_inst else {
+                continue;
+            };
+            let params = self
+                .index
+                .view(self.instances[ctor].template)
+                .fixed_params();
+            for loc in self.instances[ctor].activation.locations().take(params) {
+                if self.facts.resolve(loc).1 == Ty::BOTTOM {
                     self.facts.write(self.types, loc, Ty::VOID);
                     changed = true;
                 }

@@ -10,6 +10,13 @@ pub(super) enum Heritage {
     Value { parent: Value, prototype: Value },
 }
 
+pub(super) struct ComputedMember {
+    pub(super) key: Value,
+    pub(super) is_static: bool,
+    pub(super) kind: crate::source::MemberKind,
+    pub(super) arm: crate::engine::types::BoxedId,
+}
+
 /// How code reaches a private name of a dynamic value.
 #[derive(Clone, Copy)]
 enum PrivateAccess {
@@ -542,7 +549,22 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.define_member(ctx, home, key, absent, None, 0);
     }
 
-    pub(super) fn class_member(
+    pub(super) fn computed_member(
+        &mut self,
+        ctx: &mut Context,
+        class: Value,
+        env: Value,
+        member: ComputedMember,
+    ) -> Result<()> {
+        let home = if member.is_static {
+            class
+        } else {
+            self.json_get(ctx, class, "prototype")
+        };
+        self.class_member(ctx, home, member.key, env, (member.kind, member.arm), true)
+    }
+
+    fn class_member(
         &mut self,
         ctx: &mut Context,
         home: Value,

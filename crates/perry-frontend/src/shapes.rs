@@ -6,7 +6,7 @@ use perry_wit_diagnostics::Result;
 use pliron::context::Context;
 use std::collections::{HashMap, HashSet};
 pub(crate) mod generics;
-mod imports;
+pub(crate) mod imports;
 mod records;
 pub(crate) use imports::Imported;
 pub(crate) use records::ClassShape;
@@ -93,8 +93,7 @@ impl<'h> Declarations<'h> {
                     if matches!(value, Imported::Other) {
                         symbol.import = Some(Imported::Foreign(function));
                     }
-                } else if let Some(entry) = foreign.get(&binding).or_else(|| foreign.get(imported))
-                {
+                } else if let Some(entry) = foreign.get(&binding) {
                     symbol.foreign = Some(entry);
                 }
             }
@@ -166,6 +165,17 @@ impl<'h> Declarations<'h> {
                 .get(name.as_str())
                 .filter(|_| perry_mir::ValueKind::builtin(name).is_none())
         })
+    }
+
+    pub(crate) fn imported_types(
+        &self,
+    ) -> impl Iterator<Item = (TypeName, crate::wit::WitValue<'h>)> {
+        self.symbols
+            .iter()
+            .filter_map(|(&name, symbol)| match symbol.foreign? {
+                crate::wit::Foreign::Type(value) => Some((name, *value)),
+                _ => None,
+            })
     }
 
     pub(crate) fn foreign_type(

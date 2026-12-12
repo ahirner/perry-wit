@@ -38,6 +38,38 @@ export function recursive(n: number) { return sum(n, x => countdown(x)); }
 }
 
 #[test]
+fn fresh_array_elements_use_the_declared_tuple_or_record() -> anyhow::Result<()> {
+    assert_numbers(
+        r#"
+interface Change { kind: 'created' | 'updated'; previous: string | null }
+function encode(query: Array<[string, string]>) {
+    return query.map(([key, value]) => key + '=' + value).join('&');
+}
+interface Write { label: string; exists: boolean }
+export function run() {
+    const query: Array<[string, string]> = [];
+    query.push(['since', '0001-01-01']);
+    const changes: Change[] = [];
+    changes.push({ kind: 'created', previous: null });
+    const saved = new Map<string, Write>();
+    saved.set('a', { label: 'old', exists: true });
+    const history: { label: string; previous: boolean | null }[] = [];
+    for (const label of ['a', 'b']) {
+        const previous = saved.get(label)?.exists ?? null;
+        history.push({ label, previous });
+    }
+    if (history[0].previous !== true || history[1].previous !== null) return 5;
+    const writes: Write[] = ['a', 'b'].map(label => ({ label, exists: label === 'a' }));
+    if (encode([['limit', '5'], ...query]) !== 'limit=5&since=0001-01-01') return 1;
+    if (changes.map(change => change.kind + ':' + (change.previous ?? '-')).join(',') !== 'created:-') return 2;
+    return writes.map(write => write.label).join(',') === 'a,b' ? 3 : 4;
+}
+"#,
+        &[("run", &[], 3.0)],
+    )
+}
+
+#[test]
 fn typed_record_fields_constrain_empty_arrays_through_aliases() -> anyhow::Result<()> {
     assert_numbers(
         r#"
@@ -62,9 +94,17 @@ fn annotated_constructor_preserves_mapped_array_elements() -> anyhow::Result<()>
         r#"
 class View {
     readonly data: number[];
-    constructor(data: number[]) { this.data = data; }
+    constructor(data: number[], label?: string) { this.data = data; }
     at(index = 0) { return this.data[index]; }
 }
+class Forwarded extends View {
+    constructor(data: number[]) { super([...data, 1]); }
+}
+class RestView extends View {
+    constructor(...args: [number[], string]) { super(...args); }
+}
+function forward(...args: [number[], string]) { return read(...args); }
+function read(data: number[], tag: string) { return tag === "function" ? data[0] : -1; }
 class Reader {
     readonly view: View;
     constructor(text: string, offset: number) {
@@ -74,7 +114,15 @@ class Reader {
 export function run(offset: number) {
     const exact = new View([42]);
     const mapped = new Reader("A", offset).view;
-    return exact.at() + (mapped.at() ?? -1);
+    const nulls = [1].map(() => null as unknown as number);
+    const missing = [1].map(() => undefined as unknown as number);
+    if (new View(nulls).at() !== null || new View(missing).at() !== undefined) return -100;
+    if (forward(nulls, "function") !== null || forward(missing, "function") !== undefined) return -104;
+    const data = ["A"].map(s => s.codePointAt(offset) as number);
+    if (new Forwarded(data).at() !== mapped.at()) return -101;
+    if (new RestView(data, "view").at() !== mapped.at()) return -102;
+    if (forward(data, "function") !== mapped.at()) return -103;
+    return Number(exact.at()) + Number(mapped.at() ?? -1);
 }
 "#,
         &[("run", &[0.0], 107.0), ("run", &[1.0], 41.0)],
@@ -337,6 +385,11 @@ export function liveGrouping() {
  trace='';
  Map.groupBy(numbers,(value,index)=>{trace+=String(index)+':'+String(value)+';';return 0;});
  if(trace!=='0:20;1:30;')return 8;
+ const parity=Map.groupBy([1,2,3],(value)=>value%2===0 ? 'even' : 'odd');
+ const odd=parity.get('odd');
+ const even=parity.get('even');
+ if(parity.size!==2 || odd===undefined || even===undefined)return 9;
+ if(odd.join(',')!=='1,3' || even.join(',')!=='2')return 10;
  return 0;
 }
 
@@ -435,6 +488,137 @@ export function dictionaryKeyPrefixes() {
  if(Object.keys(dictionary).join('|')!==keys.join('|'))return 3;
  return 0;
 }
+
+function row<T>(xs:T[]):[string,T[]] { return ['bucket',xs]; }
+function readAliased(flag:boolean) {
+ const values:number[]=[4,5];
+ const other:(number|undefined)[]=[undefined,7];
+ let selected;
+ if(flag)selected=row(values);
+ else selected=row(other);
+ selected[1][0]=undefined;
+ return selected[0]+':'+String(values[0]);
+}
+function mutateThroughTuple(flag:boolean, values:number[]) {
+ const other:(number|undefined)[]=[undefined,7];
+ const selected=flag ? row(values) : row(other);
+ selected[1].push(undefined);
+ return selected[0];
+}
+function readPlainAliased(flag:boolean) {
+ const plain=[4,5];
+ const other=[undefined,7,8];
+ const picked=flag ? row(plain) : row(other);
+ picked[1][0]=undefined;
+ return String(plain[0]);
+}
+function readAnnotatedLeft(flag:boolean) {
+ const values:number[]=[4,5];
+ const other:(number|undefined)[]=[undefined,7];
+ const left:[string,number[]]=row(values);
+ const selected=flag ? left : row(other);
+ selected[1][0]=undefined;
+ return selected[0]+':'+String(values[0]);
+}
+function mixedTupleSize(flag:boolean) {
+ const xs=flag ? [1,'x'] : ['x',1];
+ xs.push(2);
+ return xs.length;
+}
+function nestedLiteralSize(ok:boolean) {
+ const xs=ok ? ['a',[1]] : ['b',[]];
+ xs.push('done');
+ return xs.length;
+}
+function identity<T>(value:T):T { return value; }
+function nullableTupleSize(ok:boolean) {
+ const xs=ok ? ['ok',1] : ['missing',undefined];
+ xs.push('done');
+ return xs.length;
+}
+function makeEmptyPair():[string,number[]] { return ['a',[]]; }
+function tupleElemLen<T>(row:[string,T[]]) { return row[1].slice().map(x=>x).length; }
+class ArrayBox {
+ xs;
+ constructor(xs) { this.xs=xs; }
+ first() { return this.xs[0]; }
+}
+function deferredArrayOrUndef(flag:boolean) {
+ let y;
+ if(flag)y=[1,2];
+ else y=undefined;
+ return y===undefined ? -1 : y.length;
+}
+interface Finding {
+ severity:string;
+ stage?:string;
+ message:string;
+}
+interface CheckResult {
+ compatible:boolean;
+ findings:Finding[];
+}
+interface AnalysisResult extends CheckResult {
+ warnings:Finding[];
+}
+function checkFindings(flag:boolean):CheckResult {
+ if(flag)return {compatible:true,findings:[]};
+ return {compatible:false,findings:[{severity:'error',message:'bad'}]};
+}
+function collectFindings():Finding[] {
+ const result:Finding[]=[];
+ result.push({severity:'warning',stage:'validate',message:'ok'});
+ return result;
+}
+function analyzeFindings(flag:boolean):AnalysisResult {
+ const check=checkFindings(flag);
+ if(!check.compatible)return {...check,warnings:[]};
+ const warnings=collectFindings();
+ return {compatible:true,findings:warnings,warnings};
+}
+interface GeneratorSpec {
+ name:string;
+ apply:()=>Generator<number>;
+}
+export function tupleJoinAliases() {
+ if(readAliased(true)!=='bucket:undefined')return 1;
+ if(readAliased(false)!=='bucket:4')return 2;
+ if(readPlainAliased(true)!=='undefined' || readPlainAliased(false)!=='4')return 3;
+ const forwarded:number[]=[4,5];
+ if(mutateThroughTuple(true,forwarded)!=='bucket')return 4;
+ if(forwarded.length!==3 || forwarded[2]!==undefined)return 5;
+ const untouched:number[]=[4,5];
+ if(mutateThroughTuple(false,untouched)!=='bucket')return 6;
+ if(untouched.length!==2 || untouched[0]!==4)return 7;
+ if(readAnnotatedLeft(true)!=='bucket:undefined' || readAnnotatedLeft(false)!=='bucket:4')return 8;
+ let reassigned:any=[1,2];
+ reassigned='hi';
+ if(reassigned!=='hi')return 9;
+ if(deferredArrayOrUndef(true)!==2 || deferredArrayOrUndef(false)!==-1)return 10;
+ const nested=[{a:[1]},{a:[2]}];
+ nested.push({a:[3]});
+ if(nested.length!==3 || nested[2].a[0]!==3)return 11;
+ if(mixedTupleSize(true)!==3 || mixedTupleSize(false)!==3)return 12;
+ const specs:GeneratorSpec[]=[
+   {name:'a',apply:function*(){yield 1;}},
+   {name:'b',apply:function*(){yield 2;}},
+ ];
+ if(specs.length!==2 || specs[1].name!=='b')return 13;
+ const boxes=[new ArrayBox([1]),new ArrayBox([2])];
+ if(boxes.map(b=>b.first()).join(',')!=='1,2')return 14;
+ if(tupleElemLen(makeEmptyPair())!==0)return 15;
+ if(nullableTupleSize(true)!==3 || nullableTupleSize(false)!==3)return 16;
+ if(analyzeFindings(true).findings.length!==1 || analyzeFindings(false).findings[0].severity!=='error')return 17;
+ if(nestedLiteralSize(true)!==3 || nestedLiteralSize(false)!==3)return 18;
+ const x=new Array<number>(1,2);
+ const y:(number|undefined)[]=identity({x}).x;
+ y[0]=undefined;
+ if(x[0]!==undefined || y[0]!==undefined)return 19;
+ const b:number[]=[2];
+ const alias:(number|undefined)[]=b;
+ if(new ArrayBox(b).first()!==2)return 20;
+ return 0;
+}
 "#,
         &[
             ("argumentOrder", &[], 0.0),
@@ -446,11 +630,30 @@ export function dictionaryKeyPrefixes() {
             ("unknownAbsence", &[], 0.0),
             ("tupleCallbacks", &[], 0.0),
             ("dictionaryKeyPrefixes", &[], 0.0),
+            ("tupleJoinAliases", &[], 0.0),
             ("lateDictionaryWrite", &[], 2.0),
             ("mixedValues", &[0.0], 0.0),
             ("mixedValues", &[129.0], 0.0),
         ],
+    )?;
+    let err = perry_wit::compile_core(
+        "function id(x: number[]) { return x; }\n\
+         export function run(): number {\n\
+           const values: number[] = [1];\n\
+           const alias = id(values);\n\
+           const wide: (number | string)[] = alias;\n\
+           wide[0] = 5;\n\
+           return values[0];\n\
+         }",
+        "widened_alias.ts",
     )
+    .expect_err("incompatible element widening must not detach array aliasing");
+    assert_eq!(
+        err.primary().code(),
+        perry_wit::codes::TYPE_MISMATCH,
+        "{err}"
+    );
+    Ok(())
 }
 
 #[test]

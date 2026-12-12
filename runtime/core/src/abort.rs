@@ -9,7 +9,27 @@ pub(crate) struct Signal {
     head: *mut region::Subtask,
 }
 
-/// `new AbortController()`. Scheduler entries root signals while they are watched.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn perry_abort_controller_new() -> *mut u8 {
+    static SHAPE: [u32; 3] = [0, 1, 0];
+    let signal = perry_abort_new();
+    // SAFETY: the controller owns one traced pointer to its signal.
+    unsafe {
+        let controller =
+            region::perry_alloc_shaped(core::mem::size_of_val(&signal) as u32, SHAPE.as_ptr());
+        controller.cast::<*mut u8>().write(signal);
+        controller
+    }
+}
+
+/// # Safety
+/// `controller` is a live controller.
+#[unsafe(no_mangle)]
+pub(crate) unsafe extern "C" fn perry_abort_signal(controller: *mut u8) -> *mut u8 {
+    unsafe { controller.cast::<*mut u8>().read() }
+}
+
+/// Scheduler entries root signals while they are watched.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn perry_abort_new() -> *mut u8 {
     let signal = region::perry_alloc(core::mem::size_of::<Signal>() as u32).cast::<Signal>();

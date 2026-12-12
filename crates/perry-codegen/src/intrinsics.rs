@@ -154,6 +154,14 @@ impl FunctionLowering<'_, '_> {
                 return Ok(());
             }
         }
+        if matches!(
+            intrinsic,
+            Intrinsic::TypedArrayBytes | Intrinsic::BytesByteInput | Intrinsic::UrlSearchParams
+        ) {
+            let view = self.operand(ctx, op, 0)?;
+            self.define(ctx, op, view);
+            return Ok(());
+        }
         let args = self.operands(ctx, op)?;
         let value = match intrinsic {
             Intrinsic::RegexMatch => {
@@ -171,7 +179,6 @@ impl FunctionLowering<'_, '_> {
                 Some(self.runtime(ctx, helper, args))
             }
             Intrinsic::ModuleInitialize => Some(self.initialization_promise(ctx)?),
-            Intrinsic::BytesByteInput | Intrinsic::UrlSearchParams => Some(args[0]),
             Intrinsic::PrintOut | Intrinsic::PrintErr => {
                 let (interface, fd) = if intrinsic == Intrinsic::PrintOut {
                     ("wasi:cli/stdout@0.3.0", 0)
