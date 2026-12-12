@@ -859,6 +859,50 @@ fn specialization_keeps_each_call_result_independent() -> Result<()> {
 }
 
 #[test]
+fn empty_array_projection_shares_the_fallback_layout_across_calls() -> Result<()> {
+    let ctx = &mut Context::new();
+    let module = parse(
+        ctx,
+        r#"builtin.module @empty_projection { ^module():
+            builtin.func @missing: builtin.function <(perry.optional <perry.record <Row { notes: perry.array <builtin.fp64> }>,Undefined>) -> (builtin.integer i1)> {
+              ^entry(row: perry.optional <perry.record <Row>,Undefined>):
+                absent = perry.is_undefined row : builtin.integer i1;
+                perry.return absent
+            };
+            builtin.func @run: builtin.function <(perry.string) -> (perry.array <builtin.fp64>)> {
+              ^entry(input: perry.string):
+                rows = perry.array_new Unassigned () : perry.array <perry.record <Row>>;
+                zero = builtin.constant <builtin.double 0.0> : builtin.fp64;
+                maybe = perry.array_get rows[zero] : perry.optional <perry.record <Row>,Undefined>;
+                absent = perry.call missing (maybe) : builtin.integer i1;
+                perry.cond_br if absent ^empty() else ^found()
+              ^empty():
+                ten = builtin.constant <builtin.double 10.0> : builtin.fp64;
+                parsed = perry.intrinsic ParseInt (input, ten) : builtin.fp64;
+                fallback = perry.array_new Unassigned (parsed) : perry.array <builtin.fp64>;
+                perry.br ^join(fallback)
+              ^found():
+                row = perry.unwrap maybe : perry.record <Row>;
+                notes = perry.field_get row."notes" : perry.array <builtin.fp64>;
+                perry.br ^join(notes)
+              ^join(items: perry.array <builtin.fp64>):
+                perry.return items
+            }
+        }"#,
+    );
+    set_exported(ctx, &function(ctx, module, "run"));
+    verify_operation(module, ctx)?;
+    specialize(module, ctx, &mut AnalysisManager::default())?;
+    verify_operation(module, ctx)?;
+    let projected = first::<FieldGetOp>(ctx, &function(ctx, module, "run"));
+    assert_eq!(
+        projected.deref(ctx).get_result(0).get_type(ctx),
+        crate::ArrayType::get(ctx, crate::NumericType::get(ctx).into()).into()
+    );
+    Ok(())
+}
+
+#[test]
 fn lossless_representation_verifier_rejects_precision_degradation() -> Result<()> {
     let ctx = &mut Context::new();
     let text = r#"
