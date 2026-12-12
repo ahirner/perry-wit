@@ -67,13 +67,17 @@ Array literals are growable by default. Tuple annotations and `as const` supply 
 
 ### Structural inference
 
-`ChildPairs` matches fields by name, tuple slots and parameters by position, arrays by element and promises by fulfillment. Record indexes and callable results have separate positions. Inference binds variables and subscribes to projected cells. Storage propagation uses the same pairs with `TypeContext::try_map_children` to rebuild annotations while preserving field flags and promise rejection types.
+`ChildPairs` matches fields by name, tuple slots and parameters by position, arrays by element and promises by fulfillment. Unmatched positions on either side stay visible. A record index or callable result has its own slot. Record joins preserve field flags and JavaScript enumeration order.
+
+Inference binds variables and subscribes to projected cells. Storage propagation rebuilds each annotation by looking up the source and previous value at the same slot. Local bindings constrain the initializer’s storage. Arguments and results can retain an existing origin without writing to it.
 
 A free parameter binds the original argument with its nested origins. Matching generic declarations pair their arguments directly. Other aliases expand under their own bindings with a bounded budget. Caller variables remain symbolic until substitution. Record fields and array method parameters give fresh literals context before conversion. A concrete element type fixes the layout of an empty literal. A callable signature leaves the layout to the functions stored there.
 
 ### Classes
 
-Each ordinary class evaluation owns one constructor and prototype. Direct construction, `super`, dynamic construction, and WIT resource signatures constrain the same open parameter slots. Only class type arguments specialize a generic class. Constructor values flow into the substituted parameters, with a shared element cell for an open rest parameter.
+Each ordinary class evaluation owns one constructor and prototype. Direct construction, `super`, dynamic construction, and WIT resource signatures constrain the same open parameter slots, including the element cell of an open rest parameter. Only class type arguments specialize a generic class.
+
+The HIR boundary separates constructor captures from source parameters and arguments so they never contribute to `length`, `arguments.length` or rest values.
 
 ### Export adaptation
 
