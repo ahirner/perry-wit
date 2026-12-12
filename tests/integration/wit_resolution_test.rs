@@ -233,11 +233,27 @@ fn source_and_interface_types_resolve_in_their_own_modules() -> anyhow::Result<(
         .join("main.ts")
         .to_string_lossy()
         .into_owned();
+    let source = "import type { Options } from './domain.ts';
+        const Options = 1;
+        export function run(x: number): number {
+            const item: Options = { label: 'hi' };
+            return Options + item.label.length + x;
+        }";
+    let mut guest =
+        crate::core_program::Program::from_wasm(perry_wit::compile_core(source, &main)?);
+    assert_eq!(guest.number("run", 4.0), 7.0);
     for (wit, path, source) in [
         (
             "package test:local; world run {record options {count:u32} export run:func(value:options)->u32;}",
             main.as_str(),
             "import type { Options } from './domain.ts'; import type { Options as WitOptions } from './types/world'; function size(value:Options){return value.label.length;} export function run(value:WitOptions){return size({label:'abc'}) + value.count;}",
+        ),
+        (
+            "package test:host; interface api { label: func(value:string)->u32; } world run { import api; export run: func()->u32; }",
+            main.as_str(),
+            "import { type Options } from './domain.ts';
+             import { label as Options } from 'test:host/api';
+             export function run():number {const row:Options={label:'hi'};return Options(row.label);}",
         ),
         (
             "package test:scoped; interface left {record options {count:u32}} interface right {record options {label:string}} world run {use left.{options as left-options}; use right.{options as right-options}; export run:func(left:left-options,right:right-options)->u32;}",
@@ -254,6 +270,7 @@ fn source_and_interface_types_resolve_in_their_own_modules() -> anyhow::Result<(
         directory.path().join("docs.ts"),
         "throw new Error('type-only module must not evaluate');\n\
          import type { Doc } from 'repro:reexport/types';\n\
+         const Doc = 1;\n\
          export type { Doc };",
     )?;
     fs::write(
@@ -368,6 +385,18 @@ fn source_and_interface_types_resolve_in_their_own_modules() -> anyhow::Result<(
         (
             "import type {Doc} from './bad_sdk'; export function run(doc:Doc) {return doc.text.length;}",
             "undeclared SDK input alias",
+        ),
+        (
+            "export function run(doc:DocInput):number {return doc.text.length;}",
+            "undeclared bare SDK input alias",
+        ),
+        (
+            "export function run(doc:ReproReexportTypesDocInput):number {return doc.text.length;}",
+            "undeclared qualified SDK input alias",
+        ),
+        (
+            "export {} from './missing/world.js'; export function run(doc:Doc) {return doc.text.length;}",
+            "an empty re-export requires a runtime module",
         ),
         (
             "import type { Doc } from './bad_foreign.ts';\n\
