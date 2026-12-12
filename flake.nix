@@ -450,11 +450,16 @@
           touch "$out"
         '';
 
+        benchJqTs = import ./tests/upstream/jq-ts/bench {
+          inherit pkgs wasmtimeCli wasiP3Wit nodejs;
+        };
+
       in {
         packages = {
           default = perryWitBin;
           perry-wit = perryWitBin;
           perry-wit-release = perryWitRelease;
+          bench-jq-ts = benchJqTs;
           perry-wit-wasm = perryWitWasm;
           inherit site;
           npm-package = npmPackage;
@@ -497,6 +502,14 @@
             runtimeInputs = [ pkgs.prefetch-npm-deps (pkgs.python3.withPackages (p: [ p.semver p.tomlkit ])) ];
             text = ''exec python3 ${./scripts/bump-version.py} "$@"'';
           }}/bin/bump-version";
+        };
+
+        apps.bench-jq-ts = {
+          type = "app";
+          meta.description = "Compare native jq and jq-ts on the upstream compatibility corpus";
+          program = "${pkgs.writeShellScript "bench-jq-ts" ''
+            exec ${benchJqTs}/bin/bench-jq-ts ${perryWitRelease}/bin/perry-wit
+          ''}";
         };
 
         apps.bench-perry = {
