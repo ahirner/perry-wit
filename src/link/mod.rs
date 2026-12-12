@@ -759,11 +759,11 @@ fn initialized_data(section: &mut wasm_encoder::DataSection, base: u32, contents
     }
 }
 
-/// Zero runs longer than an active segment's header (flags, offset expression and length).
-const ZERO_RUN_SPLIT: usize = 8;
+// An active memory-zero segment encodes flags, i32.const, a signed offset, end and
+// an unsigned length. Both LEB128 operands can occupy five bytes.
+const MAX_SEGMENT_HEADER: usize = 1 + 1 + 5 + 1 + 5;
 
-/// Offsets and bytes of `contents` without its leading and trailing zeros, split at zero runs
-/// longer than [ZERO_RUN_SPLIT]. Data that lands first in fresh linear memory needs no zeros.
+/// Fresh memory starts zeroed. Split only when the gap pays for a full segment header.
 fn nonzero_runs(contents: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
     let mut positions = contents
         .iter()
@@ -773,7 +773,7 @@ fn nonzero_runs(contents: &[u8]) -> impl Iterator<Item = (usize, &[u8])> {
     std::iter::from_fn(move || {
         let start = positions.next()?;
         let mut end = start + 1;
-        while let Some(index) = positions.next_if(|&index| index - end <= ZERO_RUN_SPLIT) {
+        while let Some(index) = positions.next_if(|&index| index - end <= MAX_SEGMENT_HEADER) {
             end = index + 1;
         }
         Some((start, &contents[start..end]))
