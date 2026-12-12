@@ -12,11 +12,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         let receiver = self.instances[owner]
             .receiver
             .filter(|_| view.captures_this);
-        // A generator function expression's environment holds the properties of its evaluation.
         let capture_owner = if captures.is_empty()
             && receiver.is_none()
             && self.type_bindings[owner].is_empty()
             && view.generator_environment().is_none()
+            && self.index.captured_class(template).is_none()
             && !self.is_identified(template, owner)
         {
             CaptureOwner::None

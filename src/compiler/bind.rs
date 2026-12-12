@@ -23,9 +23,10 @@ fn constrain_numbers(ctx: &mut Context, function: &FuncOp, exports: &[&Export]) 
         },
         r#type::TypedHandle,
     };
-    let existing =
-        perry_mir::wit_signature(ctx, function).unwrap_or_else(|| function.get_type(ctx));
-    let ty = TypedHandle::<FunctionType>::from_handle(existing, ctx).to_diag(ctx)?;
+    let ty = match perry_mir::wit_signature(ctx, function) {
+        Some(ty) => TypedHandle::<FunctionType>::from_handle(ty, ctx).to_diag(ctx)?,
+        None => function.get_type(ctx),
+    };
     let (mut args, mut results) = (ty.deref(ctx).arg_types(), ty.deref(ctx).res_types());
     let mut common = vec![None; args.len() + results.len()];
     for (member, &export) in exports.iter().enumerate() {

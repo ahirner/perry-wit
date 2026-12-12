@@ -204,7 +204,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             self.intrinsic_void(ctx, ops.set, vec![receiver, index, next]);
             (old, next)
         } else if kind(ctx, receiver)? == Kind::Record
-            && let Some(name) = self.record_key(ctx, ty, index)
+            && let Some(name) = Self::record_key(ctx, ty, index)
         {
             let field = Member::field(ctx, receiver, &name, None)?;
             let previous = field.read(self, ctx)?;
@@ -426,8 +426,8 @@ impl<'s> FunctionBuilder<'s, '_> {
     /// `object[index]` on arrays, strings, bytes, JSON values and records (literal keys).
     /// The field of the record type `ty` that the constant key `index` names: a tuple names its
     /// fields by position, an object by the key's string.
-    fn record_key(&self, ctx: &Context, ty: TypeHandle, index: &Expr) -> Option<String> {
-        let position = (self.shapes.specialization.instances.expressions()).tuple_position(index);
+    fn record_key(ctx: &Context, ty: TypeHandle, index: &Expr) -> Option<String> {
+        let position = hir_compat::tuple_position(index);
         match (index, position) {
             (Expr::String(name), _) => Some(name.clone()),
             (_, Some(position))
@@ -457,7 +457,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.collection_view_element_at(ctx, array, idx)
             }
             Kind::Record => {
-                let Some(field) = self.record_key(ctx, ty, index) else {
+                let Some(field) = Self::record_key(ctx, ty, index) else {
                     let Some(rec) = perry_mir::typed::<RecordType>(ctx, ty) else {
                         bail_internal!("expected a record for dynamic index");
                     };

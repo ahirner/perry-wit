@@ -21,7 +21,7 @@ pub(crate) fn export(
         if is_async { "" } else { "not " },
         if export.is_async() { "" } else { "not " },
     );
-    let (mir_params, mir_results) = crate::analysis::function_signature(ctx, function)?;
+    let (mir_params, mir_results) = crate::analysis::function_signature(ctx, function);
     ensure_diag!(
         mir_params.len() == export.params.len(),
         codes::CONTRACT_MISMATCH,

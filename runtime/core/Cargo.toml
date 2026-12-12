@@ -13,7 +13,9 @@ ephemerons = ["collectible"]
 [dependencies]
 perry-abi.workspace = true
 libm.workspace = true
-talc = { version = "5.1.1", default-features = false }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+talc = { version = "5.2", default-features = false }
 
 [lints]
 workspace = true

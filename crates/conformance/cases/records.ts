@@ -163,6 +163,14 @@ const nullableB: { p: number | null } = { p: null };
 console.log("presence", overUndef.p, "p" in overUndef, overOmitted.p, "p" in overOmitted, "p" in omitted, "p" in copyOmitted, Object.keys(copyOmitted).length);
 console.log("rest-presence", q, "p" in restOmitted, Object.keys(restOmitted).length, { ...nullableA, ...nullableB }.p);
 
+{
+  let keys = 0, reads = 0;
+  function select() { keys++; return "x"; }
+  const source: any = { get x() { return ++reads; }, y: 2, z: 3 };
+  const { [select()]: x, y, ...rest } = source;
+  console.log("computed-rest", keys, reads, x, y, JSON.stringify(rest));
+}
+
 interface ProjectionSource { item?: { value: number; extra: string }; extra: number }
 interface ProjectionTarget { item?: { value: number } }
 function projectFields(value: ProjectionSource): ProjectionTarget { return value; }

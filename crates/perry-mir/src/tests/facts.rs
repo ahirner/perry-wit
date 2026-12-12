@@ -844,22 +844,17 @@ fn specialization_keeps_each_call_result_independent() -> Result<()> {
     constrain_signature(ctx, &run, vec![byte, boolean], vec![boolean, float, wide]);
     set_exported(ctx, &run);
     canonicalize(root, ctx)?;
-    let results = |ctx: &Context, name: &str| -> Result<Vec<TypeHandle>> {
-        let f = function(ctx, root, name);
-        Ok(
-            TypedHandle::<FunctionType>::from_handle(f.get_type(ctx), ctx)?
-                .deref(ctx)
-                .res_types(),
-        )
+    let results = |name: &str| {
+        function(ctx, root, name)
+            .get_type(ctx)
+            .deref(ctx)
+            .res_types()
     };
     let implementation = specialized_implementation(ctx, &run);
     assert_ne!(implementation, pliron::ident!("run"));
-    assert_eq!(
-        results(ctx, implementation.as_ref())?,
-        [boolean, float, wide]
-    );
+    assert_eq!(results(implementation.as_ref()), [boolean, float, wide]);
     // The unconstrained export keeps number semantics for every result.
-    assert_eq!(results(ctx, "run")?, [boolean, float, float]);
+    assert_eq!(results("run"), [boolean, float, float]);
     Ok(())
 }
 
@@ -887,9 +882,7 @@ builtin.module @lossless_check { ^module():
     let module = parse(ctx, text);
     let run = function(ctx, module, "run");
     set_exported(ctx, &run);
-    let orig_ret_ty = TypedHandle::<FunctionType>::from_handle(run.get_type(ctx), ctx)?
-        .deref(ctx)
-        .res_types()[0];
+    let orig_ret_ty = run.get_type(ctx).deref(ctx).res_types()[0];
     verify_operation(module, ctx)?;
 
     let mut analyses = AnalysisManager::default();
@@ -927,9 +920,7 @@ builtin.module @lossless_check { ^module():
     }
 
     // 3. Degrading the aggregate return layout back to the unspecialized f64-field record must fail.
-    let arg_types = TypedHandle::<FunctionType>::from_handle(spec_fn.get_type(ctx), ctx)?
-        .deref(ctx)
-        .arg_types();
+    let arg_types = spec_fn.get_type(ctx).deref(ctx).arg_types();
     let degraded_sig = FunctionType::get(ctx, arg_types, vec![orig_ret_ty]);
     spec_fn.set_attr_builtin_func_type(ctx, TypeAttr::new(degraded_sig.into()));
     assert!(verify_lossless_module(module, ctx, &facts).is_err());

@@ -369,6 +369,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                         (None, None) => None,
                     };
                     let env = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
+                    let class = self.new_class(ctx, source, env, parent)?;
+                    // Methods and static blocks can capture the class's own lexical binding.
+                    if let Some(owner) = statics.owner {
+                        let binding = self.local_binding(owner)?;
+                        self.assign_local(ctx, binding, class)?;
+                    }
                     self.write_class_captures(ctx, env, captures)?;
                     // The definition reads the variables of the defining function from this
                     // evaluation's class environment.
@@ -383,7 +389,6 @@ impl<'s> FunctionBuilder<'s, '_> {
                             step => self.effect(ctx, step)?,
                         }
                     }
-                    let class = self.new_class(ctx, source, env, parent)?;
                     if let Some(members) = self.frame.class_members.remove(&own) {
                         for member in members {
                             self.computed_member(ctx, class, env, member)?;

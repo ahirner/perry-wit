@@ -560,10 +560,8 @@ fn collect_record_field_uses(
     }
 
     for function in functions {
-        if is_exported(ctx, function)
-            && let Ok((_, results)) = crate::analysis::function_signature(ctx, function)
-        {
-            for ty in results {
+        if is_exported(ctx, function) {
+            for ty in function.get_type(ctx).deref(ctx).res_types() {
                 mark_nested(ctx, ty, opaque);
             }
         }
@@ -853,7 +851,7 @@ fn export_wrapper(
     inner: &FuncOp,
     name: &Identifier,
 ) -> Result<FuncOp> {
-    let ty = crate::analysis::function_type(ctx, inner)?;
+    let ty = inner.get_type(ctx);
     let (params, results) = (ty.deref(ctx).arg_types(), ty.deref(ctx).res_types());
     let wrapper = FuncOp::new(ctx, ident!("export_") + name.clone(), ty);
     set_export(ctx, &wrapper, name.as_ref());
@@ -889,7 +887,7 @@ fn async_export_wrapper(
     mir: &FuncOp,
     name: &Identifier,
 ) -> Result<FuncOp> {
-    let (params, results) = crate::analysis::function_signature(ctx, mir)?;
+    let (params, results) = crate::analysis::function_signature(ctx, mir);
     let &[value_ty] = results.as_slice() else {
         bail_internal!("async function {name} returns {} values", results.len());
     };

@@ -6,10 +6,7 @@ use crate::operation_schema::op_schema;
 use crate::signatures::{OutputContract, ResultType, Signature, Ty};
 use crate::types::PromiseType;
 use pliron::{
-    builtin::{
-        attributes::IdentifierAttr, ops::FuncOp, type_interfaces::FunctionTypeInterface,
-        types::FunctionType,
-    },
+    builtin::{attributes::IdentifierAttr, ops::FuncOp, type_interfaces::FunctionTypeInterface},
     common_traits::Verify,
     context::{Context, Ptr},
     identifier::Identifier,
@@ -46,8 +43,7 @@ fn callee_signature(
         .lookup_symbol_in_nearest_table(ctx, op, callee)
         .and_then(|symbol| Operation::get_op::<FuncOp>(symbol.get_operation(), ctx))
     {
-        let ty = TypedHandle::<FunctionType>::from_handle(function.get_type(ctx), ctx)?;
-        let ty = ty.deref(ctx);
+        let ty = function.get_type(ctx).deref(ctx);
         return Ok((ty.arg_types(), ty.res_types()));
     }
     let loc = Operation::get_op_dyn(op, ctx).loc(ctx);

@@ -313,33 +313,32 @@ impl<'s> FunctionBuilder<'s, '_> {
                     .iter()
                     .enumerate()
                 {
-                    if matches!(field, crate::engine::EnvironmentField::Receiver(_)) {
-                        let receiver = self.capture_field(ctx, value, slot)?;
-                        self.frame.this_slot = Some(self.initialized_local(ctx, receiver).slot);
-                        continue;
+                    use crate::engine::EnvironmentField;
+                    match *field {
+                        EnvironmentField::Receiver(_) => {
+                            let receiver = self.capture_field(ctx, value, slot)?;
+                            self.frame.this_slot = Some(self.initialized_local(ctx, receiver).slot);
+                        }
+                        EnvironmentField::ClassEnvironment(id) => {
+                            self.frame.class_environment =
+                                Some((id, self.capture_field(ctx, value, slot)?));
+                        }
+                        EnvironmentField::GeneratorProperties(_) => {
+                            self.frame.generator_properties =
+                                Some(self.capture_field(ctx, value, slot)?);
+                        }
+                        EnvironmentField::Capture { local, ty, cell } => {
+                            let captured = self.capture_field(ctx, value, slot)?;
+                            let mut binding = self.initialized_local(ctx, captured);
+                            if let Some(init) = cell {
+                                let deferred = init.admits_undefined();
+                                let (_, payload) = self.shapes.box_layout(ctx, ty, deferred)?;
+                                binding = binding.captured(payload, deferred);
+                            }
+                            self.locals.insert(local, binding)?;
+                        }
+                        EnvironmentField::Unit | EnvironmentField::Settler(_) => {}
                     }
-                    if matches!(
-                        field,
-                        crate::engine::EnvironmentField::GeneratorProperties(_)
-                    ) {
-                        self.frame.generator_properties =
-                            Some(self.capture_field(ctx, value, slot)?);
-                        continue;
-                    }
-                    let &crate::engine::EnvironmentField::Capture {
-                        local, ty, cell, ..
-                    } = field
-                    else {
-                        continue;
-                    };
-                    let captured = self.capture_field(ctx, value, slot)?;
-                    let mut binding = self.initialized_local(ctx, captured);
-                    if let Some(init) = cell {
-                        let deferred = init.admits_undefined();
-                        let (_, payload) = self.shapes.box_layout(ctx, ty, deferred)?;
-                        binding = binding.captured(payload, deferred);
-                    }
-                    self.locals.insert(local, binding)?;
                 }
             }
             program::Parameter::Native | program::Parameter::NativeRest => {

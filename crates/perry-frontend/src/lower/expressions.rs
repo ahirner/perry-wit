@@ -225,7 +225,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             Expr::ObjectRest {
                 object,
                 exclude_keys,
-            } => self.object_rest(ctx, object, exclude_keys, expected)?,
+                computed_keys,
+            } => self.object_rest(ctx, object, exclude_keys, computed_keys, expected)?,
             Expr::BigInt(text) => self.bigint_literal(ctx, text)?,
             Expr::BigIntCoerce(expr) => self.bigint_coerce(ctx, expr)?,
             Expr::NumberCoerce(expr) => self.number_coerce(ctx, expr, Intrinsic::JsonNumberCall)?,

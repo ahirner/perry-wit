@@ -743,13 +743,17 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::ObjectRest {
                 object,
                 exclude_keys,
+                computed_keys,
             } => {
                 let src = self.eval_expr(s, object)?;
+                for key in computed_keys {
+                    self.eval_expr(s, key)?;
+                }
                 if matches!(src, Ty::BOTTOM | Ty::NEVER) {
                     return Ok(src);
                 }
                 let (stripped, _) = self.types.strip_nullish(src);
-                if stripped == Ty::DYNAMIC {
+                if stripped == Ty::DYNAMIC || !computed_keys.is_empty() {
                     return Ok(Ty::DYNAMIC);
                 }
                 if let Some(src_props) = self.object_props_of(stripped) {

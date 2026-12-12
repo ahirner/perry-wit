@@ -65,7 +65,6 @@ pub(crate) struct Expressions<'h> {
     pub(super) static_fields: SiteRows<LocalIdx>,
     pub(super) literals: SiteRows<&'h [perry_hir::ir::ClassField]>,
     pub(super) controls: SiteRows<ExprIdx>,
-    pub(super) tuple_positions: SiteRows<usize>,
     pub(super) annotations: SiteRows<super::types::Ty>,
     pub(super) receivers: SiteRows<crate::wit::MemberGroupId>,
 }
@@ -74,11 +73,6 @@ impl<'h> Expressions<'h> {
     pub(crate) fn is_dispose_key(&self, index: &Expr) -> bool {
         crate::hir_compat::is_dispose_symbol(index)
             || matches!(index, Expr::LocalGet(id) if self.dispose_aliases.binary_search(id).is_ok())
-    }
-
-    pub(crate) fn tuple_position(&self, index: &Expr) -> Option<usize> {
-        crate::hir_compat::tuple_position(index)
-            .or_else(|| self.tuple_positions.get(self.index(index)?).copied())
     }
 
     pub(crate) fn annotation(

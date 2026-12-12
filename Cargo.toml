@@ -40,12 +40,12 @@ http-body-util = "0.1"
 perry-abi = { path = "runtime/abi" }
 perry-contract = { path = "crates/perry-contract" }
 perry-frontend = { path = "crates/perry-frontend" }
-perry-hir = { git = "https://github.com/PerryTS/perry", rev = "1b63a1b5b4d13b219fab16119872c4317d4fbd5c" }
-perry-transform = { git = "https://github.com/PerryTS/perry", rev = "1b63a1b5b4d13b219fab16119872c4317d4fbd5c" }
+perry-hir = { git = "https://github.com/PerryTS/perry", rev = "f2e113e9b19f7cab65c782e341e3f43387faeed3" }
+perry-transform = { git = "https://github.com/PerryTS/perry", rev = "f2e113e9b19f7cab65c782e341e3f43387faeed3" }
 perry-mir = { path = "crates/perry-mir" }
 perry-wit-diagnostics = { path = "crates/perry-diagnostics" }
-perry-parser = { git = "https://github.com/PerryTS/perry", rev = "1b63a1b5b4d13b219fab16119872c4317d4fbd5c" }
-pliron = { git = "https://github.com/pliron-org/pliron", rev = "0a5e07b46607fd9b5740474581753aa927cadfc7", default-features = false }
+perry-parser = { git = "https://github.com/PerryTS/perry", rev = "f2e113e9b19f7cab65c782e341e3f43387faeed3" }
+pliron = { git = "https://github.com/pliron-org/pliron", rev = "f3c018e5569ceeec2b8d4446f03c659b2ffbd374", default-features = false }
 pliron-control = { path = "crates/pliron-control" }
 serde = "1.0"
 serde_json = "1.0"
@@ -55,9 +55,9 @@ tokio = "1"
 wasm-encoder = "0.261"
 wasmparser = "0.261"
 wasmprinter = "0.261.0"
-wasmtime = { version = "=50.0.1", default-features = false, features = ["cranelift", "runtime", "std", "anyhow"] }
-wasmtime-wasi = { version = "=50.0.1", default-features = false, features = ["p3"] }
-wasmtime-wasi-http = { version = "=50.0.1", default-features = false, features = ["p3", "default-send-request"] }
+wasmtime = { version = "=50.0.4", default-features = false, features = ["cranelift", "runtime", "std", "anyhow"] }
+wasmtime-wasi = { version = "=50.0.4", default-features = false, features = ["p3"] }
+wasmtime-wasi-http = { version = "=50.0.4", default-features = false, features = ["p3", "default-send-request"] }
 wat = "~1.261.0"
 wit-parser = "0.261"
 

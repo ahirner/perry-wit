@@ -76,6 +76,9 @@ impl<'h, 'a> InstancePlanner<'h, 'a, '_> {
             };
             fields.push(EnvironmentField::Receiver(ty));
         }
+        if let Some(id) = self.index.captured_class(ident.template) {
+            fields.push(EnvironmentField::ClassEnvironment(id));
+        }
         if let Some(kind) = self.index.view(ident.template).generator_environment() {
             fields.push(EnvironmentField::GeneratorProperties(kind));
         }

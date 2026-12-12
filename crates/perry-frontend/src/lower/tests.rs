@@ -208,10 +208,7 @@ export function escaped(x: number): number { const cell: Cell = { value: x }; sa
 fn generic_collections_keep_concrete_payloads()
 -> std::result::Result<(), Box<dyn std::error::Error>> {
     use pliron::{
-        builtin::{
-            op_interfaces::SymbolOpInterface, type_interfaces::FunctionTypeInterface,
-            types::FunctionType,
-        },
+        builtin::{op_interfaces::SymbolOpInterface, type_interfaces::FunctionTypeInterface},
         r#type::TypedHandle,
     };
     let ctx = &mut Context::new();
@@ -286,9 +283,7 @@ export function run(input:string):string {
             .iter()
             .find(|function| function.get_symbol_name(ctx).as_ref() == name)
             .unwrap();
-        let ty = TypedHandle::<FunctionType>::from_handle(function.get_type(ctx), ctx)?
-            .deref(ctx)
-            .arg_types()[0];
+        let ty = function.get_type(ctx).deref(ctx).arg_types()[0];
         let record = TypedHandle::<perry_mir::RecordType>::from_handle(ty, ctx)?;
         assert_eq!(record.deref(ctx).field("next").unwrap().1, ty);
         if let Some(previous) = recursive_type {

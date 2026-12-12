@@ -1,6 +1,5 @@
 //! Recognize Perry's compiler-owned dense-array iterator records.
 use super::*;
-use std::collections::HashMap;
 
 use crate::engine::types::{IdxVec, LocalFlags, LocalIdx, LocalInfo, TemplateId};
 
@@ -85,6 +84,18 @@ fn runtime(expr: &Expr) -> Option<(&str, &[Expr])> {
             args,
             ..
         } if module == "__perry_runtime" => Some((method, args)),
+        _ => None,
+    }
+}
+
+pub(crate) fn tuple_position(index: &Expr) -> Option<usize> {
+    let position = match runtime(index) {
+        Some(("arrayRecordIndex", [_, position])) => position,
+        _ => index,
+    };
+    match position {
+        Expr::Number(n) if *n >= 0.0 && n.fract() == 0.0 => Some(*n as usize),
+        Expr::Integer(n) => usize::try_from(*n).ok(),
         _ => None,
     }
 }
@@ -262,7 +273,7 @@ impl<'h> Locals<'h> {
             {
                 RecordExpr::Value(value)
             }
-            ("arrayRecordIndex", [value]) => RecordExpr::Value(value),
+            ("arrayRecordIndex", [value] | [value, Expr::Integer(_)]) => RecordExpr::Value(value),
             ("requireObjectCoercible", [value, ..]) => RecordExpr::RequireObject(value),
             ("arrayRecordLength", [source]) => RecordExpr::Length(source),
             ("iteratorRestAppend", [array, value]) => RecordExpr::RestAppend(array, value),
@@ -303,27 +314,9 @@ impl<'h> Locals<'h> {
         }
     }
 
-    pub(crate) fn index_elements(
-        &mut self,
-        statements: &'h [Stmt],
-        mut position: impl FnMut(&Expr, usize),
-    ) {
-        let mut ordinals = HashMap::<LocalId, usize>::new();
+    pub(crate) fn index_elements(&mut self, statements: &'h [Stmt]) {
         for [previous, statement] in statements.array_windows() {
-            let Some((element, binds)) = self.recognize_element(statement) else {
-                continue;
-            };
-            if let Expr::IndexGet { index, .. } = element.value
-                && matches!(
-                    runtime(index),
-                    Some(("arrayRecordIndex", [Expr::LocalGet(_)]))
-                )
-            {
-                let next = ordinals.entry(element.done).or_default();
-                position(index, *next);
-                *next += 1;
-            }
-            if binds
+            if let Some(element) = self.recognize_element(statement)
                 && matches!(previous, Stmt::Let {id, init: Some(Expr::Undefined), ..} if *id == element.id)
                 && let Some(local) = self.index(element.id)
             {
@@ -345,7 +338,7 @@ impl<'h> Locals<'h> {
         self.elements.get(self.row(id)?.element?)
     }
 
-    fn recognize_element(&self, stmt: &'h Stmt) -> Option<(Element<'h>, bool)> {
+    fn recognize_element(&self, stmt: &'h Stmt) -> Option<Element<'h>> {
         let Stmt::If {
             condition,
             then_branch,
@@ -380,12 +373,12 @@ impl<'h> Locals<'h> {
         let Expr::Sequence(steps) = success else {
             return None;
         };
-        let (first, remaining) = steps.split_first()?;
-        let (value, binds) = match first {
-            Expr::LocalSet(target, value) if target == id => (value.as_ref(), true),
-            elision @ Expr::IndexGet { .. } => (elision, false),
-            _ => return None,
+        let [Expr::LocalSet(target, value), remaining @ ..] = steps.as_slice() else {
+            return None;
         };
+        if target != id {
+            return None;
+        }
         let advance = remaining
             .first()
             .filter(|expr| !matches!(expr, Expr::Bool(_)));
@@ -393,16 +386,13 @@ impl<'h> Locals<'h> {
             Some(test) => Availability::Test(test),
             None => Availability::Known(matches!(steps.last(), Some(Expr::Bool(false)))),
         };
-        Some((
-            Element {
-                id: *id,
-                value,
-                advance,
-                done: *done,
-                condition,
-                available,
-            },
-            binds,
-        ))
+        Some(Element {
+            id: *id,
+            value,
+            advance,
+            done: *done,
+            condition,
+            available,
+        })
     }
 }

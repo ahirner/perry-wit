@@ -494,20 +494,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         env: Value,
         statics: hir_compat::FreshStatics<'s>,
     ) -> Result<()> {
-        // A static initializer reads the class through its binding, which the definition
-        // initializes before it runs them.
-        if let Some(owner) = statics.owner {
-            let binding = self.load_local(ctx, owner)?;
-            if kind(ctx, binding)? == Kind::Array {
-                let element = self.array_element(ctx, binding)?;
-                let first = self.number(ctx, 0.0);
-                let class = self.fit(ctx, constructor, element)?;
-                self.emit(ArraySetOp::new(ctx, binding, first, class), ctx);
-            } else {
-                let binding = self.local_binding(owner)?;
-                self.assign_local(ctx, binding, constructor)?;
-            }
-        }
         for init in statics.initializers() {
             match init.ok_or_else(|| internal!("missing static initializer"))? {
                 hir_compat::StaticInit::Field(key, value) => {

@@ -159,6 +159,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .expected_type(ctx);
             let value = match field {
                 EnvironmentField::Receiver(_) => self.class_this(ctx)?,
+                EnvironmentField::ClassEnvironment(_) => self.frame.class_env()?,
                 EnvironmentField::Unit => self.number(ctx, 0.0),
                 EnvironmentField::GeneratorProperties(kind) => {
                     self.new_generator_properties(ctx, closure.identity.template, kind)
@@ -321,6 +322,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         object: &'s Expr,
         excluded: &[String],
+        computed: &'s [Expr],
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
         let source = self.defined_operand(ctx, object)?;
@@ -330,7 +332,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             native,
         ) {
             (Some(target), _) => Some(target),
-            (None, Some(record)) => {
+            (None, Some(record)) if computed.is_empty() => {
                 let fields = record
                     .deref(ctx)
                     .fields()
@@ -346,7 +348,12 @@ impl<'s> FunctionBuilder<'s, '_> {
         let json = JsonType::get(ctx).into();
         let source = self.fit(ctx, source, json)?;
         let result = self.intrinsic(ctx, Intrinsic::JsonObject, vec![]);
-        self.copy_properties(ctx, result, source, excluded)?;
+        let mut keys = Vec::with_capacity(excluded.len() + computed.len());
+        keys.extend(excluded.iter().map(|name| self.string(ctx, name)));
+        for key in computed {
+            keys.push(self.dynamic_operand(ctx, key)?);
+        }
+        self.copy_properties(ctx, result, source, &keys)?;
         match target {
             Some(target) => self.decode_json(ctx, result, target.into()),
             None => Ok(result),

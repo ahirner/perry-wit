@@ -862,6 +862,9 @@ impl<'a> Graph<'a, '_> {
             }
         };
         let binding = self.type_imports.entry(key).or_insert_with(|| {
+            let resource = matches!(key,
+                ImportedType::Foreign(crate::wit::Foreign::Type(ty)) if ty.resource().is_some()
+            );
             self.next += 1;
             let local = ast::Ident::new(
                 crate::source::module_binding_name(self.next, name).into(),
@@ -873,7 +876,7 @@ impl<'a> Graph<'a, '_> {
                     ast::ImportDecl {
                         span,
                         src: Box::new(src.clone()),
-                        type_only: true,
+                        type_only: !resource,
                         with: None,
                         phase: ast::ImportPhase::Evaluation,
                         specifiers: vec![ast::ImportSpecifier::Named(ast::ImportNamedSpecifier {

@@ -414,7 +414,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let receiver = self.types.strip_nullish(obj_ty).0;
-        let position = self.index.expressions.tuple_position(index);
+        let position = hir_compat::tuple_position(index);
         let indexed = builtins::index_type(self.ctx, self.decls, self.types, obj_ty, position);
         let named_array_key = matches!(self.types.kind(receiver), TyKind::Array(_))
             && self
