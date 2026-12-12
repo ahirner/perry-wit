@@ -134,11 +134,11 @@ impl TypeTable {
         id.get(&self.properties)
     }
 
-    pub(crate) fn union_layout(&self, id: PropertiesId) -> Option<PropertiesId> {
+    pub(crate) fn record_layout(&self, id: PropertiesId) -> Option<PropertiesId> {
         self.record_layouts.get(id).copied().flatten()
     }
 
-    pub(crate) fn set_union_layout(&mut self, id: PropertiesId, layout: PropertiesId) {
+    pub(crate) fn set_record_layout(&mut self, id: PropertiesId, layout: PropertiesId) {
         *self.record_layouts.slot(id) = Some(layout);
     }
 
@@ -369,6 +369,10 @@ impl TypeTable {
 
     pub(crate) fn intern_properties(&mut self, props: &[ObjectProp]) -> PropertiesId {
         PropertiesId::intern(&mut self.properties, props)
+    }
+
+    pub(crate) fn record_type(&mut self, props: PropertiesId) -> Ty {
+        self.intern_kind(TyKind::Object { props, index: None })
     }
 
     pub(crate) fn object(&mut self, props: &[ObjectProp], index: Option<Ty>) -> Ty {

@@ -139,9 +139,11 @@ impl Shapes<'_, Preparing<'_>> {
             let record = self.types.source.result_record(payloads);
             return Ok(self.project_type(ctx, record, visiting)?.carrier);
         }
-        if let Some(props) =
-            common_layout(records.iter().map(|&id| self.types.source.union_layout(id)))
-        {
+        if let Some(props) = common_layout(
+            records
+                .iter()
+                .map(|&id| self.types.source.record_layout(id)),
+        ) {
             return self.declared_record(ctx, props, None);
         }
         let mut cases = indexmap::IndexMap::with_capacity(records.len());
@@ -164,7 +166,7 @@ impl Shapes<'_, Preparing<'_>> {
         let mut resolver = Resolver::new(ctx, self.decls, self.types.source);
         common_layout(members.iter().map(|&arm| {
             let record = resolver.record(arm, 0)?;
-            resolver.types.union_layout(record)
+            resolver.types.record_layout(record)
         }))
     }
 
@@ -195,13 +197,13 @@ impl Shapes<'_, Preparing<'_>> {
             }
         }
         for first in roots {
-            if self.types.source.union_layout(first).is_some() {
+            if self.types.source.record_layout(first).is_some() {
                 continue;
             }
             let arms = groups.set_members(first);
             let layout = self.merge_fields(arms);
             for &arm in arms {
-                self.types.source.set_union_layout(arm, layout);
+                self.types.source.set_record_layout(arm, layout);
             }
         }
     }

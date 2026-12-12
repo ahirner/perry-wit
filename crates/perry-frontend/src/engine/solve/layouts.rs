@@ -180,6 +180,24 @@ impl Solver<'_, '_> {
                         | TyKind::Promise(..)
                 )
             {
+                // Recursive back edges project the declaration itself. All
+                // unfoldings must see the same finite set of field layouts.
+                if let Some(props) = self.types.closed_record(shape)
+                    && self.types.contains_ty(shape, declared)
+                {
+                    let layout = match self.types.record_layout(props) {
+                        Some(fields) => self.types.record_type(fields),
+                        None => {
+                            let layout = self.declaration_layout(shape);
+                            if let Some(fields) = self.types.closed_record(layout) {
+                                self.types.set_record_layout(props, fields);
+                            }
+                            layout
+                        }
+                    };
+                    self.require_layout(layout, value);
+                    return declared;
+                }
                 let storage = self.annotated_layout(annotation, shape, value, current);
                 if storage != shape {
                     return storage;
@@ -398,7 +416,7 @@ impl Solver<'_, '_> {
 
     /// Allocate once when installing a declaration. Each nested array position has
     /// its own layout even when two positions have the same syntactic type.
-    fn declaration_layout(&mut self, ty: Ty) -> Ty {
+    pub(super) fn declaration_layout(&mut self, ty: Ty) -> Ty {
         use crate::engine::types::{Slot, try_map_slots};
         let kind = self.types.kind(ty);
         if !matches!(

@@ -21,9 +21,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn reject_cell(&mut self, value: LocId, reason: Ty) {
-        if self.facts.escaped.contains(value.index()) {
-            self.observe_exception(reason);
-        }
         let rejected = self.rejection_location(value);
         self.write_reason(rejected, reason);
     }

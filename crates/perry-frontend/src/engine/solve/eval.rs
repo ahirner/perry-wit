@@ -394,7 +394,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.write_loc(loc, value);
         } else {
             s.local_changed |= self.facts.join(self.types, loc, value);
-            self.absorb(loc, value);
+            if self.facts[loc] == Ty::DYNAMIC {
+                self.make_dynamic(value);
+            }
         }
         Ok(())
     }
@@ -792,6 +794,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     {
                         // Functions written into it decide its values, which no dictionary holds.
                         if is_inferred || infer_functions {
+                            let value = self.complete_value(s.inst, init_expr, Ty::DYNAMIC);
+                            self.bind_value(s.inst, lidx, value);
                             self.write_local_value(s, lidx, Ty::DYNAMIC)?;
                             self.mark_written(s.inst, lidx);
                             return Ok(FALLTHROUGH);

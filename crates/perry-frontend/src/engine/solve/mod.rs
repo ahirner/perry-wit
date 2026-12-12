@@ -484,7 +484,9 @@ impl<'h, 'a> Solver<'h, 'a> {
 
     fn write_loc(&mut self, loc: LocId, value: Ty) {
         self.facts.write(self.types, loc, value);
-        self.absorb(loc, value);
+        if self.facts[loc] == Ty::DYNAMIC {
+            self.make_dynamic(value);
+        }
     }
 
     /// Open parameters and fields share one layout across writes. Incompatible references
@@ -497,15 +499,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 || self.array_receiver(reader, joined) == Ty::DYNAMIC)
         {
             self.facts.set(root, Ty::DYNAMIC);
-        }
-    }
-
-    /// A value written into a dynamic location, or into a cell or class field that a dynamic value
-    /// reaches, becomes dynamic.
-    pub(super) fn absorb(&mut self, loc: LocId, value: Ty) {
-        let (root, stored) = self.facts.resolve(loc);
-        if stored == Ty::DYNAMIC || self.facts.escaped.contains(root.index()) {
-            self.make_dynamic(value);
         }
     }
 
@@ -780,6 +773,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
         }
+        if !changed {
+            changed = self.settle_references();
+        }
         self.enqueue_affected();
         changed
     }
@@ -800,7 +796,17 @@ impl<'h, 'a> Solver<'h, 'a> {
         let prev_collapsed = self.collapsed_closures.clone();
         self.facts.dirty.iter_mut().for_each(BitSet::make_empty);
         for id in live_ids {
+            let mut observed = self.subscriptions.inputs[id].clone();
+            observed.sort_unstable();
             self.evaluate_instance(id)?;
+            if self.subscriptions.inputs[id]
+                .iter()
+                .any(|fact| observed.binary_search(fact).is_err())
+            {
+                return Err(Diagnostic::internal(
+                    "fixed-point check discovered a dependency",
+                ));
+            }
         }
         if self.collapsed_closures != prev_collapsed {
             return Err(Diagnostic::internal(

@@ -171,11 +171,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// Values reachable through a dynamic value become dynamic: functions are boxed at their
-    /// definitions, cells and class fields make later writes dynamic (see [Self::absorb]), and
-    /// built-in values reach the homes of their methods.
+    /// Record the runtime protocols and boxing requirements of a type. Object
+    /// exposure and later writes are tracked at their projected slots.
     pub(super) fn make_dynamic(&mut self, ty: Ty) {
         let mut pending = vec![ty];
+        let reader = self.active_site.map(|(owner, _)| owner);
+        let mut visited = Vec::new();
         let mut dated = false;
         while let Some(ty) = pending.pop() {
             for i in 0..self.types.alternatives(&ty).len() {
@@ -214,26 +215,22 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.mark_exception_observed(alternative);
                         }
                         self.facts.dynamic_arrays |= matches!(kind, TyKind::Array(_));
-                        if let Some(loc) = self.types.tracked_array(alternative) {
-                            let (root, stored) = self.facts.resolve(loc);
-                            if self.facts.escaped.insert(root.index()) {
-                                self.facts.mark(Fact::Storage(root));
-                                pending.push(stored);
-                            }
-                        } else {
-                            pending.extend(self.types.children(kind));
-                        }
+                        pending.extend(self.types.children(kind));
                         continue;
                     }
                     TyKind::Cell { loc, kind } => {
-                        let (root, stored) = self.facts.resolve(loc);
-                        if self.facts.escaped.insert(root.index()) {
-                            self.facts.mark(Fact::Storage(root));
-                            if kind.is_promise()
-                                && let Some(&rejected) = self.promise_rejections.get(&loc)
-                            {
-                                self.observe_exception(self.facts[rejected]);
+                        if !visited.contains(&loc) {
+                            visited.push(loc);
+                            let (_, stored) =
+                                self.subscriptions.read_storage(&self.facts, reader, loc);
+                            if kind.is_promise() {
+                                let rejected = self.rejection_location(loc);
+                                let (_, reason) =
+                                    self.subscriptions
+                                        .read_storage(&self.facts, reader, rejected);
+                                self.observe_exception(reason);
                             }
+                            self.facts.dynamic_arrays |= kind.is_array();
                             pending.push(stored);
                         }
                         continue;
@@ -246,8 +243,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let instance = &self.class_insts[id];
                         let class = instance.class;
                         for &field in &self.field_locs[instance.field_locs] {
-                            let (root, stored) = self.facts.resolve(field);
-                            if self.facts.escaped.insert(root.index()) {
+                            if !visited.contains(&field) {
+                                visited.push(field);
+                                let (_, stored) =
+                                    self.subscriptions.read_storage(&self.facts, reader, field);
                                 pending.push(stored);
                             }
                         }
@@ -559,6 +558,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         dst_ty: Ty,
     ) {
         self.observe_erased_rejections(inst_id, src_ty, dst_ty);
+        if src_ty == Ty::DYNAMIC {
+            self.constrain_references(self.operand(expr).refs, dst_ty);
+        }
         // An array written where a dynamic value or an array of them is wanted holds dynamic
         // values, so its functions become function objects.
         if self.constrain_elements(src_ty, dst_ty, true) == Some(Ty::DYNAMIC)
@@ -633,6 +635,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.clear_value_use(inst, expr);
         if ty != Ty::BOTTOM {
             self.track_function_escapes(ty, inst);
+            self.expose(self.operand(expr).refs);
             self.make_dynamic(ty);
         }
     }

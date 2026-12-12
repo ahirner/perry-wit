@@ -380,12 +380,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 match runtime_call {
                     AppendArraySlot(array, value) => {
                         let base = self.operand(array);
-                        self.facts.store(
-                            self.types,
-                            base.refs,
-                            Selector::Element,
-                            self.operand(value),
-                        );
+                        self.store(s.inst, base.refs, Selector::Element, self.operand(value));
                         self.push_argument(s.inst, arg_tys[0], value, arg_tys[1], false)?;
                         return Ok(Ty::VOID);
                     }

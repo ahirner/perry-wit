@@ -33,6 +33,8 @@ pub(super) enum Fact {
     Storage(LocId),
     Origin(OriginId),
     Effects(InstanceId),
+    Exposed(InstanceId),
+    Inventory(InstanceId),
     /// The template's function values are dynamic objects from their creation.
     Dynamic(TemplateId),
     /// The class constructor itself escaped as a dynamic value.
@@ -55,7 +57,7 @@ pub(super) enum Fact {
 }
 
 /// The number of [Fact] kinds.
-const KINDS: usize = 14;
+const KINDS: usize = 16;
 
 impl Fact {
     fn key(self) -> (usize, usize) {
@@ -74,6 +76,8 @@ impl Fact {
             Self::WidenedRecord(id) => (11, id.index()),
             Self::Origin(id) => (12, id.index()),
             Self::Effects(id) => (13, id.index()),
+            Self::Exposed(id) => (14, id.index()),
+            Self::Inventory(id) => (15, id.index()),
         }
     }
 }
@@ -92,9 +96,6 @@ pub(super) struct Facts {
     declared: BitSet,
     pub(super) self_nested: BitSet,
     pub(super) declared_arrays: BitSet,
-    /// Roots of the cells and class fields that a dynamic value reaches: a value written into
-    /// one later becomes dynamic too.
-    pub(super) escaped: BitSet,
     /// The objects holding built-in functions that dynamic values reach.
     pub(super) homes: Homes,
     /// Whether a compiled array reaches dynamic code, whose writes can leave holes in it.
@@ -492,9 +493,6 @@ impl Facts {
         if self.declared_arrays.contains(alias.index()) {
             self.declared_arrays.insert(root.index());
         }
-        if self.escaped.contains(alias.index()) {
-            self.escaped.insert(root.index());
-        }
     }
 
     pub(super) fn finish(mut self) -> ResolvedFacts {
@@ -576,6 +574,13 @@ impl Subscriptions {
             readers.insert(index, reader);
             self.inputs[reader].push(fact);
         }
+    }
+
+    pub(super) fn observed(&self, fact: Fact) -> bool {
+        let (kind, id) = fact.key();
+        self.readers[kind]
+            .get(id)
+            .is_some_and(|readers| !readers.is_empty())
     }
 
     pub(super) fn forget(&mut self, reader: InstanceId) {
