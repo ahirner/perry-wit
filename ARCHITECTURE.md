@@ -59,19 +59,21 @@ A worklist solver iterates over templates, locals, storage cells, and call sites
 
 ### Storage origins
 
-A logical type determines which operations a reference permits. Its storage origin tracks the layout required by writes through any alias. A branch can require compatible layouts for several origins while writing to only the selected object. Incompatible references in an open slot share a boxed representation.
+A logical type determines which operations a reference permits. Its storage origin tracks the layout required by writes through any alias. Incompatible references in an open slot share a boxed representation.
 
-A specialization uses formal origins so independent allocations can share code. Writes propagate to the caller's storage, and results substitute the caller's origins back into nested fields and slots.
+Formal origins let independent allocations share a specialization. Writes propagate to the caller's storage. Result substitution maps formal storage roots back to caller origins, including nested fields and slots. When several inputs share a layout root, substitution conservatively includes every matching input.
 
-Array literals are growable by default. Tuple annotations and `as const` supply positional context. A tuple can use a record layout in isolation or share an array layout with a mutable alias.
+Array literals are growable by default. Tuple annotations and `as const` supply positional context. Joining positional tuples retains their storage roots. A compatible array alternative can require a shared list layout. Only the selected object changes at runtime.
 
-### Generic inference
+### Structural inference
 
-The solver matches parameter patterns against arguments. A free type parameter binds the whole argument, including nested origins. Structured patterns project fields, tuple slots, elements, promise results, and callable signatures. Alias expansion is bounded. Callback checks use the resolved substitution.
+`ChildPairs` matches fields by name, tuple slots and parameters by position, arrays by element and promises by fulfillment. Record indexes and callable results have separate positions. Inference binds variables and subscribes to projected cells. Storage propagation uses the same pairs with `TypeContext::try_map_children` to rebuild annotations while preserving field flags and promise rejection types.
+
+A free parameter binds the original argument with its nested origins. Matching generic declarations pair their arguments directly. Other aliases expand under their own bindings with a bounded budget. Caller variables remain symbolic until substitution. Array method constraints give fresh literals context before the solver records conversions.
 
 ### Classes
 
-Each ordinary class evaluation owns one constructor and prototype. Direct construction, `super`, dynamic construction, and WIT resource signatures constrain the same open parameter slots. Only class type arguments specialize a generic class.
+Each ordinary class evaluation owns one constructor and prototype. Direct construction, `super`, dynamic construction, and WIT resource signatures constrain the same open parameter slots. Only class type arguments specialize a generic class. Constructor values flow into the substituted parameters, with a shared element cell for an open rest parameter.
 
 ### Export adaptation
 
@@ -102,7 +104,11 @@ Dictionaries lower to arrays of key-value entry records, allowing MIR heap analy
 `ProgramFacts` computes interprocedural numeric refinements (integer domains and intervals with two-step loop widening), purity and allocation effects, parameter escape provenance, receiver presence, regex origins, promise outcomes, and heap summaries across recursive call cycles. The numeric analysis propagates ranges forward and bitwidth demand backward [[3]](#ref-3).
 Refinements select native `i32`, `i64`, `f64`, or lossless tagged 64-bit `perry.numeric` representations and specialize synchronous and asynchronous callees for known integer arguments. Numeric ranges and heap facts eliminate redundant access checks.
 
-The MIR pipeline runs four sequential phases. Preparation promotes slots, specializes callees, inlines small leaves, and promotes read-only record parameters. Fixed-point simplification and closed-record SROA then run to convergence, guarded in debug and test builds by a lexicographical IR complexity measure. JSON round-trip normalization, unwrap reuse, and bounds elision run next, followed by a second cleanup fixed point. Finally, ownership lowering reuses uniquely owned appends in place, lowers single characters to Unicode scalars, splits oversized functions into parts the Wasm engine compiles separately (dominator subtrees and groups of branch-table arms with one entry and returning or scalar-selected exits), and assigns synchronous frame lifetimes.
+MIR preparation promotes slots, specializes callees, inlines small leaves, and promotes read-only record parameters.
+
+Each cleanup round runs one pliron canonicalization worklist. Local rules implement `CanonicalizeInterface` and notify the rewriter of changes so it can revisit users. The outer loop coordinates SCCP, block arguments, closed-record SROA and dead-code elimination. Debug and test builds check that each changing round decreases the IR complexity measure.
+
+JSON round-trip normalization, unwrap reuse, and bounds elision run next, followed by a second cleanup fixed point. Finally, ownership lowering reuses uniquely owned appends in place, lowers single characters to Unicode scalars, splits oversized functions into parts the Wasm engine compiles separately (dominator subtrees and groups of branch-table arms with one entry and returning or scalar-selected exits), and assigns synchronous frame lifetimes.
 
 Shared WAT codecs use static layout descriptors for `JSON.parse` on known shapes, while `JSON.stringify` boxes a value into a dynamic node and serializes it in the standard library. A single-use stringify/parse pair lowers to a descriptor-driven deep copy when a compatible copy plan preserves observable fields and intervening effects preserve the snapshot.
 
@@ -114,7 +120,9 @@ Throwing functions return a WebAssembly multi-value exception status. `try`/`cat
 
 In `pliron-wasm`, irreducible CFGs receive guard dispatch before Ramsey's dominator-tree structuring [[1]](#ref-1). Constants rematerialize at use sites, single-use expressions in the same basic block stay on the WebAssembly operand stack when effect and trap ordering permits, and remaining values share WebAssembly locals across non-overlapping live ranges via interference-graph coloring with branch-argument coalescing.
 
-Canonical ABI boundary lowering emits core export wrappers directly in code generation: `<export>` (plus `cabi_post_<export>` for task-scoped synchronous exports) and, for each async export, the callback ABI entry points `[async-lift]<export>` and `[callback][async-lift]<export>` backed by an internal completion function. The linker re-exports `cabi_realloc` from the runtime whenever the world's boundary requires host-initiated guest allocation.
+The compiler and linker query `wit-parser` with the same selected world. Layout caches belong to that world. A borrow of a resource defined by an exported interface flattens to a pointer, even through an alias. Imported borrows and owned handles flatten to `i32`. The distinction matters before wasm32 lowering.
+
+Code generation emits core export wrappers for `<export>` (plus `cabi_post_<export>` for task-scoped synchronous exports) and, for each async export, the callback ABI entry points `[async-lift]<export>` and `[callback][async-lift]<export>` backed by an internal completion function. The linker re-exports `cabi_realloc` from the runtime whenever the world's boundary requires host-initiated guest allocation.
 
 ## Memory
 
