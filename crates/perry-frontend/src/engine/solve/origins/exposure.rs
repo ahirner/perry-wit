@@ -20,11 +20,19 @@ impl Solver<'_, '_> {
                 self.make_dynamic(array);
             }
             for i in 0..self.facts.origins.objects[id].slots.len() {
-                let (_, slot) = self.facts.origins.objects[id].slots[i];
+                let (key, slot) = self.facts.origins.objects[id].slots[i];
                 let value = self.facts.values[slot];
                 pending.extend_from_slice(self.facts.origins.members(&value.refs));
-                self.make_dynamic(value.ty);
+                self.observe_exposed_slot(key, value.ty);
             }
+        }
+    }
+
+    fn observe_exposed_slot(&mut self, key: Selector, ty: Ty) {
+        // A retained closure can reach a capture, but JS cannot read its
+        // lexical slot as a property. Boxing it can erase a promise resolver.
+        if !matches!(key, Selector::Capture(_)) {
+            self.make_dynamic(ty);
         }
     }
 
@@ -61,7 +69,7 @@ impl Solver<'_, '_> {
         }
         if self.facts.origins.objects[base].exposed {
             self.expose(value.refs);
-            self.make_dynamic(value.ty);
+            self.observe_exposed_slot(key, value.ty);
         }
     }
 

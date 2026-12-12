@@ -317,6 +317,9 @@ impl Solver<'_, '_> {
                     }
                 }
                 Input::Formal => {
+                    // A typed seed can contain bare arrays. Give those children
+                    // positions before joining the formal with the first actual.
+                    let element = self.declaration_layout(element);
                     let slot = self.facts.alloc(element);
                     self.types.array_at_state(ty, element, slot)
                 }

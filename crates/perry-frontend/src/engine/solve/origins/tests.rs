@@ -114,6 +114,8 @@ const a = [1], b = [2];
 const left: Array<[number[], string]> = [], right: Array<[number[], string]> = [];
 put(left, a); put(right,b);
 const l = left[0][0], r = right[0][0];
+const wider: (number | undefined)[] = l;
+wider[0] = undefined;
 const x = first(a, b, true), same = first(a, a, false);
 const out: number[][] = [], more: number[][] = [];
 const one = twins(1, out), two = twins(2, more);
@@ -135,6 +137,14 @@ console.log(x, same, l, r, ox, oy, ow, tx, ty, saved, savedAgain);
                 assert_eq!(refs(name), refs("a"), "{name}");
             }
             assert_eq!(refs("r"), refs("b"));
+            for name in ["l", "r"] {
+                let item = binding(s, owner, name);
+                let layout = s
+                    .types
+                    .array_storage_loc(item.ty)
+                    .expect("native nested array");
+                assert!(s.types.may_be_undefined(s.facts[layout]));
+            }
             assert_eq!(refs("ox"), refs("oy"));
             assert_ne!(refs("ox"), refs("ow"));
             assert_ne!(refs("ox"), refs("tx"));
