@@ -361,20 +361,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             if self.native_error(stripped) {
                 return self.eval_dynamic_method(s, call, object, stripped, name);
             }
-            // Context comes from the logical element. Feeding writes back as the context
-            // of their own literals would introduce new storage origins on every pass.
-            let rest_element = if self
-                .index
-                .view(template)
-                .params
-                .iter()
-                .any(|param| param.is_rest)
-            {
-                self.types.listed(stripped)
-            } else {
-                None
-            };
-            let Some((arg_tys, spread)) = self.reachable_call_inputs(s, call, rest_element)? else {
+            let Some((arg_tys, spread)) =
+                self.reachable_call_inputs(s, call, Some((template, stripped)))?
+            else {
                 return Ok(Ty::NEVER);
             };
             if name == "set"

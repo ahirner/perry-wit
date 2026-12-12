@@ -92,6 +92,13 @@ export function run() {
  const nested:number[][]=[[1],[2]];
  const flat=nested.concat([[3]]);
  if(flat.length!==3 || flat[0]!==nested[0])return 2;
+ const query:Array<[string,string]>=[];
+ const pairs=query.concat([['a','b'],['c','d']]);
+ if(pairs.length!==2 || pairs[0][1]!=='b' || pairs[1][0]!=='c')return 16;
+ const rows:Array<[number|null,string]>=[];
+ rows.push([null,'a'],[2,'b']);
+ rows.splice([0,1] as any,0,[null,'x']);
+ if(rows[0][1]!=='x' || rows[1][0]!==null || rows[2][0]!==2)return 17;
  const text:string[]=['é','🙂'];
  const emptyMix=[...[],...text];const emptyCopy=values.concat(...[]);
  if(emptyMix.length!==2 || emptyCopy===values || ''.concat(...[])!=='')return 11;
@@ -259,6 +266,10 @@ export function callbacks() {
  catch(e){if(e.message!=='stop')return 3;}
  const finished=values.map(n=>{try {return n*2;}finally {trace++;}});
  if(trace!==16 || finished[1]!==8)return 4;
+ const handlers:Array<[number|null,()=>number]>=[];
+ handlers.push([null,()=>trace]);
+ handlers.push([2,()=>1]);
+ if(handlers[0][0]!==null || handlers[0][1]()!==16 || handlers[1][1]()!==1)return 11;
  const wrapped=values.map(n=>n+(trace as number));
  if(wrapped[0]!==17 || wrapped[1]!==20)return 7;
  const small:number[]=[1,2,3];

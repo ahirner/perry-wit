@@ -5,17 +5,15 @@ use crate::source::constructors;
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn contextual_literal(
         &mut self,
-        inst: InstanceId,
+        s: &mut EvalState<'h>,
         expr: &'h Expr,
-        inferred: Ty,
         target: Ty,
-    ) -> Ty {
-        let eligible = match (expr, self.types.kind(target)) {
-            (Expr::Array(items, _), TyKind::Tuple(fields)) => {
-                items.len() == self.types.ty_slice(fields).len()
-            }
-            _ if self.types.closed_record(inferred).is_some()
-                && hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
+    ) -> Result<Ty> {
+        let inferred = self.eval_expected(s, expr, Some(target))?;
+        let eligible = match (expr, self.types.kind(inferred)) {
+            (Expr::Array(..), TyKind::Tuple(_)) => !self.types.contains_func(inferred),
+            (_, TyKind::Object { index: None, .. })
+                if hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
                     .is_some() =>
             {
                 let fresh = self.fresh_result_type(expr, inferred);
@@ -27,10 +25,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             _ => false,
         };
         if !eligible {
-            return inferred;
+            return Ok(inferred);
         }
-        self.record_coercion(inst, expr, inferred, target);
-        target
+        self.record_coercion(s.inst, expr, inferred, target);
+        Ok(self.declared_storage(target, inferred, None))
     }
 
     fn contextual_branch(&mut self, expr: &Expr, inferred: Ty, other: Ty) -> Ty {
@@ -128,6 +126,15 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn eval_expr(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
+        self.eval_expected(s, expr, None)
+    }
+
+    pub(super) fn eval_expected(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        expected: Option<Ty>,
+    ) -> Result<Ty> {
         let previous_site = std::mem::replace(
             &mut self.active_site,
             self.index
@@ -138,7 +145,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let previous = s.current_span;
         s.current_span = self.hir.locations.expression_span(expr).or(previous);
         let result = self
-            .eval_value(s, expr)
+            .eval_value(s, expr, expected)
             .map(|ty| ty.guarded(s.guards.primitive(expr)));
         s.current_span = previous;
         self.active_site = previous_site;
@@ -157,7 +164,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ty)
     }
 
-    fn eval_value(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
+    fn eval_value(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        expected: Option<Ty>,
+    ) -> Result<Ty> {
         if let Some(name) = hir_compat::global_name(expr)
             && !self.index.in_runtime(self.instances[s.inst].template)
         {
@@ -211,7 +223,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let declared = self.index.expressions.declared(expr);
         if let Some(SiteResolution::Literal(value)) = declared {
-            return self.eval_value(s, value);
+            return self.eval_value(s, value, expected);
         }
         if let Some(SiteResolution::Regex(literal)) = declared {
             if let Some(args) = constructors::regexp(expr) {
@@ -730,7 +742,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ))
             }
             Expr::StructuredClone { value, .. } => self.eval_expr(s, value),
-            Expr::Array(elements, _) => self.array_literal(s, expr, elements, false),
+            Expr::Array(elements, _) => self.array_literal(s, expr, elements, expected),
             Expr::ArraySpread(items) => self.eval_array_spread(s, expr, items),
             Expr::Object(fields) => {
                 self.eval_object_fields(s, fields.iter().map(|(n, v)| (n.as_str(), v)))

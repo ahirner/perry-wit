@@ -687,9 +687,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let evaluated_class = matches!(self.types.kind(declared), TyKind::ClassInst(id)
                     if self.index.class(self.class_insts[id].class).declaration.is_nested);
                 let infer_functions = match self.types.kind(declared) {
-                    TyKind::Array(element) => {
-                        matches!(self.types.kind(element), TyKind::Signature { .. })
-                    }
+                    TyKind::Array(item) => self.infers_callable_items(item),
                     _ => self.types.annotates_function(declared),
                 };
                 let needs_context = is_inferred
@@ -720,14 +718,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                     // a class's own code reads the class, holds what code writes into it later.
                     let bare_array =
                         matches!(self.types.kind(declared), TyKind::Array(e) if e == Ty::OPEN);
-                    if (!is_inferred
-                        || local.flags.contains(LocalFlags::GENERATED)
-                        || local.flags.contains(LocalFlags::ELEMENT_WRITTEN))
-                        && bare_array
-                        && let Expr::Array(items, _) = init_expr
-                        && !items.is_empty()
+                    let open_array = bare_array
+                        && (!is_inferred
+                            || local.flags.contains(LocalFlags::GENERATED)
+                            || local.flags.contains(LocalFlags::ELEMENT_WRITTEN));
+                    let callable_array = !is_inferred
+                        && infer_functions
+                        && matches!(self.types.kind(declared), TyKind::Array(_));
+                    if let Expr::Array(items, _) = init_expr
+                        && (callable_array || open_array && !items.is_empty())
                     {
-                        let array = self.array_literal(s, init_expr, items, true)?;
+                        let array = self.array_literal(s, init_expr, items, Some(declared))?;
                         self.write_local_value(s, lidx, array)?;
                         self.mark_written(s.inst, lidx);
                         return Ok(FALLTHROUGH);
@@ -761,19 +762,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.mark_written(s.inst, lidx);
                         return Ok(FALLTHROUGH);
                     }
-                    let init_ty = if defer_storage
-                        && let Expr::Array(items, _) = init_expr
-                        && let TyKind::Tuple(expected) = self.types.kind(declared)
-                        && items.len() == self.types.ty_slice(expected).len()
-                    {
-                        self.eval_tuple_literal(s, items, expected)?
-                    } else if matches!(init_expr, Expr::MapNew)
+                    let init_ty = if matches!(init_expr, Expr::MapNew)
                         && matches!(self.types.kind(declared), TyKind::Generic { .. })
                         && !self.types.is_open(declared)
                     {
                         self.instantiate_annotated_class(declared, 0, Some(s.inst))?
                     } else {
-                        self.eval_expr(s, init_expr)?
+                        self.eval_expected(s, init_expr, (!is_inferred).then_some(declared))?
                     };
                     let init_ty = if is_inferred && !local.flags.intersects(LocalFlags::WRITTEN) {
                         self.literal_type(init_expr).unwrap_or(init_ty)
@@ -870,15 +865,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     _ => annotation,
                 };
-                let mut ty = match (value, declared) {
-                    (Some(Expr::Array(items, _)), Some(d))
-                        if let TyKind::Tuple(expected) = self.types.kind(d)
-                            && items.len() == self.types.ty_slice(expected).len() =>
-                    {
-                        self.eval_tuple_literal(s, items, expected)?
-                    }
-                    (Some(e), _) => self.eval_expr(s, e)?,
-                    (None, _) => Ty::VOID,
+                let mut ty = match value {
+                    Some(e) => self.eval_expected(s, e, declared)?,
+                    None => Ty::VOID,
                 };
                 if matches!(value, Some(Expr::Array(elements, _)) if elements.is_empty())
                     && let Some(list) = self.instances[s.inst].list_result

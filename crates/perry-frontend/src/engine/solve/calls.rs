@@ -20,6 +20,29 @@ impl CallOrigin<'_> {
     }
 }
 
+impl TemplateView<'_> {
+    /// Array built-ins infer each argument independently. A bound on its type parameter
+    /// relates it to the receiver element, including the list alternative of `T | T[]`.
+    fn argument_bound(&self, position: usize) -> Option<&HirType> {
+        let (_, param) = self
+            .source_params()
+            .enumerate()
+            .find(|(i, param)| param.is_rest || *i == position)?;
+        let ty = match &param.ty {
+            HirType::Array(item) if param.is_rest => item.as_ref(),
+            ty => ty,
+        };
+        let (HirType::TypeVar(name) | HirType::Named(name)) = ty else {
+            return None;
+        };
+        self.type_params
+            .iter()
+            .find(|var| var.name == *name)?
+            .constraint
+            .as_deref()
+    }
+}
+
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn resource_owner(&self, ty: Ty) -> Option<u32> {
         match self.types.kind(ty) {
@@ -942,11 +965,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         &mut self,
         s: &mut EvalState<'h>,
         call: SourceCall<'h>,
-        rest_element: Option<Ty>,
+        context: Option<(TemplateId, Ty)>,
     ) -> Result<Option<(Vec<Ty>, Option<usize>)>> {
         let mut inputs = (Vec::new(), None);
         for (index, (expr, spread)) in call.args.enumerate() {
-            if self.push_input(s, &mut inputs, expr, spread, rest_element)? == Ty::NEVER {
+            if self.push_input(s, &mut inputs, expr, spread, context)? == Ty::NEVER {
                 self.record_site(s.inst, call.site, SiteResolution::DivergingArgument(index));
                 return Ok(None);
             }
@@ -961,25 +984,37 @@ impl<'h, 'a> Solver<'h, 'a> {
         inputs: &mut (Vec<Ty>, Option<usize>),
         expr: &'h Expr,
         spread: bool,
-        rest_element: Option<Ty>,
+        context: Option<(TemplateId, Ty)>,
     ) -> Result<Ty> {
         if spread && let Expr::Array(items, _) = expr {
             let start = inputs.0.len();
             for item in items {
-                if self.push_input(s, inputs, item, false, rest_element)? == Ty::NEVER {
+                if self.push_input(s, inputs, item, false, context)? == Ty::NEVER {
                     return Ok(Ty::NEVER);
                 }
             }
             return Ok(self.types.tuple(&inputs.0[start..]));
         }
+        let target = context.and_then(|(template, receiver)| {
+            let bound = self.index.view(template).argument_bound(inputs.0.len())?;
+            let item = self.types.listed(receiver)?;
+            let element = self.array_context(s.inst, receiver, item);
+            match (expr, bound) {
+                (Expr::Array(..), HirType::Union(arms))
+                    if arms.iter().any(|arm| matches!(arm, HirType::Array(_))) =>
+                {
+                    Some(self.types.array(element))
+                }
+                (_, HirType::Named(_) | HirType::TypeVar(_) | HirType::Union(_)) => Some(element),
+                _ => None,
+            }
+        });
         let ty = match self.literal_type(expr) {
             Some(literal) => literal,
+            None if !spread && let Some(target) = target => {
+                self.contextual_literal(s, expr, target)?
+            }
             None => self.eval_expr(s, expr)?,
-        };
-        let ty = if !spread && let Some(target) = rest_element {
-            self.contextual_literal(s.inst, expr, ty, target)
-        } else {
-            ty
         };
         let ty = if !spread && s.may_read_missing_element(expr) {
             self.types.with_absences(ty, Absence::Undefined)
@@ -997,7 +1032,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     let element = self
                         .iterated_element_of(s.inst, present, expr)?
                         .unwrap_or(Ty::OPEN);
-                    let element = if rest_element.is_none_or(|ty| self.types.may_be_undefined(ty)) {
+                    let element = if target.is_none_or(|ty| self.types.may_be_undefined(ty)) {
                         self.element_read(s.inst, present, element)
                     } else {
                         element
@@ -1139,9 +1174,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     )
                 };
                 let required = cb_view
-                    .params
-                    .iter()
-                    .filter(|p| p.default.is_none() && !p.is_rest && Some(p.id) != cb_view.argc)
+                    .source_params()
+                    .filter(|p| p.default.is_none() && !p.is_rest)
                     .count();
                 if (!cb_view.is_async && is_async)
                     || cb_view.is_generator != is_generator
@@ -1150,7 +1184,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return Err(mismatch());
                 }
                 let mut inputs = expected_inputs.iter().copied();
-                for cb_p in cb_view.params.iter().filter(|p| Some(p.id) != cb_view.argc) {
+                for cb_p in cb_view.source_params() {
                     let declared = self.types.intern_hir(self.ctx, &cb_p.ty, true);
                     if cb_p.is_rest {
                         for value in inputs.by_ref() {
