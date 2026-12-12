@@ -12,10 +12,6 @@ impl TemplateView<'_> {
         }
     }
 
-    pub(super) fn source_params(&self) -> impl Iterator<Item = &perry_hir::ir::Param> {
-        self.params.iter().filter(|p| Some(p.id) != self.argc)
-    }
-
     pub(super) fn fixed_params(&self) -> usize {
         self.source_params()
             .take_while(|param| !param.is_rest)

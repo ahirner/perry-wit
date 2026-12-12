@@ -181,14 +181,8 @@ impl<'s> FunctionBuilder<'s, '_> {
             let length = match view.kind {
                 TemplateKind::Builtin(b) | TemplateKind::BuiltinCall(b) => b.length,
                 _ => view
-                    .params
-                    .iter()
-                    .take_while(|p| {
-                        !p.is_rest
-                            && p.default.is_none()
-                            && p.arguments_object.is_none()
-                            && view.class_capture(p.id).is_none()
-                    })
+                    .source_params()
+                    .take_while(|p| !p.is_rest && p.default.is_none())
                     .count(),
             };
             lengths.push(length as u32);

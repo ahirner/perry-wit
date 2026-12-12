@@ -103,6 +103,12 @@ impl<'h> TemplateView<'h> {
             .filter(|_| matches!(self.kind, TemplateKind::Closure(_)))
     }
 
+    pub(crate) fn source_params(&self) -> impl DoubleEndedIterator<Item = &'h Param> {
+        self.params.iter().filter(|param| {
+            param.arguments_object.is_none() && self.class_capture(param.id).is_none()
+        })
+    }
+
     pub(crate) fn class_capture(&self, local: LocalId) -> Option<u32> {
         if !matches!(self.kind, TemplateKind::ClassConstructor(_)) {
             return None;

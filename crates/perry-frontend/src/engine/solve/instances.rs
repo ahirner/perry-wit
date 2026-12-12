@@ -729,7 +729,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         if arguments.contains(&Ty::OPEN) {
-            self.unify_params(view.params, args, declaration, &mut arguments, caller)?;
+            self.unify_params(view, args, declaration, &mut arguments, caller)?;
         }
         // An argument the call does not infer takes the parameter's default, as TypeScript
         // does; a witness, which has no call, also takes its constraint.

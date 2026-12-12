@@ -154,7 +154,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(ctor_tid) = self.index.class(cid).ctor {
                 let ctor_view = self.index.view(ctor_tid);
                 self.unify_params(
-                    ctor_view.params,
+                    ctor_view,
                     arg_tys,
                     GenericOwner::Class(cid),
                     &mut bindings,

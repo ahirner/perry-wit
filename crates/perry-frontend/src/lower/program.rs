@@ -280,10 +280,11 @@ pub(crate) fn build_module<'r>(
                 _ => bail_internal!("missing parameter layout for {display_name}"),
             };
             if param.is_rest
-                && declaration.argc != Some(param.id)
-                && declaration.params.iter().skip(idx + 1).any(|p| {
-                    Some(p.id) != declaration.argc && declaration.class_capture(p.id).is_none()
-                })
+                && param.arguments_object.is_none()
+                && declaration
+                    .source_params()
+                    .next_back()
+                    .is_some_and(|last| last.id != param.id)
             {
                 return Err(locations.annotate_caller(
                     shapes.annotate_local(

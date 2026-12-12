@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 impl Solver<'_, '_> {
     pub(super) fn unify_params(
         &mut self,
-        params: &[perry_hir::ir::Param],
+        view: &crate::engine::boundary::TemplateView<'_>,
         args: &[Ty],
         owner: GenericOwner,
         bindings: &mut [Ty],
@@ -15,7 +15,7 @@ impl Solver<'_, '_> {
     ) -> Result<()> {
         let mut pending = VecDeque::new();
         for skip_open in [true, false] {
-            for (index, param) in params.iter().enumerate() {
+            for (index, param) in view.source_params().enumerate() {
                 if !bindings.contains(&Ty::OPEN) {
                     return Ok(());
                 }

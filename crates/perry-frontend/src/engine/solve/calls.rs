@@ -1122,7 +1122,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<()> {
         let target_view = self.index.view(self.instances[target].template);
         let fn_display = hir_compat::display_name(&target_view.name);
-        for (param, &actual) in target_view.params.iter().zip(arg_tys) {
+        for (param, &actual) in target_view.source_params().zip(arg_tys) {
             let declared = self.index.locals.rows[self.index.param_local(param)?].declared;
             let expected = self
                 .index
