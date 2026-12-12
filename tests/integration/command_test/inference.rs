@@ -183,6 +183,23 @@ console.log(current.pos, current.tokens.length, current.tokens[0], state(false).
             "undefined 2 3 undefined\n4 3\n1 1 undefined 42\n",
         ),
         (
+            "pop_and_slice_keep_the_element_type_across_callers",
+            r#"
+interface Entry { saved: number[] }
+function advance(out: Entry[], saved: number[]) {
+    const stack: Entry[] = [{ saved }]
+    const next = stack.pop()!.saved.slice()
+    next[0]++
+    out.push({ saved: next })
+}
+const out: Entry[] = []
+advance(out, new Array<number>(1).fill(2))
+advance(out, out[0].saved)
+console.log(out[0].saved[0], out[1].saved[0])
+"#,
+            "3 4\n",
+        ),
+        (
             "a_diverging_argument_preserves_the_evaluated_prefix",
             r#"
 function mark(s: string) { console.log(s); return 0; }

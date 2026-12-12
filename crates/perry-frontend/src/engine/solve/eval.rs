@@ -637,6 +637,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(exits)
     }
 
+    /// Publishing only the empty branch of a built-in such as pop() can
+    /// permanently widen its callers before the element type arrives.
+    fn pending_runtime_value(&self, inst: InstanceId, ty: Ty) -> bool {
+        ty == Ty::BOTTOM && self.index.in_runtime(self.instances[inst].template)
+    }
+
     pub(super) fn eval_stmt(&mut self, s: &mut EvalState<'h>, stmt: &'h Stmt) -> Result<u8> {
         use crate::completion::*;
         if let Some(body) = self.index.locals.dense_statements(stmt) {
@@ -869,6 +875,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     Some(e) => self.eval_expected(s, e, declared)?,
                     None => Ty::VOID,
                 };
+                if self.pending_runtime_value(s.inst, ty) {
+                    s.deferred = true;
+                    return Ok(RETURN);
+                }
                 if matches!(value, Some(Expr::Array(elements, _)) if elements.is_empty())
                     && let Some(list) = self.instances[s.inst].list_result
                 {
@@ -962,7 +972,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 else_branch,
             } => {
                 let ty = self.eval_expr(s, condition)?;
-                if ty == Ty::BOTTOM && self.index.in_runtime(self.instances[s.inst].template) {
+                if self.pending_runtime_value(s.inst, ty) {
                     s.deferred = true;
                     return Ok(0);
                 }
