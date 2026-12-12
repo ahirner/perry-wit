@@ -43,9 +43,6 @@ impl<I: Idx + sealed::MintIdx, T> IdxVec<I, T> {
         self.data.push(value);
         id
     }
-    pub(crate) fn get_mut(&mut self, id: I) -> Option<&mut T> {
-        self.data.get_mut(id.index())
-    }
     pub(crate) fn len(&self) -> usize {
         self.data.len()
     }

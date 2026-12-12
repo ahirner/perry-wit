@@ -144,9 +144,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         caller: Option<InstanceId>,
     ) -> Result<ClassInstId> {
         let count = self.index.class(cid).declaration.type_params.len();
-        let params = (self.index.class(cid).ctor).map_or(0, |id| self.index.view(id).params.len());
-        let class_args = if self.index.class(cid).hierarchy {
-            vec![Ty::DYNAMIC; params]
+        let hierarchy = self.index.class(cid).hierarchy;
+        let class_args = if hierarchy {
+            vec![Ty::DYNAMIC; count]
         } else if !explicit.is_empty() {
             explicit
         } else if count != 0 {
@@ -166,9 +166,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             Vec::new()
         };
         let instance = self.request_class_inst(cid, &class_args, byte_offset, caller)?;
+        if let Some(reader) = caller
+            && let Some(ctor) = self.class_insts[instance].ctor_inst
+        {
+            self.check_callback_params(reader, ctor, arg_tys, byte_offset)?;
+        }
         // Dynamic code that reaches the constructor object constructs with any arguments.
         if let Some(reader) = caller
-            && self.is_constructor_escaped(cid, reader)
+            && (hierarchy || self.is_constructor_escaped(cid, reader))
         {
             self.bind_constructor(instance, &[], Construction::Dynamic(reader));
         }
@@ -203,18 +208,24 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(instance)
     }
 
-    /// One constructor activation serves all ordinary constructions. Only parameters
-    /// without a fixed layout accumulate the values written by those calls.
+    /// Constructions of the same class instance share an activation. Only parameters
+    /// whose substituted annotations leave the layout open accumulate argument types.
     pub(super) fn bind_constructor(
         &mut self,
         class: ClassInstId,
         args: &[Ty],
         call: Construction<'_>,
     ) {
-        let reflective = self.class_insts[class].prototype.is_some();
-        if reflective && let Construction::Direct(reader, expressions) = call {
-            self.coerce_arguments(reader, expressions, args, Ty::DYNAMIC);
-        }
+        let direct = match call {
+            Construction::Direct(reader, expressions)
+                if self.class_insts[class].prototype.is_some() =>
+            {
+                self.coerce_arguments(reader, expressions, args, Ty::DYNAMIC);
+                None
+            }
+            Construction::Direct(_, expressions) => Some(expressions),
+            _ => None,
+        };
         let Some(ctor) = self.class_insts[class].ctor_inst else {
             return;
         };
@@ -224,10 +235,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             | Construction::Dynamic(reader) => reader,
             Construction::Resource => ctor,
         };
-        let ordinary = self
-            .types
-            .tuple_slice(self.class_insts[class].args)
-            .is_empty();
         let instance = &self.instances[ctor];
         let slots = instance.activation.locations();
         let view = self.index.view(instance.template);
@@ -238,23 +245,40 @@ impl<'h, 'a> Solver<'h, 'a> {
             _ => None,
         };
         let args = expanded.as_deref().unwrap_or(args);
-        for (i, (slot, param)) in slots.take(view.fixed_params()).zip(view.params).enumerate() {
+        for (i, (slot, param)) in slots.zip(view.source_params()).enumerate() {
+            if param.is_rest {
+                let rest = self.facts[slot];
+                if matches!(call, Construction::Dynamic(_)) {
+                    self.push_into_cells(rest, &[Ty::DYNAMIC]);
+                } else if let Some(extra) = args.get(i..) {
+                    if let Some(values) = direct.and_then(|exprs| exprs.get(i..)) {
+                        self.push_values(reader, rest, values, extra);
+                    } else {
+                        self.push_into_cells(rest, extra);
+                    }
+                }
+                break;
+            }
             let source = match call {
                 Construction::Dynamic(_) => Ty::DYNAMIC,
                 _ => args.get(i).copied().unwrap_or(Ty::VOID),
             };
             let before = self.facts[slot];
-            if ordinary
-                && let Some(local) = self.index.local_idx(param.id)
-                && !self
-                    .types
-                    .fixes_layout(self.index.locals.rows[local].declared)
-            {
-                self.write_joined(reader, slot, self.types.widened(source));
-                if !reflective
-                    && let Construction::Direct(_, expressions) = call
-                    && let Some(expr) = expressions.get(i)
-                {
+            let declared = self.index.local_idx(param.id).map(|local| {
+                self.index.substitute(
+                    self.types,
+                    self.index.locals.rows[local].declared,
+                    &self.type_bindings[ctor],
+                )
+            });
+            if declared.is_some_and(|ty| !self.types.fixes_layout(ty)) {
+                let value = if param.default.is_some() {
+                    self.defaulted_argument(source)
+                } else {
+                    source
+                };
+                self.write_joined(reader, slot, self.types.widened(value));
+                if let Some(expr) = direct.and_then(|exprs| exprs.get(i)) {
                     let parameter = self.read_loc(slot, reader);
                     self.record_coercion(reader, expr, source, parameter);
                 }
@@ -308,11 +332,11 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn request_class_inst(
         &mut self,
         class: ClassId,
-        args: &[Ty],
+        type_args: &[Ty],
         byte_offset: u32,
         caller: Option<InstanceId>,
     ) -> Result<ClassInstId> {
-        let inputs = self.types.tuple(args);
+        let inputs = self.types.tuple(type_args);
         // A class instance keeps its identity as later writes refine its fields' array storage.
         let args_key = self.class_argument_key(inputs);
         let key = (class, args_key);
@@ -367,26 +391,19 @@ impl<'h, 'a> Solver<'h, 'a> {
         });
         self.class_index.insert(key, cinst_id);
 
-        self.class_insts[cinst_id].initializer = cinfo
-            .field_init
-            .map(|template| {
-                self.request_instance(
-                    InstanceReq::new(template, &[], caller)
-                        .receiver(Some(Receiver::Class(cinst_id)))
-                        .at(byte_offset),
-                )
-            })
-            .transpose()?;
-        if let Some(ctor_tid) = cinfo.ctor {
-            let ctor_inst = self.request_instance(
-                InstanceReq::new(ctor_tid, args, caller)
+        let mut activate = |template| {
+            self.request_instance(
+                InstanceReq::new(template, &[], caller)
                     .receiver(Some(Receiver::Class(cinst_id)))
+                    .variable_arity(self.index.view(template).argc.is_some())
                     .at(byte_offset),
-            )?;
-            if let Some(ci) = self.class_insts.get_mut(cinst_id) {
-                ci.ctor_inst = Some(ctor_inst);
-            }
-        }
+            )
+        };
+        let initializer = cinfo.field_init.map(&mut activate).transpose()?;
+        let constructor = cinfo.ctor.map(activate).transpose()?;
+        let instance = &mut self.class_insts[cinst_id];
+        instance.initializer = initializer;
+        instance.ctor_inst = constructor;
         Ok(cinst_id)
     }
 

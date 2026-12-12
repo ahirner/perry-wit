@@ -299,6 +299,15 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
+    pub(super) fn defaulted_argument(&mut self, incoming: Ty) -> Ty {
+        let value = self.types.exclude_absences(incoming, Absence::Undefined);
+        if value == Ty::NEVER {
+            Ty::BOTTOM
+        } else {
+            value
+        }
+    }
+
     pub(super) fn declared_arguments(&mut self, template: TemplateId) -> Result<Vec<Ty>> {
         let bindings = self.default_type_param_bindings(template);
         self.index
@@ -840,20 +849,27 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let activation_slots = self.index.activation_slots(template);
         let mut local_slots = Vec::with_capacity(activation_slots);
-        let fixed_count = view
-            .params
-            .iter()
-            .position(|p| p.is_rest)
-            .unwrap_or(view.params.len());
         for (p_idx, param) in view.params.iter().enumerate() {
             let local = self.index.param_local(param)?;
             let declared = self.index.locals.rows[local].declared;
             let declared = self.index.substitute(self.types, declared, &type_bindings);
             let bound_ty = if Some(param.id) == view.argc {
                 argc
+            } else if matches!(view.kind, TemplateKind::ClassConstructor(_)) {
+                // The receiver supplies type arguments. Each construction writes its values
+                // into the same parameter slots and the same rest element cell.
+                if self.types.fixes_layout(declared)
+                    && (!param.is_rest || matches!(self.types.kind(declared), TyKind::Array(_)))
+                {
+                    declared
+                } else if param.is_rest {
+                    self.types
+                        .cell(self.facts.alloc(Ty::NEVER), CellKind::Array)
+                } else {
+                    Ty::BOTTOM
+                }
             } else if param.is_rest {
-                let extra_args = args.get(fixed_count..).unwrap_or(&[]);
-                if !extra_args.is_empty() {
+                if let Some(extra_args @ [_, ..]) = args.get(p_idx..) {
                     let elem = extra_args.iter().fold(Ty::BOTTOM, |acc, &x| {
                         let norm = self.types.normalize_for_storage(self.ctx, self.decls, x);
                         self.types.join(acc, norm)
@@ -870,12 +886,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } else {
                     self.types.array(Ty::NEVER)
                 }
-            } else if args.is_empty()
-                && matches!(view.kind, TemplateKind::ClassConstructor(_))
-                && !self.types.fixes_layout(declared)
-            {
-                // Each construction joins its argument (see `bind_constructor`).
-                Ty::BOTTOM
             } else {
                 let incoming = args.get(p_idx).copied().unwrap_or(Ty::VOID);
                 let incoming = if self.index.locals.rows[local]
@@ -896,8 +906,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if !self.types.is_open(declared) {
                         declared
                     } else {
-                        let s = self.types.exclude_absences(incoming, Absence::Undefined);
-                        if s == Ty::NEVER { Ty::BOTTOM } else { s }
+                        self.defaulted_argument(incoming)
                     }
                 } else if self.types.fixes_layout(declared) {
                     self.declared_storage(declared, incoming, None)
