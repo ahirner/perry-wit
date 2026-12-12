@@ -167,6 +167,17 @@ impl<'h> Declarations<'h> {
         })
     }
 
+    pub(crate) fn imported_types(
+        &self,
+    ) -> impl Iterator<Item = (TypeName, crate::wit::WitValue<'h>)> {
+        self.symbols
+            .iter()
+            .filter_map(|(&name, symbol)| match symbol.foreign? {
+                crate::wit::Foreign::Type(value) => Some((name, *value)),
+                _ => None,
+            })
+    }
+
     pub(crate) fn foreign_type(
         &self,
         ctx: &Context,

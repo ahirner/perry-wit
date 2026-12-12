@@ -319,6 +319,7 @@ pub(crate) fn lower_module<'r>(
         world,
         &source.locations,
     )?;
+    types.bind_imports(&decls);
     let mut index = ModuleIndex::build(
         ctx,
         &source.bodies,
