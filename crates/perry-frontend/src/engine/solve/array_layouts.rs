@@ -146,15 +146,14 @@ impl Solver<'_, '_> {
         };
         let mut previous = local
             .and_then(|(_, current)| self.types.storage_pairs(kind, self.types.kind(current?)));
-        let Ok(mapped) = self.try_map_children(declared, |solver, child| {
+        let mapped = self.map_children(declared, |solver, child| {
             let prior = previous.as_mut().and_then(|p| p.next(solver.types)?.1);
-            let storage = match pairs.next(solver.types) {
+            match pairs.next(solver.types) {
                 Some((_, Some(source))) => {
                     solver.declared_storage(child, source, local.map(|(inst, _)| (inst, prior)))
                 }
                 _ => child,
-            };
-            Ok::<_, std::convert::Infallible>(storage)
+            }
         });
         match self.types.tuple_origin(value) {
             Some(loc) => self.types.array_at(mapped, loc),
@@ -306,12 +305,9 @@ impl Solver<'_, '_> {
             parameters.insert(root, parameter);
             return parameter;
         }
-        let Ok(rebuilt) = self.try_map_children(ty, |solver, child| {
-            Ok::<_, std::convert::Infallible>(
-                solver.normalize_array_key(child, caller, bindings, parameters, has_open, visiting),
-            )
-        });
-        rebuilt
+        self.map_children(ty, |solver, child| {
+            solver.normalize_array_key(child, caller, bindings, parameters, has_open, visiting)
+        })
     }
 
     /// Class instances keep their identity as later writes refine their fields' array storage,
@@ -364,12 +360,9 @@ impl Solver<'_, '_> {
             parameters.insert(loc, parameter);
             return parameter;
         }
-        let Ok(rebuilt) = self.try_map_children(ty, |solver, child| {
-            Ok::<_, std::convert::Infallible>(
-                solver.normalize_class_key(child, locations, parameters, visiting),
-            )
-        });
-        rebuilt
+        self.map_children(ty, |solver, child| {
+            solver.normalize_class_key(child, locations, parameters, visiting)
+        })
     }
 
     /// Normalize any caller array cells captured in inferred type arguments using the same

@@ -339,9 +339,7 @@ impl Facts {
             | TyKind::Generic { .. } => {}
             _ => return ty,
         }
-        let Ok(rebuilt) = types.try_map_children(ty, |types, child| {
-            Ok::<_, std::convert::Infallible>(self.share_joined_arrays(types, child))
-        });
+        let rebuilt = types.map_children(ty, |types, child| self.share_joined_arrays(types, child));
         let TyKind::Union(span) = types.kind(rebuilt) else {
             return rebuilt;
         };

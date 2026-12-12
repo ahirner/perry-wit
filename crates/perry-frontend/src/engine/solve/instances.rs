@@ -204,10 +204,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             visiting.pop();
             return self.types.array(elem);
         }
-        let Ok(rebuilt) = self.try_map_children(ty, |solver, child| {
-            Ok::<_, std::convert::Infallible>(solver.resolve_tracked_arrays_inner(child, visiting))
-        });
-        rebuilt
+        self.map_children(ty, |solver, child| {
+            solver.resolve_tracked_arrays_inner(child, visiting)
+        })
     }
 
     /// An export's inferred result with each dynamic part replaced by that part of its WIT

@@ -1144,9 +1144,7 @@ impl TypeTable {
         if !tuple && let Some(bound) = replace(self, ty) {
             return bound;
         }
-        let Ok(result) = self.try_map_children(ty, |table, child| {
-            Ok::<_, std::convert::Infallible>(table.rewrite(child, replace))
-        });
+        let result = self.map_children(ty, |table, child| table.rewrite(child, replace));
         if tuple {
             replace(self, result).unwrap_or(result)
         } else {

@@ -4,35 +4,32 @@ use super::{PropertiesId, Ty, TyKind, TypeListId, TypeTable};
 pub(in crate::engine) struct ChildPairs {
     positions: Positions,
     next: usize,
-    tail: Option<(Option<Ty>, Option<Ty>)>,
 }
 
 enum Positions {
-    Single,
-    Fields(PropertiesId, PropertiesId),
-    Parameters(PropertiesId, PropertiesId),
+    Single(Ty, Ty),
+    Fields(PropertiesId, PropertiesId, (Option<Ty>, Option<Ty>)),
+    Parameters(PropertiesId, PropertiesId, (Ty, Ty)),
     Items(TypeListId, TypeListId),
 }
 
 impl ChildPairs {
     pub(in crate::engine) fn new(left: TyKind, right: TyKind) -> Option<Self> {
         use Positions::*;
-        let (positions, tail) = match (left, right) {
+        let positions = match (left, right) {
             (TyKind::Array(a), TyKind::Array(b))
-            | (TyKind::Promise(a, _), TyKind::Promise(b, _)) => {
-                (Positions::Single, Some((Some(a), Some(b))))
-            }
+            | (TyKind::Promise(a, _), TyKind::Promise(b, _)) => Single(a, b),
             (TyKind::Object { props: a, index: i }, TyKind::Object { props: b, index: j }) => {
-                (Fields(a, b), (i.is_some() || j.is_some()).then_some((i, j)))
+                Fields(a, b, (i, j))
             }
-            (TyKind::Tuple(a), TyKind::Tuple(b)) => (Items(a, b), None),
+            (TyKind::Tuple(a), TyKind::Tuple(b)) => Items(a, b),
             (
                 TyKind::Generic { base, args: a },
                 TyKind::Generic {
                     base: other,
                     args: b,
                 },
-            ) if base == other => (Items(a, b), None),
+            ) if base == other => Items(a, b),
             (
                 TyKind::Signature {
                     params: a,
@@ -44,14 +41,10 @@ impl ChildPairs {
                     result: y,
                     ..
                 },
-            ) => (Parameters(a, b), Some((Some(x), Some(y)))),
+            ) => Parameters(a, b, (x, y)),
             _ => return None,
         };
-        Some(Self {
-            positions,
-            next: 0,
-            tail,
-        })
+        Some(Self { positions, next: 0 })
     }
 
     pub(in crate::engine) fn next_match(&mut self, types: &TypeTable) -> Option<(Ty, Ty)> {
@@ -71,33 +64,41 @@ impl ChildPairs {
         let i = self.next;
         self.next += 1;
         let pair = match self.positions {
-            Positions::Single => return self.tail.take(),
-            Positions::Fields(a, b) => {
-                let Some(field) = types.object_slice(a).get(i) else {
-                    return self.tail.take();
+            Positions::Single(a, b) => return (i == 0).then_some((Some(a), Some(b))),
+            Positions::Fields(a, b, index) => {
+                let fields = types.object_slice(a);
+                let Some(field) = fields.get(i) else {
+                    return (i == fields.len() && index != (None, None)).then_some(index);
                 };
                 let other = types.matching_field(b, i, |name| name == field.name);
                 (Some(field.ty), other.map(|p| p.ty))
             }
-            Positions::Parameters(a, b) => {
-                let param = |id| types.object_slice(id).get(i).map(|p| p.ty);
-                (param(a), param(b))
+            Positions::Parameters(a, b, (x, y)) => {
+                let (a, b) = (types.object_slice(a), types.object_slice(b));
+                if i == a.len().max(b.len()) {
+                    (Some(x), Some(y))
+                } else {
+                    (a.get(i).map(|p| p.ty), b.get(i).map(|p| p.ty))
+                }
             }
             Positions::Items(a, b) => {
                 let item = |id| types.ty_slice(id).get(i).copied();
                 (item(a), item(b))
             }
         };
-        if pair == (None, None) {
-            self.tail.take()
-        } else {
-            Some(pair)
-        }
+        (pair != (None, None)).then_some(pair)
     }
 }
 
 pub(in crate::engine) trait TypeContext {
     fn types(&mut self) -> &mut TypeTable;
+
+    fn map_children(&mut self, ty: Ty, mut map: impl FnMut(&mut Self, Ty) -> Ty) -> Ty {
+        let Ok(mapped) = self.try_map_children(ty, |ctx, child| {
+            Ok::<_, std::convert::Infallible>(map(ctx, child))
+        });
+        mapped
+    }
 
     fn try_map_children<E>(
         &mut self,
@@ -184,10 +185,7 @@ impl TypeTable {
         if !self.is_open(ty) || matches!(self.kind(ty), TyKind::Signature { .. }) {
             return ty;
         }
-        let Ok(ty) = self.try_map_children(ty, |types, child| {
-            Ok::<_, std::convert::Infallible>(types.dynamic_any(child))
-        });
-        ty
+        self.map_children(ty, Self::dynamic_any)
     }
 }
 
