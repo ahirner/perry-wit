@@ -146,7 +146,7 @@ type Rows<T> = { label: string, rows: T };
 function reorder(x: Rows<number[]>): { rows: number[], label: string } { return x }
 async function later(xs: number[]): Promise<number[]> { return xs }
 const a = new Array<number>(1,2), b = new Array<number>(3,4)
-const x: {label: string, rows: number[]} = reorder({ rows: a, label: "a" })
+const x: Rows<number[]> = reorder({ rows: a, label: "a" })
 const y: (number | undefined)[] = x.rows
 const z: (number | undefined)[] = await later(b)
 y[0] = undefined

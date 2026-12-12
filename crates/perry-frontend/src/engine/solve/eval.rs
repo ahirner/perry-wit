@@ -699,10 +699,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     || regex && init.is_some();
                 let defer_storage = !needs_context
                     && init.is_some()
-                    && matches!(
+                    && (matches!(
                         self.types.kind(declared),
                         TyKind::Array(_) | TyKind::Tuple(_) | TyKind::Object { .. }
-                    );
+                    ) || self.structural_annotation(declared));
                 if !needs_context && !defer_storage {
                     self.write_local_value(s, lidx, declared)?;
                 }

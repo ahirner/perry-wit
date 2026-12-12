@@ -141,14 +141,13 @@ impl Solver<'_, '_> {
                 (left, right) => {
                     if let Some(mut pairs) = ChildPairs::new(left, right) {
                         pending.extend(std::iter::from_fn(|| pairs.next_match(self.types)));
-                    } else if left.nominal().is_some() {
-                        if let Some(expanded) =
+                    } else if left.nominal().is_some()
+                        && let Some(expanded) =
                             shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
                                 .pattern(pattern)
                                 .filter(|&expanded| expanded != pattern)
-                        {
-                            pending.push_back((expanded, actual));
-                        }
+                    {
+                        pending.push_back((expanded, actual));
                     } else if right.nominal().is_some()
                         && let Some(expanded) =
                             shapes::generics::Resolver::new(self.ctx, self.decls, self.types)

@@ -103,6 +103,16 @@ impl Solver<'_, '_> {
         self.facts.share_joined_arrays(self.types, joined)
     }
 
+    pub(super) fn structural_annotation(&self, ty: Ty) -> bool {
+        use shapes::generics::Declaration;
+        self.types.kind(ty).nominal().is_some_and(|(name, _)| {
+            matches!(
+                self.decls.declaration(name),
+                Some(Declaration::Alias(_) | Declaration::Interface(_))
+            )
+        })
+    }
+
     /// Map an annotation onto an existing value. A local may also constrain its
     /// initializer, but only once per origin across solver iterations.
     pub(super) fn declared_storage(
@@ -112,31 +122,30 @@ impl Solver<'_, '_> {
         local: Option<(InstanceId, Option<Ty>)>,
     ) -> Ty {
         let kind = self.types.kind(declared);
-        if let Some((name, _)) = kind.nominal()
-            && matches!(
-                self.decls.declaration(name),
-                Some(
-                    shapes::generics::Declaration::Alias(_)
-                        | shapes::generics::Declaration::Interface(_)
-                )
-            )
-            && self.types.has_tracked_array(value)
-            && let Some(shape) = shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-                .structure(declared)
-            && shape != declared
-            && matches!(
-                self.types.kind(shape),
-                TyKind::Object { .. } | TyKind::Array(_) | TyKind::Tuple(_) | TyKind::Promise(..)
-            )
-        {
-            let storage = self.declared_storage(shape, value, local);
-            return if storage == shape { declared } else { storage };
-        }
         let actual = self.types.kind(value);
         if let TyKind::Array(element) = kind {
             return self.declared_array(declared, element, value, local);
         }
         let Some(mut pairs) = self.types.storage_pairs(kind, actual) else {
+            if self.structural_annotation(declared)
+                && self.types.has_tracked_array(value)
+                && let Some(shape) =
+                    shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                        .structure(declared)
+                && shape != declared
+                && matches!(
+                    self.types.kind(shape),
+                    TyKind::Object { .. }
+                        | TyKind::Array(_)
+                        | TyKind::Tuple(_)
+                        | TyKind::Promise(..)
+                )
+            {
+                let storage = self.declared_storage(shape, value, local);
+                if storage != shape {
+                    return storage;
+                }
+            }
             return declared;
         };
         let mut previous = local
