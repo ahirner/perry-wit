@@ -1,5 +1,6 @@
 //! Seed reachable functions and specialize function and class instances.
 use super::*;
+use crate::engine::types::ChildPairs;
 use hir_compat::Target;
 
 impl<'h, 'a> Solver<'h, 'a> {
@@ -432,25 +433,23 @@ impl<'h, 'a> Solver<'h, 'a> {
                 "expected a record in the return value"
             )
         })?;
-        let mut props = self.types.object_slice(wanted).to_vec();
-        for (i, prop) in props.iter_mut().enumerate() {
-            if !self.types.annotates_function(prop.ty) {
-                continue;
+        let mut pairs = ChildPairs::fields(wanted, fields);
+        let mut props = Vec::with_capacity(self.types.object_slice(wanted).len());
+        while let Some((mut prop, value)) = pairs.next_left(self.types) {
+            if self.types.annotates_function(prop.ty) {
+                prop.ty = match value {
+                    Some(value) => self.callable_layout(prop.ty, value.ty)?,
+                    None if prop.optional => Ty::VOID,
+                    None => {
+                        return Err(diag!(
+                            codes::MISSING_REQUIRED_FIELD,
+                            "missing required record field '{}'",
+                            self.types.name_str(prop.name)
+                        ));
+                    }
+                };
             }
-            if let Some(value) = self
-                .types
-                .matching_field(fields, i, |name| name == prop.name)
-            {
-                prop.ty = self.callable_layout(prop.ty, value.ty)?;
-            } else if prop.optional {
-                prop.ty = Ty::VOID;
-            } else {
-                return Err(diag!(
-                    codes::MISSING_REQUIRED_FIELD,
-                    "missing required record field '{}'",
-                    self.types.name_str(prop.name)
-                ));
-            }
+            props.push(prop);
         }
         Ok(self.types.object(&props, None))
     }

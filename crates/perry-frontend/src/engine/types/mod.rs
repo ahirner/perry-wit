@@ -526,25 +526,20 @@ impl TypeTable {
         {
             let element = self.join(left, right);
             self.array(element)
-        } else if let (Some(left), Some(right)) = (self.closed_record(a), self.closed_record(b))
-            && self.same_shape(a, b, true)
-        {
-            let mut props = self.object_slice(left).to_vec();
-            for (index, field) in props.iter_mut().enumerate() {
-                let other = self.object_slice(right)[index].ty;
-                let (left_ty, left_abs) = self.strip_nullish(field.ty);
-                let (right_ty, right_abs) = self.strip_nullish(other);
-                field.ty = if (left_abs.is_some() || right_abs.is_some())
-                    && self.closed_record(left_ty).is_some()
-                    && self.closed_record(right_ty).is_some()
+        } else if let Some(pairs) = self.paired_records(a, b, true) {
+            pairs.map_left(self, a, None, |types, left, right, _| {
+                let (l, la) = types.strip_nullish(left);
+                let (r, ra) = types.strip_nullish(right);
+                if (la.is_some() || ra.is_some())
+                    && types.closed_record(l).is_some()
+                    && types.closed_record(r).is_some()
                 {
-                    let joined = self.join(left_ty, right_ty);
-                    self.with_absences(joined, Absence::join_optional(left_abs, right_abs))
+                    let joined = types.join(l, r);
+                    types.with_absences(joined, Absence::join_optional(la, ra))
                 } else {
-                    self.join(field.ty, other)
-                };
-            }
-            self.object(&props, None)
+                    types.join(left, right)
+                }
+            })
         } else if let Some(mut pairs) = self.paired_tuples(self.kind(a), self.kind(b)) {
             let origin = match (self.tuple_origin(a), self.tuple_origin(b)) {
                 (Some(l), Some(r)) if l != r => return self.union(&[a, b]),
@@ -653,17 +648,25 @@ impl TypeTable {
             }
             _ => {}
         }
-        let (Some(left), Some(right)) = (self.closed_record(a), self.closed_record(b)) else {
-            return false;
-        };
-        let (left, right) = (self.object_slice(left), self.object_slice(right));
-        left.len() == right.len()
-            && left.iter().zip(right).all(|(l, r)| {
-                l.name == r.name
-                    && l.optional == r.optional
-                    && l.readonly == r.readonly
-                    && self.same_shape(l.ty, r.ty, widen_fields)
-            })
+        self.paired_records(a, b, widen_fields).is_some()
+    }
+
+    fn paired_records(&self, a: Ty, b: Ty, widen_fields: bool) -> Option<ChildPairs> {
+        let (left, right) = (self.closed_record(a)?, self.closed_record(b)?);
+        if self.object_slice(left).len() != self.object_slice(right).len() {
+            return None;
+        }
+        let mut fields = ChildPairs::fields(left, right);
+        while let Some((l, right)) = fields.next_left(self) {
+            let r = right?;
+            if l.optional != r.optional
+                || l.readonly != r.readonly
+                || !self.same_shape(l.ty, r.ty, widen_fields)
+            {
+                return None;
+            }
+        }
+        ChildPairs::new(self.kind(a), self.kind(b))
     }
 
     fn is_composite(kind: TyKind) -> bool {

@@ -378,6 +378,13 @@ function describeFields(record: any): string {
   return text;
 }
 console.log("mixed-record", describeFields({ name: "x", count: 2, flag: true, missing: null }));
+function orderedFields(reverse: boolean) {
+  return reverse ? { count: 1, name: "a" } : { name: "b", count: 2 };
+}
+for (const reverse of [true, false]) {
+  const row = orderedFields(reverse);
+  console.log("record-order", row.name, row.count, describeFields(row));
+}
 function pickField(flag: boolean): string {
   const value = { text: "hi", count: 4 }[flag ? "text" : "count"];
   return typeof value === "number" ? value.toFixed(1) : value.toUpperCase();
