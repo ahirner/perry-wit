@@ -32,6 +32,7 @@ pub(super) enum Fact {
     Escape(TemplateId),
     Storage(LocId),
     Origin(OriginId),
+    Effects(InstanceId),
     /// The template's function values are dynamic objects from their creation.
     Dynamic(TemplateId),
     /// The class constructor itself escaped as a dynamic value.
@@ -54,7 +55,7 @@ pub(super) enum Fact {
 }
 
 /// The number of [Fact] kinds.
-const KINDS: usize = 13;
+const KINDS: usize = 14;
 
 impl Fact {
     fn key(self) -> (usize, usize) {
@@ -72,6 +73,7 @@ impl Fact {
             Self::Exception(ty) => (10, ty.index()),
             Self::WidenedRecord(id) => (11, id.index()),
             Self::Origin(id) => (12, id.index()),
+            Self::Effects(id) => (13, id.index()),
         }
     }
 }
@@ -317,7 +319,17 @@ impl Facts {
         if ra == rb {
             return true;
         }
-        self.can_widen(ra, vb) && self.can_widen(rb, va) && self.can_share_elements(types, va, vb)
+        // The same ABI may have already widened to a scalar union at another call.
+        // This is a carrier choice only. It cannot authorize a source assignment.
+        self.can_widen(ra, vb)
+            && self.can_widen(rb, va)
+            && (self.can_share_elements(types, va, vb)
+                || !self.declared_arrays.contains(ra.index())
+                    && !self.declared_arrays.contains(rb.index())
+                    && !types.may_reference(va)
+                    && !types.may_reference(vb)
+                    && (types.alternatives(&va).contains(&vb)
+                        || types.alternatives(&vb).contains(&va)))
     }
 
     fn can_widen(&self, root: LocId, incoming: Ty) -> bool {

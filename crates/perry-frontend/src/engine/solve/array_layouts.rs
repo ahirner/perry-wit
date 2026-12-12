@@ -8,7 +8,6 @@ pub(super) struct ArgumentKey(pub(super) Ty);
 #[derive(Clone, Copy)]
 pub(super) struct ArrayBinding {
     loc: LocId,
-    ty: Ty,
     state: Ty,
     key_state: Ty,
     literal: bool,
@@ -22,16 +21,9 @@ enum Annotation {
 }
 
 #[derive(Default)]
-pub(super) struct InstanceArrayParams {
-    args: Box<[LocId]>,
-    receiver: Box<[LocId]>,
-}
-
-#[derive(Default)]
 pub(super) struct ArrayLayouts {
     views: crate::engine::plans::SiteRows<LocId>,
     literals: HashMap<Ty, (LocId, Ty)>,
-    instance_params: IdxVec<InstanceId, InstanceArrayParams>,
 }
 
 impl ArrayLayouts {
@@ -303,7 +295,6 @@ impl Solver<'_, '_> {
                 .array_parameter(ty, key_state, bindings.len(), declared);
             bindings.push(ArrayBinding {
                 loc: root,
-                ty,
                 state: value,
                 key_state,
                 literal,
@@ -443,120 +434,6 @@ impl Solver<'_, '_> {
             let state = self.facts[mapped];
             Some(types.array_at_state(leaf, state, mapped))
         })
-    }
-
-    pub(super) fn record_instance_array_params(
-        &mut self,
-        inst_id: InstanceId,
-        args: Box<[LocId]>,
-        receiver: Box<[LocId]>,
-    ) {
-        let recorded = self
-            .arrays
-            .instance_params
-            .push(InstanceArrayParams { args, receiver });
-        debug_assert_eq!(inst_id, recorded);
-    }
-
-    /// Propagate writes, escapes, and self-nesting one way from an instance's parameter cells
-    /// back into the caller's array cells.
-    pub(super) fn propagate_instance_arrays(
-        &mut self,
-        caller: InstanceId,
-        inst_id: InstanceId,
-        args: &[ArrayBinding],
-        receiver: &[ArrayBinding],
-    ) {
-        debug_assert_eq!(args.len(), self.arrays.instance_params[inst_id].args.len());
-        for (index, binding) in args.iter().enumerate() {
-            let param_loc = self.arrays.instance_params[inst_id].args[index];
-            self.propagate_array_binding(caller, inst_id, *binding, param_loc, args, receiver);
-        }
-        debug_assert_eq!(
-            receiver.len(),
-            self.arrays.instance_params[inst_id].receiver.len()
-        );
-        for (index, binding) in receiver.iter().enumerate() {
-            let param_loc = self.arrays.instance_params[inst_id].receiver[index];
-            self.propagate_array_binding(caller, inst_id, *binding, param_loc, args, receiver);
-        }
-    }
-
-    fn propagate_array_binding(
-        &mut self,
-        caller: InstanceId,
-        inst_id: InstanceId,
-        binding: ArrayBinding,
-        param_loc: LocId,
-        args: &[ArrayBinding],
-        receiver: &[ArrayBinding],
-    ) {
-        let written = self.read_loc(param_loc, caller);
-        if binding.declared
-            && self
-                .facts
-                .can_share_locations(self.types, binding.loc, param_loc)
-        {
-            let param = self.types.array_at_state(binding.ty, written, param_loc);
-            self.require_layout(binding.ty, param);
-        } else {
-            let written = self.substitute_array_result(inst_id, written, args, receiver);
-            self.write_loc(binding.loc, written);
-        }
-        let (param_root, _) = self.facts.resolve(param_loc);
-        if self.facts.escaped.contains(param_root.index()) {
-            self.make_dynamic(binding.ty);
-        }
-        if self.facts.self_nested.contains(param_root.index()) {
-            let caller_root = self.facts.root(binding.loc);
-            self.facts.self_nested.insert(caller_root.index());
-        }
-    }
-
-    /// Read `inst_id`'s return location for `reader`, rewriting any returned parameter array
-    /// cells back to the caller's cells.
-    pub(super) fn read_instance_result(
-        &mut self,
-        reader: InstanceId,
-        inst_id: InstanceId,
-        args: &[ArrayBinding],
-        receiver: &[ArrayBinding],
-    ) -> Ty {
-        let ret = self.read_loc(self.instances[inst_id].return_loc, reader);
-        self.substitute_array_result(inst_id, ret, args, receiver)
-    }
-
-    /// Substitute any parameter array cells returned by `inst_id` back to the caller's cells.
-    pub(super) fn substitute_array_result(
-        &mut self,
-        inst_id: InstanceId,
-        result: Ty,
-        args: &[ArrayBinding],
-        receiver: &[ArrayBinding],
-    ) -> Ty {
-        if args.is_empty() && receiver.is_empty() {
-            return result;
-        }
-        let params = &self.arrays.instance_params[inst_id];
-        let substituted = self.types.rewrite(result, &mut |types, leaf| {
-            let loc = types.array_location(leaf)?;
-            let root = self.facts.resolve(loc).0;
-            let mut origins = params
-                .receiver
-                .iter()
-                .zip(receiver)
-                .chain(params.args.iter().zip(args))
-                .filter_map(|(&param, binding)| {
-                    (self.facts.resolve(param).0 == root).then_some(binding)
-                });
-            let first = origins.next()?;
-            let first = types.array_at_state(first.ty, self.facts[first.loc], first.loc);
-            Some(origins.fold(first, |joined, binding| {
-                let other = types.array_at_state(binding.ty, self.facts[binding.loc], binding.loc);
-                types.join(joined, other)
-            }))
-        });
-        self.facts.join_layouts(self.types, substituted)
     }
 
     pub(super) fn shared_array_argument(&mut self, ty: Ty) -> Ty {

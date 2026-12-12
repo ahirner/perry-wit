@@ -6,7 +6,7 @@ use super::*;
 /// Declares [Runtime], each function by its name in `runtime.ts`.
 macro_rules! runtime_functions {
     ($($(#[doc = $doc:literal])* $function:ident = $name:literal,)*) => {
-        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+        #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
         pub(crate) enum Runtime {
             $($(#[doc = $doc])* $function,)*
         }
@@ -110,14 +110,14 @@ impl<'h> Solver<'h, '_> {
     }
 
     pub(super) fn demand_runtime(&mut self, caller: InstanceId, function: Runtime) -> Result<()> {
-        self.record_runtime_call(caller, function, [], None)
+        self.record_runtime_call(caller, function, &[], None)
     }
 
     fn record_runtime_call(
         &mut self,
         caller: InstanceId,
         function: Runtime,
-        operands: impl IntoIterator<Item = Ty>,
+        operands: &[Value],
         hooks: Option<bool>,
     ) -> Result<()> {
         if self.runs_natively(caller) {
@@ -127,7 +127,13 @@ impl<'h> Solver<'h, '_> {
             .active_site
             .filter(|&(owner, _)| owner == caller)
             .map(|(_, site)| site);
-        let target = self.runtime_instance(function, Some(caller), operands, hooks)?;
+        let target = self.runtime_instance(
+            function,
+            Some(caller),
+            operands.iter().map(|arg| arg.ty),
+            hooks,
+        )?;
+        self.apply_generated(caller, site, function, target, operands);
         if function == Runtime::AsyncGenerator {
             // AsyncGenerator.prototype methods call the returned closure through the receiver.
             let result = self.read_loc(self.instances[target].return_loc, caller);
@@ -196,8 +202,15 @@ impl<'h> Solver<'h, '_> {
         } else {
             operands.len()
         };
-        let types = operands.iter().take(count).map(|&(_, ty)| ty);
-        self.record_runtime_call(caller, function, types, Some(hooks))
+        let args = operands
+            .iter()
+            .take(count)
+            .map(|&(expr, ty)| Value {
+                ty,
+                refs: self.operand(expr).refs,
+            })
+            .collect::<Vec<_>>();
+        self.record_runtime_call(caller, function, &args, Some(hooks))
     }
 
     pub(super) fn iterator_overridden(&mut self, caller: InstanceId, source: Ty) -> bool {

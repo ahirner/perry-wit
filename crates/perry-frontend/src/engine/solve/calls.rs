@@ -1031,7 +1031,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         });
         let ty = match self.literal_type(expr) {
-            Some(literal) => literal,
+            Some(literal) => {
+                self.complete_value(s.inst, expr, literal);
+                literal
+            }
             None if !spread && let Some(target) = target => {
                 self.contextual_literal(s, expr, target)?
             }

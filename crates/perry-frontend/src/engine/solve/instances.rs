@@ -756,15 +756,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             invocation,
         );
         if let Some(&id) = self.instance_index.get(&key) {
-            if let Some(caller) = caller {
-                self.propagate_instance_arrays(caller, id, &args_bindings, &recv_bindings);
-            } else {
-                self.require_layout(inputs, self.instances[id].args);
-                if let (Some(Receiver::Object(actual)), Some(Receiver::Object(original))) =
-                    (receiver, self.instances[id].receiver)
-                {
-                    self.require_layout(actual, original);
-                }
+            self.require_layout(inputs, self.instances[id].args);
+            if let (Some(Receiver::Object(actual)), Some(Receiver::Object(original))) =
+                (receiver, self.instances[id].receiver)
+            {
+                self.require_layout(actual, original);
             }
             self.instances[id].is_witness |= witness.is_some();
             if self.inst_superseded.remove(id.index()) {
@@ -772,7 +768,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.enqueue(id);
             }
             let result = caller.filter(|_| read_result).map_or(Ty::BOTTOM, |reader| {
-                self.read_instance_result(reader, id, &args_bindings, &recv_bindings)
+                self.read_loc(self.instances[id].return_loc, reader)
             });
             return Ok((id, result));
         }
@@ -1019,9 +1015,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             emitted_func_id,
             emitted_name,
         });
-        self.record_instance_array_params(inst_id, param_args_locs, param_recv_locs);
-        if let Some(caller) = caller {
-            self.propagate_instance_arrays(caller, inst_id, &args_bindings, &recv_bindings);
+        self.require_layout(inputs, param_inputs);
+        if let (Some(Receiver::Object(actual)), Some(Receiver::Object(formal))) =
+            (receiver, param_receiver)
+        {
+            self.require_layout(actual, formal);
         }
         self.type_bindings.push(type_bindings.into_boxed_slice());
         self.instance_index.insert(key, inst_id);
@@ -1049,7 +1047,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.subscriptions.inputs.push(Vec::new());
         self.enqueue(inst_id);
         let result = caller.filter(|_| read_result).map_or(Ty::BOTTOM, |reader| {
-            self.read_instance_result(reader, inst_id, &args_bindings, &recv_bindings)
+            self.read_loc(self.instances[inst_id].return_loc, reader)
         });
         Ok((inst_id, result))
     }

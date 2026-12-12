@@ -302,34 +302,6 @@ impl<'h, 'a> Solver<'h, 'a> {
     /// `receiver[key] = value`. A key that is not an index can name a conversion method.
     /// Writing a symbol key (such as `Symbol.iterator = null`) can also disable iteration even
     /// without a boxed guest function.
-    pub(super) fn write_cell_indexed(&mut self, obj_def: Ty, idx_ty: Ty, val_ty: Ty) {
-        if let Some(loc) = self.types.tracked_array(obj_def) {
-            if CellKind::Array.accepts_index(self.types.widened(idx_ty)) {
-                self.write_cell(loc, val_ty);
-            }
-            return;
-        }
-        match self.types.kind(obj_def) {
-            TyKind::Union(span) => {
-                for member in self.types.ty_slice(span).to_vec() {
-                    self.write_cell_indexed(member, idx_ty, val_ty);
-                }
-            }
-            TyKind::Cell { kind, .. }
-                if kind.is_array()
-                    && matches!(self.types.kind(idx_ty), TyKind::Literal(name) if name.get(self.ctx) == "length") =>
-                {}
-            TyKind::Cell { loc, kind } => {
-                if kind.accepts_index(self.types.widened(idx_ty)) {
-                    self.write_cell(loc, val_ty);
-                } else if idx_ty != Ty::BOTTOM {
-                    self.write_loc(loc, Ty::OPEN);
-                }
-            }
-            _ => {}
-        }
-    }
-
     pub(super) fn write_member(
         &mut self,
         reader: InstanceId,
@@ -337,7 +309,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         key: Ty,
         value: Ty,
     ) -> Result<()> {
-        self.write_cell_indexed(receiver, key, value);
+        self.infer_element_write(receiver, Some(key), &[value]);
         if self.is_index(key) {
             return Ok(());
         }

@@ -3,6 +3,8 @@ use super::*;
 use crate::engine::types::{ExprIdx, NameId, OriginId};
 use indexmap::IndexSet;
 
+mod apply;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Value {
     pub(super) ty: Ty,
@@ -61,6 +63,9 @@ pub(super) enum Selector {
     Index,
     Fulfilled,
     Rejected,
+    Capture(LocalIdx),
+    Environment(TemplateId),
+    This,
     Any,
 }
 
@@ -81,18 +86,62 @@ impl Selector {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct Site {
-    pub(super) owner: InstanceId,
-    pub(super) expr: ExprIdx,
+enum Port {
+    Parameter(usize),
+    Receiver,
+    Environment(TemplateId),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Origin {
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Operation {
+    Expression(ExprIdx),
+    Generated(Option<ExprIdx>, Runtime),
+    Frame,
+    Rest,
+    Promise,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+struct Edge {
+    caller: InstanceId,
+    operation: Operation,
+    role: usize,
+    target: InstanceId,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+struct Site {
+    owner: InstanceId,
+    operation: Operation,
+    context: [Option<u32>; 2],
+}
+
+impl Site {
+    fn new(owner: InstanceId, operation: Operation) -> Self {
+        Self {
+            owner,
+            operation,
+            context: [None; 2],
+        }
+    }
+
+    fn import(self, edge: u32) -> Self {
+        Self {
+            context: [Some(edge), self.context[0]],
+            ..self
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Origin {
+    Input(InstanceId, Port),
     Alloc(Site),
+    Load(Site, Selector),
 }
 
-#[derive(Default)]
 struct Object {
+    name: Origin,
     slots: Vec<(Selector, LocId)>,
 }
 
@@ -101,22 +150,46 @@ pub(super) struct Origins {
     ids: HashMap<Origin, OriginId>,
     objects: IdxVec<OriginId, Object>,
     sets: IndexSet<Box<[OriginId]>>,
+    effects: HashMap<InstanceId, Vec<(OriginId, Selector, LocId)>>,
+    edges: IndexSet<Edge>,
+    bases: HashMap<OriginId, LocId>,
+    images: HashMap<(u32, OriginId), LocId>,
 }
 
 impl Origins {
-    pub(super) fn sizes(&self) -> (usize, usize, usize) {
-        (
+    pub(super) fn sizes(&self) -> [usize; 7] {
+        [
             self.ids.len(),
             self.sets.len(),
             self.objects.iter().map(|o| o.slots.len()).sum(),
-        )
+            self.effects.values().map(Vec::len).sum(),
+            self.edges.len(),
+            self.bases.len(),
+            self.images.len(),
+        ]
     }
 
-    pub(super) fn intern(&mut self, name: Origin) -> OriginId {
-        *self
-            .ids
-            .entry(name)
-            .or_insert_with(|| self.objects.push(Object::default()))
+    fn intern(&mut self, name: Origin) -> OriginId {
+        *self.ids.entry(name).or_insert_with(|| {
+            self.objects.push(Object {
+                name,
+                slots: Vec::new(),
+            })
+        })
+    }
+
+    fn input(&mut self, owner: InstanceId, port: Port) -> Refs {
+        Refs::one(self.intern(Origin::Input(owner, port)))
+    }
+
+    fn outward(&self, base: OriginId) -> Option<InstanceId> {
+        match self.objects[base].name {
+            Origin::Input(owner, _) => Some(owner),
+            Origin::Load(site, _) => {
+                Some(site.context[0].map_or(site.owner, |edge| self.edges[edge as usize].caller))
+            }
+            Origin::Alloc(_) => None,
+        }
     }
 
     pub(super) fn members<'a>(&'a self, refs: &'a Refs) -> &'a [OriginId] {
@@ -165,6 +238,61 @@ impl Origins {
 }
 
 impl Facts {
+    /// Read a completed projection without creating facts. A free input has no
+    /// checking evidence here, except for the unique module frame.
+    pub(super) fn written_elements(
+        &self,
+        types: &mut TypeTable,
+        init: InstanceId,
+        refs: Refs,
+    ) -> Option<Ty> {
+        let origins = &self.origins;
+        let mut element = Ty::BOTTOM;
+        if refs.is_open() {
+            return None;
+        }
+        for &origin in origins.members(&refs) {
+            let objects = match origins.objects[origin].name {
+                Origin::Alloc(_) => Refs::one(origin),
+                Origin::Load(_, key) => {
+                    let bases = self.values[origins.bases[&origin]].refs;
+                    let Refs::Known(Members::One(base)) = bases else {
+                        return None;
+                    };
+                    if !matches!(
+                        origins.objects[base].name,
+                        Origin::Input(_, Port::Environment(TemplateId::INIT))
+                    ) {
+                        return None;
+                    }
+                    let frame = origins
+                        .ids
+                        .get(&Origin::Alloc(Site::new(init, Operation::Frame)))?;
+                    let (_, slot) = origins.objects[*frame]
+                        .slots
+                        .iter()
+                        .find(|(k, _)| *k == key)?;
+                    self.values[*slot].refs
+                }
+                Origin::Input(..) => return None,
+            };
+            if objects.is_open() || origins.members(&objects).is_empty() {
+                return None;
+            }
+            for &object in origins.members(&objects) {
+                if !matches!(origins.objects[object].name, Origin::Alloc(_)) {
+                    return None;
+                }
+                for &(key, slot) in &origins.objects[object].slots {
+                    if key.overlaps(Selector::Element) {
+                        element = types.join(element, self.values[slot].ty);
+                    }
+                }
+            }
+        }
+        (element != Ty::BOTTOM).then_some(element)
+    }
+
     fn slot(&mut self, base: OriginId, key: Selector) -> LocId {
         if let Some(&(_, loc)) = self.origins.objects[base]
             .slots
@@ -208,14 +336,23 @@ impl Facts {
             self.write_refs(slot, value.refs);
             if first {
                 self.mark(Fact::Origin(base));
+                if let Some(owner) = self.origins.outward(base) {
+                    self.origins
+                        .effects
+                        .entry(owner)
+                        .or_default()
+                        .push((base, key, slot));
+                    self.mark(Fact::Effects(owner));
+                }
             }
         }
     }
 
-    pub(super) fn load(
+    fn load(
         &mut self,
         subscriptions: &mut Subscriptions,
         reader: InstanceId,
+        site: Site,
         bases: Refs,
         key: Selector,
     ) -> Refs {
@@ -224,8 +361,12 @@ impl Facts {
         } else {
             Refs::Pending
         };
+        let mut pending = Refs::Pending;
         for i in 0..self.origins.members(&bases).len() {
             let base = self.origins.members(&bases)[i];
+            if self.origins.outward(base).is_some() {
+                pending = self.origins.join(pending, Refs::one(base));
+            }
             self.slot(base, key);
             subscriptions.read(reader, Fact::Origin(base));
             for j in 0..self.origins.objects[base].slots.len() {
@@ -235,6 +376,18 @@ impl Facts {
                     result = self.origins.join(result, self.values[loc].refs);
                 }
             }
+        }
+        if pending != Refs::Pending {
+            let load = self.origins.intern(Origin::Load(site, key));
+            let loc = if let Some(&loc) = self.origins.bases.get(&load) {
+                loc
+            } else {
+                let loc = self.alloc(Ty::BOTTOM);
+                self.origins.bases.insert(load, loc);
+                loc
+            };
+            self.write_refs(loc, pending);
+            result = self.origins.join(result, Refs::one(load));
         }
         result
     }
@@ -275,24 +428,144 @@ impl<'h> Solver<'h, '_> {
             .unwrap_or(Value::pending(Ty::BOTTOM))
     }
 
-    pub(super) fn bind_value(&mut self, inst: InstanceId, local: LocalIdx, value: Value) {
-        if let Some(loc) = self.local_location(inst, local) {
-            self.facts.write_refs(loc, value.refs);
+    pub(super) fn project(
+        &mut self,
+        owner: InstanceId,
+        expr: &Expr,
+        bases: Refs,
+        key: Selector,
+    ) -> Refs {
+        let Some(index) = self.index.expressions.index(expr) else {
+            return Refs::UNKNOWN;
+        };
+        self.load(Site::new(owner, Operation::Expression(index)), bases, key)
+    }
+
+    fn load(&mut self, site: Site, bases: Refs, key: Selector) -> Refs {
+        self.facts
+            .load(&mut self.subscriptions, site.owner, site, bases, key)
+    }
+
+    fn environment(&mut self, inst: InstanceId, owner: TemplateId) -> Refs {
+        if self.instances[inst].template == owner {
+            Refs::one(
+                self.facts
+                    .origins
+                    .intern(Origin::Alloc(Site::new(inst, Operation::Frame))),
+            )
+        } else {
+            self.facts.origins.input(inst, Port::Environment(owner))
         }
-        if let Some(loc) = self.collapsed_locals[local] {
+    }
+
+    fn closure_refs(&mut self, site: Site) -> Refs {
+        let base = Refs::one(self.facts.origins.intern(Origin::Alloc(site)));
+        let Operation::Expression(expr) = site.operation else {
+            unreachable!()
+        };
+        if let Some(SiteResolution::Closure(identity) | SiteResolution::Boxed { identity, .. }) =
+            self.inst_sites[site.owner]
+                .get(expr)
+                .and_then(|e| e.resolution)
+        {
+            let view = self.index.view(identity.template);
+            for &id in view.captures {
+                let Some(local) = self.index.local_idx(id) else {
+                    continue;
+                };
+                let owner = self.index.locals.rows[local].owner;
+                if owner != TemplateId::INIT {
+                    let refs = self.environment(site.owner, owner);
+                    self.facts.store(
+                        self.types,
+                        base,
+                        Selector::Environment(owner),
+                        Value {
+                            ty: Ty::DYNAMIC,
+                            refs,
+                        },
+                    );
+                }
+            }
+            if view.captures_this {
+                let refs = self.receiver_refs(site);
+                self.facts.store(
+                    self.types,
+                    base,
+                    Selector::This,
+                    Value {
+                        ty: Ty::DYNAMIC,
+                        refs,
+                    },
+                );
+            }
+        }
+        base
+    }
+
+    fn receiver_refs(&mut self, site: Site) -> Refs {
+        self.facts.origins.input(site.owner, Port::Receiver)
+    }
+
+    pub(super) fn seed_inputs(&mut self, inst: InstanceId) {
+        let view = self.index.view(self.instances[inst].template);
+        let mut position = 0;
+        for param in view.source_params() {
+            if Some(param.id) == view.argc {
+                continue;
+            }
+            let port = Port::Parameter(position);
+            position += 1;
+            let Some(local) = self.index.local_idx(param.id) else {
+                continue;
+            };
+            let Some(loc) = self.local_location(inst, local) else {
+                continue;
+            };
+            let ty = self.facts[loc];
+            if ty != Ty::BOTTOM && self.types.may_reference(ty) {
+                let refs = self.facts.origins.input(inst, port);
+                self.bind_value(inst, local, Value { ty, refs });
+            }
+        }
+    }
+
+    pub(super) fn store_initial_field(&mut self, owner: InstanceId, name: &str, value: Value) {
+        let key = Selector::Field(self.types.intern_name(name));
+        let base = self.facts.origins.input(owner, Port::Receiver);
+        self.facts.store(self.types, base, key, value);
+    }
+
+    pub(super) fn bind_value(&mut self, inst: InstanceId, local: LocalIdx, value: Value) {
+        let info = self.index.locals.rows[local];
+        if info.flags.contains(LocalFlags::CAPTURED) || info.owner != self.instances[inst].template
+        {
+            let base = self.environment(inst, info.owner);
+            self.facts
+                .store(self.types, base, Selector::Capture(local), value);
+        }
+        if info.owner == self.instances[inst].template
+            && let Some(loc) = self.local_location(inst, local)
+        {
             self.facts.write_refs(loc, value.refs);
         }
     }
 
-    fn local_refs(&mut self, reader: InstanceId, id: LocalId) -> Refs {
-        let Some(loc) = self
-            .index
-            .local_idx(id)
-            .and_then(|local| self.local_location(reader, local))
-        else {
+    fn local_refs(&mut self, site: Site, id: LocalId) -> Refs {
+        let Some(local) = self.index.local_idx(id) else {
             return Refs::UNKNOWN;
         };
-        self.subscriptions.read(reader, Fact::Storage(loc));
+        let info = self.index.locals.rows[local];
+        if info.flags.contains(LocalFlags::CAPTURED)
+            || info.owner != self.instances[site.owner].template
+        {
+            let base = self.environment(site.owner, info.owner);
+            return self.load(site, base, Selector::Capture(local));
+        }
+        let Some(loc) = self.local_location(site.owner, local) else {
+            return Refs::UNKNOWN;
+        };
+        self.subscriptions.read(site.owner, Fact::Storage(loc));
         self.facts.values[loc].refs
     }
 
@@ -355,11 +628,15 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
-    fn copy_fields(&mut self, reader: InstanceId, to: Refs, from: Value, exclude: &[String]) {
+    fn copy_fields(&mut self, site: Site, to: Refs, from: Value, exclude: &[String]) {
         let Some(props) = self.object_props_of(from.ty) else {
-            let refs = self
-                .facts
-                .load(&mut self.subscriptions, reader, from.refs, Selector::Any);
+            let refs = self.facts.load(
+                &mut self.subscriptions,
+                site.owner,
+                site,
+                from.refs,
+                Selector::Any,
+            );
             self.facts.store(
                 self.types,
                 to,
@@ -378,7 +655,7 @@ impl<'h> Solver<'h, '_> {
             let key = Selector::Field(prop.name);
             let refs = self
                 .facts
-                .load(&mut self.subscriptions, reader, from.refs, key);
+                .load(&mut self.subscriptions, site.owner, site, from.refs, key);
             self.facts
                 .store(self.types, to, key, Value { ty: prop.ty, refs });
         }
@@ -388,11 +665,38 @@ impl<'h> Solver<'h, '_> {
         let Some(index) = self.index.expressions.index(expr) else {
             return Value::pending(ty);
         };
-        let site = Site { owner, expr: index };
-        let refs = self.expression_refs(site, expr, ty);
+        let site = Site::new(owner, Operation::Expression(index));
+        let applied = self.apply_site(site, index, expr);
+        let refs = match applied {
+            Some(_) if ty != Ty::BOTTOM && !self.types.may_reference(ty) => Refs::EMPTY,
+            Some(refs) => refs,
+            None => self.expression_refs(site, expr, ty),
+        };
+        if self.types.has_tracked_array(ty) {
+            for i in 0..self.facts.origins.members(&refs).len() {
+                let origin = self.facts.origins.members(&refs)[i];
+                if let Some(layout) = self.allocation_layout(origin) {
+                    self.require_layout(ty, layout);
+                }
+            }
+        }
         let value = Value { ty, refs };
         self.operands.insert(index, value);
         value
+    }
+
+    /// Every rebasing of an allocation uses the same emitted instruction.
+    fn allocation_layout(&self, id: OriginId) -> Option<Ty> {
+        let Origin::Alloc(site) = self.facts.origins.objects[id].name else {
+            return None;
+        };
+        let Operation::Expression(index) = site.operation else {
+            return None;
+        };
+        match self.inst_sites[site.owner].get(index)?.resolution? {
+            SiteResolution::TypedArray(ty) => Some(ty),
+            _ => None,
+        }
     }
 
     fn expression_refs(&mut self, site: Site, expr: &'h Expr, ty: Ty) -> Refs {
@@ -410,6 +714,56 @@ impl<'h> Solver<'h, '_> {
             let value = self.operand(rhs);
             self.bind_value(reader, local, value);
             return value.refs;
+        }
+        match expr {
+            Expr::ArrayPush {
+                array_id, value, ..
+            }
+            | Expr::ArrayPushSpread {
+                array_id,
+                source: value,
+            } => {
+                let base = self.local_refs(site, *array_id);
+                let mut value = self.operand(value);
+                if matches!(expr, Expr::ArrayPushSpread { .. }) {
+                    value.refs = self.load(site, value.refs, Selector::Element);
+                    value.ty = self.types.listed(value.ty).unwrap_or(Ty::BOTTOM);
+                }
+                self.facts.store(self.types, base, Selector::Element, value);
+            }
+            Expr::PropertyUpdate {
+                object, property, ..
+            } => {
+                let key = Selector::Field(self.types.intern_name(property));
+                self.facts.store(
+                    self.types,
+                    self.operand(object).refs,
+                    key,
+                    Value::scalar(Ty::NUMBER),
+                );
+            }
+            Expr::IndexUpdate { object, index, .. } => {
+                let base = self.operand(object);
+                let key = self.selector(base.ty, hir_compat::MemberKey::Computed(index, 0));
+                self.facts
+                    .store(self.types, base.refs, key, Value::scalar(Ty::NUMBER));
+            }
+            Expr::Delete(target) => {
+                if let Some((object, key)) = hir_compat::member(target) {
+                    let base = self.operand(object);
+                    let key = self.selector(base.ty, key);
+                    self.facts
+                        .store(self.types, base.refs, key, Value::scalar(Ty::VOID));
+                }
+            }
+            _ => {}
+        }
+        if let Expr::Await(inner, _) = expr {
+            let from = self.operand(inner);
+            if self.types.is_promise_ty(from.ty) {
+                let reason = self.load(site, from.refs, Selector::Rejected);
+                self.raised.refs = self.facts.origins.join(self.raised.refs, reason);
+            }
         }
         if ty == Ty::BOTTOM {
             return Refs::Pending;
@@ -454,12 +808,26 @@ impl<'h> Solver<'h, '_> {
             }
             return base;
         }
+        if let Expr::Call { callee, args, .. } = expr
+            && let Some(hir_compat::RuntimeCall::CopyArraySlots(first, rest)) =
+                hir_compat::runtime_call(callee, args)
+        {
+            let dest = Refs::one(self.facts.origins.intern(Origin::Alloc(site)));
+            for item in std::iter::once(first).chain(rest) {
+                let source = self.operand(item);
+                let refs = self.load(site, source.refs, Selector::Element);
+                let ty = self.types.listed(source.ty).unwrap_or(Ty::BOTTOM);
+                self.facts
+                    .store(self.types, dest, Selector::Element, Value { ty, refs });
+            }
+            return dest;
+        }
         if let Some((object, key)) = hir_compat::member(expr) {
             let base = self.operand(object);
             let key = self.selector(base.ty, key);
             return self
                 .facts
-                .load(&mut self.subscriptions, reader, base.refs, key);
+                .load(&mut self.subscriptions, reader, site, base.refs, key);
         }
         if let Some(fields) =
             hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
@@ -472,7 +840,8 @@ impl<'h> Solver<'h, '_> {
             return refs;
         }
         match expr {
-            Expr::LocalGet(id) => self.local_refs(reader, *id),
+            Expr::LocalGet(id) => self.local_refs(site, *id),
+            Expr::This => self.receiver_refs(site),
             Expr::Conditional {
                 then_expr: a,
                 else_expr: b,
@@ -519,6 +888,7 @@ impl<'h> Solver<'h, '_> {
                             let refs = self.facts.load(
                                 &mut self.subscriptions,
                                 reader,
+                                site,
                                 from.refs,
                                 Selector::Element,
                             );
@@ -540,7 +910,7 @@ impl<'h> Solver<'h, '_> {
                     } else if part.defines_key() {
                         self.facts.store(self.types, base, Selector::Any, value);
                     } else {
-                        self.copy_fields(reader, base, value, &[]);
+                        self.copy_fields(site, base, value, &[]);
                     }
                 }
                 base
@@ -551,7 +921,7 @@ impl<'h> Solver<'h, '_> {
                 ..
             } => {
                 let base = Refs::one(self.facts.origins.intern(Origin::Alloc(site)));
-                self.copy_fields(reader, base, self.operand(object), exclude_keys);
+                self.copy_fields(site, base, self.operand(object), exclude_keys);
                 base
             }
             Expr::Await(inner, _) => {
@@ -560,6 +930,7 @@ impl<'h> Solver<'h, '_> {
                     self.facts.load(
                         &mut self.subscriptions,
                         reader,
+                        site,
                         promise.refs,
                         Selector::Fulfilled,
                     )
@@ -567,7 +938,8 @@ impl<'h> Solver<'h, '_> {
                     promise.refs
                 }
             }
-            Expr::New { .. } | Expr::Closure { .. } | Expr::MapNew => {
+            Expr::Closure { .. } => self.closure_refs(site),
+            Expr::New { .. } | Expr::MapNew => {
                 Refs::one(self.facts.origins.intern(Origin::Alloc(site)))
             }
             _ => Refs::UNKNOWN,
@@ -671,6 +1043,173 @@ console.log(first, second, old, current)
                     s.facts.origins.members(&open),
                     s.facts.origins.members(&both)
                 );
+            },
+        );
+    }
+
+    #[test]
+    fn discarded_calls_rebase_writes_and_returns_together() {
+        inspect(
+            r#"
+function put(rows: Array<[number[], string]>, a: number[]) { rows.push([a,"x"]); }
+function first(x: number[], y: number[], flag: boolean) {
+  (flag ? x : y).push(5);
+  return x;
+}
+function twins(n: number, out: number[][]) {
+  const z = [n];
+  out.push(z);
+  return {x:z, y:z, w:[n]};
+}
+const a = [1], b = [2];
+const left: Array<[number[], string]> = [], right: Array<[number[], string]> = [];
+put(left, a); put(right,b);
+const l = left[0][0], r = right[0][0];
+const x = first(a, b, true), same = first(a, a, false);
+const out: number[][] = [], more: number[][] = [];
+const one = twins(1, out), two = twins(2, more);
+const ox = one.x, oy = one.y, ow = one.w, tx = two.x, ty = two.y;
+const saved = out[0], savedAgain = more[0];
+console.log(x, same, l, r, ox, oy, ow, tx, ty, saved, savedAgain);
+"#,
+            |s, owner| {
+                let refs = |name| binding(s, owner, name).refs;
+                for name in ["a", "b", "ox", "ow", "tx"] {
+                    assert!(
+                        matches!(refs(name), Refs::Known(Members::One(_))),
+                        "{name}: {:?}",
+                        refs(name)
+                    );
+                }
+                assert_ne!(refs("a"), refs("b"));
+                for name in ["l", "x", "same"] {
+                    assert_eq!(refs(name), refs("a"), "{name}");
+                }
+                assert_eq!(refs("r"), refs("b"));
+                assert_eq!(refs("ox"), refs("oy"));
+                assert_ne!(refs("ox"), refs("ow"));
+                assert_ne!(refs("ox"), refs("tx"));
+                assert_eq!(refs("tx"), refs("ty"));
+                assert_eq!(refs("saved"), refs("ox"));
+                assert_eq!(refs("savedAgain"), refs("tx"));
+            },
+        );
+    }
+
+    #[test]
+    fn lexical_bindings_and_recursion_keep_their_callers() {
+        inspect(
+            r#"
+const a = [1], b = [2];
+let shared = a;
+function publish(v: number[]) { shared = v; }
+function makePair(v: number[]) {
+  let saved = v;
+  const read = () => saved;
+  const write = (value: number[]) => { saved = value };
+  return {read, write};
+}
+function pass(x: number[], n: number): number[] {
+  return n > 0 ? pass(x, n-1) : x;
+}
+function make(n: number): {list:number[]} {
+  return n > 0 ? make(n - 1) : {list:[n]};
+}
+const pair = makePair(a), other = makePair(b);
+const x = pass(a, 2), y = pass(b, 1);
+const l = make(3).list, r = make(2).list;
+pair.write(b); publish(b);
+const left = pair.read(), right = other.read(), global = shared;
+console.log(x, y, l, r, left, right, global);
+"#,
+            |s, owner| {
+                let refs = |name| binding(s, owner, name).refs;
+                let (a, b) = (refs("a"), refs("b"));
+                assert_eq!(refs("x"), a);
+                assert_eq!(refs("y"), b);
+                let graph = &s.facts.origins;
+                let (l, r) = (refs("l"), refs("r"));
+                assert_eq!(graph.members(&l).len(), 2);
+                assert_eq!(graph.members(&r).len(), 2);
+                assert!(
+                    graph
+                        .members(&l)
+                        .iter()
+                        .all(|id| !graph.members(&r).contains(id))
+                );
+                assert_eq!(refs("right"), b);
+                let (global, left) = (refs("global"), refs("left"));
+                let both = s.facts.origins.join(a, b);
+                assert_eq!(left, both);
+                assert_eq!(global, both);
+            },
+        );
+    }
+
+    #[test]
+    fn cyclic_projected_reads_reach_past_the_context_bound() {
+        inspect(
+            r#"
+interface Link { list: number[], next?: Link }
+function walk(p: Link, n: number): number[] {
+  if (n > 0 && p.next) return walk(p.next, n-1);
+  return p.list;
+}
+const a = [1], b = [2], c = [3], d = [4];
+const x: Link = {list:a}, y: Link = {list:b}, z: Link = {list:c}, w: Link = {list:d};
+x.next = y; y.next = z; z.next = w; w.next = x;
+const selected = walk(x, 3);
+console.log(selected);
+"#,
+            |s, owner| {
+                let mut expected = Refs::EMPTY;
+                for name in ["a", "b", "c", "d"] {
+                    expected = s.facts.origins.join(expected, binding(s, owner, name).refs);
+                }
+                assert_eq!(s.facts.origins.members(&expected).len(), 4);
+                assert_eq!(binding(s, owner, "selected").refs, expected);
+            },
+        );
+    }
+
+    #[test]
+    fn completion_channels_and_argument_packing_preserve_nested_refs() {
+        inspect(
+            r#"
+const a = [1], b = [2];
+function first(...items: number[][]) { return items[0] }
+function defaulted(list: number[] = a) { return list }
+function put(out: number[][], item: number[]) { out[0] = item; throw item }
+const rest = first(...[a]), fallback = defaulted();
+const out: number[][] = [];
+try { put(out, b) } catch (e) { console.log(e) }
+const saved = out[0], copy = out.slice(), item = copy[0];
+async function wrap(list: number[]) { return list }
+const promised = wrap(a);
+const settled = Promise.resolve(b).then(x => x);
+const created = new Promise<number[]>(resolve => resolve(a));
+console.log(rest, fallback, saved, item, promised, settled, created);
+"#,
+            |s, owner| {
+                let refs = |name| binding(s, owner, name).refs;
+                let (a, b) = (refs("a"), refs("b"));
+                assert_eq!(refs("rest"), a);
+                assert_eq!(refs("fallback"), a);
+                assert_eq!(refs("saved"), b);
+                assert_ne!(refs("copy"), refs("out"));
+                assert_eq!(refs("item"), b);
+                for (name, expected) in [("promised", a), ("settled", b), ("created", a)] {
+                    let Refs::Known(Members::One(id)) = refs(name) else {
+                        panic!("{name} {:?}", refs(name))
+                    };
+                    let loc = s.facts.origins.objects[id]
+                        .slots
+                        .iter()
+                        .find(|(k, _)| *k == Selector::Fulfilled)
+                        .unwrap_or_else(|| panic!("{name}"))
+                        .1;
+                    assert_eq!(s.facts.values[loc].refs, expected, "{name}");
+                }
             },
         );
     }

@@ -259,7 +259,7 @@ pub(crate) fn solve<'h, 'r: 'h>(
         solver.run_worklist()?;
     }
     solver.verify_fixed_point()?;
-    solver.verify_contracts()?;
+    solver.verify_contracts(init_inst)?;
     let exports = solver.boundary_adapters(exports);
     Ok((solver.finish(init_inst), exports))
 }
@@ -321,7 +321,7 @@ struct Solver<'h, 'a> {
     operands: HashMap<super::types::ExprIdx, Value>,
     /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
     places_dynamic: bool,
-    raised: Ty,
+    raised: Value,
 }
 
 pub(crate) fn attach_inst_chain(
@@ -436,7 +436,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             active_site: None,
             operands: HashMap::new(),
             places_dynamic: false,
-            raised: Ty::BOTTOM,
+            raised: Value::pending(Ty::BOTTOM),
         }
     }
 
@@ -855,7 +855,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         id
     }
 
-    fn verify_contracts(&mut self) -> Result<()> {
+    fn verify_contracts(&mut self, init: InstanceId) -> Result<()> {
         for contract in &self.result_contracts {
             let inst = &self.instances[contract.inst];
             let actual = self
@@ -863,6 +863,23 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .get(&contract.inst)
                 .copied()
                 .unwrap_or(self.facts[inst.return_loc]);
+            let logical = if inst.declared_result.is_none()
+                && matches!(
+                    self.types.kind(actual),
+                    TyKind::Cell {
+                        kind: CellKind::Array,
+                        ..
+                    }
+                ) {
+                self.facts.written_elements(
+                    self.types,
+                    init,
+                    self.facts.values[inst.return_loc].refs,
+                )
+            } else {
+                None
+            };
+            let actual = logical.map_or(actual, |element| self.types.array(element));
             if !self
                 .types
                 .accepts_result(self.ctx, self.decls, contract.expected, actual, |loc| {
