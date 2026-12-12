@@ -41,16 +41,27 @@ export function recursive(n: number) { return sum(n, x => countdown(x)); }
 fn fresh_array_elements_use_the_declared_tuple_or_record() -> anyhow::Result<()> {
     assert_numbers(
         r#"
-interface Change { label: string; previous: string | null }
+interface Change { kind: 'created' | 'updated'; previous: string | null }
+function encode(query: Array<[string, string]>) {
+    return query.map(([key, value]) => key + '=' + value).join('&');
+}
 interface Write { label: string; exists: boolean }
 export function run() {
     const query: Array<[string, string]> = [];
     query.push(['since', '0001-01-01']);
     const changes: Change[] = [];
-    changes.push({ label: 'a', previous: null });
+    changes.push({ kind: 'created', previous: null });
+    const saved = new Map<string, Write>();
+    saved.set('a', { label: 'old', exists: true });
+    const history: { label: string; previous: boolean | null }[] = [];
+    for (const label of ['a', 'b']) {
+        const previous = saved.get(label)?.exists ?? null;
+        history.push({ label, previous });
+    }
+    if (history[0].previous !== true || history[1].previous !== null) return 5;
     const writes: Write[] = ['a', 'b'].map(label => ({ label, exists: label === 'a' }));
-    if (query.map(([key, value]) => key + '=' + value).join('&') !== 'since=0001-01-01') return 1;
-    if (changes.map(change => change.label + ':' + (change.previous ?? '-')).join(',') !== 'a:-') return 2;
+    if (encode([['limit', '5'], ...query]) !== 'limit=5&since=0001-01-01') return 1;
+    if (changes.map(change => change.kind + ':' + (change.previous ?? '-')).join(',') !== 'created:-') return 2;
     return writes.map(write => write.label).join(',') === 'a,b' ? 3 : 4;
 }
 "#,

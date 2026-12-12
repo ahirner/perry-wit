@@ -11,6 +11,9 @@ impl ResultContext<'_, '_> {
     /// Expand one alias or interface at a time so an alias to a class keeps its identity.
     fn structure(&self, types: &mut TypeTable, ty: Ty) -> Option<Ty> {
         let (name, args) = types.kind(ty).nominal()?;
+        if args.is_none() && self.decls.foreign_type(self.ctx, name).is_some() {
+            return shapes::generics::Resolver::new(self.ctx, self.decls, types).structure(ty);
+        }
         let declaration = self.decls.declaration(name)?;
         if matches!(declaration, shapes::generics::Declaration::Class(_)) {
             return None;

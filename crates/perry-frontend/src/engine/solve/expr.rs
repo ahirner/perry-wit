@@ -6,7 +6,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn contextual_literal(
         &mut self,
         inst: InstanceId,
-        expr: &Expr,
+        expr: &'h Expr,
         inferred: Ty,
         target: Ty,
     ) -> Ty {
@@ -18,15 +18,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 && hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
                     .is_some() =>
             {
-                let shape = shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-                    .structure(target)
-                    .unwrap_or(target);
-                self.types.closed_record(shape).is_some()
-                    && self
-                        .types
-                        .accepts_result(self.ctx, self.decls, target, inferred, |loc| {
-                            Some(self.facts.resolve(loc).1)
-                        })
+                let fresh = self.fresh_result_type(expr, inferred);
+                self.types
+                    .accepts_result(self.ctx, self.decls, target, fresh, |loc| {
+                        Some(self.facts.resolve(loc).1)
+                    })
             }
             _ => false,
         };

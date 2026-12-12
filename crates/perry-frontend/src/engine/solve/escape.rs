@@ -577,11 +577,11 @@ impl<'h, 'a> Solver<'h, 'a> {
         });
         if let (Some(source), Some(destination)) =
             (self.types.closed_record(src_ty), destination_record)
-            && source != destination
             && let Some(fields) =
                 hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
         {
-            // A literal written into another shape writes each operand into its field.
+            // Refresh field conversions even when the shapes now agree. An earlier pass
+            // may have seen only the nullish branch of a field initializer.
             for (i, (name, value)) in fields.enumerate() {
                 if let Some(from) = self
                     .types

@@ -466,7 +466,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                     .map_or(seed, |loc| self.facts[loc]);
                 declared.is_some_and(|annotation| {
                     matches!(self.types.kind(annotation),
-                        TyKind::Array(expected) if actual != expected && self.types.accepts(actual, expected)
+                        TyKind::Array(expected) if actual != expected
+                            && self.facts.can_share_elements(self.types, actual, expected)
+                            && self.types.accepts(actual, expected)
                     )
                 })
             }

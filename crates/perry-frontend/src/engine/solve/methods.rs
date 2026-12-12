@@ -361,7 +361,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             if self.native_error(stripped) {
                 return self.eval_dynamic_method(s, call, object, stripped, name);
             }
-            // Variadic methods bind fresh literals and spreads in the receiver's element context.
+            // Context comes from the logical element. Feeding writes back as the context
+            // of their own literals would introduce new storage origins on every pass.
             let rest_element = if self
                 .index
                 .view(template)
@@ -369,8 +370,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 .iter()
                 .any(|param| param.is_rest)
             {
-                let array = self.resolve_cell_read(s.inst, stripped);
-                self.types.listed(array)
+                self.types.listed(stripped)
             } else {
                 None
             };
