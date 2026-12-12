@@ -231,7 +231,7 @@ impl TypeTable {
     }
 
     pub(crate) fn has_tracked_array(&self, ty: Ty) -> bool {
-        self.meta[ty].origin.is_some() && self.view_properties(ty).is_none()
+        self.array_location(ty).is_some() && self.view_properties(ty).is_none()
             || self.any_child(ty, &mut |child| self.has_tracked_array(child))
     }
 

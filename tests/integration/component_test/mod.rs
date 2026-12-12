@@ -108,6 +108,29 @@ fn witness_instances_preserve_function_identity_and_internal_results() -> Result
 }
 
 #[test]
+fn structural_arguments_preserve_mutable_tuple_rows() -> Result<()> {
+    for argument in ["", "<Array<[number | null, string]>>"] {
+        let mut guest = Instance::compile(
+            "package test:rows; world boundary { export run: func(present: bool) -> option<f64>; }",
+            &format!(
+                r#"
+                function items<T>(x: {{ label: string, items: T }}): T {{ return x.items }}
+                export function run(present: boolean) {{
+                    const rows: Array<[number | null, string]> = []
+                    const alias = items{argument}({{ items: rows, label: "input" }})
+                    alias.push([present ? 7 : null, "row"])
+                    return rows[0][0]
+                }}
+            "#
+            ),
+        )?;
+        guest.check("run", (true,), &Some(7.0f64))?;
+        guest.check("run", (false,), &None::<f64>)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn witness_context_types_empty_list_returns() -> Result<()> {
     for (compiler, tier) in [
         (Standard, "task"),

@@ -516,13 +516,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Some(declared)
             }
             TyKind::Array(Ty::DYNAMIC) if element.is_some() || value == declared => Some(declared),
-            TyKind::Array(_)
-                if element.is_some()
-                    && self.types.tracked_array(value).is_none()
-                    && !self.arrays.contains(self.types, value) =>
-            {
-                Some(self.resolve_cell_read(caller?, value))
-            }
             _ => None,
         }
     }
@@ -660,22 +653,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             && explicit_type_args.is_empty()
             && !view.params.is_empty()
         {
-            canonical_buf = self
-                .declared_arguments(template)?
-                .into_iter()
-                .enumerate()
-                .map(|(i, decl)| {
-                    if let Some(&actual) = args.get(i)
-                        && let Some(loc) = self.types.tracked_array(actual)
-                        && let TyKind::Array(expected) = self.types.kind(decl)
-                        && self.facts[loc] == expected
-                    {
-                        actual
-                    } else {
-                        decl
-                    }
-                })
-                .collect();
+            let mut declared = self.declared_arguments(template)?;
+            for (slot, &actual) in declared.iter_mut().zip(args) {
+                *slot = self.declared_storage(*slot, actual, None);
+            }
+            canonical_buf = declared;
             canonical_buf.as_slice()
         } else {
             args
@@ -918,7 +900,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         if s == Ty::NEVER { Ty::BOTTOM } else { s }
                     }
                 } else if self.types.fixes_layout(declared) {
-                    self.preserve_returned_array_cells(declared, incoming)
+                    self.declared_storage(declared, incoming, None)
                 } else {
                     incoming
                 }
@@ -963,7 +945,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             let initial = explicit_return.filter(|&ty| {
                 view.body.is_empty()
-                    || ((view.is_async || witness.is_some() || invocation.boxed())
+                    || ((witness.is_some() || invocation.boxed())
                         && !self.types.annotates_function(ty))
             });
             let initial = initial.unwrap_or(Ty::BOTTOM);

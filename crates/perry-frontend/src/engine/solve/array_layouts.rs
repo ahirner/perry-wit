@@ -1,6 +1,6 @@
 //! Callable array identity belongs to runtime storage. Specializations share its element layout.
 use super::*;
-use crate::engine::types::TypeContext;
+use crate::engine::types::{ChildPairs, TypeContext};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct ArgumentKey(pub(super) Ty);
@@ -38,6 +38,20 @@ impl ArrayLayouts {
 
     fn bindings(&self, ty: Ty) -> &[LocId] {
         self.arguments.get(&ty).map_or(&[], |locs| locs)
+    }
+}
+
+impl TypeTable {
+    pub(super) fn storage_pairs(&self, left: TyKind, right: TyKind) -> Option<ChildPairs> {
+        match (left, right) {
+            (TyKind::Tuple(a), TyKind::Tuple(b))
+                if self.ty_slice(a).len() != self.ty_slice(b).len() =>
+            {
+                None
+            }
+            (TyKind::Signature { .. }, _) => None,
+            _ => ChildPairs::new(left, right),
+        }
     }
 }
 
@@ -89,54 +103,127 @@ impl Solver<'_, '_> {
         self.facts.share_joined_arrays(self.types, joined)
     }
 
-    /// Preserve tracked array storage returned from a function body inside a declared array or
-    /// tuple return type when the declared type does not narrow away absences or change integer
-    /// representation.
-    pub(super) fn preserve_returned_array_cells(&mut self, declared: Ty, returned: Ty) -> Ty {
-        match (self.types.kind(declared), self.types.kind(returned)) {
-            (TyKind::Array(d_elem), TyKind::Array(_))
-                if let Some(loc) = self.types.tracked_array(returned)
-                    && self
-                        .types
-                        .integer_domain(self.ctx, self.decls, d_elem)
-                        .is_none() =>
-            {
-                let (root, elem) = self.facts.resolve(loc);
-                let declared_storage = self.facts.declared_arrays.contains(root.index());
-                if !self.types.has_func(elem)
-                    && (elem != Ty::DYNAMIC || d_elem == Ty::DYNAMIC)
-                    && self.facts.can_share_elements(self.types, d_elem, elem)
-                    && (declared_storage
-                        || !(self.types.may_be_undefined(elem)
-                            && !self.types.may_be_undefined(d_elem)))
-                {
-                    self.types.tracked_array_ty(elem, root)
-                } else {
-                    declared
+    /// Map an annotation onto an existing value. A local may also constrain its
+    /// initializer, but only once per origin across solver iterations.
+    pub(super) fn declared_storage(
+        &mut self,
+        declared: Ty,
+        value: Ty,
+        local: Option<(InstanceId, Option<Ty>)>,
+    ) -> Ty {
+        let kind = self.types.kind(declared);
+        if let Some((name, _)) = kind.nominal()
+            && matches!(
+                self.decls.declaration(name),
+                Some(
+                    shapes::generics::Declaration::Alias(_)
+                        | shapes::generics::Declaration::Interface(_)
+                )
+            )
+            && self.types.has_tracked_array(value)
+            && let Some(shape) = shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                .structure(declared)
+            && shape != declared
+            && matches!(
+                self.types.kind(shape),
+                TyKind::Object { .. } | TyKind::Array(_) | TyKind::Tuple(_) | TyKind::Promise(..)
+            )
+        {
+            let storage = self.declared_storage(shape, value, local);
+            return if storage == shape { declared } else { storage };
+        }
+        let actual = self.types.kind(value);
+        if let TyKind::Array(element) = kind {
+            return self.declared_array(declared, element, value, local);
+        }
+        let Some(mut pairs) = self.types.storage_pairs(kind, actual) else {
+            return declared;
+        };
+        let mut previous = local
+            .and_then(|(_, current)| self.types.storage_pairs(kind, self.types.kind(current?)));
+        let Ok(mapped) = self.try_map_children(declared, |solver, child| {
+            let prior = previous.as_mut().and_then(|p| p.next(solver.types)?.1);
+            let storage = match pairs.next(solver.types) {
+                Some((_, Some(source))) => {
+                    solver.declared_storage(child, source, local.map(|(inst, _)| (inst, prior)))
                 }
+                _ => child,
+            };
+            Ok::<_, std::convert::Infallible>(storage)
+        });
+        match self.types.tuple_origin(value) {
+            Some(loc) => self.types.array_at(mapped, loc),
+            None => mapped,
+        }
+    }
+
+    fn declared_array(
+        &mut self,
+        declared: Ty,
+        element: Ty,
+        value: Ty,
+        local: Option<(InstanceId, Option<Ty>)>,
+    ) -> Ty {
+        let Some(loc) = self.types.array_storage_loc(value) else {
+            return declared;
+        };
+        if self
+            .types
+            .integer_domain(self.ctx, self.decls, element)
+            .is_some()
+        {
+            return declared;
+        }
+        if let Some((inst, current)) = local {
+            if element == Ty::DYNAMIC {
+                return declared;
             }
-            (TyKind::Array(d_elem), TyKind::Cell { kind, .. })
-                if kind.is_array()
-                    && self
-                        .types
-                        .integer_domain(self.ctx, self.decls, d_elem)
-                        .is_none() =>
-            {
-                returned
+            let resolved_init = self.resolve_cell_read(inst, value);
+            if self.types.contains_func(resolved_init) {
+                return declared;
             }
-            (TyKind::Tuple(d_span), TyKind::Tuple(r_span))
-                if self.types.ty_slice(d_span).len() == self.types.ty_slice(r_span).len() =>
+            let root = self.facts.root(loc);
+            let existing = self.read_loc(loc, inst);
+            let already_tracked = current
+                .and_then(|ty| self.types.array_storage_loc(ty))
+                .is_some_and(|prev| self.facts.root(prev) == root);
+            let (decl_present, _) = self.types.strip_nullish(element);
+            let (ex_present, ex_abs) = self.types.strip_nullish(existing);
+            if self.types.kind(decl_present).nominal().is_some()
+                && (existing == Ty::BOTTOM || self.types.closed_record(ex_present).is_some())
             {
-                let len = self.types.ty_slice(d_span).len();
-                let mut items = Vec::with_capacity(len);
-                for i in 0..len {
-                    let d = self.types.ty_slice(d_span)[i];
-                    let r = self.types.ty_slice(r_span)[i];
-                    items.push(self.preserve_returned_array_cells(d, r));
+                let target = ex_abs.map_or(element, |abs| self.types.with_absences(element, abs));
+                self.facts.set(root, target);
+                self.facts.declared_arrays.insert(root.index());
+                self.types.tracked_array_ty(target, root)
+            } else if already_tracked
+                || (existing != Ty::DYNAMIC
+                    && self.facts.can_share_elements(self.types, element, existing))
+            {
+                if !already_tracked {
+                    self.facts.write(self.types, root, element);
+                    self.facts.declared_arrays.insert(root.index());
                 }
-                self.types.tuple(&items)
+                self.types.tracked_array_ty(element, loc)
+            } else {
+                declared
             }
-            _ => declared,
+        } else if matches!(self.types.kind(value), TyKind::Cell { .. }) {
+            value
+        } else {
+            let (root, elem) = self.facts.resolve(loc);
+            let declared_storage = self.facts.declared_arrays.contains(root.index());
+            if !self.types.has_func(elem)
+                && (elem != Ty::DYNAMIC || element == Ty::DYNAMIC)
+                && self.facts.can_share_elements(self.types, element, elem)
+                && (declared_storage
+                    || !(self.types.may_be_undefined(elem)
+                        && !self.types.may_be_undefined(element)))
+            {
+                self.types.tracked_array_ty(elem, root)
+            } else {
+                declared
+            }
         }
     }
 

@@ -140,6 +140,22 @@ console.log(JSON.stringify(rec, recReplacer), rec.extra.length);
             "[null,\"x\"] ,2 1 3\n[{\"n\":1},\"extra\"] 2\n{\"extra\":[1]} 1\n",
         ),
         (
+            "declared_results_preserve_nested_array_storage",
+            r#"
+type Rows<T> = { label: string, rows: T };
+function reorder(x: Rows<number[]>): { rows: number[], label: string } { return x }
+async function later(xs: number[]): Promise<number[]> { return xs }
+const a = new Array<number>(1,2), b = new Array<number>(3,4)
+const x: {label: string, rows: number[]} = reorder({ rows: a, label: "a" })
+const y: (number | undefined)[] = x.rows
+const z: (number | undefined)[] = await later(b)
+y[0] = undefined
+z[1] = undefined
+console.log(a[0], a[1], b[0], b[1])
+"#,
+            "undefined 2 3 undefined\n",
+        ),
+        (
             "a_diverging_argument_preserves_the_evaluated_prefix",
             r#"
 function mark(s: string) { console.log(s); return 0; }

@@ -430,7 +430,38 @@ impl<'h, 'a> Solver<'h, 'a> {
             TyKind::Array(element) => Some(element),
             _ => None,
         };
-        match self.types.kind(source) {
+        let source_kind = self.types.kind(source);
+        let target_kind = self.types.kind(destination);
+        let (target, erase) = match source_kind {
+            TyKind::Object { props, index: None } if destination == Ty::DYNAMIC => {
+                let mut i = 0;
+                while let Some(field) = self.types.object_slice(props).get(i) {
+                    self.constrain_array_element(field.ty, Ty::DYNAMIC);
+                    i += 1;
+                }
+                return None;
+            }
+            TyKind::Object { index: None, .. } if source != destination => {
+                let props = shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                    .record(destination, 0)?;
+                (
+                    TyKind::Object { props, index: None },
+                    erase_signatures || target_kind.nominal().is_some(),
+                )
+            }
+            _ => (target_kind, erase_signatures),
+        };
+        if matches!(source_kind, TyKind::Tuple(_) | TyKind::Object { .. })
+            && let Some(mut pairs) = self.types.storage_pairs(source_kind, target)
+        {
+            if source_kind != target {
+                while let Some((from, to)) = pairs.next_match(self.types) {
+                    self.constrain_elements(from, to, erase);
+                }
+            }
+            return None;
+        }
+        match source_kind {
             TyKind::Array(from) => {
                 let target = target_element?;
                 self.constrain_elements(from, target, true);
@@ -455,17 +486,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return None;
             }
             TyKind::Tuple(items) => {
-                if let TyKind::Tuple(dest_items) = self.types.kind(destination)
-                    && self.types.ty_slice(items).len() == self.types.ty_slice(dest_items).len()
-                {
-                    let len = self.types.ty_slice(items).len();
-                    for i in 0..len {
-                        let from = self.types.ty_slice(items)[i];
-                        let to = self.types.ty_slice(dest_items)[i];
-                        self.constrain_elements(from, to, erase_signatures);
-                    }
-                    return None;
-                }
                 let target = target_element?;
                 let mut i = 0;
                 while let Some(&from) = self.types.ty_slice(items).get(i) {
@@ -483,39 +503,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 return None;
             }
             _ => {}
-        }
-        if source != destination
-            && let Some(fields) = self.types.closed_record(source)
-        {
-            if destination == Ty::DYNAMIC {
-                let mut i = 0;
-                while let Some(field) = self.types.object_slice(fields).get(i) {
-                    let ty = field.ty;
-                    self.constrain_array_element(ty, Ty::DYNAMIC);
-                    i += 1;
-                }
-                return None;
-            }
-            let target = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-                .record(destination, 0)?;
-            if fields != target {
-                let mut i = 0;
-                while let Some(field) = self.types.object_slice(fields).get(i) {
-                    if let Some(to) = self
-                        .types
-                        .matching_field(target, i, |name| name == field.name)
-                    {
-                        let (from_ty, to_ty) = (field.ty, to.ty);
-                        self.constrain_elements(
-                            from_ty,
-                            to_ty,
-                            erase_signatures || self.types.kind(destination).nominal().is_some(),
-                        );
-                    }
-                    i += 1;
-                }
-            }
-            return None;
         }
         let TyKind::Cell { loc, kind } = self.types.kind(source) else {
             return None;
