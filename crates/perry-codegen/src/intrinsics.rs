@@ -144,12 +144,16 @@ impl FunctionLowering<'_, '_> {
             self.define_value(ctx, op, value);
             return Ok(());
         }
-        if intrinsic == Intrinsic::BytesFromArray {
+        if matches!(intrinsic, Intrinsic::BytesFromArray | Intrinsic::MathHypot) {
             let input = op.deref(ctx).get_operand(0);
             let element = Self::element_type(ctx, input)?;
             if !element.deref(ctx).is::<FP64Type>() {
                 let array = self.mapped(ctx, input)?;
-                let value = self.bytes_from_array(ctx, array, element)?;
+                let value = if intrinsic == Intrinsic::MathHypot {
+                    self.runtime(ctx, Runtime::StdMathHypotNumeric, vec![array])
+                } else {
+                    self.bytes_from_array(ctx, array, element)?
+                };
                 self.define(ctx, op, value);
                 return Ok(());
             }
