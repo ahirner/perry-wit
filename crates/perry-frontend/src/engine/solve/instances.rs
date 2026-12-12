@@ -854,7 +854,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             let declared = self.index.substitute(self.types, declared, &type_bindings);
             let bound_ty = if Some(param.id) == view.argc {
                 argc
-            } else if matches!(view.kind, TemplateKind::ClassConstructor(_)) {
+            } else if matches!(view.kind, TemplateKind::ClassConstructor(_))
+                && param.arguments_object.is_none()
+            {
                 // The receiver supplies type arguments. Each construction writes its values
                 // into the same parameter slots and the same rest element cell.
                 if self.types.fixes_layout(declared)
@@ -864,6 +866,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } else if param.is_rest {
                     self.types
                         .cell(self.facts.alloc(Ty::NEVER), CellKind::Array)
+                } else if view.class_capture(param.id).is_some() {
+                    // The class environment supplies captures, including those after a rest.
+                    Ty::DYNAMIC
                 } else {
                     Ty::BOTTOM
                 }
