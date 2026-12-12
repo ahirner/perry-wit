@@ -29,6 +29,9 @@ struct TyMeta {
 enum TypeKey {
     Kind(TyKind),
     Layout(TyKind, LocId),
+    // The element of a growable cell is inferred from writes. A typed
+    // input with the same current element checks writes against its seed.
+    InferredArray(Ty),
     IteratorView(shapes::TypeName, Ty),
 }
 
@@ -190,6 +193,7 @@ impl TypeTable {
         let ty = self.push_kind(match key {
             TypeKey::Kind(kind) | TypeKey::Layout(kind, _) => kind,
             TypeKey::IteratorView(name, _) => TyKind::Named(name),
+            TypeKey::InferredArray(element) => TyKind::Array(element),
         });
         if let TypeKey::Layout(_, loc) = key {
             self.meta[ty].layout = Some(loc);
@@ -311,6 +315,10 @@ impl TypeTable {
     pub(crate) fn array(&mut self, element: Ty) -> Ty {
         self.intern_kind(TyKind::Array(element))
     }
+    pub(super) fn inferred_array_key(&mut self, element: Ty) -> Ty {
+        self.intern(TypeKey::InferredArray(element))
+    }
+
     pub(super) fn iterator_view_key(&mut self, name: shapes::TypeName, properties: Ty) -> Ty {
         self.intern(TypeKey::IteratorView(name, properties))
     }

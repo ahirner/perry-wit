@@ -126,10 +126,13 @@ impl<'h> Solver<'h, '_> {
             .copied()
             .fold(Ty::BOTTOM, |acc, t| self.join_values(acc, t));
         let joined = self.escaping_type(s.inst, joined);
-        if element != Some(Ty::OPEN)
-            && !self.types.has_func(joined)
-            && self.types.contains_func(joined)
-        {
+        if element == Some(Ty::OPEN) {
+            let array = self.alloc_expr_cell(s.inst, expr, CellKind::Array)?;
+            self.infer_element_write(array, None, &[joined]);
+            self.coerce_array_write(s.inst, array, elements, &elem_tys);
+            return Ok(array);
+        }
+        if !self.types.has_func(joined) && self.types.contains_func(joined) {
             let array = self.types.array(joined);
             let (present, absence) = self.types.strip_nullish(joined);
             if absence.is_some() && present != Ty::VOID {

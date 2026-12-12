@@ -140,6 +140,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn evaluate_body(&mut self, inst_id: InstanceId) -> Result<()> {
         self.subscriptions.forget(inst_id);
         self.operands.clear();
+        self.facts.origins.open_reads.clear();
         let inst = &self.instances[inst_id];
         let is_witness = inst.is_witness;
         let activation = inst.activation;

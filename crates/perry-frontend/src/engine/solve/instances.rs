@@ -891,7 +891,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(&incoming) = args.get(p_idx).filter(|_| !param.is_rest) {
                 self.constrain_array_element(incoming, declared);
             }
-            let bound_ty = if invocation.boxed() {
+            let bound_ty = if invocation.boxed() || param.is_rest {
                 self.declaration_layout(bound_ty)
             } else {
                 bound_ty

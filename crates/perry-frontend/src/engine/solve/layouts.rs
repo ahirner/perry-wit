@@ -304,11 +304,18 @@ impl Solver<'_, '_> {
             let element = self.input_shape(seed, reader, mode, stack);
             stack.pop();
             return match mode {
-                Input::Key => self.types.array(if element == Ty::BOTTOM {
-                    Ty::OPEN
-                } else {
-                    element
-                }),
+                Input::Key => {
+                    let element = if element == Ty::BOTTOM {
+                        Ty::OPEN
+                    } else {
+                        element
+                    };
+                    if matches!(self.types.kind(ty), TyKind::Cell { .. }) {
+                        self.types.inferred_array_key(element)
+                    } else {
+                        self.types.array(element)
+                    }
+                }
                 Input::Formal => {
                     let slot = self.facts.alloc(element);
                     self.types.array_at_state(ty, element, slot)

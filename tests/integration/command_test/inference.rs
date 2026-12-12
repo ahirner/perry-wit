@@ -9,10 +9,8 @@ async fn writes_through_stored_tuple_members_reach_the_original_array() -> Resul
         (r#"rows.push([a, "x"])"#, "a"),
         (r#"rows[0] = [a, "x"]"#, "rows[0][0]"),
         (
-            r#"function put(r: Array<[number[], string]>, x: number[]): void {
-            r.push([x, "x"])
-        }
-        put(rows, a)"#,
+            r#"function put(r: Array<[number[], string]>, x: number[]): void { r.push([x, "x"]) }
+put(rows, a)"#,
             "rows[0][0]",
         ),
     ] {
@@ -36,6 +34,54 @@ console.log(a[0], b[0], a[1])
             "{store} → {load}"
         );
     }
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn projected_writes_preserve_identity_across_calls_and_recursive_layouts() -> Result<()> {
+    let run = execute(
+        r#"
+function twins(n: number) {
+    const z = [n]
+    return {x:z, y:z, w:[n]}
+}
+const first = twins(1), second = twins(2)
+const saved: (number | undefined)[] = first.x
+first.x = second.x
+saved[0] = undefined
+console.log(first.y[0], first.w[0], first.x[0], second.y[0])
+
+interface Link { list: number[], next?: Link }
+function walk(p: Link, n: number): number[] {
+    if (n > 0 && p.next) return walk(p.next, n - 1)
+    return p.list
+}
+const a = [1], b = [2]
+const x: Link = {list:a}, y: Link = {list:b}
+x.next = y
+y.next = x
+const selected: (number | undefined)[] = walk(x, 3)
+selected[0] = undefined
+console.log(a[0], b[0], selected[0])
+
+class Base {
+    list: number[] = []
+    set value(v: number[]) { this.list = v }
+}
+class Child extends Base {}
+const box = new Child(), original = [3]
+box.value = original
+const alias: (number | undefined)[] = box.list
+alias[0] = undefined
+console.log(original === alias, original[0], alias[0])
+"#,
+    )
+    .await?;
+    assert!(run.ok, "{}", run.stderr);
+    assert_eq!(
+        run.stdout,
+        "undefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\n"
+    );
     Ok(())
 }
 

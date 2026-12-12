@@ -73,17 +73,19 @@ impl Solver<'_, '_> {
         if let Refs::Known(Members::One(id)) = refs {
             return self.import_origin(app, id);
         }
-        let mut result = match refs {
-            Refs::Known(Members::Empty) | Refs::Pending => return refs,
-            Refs::Open(_) => Refs::UNKNOWN,
-            _ => Refs::Pending,
-        };
-        for i in 0..self.facts.origins.members(&refs).len() {
-            let id = self.facts.origins.members(&refs)[i];
-            let imported = self.import_origin(app, id);
-            result = self.facts.origins.join(result, imported);
+        let count = self.facts.origins.members(&refs).len();
+        if count == 0 {
+            return refs;
         }
-        result
+        let mut mapped = Vec::with_capacity(count + usize::from(refs.is_open()));
+        if refs.is_open() {
+            mapped.push(Refs::UNKNOWN);
+        }
+        for i in 0..count {
+            let id = self.facts.origins.members(&refs)[i];
+            mapped.push(self.import_origin(app, id));
+        }
+        self.facts.origins.union(&mapped)
     }
 
     fn import_origin(&mut self, app: &mut Application<'_>, id: OriginId) -> Refs {
@@ -246,12 +248,13 @@ impl Solver<'_, '_> {
                     if let Some(array) = self.allocation_layout(id)
                         && let Some(slot) = self.types.array_storage_loc(array)
                     {
-                        let ty = if self.facts.origins.members(&value.refs).contains(&id) {
-                            array
-                        } else {
-                            value.ty
-                        };
-                        self.write_cell(slot, ty);
+                        if !value.refs.is_open()
+                            && self.facts.origins.members(&value.refs).contains(&id)
+                        {
+                            self.write_cell(slot, array);
+                        } else if matches!(self.types.kind(array), TyKind::Cell { .. }) {
+                            self.write_cell(slot, value.ty);
+                        }
                     }
                 }
             }

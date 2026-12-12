@@ -92,22 +92,19 @@ impl Solver<'_, '_> {
                 slot
             });
         self.facts.write_slot(self.types, slot, value);
-        self.subscriptions.read(
-            owner,
-            match scope {
-                Scope::Exposed => Fact::Exposed(owner),
-                Scope::All => Fact::Inventory(owner),
-            },
-        );
-        self.subscriptions.read(owner, Fact::Storage(slot));
-        let payload = self.facts.values[slot];
-        self.expose(payload.refs);
-        for i in 0..self.facts.origins.candidates(owner, scope).len() {
-            let base = self.facts.origins.candidates(owner, scope)[i];
-            if scope == Scope::All {
+        self.expose(value.refs);
+        // Every exposed object reads this same slot. Copying it onto each
+        // formal would export the residual as a new named write at every edge.
+        if scope == Scope::All {
+            self.subscriptions.read(owner, Fact::Inventory(owner));
+            let count = self.facts.origins.candidates(owner, scope).len();
+            if count == self.facts.origins.candidates(owner, Scope::Exposed).len() {
+                return;
+            }
+            for i in 0..count {
+                let base = self.facts.origins.candidates(owner, scope)[i];
                 self.expose(Refs::one(base));
             }
-            self.store_named(base, key, payload);
         }
     }
 }

@@ -193,6 +193,20 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
     let err = perry_wit::compile_core(&source, "wrong-result.ts").unwrap_err();
     assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
     assert!(err.primary().message().contains("callback result"), "{err}");
+    let wrong_alias = r#"
+        function keep(x) { return x }
+        function read(get: () => number[]) { return get()[0] }
+        export function run() {
+            const a = [], b = []
+            a.push(1)
+            b.push(2)
+            const x = keep(a), y = keep(b)
+            y.push("wrong")
+            return read(() => x) + read(() => y)
+        }"#;
+    let err = perry_wit::compile_core(wrong_alias, "wrong-alias.ts").unwrap_err();
+    assert_eq!(err.primary().code(), codes::TYPE_MISMATCH, "{err}");
+    assert!(err.primary().message().contains("callback result"), "{err}");
     let dynamic = r#"function apply(f:(n:number)=>number) {return f(1) + 1;}
         export function run():number {const v:any = JSON.parse('"s"'); return apply(x => v);}"#;
     let err = perry_wit::compile_core(dynamic, "boxed-result.ts").unwrap_err();

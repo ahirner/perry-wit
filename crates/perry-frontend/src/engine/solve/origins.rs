@@ -181,6 +181,7 @@ pub(super) struct Origins {
     edges: IndexSet<Edge>,
     bases: HashMap<OriginId, LocId>,
     images: HashMap<(u32, OriginId), LocId>,
+    pub(super) open_reads: HashMap<(InstanceId, Selector), Refs>,
 }
 
 impl Origins {
@@ -212,6 +213,17 @@ impl Origins {
         (!matches!(name, Origin::Alloc(_))).then(|| self.owner(name))
     }
 
+    fn residuals(&self, owner: InstanceId, key: Selector) -> impl Iterator<Item = LocId> + '_ {
+        self.effects
+            .get(&owner)
+            .into_iter()
+            .flatten()
+            .filter_map(move |row| {
+                (matches!(row.target, Target::Unknown(_)) && key.overlaps(row.key))
+                    .then_some(row.slot)
+            })
+    }
+
     fn candidates(&self, owner: InstanceId, scope: Scope) -> &[OriginId] {
         let members = match scope {
             Scope::Exposed => &self.exposed,
@@ -238,29 +250,53 @@ impl Origins {
         if matches!(a, Refs::Pending | Refs::EMPTY) {
             return b;
         }
-        let (left, right) = (self.members(&a), self.members(&b));
-        let members = if left.is_empty() || right.is_empty() || left == right {
-            let refs = if left.is_empty() { b } else { a };
-            match refs {
-                Refs::Known(m) | Refs::Open(m) => m,
-                Refs::Pending => unreachable!(),
+        self.union(&[a, b])
+    }
+
+    /// Intern only the final set, even when a projection reads many overlapping slots.
+    fn union(&mut self, sources: &[Refs]) -> Refs {
+        match sources {
+            [] => return Refs::Pending,
+            [only] => return *only,
+            _ => {}
+        }
+        let mut open = false;
+        let mut present = false;
+        let mut members = Members::Empty;
+        let mut merged = Vec::new();
+        for &source in sources {
+            let (Refs::Open(next) | Refs::Known(next)) = source else {
+                continue;
+            };
+            present = true;
+            open |= source.is_open();
+            if next == Members::Empty || next == members {
+                continue;
             }
-        } else {
-            let mut merged = Vec::with_capacity(left.len() + right.len());
-            merged.extend_from_slice(left);
-            merged.extend_from_slice(right);
+            if members == Members::Empty {
+                members = next;
+            } else {
+                if merged.is_empty() {
+                    merged.extend_from_slice(self.members(&Refs::Known(members)));
+                }
+                merged.extend_from_slice(self.members(&source));
+            }
+        }
+        if !merged.is_empty() {
             merged.sort_unstable();
             merged.dedup();
             let index = self
                 .sets
                 .get_index_of(merged.as_slice())
                 .unwrap_or_else(|| self.sets.insert_full(merged.into_boxed_slice()).0);
-            Members::Set(index as u32)
-        };
-        if a.is_open() || b.is_open() {
+            members = Members::Set(index as u32);
+        }
+        if open {
             Refs::Open(members)
-        } else {
+        } else if present {
             Refs::Known(members)
+        } else {
+            Refs::Pending
         }
     }
 }
@@ -331,7 +367,14 @@ impl Facts {
                 if !matches!(origins.objects[object].name, Origin::Alloc(_)) {
                     return None;
                 }
-                for &(key, slot) in &origins.objects[object].slots {
+                let storage = &origins.objects[object];
+                if storage.exposed {
+                    let owner = origins.owner(storage.name);
+                    for slot in origins.residuals(owner, Selector::Element) {
+                        element = types.join(element, self.values[slot].ty);
+                    }
+                }
+                for &(key, slot) in &storage.slots {
                     if key.overlaps(Selector::Element) {
                         element = types.join(element, self.values[slot].ty);
                     }
@@ -382,6 +425,44 @@ impl Facts {
         self.mark(Fact::Effects(owner));
     }
 
+    fn read_slots(
+        &self,
+        subscriptions: &mut Subscriptions,
+        reader: InstanceId,
+        base: OriginId,
+        key: Selector,
+        sources: &mut Vec<Refs>,
+    ) {
+        subscriptions.read(reader, Fact::Origin(base));
+        for &(stored, loc) in &self.origins.objects[base].slots {
+            if key.overlaps(stored) {
+                subscriptions.read(reader, Fact::Storage(loc));
+                sources.push(self.values[loc].refs);
+            }
+        }
+    }
+
+    /// The open remainder has the same candidates at every site in a body.
+    /// Its first read subscribes to all of them. Later writes requeue this reader.
+    fn open_projection(
+        &mut self,
+        subscriptions: &mut Subscriptions,
+        reader: InstanceId,
+        key: Selector,
+    ) -> Refs {
+        if let Some(&refs) = self.origins.open_reads.get(&(reader, key)) {
+            return refs;
+        }
+        subscriptions.read(reader, Fact::Exposed(reader));
+        let mut sources = vec![Refs::UNKNOWN];
+        for &base in self.origins.candidates(reader, Scope::Exposed) {
+            self.read_slots(subscriptions, reader, base, key, &mut sources);
+        }
+        let refs = self.origins.union(&sources);
+        self.origins.open_reads.insert((reader, key), refs);
+        refs
+    }
+
     fn load(
         &mut self,
         subscriptions: &mut Subscriptions,
@@ -390,41 +471,29 @@ impl Facts {
         bases: Refs,
         key: Selector,
     ) -> Refs {
-        let mut result = if bases.is_open() {
-            Refs::UNKNOWN
-        } else {
-            Refs::Pending
-        };
-        let mut pending = Refs::Pending;
-        let known = self.origins.members(&bases).len();
-        let candidates = if bases.is_open() {
-            subscriptions.read(reader, Fact::Exposed(reader));
-            self.origins.candidates(reader, Scope::Exposed).len()
-        } else {
-            0
-        };
-        for i in 0..known + candidates {
-            let base = if i < known {
-                self.origins.members(&bases)[i]
-            } else {
-                self.origins.candidates(reader, Scope::Exposed)[i - known]
-            };
+        let mut sources = Vec::new();
+        let mut pending = Vec::new();
+        let mut exposed = bases.is_open();
+        if bases.is_open() {
+            sources.push(self.open_projection(subscriptions, reader, key));
+        }
+        for &base in self.origins.members(&bases) {
             if self.origins.outward(base).is_some() {
-                pending = self.origins.join(pending, Refs::one(base));
+                pending.push(Refs::one(base));
             }
-            if i < known {
-                self.slot(base, key);
-            }
-            subscriptions.read(reader, Fact::Origin(base));
-            for j in 0..self.origins.objects[base].slots.len() {
-                let (stored, loc) = self.origins.objects[base].slots[j];
-                if key.overlaps(stored) {
-                    subscriptions.read(reader, Fact::Storage(loc));
-                    result = self.origins.join(result, self.values[loc].refs);
-                }
+            exposed |= self.origins.objects[base].exposed;
+            if !bases.is_open() || !self.origins.objects[base].exposed {
+                self.read_slots(subscriptions, reader, base, key, &mut sources);
             }
         }
-        if pending != Refs::Pending {
+        if exposed {
+            subscriptions.read(reader, Fact::Effects(reader));
+            for slot in self.origins.residuals(reader, key) {
+                subscriptions.read(reader, Fact::Storage(slot));
+                sources.push(self.values[slot].refs);
+            }
+        }
+        if !pending.is_empty() {
             let load = self.intern(Origin::Load(site, key));
             let loc = if let Some(&loc) = self.origins.bases.get(&load) {
                 loc
@@ -433,10 +502,11 @@ impl Facts {
                 self.origins.bases.insert(load, loc);
                 loc
             };
-            self.write_refs(loc, pending);
-            result = self.origins.join(result, Refs::one(load));
+            let bases = self.origins.union(&pending);
+            self.write_refs(loc, bases);
+            sources.push(Refs::one(load));
         }
-        result
+        self.origins.union(&sources)
     }
 }
 

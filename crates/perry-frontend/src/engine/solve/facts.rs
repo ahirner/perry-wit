@@ -320,17 +320,26 @@ impl Facts {
         if ra == rb {
             return true;
         }
-        // The same ABI may have already widened to a scalar union at another call.
-        // This is a carrier choice only. It cannot authorize a source assignment.
-        self.can_widen(ra, vb)
-            && self.can_widen(rb, va)
-            && (self.can_share_elements(types, va, vb)
-                || !self.declared_arrays.contains(ra.index())
-                    && !self.declared_arrays.contains(rb.index())
-                    && !types.may_reference(va)
-                    && !types.may_reference(vb)
-                    && (types.alternatives(&va).contains(&vb)
-                        || types.alternatives(&vb).contains(&va)))
+        if !self.can_widen(ra, vb) || !self.can_widen(rb, va) {
+            return false;
+        }
+        if self.can_share_elements(types, va, vb) {
+            return true;
+        }
+        // A shared signature may already cover every alternative of the
+        // narrower input. A declared reference still needs matching positions.
+        if (self.declared_arrays.contains(ra.index()) || self.declared_arrays.contains(rb.index()))
+            && (types.may_reference(va) || types.may_reference(vb))
+        {
+            return false;
+        }
+        let covers = |wide, narrow| {
+            types
+                .alternatives(&narrow)
+                .iter()
+                .all(|t| types.alternatives(&wide).contains(t))
+        };
+        covers(va, vb) || covers(vb, va)
     }
 
     fn can_widen(&self, root: LocId, incoming: Ty) -> bool {

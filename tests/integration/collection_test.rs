@@ -76,6 +76,18 @@ fn typed_record_fields_constrain_empty_arrays_through_aliases() -> anyhow::Resul
 interface Field { value: number; }
 interface Row { data: { base: number; fields: Field[] }; }
 function set(row: Row, value: number) { row.data.fields.push({value}); }
+function put(rows: {list: number[]}[], list: number[]) { rows.push({list}); }
+export function stored() {
+    const a = [1], b = [2];
+    const left: {list: number[]}[] = [], right: {list: number[]}[] = [];
+    put(right, b);
+    put(left, a);
+    const lists: number[][] = [left[0].list, right[0].list];
+    const first: (number | undefined)[] = lists[0];
+    first[0] = undefined;
+    return a[0] === undefined && left[0].list[0] === undefined
+        && b[0] === 2 && right[0].list[0] === 2 ? 1 : 0;
+}
 export function run(value: number) {
     const row = {data: {fields: [], base: 1}};
     const rows: Row[] = [];
@@ -84,7 +96,7 @@ export function run(value: number) {
     return row.data.fields[0].value + row.data.base;
 }
 "#,
-        &[("run", &[19.0], 20.0)],
+        &[("run", &[19.0], 20.0), ("stored", &[], 1.0)],
     )
 }
 
