@@ -3,6 +3,35 @@ use anyhow::Context as _;
 use anyhow::Result;
 
 #[tokio::test(flavor = "current_thread")]
+async fn writes_through_stored_tuple_members_reach_the_original_array() -> Result<()> {
+    for store in [
+        r#"rows.push([a, "x"])"#,
+        r#"function put(r: Array<[number[], string]>, x: number[]): void {
+            r.push([x, "x"])
+        }
+        put(rows, a)"#,
+    ] {
+        let run = execute(&format!(
+            r#"
+const a: number[] = [1]
+const rows: Array<[number[], string]> = []
+{store}
+const item = rows[0][0]
+item.push(2)
+console.log(a.length, item.length)
+const b: (number | undefined)[] = rows[0][0]
+b[0] = undefined
+console.log(a[0], b[0])
+"#
+        ))
+        .await?;
+        assert!(run.ok, "{}", run.stderr);
+        assert_eq!(run.stdout, "2 2\nundefined undefined\n", "{store}");
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn callable_instances_preserve_arguments_identity_captures_and_exceptions() -> Result<()> {
     let run = execute(
         r#"
