@@ -1,7 +1,6 @@
 //! Worklist monomorphization and storage-join solver over dense indices.
 use crate::source::{Arguments, MemberKind, SourceCall, SourceModule};
 mod activation;
-mod array_layouts;
 mod arrays;
 mod callbacks;
 mod calls;
@@ -10,6 +9,7 @@ mod compare;
 mod escape;
 mod eval;
 mod exception;
+mod layouts;
 pub(crate) use exception::ExceptionDisplays;
 use exception::PayloadUse;
 mod expr;
@@ -40,11 +40,11 @@ use crate::{
     narrowing::{DefinedGuard, Guards},
     shapes::{self, Declarations},
 };
-use array_layouts::{ArgumentKey, ArrayLayouts};
 use eval::first_type_var_name;
 pub(crate) use facts::ProgramFlags;
 use facts::{DynamicSource, Fact, Facts, Subscriptions};
 pub(crate) use ir::*;
+use layouts::ArgumentKey;
 use origins::{Origins, Refs, Selector, Value};
 use perry_hir::{
     ir::{CompareOp, Expr, LogicalOp, Stmt},
@@ -63,7 +63,7 @@ type InstanceKey = (
     Option<Receiver<ArgumentKey>>,
     CaptureOwner,
     ArgumentKey,
-    Ty,
+    ArgumentKey,
     Option<Ty>,
     Ty,
     Invocation,
@@ -275,7 +275,7 @@ struct Solver<'h, 'a> {
     decls: &'a Declarations<'a>,
     types: &'a mut TypeTable,
     facts: Facts,
-    arrays: ArrayLayouts,
+    iterator_views: crate::engine::plans::SiteRows<LocId>,
     subscriptions: Subscriptions,
     worklist: Vec<InstanceId>,
     queued: BitSet,
@@ -396,7 +396,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             decls,
             types,
             facts,
-            arrays: Default::default(),
+            iterator_views: Default::default(),
             exception_displays: Default::default(),
             payload_uses: Default::default(),
             subscriptions: Subscriptions::default(),
@@ -720,7 +720,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             self.activate_builtins()?;
-            self.enqueue_affected();
+            // Finish discovering requested bodies before replaying their readers.
+            // Keep every dirty fact until the queued requests have been visited.
+            if self.worklist.is_empty() {
+                self.enqueue_affected();
+            }
         }
         Ok(())
     }

@@ -335,12 +335,13 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<ClassInstId> {
         let inputs = self.types.tuple(type_args);
         // A class instance keeps its identity as later writes refine its fields' array storage.
-        let args_key = self.class_argument_key(inputs);
+        let args_key = self.argument_key(inputs, caller);
         let key = (class, args_key);
         if let Some(&id) = self.class_index.get(&key) {
             self.require_layout(inputs, self.class_insts[id].args);
             return Ok(id);
         }
+        let inputs = self.formal_layout(inputs, caller);
         let cinfo = self.index.class(class);
         let hir_class = cinfo.declaration;
 

@@ -29,15 +29,7 @@ struct TyMeta {
 enum TypeKey {
     Kind(TyKind),
     Layout(TyKind, LocId),
-    ViewParameter(shapes::TypeName, Ty, usize),
-    TupleParameter(Ty, usize),
-    /// The ordinal distinguishes aliases in a specialization key. Only the element and declared
-    /// status determine the layout and widening behavior.
-    ArrayParameter {
-        element: Ty,
-        ordinal: usize,
-        declared: bool,
-    },
+    IteratorView(shapes::TypeName, Ty),
 }
 
 #[derive(Default)]
@@ -197,9 +189,7 @@ impl TypeTable {
         }
         let ty = self.push_kind(match key {
             TypeKey::Kind(kind) | TypeKey::Layout(kind, _) => kind,
-            TypeKey::ViewParameter(name, ..) => TyKind::Named(name),
-            TypeKey::TupleParameter(shape, _) => self.kind(shape),
-            TypeKey::ArrayParameter { element, .. } => TyKind::Array(element),
+            TypeKey::IteratorView(name, _) => TyKind::Named(name),
         });
         if let TypeKey::Layout(_, loc) = key {
             self.meta[ty].layout = Some(loc);
@@ -228,6 +218,12 @@ impl TypeTable {
     pub(super) fn tuple_shape(&mut self, ty: Ty) -> Option<Ty> {
         self.tuple_layout(ty)?;
         Some(self.intern_kind(self.kind(ty)))
+    }
+
+    pub(super) fn has_layout(&self, ty: Ty) -> bool {
+        self.list_layout(ty).is_some()
+            || self.view_properties(ty).is_some()
+            || self.any_child(ty, &mut |child| self.has_layout(child))
     }
 
     pub(crate) fn has_tracked_array(&self, ty: Ty) -> bool {
@@ -315,22 +311,8 @@ impl TypeTable {
     pub(crate) fn array(&mut self, element: Ty) -> Ty {
         self.intern_kind(TyKind::Array(element))
     }
-    pub(super) fn array_parameter(
-        &mut self,
-        ty: Ty,
-        state: Ty,
-        ordinal: usize,
-        declared: bool,
-    ) -> Ty {
-        match self.kind(ty) {
-            TyKind::Named(name) => self.intern(TypeKey::ViewParameter(name, state, ordinal)),
-            TyKind::Tuple(_) => self.intern(TypeKey::TupleParameter(state, ordinal)),
-            _ => self.intern(TypeKey::ArrayParameter {
-                element: state,
-                ordinal,
-                declared,
-            }),
-        }
+    pub(super) fn iterator_view_key(&mut self, name: shapes::TypeName, properties: Ty) -> Ty {
+        self.intern(TypeKey::IteratorView(name, properties))
     }
     pub(crate) fn cell(&mut self, loc: LocId, kind: CellKind) -> Ty {
         self.intern_kind(TyKind::Cell { loc, kind })

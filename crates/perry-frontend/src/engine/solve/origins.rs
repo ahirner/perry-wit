@@ -1213,4 +1213,77 @@ console.log(rest, fallback, saved, item, promised, settled, created);
             },
         );
     }
+
+    #[test]
+    fn one_signature_serves_both_alias_patterns_in_either_order() {
+        for calls in [
+            "const x=pick({x:a,y:a}), y=pick({x:a,y:b});",
+            "const y=pick({x:a,y:b}), x=pick({x:a,y:a});",
+        ] {
+            let code = format!(
+                r#"
+function pick<T>(v: T) {{ return v.x }}
+const a: number[] = [1], b: number[] = [2];
+{calls}
+const wide: (number | undefined)[] = y;
+wide[0] = undefined;
+console.log(x,y,b);
+"#
+            );
+            inspect(&code, |s, owner| {
+                let picks = s
+                    .instances
+                    .iter()
+                    .filter(|inst| s.index.view(inst.template).name == "pick")
+                    .count();
+                assert_eq!(picks, 1);
+                let a = binding(s, owner, "a");
+                let b = binding(s, owner, "b");
+                assert_ne!(a.refs, b.refs);
+                assert_eq!(binding(s, owner, "x").refs, a.refs);
+                assert_eq!(binding(s, owner, "y").refs, a.refs);
+                let root = |v: Value| s.facts.resolve(s.types.array_storage_loc(v.ty).unwrap()).0;
+                assert_eq!(root(a), root(b));
+                let payload = |v: Value| {
+                    let Refs::Known(Members::One(id)) = v.refs else {
+                        panic!()
+                    };
+                    let (_, loc) = s.facts.origins.objects[id]
+                        .slots
+                        .iter()
+                        .find(|(k, _)| *k == Selector::Element)
+                        .unwrap();
+                    s.facts.values[*loc].ty
+                };
+                assert!(s.types.may_be_undefined(payload(a)));
+                assert!(!s.types.may_be_undefined(payload(b)));
+            });
+        }
+    }
+
+    #[test]
+    fn an_open_argument_takes_its_first_element_from_an_effect() {
+        for declarations in [
+            "const a = [], b: number[][] = [];",
+            "const b: number[][] = [], a = [];",
+        ] {
+            let code = format!(
+                r#"
+function fill(out, v) {{ out.push(v); }}
+{declarations}
+const x = [1], y = [2];
+fill(a,x); fill(b,y);
+const first = a[0], second = b[0];
+console.log(first,second);
+"#
+            );
+            inspect(&code, |s, owner| {
+                let read = |name| binding(s, owner, name);
+                assert_eq!(read("first").refs, read("x").refs);
+                assert_eq!(read("second").refs, read("y").refs);
+                let layout = s.types.array_storage_loc(read("a").ty).unwrap();
+                assert!(s.types.array_storage_loc(s.facts[layout]).is_some());
+            });
+        }
+    }
 }

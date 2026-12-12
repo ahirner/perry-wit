@@ -496,7 +496,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             TyKind::Regex(_) => {
                 declared.is_none_or(|d| self.types.is_open(d) || self.regex_annotation(d))
             }
-            _ => self.arrays.contains(self.types, ty),
+            _ => self.types.has_tracked_array(ty) && self.types.contains_func(ty),
         }
     }
 
@@ -679,7 +679,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             args
         };
         let inputs = self.types.tuple(args);
-        let (mut args_key, mut args_bindings, args_open) = self.array_argument_key(inputs, caller);
+        let args_key = self.argument_key(inputs, caller);
         let list_result =
             if self.index.returns_empty_list.contains(template.index()) && !view.explicit_return {
                 let result = match witness {
@@ -697,28 +697,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else {
                 None
             };
-        let mut recv_bindings = Vec::new();
-        let mut recv_open = false;
-        let mut receiver_key = receiver.map(|receiver| match receiver {
-            Receiver::Object(ty) => {
-                let (key, bindings, open) = self.array_argument_key(ty, caller);
-                recv_bindings = bindings;
-                recv_open = open;
-                Receiver::Object(key)
-            }
+        let receiver_key = receiver.map(|receiver| match receiver {
+            Receiver::Object(ty) => Receiver::Object(self.argument_key(ty, caller)),
             Receiver::Class(class) => Receiver::Class(class),
         });
-        // While any array input is still unresolved, keep all caller array cells directly so
-        // transitional instances cannot write temporary parameter cells into the open array.
-        if args_open || recv_open {
-            args_key = ArgumentKey(inputs);
-            args_bindings.clear();
-            receiver_key = receiver.map(|receiver| match receiver {
-                Receiver::Object(ty) => Receiver::Object(ArgumentKey(ty)),
-                Receiver::Class(class) => Receiver::Class(class),
-            });
-            recv_bindings.clear();
-        }
         let declaration = GenericOwner::Function(template);
         let mut arguments = vec![Ty::OPEN; view.type_params.len()];
         for (slot, &ty) in arguments.iter_mut().zip(explicit_type_args) {
@@ -743,12 +725,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let type_arguments = self.types.tuple(&arguments);
-        let type_arguments_key =
-            self.array_type_arguments_key(type_arguments, &args_bindings, &recv_bindings);
+        let type_arguments_key = self.argument_key(type_arguments, caller);
         let key: InstanceKey = (
             template,
             receiver_key,
-            capture_owner,
+            self.capture_key(capture_owner, caller, &mut Vec::new()),
             args_key,
             type_arguments_key,
             list_result,
@@ -757,6 +738,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         );
         if let Some(&id) = self.instance_index.get(&key) {
             self.require_layout(inputs, self.instances[id].args);
+            if !arguments.is_empty() {
+                self.require_layout(type_arguments, self.type_bindings[id][0].arguments);
+            }
             if let (Some(Receiver::Object(actual)), Some(Receiver::Object(original))) =
                 (receiver, self.instances[id].receiver)
             {
@@ -776,7 +760,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.template_counts[template] >= INSTANCE_BUDGET {
             self.prune_unreachable();
             if self.template_counts[template] >= INSTANCE_BUDGET {
-                return Err(self.budget_error(template, args, caller, call_byte_offset));
+                return Err(self.budget_error(template, args_key, caller, call_byte_offset));
             }
         }
         let first_instance = self.template_counts[template] == 0;
@@ -804,28 +788,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                 caller,
             ));
         }
-        let (param_inputs, param_args_locs) = self.parameterize_array_cells(inputs, &args_bindings);
-        let (param_receiver, param_recv_locs) = match receiver {
-            Some(Receiver::Object(ty)) => {
-                let (rewritten, params) = self.parameterize_array_cells(ty, &recv_bindings);
-                (Some(Receiver::Object(rewritten)), params)
-            }
-            other => (other, Box::default()),
-        };
-        let param_args_buf: Vec<Ty>;
-        let args = if param_args_locs.is_empty() {
-            args
-        } else {
-            param_args_buf = self.types.tuple_slice(param_inputs).to_vec();
-            param_args_buf.as_slice()
-        };
+        let param_inputs = self.formal_layout(inputs, caller);
+        let param_receiver = receiver.map(|receiver| match receiver {
+            Receiver::Object(ty) => Receiver::Object(self.formal_layout(ty, caller)),
+            Receiver::Class(class) => Receiver::Class(class),
+        });
+        let args = self.types.tuple_slice(param_inputs).to_vec();
         let mut type_bindings = Vec::new();
         if !arguments.is_empty() {
-            let bound = self.rewrite_array_cells(type_arguments, &args_bindings, &param_args_locs);
-            let bound = self.rewrite_array_cells(bound, &recv_bindings, &param_recv_locs);
             type_bindings.push(TypeScope {
                 declaration,
-                arguments: bound,
+                arguments: self.formal_layout(type_arguments, caller),
             });
         }
         if let Some(class) = receiver.and_then(Receiver::class) {
@@ -1015,12 +988,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             emitted_func_id,
             emitted_name,
         });
-        self.require_layout(inputs, param_inputs);
-        if let (Some(Receiver::Object(actual)), Some(Receiver::Object(formal))) =
-            (receiver, param_receiver)
-        {
-            self.require_layout(actual, formal);
-        }
         self.type_bindings.push(type_bindings.into_boxed_slice());
         self.instance_index.insert(key, inst_id);
         self.inst_written.push(BitSet::default());
@@ -1053,9 +1020,9 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn budget_error(
-        &self,
+        &mut self,
         template: TemplateId,
-        next_args: &[Ty],
+        next_args: ArgumentKey,
         caller: Option<InstanceId>,
         call_byte_offset: u32,
     ) -> Diagnostic {
@@ -1068,7 +1035,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             .map(|c| &self.instances[c])
             .filter(|i| i.template == template)
         {
-            let prev_args = self.types.tuple_slice(caller_inst.args);
+            let prev = self.argument_key(caller_inst.args, None);
+            let prev_args = self.types.tuple_slice(prev.0);
+            let next_args = self.types.tuple_slice(next_args.0);
             for (idx, (&prev, &next)) in prev_args.iter().zip(next_args).enumerate() {
                 if prev != next && self.types.contains_ty(next, prev) {
                     let param_name = view

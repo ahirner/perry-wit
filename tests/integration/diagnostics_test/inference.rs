@@ -411,8 +411,11 @@ fn generic_specialization_budget_is_per_function() -> anyhow::Result<()> {
     for id in 0..255 {
         writeln!(finite, "n += count({{field{id}: 1}});")?;
     }
-    // The same record shape has two alias patterns, bringing the instance count to 257.
-    finite.push_str("const a=[inc], b=[inc]; return n + count({x:a,y:a}) + count({x:a,y:b});}");
+    // Both alias patterns share the 256th body. Only a new logical shape exceeds the budget.
+    finite.push_str("const a=[inc], b=[inc]; n += count({x:a,y:a}) + count({x:a,y:b});");
+    let at_limit = format!("{finite} return n;}}");
+    api::compile_core(&program_with("alias-patterns.ts", &at_limit, &[]))?;
+    finite.push_str("return n + count({field255: 1});}");
     let ignored = finite.replace("count<T>(v:T)", "count(v)");
     api::compile_core(&program_with("unused-parameter.ts", &ignored, &[]))?;
     let forwarded = ignored.replace(

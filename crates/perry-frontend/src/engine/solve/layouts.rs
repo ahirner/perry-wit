@@ -1,4 +1,4 @@
-//! Callable array identity belongs to runtime storage. Specializations share its element layout.
+//! Signature shapes and structural constraints for mutable storage.
 use super::*;
 use crate::engine::types::{ChildPairs, TypeContext};
 
@@ -6,32 +6,15 @@ use crate::engine::types::{ChildPairs, TypeContext};
 pub(super) struct ArgumentKey(pub(super) Ty);
 
 #[derive(Clone, Copy)]
-pub(super) struct ArrayBinding {
-    loc: LocId,
-    state: Ty,
-    key_state: Ty,
-    literal: bool,
-    declared: bool,
+enum Input {
+    Key,
+    Formal,
 }
 
 #[derive(Clone, Copy)]
 enum Annotation {
     View(Option<InstanceId>),
     Local(InstanceId),
-}
-
-#[derive(Default)]
-pub(super) struct ArrayLayouts {
-    views: crate::engine::plans::SiteRows<LocId>,
-    literals: HashMap<Ty, (LocId, Ty)>,
-}
-
-impl ArrayLayouts {
-    pub(super) fn contains(&self, types: &TypeTable, ty: Ty) -> bool {
-        !self.literals.is_empty()
-            && (self.literals.contains_key(&ty)
-                || types.any_child(ty, &mut |child| self.contains(types, child)))
-    }
 }
 
 impl TypeTable {
@@ -55,25 +38,9 @@ impl Solver<'_, '_> {
             return ty;
         };
         let loc = *self
-            .arrays
-            .views
+            .iterator_views
             .entry(site, || self.facts.alloc(Ty::NEVER));
         self.types.array_at(ty, loc)
-    }
-
-    /// The storage of the array `expr` creates with elements of type `element`, whose element
-    /// type also takes what code writes into the array.
-    pub(super) fn array_storage(
-        &mut self,
-        inst: InstanceId,
-        expr: &Expr,
-        element: Ty,
-    ) -> Result<Ty> {
-        let (site, loc, array) = self.storage_site(inst, expr, CellKind::Array)?;
-        site.resolution = Some(SiteResolution::TypedArray(array));
-        self.write_cell(loc, element);
-        self.arrays.literals.entry(array).or_insert((loc, element));
-        Ok(array)
     }
 
     /// Tracked mutable storage for a typed array literal so aliases through tuples, locals, and
@@ -230,209 +197,127 @@ impl Solver<'_, '_> {
         }
     }
 
-    /// Arrays share a specialization with the same element layout or view property state. Each specialization
-    /// owns fresh parameter cells so unrelated callers keep independent storage.
-    pub(super) fn array_argument_key(
+    pub(super) fn capture_key(
         &mut self,
-        inputs: Ty,
+        owner: CaptureOwner,
         caller: Option<InstanceId>,
-    ) -> (ArgumentKey, Vec<ArrayBinding>, bool) {
-        let Some(caller) = caller else {
-            return (self.class_argument_key(inputs), Vec::new(), false);
-        };
-        let mut bindings = Vec::new();
-        let mut parameters = HashMap::new();
-        let mut has_open = false;
-        let mut visiting = Vec::new();
-        let key = self.normalize_array_key(
-            inputs,
-            caller,
-            &mut bindings,
-            &mut parameters,
-            &mut has_open,
-            &mut visiting,
-        );
-        (ArgumentKey(key), bindings, has_open)
-    }
-
-    fn normalize_array_key(
-        &mut self,
-        ty: Ty,
-        caller: InstanceId,
-        bindings: &mut Vec<ArrayBinding>,
-        parameters: &mut HashMap<LocId, Ty>,
-        has_open: &mut bool,
-        visiting: &mut Vec<LocId>,
-    ) -> Ty {
-        if let Some(loc) = self.types.array_location(ty) {
-            let (root, value) = self.facts.resolve(loc);
-            self.subscriptions.read(caller, Fact::Storage(root));
-            let seed = self.types.tuple_shape(ty).unwrap_or(value);
-            if self.types.is_open(seed) {
-                *has_open = true;
-                return ty;
-            }
-            if let Some(&existing) = parameters.get(&root) {
-                return existing;
-            }
-            if visiting.contains(&root) {
-                *has_open = true;
-                return ty;
-            }
-            visiting.push(root);
-            let key_state =
-                self.normalize_array_key(seed, caller, bindings, parameters, has_open, visiting);
-            visiting.pop();
-            let literal = self.arrays.literals.contains_key(&ty)
-                || (root != loc
-                    && self
-                        .arrays
-                        .literals
-                        .contains_key(&self.types.cell(root, CellKind::Array)));
-            let declared = self.facts.declared_arrays.contains(root.index());
-            let parameter = self
-                .types
-                .array_parameter(ty, key_state, bindings.len(), declared);
-            bindings.push(ArrayBinding {
-                loc: root,
-                state: value,
-                key_state,
-                literal,
-                declared,
-            });
-            parameters.insert(root, parameter);
-            return parameter;
+        stack: &mut Vec<LocId>,
+    ) -> CaptureOwner {
+        match owner {
+            CaptureOwner::Template(template, Some(Receiver::Object(ty))) => CaptureOwner::Template(
+                template,
+                Some(Receiver::Object(self.input_shape(
+                    ty,
+                    caller,
+                    Input::Key,
+                    stack,
+                ))),
+            ),
+            _ => owner,
         }
-        self.map_children(ty, |solver, child| {
-            solver.normalize_array_key(child, caller, bindings, parameters, has_open, visiting)
-        })
     }
 
-    /// Class instances keep their identity as later writes refine their fields' array storage,
-    /// sharing only literal and tracked array storage keyed by its initial seed.
-    pub(super) fn class_argument_key(&mut self, inputs: Ty) -> ArgumentKey {
-        let mut locations = Vec::new();
-        let mut parameters = HashMap::new();
-        let mut visiting = Vec::new();
-        let key = self.normalize_class_key(inputs, &mut locations, &mut parameters, &mut visiting);
-        ArgumentKey(key)
+    pub(super) fn argument_key(&mut self, inputs: Ty, caller: Option<InstanceId>) -> ArgumentKey {
+        ArgumentKey(self.input_shape(inputs, caller, Input::Key, &mut Vec::new()))
     }
 
-    fn normalize_class_key(
+    pub(super) fn formal_layout(&mut self, inputs: Ty, caller: Option<InstanceId>) -> Ty {
+        let formal = self.input_shape(inputs, caller, Input::Formal, &mut Vec::new());
+        self.require_layout(inputs, formal);
+        formal
+    }
+
+    /// The recursion stack belongs to the current position. Repeated siblings
+    /// normalize equally and receive independent formal positions.
+    fn input_shape(
         &mut self,
         ty: Ty,
-        locations: &mut Vec<LocId>,
-        parameters: &mut HashMap<LocId, Ty>,
-        visiting: &mut Vec<LocId>,
+        reader: Option<InstanceId>,
+        mode: Input,
+        stack: &mut Vec<LocId>,
     ) -> Ty {
-        if let Some(loc) = self.types.array_location(ty)
-            && let Some(seed) = self
-                .arrays
-                .literals
-                .get(&ty)
-                .map(|&(_, seed)| seed)
-                .or_else(|| match self.types.kind(ty) {
-                    TyKind::Array(seed) if self.types.tracked_array(ty).is_some() => Some(seed),
-                    _ => self.types.tuple_shape(ty),
-                })
+        if let Input::Key = mode {
+            match self.types.kind(ty) {
+                TyKind::Func(identity) => {
+                    let capture_owner = self.capture_key(identity.capture_owner, reader, stack);
+                    return self.types.func(FuncIdentity {
+                        capture_owner,
+                        ..identity
+                    });
+                }
+                TyKind::Caught(reason) => {
+                    let reason = self.input_shape(reason, reader, mode, stack);
+                    return self.types.caught_value(reason);
+                }
+                TyKind::Promise(value, reason) => {
+                    let value = self.input_shape(value, reader, mode, stack);
+                    let reason = self.input_shape(reason, reader, mode, stack);
+                    return self.types.promise_rejecting(value, reason);
+                }
+                _ => {}
+            }
+        }
+        if let Some(loc) = self.types.view_properties(ty)
+            && let TyKind::Named(name) = self.types.kind(ty)
         {
-            if let Some(&existing) = parameters.get(&loc) {
-                return existing;
+            let (_, state) = self.subscriptions.read_storage(&self.facts, reader, loc);
+            return match mode {
+                Input::Key => self.types.iterator_view_key(name, state),
+                Input::Formal => self.types.array_at(ty, self.facts.alloc(state)),
+            };
+        }
+        if let Some(shape) = self.types.tuple_shape(ty) {
+            let mapped = self.input_shape(shape, reader, mode, stack);
+            return match mode {
+                Input::Key => mapped,
+                Input::Formal => self.types.array_at(mapped, self.facts.alloc(Ty::BOTTOM)),
+            };
+        }
+        if let Some(loc) = self.types.array_storage_loc(ty) {
+            let (root, stored) = self.subscriptions.read_storage(&self.facts, reader, loc);
+            if stack.contains(&root) {
+                return Ty::OPEN;
             }
-            if visiting.contains(&loc) {
-                return ty;
+            let seed = match self.types.kind(ty) {
+                TyKind::Array(element) if !self.types.annotates_function(element) => element,
+                _ => stored,
+            };
+            stack.push(root);
+            let element = self.input_shape(seed, reader, mode, stack);
+            stack.pop();
+            return match mode {
+                Input::Key => self.types.array(if element == Ty::BOTTOM {
+                    Ty::OPEN
+                } else {
+                    element
+                }),
+                Input::Formal => {
+                    let slot = self.facts.alloc(element);
+                    self.types.array_at_state(ty, element, slot)
+                }
+            };
+        }
+        if let Input::Key = mode
+            && let TyKind::Cell { loc, kind } = self.types.kind(ty)
+        {
+            let (root, state) = self.subscriptions.read_storage(&self.facts, reader, loc);
+            if stack.contains(&root) {
+                return Ty::OPEN;
             }
-            visiting.push(loc);
-            let key_seed = self.normalize_class_key(seed, locations, parameters, visiting);
-            visiting.pop();
-            let parameter = self
-                .types
-                .array_parameter(ty, key_seed, locations.len(), false);
-            locations.push(loc);
-            parameters.insert(loc, parameter);
-            return parameter;
+            stack.push(root);
+            let item = self.input_shape(state, reader, mode, stack);
+            stack.pop();
+            return match kind {
+                CellKind::Promise => {
+                    let reason = reader.map_or(Ty::BOXED_REASON, |id| self.promise_reason(id, ty));
+                    self.types.promise_rejecting(item, reason)
+                }
+                CellKind::Dict => self.types.object(&[], Some(item)),
+                _ => unreachable!(),
+            };
         }
         self.map_children(ty, |solver, child| {
-            solver.normalize_class_key(child, locations, parameters, visiting)
-        })
-    }
-
-    /// Normalize any caller array cells captured in inferred type arguments using the same
-    /// parameter ordinals as `args` and `receiver`, so generic recursive calls reuse one instance.
-    pub(super) fn array_type_arguments_key(
-        &mut self,
-        type_arguments: Ty,
-        args: &[ArrayBinding],
-        receiver: &[ArrayBinding],
-    ) -> Ty {
-        if args.is_empty() && receiver.is_empty() {
-            return type_arguments;
-        }
-        self.types.rewrite(type_arguments, &mut |types, leaf| {
-            let loc = types.array_location(leaf)?;
-            let (root, _) = self.facts.resolve(loc);
-            let (ordinal, element, declared) = args
-                .iter()
-                .enumerate()
-                .find_map(|(i, b)| (b.loc == root).then_some((i, b.key_state, b.declared)))
-                .or_else(|| {
-                    receiver.iter().enumerate().find_map(|(i, b)| {
-                        (b.loc == root).then_some((args.len() + i, b.key_state, b.declared))
-                    })
-                })?;
-            Some(types.array_parameter(leaf, element, ordinal, declared))
-        })
-    }
-
-    /// Replace normalized caller array cells in `ty` with fresh per-instance parameter cells.
-    pub(super) fn parameterize_array_cells(
-        &mut self,
-        ty: Ty,
-        bindings: &[ArrayBinding],
-    ) -> (Ty, Box<[LocId]>) {
-        if bindings.is_empty() {
-            return (ty, Box::new([]));
-        }
-        let mut params = Vec::with_capacity(bindings.len());
-        for binding in bindings {
-            let param_loc = self.facts.alloc(binding.state);
-            if binding.literal {
-                let param_cell = self.types.cell(param_loc, CellKind::Array);
-                self.arrays
-                    .literals
-                    .insert(param_cell, (param_loc, binding.state));
-            }
-            if binding.declared {
-                self.facts.declared_arrays.insert(param_loc.index());
-            }
-            params.push(param_loc);
-        }
-        for (binding, &param_loc) in bindings.iter().zip(&params) {
-            let rewritten_state = self.rewrite_array_cells(binding.state, bindings, &params);
-            self.facts.set(param_loc, rewritten_state);
-        }
-        let rewritten = self.rewrite_array_cells(ty, bindings, &params);
-        (rewritten, params.into_boxed_slice())
-    }
-
-    pub(super) fn rewrite_array_cells(
-        &mut self,
-        ty: Ty,
-        bindings: &[ArrayBinding],
-        params: &[LocId],
-    ) -> Ty {
-        if bindings.is_empty() {
-            return ty;
-        }
-        self.types.rewrite(ty, &mut |types, leaf| {
-            let loc = types.array_location(leaf)?;
-            let (root, _) = self.facts.resolve(loc);
-            let mapped = bindings
-                .iter()
-                .zip(params)
-                .find_map(|(binding, &param)| (binding.loc == root).then_some(param))?;
-            let state = self.facts[mapped];
-            Some(types.array_at_state(leaf, state, mapped))
+            solver.input_shape(child, reader, mode, stack)
         })
     }
 
@@ -553,10 +438,7 @@ impl Solver<'_, '_> {
     /// Connect corresponding mutable positions, including nested positions of
     /// already declared storage. Sharing a carrier never determines identity.
     pub(super) fn require_layout(&mut self, left: Ty, right: Ty) -> bool {
-        if left == right
-            || !self.types.has_tracked_array(left)
-            || !self.types.has_tracked_array(right)
-        {
+        if left == right || !self.types.has_layout(left) || !self.types.has_layout(right) {
             return false;
         }
         self.align_layouts(left, right, &mut Vec::new())
@@ -574,13 +456,26 @@ impl Solver<'_, '_> {
         } else if matches!(self.types.kind(right), TyKind::Union(_)) {
             return self.align_layouts(right, left, seen);
         } else if let (Some(a), Some(b)) = (
+            self.types.view_properties(left),
+            self.types.view_properties(right),
+        ) {
+            if self.types.kind(left) == self.types.kind(right)
+                && self.facts.root(a) != self.facts.root(b)
+            {
+                self.facts.merge_layouts(self.types, a, b);
+                changed = true;
+            }
+        } else if let (Some(a), Some(b)) = (
             self.types.array_storage_loc(left),
             self.types.array_storage_loc(right),
         ) {
             let reader = self.active_site.map(|(instance, _)| instance);
             let (a, x) = self.subscriptions.read_storage(&self.facts, reader, a);
             let (b, y) = self.subscriptions.read_storage(&self.facts, reader, b);
-            if a == b || seen.contains(&(a.min(b), a.max(b))) {
+            // An empty input receives its first element from a projected write.
+            // A provisional signature cannot choose it for all of its callers.
+            if a == b || x == Ty::BOTTOM || y == Ty::BOTTOM || seen.contains(&(a.min(b), a.max(b)))
+            {
                 return false;
             }
             seen.push((a.min(b), a.max(b)));

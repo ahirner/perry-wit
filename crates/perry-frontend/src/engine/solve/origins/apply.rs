@@ -213,6 +213,21 @@ impl Solver<'_, '_> {
             let base = self.import_origin(&mut app, origin);
             let value = self.import_value(&mut app, loc);
             self.facts.store(self.types, base, key, value);
+            if key == Selector::Element {
+                for j in 0..self.facts.origins.members(&base).len() {
+                    let id = self.facts.origins.members(&base)[j];
+                    if let Some(array) = self.allocation_layout(id)
+                        && let Some(slot) = self.types.array_storage_loc(array)
+                    {
+                        let ty = if self.facts.origins.members(&value.refs).contains(&id) {
+                            array
+                        } else {
+                            value.ty
+                        };
+                        self.write_cell(slot, ty);
+                    }
+                }
+            }
         }
         let result = self.import_value(&mut app, self.instances[target].return_loc);
         let thrown = self.import_value(&mut app, self.instances[target].throw_loc);
