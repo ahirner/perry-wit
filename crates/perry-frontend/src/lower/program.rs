@@ -145,12 +145,17 @@ impl<'s> Signature<'s> {
     }
 
     pub(super) fn parameters(&self) -> CallParameters<'_, 's> {
-        let (params, class_environment) = match self.params.split_last() {
+        let (mut params, class_environment) = match self.params.split_last() {
             Some((param, rest)) if let Parameter::ClassEnvironment(id) = param.origin => {
                 (rest, Some(id))
             }
             _ => (self.params.as_slice(), None),
         };
+        while let Some((param, rest)) = params.split_last()
+            && matches!(param.origin, Parameter::Capture(..))
+        {
+            params = rest;
+        }
         let (params, argc) = match params.split_last() {
             Some((param, rest)) if matches!(param.origin, Parameter::Count(_)) => (rest, true),
             _ => (params, false),
@@ -280,10 +285,11 @@ pub(crate) fn build_module<'r>(
                 _ => bail_internal!("missing parameter layout for {display_name}"),
             };
             if param.is_rest
-                && declaration.argc != Some(param.id)
-                && declaration.params.iter().skip(idx + 1).any(|p| {
-                    Some(p.id) != declaration.argc && declaration.class_capture(p.id).is_none()
-                })
+                && param.arguments_object.is_none()
+                && declaration
+                    .source_params()
+                    .next_back()
+                    .is_some_and(|last| last.id != param.id)
             {
                 return Err(locations.annotate_caller(
                     shapes.annotate_local(
@@ -331,7 +337,7 @@ pub(crate) fn build_module<'r>(
                 position: prefix + idx,
                 origin: if declaration.argc == Some(param.id) {
                     Parameter::Count(param)
-                } else if let Some(index) = declaration.class_capture(param.id) {
+                } else if let Some(index) = declaration.class_capture(idx) {
                     Parameter::Capture(param, index)
                 } else {
                     Parameter::Source(function.id, param)

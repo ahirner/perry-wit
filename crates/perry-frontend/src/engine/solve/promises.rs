@@ -41,6 +41,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             return None;
         }
         let reason = self.promise_reason(reader, value);
+        let actual = self.awaited_type(reader, value);
+        let fulfilled = self.declared_storage(fulfilled, actual);
         Some(self.types.promise_rejecting(fulfilled, reason))
     }
 

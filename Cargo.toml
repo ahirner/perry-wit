@@ -52,14 +52,14 @@ serde_json = "1.0"
 sha2 = "0.10"
 tempfile = "3.27.0"
 tokio = "1"
-wasm-encoder = "0.261"
-wasmparser = "0.261"
-wasmprinter = "0.261.0"
+wasm-encoder = "0.264"
+wasmparser = "0.264"
+wasmprinter = "0.264.0"
 wasmtime = { version = "=50.0.4", default-features = false, features = ["cranelift", "runtime", "std", "anyhow"] }
 wasmtime-wasi = { version = "=50.0.4", default-features = false, features = ["p3"] }
 wasmtime-wasi-http = { version = "=50.0.4", default-features = false, features = ["p3", "default-send-request"] }
-wat = "~1.261.0"
-wit-parser = "0.261"
+wat = "~1.264.0"
+wit-parser = "0.264"
 
 [profile.dev]
 # https://github.com/rust-lang/rust/issues/161824
@@ -88,11 +88,11 @@ pliron.workspace = true
 wasm-encoder = { workspace = true, features = ["wasmparser"] }
 wasmparser.workspace = true
 wit-parser.workspace = true
-wit-component = "0.261"
+wit-component = "0.264"
 serde_json.workspace = true
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "wasi"))'.dependencies]
-wit-bindgen = "0.62"
+wit-bindgen = "0.64.1"
 
 [build-dependencies]
 perry-rt-build = { path = "crates/perry-rt-build" }

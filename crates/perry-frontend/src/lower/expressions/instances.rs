@@ -599,12 +599,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 };
                 return self.resource_call(ctx, id, receiver, args);
             }
-            (ClassNew(id), Expr::New { args, .. } | Expr::NewDynamic { args, .. }) => {
+            (ClassNew(id), Expr::New { .. } | Expr::NewDynamic { .. }) => {
                 if let Expr::NewDynamic { callee, .. } = expr {
                     self.effect(ctx, callee)?;
                 }
                 let class = &self.shapes.specialization.bodies.classes[id];
-                self.class_new(ctx, class, args)?
+                self.class_new(ctx, class, expr)?
             }
             (
                 ZeroSizedFieldSet,

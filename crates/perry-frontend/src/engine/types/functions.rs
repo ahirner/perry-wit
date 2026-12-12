@@ -236,18 +236,21 @@ impl TypeTable {
                     index: None,
                 },
                 TyKind::Object { props, .. },
-            ) if context.is_some() => (0..self.object_slice(required).len()).all(|i| {
-                let field = self.object_slice(required)[i];
-                match self
-                    .matching_field(props, i, |name| name == field.name)
-                    .copied()
-                {
-                    Some(value) => {
-                        (field.optional || !value.optional) && accepts(self, field.ty, value.ty)
+            ) if context.is_some() => {
+                let mut fields = ChildPairs::fields(required, props);
+                while let Some((field, value)) = fields.next_left(self) {
+                    let fits = match value {
+                        Some(value) => {
+                            (field.optional || !value.optional) && accepts(self, field.ty, value.ty)
+                        }
+                        None => field.optional,
+                    };
+                    if !fits {
+                        return false;
                     }
-                    None => field.optional,
                 }
-            }),
+                true
+            }
             (TyKind::Array(wanted), TyKind::Array(element)) => {
                 let actual = self
                     .tracked_array(actual)

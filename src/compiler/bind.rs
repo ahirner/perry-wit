@@ -109,7 +109,7 @@ pub(super) fn exports(
     targets: Vec<perry_frontend::ExportTarget>,
 ) -> Result<Vec<Export>> {
     use perry_frontend::ExportTarget;
-    let resolve = layouts.resolve;
+    let resolve = layouts.world.resolve;
     let mut bound = Vec::with_capacity(targets.len());
     for target in targets {
         let (mir_function, entry, annotations, source_name, command) = match target {
@@ -144,7 +144,7 @@ pub(super) fn exports(
         };
         let function = entry.function;
         let core_name = entry.core_name(resolve);
-        let signature = layouts.signature(function, false);
+        let signature = layouts.world.export_signature(function);
         let implementation = mir_function.get_symbol_name(ctx).to_string();
         let expected_async = function.kind.is_async();
         if !command && perry_mir::is_async(ctx, &mir_function) != expected_async {

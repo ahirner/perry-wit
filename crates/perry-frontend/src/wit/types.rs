@@ -26,21 +26,19 @@ pub(super) fn foreign(resolve: &Resolve, world: Option<WorldId>) -> HashMap<Stri
             resolve,
             ty: Type::Id(id),
         };
+        let has_input = crate::sdk::has_bytes(resolve, &value.ty);
+        let bindings = |name: String| {
+            let input = has_input.then(|| (format!("{name}Input"), Foreign::Input(value)));
+            std::iter::once((name, Foreign::Type(value))).chain(input)
+        };
         if let Some(scope) = &world_types
             && scope.contains(&id)
         {
             let name = named.in_scope(scope.iter().copied());
-            types.insert(format!("perry:wit-types#{name}"), Foreign::Type(value));
-            if crate::sdk::has_bytes(resolve, &value.ty) {
-                types.insert(
-                    format!("perry:wit-types#{name}Input"),
-                    Foreign::Input(value),
-                );
-            }
+            types.extend(bindings(format!("perry:wit-types#{name}")));
         }
         let qualified = named.qualified();
-        types.insert(qualified.clone(), Foreign::Type(value));
-        types.insert(format!("{qualified}Input"), Foreign::Input(value));
+        types.extend(bindings(qualified.clone()));
         for alias in [
             Some(named.in_scope(resolve.types.iter().map(|(id, _)| id))),
             world_types
@@ -51,10 +49,9 @@ pub(super) fn foreign(resolve: &Resolve, world: Option<WorldId>) -> HashMap<Stri
         .flatten()
         {
             if alias != qualified {
-                types.entry(alias.clone()).or_insert(Foreign::Type(value));
-                types
-                    .entry(format!("{alias}Input"))
-                    .or_insert(Foreign::Input(value));
+                for (key, binding) in bindings(alias) {
+                    types.entry(key).or_insert(binding);
+                }
             }
         }
     }

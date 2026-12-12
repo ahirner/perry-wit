@@ -5,17 +5,15 @@ use crate::source::constructors;
 impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn contextual_literal(
         &mut self,
-        inst: InstanceId,
+        s: &mut EvalState<'h>,
         expr: &'h Expr,
-        inferred: Ty,
         target: Ty,
-    ) -> Ty {
-        let eligible = match (expr, self.types.kind(target)) {
-            (Expr::Array(items, _), TyKind::Tuple(fields)) => {
-                items.len() == self.types.ty_slice(fields).len()
-            }
-            _ if self.types.closed_record(inferred).is_some()
-                && hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
+    ) -> Result<Ty> {
+        let inferred = self.eval_expected(s, expr, Some(target))?;
+        let eligible = match (expr, self.types.kind(inferred)) {
+            (Expr::Array(..), TyKind::Tuple(_)) => !self.types.contains_func(inferred),
+            (_, TyKind::Object { index: None, .. })
+                if hir_compat::object_literal_pairs(expr, self.index.expressions.literal(expr))
                     .is_some() =>
             {
                 let fresh = self.fresh_result_type(expr, inferred);
@@ -27,10 +25,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             _ => false,
         };
         if !eligible {
-            return inferred;
+            return Ok(inferred);
         }
-        self.record_coercion(inst, expr, inferred, target);
-        target
+        self.record_coercion(s.inst, expr, inferred, target);
+        Ok(self.declared_storage(target, inferred))
     }
 
     fn contextual_branch(&mut self, expr: &Expr, inferred: Ty, other: Ty) -> Ty {
@@ -68,25 +66,29 @@ impl<'h, 'a> Solver<'h, 'a> {
                 == Some(inferred)
     }
 
-    /// The type of `expr`, an empty array literal of type `inferred`, written where a list of
-    /// type `target` is wanted: TypeScript gives it the list's element.
+    /// A fresh literal can take its contextual array layout. Keep the allocation
+    /// site for lowering and never transfer another value's origin to it.
     pub(super) fn contextual_array(&mut self, expr: &Expr, inferred: Ty, target: Ty) -> Option<Ty> {
         let Expr::Array(elements, _) = expr else {
             return None;
         };
-        let TyKind::Cell {
-            loc,
-            kind: CellKind::Array,
-        } = self.types.kind(inferred)
-        else {
-            return None;
-        };
-        let element = self.types.listed(target)?;
-        if !elements.is_empty() {
-            return None;
+        match self.types.kind(inferred) {
+            kind @ TyKind::Array(_)
+                if kind == self.types.kind(target)
+                    && self.types.tracked_array(target).is_none() =>
+            {
+                Some(target)
+            }
+            TyKind::Cell {
+                loc,
+                kind: CellKind::Array,
+            } if elements.is_empty() => {
+                let element = self.types.listed(target)?;
+                self.write_cell(loc, element);
+                Some(self.types.array(element))
+            }
+            _ => None,
         }
-        self.write_cell(loc, element);
-        Some(self.types.array(element))
     }
 
     /// The literal type of a literal expression. Only tests, switch cases and arguments of
@@ -128,6 +130,15 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn eval_expr(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
+        self.eval_expected(s, expr, None)
+    }
+
+    pub(super) fn eval_expected(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        expected: Option<Ty>,
+    ) -> Result<Ty> {
         let previous_site = std::mem::replace(
             &mut self.active_site,
             self.index
@@ -138,7 +149,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let previous = s.current_span;
         s.current_span = self.hir.locations.expression_span(expr).or(previous);
         let result = self
-            .eval_value(s, expr)
+            .eval_value(s, expr, expected)
             .map(|ty| ty.guarded(s.guards.primitive(expr)));
         s.current_span = previous;
         self.active_site = previous_site;
@@ -157,7 +168,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ty)
     }
 
-    fn eval_value(&mut self, s: &mut EvalState<'h>, expr: &'h Expr) -> Result<Ty> {
+    fn eval_value(
+        &mut self,
+        s: &mut EvalState<'h>,
+        expr: &'h Expr,
+        expected: Option<Ty>,
+    ) -> Result<Ty> {
         if let Some(name) = hir_compat::global_name(expr)
             && !self.index.in_runtime(self.instances[s.inst].template)
         {
@@ -211,7 +227,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let declared = self.index.expressions.declared(expr);
         if let Some(SiteResolution::Literal(value)) = declared {
-            return self.eval_value(s, value);
+            return self.eval_value(s, value, expected);
         }
         if let Some(SiteResolution::Regex(literal)) = declared {
             if let Some(args) = constructors::regexp(expr) {
@@ -730,10 +746,19 @@ impl<'h, 'a> Solver<'h, 'a> {
                 ))
             }
             Expr::StructuredClone { value, .. } => self.eval_expr(s, value),
-            Expr::Array(elements, _) => self.array_literal(s, expr, elements, false),
+            Expr::Array(elements, _) => self.array_literal(s, expr, elements, expected),
             Expr::ArraySpread(items) => self.eval_array_spread(s, expr, items),
-            Expr::Object(fields) => {
-                self.eval_object_fields(s, fields.iter().map(|(n, v)| (n.as_str(), v)))
+            Expr::Object(_) | Expr::ObjectSpread { .. } | Expr::New { .. }
+                if let Some(pairs) = hir_compat::object_literal_pairs(
+                    expr,
+                    self.index.expressions.literal(expr),
+                ) =>
+            {
+                let ty = self.eval_object_fields(s, pairs, expected)?;
+                if matches!(expr, Expr::ObjectSpread { .. }) {
+                    self.record_site(s.inst, expr, SiteResolution::ObjectSpread(ty));
+                }
+                Ok(ty)
             }
             Expr::ObjectSpread { parts } => {
                 let ty = self.eval_object_spread(s, parts)?;
@@ -803,11 +828,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::StaticFieldSet { value, .. } => self.write_static_field(s, expr, value),
             Expr::New {
                 class_name,
-                args,
                 type_args,
                 byte_offset,
                 ..
-            } => self.eval_new(s, expr, class_name, args, type_args, *byte_offset),
+            } => self.eval_new(s, expr, class_name, type_args, *byte_offset),
             _ if let Some(args) = hir_compat::super_arguments(expr).or_else(|| {
                 hir_compat::super_method(expr).map(|(_, args)| Arguments::Plain(args))
             }) =>

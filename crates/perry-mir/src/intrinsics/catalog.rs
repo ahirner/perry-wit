@@ -328,7 +328,7 @@ macro_rules! intrinsic_catalog {
                     Int32ArrayCopy = "int32_array_copy" (Int32Array) -> (Int32Array), Throws, Conservative;];
                 StdBytesFill = "std_bytes_fill" [BytesFill = "bytes_fill" (Bytes, Number, Number, Number) -> (), Throws, Conservative;];
                 StdBytesFillRandom = "std_bytes_fill_random" [BytesFillRandom = "bytes_fill_random" (Bytes) -> (Bytes), Effectful, None;];
-                StdBytesFromArray = "std_bytes_from_array" [BytesFromArray = "bytes_from_array" (NumberArray) -> (Bytes), Effectful, Conservative;];
+                StdBytesFromArray = "std_bytes_from_array" [BytesFromArray = "bytes_from_array" (NumericArray) -> (Bytes), Effectful, Conservative;];
                 StdBytesFromBuffer = "std_bytes_from_buffer" [
                     BytesFromBuffer = "bytes_from_buffer" (ByteBuffer) -> (Bytes), Throws, Conservative;
                     Int32ArrayFromBuffer = "int32_array_from_buffer" (ByteBuffer) -> (Int32Array), Throws, Conservative;
@@ -493,7 +493,8 @@ macro_rules! intrinsic_catalog {
                 StdMathClz32 = "std_math_clz32" [MathClz32 = "math_clz32" (Number) -> (Number), Pure, None;];
                 StdMathF16round = "std_math_f16round" [MathF16round = "math_f16round" (Number) -> (Number), Pure, None;];
                 StdMathFround = "std_math_fround" [MathFround = "math_fround" (Number) -> (Number), Pure, None;];
-                StdMathHypot = "std_math_hypot" [MathHypot = "math_hypot" (NumberArray) -> (Number), Pure, None;];
+                StdMathHypot = "std_math_hypot" [MathHypot = "math_hypot" (FloatOrTaggedArray) -> (Number), Pure, None;];
+                StdMathHypotNumeric = "std_math_hypot_numeric" (I32) -> F64;
                 StdNumberToString = "std_number_to_string" (I32, I64) -> I32;
                 StdNumberInspect = "std_number_inspect" (I32, I64) -> I32;
                 StdNumberToStringRadix = "std_number_to_string_radix" (I32, I64, F64) -> I32;

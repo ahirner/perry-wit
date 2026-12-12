@@ -1,5 +1,6 @@
 //! Seed reachable functions and specialize function and class instances.
 use super::*;
+use crate::engine::types::ChildPairs;
 use hir_compat::Target;
 
 impl<'h, 'a> Solver<'h, 'a> {
@@ -204,10 +205,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             visiting.pop();
             return self.types.array(elem);
         }
-        let Ok(rebuilt) = self.try_map_children(ty, |solver, child| {
-            Ok::<_, std::convert::Infallible>(solver.resolve_tracked_arrays_inner(child, visiting))
-        });
-        rebuilt
+        self.map_children(ty, |solver, child| {
+            solver.resolve_tracked_arrays_inner(child, visiting)
+        })
     }
 
     /// An export's inferred result with each dynamic part replaced by that part of its WIT
@@ -296,6 +296,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.types.array(item)
             }
             _ => inferred,
+        }
+    }
+
+    pub(super) fn defaulted_argument(&mut self, incoming: Ty) -> Ty {
+        let value = self.types.exclude_absences(incoming, Absence::Undefined);
+        if value == Ty::NEVER {
+            Ty::BOTTOM
+        } else {
+            value
         }
     }
 
@@ -424,25 +433,23 @@ impl<'h, 'a> Solver<'h, 'a> {
                 "expected a record in the return value"
             )
         })?;
-        let mut props = self.types.object_slice(wanted).to_vec();
-        for (i, prop) in props.iter_mut().enumerate() {
-            if !self.types.annotates_function(prop.ty) {
-                continue;
+        let mut pairs = ChildPairs::fields(wanted, fields);
+        let mut props = Vec::with_capacity(self.types.object_slice(wanted).len());
+        while let Some((mut prop, value)) = pairs.next_left(self.types) {
+            if self.types.annotates_function(prop.ty) {
+                prop.ty = match value {
+                    Some(value) => self.callable_layout(prop.ty, value.ty)?,
+                    None if prop.optional => Ty::VOID,
+                    None => {
+                        return Err(diag!(
+                            codes::MISSING_REQUIRED_FIELD,
+                            "missing required record field '{}'",
+                            self.types.name_str(prop.name)
+                        ));
+                    }
+                };
             }
-            if let Some(value) = self
-                .types
-                .matching_field(fields, i, |name| name == prop.name)
-            {
-                prop.ty = self.callable_layout(prop.ty, value.ty)?;
-            } else if prop.optional {
-                prop.ty = Ty::VOID;
-            } else {
-                return Err(diag!(
-                    codes::MISSING_REQUIRED_FIELD,
-                    "missing required record field '{}'",
-                    self.types.name_str(prop.name)
-                ));
-            }
+            props.push(prop);
         }
         Ok(self.types.object(&props, None))
     }
@@ -516,13 +523,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 Some(declared)
             }
             TyKind::Array(Ty::DYNAMIC) if element.is_some() || value == declared => Some(declared),
-            TyKind::Array(_)
-                if element.is_some()
-                    && self.types.tracked_array(value).is_none()
-                    && !self.arrays.contains(self.types, value) =>
-            {
-                Some(self.resolve_cell_read(caller?, value))
-            }
             _ => None,
         }
     }
@@ -660,22 +660,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             && explicit_type_args.is_empty()
             && !view.params.is_empty()
         {
-            canonical_buf = self
-                .declared_arguments(template)?
-                .into_iter()
-                .enumerate()
-                .map(|(i, decl)| {
-                    if let Some(&actual) = args.get(i)
-                        && let Some(loc) = self.types.tracked_array(actual)
-                        && let TyKind::Array(expected) = self.types.kind(decl)
-                        && self.facts[loc] == expected
-                    {
-                        actual
-                    } else {
-                        decl
-                    }
-                })
-                .collect();
+            let mut declared = self.declared_arguments(template)?;
+            for (slot, &actual) in declared.iter_mut().zip(args) {
+                *slot = self.declared_storage(*slot, actual);
+            }
+            canonical_buf = declared;
             canonical_buf.as_slice()
         } else {
             args
@@ -738,7 +727,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         if arguments.contains(&Ty::OPEN) {
-            self.unify_params(view.params, args, declaration, &mut arguments, caller)?;
+            self.unify_params(view, args, declaration, &mut arguments, caller)?;
         }
         // An argument the call does not infer takes the parameter's default, as TypeScript
         // does; a witness, which has no call, also takes its constraint.
@@ -858,20 +847,32 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let activation_slots = self.index.activation_slots(template);
         let mut local_slots = Vec::with_capacity(activation_slots);
-        let fixed_count = view
-            .params
-            .iter()
-            .position(|p| p.is_rest)
-            .unwrap_or(view.params.len());
         for (p_idx, param) in view.params.iter().enumerate() {
             let local = self.index.param_local(param)?;
             let declared = self.index.locals.rows[local].declared;
             let declared = self.index.substitute(self.types, declared, &type_bindings);
             let bound_ty = if Some(param.id) == view.argc {
                 argc
+            } else if matches!(view.kind, TemplateKind::ClassConstructor(_))
+                && param.arguments_object.is_none()
+            {
+                // The receiver supplies type arguments. Each construction writes its values
+                // into the same parameter slots and the same rest element cell.
+                if self.types.fixes_layout(declared)
+                    && (!param.is_rest || matches!(self.types.kind(declared), TyKind::Array(_)))
+                {
+                    declared
+                } else if param.is_rest {
+                    self.types
+                        .cell(self.facts.alloc(Ty::NEVER), CellKind::Array)
+                } else if view.class_capture(p_idx).is_some() {
+                    // The class environment supplies captures, including those after a rest.
+                    Ty::DYNAMIC
+                } else {
+                    Ty::BOTTOM
+                }
             } else if param.is_rest {
-                let extra_args = args.get(fixed_count..).unwrap_or(&[]);
-                if !extra_args.is_empty() {
+                if let Some(extra_args @ [_, ..]) = args.get(p_idx..) {
                     let elem = extra_args.iter().fold(Ty::BOTTOM, |acc, &x| {
                         let norm = self.types.normalize_for_storage(self.ctx, self.decls, x);
                         self.types.join(acc, norm)
@@ -888,12 +889,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } else {
                     self.types.array(Ty::NEVER)
                 }
-            } else if args.is_empty()
-                && matches!(view.kind, TemplateKind::ClassConstructor(_))
-                && !self.types.fixes_layout(declared)
-            {
-                // Each construction joins its argument (see `bind_constructor`).
-                Ty::BOTTOM
             } else {
                 let incoming = args.get(p_idx).copied().unwrap_or(Ty::VOID);
                 let incoming = if self.index.locals.rows[local]
@@ -914,11 +909,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     if !self.types.is_open(declared) {
                         declared
                     } else {
-                        let s = self.types.exclude_absences(incoming, Absence::Undefined);
-                        if s == Ty::NEVER { Ty::BOTTOM } else { s }
+                        self.defaulted_argument(incoming)
                     }
                 } else if self.types.fixes_layout(declared) {
-                    self.preserve_returned_array_cells(declared, incoming)
+                    self.declared_storage(declared, incoming)
                 } else {
                     incoming
                 }
@@ -963,7 +957,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             let initial = explicit_return.filter(|&ty| {
                 view.body.is_empty()
-                    || ((view.is_async || witness.is_some() || invocation.boxed())
+                    || ((witness.is_some() || invocation.boxed())
                         && !self.types.annotates_function(ty))
             });
             let initial = initial.unwrap_or(Ty::BOTTOM);

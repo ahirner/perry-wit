@@ -1,6 +1,6 @@
 //! Callable array identity belongs to runtime storage. Specializations share its element layout.
 use super::*;
-use crate::engine::types::TypeContext;
+use crate::engine::types::{ChildPairs, TypeContext};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct ArgumentKey(pub(super) Ty);
@@ -13,6 +13,13 @@ pub(super) struct ArrayBinding {
     key_state: Ty,
     literal: bool,
     declared: bool,
+}
+
+struct DeclaredArray {
+    element: Ty,
+    value: Ty,
+    loc: LocId,
+    current: Option<Ty>,
 }
 
 #[derive(Default)]
@@ -38,6 +45,20 @@ impl ArrayLayouts {
 
     fn bindings(&self, ty: Ty) -> &[LocId] {
         self.arguments.get(&ty).map_or(&[], |locs| locs)
+    }
+}
+
+impl TypeTable {
+    pub(super) fn storage_pairs(&self, left: TyKind, right: TyKind) -> Option<ChildPairs> {
+        // A dictionary's named fields refine its indexed values. Only closed
+        // records have independent field storage.
+        match (left, right) {
+            (TyKind::Tuple(_), _) => self.paired_tuples(left, right),
+            (TyKind::Object { index: Some(_), .. }, _)
+            | (_, TyKind::Object { index: Some(_), .. })
+            | (TyKind::Signature { .. }, _) => None,
+            _ => ChildPairs::new(left, right),
+        }
     }
 }
 
@@ -89,55 +110,147 @@ impl Solver<'_, '_> {
         self.facts.share_joined_arrays(self.types, joined)
     }
 
-    /// Preserve tracked array storage returned from a function body inside a declared array or
-    /// tuple return type when the declared type does not narrow away absences or change integer
-    /// representation.
-    pub(super) fn preserve_returned_array_cells(&mut self, declared: Ty, returned: Ty) -> Ty {
-        match (self.types.kind(declared), self.types.kind(returned)) {
-            (TyKind::Array(d_elem), TyKind::Array(_))
-                if let Some(loc) = self.types.tracked_array(returned)
-                    && self
-                        .types
-                        .integer_domain(self.ctx, self.decls, d_elem)
-                        .is_none() =>
+    pub(super) fn structural_annotation(&self, ty: Ty) -> bool {
+        use shapes::generics::Declaration;
+        self.types.kind(ty).nominal().is_some_and(|(name, _)| {
+            matches!(
+                self.decls.declaration(name),
+                Some(Declaration::Alias(_) | Declaration::Interface(_))
+            )
+        })
+    }
+
+    pub(super) fn declared_storage(&mut self, declared: Ty, value: Ty) -> Ty {
+        self.map_storage(declared, value, None, Self::preserve_array)
+    }
+
+    pub(super) fn local_storage(
+        &mut self,
+        inst: InstanceId,
+        declared: Ty,
+        value: Ty,
+        current: Option<Ty>,
+    ) -> Ty {
+        self.map_storage(declared, value, current, |solver, array| {
+            solver.bind_local_array(inst, array)
+        })
+    }
+
+    fn map_storage(
+        &mut self,
+        declared: Ty,
+        value: Ty,
+        current: Option<Ty>,
+        array: impl Fn(&mut Self, DeclaredArray) -> Option<Ty> + Copy,
+    ) -> Ty {
+        let kind = self.types.kind(declared);
+        if let TyKind::Array(element) = kind {
+            let Some(loc) = self.types.array_storage_loc(value) else {
+                return declared;
+            };
+            if self
+                .types
+                .integer_domain(self.ctx, self.decls, element)
+                .is_some()
             {
-                let (root, elem) = self.facts.resolve(loc);
-                let declared_storage = self.facts.declared_arrays.contains(root.index());
-                if !self.types.has_func(elem)
-                    && (elem != Ty::DYNAMIC || d_elem == Ty::DYNAMIC)
-                    && self.facts.can_share_elements(self.types, d_elem, elem)
-                    && (declared_storage
-                        || !(self.types.may_be_undefined(elem)
-                            && !self.types.may_be_undefined(d_elem)))
-                {
-                    self.types.tracked_array_ty(elem, root)
-                } else {
-                    declared
-                }
+                return declared;
             }
-            (TyKind::Array(d_elem), TyKind::Cell { kind, .. })
-                if kind.is_array()
-                    && self
-                        .types
-                        .integer_domain(self.ctx, self.decls, d_elem)
-                        .is_none() =>
-            {
-                returned
-            }
-            (TyKind::Tuple(d_span), TyKind::Tuple(r_span))
-                if self.types.ty_slice(d_span).len() == self.types.ty_slice(r_span).len() =>
-            {
-                let len = self.types.ty_slice(d_span).len();
-                let mut items = Vec::with_capacity(len);
-                for i in 0..len {
-                    let d = self.types.ty_slice(d_span)[i];
-                    let r = self.types.ty_slice(r_span)[i];
-                    items.push(self.preserve_returned_array_cells(d, r));
-                }
-                self.types.tuple(&items)
-            }
-            _ => declared,
+            let matched = DeclaredArray {
+                element,
+                value,
+                loc,
+                current,
+            };
+            return array(self, matched).unwrap_or(declared);
         }
+        let Some(pairs) = self.types.storage_pairs(kind, self.types.kind(value)) else {
+            if self.structural_annotation(declared)
+                && self.types.has_tracked_array(value)
+                && let Some(shape) =
+                    shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
+                        .structure(declared)
+                && shape != declared
+                && matches!(
+                    self.types.kind(shape),
+                    TyKind::Object { .. }
+                        | TyKind::Array(_)
+                        | TyKind::Tuple(_)
+                        | TyKind::Promise(..)
+                )
+            {
+                let storage = self.map_storage(shape, value, current, array);
+                if storage != shape {
+                    return storage;
+                }
+            }
+            return declared;
+        };
+        let previous = current.and_then(|ty| self.types.storage_pairs(kind, self.types.kind(ty)));
+        let mapped = pairs.map_left(self, declared, previous, |solver, child, source, prior| {
+            solver.map_storage(child, source, prior, array)
+        });
+        match self.types.tuple_origin(value) {
+            Some(loc) => self.types.array_at(mapped, loc),
+            None => mapped,
+        }
+    }
+
+    /// Arguments and results may retain an existing origin without constraining its writes.
+    fn preserve_array(&mut self, array: DeclaredArray) -> Option<Ty> {
+        if matches!(self.types.kind(array.value), TyKind::Cell { .. }) {
+            return Some(array.value);
+        }
+        let (root, stored) = self.facts.resolve(array.loc);
+        let adds_undefined =
+            self.types.may_be_undefined(stored) && !self.types.may_be_undefined(array.element);
+        if self.types.has_func(stored)
+            || stored == Ty::DYNAMIC && array.element != Ty::DYNAMIC
+            || adds_undefined && !self.facts.declared_arrays.contains(root.index())
+            || !self
+                .facts
+                .can_share_elements(self.types, array.element, stored)
+        {
+            return None;
+        }
+        Some(self.types.tracked_array_ty(stored, root))
+    }
+
+    /// A local constrains each new initializer origin once across solver iterations.
+    fn bind_local_array(&mut self, inst: InstanceId, array: DeclaredArray) -> Option<Ty> {
+        let element = array.element;
+        if element == Ty::DYNAMIC {
+            return None;
+        }
+        let resolved = self.resolve_cell_read(inst, array.value);
+        if self.types.contains_func(resolved) {
+            return None;
+        }
+        let root = self.facts.root(array.loc);
+        let existing = self.read_loc(array.loc, inst);
+        let (decl_present, _) = self.types.strip_nullish(element);
+        let (ex_present, ex_abs) = self.types.strip_nullish(existing);
+        if self.types.kind(decl_present).nominal().is_some()
+            && (existing == Ty::BOTTOM || self.types.closed_record(ex_present).is_some())
+        {
+            let target = ex_abs.map_or(element, |abs| self.types.with_absences(element, abs));
+            self.facts.set(root, target);
+            self.facts.declared_arrays.insert(root.index());
+            return Some(self.types.tracked_array_ty(target, root));
+        }
+        let tracked = array
+            .current
+            .and_then(|ty| self.types.array_storage_loc(ty))
+            .is_some_and(|prev| self.facts.root(prev) == root);
+        if !tracked {
+            if existing == Ty::DYNAMIC
+                || !self.facts.can_share_elements(self.types, element, existing)
+            {
+                return None;
+            }
+            self.facts.write(self.types, root, element);
+            self.facts.declared_arrays.insert(root.index());
+        }
+        Some(self.types.tracked_array_ty(element, array.loc))
     }
 
     /// Arrays share a specialization with the same element layout or view property state. Each specialization
@@ -214,12 +327,9 @@ impl Solver<'_, '_> {
             parameters.insert(root, parameter);
             return parameter;
         }
-        let Ok(rebuilt) = self.try_map_children(ty, |solver, child| {
-            Ok::<_, std::convert::Infallible>(
-                solver.normalize_array_key(child, caller, bindings, parameters, has_open, visiting),
-            )
-        });
-        rebuilt
+        self.map_children(ty, |solver, child| {
+            solver.normalize_array_key(child, caller, bindings, parameters, has_open, visiting)
+        })
     }
 
     /// Class instances keep their identity as later writes refine their fields' array storage,
@@ -272,12 +382,9 @@ impl Solver<'_, '_> {
             parameters.insert(loc, parameter);
             return parameter;
         }
-        let Ok(rebuilt) = self.try_map_children(ty, |solver, child| {
-            Ok::<_, std::convert::Infallible>(
-                solver.normalize_class_key(child, locations, parameters, visiting),
-            )
-        });
-        rebuilt
+        self.map_children(ty, |solver, child| {
+            solver.normalize_class_key(child, locations, parameters, visiting)
+        })
     }
 
     /// Normalize any caller array cells captured in inferred type arguments using the same

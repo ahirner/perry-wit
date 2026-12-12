@@ -172,13 +172,15 @@ op_schema! {
     check_before Ty::Status.matches(ctx, status.get_type(ctx)) => ExceptionErr::Status("perry.catch");
 }
 
-/// Replace the status observation when `op` is removed or proven not to throw.
-pub(crate) fn clear_caught(ctx: &mut Context, op: Ptr<Operation>) {
-    let Some(caught) = op
-        .deref(ctx)
+pub(crate) fn caught(ctx: &Context, op: Ptr<Operation>) -> Option<CaughtOp> {
+    op.deref(ctx)
         .get_next()
         .and_then(|next| Operation::get_op::<CaughtOp>(next, ctx))
-    else {
+}
+
+/// Replace the status observation when `op` is removed or proven not to throw.
+pub(crate) fn clear_caught(ctx: &mut Context, op: Ptr<Operation>) {
+    let Some(caught) = caught(ctx, op) else {
         return;
     };
     let ty = IntegerType::get(ctx, 32, Signedness::Signless);
@@ -219,9 +221,7 @@ pub fn set_exit_only(ctx: &mut Context, op: &RethrowOp) {
 
 /// Local handling suppresses an export error channel, while retaining the operation's status.
 pub(crate) fn is_handled(ctx: &Context, op: pliron::context::Ptr<Operation>) -> bool {
-    op.deref(ctx)
-        .get_next()
-        .is_some_and(|next| Operation::get_op::<CaughtOp>(next, ctx).is_some())
+    caught(ctx, op).is_some()
         || Operation::get_op::<RethrowOp>(op, ctx).is_some()
             && op
                 .deref(ctx)

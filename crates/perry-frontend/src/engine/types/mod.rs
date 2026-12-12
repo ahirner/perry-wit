@@ -3,7 +3,7 @@ mod functions;
 mod idx;
 mod literals;
 mod rewrite;
-pub(super) use rewrite::TypeContext;
+pub(super) use rewrite::{ChildPairs, TypeContext};
 mod wit;
 use super::BitSet;
 pub(crate) use crate::source::ClassId;
@@ -231,7 +231,7 @@ impl TypeTable {
     }
 
     pub(crate) fn has_tracked_array(&self, ty: Ty) -> bool {
-        self.meta[ty].origin.is_some() && self.view_properties(ty).is_none()
+        self.array_location(ty).is_some() && self.view_properties(ty).is_none()
             || self.any_child(ty, &mut |child| self.has_tracked_array(child))
     }
 
@@ -244,6 +244,10 @@ impl TypeTable {
             TyKind::Cell { loc, kind } if kind.is_array() => Some(loc),
             _ => self.tracked_array(ty),
         }
+    }
+
+    pub(super) fn list_origin(&self, ty: Ty) -> Option<LocId> {
+        self.array_storage_loc(ty).or_else(|| self.tuple_origin(ty))
     }
 
     pub(super) fn array_location(&self, ty: Ty) -> Option<LocId> {
@@ -522,36 +526,31 @@ impl TypeTable {
         {
             let element = self.join(left, right);
             self.array(element)
-        } else if let (Some(left), Some(right)) = (self.closed_record(a), self.closed_record(b))
-            && self.same_shape(a, b, true)
-        {
-            let mut props = self.object_slice(left).to_vec();
-            for (index, field) in props.iter_mut().enumerate() {
-                let other = self.object_slice(right)[index].ty;
-                let (left_ty, left_abs) = self.strip_nullish(field.ty);
-                let (right_ty, right_abs) = self.strip_nullish(other);
-                field.ty = if (left_abs.is_some() || right_abs.is_some())
-                    && self.closed_record(left_ty).is_some()
-                    && self.closed_record(right_ty).is_some()
+        } else if let Some(pairs) = self.paired_records(a, b, true) {
+            pairs.map_left(self, a, None, |types, left, right, _| {
+                let (l, la) = types.strip_nullish(left);
+                let (r, ra) = types.strip_nullish(right);
+                if (la.is_some() || ra.is_some())
+                    && types.closed_record(l).is_some()
+                    && types.closed_record(r).is_some()
                 {
-                    let joined = self.join(left_ty, right_ty);
-                    self.with_absences(joined, Absence::join_optional(left_abs, right_abs))
+                    let joined = types.join(l, r);
+                    types.with_absences(joined, Absence::join_optional(la, ra))
                 } else {
-                    self.join(field.ty, other)
-                };
+                    types.join(left, right)
+                }
+            })
+        } else if let Some(mut pairs) = self.paired_tuples(self.kind(a), self.kind(b)) {
+            let origin = match (self.tuple_origin(a), self.tuple_origin(b)) {
+                (Some(l), Some(r)) if l != r => return self.union(&[a, b]),
+                (l, r) => l.or(r),
+            };
+            let mut items = Vec::with_capacity(self.tuple_slice(a).len());
+            while let Some((l, r)) = pairs.next_match(self) {
+                items.push(self.join(l, r));
             }
-            self.object(&props, None)
-        } else if let (TyKind::Tuple(left), TyKind::Tuple(right)) = (self.kind(a), self.kind(b))
-            && self.ty_slice(left).len() == self.ty_slice(right).len()
-        {
-            let len = self.ty_slice(left).len();
-            let mut joined = Vec::with_capacity(len);
-            for index in 0..len {
-                let l = self.ty_slice(left)[index];
-                let r = self.ty_slice(right)[index];
-                joined.push(self.join(l, r));
-            }
-            self.tuple(&joined)
+            let tuple = self.tuple(&items);
+            origin.map_or(tuple, |loc| self.array_at(tuple, loc))
         } else if let (Some(left), Some(right)) = (self.listed(a), self.listed(b))
             && self.meta[a].origin.is_none()
             && self.meta[b].origin.is_none()
@@ -638,7 +637,8 @@ impl TypeTable {
                 return l != r && self.same_shape(l, r, false);
             }
             (TyKind::Tuple(l), TyKind::Tuple(r)) => {
-                return self.ty_slice(l).len() == self.ty_slice(r).len();
+                return self.ty_slice(l).len() == self.ty_slice(r).len()
+                    && (widen_fields || self.tuple_origin(a) == self.tuple_origin(b));
             }
             _ if widen_fields
                 && self.array_storage_loc(a).is_some()
@@ -648,17 +648,25 @@ impl TypeTable {
             }
             _ => {}
         }
-        let (Some(left), Some(right)) = (self.closed_record(a), self.closed_record(b)) else {
-            return false;
-        };
-        let (left, right) = (self.object_slice(left), self.object_slice(right));
-        left.len() == right.len()
-            && left.iter().zip(right).all(|(l, r)| {
-                l.name == r.name
-                    && l.optional == r.optional
-                    && l.readonly == r.readonly
-                    && self.same_shape(l.ty, r.ty, widen_fields)
-            })
+        self.paired_records(a, b, widen_fields).is_some()
+    }
+
+    fn paired_records(&self, a: Ty, b: Ty, widen_fields: bool) -> Option<ChildPairs> {
+        let (left, right) = (self.closed_record(a)?, self.closed_record(b)?);
+        if self.object_slice(left).len() != self.object_slice(right).len() {
+            return None;
+        }
+        let mut fields = ChildPairs::fields(left, right);
+        while let Some((l, right)) = fields.next_left(self) {
+            let r = right?;
+            if l.optional != r.optional
+                || l.readonly != r.readonly
+                || !self.same_shape(l.ty, r.ty, widen_fields)
+            {
+                return None;
+            }
+        }
+        ChildPairs::new(self.kind(a), self.kind(b))
     }
 
     fn is_composite(kind: TyKind) -> bool {
@@ -1139,9 +1147,7 @@ impl TypeTable {
         if !tuple && let Some(bound) = replace(self, ty) {
             return bound;
         }
-        let Ok(result) = self.try_map_children(ty, |table, child| {
-            Ok::<_, std::convert::Infallible>(table.rewrite(child, replace))
-        });
+        let result = self.map_children(ty, |table, child| table.rewrite(child, replace));
         if tuple {
             replace(self, result).unwrap_or(result)
         } else {

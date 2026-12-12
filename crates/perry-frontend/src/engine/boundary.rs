@@ -74,6 +74,7 @@ pub(crate) struct TemplateView<'h> {
     pub(crate) js_name: std::borrow::Cow<'h, str>,
     pub(crate) func_id: FuncId,
     pub(crate) params: &'h [Param],
+    capture_start: usize,
     pub(crate) result: Ty,
     pub(crate) body: &'h [Stmt],
     pub(crate) captures: &'h [LocalId],
@@ -103,19 +104,17 @@ impl<'h> TemplateView<'h> {
             .filter(|_| matches!(self.kind, TemplateKind::Closure(_)))
     }
 
-    pub(crate) fn class_capture(&self, local: LocalId) -> Option<u32> {
-        if !matches!(self.kind, TemplateKind::ClassConstructor(_)) {
-            return None;
-        }
-        self.body.iter().find_map(|stmt| match stmt {
-            Stmt::Expr(Expr::LocalSet(id, expr))
-                if *id == local
-                    && let Expr::ClassCaptureValue { index, .. } = expr.as_ref() =>
-            {
-                Some(*index)
-            }
-            _ => None,
-        })
+    fn call_params(&self) -> impl DoubleEndedIterator<Item = &'h Param> + use<'h> {
+        self.params.iter().take(self.capture_start)
+    }
+
+    pub(crate) fn source_params(&self) -> impl DoubleEndedIterator<Item = &'h Param> {
+        self.call_params()
+            .filter(|param| param.arguments_object.is_none())
+    }
+
+    pub(crate) fn class_capture(&self, position: usize) -> Option<u32> {
+        position.checked_sub(self.capture_start).map(|i| i as u32)
     }
 
     pub(crate) fn class_environment(&self) -> Option<ClassId> {
@@ -159,6 +158,7 @@ impl<'h> TemplateView<'h> {
             },
             func_id: 0,
             params: &[],
+            capture_start: 0,
             result: Ty::VOID,
             body: &[],
             captures: &[],
@@ -498,9 +498,18 @@ impl<'h> ModuleIndex<'h> {
 
     /// Add a template. Scanning its body clears `argc` when it uses the `arguments` value.
     fn add_template(&mut self, mut view: TemplateView<'h>) -> TemplateId {
+        // Perry appends constructor captures after `arguments` in environment slot order
+        // and prepends their rebinding assignments in that same order.
+        view.capture_start = view.params.len();
+        if matches!(view.kind, TemplateKind::ClassConstructor(_))
+            && let Some(Stmt::Expr(Expr::LocalSet(id, value))) = view.body.first()
+            && matches!(value.as_ref(), Expr::ClassCaptureValue { index: 0, .. })
+        {
+            view.capture_start = view.params.iter().take_while(|p| p.id != *id).count();
+        }
         view.argc = view
-            .params
-            .last()
+            .call_params()
+            .next_back()
             .filter(|hidden| hidden.arguments_object.is_some())
             .map(|hidden| hidden.id);
         self.layouts.push(TemplateLayout::default());

@@ -293,22 +293,15 @@ impl Facts {
         if let (Some(la), Some(lb)) = (array_elem(pa), array_elem(pb)) {
             return self.can_share_elements(types, la, lb);
         }
-        match (types.kind(pa), types.kind(pb)) {
-            (TyKind::Tuple(ls), TyKind::Tuple(rs))
-                if types.ty_slice(ls).len() == types.ty_slice(rs).len() =>
-            {
-                let len = types.ty_slice(ls).len();
-                for i in 0..len {
-                    let l = types.ty_slice(ls)[i];
-                    let r = types.ty_slice(rs)[i];
-                    if !self.can_share_elements(types, l, r) {
-                        return false;
-                    }
-                }
-                true
+        let Some(mut pairs) = types.paired_tuples(types.kind(pa), types.kind(pb)) else {
+            return types.same_shape(pa, pb, true);
+        };
+        while let Some((l, r)) = pairs.next_match(types) {
+            if !self.can_share_elements(types, l, r) {
+                return false;
             }
-            _ => types.same_shape(pa, pb, true),
         }
+        true
     }
 
     /// Whether two storage locations can be unified into one backing array layout without
@@ -319,12 +312,19 @@ impl Facts {
         if ra == rb {
             return true;
         }
-        if (self.declared_arrays.contains(ra.index()) && vb == Ty::DYNAMIC)
-            || (self.declared_arrays.contains(rb.index()) && va == Ty::DYNAMIC)
-        {
-            return false;
-        }
-        self.can_share_elements(types, va, vb)
+        self.can_widen(ra, vb) && self.can_widen(rb, va) && self.can_share_elements(types, va, vb)
+    }
+
+    fn can_widen(&self, root: LocId, incoming: Ty) -> bool {
+        incoming != Ty::DYNAMIC || !self.declared_arrays.contains(root.index())
+    }
+
+    fn accepts_context(&self, types: &mut TypeTable, root: LocId, stored: Ty, element: Ty) -> bool {
+        self.can_widen(root, element)
+            && (stored == Ty::BOTTOM
+                || self.can_share_elements(types, stored, element)
+                    && types.accepts(element, stored))
+            && !types.contains_cell(element, root, |l| self.resolve(l))
     }
 
     /// Merge compatible mutable array storages that meet in a union (directly or inside tuples,
@@ -339,39 +339,54 @@ impl Facts {
             | TyKind::Generic { .. } => {}
             _ => return ty,
         }
-        let Ok(rebuilt) = types.try_map_children(ty, |types, child| {
-            Ok::<_, std::convert::Infallible>(self.share_joined_arrays(types, child))
-        });
+        let rebuilt = types.map_children(ty, |types, child| self.share_joined_arrays(types, child));
         let TyKind::Union(span) = types.kind(rebuilt) else {
             return rebuilt;
         };
         if !types
             .ty_slice(span)
             .iter()
-            .any(|&ty| types.array_storage_loc(ty).is_some())
+            .any(|&ty| types.list_origin(ty).is_some())
         {
             return rebuilt;
         }
-        // Keep the logical alternatives apart until their element layouts can share writes.
-        // Process storage before context-only lists so interning order cannot select a layout.
-        let mut members = types.ty_slice(span).to_vec();
-        for member in &mut members {
-            if let Some(loc) = types.tuple_origin(*member)
-                && let TyKind::Tuple(slots) = types.kind(*member)
-            {
-                let element = types.union_span(slots);
-                self.write(types, loc, element);
-                *member = types.tracked_array_ty(element, loc);
-            }
-        }
+        let members = types.ty_slice(span).to_vec();
         let mut groups: Vec<(LocId, Ty)> = Vec::new();
-        let mut kept = Vec::new();
+        // Decide which tuples need an array layout against the original alternatives.
+        // Another tuple becoming an array cannot justify the conversion.
         for &member in &members {
-            let Some(loc) = types.array_storage_loc(member) else {
+            let Some(loc) = types.list_origin(member) else {
                 continue;
             };
+            let mut member = member;
+            if let TyKind::Tuple(slots) = types.kind(member) {
+                let element = types.union_span(slots);
+                if members.iter().any(|&other| {
+                    if let Some(array) = types.array_storage_loc(other) {
+                        let (root, stored) = self.resolve(array);
+                        self.can_widen(root, element)
+                            && self.can_share_elements(types, stored, element)
+                            && !types.contains_cell(element, root, |l| self.resolve(l))
+                    } else if let TyKind::Array(target) = types.kind(other) {
+                        self.accepts_context(types, self.resolve(loc).0, element, target)
+                    } else {
+                        false
+                    }
+                }) {
+                    self.write(types, loc, element);
+                    member = types.tracked_array_ty(element, loc);
+                }
+            }
             let (root, value) = self.resolve(loc);
-            let group = groups.iter_mut().find(|(other, _)| {
+            let positional = types.tuple_origin(member).is_some();
+            let group = groups.iter_mut().find(|(other, peer)| {
+                if (positional || types.tuple_origin(*peer).is_some())
+                    && types
+                        .paired_tuples(types.kind(member), types.kind(*peer))
+                        .is_none()
+                {
+                    return false;
+                }
                 let (rep, stored) = self.resolve(*other);
                 root == rep
                     || self.can_share_locations(types, root, rep)
@@ -382,7 +397,11 @@ impl Facts {
                 self.share_elements(types, *rep, root);
                 *rep = self.root(*rep);
                 let state = self.values[*rep];
-                *ty = if types.is_open(state)
+                *ty = if positional {
+                    let a = types.array_at(*ty, *rep);
+                    let b = types.array_at(member, *rep);
+                    types.join(a, b)
+                } else if types.is_open(state)
                     || types.tracked_array(*ty).is_none() && types.tracked_array(member).is_none()
                 {
                     types.cell(*rep, CellKind::Array)
@@ -393,17 +412,15 @@ impl Facts {
                 groups.push((root, member));
             }
         }
+        let mut kept = Vec::new();
         for member in members {
-            if types.array_storage_loc(member).is_some() {
+            if types.list_origin(member).is_some() {
                 continue;
             }
             if let TyKind::Array(element) = types.kind(member)
-                && let Some((rep, ty)) = groups.iter_mut().find(|(rep, _)| {
-                    let stored = self.values[*rep];
-                    (stored == Ty::BOTTOM
-                        || self.can_share_elements(types, stored, element)
-                            && types.accepts(element, stored))
-                        && !types.contains_cell(element, *rep, |l| self.resolve(l))
+                && let Some((rep, ty)) = groups.iter_mut().find(|(rep, ty)| {
+                    types.array_storage_loc(*ty).is_some()
+                        && self.accepts_context(types, *rep, self.values[*rep], element)
                 })
             {
                 self.write(types, *rep, element);
@@ -567,4 +584,24 @@ impl Subscriptions {
                     .copied()
             })
     }
+}
+
+#[test]
+fn incompatible_array_alternatives_leave_storage_unchanged() {
+    let mut types = TypeTable::new();
+    let mut facts = Facts::new(IdxVec::default());
+    let numbers = facts.alloc(Ty::NUMBER);
+    facts.declared_arrays.insert(numbers.index());
+    let array = types.tracked_array_ty(Ty::NUMBER, numbers);
+    let dynamic = types.array(Ty::DYNAMIC);
+    let joined = types.union(&[array, dynamic]);
+    facts.share_joined_arrays(&mut types, joined);
+    assert_eq!(facts[numbers], Ty::NUMBER);
+
+    let origin = facts.alloc(Ty::BOTTOM);
+    let tuple = types.tuple(&[Ty::STRING, Ty::BOOLEAN]);
+    let positional = types.array_at(tuple, origin);
+    let joined = types.union(&[positional, array]);
+    facts.share_joined_arrays(&mut types, joined);
+    assert_eq!(facts[origin], Ty::BOTTOM);
 }

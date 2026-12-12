@@ -1,4 +1,5 @@
 //! Canonical wasm32 layouts at the WIT binding boundary.
+use crate::link::canonical::WorldAbi;
 use perry_codegen::boundary::{AbiField, AbiKind, AbiType, CanonicalAnchor, SumLayout};
 use perry_contract::{
     names::{canonical_type, to_camel_case},
@@ -7,13 +8,12 @@ use perry_contract::{
 use perry_wit_diagnostics::{Diagnostic, Result, diag};
 use std::{collections::HashMap, sync::Arc};
 use wit_parser::{
-    Function, Int, LiftLowerAbi, ManglingAndAbi, Resolve, SizeAlign, Type, TypeDefKind, TypeId,
-    WorldId,
+    Function, Int, Resolve, SizeAlign, Type, TypeDefKind, TypeId, WorldId,
     abi::{FlatTypes, WasmSignature, WasmType},
 };
 
 pub(super) struct Layouts<'r> {
-    pub(super) resolve: &'r Resolve,
+    pub(super) world: WorldAbi<'r>,
     sizes: SizeAlign,
     types: HashMap<Type, Arc<AbiType>>,
     futures: HashMap<TypeId, CanonicalAnchor>,
@@ -24,7 +24,7 @@ impl<'r> Layouts<'r> {
     pub(super) fn for_world(resolve: &'r Resolve, world_id: WorldId) -> Result<Self> {
         let mut sizes = SizeAlign::default();
         sizes
-            .fill(resolve)
+            .fill(resolve, world_id)
             .map_err(|e| Diagnostic::internal(e.to_string()))?;
         let mut futures = HashMap::new();
         let mut byte_stream = None;
@@ -68,7 +68,10 @@ impl<'r> Layouts<'r> {
             }
         }
         Ok(Self {
-            resolve,
+            world: WorldAbi {
+                resolve,
+                id: world_id,
+            },
             sizes,
             types: HashMap::new(),
             futures,
@@ -90,16 +93,6 @@ impl<'r> Layouts<'r> {
     ) -> impl FnMut(Option<Type>) -> Result<Option<AbiField>> + '_ {
         let offset = self.sizes.payload_offset(tag, cases).size_wasm32() as u32;
         move |ty| ty.map(|ty| self.field(ty, offset)).transpose()
-    }
-
-    pub(super) fn signature(&self, function: &Function, imported: bool) -> WasmSignature {
-        let abi = ManglingAndAbi::Legacy(LiftLowerAbi::AsyncCallback).for_func(function);
-        let variant = if imported {
-            abi.import_variant()
-        } else {
-            abi.export_variant()
-        };
-        self.resolve.wasm_signature(variant, function)
     }
 
     pub(super) fn parameters(
@@ -130,20 +123,17 @@ impl<'r> Layouts<'r> {
         Ok(layout)
     }
 
-    fn define(&mut self, mut ty: Type) -> Result<Arc<AbiType>> {
-        let kind = match project(self.resolve, ty, |ty| *ty) {
+    fn define(&mut self, ty: Type) -> Result<Arc<AbiType>> {
+        let kind = match project(self.world.resolve, ty, |ty| *ty) {
             Contract::Alias(inner) => return self.value(inner),
             Contract::Char => return Err(unsupported("char")),
             Contract::ErrorContext => return Err(unsupported("error-context")),
             Contract::String => AbiKind::String,
             Contract::Scalar(scalar) => AbiKind::Scalar(scalar),
-            Contract::Resource { id, owned } => {
-                ty = Type::U32;
-                AbiKind::Resource {
-                    key: canonical_type(self.resolve, id).index() as u32,
-                    owned,
-                }
-            }
+            Contract::Resource { id, owned } => AbiKind::Resource {
+                key: canonical_type(self.world.resolve, id).index() as u32,
+                owned,
+            },
             Contract::ByteStream => AbiKind::ByteStream,
             Contract::Future(payload) => {
                 let Type::Id(id) = ty else {
@@ -204,8 +194,9 @@ impl<'r> Layouts<'r> {
         let mut space = [WasmType::I32; Resolve::MAX_FLAT_PARAMS];
         let mut slots = FlatTypes::new(&mut space);
         let flat = self
+            .world
             .resolve
-            .push_flat(&ty, &mut slots)
+            .push_flat(self.world.id, &ty, &mut slots)
             .then(|| slots.to_vec().into_boxed_slice());
         Ok(Arc::new(AbiType {
             align: self.sizes.align(&ty).align_wasm32(),
@@ -221,4 +212,48 @@ fn unsupported(kind: &str) -> Diagnostic {
         crate::codes::UNSUPPORTED_TYPE,
         "WIT {kind} values are not supported by the compiler yet"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::link::canonical::Requirements;
+
+    #[test]
+    fn borrowed_representation_follows_the_defining_interface() -> anyhow::Result<()> {
+        let mut resolve = Resolve::default();
+        let package = resolve.push_source(
+            "handles.wit",
+            r#"
+package test:handles;
+interface handles { resource r; }
+interface api {
+    use handles.{r as item};
+    check: func(a: borrow<item>, b: own<item>);
+}
+world local { export handles; export api; }
+world remote { import handles; export api; }
+"#,
+        )?;
+        for (name, borrowed) in [("local", WasmType::Pointer), ("remote", WasmType::I32)] {
+            let world = resolve.select_world(&[package], Some(name))?;
+            let mut layouts = Layouts::for_world(&resolve, world)?;
+            let entry =
+                perry_contract::world_functions(&resolve, resolve.worlds[world].exports.iter())
+                    .find(|entry| entry.function.name == "check")
+                    .ok_or_else(|| anyhow::anyhow!("missing check export"))?;
+            let signature = layouts.world.export_signature(entry.function);
+            assert_eq!(signature.params, [borrowed, WasmType::I32]);
+            for (param, expected) in entry.function.params.iter().zip(signature.params) {
+                let ty = layouts.value(param.ty)?;
+                assert_eq!(ty.flat.as_deref(), Some([expected].as_slice()));
+                assert_eq!(
+                    layouts.sizes.align(&param.ty) == wit_parser::Alignment::Pointer,
+                    expected == WasmType::Pointer,
+                );
+            }
+            assert!(!Requirements::for_world(layouts.world).export_realloc);
+        }
+        Ok(())
+    }
 }

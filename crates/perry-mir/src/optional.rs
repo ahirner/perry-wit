@@ -31,6 +31,17 @@ pub(crate) enum OptionalErr {
     Result(&'static str),
 }
 
+/// Omission and explicit undefined compare alike, but retain distinct storage sentinels.
+pub(crate) fn literal_absence(op: &dyn Op) -> Option<Absence> {
+    if op.is::<NullOp>() {
+        Some(Absence::Null)
+    } else if op.is::<UndefinedOp>() || op.is::<OmittedOp>() {
+        Some(Absence::Undefined)
+    } else {
+        None
+    }
+}
+
 /// The `T` of an optional type, if `ty` is one.
 pub fn optional_value(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {
     optional_parts(ctx, ty).map(|(value, _)| value)

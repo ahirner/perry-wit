@@ -272,6 +272,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(());
         }
         if let Some(declared) = declared_result.filter(|&ty| !self.types.annotates_function(ty)) {
+            let preserve = !is_witness && !self.instances[inst_id].invocation.boxed();
             let result = if let TyKind::Promise(value, _) = self.types.kind(declared)
                 && (view.is_async || s.has_return_value)
             {
@@ -280,11 +281,21 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } else {
                     self.promise_reason(inst_id, s.returned)
                 };
+                let value = if preserve {
+                    let fulfilled = if view.is_async {
+                        s.returned
+                    } else {
+                        self.awaited_type(inst_id, s.returned)
+                    };
+                    self.declared_storage(value, fulfilled)
+                } else {
+                    value
+                };
                 self.types.promise_rejecting(value, reason)
             } else if !s.has_return_value && !falls_through {
                 Ty::NEVER
-            } else if !is_witness && !self.instances[inst_id].invocation.boxed() {
-                self.preserve_returned_array_cells(declared, s.returned)
+            } else if preserve {
+                self.declared_storage(declared, s.returned)
             } else {
                 declared
             };
@@ -626,6 +637,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(exits)
     }
 
+    /// Publishing only the empty branch of a built-in such as pop() can
+    /// permanently widen its callers before the element type arrives.
+    fn pending_runtime_value(&self, inst: InstanceId, ty: Ty) -> bool {
+        ty == Ty::BOTTOM && self.index.in_runtime(self.instances[inst].template)
+    }
+
     pub(super) fn eval_stmt(&mut self, s: &mut EvalState<'h>, stmt: &'h Stmt) -> Result<u8> {
         use crate::completion::*;
         if let Some(body) = self.index.locals.dense_statements(stmt) {
@@ -676,9 +693,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let evaluated_class = matches!(self.types.kind(declared), TyKind::ClassInst(id)
                     if self.index.class(self.class_insts[id].class).declaration.is_nested);
                 let infer_functions = match self.types.kind(declared) {
-                    TyKind::Array(element) => {
-                        matches!(self.types.kind(element), TyKind::Signature { .. })
-                    }
+                    TyKind::Array(item) => self.infers_callable_items(item),
                     _ => self.types.annotates_function(declared),
                 };
                 let needs_context = is_inferred
@@ -686,17 +701,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                     || infer_functions
                     || evaluated_class
                     || regex && init.is_some();
-                let defer_declared_array = !needs_context
+                let defer_storage = !needs_context
                     && init.is_some()
-                    && !self.types.annotates_function(declared)
-                    && matches!(self.types.kind(declared), TyKind::Array(elem)
-                        if elem != Ty::DYNAMIC
-                            && self.types.integer_domain(self.ctx, self.decls, elem).is_none());
-                let defer_declared_tuple = !needs_context
-                    && init.is_some()
-                    && !self.types.annotates_function(declared)
-                    && matches!(self.types.kind(declared), TyKind::Tuple(_));
-                if !needs_context && !defer_declared_array && !defer_declared_tuple {
+                    && (matches!(
+                        self.types.kind(declared),
+                        TyKind::Array(_) | TyKind::Tuple(_) | TyKind::Object { .. }
+                    ) || self.structural_annotation(declared));
+                if !needs_context && !defer_storage {
                     self.write_local_value(s, lidx, declared)?;
                 }
                 let is_i64_cast = is_inferred
@@ -713,14 +724,17 @@ impl<'h, 'a> Solver<'h, 'a> {
                     // a class's own code reads the class, holds what code writes into it later.
                     let bare_array =
                         matches!(self.types.kind(declared), TyKind::Array(e) if e == Ty::OPEN);
-                    if (!is_inferred
-                        || local.flags.contains(LocalFlags::GENERATED)
-                        || local.flags.contains(LocalFlags::ELEMENT_WRITTEN))
-                        && bare_array
-                        && let Expr::Array(items, _) = init_expr
-                        && !items.is_empty()
+                    let open_array = bare_array
+                        && (!is_inferred
+                            || local.flags.contains(LocalFlags::GENERATED)
+                            || local.flags.contains(LocalFlags::ELEMENT_WRITTEN));
+                    let callable_array = !is_inferred
+                        && infer_functions
+                        && matches!(self.types.kind(declared), TyKind::Array(_));
+                    if let Expr::Array(items, _) = init_expr
+                        && (callable_array || open_array && !items.is_empty())
                     {
-                        let array = self.array_literal(s, init_expr, items, true)?;
+                        let array = self.array_literal(s, init_expr, items, Some(declared))?;
                         self.write_local_value(s, lidx, array)?;
                         self.mark_written(s.inst, lidx);
                         return Ok(FALLTHROUGH);
@@ -754,19 +768,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.mark_written(s.inst, lidx);
                         return Ok(FALLTHROUGH);
                     }
-                    let init_ty = if defer_declared_tuple
-                        && let Expr::Array(items, _) = init_expr
-                        && let TyKind::Tuple(expected) = self.types.kind(declared)
-                        && items.len() == self.types.ty_slice(expected).len()
-                    {
-                        self.eval_tuple_literal(s, items, expected)?
-                    } else if matches!(init_expr, Expr::MapNew)
+                    let init_ty = if matches!(init_expr, Expr::MapNew)
                         && matches!(self.types.kind(declared), TyKind::Generic { .. })
                         && !self.types.is_open(declared)
                     {
                         self.instantiate_annotated_class(declared, 0, Some(s.inst))?
                     } else {
-                        self.eval_expr(s, init_expr)?
+                        self.eval_expected(s, init_expr, (!is_inferred).then_some(declared))?
                     };
                     let init_ty = if is_inferred && !local.flags.intersects(LocalFlags::WRITTEN) {
                         self.literal_type(init_expr).unwrap_or(init_ty)
@@ -793,10 +801,9 @@ impl<'h, 'a> Solver<'h, 'a> {
                         && let Some(promise) = self.contextual_promise(s.inst, declared, init_ty)
                     {
                         self.write_local_value(s, lidx, promise)?;
-                    } else if defer_declared_tuple || defer_declared_array {
+                    } else if defer_storage {
                         let current = self.read_local_value(s.inst, lidx);
-                        let stored =
-                            self.adopt_declared_storage(s.inst, current, declared, init_ty);
+                        let stored = self.local_storage(s.inst, declared, init_ty, current);
                         // An annotated tuple needs a common array layout only if it meets
                         // another list. Keep the allocation separate from its slot types.
                         let stored = if matches!(init_expr, Expr::Array(..))
@@ -863,16 +870,14 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     _ => annotation,
                 };
-                let mut ty = match (value, declared) {
-                    (Some(Expr::Array(items, _)), Some(d))
-                        if let TyKind::Tuple(expected) = self.types.kind(d)
-                            && items.len() == self.types.ty_slice(expected).len() =>
-                    {
-                        self.eval_tuple_literal(s, items, expected)?
-                    }
-                    (Some(e), _) => self.eval_expr(s, e)?,
-                    (None, _) => Ty::VOID,
+                let mut ty = match value {
+                    Some(e) => self.eval_expected(s, e, declared)?,
+                    None => Ty::VOID,
                 };
+                if self.pending_runtime_value(s.inst, ty) {
+                    s.deferred = true;
+                    return Ok(RETURN);
+                }
                 if matches!(value, Some(Expr::Array(elements, _)) if elements.is_empty())
                     && let Some(list) = self.instances[s.inst].list_result
                 {
@@ -966,7 +971,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 else_branch,
             } => {
                 let ty = self.eval_expr(s, condition)?;
-                if ty == Ty::BOTTOM && self.index.in_runtime(self.instances[s.inst].template) {
+                if self.pending_runtime_value(s.inst, ty) {
                     s.deferred = true;
                     return Ok(0);
                 }
@@ -1151,85 +1156,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             _ => {}
         }
         Ok(FALLTHROUGH)
-    }
-
-    /// Attach declared array or tuple element types onto tracked mutable array storage while
-    /// preserving the backing `LocId` monotonically across solver waves.
-    fn adopt_declared_storage(
-        &mut self,
-        inst: InstanceId,
-        current: Option<Ty>,
-        declared: Ty,
-        init_ty: Ty,
-    ) -> Ty {
-        match (self.types.kind(declared), self.types.kind(init_ty)) {
-            (TyKind::Array(decl_elem), _)
-                if decl_elem != Ty::DYNAMIC
-                    && self
-                        .types
-                        .integer_domain(self.ctx, self.decls, decl_elem)
-                        .is_none() =>
-            {
-                let Some(loc) = self.types.array_storage_loc(init_ty) else {
-                    return declared;
-                };
-                let resolved_init = self.resolve_cell_read(inst, init_ty);
-                if self.types.contains_func(resolved_init) {
-                    return declared;
-                }
-                let root = self.facts.root(loc);
-                let existing = self.read_loc(loc, inst);
-                let already_tracked = current
-                    .and_then(|ty| self.types.array_storage_loc(ty))
-                    .is_some_and(|prev| self.facts.root(prev) == root);
-                let (decl_present, _) = self.types.strip_nullish(decl_elem);
-                let (ex_present, ex_abs) = self.types.strip_nullish(existing);
-                if self.types.kind(decl_present).nominal().is_some()
-                    && (existing == Ty::BOTTOM || self.types.closed_record(ex_present).is_some())
-                {
-                    let target =
-                        ex_abs.map_or(decl_elem, |abs| self.types.with_absences(decl_elem, abs));
-                    self.facts.set(root, target);
-                    self.facts.declared_arrays.insert(root.index());
-                    self.types.tracked_array_ty(target, root)
-                } else if already_tracked
-                    || (existing != Ty::DYNAMIC
-                        && self
-                            .facts
-                            .can_share_elements(self.types, decl_elem, existing))
-                {
-                    if !already_tracked {
-                        self.facts.write(self.types, root, decl_elem);
-                        self.facts.declared_arrays.insert(root.index());
-                    }
-                    self.types.tracked_array_ty(decl_elem, loc)
-                } else {
-                    declared
-                }
-            }
-            (TyKind::Tuple(d_span), TyKind::Tuple(i_span))
-                if self.types.ty_slice(d_span).len() == self.types.ty_slice(i_span).len() =>
-            {
-                let len = self.types.ty_slice(d_span).len();
-                let current_slots = current.and_then(|ty| match self.types.kind(ty) {
-                    TyKind::Tuple(span) if self.types.ty_slice(span).len() == len => Some(span),
-                    _ => None,
-                });
-                let mut items = Vec::with_capacity(len);
-                for index in 0..len {
-                    let cur_slot = current_slots.map(|span| self.types.ty_slice(span)[index]);
-                    let d = self.types.ty_slice(d_span)[index];
-                    let i = self.types.ty_slice(i_span)[index];
-                    items.push(self.adopt_declared_storage(inst, cur_slot, d, i));
-                }
-                let tuple = self.types.tuple(&items);
-                match self.types.tuple_origin(init_ty) {
-                    Some(loc) => self.types.array_at(tuple, loc),
-                    None => tuple,
-                }
-            }
-            _ => declared,
-        }
     }
 
     pub(super) fn finish(self, init_inst: InstanceId) -> Solved {

@@ -90,7 +90,11 @@ type_kinds! {
     OptStringArray = ArrayType::get(ctx, Ty::OptString.get(ctx)).into();
     JsonArray = ArrayType::get(ctx, Ty::Json.get(ctx)).into();
     StringArray = ArrayType::get(ctx, Ty::String.get(ctx)).into();
-    NumberArray = ArrayType::get(ctx, Ty::Number.get(ctx)).into(),
+    NumberArray = ArrayType::get(ctx, Ty::Number.get(ctx)).into();
+    FloatOrTaggedArray = Ty::NumberArray.get(ctx),
+        accepts Ty::NumberArray.matches(ctx, ty) || ty.deref(ctx).downcast_ref::<ArrayType>()
+            .is_some_and(|array| array.element().deref(ctx).is::<crate::types::NumericType>());
+    NumericArray = Ty::NumberArray.get(ctx),
         accepts ty.deref(ctx).downcast_ref::<ArrayType>()
             .is_some_and(|array| Ty::Numeric.matches(ctx, array.element()));
     Bytes = BytesType::get(ctx).into();

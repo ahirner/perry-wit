@@ -1,10 +1,30 @@
-//! Allocator roots required by canonical lowering, independent of runtime implementation.
-use perry_contract::world_functions;
+//! Canonical signatures and allocator roots for the selected WIT world.
+use perry_contract::{WorldFunction, world_functions};
 use std::collections::BTreeSet;
 use wit_parser::{
     Function, FutureIntrinsic, LiftLowerAbi, ManglingAndAbi, Resolve, StreamIntrinsic, Type,
-    TypeDefKind, TypeIdVisitor, WasmImport, WorldId, WorldKey,
+    TypeDefKind, TypeIdVisitor, WasmImport, WorldId, abi::WasmSignature,
 };
+
+#[derive(Clone, Copy)]
+pub(crate) struct WorldAbi<'r> {
+    pub(crate) resolve: &'r Resolve,
+    pub(crate) id: WorldId,
+}
+
+const ABI: ManglingAndAbi = ManglingAndAbi::Legacy(LiftLowerAbi::AsyncCallback);
+
+impl WorldAbi<'_> {
+    pub(crate) fn import_signature(self, function: &Function) -> WasmSignature {
+        self.resolve
+            .wasm_signature(self.id, ABI.for_func(function).import_variant(), function)
+    }
+
+    pub(crate) fn export_signature(self, function: &Function) -> WasmSignature {
+        self.resolve
+            .wasm_signature(self.id, ABI.for_func(function).export_variant(), function)
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Requirements {
@@ -13,19 +33,12 @@ pub(crate) struct Requirements {
 }
 
 impl Requirements {
-    pub(crate) fn for_world(resolve: &Resolve, world: WorldId) -> Self {
+    pub(crate) fn for_world(world: WorldAbi) -> Self {
+        let selected = &world.resolve.worlds[world.id];
         let mut requirements = Self::default();
-        for (exported, items) in [
-            (false, &resolve.worlds[world].imports),
-            (true, &resolve.worlds[world].exports),
-        ] {
-            for entry in world_functions(resolve, items.iter()) {
-                requirements.function(
-                    resolve,
-                    entry.interface.map(|_| entry.key),
-                    entry.function,
-                    exported,
-                );
+        for (exported, items) in [(false, &selected.imports), (true, &selected.exports)] {
+            for entry in world_functions(world.resolve, items.iter()) {
+                requirements.function(world, entry, exported);
             }
         }
         requirements
@@ -37,18 +50,13 @@ impl Requirements {
             .any(|(m, n)| m == module && n == name)
     }
 
-    fn function(
-        &mut self,
-        resolve: &Resolve,
-        interface: Option<&WorldKey>,
-        func: &Function,
-        exported: bool,
-    ) {
-        let mangling = ManglingAndAbi::Legacy(LiftLowerAbi::AsyncCallback).for_func(func);
+    fn function(&mut self, world: WorldAbi, entry: WorldFunction, exported: bool) {
+        let resolve = world.resolve;
+        let interface = entry.interface.map(|_| entry.key);
+        let func = entry.function;
+        let mangling = ABI.for_func(func);
         if exported {
-            self.export_realloc |= resolve
-                .wasm_signature(mangling.export_variant(), func)
-                .indirect_params
+            self.export_realloc |= world.export_signature(func).indirect_params
                 || func
                     .params
                     .iter()
@@ -142,8 +150,14 @@ world output { import host; export run: func() -> string; }
 world input { record data { label: option<string> } export run: func(value: data); }
 world indirect { export run: func(a:u32,b:u32,c:u32,d:u32,e:u32,f:u32,g:u32,h:u32,i:u32,j:u32,k:u32,l:u32,m:u32,n:u32,o:u32,p:u32,q:u32); }
 "#)?;
-        let world = resolve.select_world(&[package], Some("output"))?;
-        let requirements = Requirements::for_world(&resolve, world);
+        let requirements_for = |name| -> anyhow::Result<_> {
+            let id = resolve.select_world(&[package], Some(name))?;
+            Ok(Requirements::for_world(WorldAbi {
+                resolve: &resolve,
+                id,
+            }))
+        };
+        let requirements = requirements_for("output")?;
         assert!(
             !requirements.export_realloc,
             "lifting output strings borrows guest memory"
@@ -154,11 +168,7 @@ world indirect { export run: func(a:u32,b:u32,c:u32,d:u32,e:u32,f:u32,g:u32,h:u3
         assert!(requirements.import("test:allocation/host", "[async-lower][future-read-0]later"));
         assert!(!requirements.import("test:allocation/host", "[async-lower][stream-read-0]chunks"));
         for name in ["input", "indirect"] {
-            let world = resolve.select_world(&[package], Some(name))?;
-            assert!(
-                Requirements::for_world(&resolve, world).export_realloc,
-                "{name}"
-            );
+            assert!(requirements_for(name)?.export_realloc, "{name}");
         }
         Ok(())
     }

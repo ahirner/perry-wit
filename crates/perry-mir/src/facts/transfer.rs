@@ -699,6 +699,7 @@ impl Solver {
         }
         for result in operation.results() {
             let mut facts = self.result_facts(ctx, id, op, result, (kind, heap_facts), arithmetic);
+            let absence = crate::optional::literal_absence(&*dynamic);
             facts.regex = if let Some(re) = dynamic.downcast_ref::<crate::RegexConstOp>() {
                 match re.literal(ctx).shape(ctx) {
                     Ok(shape) => RegexOrigin::Pattern(shape),
@@ -725,12 +726,7 @@ impl Solver {
                         RegexOrigin::Bottom => RegexOrigin::Bottom,
                         _ => RegexOrigin::Other,
                     },
-                    _ if dynamic.is::<crate::NullOp>()
-                        || dynamic.is::<crate::UndefinedOp>()
-                        || dynamic.is::<crate::OmittedOp>() =>
-                    {
-                        RegexOrigin::Bottom
-                    }
+                    _ if absence.is_some() => RegexOrigin::Bottom,
                     OperationKind::Read { .. }
                     | OperationKind::Combine(crate::Combinator::Race) => {
                         heap_facts.map_or(RegexOrigin::Other, |facts| facts.regex)
@@ -743,10 +739,8 @@ impl Solver {
                     _ => RegexOrigin::Other,
                 }
             };
-            facts.presence = if dynamic.is::<crate::NullOp>() {
-                Presence::absent(crate::Absence::Null)
-            } else if dynamic.is::<crate::UndefinedOp>() || dynamic.is::<crate::OmittedOp>() {
-                Presence::absent(crate::Absence::Undefined)
+            facts.presence = if let Some(absence) = absence {
+                Presence::absent(absence)
             } else if dynamic.is::<crate::WrapOp>() {
                 Presence::PRESENT
             } else if let Some(cast) = dynamic.downcast_ref::<crate::OptionalCastOp>() {

@@ -59,6 +59,13 @@ console.log(count(), count(undefined), count(1, undefined), count(1, 9));
 console.log(args.count(), args.count(1, undefined));
 function outer(n: number) {
     function inner(a?: number, b: number = arguments.length) { return n + b; }
+    class Count {
+        total: number;
+        constructor(first: number, ...rest: number[]) {
+            this.total = n + first + 10 * rest.length + arguments.length;
+        }
+    }
+    console.log(new Count(4, 5, 6).total, Count.length);
     return inner(undefined);
 }
 console.log(outer(40));
@@ -68,7 +75,7 @@ console.log(outer(40));
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n41\n"
+        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\n"
     );
     Ok(())
 }
@@ -118,8 +125,13 @@ const ops: Op[] = [{ apply: (x, f) => f(x) }, { apply: (x, f) => f(x + x) }];
 console.log(ops.map(op => invoke(op, "z")).join(" "));
 console.log(invoke(make(), "x"), invoke(left.op, "x"), invoke(right.op, "x"),
     left.count, right.count, left.label, invoke(await later("c"), "x"));
+
+interface Table { entries: Array<[string, () => number]> }
+const table: Table = { entries: [] }
+table.entries.push(["x", () => 2])
+console.log(table.entries[0][0], table.entries[0][1]())
 "#,
-            "z! zz!\nx! ax! bcx! 1 2 undefined cx!\n",
+            "z! zz!\nx! ax! bcx! 1 2 undefined cx!\nx 2\n",
         ),
         (
             "empty_array_aliases_take_the_writers_element_type",
@@ -138,6 +150,61 @@ const recReplacer = (k: string, v: any) => { if (k === "extra") v.push(1); retur
 console.log(JSON.stringify(rec, recReplacer), rec.extra.length);
 "#,
             "[null,\"x\"] ,2 1 3\n[{\"n\":1},\"extra\"] 2\n{\"extra\":[1]} 1\n",
+        ),
+        (
+            "declared_results_preserve_nested_array_storage",
+            r#"
+type Rows<T> = { label: string, rows: T };
+function reorder(x: Rows<number[]>): { rows: number[], label: string } { return x }
+async function later(xs: number[]): Promise<number[]> { return xs }
+const a = new Array<number>(1,2), b = new Array<number>(3,4)
+const x: Rows<number[]> = reorder({ rows: a, label: "a" })
+const y: (number | undefined)[] = x.rows
+const z: (number | undefined)[] = await later(b)
+y[0] = undefined
+z[1] = undefined
+console.log(a[0], a[1], b[0], b[1])
+
+interface Indexed { [key: string]: number[]; rows: number[] }
+function indexed(xs: number[]): Indexed { return { rows: xs.map(n => n + 1) } }
+const table = indexed([1, 2])
+table.rows[0] = 4
+console.log(table["rows"][0], table.rows[1])
+
+interface State { pos: number; tokens: number[] }
+function seed() { return 42 }
+function state(empty: boolean): State {
+    if (empty) return { tokens: [], pos: 0 }
+    return { tokens: [seed()], pos: 0 }
+}
+const add = (s: State) => { s.pos++; s.tokens.push(1) }
+const skip = (s: State) => { s.pos++ }
+const actions: Record<string, (s: State) => void> = { add, skip }
+function dispatch(s: State, key: string) { actions[key](s) }
+const current = state(true)
+dispatch(current, "add")
+const tokens: (number | undefined)[] = current.tokens
+tokens[0] = undefined
+console.log(current.pos, current.tokens.length, current.tokens[0], state(false).tokens[0])
+"#,
+            "undefined 2 3 undefined\n4 3\n1 1 undefined 42\n",
+        ),
+        (
+            "pop_and_slice_keep_the_element_type_across_callers",
+            r#"
+interface Entry { saved: number[] }
+function advance(out: Entry[], saved: number[]) {
+    const stack: Entry[] = [{ saved }]
+    const next = stack.pop()!.saved.slice()
+    next[0]++
+    out.push({ saved: next })
+}
+const out: Entry[] = []
+advance(out, new Array<number>(1).fill(2))
+advance(out, out[0].saved)
+console.log(out[0].saved[0], out[1].saved[0])
+"#,
+            "3 4\n",
         ),
         (
             "a_diverging_argument_preserves_the_evaluated_prefix",

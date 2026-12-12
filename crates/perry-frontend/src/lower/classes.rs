@@ -159,20 +159,35 @@ impl<'s> FunctionBuilder<'s, '_> {
         &mut self,
         ctx: &mut Context,
         class: &'s crate::source::InstanceClass<'s>,
-        args: &'s [Expr],
+        expr: &'s Expr,
     ) -> Result<Value> {
+        let (args, captures) = crate::source::constructors::arguments(expr)?;
         if class.reflective {
             let constructor = self.class_object(ctx, class)?;
             return self.invoke_constructor(ctx, constructor, None, Arguments::Plain(args));
         }
-        self.invoke_arguments(
+        let signature = self.signature(class.factory()?)?;
+        let mut values = self.bind_arguments(
             ctx,
-            self.signature(class.factory()?)?,
+            signature,
+            0,
             std::iter::empty(),
             Arguments::Plain(args),
             None,
-        )?
-        .ok_or_else(|| internal!("class constructor has no result"))
+        )?;
+        // A direct call supplies live captures after the source arguments, before
+        // the optional class environment. Dynamic dispatch reads them from the callee.
+        for (position, param) in signature.params.iter().enumerate() {
+            if let program::Parameter::Capture(_, index) = param.origin {
+                let capture = captures
+                    .get(index as usize)
+                    .ok_or_else(|| internal!("missing constructor capture {index}"))?;
+                let value = self.expression_with(ctx, capture, Some(param.binding.carrier))?;
+                values.insert(position, self.fixed_value(ctx, param, value)?);
+            }
+        }
+        self.emit_signature_call(ctx, signature, values, None)?
+            .ok_or_else(|| internal!("class constructor has no result"))
     }
 
     pub(super) fn construct(

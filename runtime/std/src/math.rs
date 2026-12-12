@@ -12,13 +12,34 @@ pub(crate) extern "C" fn pow(base: f64, exponent: f64) -> f64 {
     }
 }
 
-/// `Math.hypot` of the numbers in `values`, which V8 scales by the largest magnitude and sums
-/// with compensation.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn std_math_hypot(values: &array::Header) -> f64 {
-    // SAFETY: a live array of `len` numbers.
-    let values = unsafe { core::slice::from_raw_parts(values.data, values.len as usize) };
-    let values = values.iter().map(|&bits| f64::from_bits(bits));
+    // SAFETY: the compiler selects this entry point for dense f64 arrays.
+    let values =
+        unsafe { core::slice::from_raw_parts(values.data.cast::<f64>(), values.len as usize) };
+    hypot(values.iter().copied())
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_math_hypot_numeric(values: &array::Header) -> f64 {
+    #[repr(C)]
+    struct Slot {
+        tag: i32,
+        payload: u64,
+    }
+    const _: () = assert!(size_of::<Slot>() == array::NUMERIC_SLOT as usize);
+    // SAFETY: a dense array of tagged numbers. The padding after each tag is uninitialized.
+    let slots =
+        unsafe { core::slice::from_raw_parts(values.data.cast::<Slot>(), values.len as usize) };
+    hypot(
+        slots
+            .iter()
+            .map(|slot| crate::number::number(slot.tag, slot.payload).as_f64()),
+    )
+}
+
+/// Scale by the largest magnitude and sum with compensation, as in V8.
+fn hypot(values: impl Iterator<Item = f64> + Clone) -> f64 {
     let max = values.clone().map(f64::abs).fold(0.0, f64::max);
     if max == f64::INFINITY {
         return f64::INFINITY;

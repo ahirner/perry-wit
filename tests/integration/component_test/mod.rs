@@ -108,6 +108,29 @@ fn witness_instances_preserve_function_identity_and_internal_results() -> Result
 }
 
 #[test]
+fn structural_arguments_preserve_mutable_tuple_rows() -> Result<()> {
+    for argument in ["", "<Array<[number | null, string]>>"] {
+        let mut guest = Instance::compile(
+            "package test:rows; world boundary { export run: func(present: bool) -> option<f64>; }",
+            &format!(
+                r#"
+                function items<T>(x: {{ label: string, items: T }}): T {{ return x.items }}
+                export function run(present: boolean) {{
+                    const rows: Array<[number | null, string]> = []
+                    const alias = items{argument}({{ items: rows, label: "input" }})
+                    alias.push([present ? 7 : null, "row"])
+                    return rows[0][0]
+                }}
+            "#
+            ),
+        )?;
+        guest.check("run", (true,), &Some(7.0f64))?;
+        guest.check("run", (false,), &None::<f64>)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn witness_context_types_empty_list_returns() -> Result<()> {
     for (compiler, tier) in [
         (Standard, "task"),
@@ -1408,7 +1431,10 @@ fn temporal_now_uses_the_offset_at_the_sampled_instant() -> Result<()> {
 #[test]
 fn writes_through_mixed_array_arguments_reach_the_original_allocation() -> Result<()> {
     let mut guest = Instance::compile(
-        "package test:alias; world boundary { export direct: func() -> f64; export via-ctor: func() -> f64; }",
+        "package test:alias; world boundary {
+            export direct: func() -> f64; export via-ctor: func() -> f64;
+            export choose: func(first: bool) -> f64;
+        }",
         r#"
         function set(items) { items[0] = 4; }
         class Box { items; constructor(items) { this.items = items; } }
@@ -1420,12 +1446,26 @@ fn writes_through_mixed_array_arguments_reach_the_original_allocation() -> Resul
         export function viaCtor() {
             const xs: [number, string] = [1, 'x'];
             const alias: [number, string] = xs;
+            const ys: [number, string] = [2, 'y'];
             const box = new Box(alias);
+            const other = new Box(ys);
             new Box([]);
             box.items[0] = 4;
-            return xs[0];
+            other.items.push(5);
+            return ys.length === 3 && xs.length === 2 ? xs[0] : 0;
+        }
+        function grow(first: boolean, items: (string | number)[]) {
+            const xs: [number, string] = [1, 'x'];
+            const selected = first ? xs : items;
+            selected.push(3);
+            return xs.length * 10 + items.length;
+        }
+        export function choose(first: boolean) {
+            return grow(first, [2]);
         }"#,
     )?;
     guest.check("direct", (), &4.0f64)?;
-    guest.check("via-ctor", (), &4.0f64)
+    guest.check("via-ctor", (), &4.0f64)?;
+    guest.check("choose", (true,), &31.0f64)?;
+    guest.check("choose", (false,), &22.0f64)
 }

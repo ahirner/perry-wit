@@ -1,4 +1,4 @@
-export function arrayPush<F = never, V = never>(this: unknown, first: F, ...items: V[]): number {
+export function arrayPush<T = unknown, F extends T = never, V extends T = never>(this: T[], first: F, ...items: V[]): number {
   if (matchingArrayLayouts(this)) {
     if (arguments.length === 0) { return this.length; }
     appendArraySlot(this, first);
@@ -88,7 +88,7 @@ function concatItem<R, V>(result: R, value: V, count: number): number {
   result[count] = value;
   return count + 1;
 }
-export function arrayConcat<F = undefined, V = never>(this: unknown, first: F, ...items: V[]) {
+export function arrayConcat<T = unknown, F extends T | T[] | undefined = undefined, V extends T | T[] = never>(this: T[], first: F, ...items: V[]) {
   if (matchingArrayLayouts(this)) {
     if (arguments.length === 0) { return copyArraySlots(this); }
     if (matchingArrayLayouts(this, first) && arguments.length === 1) { return copyArraySlots(this, first); }
@@ -410,7 +410,7 @@ function moveSuffix<A>(array: A, first: number, length: number, delta: number): 
     for (let i = length - 1; i >= first; i--) { moveIndex(array, i, i + delta); }
   }
 }
-export function arraySplice<S, D, V = never>(this: unknown, start: S, deleteCount: D, ...items: V[]) {
+export function arraySplice<S, D, T = unknown, V extends T = never>(this: T[], start: S, deleteCount: D, ...items: V[]) {
   const array = objectThis(this, "splice");
   const length = lengthOf(array);
   const from = sliceBound(start, length);

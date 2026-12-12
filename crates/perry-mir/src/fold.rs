@@ -1,37 +1,35 @@
 //! Optional-value and exact-conversion canonicalization.
 use crate::{
-    attrs::CompareKind,
+    attrs::Absence,
     collections::{ConcatOp, StringConstOp},
-    exceptions::CaughtOp,
-    optional::{IsUndefinedOp, OmittedOp, ToNumberOp, ToStringOp, UndefinedOp, UnwrapOp, WrapOp},
+    exceptions::caught,
+    optional::{
+        IsNullOp, IsUndefinedOp, ToNumberOp, ToStringOp, UnwrapOp, WrapOp, literal_absence,
+    },
     scalar::{CompareOp, NumericCastOp},
-    types::StringType,
+    types::{BigIntType, NumericType, StringType},
 };
 use pliron::{
     basic_block::BasicBlock,
     builtin::{
-        op_interfaces::{BranchOpInterface, OneRegionInterface},
-        types::IntegerType,
+        op_interfaces::{
+            BranchOpInterface, OneOpdInterface, OneRegionInterface, OneResultInterface,
+        },
+        types::{FP64Type, IntegerType},
     },
     context::{Context, Ptr},
-    irbuild::{
-        IRStatus,
-        inserter::Inserter,
-        match_rewrite::{MatchRewrite, MatchRewriter},
-        rewriter::Rewriter,
-    },
-    linked_list::{ContainsLinkedList, LinkedList},
+    derive::op_interface_impl,
+    irbuild::{IRStatus, rewriter::Rewriter},
+    linked_list::ContainsLinkedList,
     op::{Op, op_cast},
     operation::Operation,
-    result::Result,
-    r#type::Typed,
+    opts::canonicalize::CanonicalizeInterface,
+    r#type::{TypeHandle, Typed, TypedHandle},
     value::Value,
 };
 
 fn wrapped(ctx: &Context, value: Value) -> Option<Value> {
-    let op = value.defining_op()?;
-    Operation::get_op::<WrapOp>(op, ctx)?;
-    Some(op.deref(ctx).get_operand(0))
+    Some(Operation::get_op::<WrapOp>(value.defining_op()?, ctx)?.get_operand(ctx))
 }
 
 /// Simplify arguments at control-flow joins, preserving entry-block function parameters.
@@ -112,167 +110,190 @@ fn narrow_wrapped_argument(
     IRStatus::Changed
 }
 
-fn converted_integer(ctx: &Context, value: Value) -> Option<Value> {
-    let op = value.defining_op()?;
-    Operation::get_op::<NumericCastOp>(op, ctx)?;
-    let input = op.deref(ctx).get_operand(0);
-    let val_ty = value.get_type(ctx);
-    let in_ty = input.get_type(ctx);
-    let is_f64_i32 = val_ty.deref(ctx).is::<pliron::builtin::types::FP64Type>()
-        && in_ty
-            .deref(ctx)
-            .downcast_ref::<IntegerType>()
-            .is_some_and(|ty| ty.width() <= 32);
-    let is_bigint_i64 = val_ty.deref(ctx).is::<crate::types::BigIntType>()
-        && in_ty
-            .deref(ctx)
-            .downcast_ref::<IntegerType>()
-            .is_some_and(|ty| ty.width() == 64);
-    (is_f64_i32 || is_bigint_i64).then_some(input)
+fn forward(
+    ctx: &mut Context,
+    rewriter: &mut dyn Rewriter,
+    op: &dyn OneResultInterface,
+    value: Value,
+) -> IRStatus {
+    rewriter.replace_value_uses_with(ctx, op.get_result(ctx), value);
+    rewriter.erase_operation(ctx, op.get_operation());
+    IRStatus::Changed
 }
 
-enum Replacement {
-    Value(Value),
-    Cast(Value, pliron::r#type::TypeHandle),
-    Bool(bool),
-    Compare(CompareKind, Value, Value),
+fn fold_test(
+    ctx: &mut Context,
+    rewriter: &mut dyn Rewriter,
+    test: &dyn OneOpdInterface,
+    expected: Absence,
+) -> IRStatus {
+    let Some(def) = test.get_operand(ctx).defining_op() else {
+        return IRStatus::Unchanged;
+    };
+    let def = Operation::get_op_dyn(def, ctx);
+    let matches = if let Some(absence) = literal_absence(&*def) {
+        absence == expected
+    } else if def.is::<WrapOp>() {
+        false
+    } else {
+        return IRStatus::Unchanged;
+    };
+    let constant = crate::constants::integer_constant(ctx, 1, u64::from(matches));
+    rewriter.insert_op(ctx, &constant);
+    rewriter.replace_operation(ctx, test.get_operation(), constant.get_operation());
+    IRStatus::Changed
 }
 
-fn replacement(ctx: &Context, op: Ptr<Operation>) -> Option<Replacement> {
-    let operation = op.deref(ctx);
-    if Operation::get_op::<IsUndefinedOp>(op, ctx).is_some() {
-        let operand = operation.get_operand(0);
-        if wrapped(ctx, operand).is_some() {
-            return Some(Replacement::Bool(false));
+#[op_interface_impl]
+impl CanonicalizeInterface for IsNullOp {
+    fn canonicalize(&self, ctx: &mut Context, rewriter: &mut dyn Rewriter) -> IRStatus {
+        fold_test(ctx, rewriter, self, Absence::Null)
+    }
+}
+
+#[op_interface_impl]
+impl CanonicalizeInterface for IsUndefinedOp {
+    fn canonicalize(&self, ctx: &mut Context, rewriter: &mut dyn Rewriter) -> IRStatus {
+        fold_test(ctx, rewriter, self, Absence::Undefined)
+    }
+}
+
+fn forward_wrapped(
+    ctx: &mut Context,
+    rewriter: &mut dyn Rewriter,
+    op: &(impl OneOpdInterface + OneResultInterface),
+) -> IRStatus {
+    let Some(inner) = wrapped(ctx, op.get_operand(ctx)) else {
+        return IRStatus::Unchanged;
+    };
+    forward(ctx, rewriter, op, inner)
+}
+
+#[op_interface_impl]
+impl CanonicalizeInterface for ToNumberOp {
+    fn canonicalize(&self, ctx: &mut Context, rewriter: &mut dyn Rewriter) -> IRStatus {
+        forward_wrapped(ctx, rewriter, self)
+    }
+}
+
+#[op_interface_impl]
+impl CanonicalizeInterface for ToStringOp {
+    fn canonicalize(&self, ctx: &mut Context, rewriter: &mut dyn Rewriter) -> IRStatus {
+        forward_wrapped(ctx, rewriter, self)
+    }
+}
+
+#[op_interface_impl]
+impl CanonicalizeInterface for UnwrapOp {
+    fn canonicalize(&self, ctx: &mut Context, rewriter: &mut dyn Rewriter) -> IRStatus {
+        if caught(ctx, self.get_operation()).is_some() {
+            return IRStatus::Unchanged;
         }
-        let undefined = operand.defining_op().is_some_and(|def| {
-            Operation::get_op::<UndefinedOp>(def, ctx).is_some()
-                || Operation::get_op::<OmittedOp>(def, ctx).is_some()
-        });
-        return undefined.then_some(Replacement::Bool(true));
+        forward_wrapped(ctx, rewriter, self)
     }
-    if Operation::get_op::<ToNumberOp>(op, ctx).is_some()
-        || Operation::get_op::<ToStringOp>(op, ctx).is_some()
-    {
-        let inner = wrapped(ctx, operation.get_operand(0))?;
-        return (inner.get_type(ctx) == operation.get_result(0).get_type(ctx))
-            .then_some(Replacement::Value(inner));
-    }
-    if Operation::get_op::<UnwrapOp>(op, ctx).is_some() {
-        let caught = operation
-            .get_next()
-            .is_some_and(|next| Operation::get_op::<CaughtOp>(next, ctx).is_some());
-        return (!caught)
-            .then(|| wrapped(ctx, operation.get_operand(0)))
-            .flatten()
-            .map(Replacement::Value);
-    }
-    if Operation::get_op::<ConcatOp>(op, ctx).is_some()
-        && operation
-            .get_result(0)
-            .get_type(ctx)
-            .deref(ctx)
-            .is::<StringType>()
-    {
-        // A string keeps no identity, so joining the empty string to another is that string.
-        let empty = |value: &Value| {
-            value
-                .defining_op()
-                .and_then(|def| Operation::get_op::<StringConstOp>(def, ctx))
-                .and_then(|constant| constant.get_attr_perry_string_value(ctx))
-                .is_some_and(|text| {
-                    let text: &str = text.as_ref();
-                    text.is_empty()
-                })
-        };
-        let mut kept = operation.operands().filter(|value| !empty(value));
-        return match (kept.next(), kept.next()) {
-            (Some(single), None) => Some(Replacement::Value(single)),
-            _ => None,
-        };
-    }
-    if let Some(compare) = Operation::get_op::<CompareOp>(op, ctx) {
-        let lhs = converted_integer(ctx, operation.get_operand(0))?;
-        let rhs = converted_integer(ctx, operation.get_operand(1))?;
-        return (lhs.get_type(ctx) == rhs.get_type(ctx)).then_some(Replacement::Compare(
-            compare.kind(ctx),
-            lhs,
-            rhs,
-        ));
-    }
-    if Operation::get_op::<NumericCastOp>(op, ctx).is_some() {
-        let operand = operation.get_operand(0);
-        let target = operation.get_result(0).get_type(ctx);
-        if operand.get_type(ctx) == target {
-            return Some(Replacement::Value(operand));
+}
+
+#[op_interface_impl]
+impl CanonicalizeInterface for ConcatOp {
+    fn canonicalize(&self, ctx: &mut Context, rewriter: &mut dyn Rewriter) -> IRStatus {
+        // Only strings have no observable allocation identity.
+        if !self.result_type(ctx).deref(ctx).is::<StringType>() {
+            return IRStatus::Unchanged;
         }
-        if operand
-            .get_type(ctx)
-            .deref(ctx)
-            .is::<crate::types::NumericType>()
-            && crate::optional::optional_value(ctx, target).is_none()
+        let single = {
+            let op = self.get_operation().deref(ctx);
+            let mut kept = op.operands().filter(|value| {
+                !value
+                    .defining_op()
+                    .and_then(|def| Operation::get_op::<StringConstOp>(def, ctx))
+                    .and_then(|constant| constant.get_attr_perry_string_value(ctx))
+                    .is_some_and(|text| text.as_str().is_empty())
+            });
+            let (Some(single), None) = (kept.next(), kept.next()) else {
+                return IRStatus::Unchanged;
+            };
+            single
+        };
+        forward(ctx, rewriter, self, single)
+    }
+}
+
+impl NumericCastOp {
+    fn exact_integer(&self, ctx: &Context) -> Option<(Value, TypedHandle<IntegerType>)> {
+        let input = self.get_operand(ctx);
+        let source = crate::typed::<IntegerType>(ctx, input.get_type(ctx))?;
+        let width = source.deref(ctx).width();
+        let result = self.result_type(ctx).deref(ctx);
+        (result.is::<FP64Type>() && width <= 32 || result.is::<BigIntType>() && width == 64)
+            .then_some((input, source))
+    }
+
+    fn bypass(&self, ctx: &Context, target: TypeHandle) -> Option<Value> {
+        if self.result_type(ctx).deref(ctx).is::<NumericType>() {
+            let input = self.get_operand(ctx);
+            return (crate::optional_value(ctx, input.get_type(ctx)).is_none()
+                && crate::optional_value(ctx, target).is_none())
+            .then_some(input);
+        }
+        let (input, source) = self.exact_integer(ctx)?;
+        let target = crate::typed::<IntegerType>(ctx, target)?.deref(ctx);
+        let source = source.deref(ctx);
+        // Negative floats saturate to zero on conversion to u64, while integers wrap.
+        if target.width() == 64
+            && target.is_unsigned()
+            && source.width() <= 32
+            && !source.is_unsigned()
         {
-            let inner = operand.defining_op()?;
-            Operation::get_op::<NumericCastOp>(inner, ctx)?;
-            let input = inner.deref(ctx).get_operand(0);
-            if crate::optional::optional_value(ctx, input.get_type(ctx)).is_none() {
-                return Some(if input.get_type(ctx) == target {
-                    Replacement::Value(input)
-                } else {
-                    Replacement::Cast(input, target)
-                });
-            }
+            return None;
         }
-        if let Some(inner) = converted_integer(ctx, operand) {
-            if inner.get_type(ctx) == target {
-                return Some(Replacement::Value(inner));
-            }
-            if target.deref(ctx).is::<IntegerType>() {
-                return Some(Replacement::Cast(inner, target));
-            }
-        }
+        Some(input)
     }
-    None
 }
 
-pub(crate) struct Canonicalize;
-
-impl MatchRewrite for Canonicalize {
-    fn r#match(&mut self, ctx: &Context, op: Ptr<Operation>) -> bool {
-        replacement(ctx, op).is_some()
+#[op_interface_impl]
+impl CanonicalizeInterface for CompareOp {
+    fn canonicalize(&self, ctx: &mut Context, rewriter: &mut dyn Rewriter) -> IRStatus {
+        let op = self.get_operation();
+        let integer = |index| {
+            let def = op.deref(ctx).get_operand(index).defining_op()?;
+            Operation::get_op::<NumericCastOp>(def, ctx)?.exact_integer(ctx)
+        };
+        let Some((lhs, left)) = integer(0) else {
+            return IRStatus::Unchanged;
+        };
+        let Some((rhs, right)) = integer(1) else {
+            return IRStatus::Unchanged;
+        };
+        if left != right {
+            return IRStatus::Unchanged;
+        }
+        Operation::replace_operand(op, ctx, 0, lhs);
+        Operation::replace_operand(op, ctx, 1, rhs);
+        rewriter.notify_operation_modified(ctx, op);
+        IRStatus::Changed
     }
+}
 
-    fn rewrite(
-        &mut self,
-        ctx: &mut Context,
-        rewriter: &mut MatchRewriter,
-        op: Ptr<Operation>,
-    ) -> Result<()> {
-        let Some(replacement) = replacement(ctx, op) else {
-            return Ok(());
+#[op_interface_impl]
+impl CanonicalizeInterface for NumericCastOp {
+    fn canonicalize(&self, ctx: &mut Context, rewriter: &mut dyn Rewriter) -> IRStatus {
+        let operand = self.get_operand(ctx);
+        let target = self.result_type(ctx);
+        if operand.get_type(ctx) == target {
+            return forward(ctx, rewriter, self, operand);
+        }
+        let Some(input) = operand
+            .defining_op()
+            .and_then(|op| Operation::get_op::<Self>(op, ctx))
+            .and_then(|cast| cast.bypass(ctx, target))
+        else {
+            return IRStatus::Unchanged;
         };
-        let value = match replacement {
-            Replacement::Value(value) => value,
-            Replacement::Cast(inner, target) => {
-                let cast = NumericCastOp::new(ctx, inner, target).get_operation();
-                rewriter.insert_operation(ctx, cast);
-                cast.deref(ctx).get_result(0)
-            }
-            Replacement::Bool(flag) => {
-                let constant =
-                    crate::constants::integer_constant(ctx, 1, u64::from(flag)).get_operation();
-                rewriter.insert_operation(ctx, constant);
-                constant.deref(ctx).get_result(0)
-            }
-            Replacement::Compare(kind, lhs, rhs) => {
-                let compare = CompareOp::new(ctx, kind, lhs, rhs).get_operation();
-                rewriter.insert_operation(ctx, compare);
-                compare.deref(ctx).get_result(0)
-            }
-        };
-        let result = op.deref(ctx).get_result(0);
-        rewriter.replace_value_uses_with(ctx, result, value);
-        rewriter.erase_operation(ctx, op);
-        Ok(())
+        if input.get_type(ctx) == target {
+            return forward(ctx, rewriter, self, input);
+        }
+        Operation::replace_operand(self.get_operation(), ctx, 0, input);
+        rewriter.notify_operation_modified(ctx, self.get_operation());
+        IRStatus::Changed
     }
 }
