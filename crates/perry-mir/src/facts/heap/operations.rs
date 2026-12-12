@@ -230,12 +230,16 @@ impl Solver {
                             Representation::Storage(Integer::from_type(ctx, payload(ctx, ty))),
                         );
                         if let Some(result) = result {
-                            // An empty slot has no allocation, but projections and their
-                            // callees still need a shared, non-scalar layout.
-                            facts.domain = Fact::Original;
-                            if self.next_layout_object(slot, None).is_none() {
-                                let layout = self.heap_object(ctx, ty, false)?;
-                                self.add_layout_object(slot, layout);
+                            // Specialized calls need a layout even for empty slots.
+                            // OpenObject already supplies it for external storage.
+                            if self.analysis.keys[id].specialize
+                                && !self.analysis.heap.objects[object].open
+                            {
+                                facts.domain = Fact::Original;
+                                if self.next_layout_object(slot, None).is_none() {
+                                    let layout = self.heap_object(ctx, ty, false)?;
+                                    self.add_layout_object(slot, layout);
+                                }
                             }
                             self.copy_aliases(ctx, slot, result, reader)?;
                         }
