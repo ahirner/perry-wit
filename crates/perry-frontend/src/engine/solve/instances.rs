@@ -865,7 +865,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 } else if param.is_rest {
                     self.types
                         .cell(self.facts.alloc(Ty::NEVER), CellKind::Array)
-                } else if view.class_capture(param.id).is_some() {
+                } else if view.class_capture(p_idx).is_some() {
                     // The class environment supplies captures, including those after a rest.
                     Ty::DYNAMIC
                 } else {

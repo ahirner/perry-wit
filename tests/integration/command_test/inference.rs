@@ -59,6 +59,13 @@ console.log(count(), count(undefined), count(1, undefined), count(1, 9));
 console.log(args.count(), args.count(1, undefined));
 function outer(n: number) {
     function inner(a?: number, b: number = arguments.length) { return n + b; }
+    class Count {
+        total: number;
+        constructor(first: number, ...rest: number[]) {
+            this.total = n + first + 10 * rest.length + arguments.length;
+        }
+    }
+    console.log(new Count(4, 5, 6).total, Count.length);
     return inner(undefined);
 }
 console.log(outer(40));
@@ -68,7 +75,7 @@ console.log(outer(40));
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n41\n"
+        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\n"
     );
     Ok(())
 }

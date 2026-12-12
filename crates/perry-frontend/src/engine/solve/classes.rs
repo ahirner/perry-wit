@@ -65,10 +65,10 @@ impl<'h, 'a> Solver<'h, 'a> {
         s: &mut EvalState<'h>,
         expr: &'h Expr,
         class_name: &str,
-        args: &'h [Expr],
         type_args: &'h [HirType],
         byte_offset: u32,
     ) -> Result<Ty> {
+        let (args, captures) = crate::source::constructors::arguments(expr)?;
         let class = self
             .index
             .expressions
@@ -79,6 +79,9 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let arg_tys = self.eval_args(s, args)?;
         if let Some(cid) = class {
+            for capture in captures {
+                self.eval_coerced(s, capture, Ty::DYNAMIC)?;
+            }
             if arg_tys.contains(&Ty::BOTTOM) {
                 return Ok(Ty::BOTTOM);
             }

@@ -828,11 +828,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             Expr::StaticFieldSet { value, .. } => self.write_static_field(s, expr, value),
             Expr::New {
                 class_name,
-                args,
                 type_args,
                 byte_offset,
                 ..
-            } => self.eval_new(s, expr, class_name, args, type_args, *byte_offset),
+            } => self.eval_new(s, expr, class_name, type_args, *byte_offset),
             _ if let Some(args) = hir_compat::super_arguments(expr).or_else(|| {
                 hir_compat::super_method(expr).map(|(_, args)| Arguments::Plain(args))
             }) =>

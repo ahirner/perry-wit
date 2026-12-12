@@ -6,6 +6,25 @@ use perry_wit_diagnostics::{Diagnostic, Result, codes, diag, unsupported};
 use swc_common::{DUMMY_SP, Span, SyntaxContext, util::take::Take};
 use swc_ecma_visit::{VisitMut, VisitMutWith};
 
+/// Perry appends live capture values to a static `new`. They supply the
+/// constructor environment and never contribute to `arguments` or rest.
+pub(crate) fn arguments(expr: &Expr) -> Result<(&[Expr], &[Expr])> {
+    let (args, captures) = match expr {
+        Expr::New {
+            args,
+            cap_args_appended,
+            ..
+        } => (args, *cap_args_appended as usize),
+        Expr::NewDynamic { args, .. } => return Ok((args, &[])),
+        _ => return Err(Diagnostic::internal("expected a constructor call")),
+    };
+    let count = args
+        .len()
+        .checked_sub(captures)
+        .ok_or_else(|| Diagnostic::internal("invalid constructor capture count"))?;
+    Ok(args.split_at(count))
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CollectionKind {
     Map,

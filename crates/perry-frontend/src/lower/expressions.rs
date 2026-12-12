@@ -643,11 +643,12 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.shapes.static_field(expr, class_name, field_name)?,
                 value,
             )?,
-            Expr::New {
-                args, byte_offset, ..
-            } if let Some(class) = self.shapes.symbol(expr).and_then(|s| s.instance()) => self
-                .class_new(ctx, class, args)
-                .map_err(|error| self.shapes.annotate_call(error, *byte_offset))?,
+            Expr::New { byte_offset, .. }
+                if let Some(class) = self.shapes.symbol(expr).and_then(|s| s.instance()) =>
+            {
+                self.class_new(ctx, class, expr)
+                    .map_err(|error| self.shapes.annotate_call(error, *byte_offset))?
+            }
             Expr::New {
                 class_name, args, ..
             } if class_name == "Array" && self.shapes.is_builtin(expr) => {
