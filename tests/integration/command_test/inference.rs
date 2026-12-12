@@ -4,12 +4,17 @@ use anyhow::Result;
 
 #[tokio::test(flavor = "current_thread")]
 async fn writes_through_stored_tuple_members_reach_the_original_array() -> Result<()> {
-    for store in [
-        r#"rows.push([a, "x"])"#,
-        r#"function put(r: Array<[number[], string]>, x: number[]): void {
+    for (store, load) in [
+        (r#"rows.push([a, "x"])"#, "rows[0][0]"),
+        (r#"rows.push([a, "x"])"#, "a"),
+        (r#"rows[0] = [a, "x"]"#, "rows[0][0]"),
+        (
+            r#"function put(r: Array<[number[], string]>, x: number[]): void {
             r.push([x, "x"])
         }
         put(rows, a)"#,
+            "rows[0][0]",
+        ),
     ] {
         let run = execute(&format!(
             r#"
@@ -17,16 +22,19 @@ const a: number[] = [1]
 const rows: Array<[number[], string]> = []
 {store}
 const item = rows[0][0]
-item.push(2)
+item.push(NaN)
 console.log(a.length, item.length)
-const b: (number | undefined)[] = rows[0][0]
+const b: (number | undefined)[] = {load}
 b[0] = undefined
-console.log(a[0], b[0])
+console.log(a[0], b[0], a[1])
 "#
         ))
         .await?;
         assert!(run.ok, "{}", run.stderr);
-        assert_eq!(run.stdout, "2 2\nundefined undefined\n", "{store}");
+        assert_eq!(
+            run.stdout, "2 2\nundefined undefined NaN\n",
+            "{store} → {load}"
+        );
     }
     Ok(())
 }

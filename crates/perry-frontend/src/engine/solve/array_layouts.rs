@@ -32,7 +32,6 @@ pub(super) struct InstanceArrayParams {
 pub(super) struct ArrayLayouts {
     views: crate::engine::plans::SiteRows<LocId>,
     literals: HashMap<Ty, (LocId, Ty)>,
-    arguments: HashMap<Ty, Box<[LocId]>>,
     instance_params: IdxVec<InstanceId, InstanceArrayParams>,
 }
 
@@ -41,10 +40,6 @@ impl ArrayLayouts {
         !self.literals.is_empty()
             && (self.literals.contains_key(&ty)
                 || types.any_child(ty, &mut |child| self.contains(types, child)))
-    }
-
-    fn bindings(&self, ty: Ty) -> &[LocId] {
-        self.arguments.get(&ty).map_or(&[], |locs| locs)
     }
 }
 
@@ -107,7 +102,7 @@ impl Solver<'_, '_> {
 
     pub(super) fn join_values(&mut self, a: Ty, b: Ty) -> Ty {
         let joined = self.types.join(a, b);
-        self.facts.share_joined_arrays(self.types, joined)
+        self.facts.join_layouts(self.types, joined)
     }
 
     pub(super) fn structural_annotation(&self, ty: Ty) -> bool {
@@ -120,8 +115,15 @@ impl Solver<'_, '_> {
         })
     }
 
-    pub(super) fn declared_storage(&mut self, declared: Ty, value: Ty) -> Ty {
-        self.map_storage(declared, value, None, Self::preserve_array)
+    pub(super) fn declared_storage(
+        &mut self,
+        reader: Option<InstanceId>,
+        declared: Ty,
+        value: Ty,
+    ) -> Ty {
+        self.map_storage(declared, value, None, |solver, array| {
+            solver.preserve_array(reader, array)
+        })
     }
 
     pub(super) fn local_storage(
@@ -189,18 +191,20 @@ impl Solver<'_, '_> {
         let mapped = pairs.map_left(self, declared, previous, |solver, child, source, prior| {
             solver.map_storage(child, source, prior, array)
         });
-        match self.types.tuple_origin(value) {
+        match self.types.tuple_layout(value) {
             Some(loc) => self.types.array_at(mapped, loc),
             None => mapped,
         }
     }
 
     /// Arguments and results may retain an existing origin without constraining its writes.
-    fn preserve_array(&mut self, array: DeclaredArray) -> Option<Ty> {
+    fn preserve_array(&mut self, reader: Option<InstanceId>, array: DeclaredArray) -> Option<Ty> {
         if matches!(self.types.kind(array.value), TyKind::Cell { .. }) {
             return Some(array.value);
         }
-        let (root, stored) = self.facts.resolve(array.loc);
+        let (root, stored) = self
+            .subscriptions
+            .read_storage(&self.facts, reader, array.loc);
         let adds_undefined =
             self.types.may_be_undefined(stored) && !self.types.may_be_undefined(array.element);
         if self.types.has_func(stored)
@@ -212,7 +216,7 @@ impl Solver<'_, '_> {
         {
             return None;
         }
-        Some(self.types.tracked_array_ty(stored, root))
+        Some(self.types.tracked_array_ty(array.element, array.loc))
     }
 
     /// A local constrains each new initializer origin once across solver iterations.
@@ -247,7 +251,13 @@ impl Solver<'_, '_> {
             {
                 return None;
             }
-            self.facts.write(self.types, root, element);
+            let layout = if existing == Ty::BOTTOM {
+                self.declaration_layout(element)
+            } else {
+                self.require_layout(existing, element);
+                element
+            };
+            self.facts.write(self.types, root, layout);
             self.facts.declared_arrays.insert(root.index());
         }
         Some(self.types.tracked_array_ty(element, array.loc))
@@ -339,12 +349,6 @@ impl Solver<'_, '_> {
         let mut parameters = HashMap::new();
         let mut visiting = Vec::new();
         let key = self.normalize_class_key(inputs, &mut locations, &mut parameters, &mut visiting);
-        if !locations.is_empty() {
-            self.arrays
-                .arguments
-                .entry(inputs)
-                .or_insert_with(|| locations.into_boxed_slice());
-        }
         ArgumentKey(key)
     }
 
@@ -513,8 +517,17 @@ impl Solver<'_, '_> {
         receiver: &[ArrayBinding],
     ) {
         let written = self.read_loc(param_loc, caller);
-        let written = self.substitute_array_result(inst_id, written, args, receiver);
-        self.write_loc(binding.loc, written);
+        if binding.declared
+            && self
+                .facts
+                .can_share_locations(self.types, binding.loc, param_loc)
+        {
+            let param = self.types.array_at_state(binding.ty, written, param_loc);
+            self.require_layout(binding.ty, param);
+        } else {
+            let written = self.substitute_array_result(inst_id, written, args, receiver);
+            self.write_loc(binding.loc, written);
+        }
         let (param_root, _) = self.facts.resolve(param_loc);
         if self.facts.escaped.contains(param_root.index()) {
             self.make_dynamic(binding.ty);
@@ -568,11 +581,11 @@ impl Solver<'_, '_> {
                 types.join(joined, other)
             }))
         });
-        self.facts.share_joined_arrays(self.types, substituted)
+        self.facts.join_layouts(self.types, substituted)
     }
 
     pub(super) fn shared_array_argument(&mut self, ty: Ty) -> Ty {
-        self.facts.share_joined_arrays(self.types, ty)
+        self.facts.join_layouts(self.types, ty)
     }
 
     /// A receiver with distinct native array layouts uses the boxed representation of their union.
@@ -613,27 +626,18 @@ impl Solver<'_, '_> {
             .then(|| self.types.join(stored, incoming))
     }
 
-    /// Constructor parameters and fields alias the caller's array. All reads must admit the
-    /// absence states stored through any of those aliases.
-    pub(super) fn share_array_absences(
+    pub(super) fn constrain_slot_layout(
         &mut self,
         reader: InstanceId,
         slot: LocId,
         source: Ty,
     ) -> bool {
-        let array = self.facts[slot];
-        if let Some(dest) = self.types.array_storage_loc(array)
-            && let Some(src) = self.types.array_storage_loc(source)
-        {
-            let before = self.facts.resolve(dest);
-            if self.facts.can_share_locations(self.types, dest, src) {
-                self.facts.share_elements(self.types, dest, src);
-                return self.facts.resolve(dest) != before;
-            }
-            return false;
+        let target = self.read_loc(slot, reader);
+        if self.types.array_storage_loc(target).is_some() {
+            return self.require_layout(target, source);
         }
-        let TyKind::Array(stored) = self.types.kind(array) else {
-            return false;
+        let TyKind::Array(stored) = self.types.kind(target) else {
+            return self.require_layout(target, source);
         };
         let incoming = match self.types.array_storage_loc(source) {
             Some(loc) => self.read_loc(loc, reader),
@@ -642,13 +646,12 @@ impl Solver<'_, '_> {
                 _ => return false,
             },
         };
-        self.subscriptions.read(reader, Fact::Storage(slot));
         if stored != incoming
             && let Some(element) = self.shared_array_element(stored, incoming)
         {
             let layout = self.types.array(element);
             self.constrain_array_element(source, layout);
-            if layout != array {
+            if layout != target {
                 self.facts.set(slot, layout);
                 return true;
             }
@@ -656,29 +659,92 @@ impl Solver<'_, '_> {
         false
     }
 
-    pub(super) fn share_array_layouts(&mut self, actual: Ty, original: Ty) {
-        if actual != original {
-            for (&left, &right) in self
-                .arrays
-                .bindings(actual)
-                .iter()
-                .zip(self.arrays.bindings(original))
-            {
-                self.facts.share_elements(self.types, left, right);
-            }
+    /// Allocate once when installing a declaration. Each nested array position has
+    /// its own layout even when two positions have the same syntactic type.
+    fn declaration_layout(&mut self, ty: Ty) -> Ty {
+        use crate::engine::types::{Slot, try_map_slots};
+        let kind = self.types.kind(ty);
+        if !matches!(
+            kind,
+            TyKind::Object { .. }
+                | TyKind::Tuple(_)
+                | TyKind::Array(_)
+                | TyKind::Promise(..)
+                | TyKind::Union(_)
+        ) {
+            return ty;
         }
+        let Ok(mapped) = try_map_slots(self, ty, |solver, role, child| {
+            let value = match (kind, role) {
+                (TyKind::Object { index: Some(_), .. }, Slot::Property(..)) => child,
+                _ => solver.declaration_layout(child),
+            };
+            Ok::<_, std::convert::Infallible>(value)
+        });
+        if let TyKind::Array(element) = self.types.kind(mapped)
+            && self.types.tracked_array(mapped).is_none()
+            && element != Ty::DYNAMIC
+            && !self.types.is_open(element)
+            && !self.types.annotates_function(element)
+            && self
+                .types
+                .integer_domain(self.ctx, self.decls, element)
+                .is_none()
+        {
+            let loc = self.facts.alloc(element);
+            self.facts.declared_arrays.insert(loc.index());
+            return self.types.tracked_array_ty(element, loc);
+        }
+        mapped
     }
 
-    pub(super) fn share_element_layouts(&mut self, arrays: &[Ty]) {
-        let members = arrays.iter().flat_map(|ty| self.types.alternatives(ty));
-        let Some(&(first, _)) = members.clone().find_map(|ty| self.arrays.literals.get(ty)) else {
-            return;
-        };
-        let locations: Vec<_> = members
-            .filter_map(|&ty| self.types.array_storage_loc(ty).filter(|&loc| loc != first))
-            .collect();
-        for other in locations {
-            self.facts.share_elements(self.types, first, other);
+    /// Connect corresponding mutable positions, including nested positions of
+    /// already declared storage. Sharing a carrier never determines identity.
+    pub(super) fn require_layout(&mut self, left: Ty, right: Ty) -> bool {
+        if left == right
+            || !self.types.has_tracked_array(left)
+            || !self.types.has_tracked_array(right)
+        {
+            return false;
         }
+        self.align_layouts(left, right, &mut Vec::new())
+    }
+
+    fn align_layouts(&mut self, left: Ty, right: Ty, seen: &mut Vec<(LocId, LocId)>) -> bool {
+        if left == right {
+            return false;
+        }
+        let mut changed = false;
+        if let TyKind::Union(span) = self.types.kind(left) {
+            for member in self.types.ty_slice(span).to_vec() {
+                changed |= self.align_layouts(member, right, seen);
+            }
+        } else if matches!(self.types.kind(right), TyKind::Union(_)) {
+            return self.align_layouts(right, left, seen);
+        } else if let (Some(a), Some(b)) = (
+            self.types.array_storage_loc(left),
+            self.types.array_storage_loc(right),
+        ) {
+            let reader = self.active_site.map(|(instance, _)| instance);
+            let (a, x) = self.subscriptions.read_storage(&self.facts, reader, a);
+            let (b, y) = self.subscriptions.read_storage(&self.facts, reader, b);
+            if a == b || seen.contains(&(a.min(b), a.max(b))) {
+                return false;
+            }
+            seen.push((a.min(b), a.max(b)));
+            if self.facts.can_share_locations(self.types, a, b) {
+                self.align_layouts(x, y, seen);
+                self.facts.merge_layouts(self.types, a, b);
+                changed = true;
+            }
+        } else if let Some(mut pairs) = self
+            .types
+            .storage_pairs(self.types.kind(left), self.types.kind(right))
+        {
+            while let Some((a, b)) = pairs.next_match(self.types) {
+                changed |= self.align_layouts(a, b, seen);
+            }
+        }
+        changed
     }
 }

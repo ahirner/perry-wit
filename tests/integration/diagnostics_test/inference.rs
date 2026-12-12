@@ -351,6 +351,26 @@ fn unresolved_parameter_patterns_keep_the_source_location() -> anyhow::Result<()
 }
 
 #[test]
+fn nested_layout_widening_preserves_the_declared_element_contract() {
+    let error = perry_wit::compile_core(
+        r#"
+        export function run(): number {
+            const xs: number[] = [1]
+            const rows: Array<[number[], string]> = []
+            rows.push([xs, "x"])
+            const wider: (number | undefined)[] = rows[0][0]
+            wider[0] = undefined
+            xs.push("wrong")
+            return xs.length
+        }"#,
+        "element.ts",
+    )
+    .unwrap_err();
+    assert_eq!(error.primary().code(), codes::TYPE_MISMATCH, "{error}");
+    assert!(error.primary().message().contains("string"), "{error}");
+}
+
+#[test]
 fn generic_specialization_budget_is_per_function() -> anyhow::Result<()> {
     use anyhow::Context;
     use std::fmt::Write;

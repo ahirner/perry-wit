@@ -28,7 +28,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(inferred);
         }
         self.record_coercion(s.inst, expr, inferred, target);
-        Ok(self.declared_storage(target, inferred))
+        Ok(self.declared_storage(Some(s.inst), target, inferred))
     }
 
     fn contextual_branch(&mut self, expr: &Expr, inferred: Ty, other: Ty) -> Ty {
@@ -392,7 +392,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                                     self.types.array_storage_loc(val_ty),
                                 ) && self.facts.can_share_locations(self.types, loc, src)
                                 {
-                                    self.facts.share_elements(self.types, loc, src);
+                                    self.facts.merge_layouts(self.types, loc, src);
                                 } else {
                                     let widened_val = self.types.widened(val_ty);
                                     let widened_existing = self.types.widened(existing);
@@ -1088,7 +1088,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let (def, _) = self.types.strip_nullish(val_ty);
         if let Some(src) = self.types.array_storage_loc(def) {
             if allow_share && self.facts.can_share_locations(self.types, loc, src) {
-                self.facts.share_elements(self.types, loc, src);
+                self.facts.merge_layouts(self.types, loc, src);
             } else {
                 let elem = self.read_loc(src, inst);
                 self.write_cell(loc, elem);

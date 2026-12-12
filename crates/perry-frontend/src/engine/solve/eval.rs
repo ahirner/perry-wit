@@ -287,7 +287,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     } else {
                         self.awaited_type(inst_id, s.returned)
                     };
-                    self.declared_storage(value, fulfilled)
+                    self.declared_storage(Some(inst_id), value, fulfilled)
                 } else {
                     value
                 };
@@ -295,7 +295,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             } else if !s.has_return_value && !falls_through {
                 Ty::NEVER
             } else if preserve {
-                self.declared_storage(declared, s.returned)
+                self.declared_storage(Some(inst_id), declared, s.returned)
             } else {
                 declared
             };
@@ -401,6 +401,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
         let root = self.facts.root(elem_loc);
         if self.facts.declared_arrays.contains(root.index()) {
+            self.require_layout(self.facts[root], val_ty);
             return;
         }
         let self_nested = self
@@ -467,7 +468,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         spread: bool,
     ) -> Result<()> {
         if spread {
-            self.share_element_layouts(&[target, ty]);
+            self.require_layout(target, ty);
             let source = self.resolve_cell_read(inst, ty);
             if let Some(element) = self.iterated_element_of(inst, source, value)? {
                 self.push_into_cells(target, &[element]);
@@ -523,7 +524,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                     return ty;
                 }
                 let members = members.to_vec();
-                self.share_element_layouts(&members);
                 let mut joined = Ty::BOTTOM;
                 for m in members {
                     let r = self.resolve_cell_read(inst_id, m);
@@ -810,7 +810,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                             && matches!(self.types.kind(stored), TyKind::Tuple(_))
                         {
                             let loc = current
-                                .and_then(|ty| self.types.tuple_origin(ty))
+                                .and_then(|ty| self.types.tuple_layout(ty))
                                 .unwrap_or_else(|| self.facts.alloc(Ty::BOTTOM));
                             self.types.array_at(stored, loc)
                         } else {

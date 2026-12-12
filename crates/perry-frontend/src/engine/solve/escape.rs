@@ -478,7 +478,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                             self.write_cell(loc, dest_elem);
                             return Some(dest_elem);
                         } else if dest_elem != Ty::DYNAMIC {
-                            self.facts.write(self.types, root, dest_elem);
+                            if self.types.has_tracked_array(existing) {
+                                self.require_layout(existing, dest_elem);
+                            } else {
+                                self.facts.write(self.types, root, dest_elem);
+                            }
                             return Some(dest_elem);
                         }
                     }

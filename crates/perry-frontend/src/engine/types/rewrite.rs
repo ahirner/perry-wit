@@ -13,8 +13,8 @@ enum Positions {
     Items(TypeListId, TypeListId),
 }
 
-#[derive(Clone, Copy)]
-enum Slot {
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(in crate::engine) enum Slot {
     Property(usize, NameId),
     Item(usize),
     Terminal,
@@ -200,7 +200,7 @@ pub(in crate::engine) trait TypeContext {
     }
 }
 
-fn try_map_slots<C: TypeContext + ?Sized, E>(
+pub(in crate::engine) fn try_map_slots<C: TypeContext + ?Sized, E>(
     ctx: &mut C,
     ty: Ty,
     mut map: impl FnMut(&mut C, Slot, Ty) -> Result<Ty, E>,
@@ -239,8 +239,8 @@ fn try_map_slots<C: TypeContext + ?Sized, E>(
     }
     Ok(if original == kind {
         ty
-    } else if let Some(loc) = ctx.types().meta[ty].origin {
-        ctx.types().intern(super::TypeKey::At(kind, loc))
+    } else if let Some(loc) = ctx.types().meta[ty].layout {
+        ctx.types().intern(super::TypeKey::Layout(kind, loc))
     } else {
         ctx.types().intern_kind(kind)
     })

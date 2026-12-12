@@ -193,7 +193,7 @@ impl Shapes<'_, Preparing<'_>> {
                 if let Some(loc) = self.types.source.tracked_array(ty).or_else(|| {
                     self.types
                         .source
-                        .tuple_origin(ty)
+                        .tuple_layout(ty)
                         .filter(|&loc| facts.locations[loc] != Ty::BOTTOM)
                 }) =>
             {

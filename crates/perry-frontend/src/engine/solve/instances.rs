@@ -662,7 +662,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             let mut declared = self.declared_arguments(template)?;
             for (slot, &actual) in declared.iter_mut().zip(args) {
-                *slot = self.declared_storage(*slot, actual);
+                *slot = self.declared_storage(caller, *slot, actual);
             }
             canonical_buf = declared;
             canonical_buf.as_slice()
@@ -759,11 +759,11 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let Some(caller) = caller {
                 self.propagate_instance_arrays(caller, id, &args_bindings, &recv_bindings);
             } else {
-                self.share_array_layouts(inputs, self.instances[id].args);
+                self.require_layout(inputs, self.instances[id].args);
                 if let (Some(Receiver::Object(actual)), Some(Receiver::Object(original))) =
                     (receiver, self.instances[id].receiver)
                 {
-                    self.share_array_layouts(actual, original);
+                    self.require_layout(actual, original);
                 }
             }
             self.instances[id].is_witness |= witness.is_some();
@@ -912,7 +912,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         self.defaulted_argument(incoming)
                     }
                 } else if self.types.fixes_layout(declared) {
-                    self.declared_storage(declared, incoming)
+                    self.declared_storage(caller, declared, incoming)
                 } else {
                     incoming
                 }

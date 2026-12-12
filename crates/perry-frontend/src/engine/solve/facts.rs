@@ -256,7 +256,7 @@ impl Facts {
         if nested {
             self.self_nested.insert(root.index());
         }
-        let next = self.share_joined_arrays(types, next);
+        let next = self.join_layouts(types, next);
         self.values[root] = next;
         old != next
     }
@@ -329,7 +329,7 @@ impl Facts {
 
     /// Merge compatible mutable array storages that meet in a union (directly or inside tuples,
     /// records, or nested containers) so every alias observes writes through the shared layout.
-    pub(super) fn share_joined_arrays(&mut self, types: &mut TypeTable, ty: Ty) -> Ty {
+    pub(super) fn join_layouts(&mut self, types: &mut TypeTable, ty: Ty) -> Ty {
         match types.kind(ty) {
             TyKind::Union(_)
             | TyKind::Tuple(_)
@@ -339,14 +339,14 @@ impl Facts {
             | TyKind::Generic { .. } => {}
             _ => return ty,
         }
-        let rebuilt = types.map_children(ty, |types, child| self.share_joined_arrays(types, child));
+        let rebuilt = types.map_children(ty, |types, child| self.join_layouts(types, child));
         let TyKind::Union(span) = types.kind(rebuilt) else {
             return rebuilt;
         };
         if !types
             .ty_slice(span)
             .iter()
-            .any(|&ty| types.list_origin(ty).is_some())
+            .any(|&ty| types.list_layout(ty).is_some())
         {
             return rebuilt;
         }
@@ -355,7 +355,7 @@ impl Facts {
         // Decide which tuples need an array layout against the original alternatives.
         // Another tuple becoming an array cannot justify the conversion.
         for &member in &members {
-            let Some(loc) = types.list_origin(member) else {
+            let Some(loc) = types.list_layout(member) else {
                 continue;
             };
             let mut member = member;
@@ -378,9 +378,9 @@ impl Facts {
                 }
             }
             let (root, value) = self.resolve(loc);
-            let positional = types.tuple_origin(member).is_some();
+            let positional = types.tuple_layout(member).is_some();
             let group = groups.iter_mut().find(|(other, peer)| {
-                if (positional || types.tuple_origin(*peer).is_some())
+                if (positional || types.tuple_layout(*peer).is_some())
                     && types
                         .paired_tuples(types.kind(member), types.kind(*peer))
                         .is_none()
@@ -394,7 +394,7 @@ impl Facts {
                         && !types.contains_cell(stored, root, |l| self.resolve(l))
             });
             if let Some((rep, ty)) = group {
-                self.share_elements(types, *rep, root);
+                self.merge_layouts(types, *rep, root);
                 *rep = self.root(*rep);
                 let state = self.values[*rep];
                 *ty = if positional {
@@ -414,7 +414,7 @@ impl Facts {
         }
         let mut kept = Vec::new();
         for member in members {
-            if types.list_origin(member).is_some() {
+            if types.list_layout(member).is_some() {
                 continue;
             }
             if let TyKind::Array(element) = types.kind(member)
@@ -446,7 +446,7 @@ impl Facts {
         }
     }
 
-    pub(super) fn share_elements(&mut self, types: &mut TypeTable, left: LocId, right: LocId) {
+    pub(super) fn merge_layouts(&mut self, types: &mut TypeTable, left: LocId, right: LocId) {
         let left = self.root(left);
         let right = self.root(right);
         if left == right {
@@ -460,6 +460,7 @@ impl Facts {
         self.parents[alias] = root;
         // Readers of the retired location must resubscribe even when its type matched.
         self.mark(Fact::Storage(alias));
+        self.mark(Fact::Storage(root));
         if self_nested {
             self.self_nested.insert(root.index());
             self.set(root, Ty::OPEN);
@@ -595,13 +596,38 @@ fn incompatible_array_alternatives_leave_storage_unchanged() {
     let array = types.tracked_array_ty(Ty::NUMBER, numbers);
     let dynamic = types.array(Ty::DYNAMIC);
     let joined = types.union(&[array, dynamic]);
-    facts.share_joined_arrays(&mut types, joined);
+    facts.join_layouts(&mut types, joined);
     assert_eq!(facts[numbers], Ty::NUMBER);
 
     let origin = facts.alloc(Ty::BOTTOM);
     let tuple = types.tuple(&[Ty::STRING, Ty::BOOLEAN]);
     let positional = types.array_at(tuple, origin);
     let joined = types.union(&[positional, array]);
-    facts.share_joined_arrays(&mut types, joined);
+    facts.join_layouts(&mut types, joined);
     assert_eq!(facts[origin], Ty::BOTTOM);
+}
+
+#[test]
+fn merging_equal_layouts_resubscribes_readers_of_the_retired_location() {
+    let mut types = TypeTable::new();
+    let mut facts = Facts::new(IdxVec::default());
+    let left = facts.alloc(Ty::NUMBER);
+    let right = facts.alloc(Ty::NUMBER);
+    let mut subscriptions = Subscriptions::default();
+    let reader = subscriptions.inputs.push(Vec::new());
+    subscriptions.read_storage(&facts, Some(reader), right);
+    facts.merge_layouts(&mut types, left, right);
+    assert_eq!(
+        subscriptions.affected(&facts.dirty).collect::<Vec<_>>(),
+        [reader]
+    );
+    subscriptions.forget(reader);
+    facts.dirty.iter_mut().for_each(BitSet::make_empty);
+    subscriptions.read_storage(&facts, Some(reader), right);
+    facts.write(&mut types, left, Ty::VOID);
+    assert_eq!(
+        subscriptions.affected(&facts.dirty).collect::<Vec<_>>(),
+        [reader]
+    );
+    assert!(types.may_be_undefined(facts[right]));
 }

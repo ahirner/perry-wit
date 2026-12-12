@@ -31,7 +31,14 @@ impl<'h, 'a> Solver<'h, 'a> {
         if !self.reads_enumerable_keys(s.inst) {
             self.note_then_write_key(key_type);
         }
-        let ty = self.eval_expr(s, value)?;
+        let ty = if self.is_index(key_type)
+            && let TyKind::Array(element) = self.types.kind(receiver)
+            && matches!(value, Expr::Array(..) | Expr::Object(..))
+        {
+            self.contextual_literal(s, value, element)?
+        } else {
+            self.eval_expr(s, value)?
+        };
         self.write_member(s.inst, receiver, key_type, ty)?;
         // A class value is its constructor object, which holds the static members and inherits
         // from the constructor of the class it extends.
@@ -242,7 +249,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             match self.types.kind(existing) {
                 TyKind::Cell { loc: prior, kind } if kind.is_array() => {
-                    self.facts.share_elements(self.types, prior, element);
+                    self.facts.merge_layouts(self.types, prior, element);
                     storage = existing;
                 }
                 TyKind::Array(declared) => {
@@ -252,7 +259,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 _ => {}
             }
         }
-        self.share_array_absences(inst_id, loc, ty);
+        self.constrain_slot_layout(inst_id, loc, ty);
         if !self.types.is_open(storage) || self.types.is_open(existing) {
             self.write_joined(inst_id, loc, storage);
         }

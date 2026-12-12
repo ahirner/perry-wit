@@ -280,7 +280,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.record_coercion(reader, expr, source, parameter);
                 }
             }
-            if self.share_array_absences(reader, slot, source) || before != self.facts[slot] {
+            if self.constrain_slot_layout(reader, slot, source) || before != self.facts[slot] {
                 self.enqueue(ctor);
             }
         }
@@ -338,7 +338,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let args_key = self.class_argument_key(inputs);
         let key = (class, args_key);
         if let Some(&id) = self.class_index.get(&key) {
-            self.share_array_layouts(inputs, self.class_insts[id].args);
+            self.require_layout(inputs, self.class_insts[id].args);
             return Ok(id);
         }
         let cinfo = self.index.class(class);
