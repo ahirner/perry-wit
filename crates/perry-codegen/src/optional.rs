@@ -1,12 +1,11 @@
 //! Optional values: the `undefined` and `null` sentinels of each representation, absence
 //! tests and the optional ops.
 use crate::{
-    OMITTED_BOOL, OMITTED_REF, UNDEFINED_BOOL,
     function::FunctionLowering,
     repr::{Carriers, Repr, repr},
     values::is_numeric_type,
 };
-use perry_abi::{OMITTED_BITS, UNDEFINED_BITS, layout::numeric};
+use perry_abi::layout::{descriptor::Absent, numeric};
 use perry_mir::{
     AggregateViewOp, ErrorKind, IsNullOp, IsUndefinedOp, NullOp, OmittedOp, OptionalCastOp,
     ToNumberOp, ToStringOp, UndefinedOp, UnwrapOp, WrapOp, absence,
@@ -20,41 +19,17 @@ use pliron::{
 };
 use pliron_wasm::attrs::NumOpcode;
 
-#[derive(Clone, Copy)]
-enum AbsentKind {
-    Undefined,
-    Omitted,
-    Null,
-}
-
 enum Sentinel {
     FloatBits(u64),
     Word(i32),
 }
 
-impl AbsentKind {
-    fn tag(self) -> i32 {
-        match self {
-            Self::Undefined => numeric::UNDEFINED,
-            Self::Omitted => numeric::OMITTED,
-            Self::Null => numeric::NULL,
-        }
-    }
-
-    fn sentinel(self, repr: Repr) -> Result<Sentinel> {
-        let (float, boolean, reference) = match self {
-            Self::Undefined => (UNDEFINED_BITS, UNDEFINED_BOOL, 0),
-            Self::Omitted => (OMITTED_BITS, OMITTED_BOOL, OMITTED_REF),
-            Self::Null => (
-                0x7ff0_0000_0000_0002,
-                3,
-                perry_abi::layout::descriptor::NULL_REF,
-            ),
-        };
+impl Sentinel {
+    fn new(repr: Repr, kind: Absent) -> Result<Self> {
         Ok(match repr {
-            Repr::F64 => Sentinel::FloatBits(float),
-            Repr::Bool => Sentinel::Word(boolean),
-            Repr::Ref => Sentinel::Word(reference),
+            Repr::F64 => Self::FloatBits(kind.float_bits()),
+            Repr::Bool => Self::Word(kind.boolean()),
+            Repr::Ref => Self::Word(kind as i32),
             Repr::I32 | Repr::I64 => {
                 bail_internal!("optional fixed-width integer has no representation")
             }
@@ -66,11 +41,11 @@ impl FunctionLowering<'_, '_> {
     /// Lower an optional-value operation, returning `false` for other operations.
     pub(crate) fn optional_op(&mut self, ctx: &mut Context, op: Ptr<Operation>) -> Result<bool> {
         let absent = if Operation::get_op::<NullOp>(op, ctx).is_some() {
-            Some(AbsentKind::Null)
+            Some(Absent::Null)
         } else if Operation::get_op::<UndefinedOp>(op, ctx).is_some() {
-            Some(AbsentKind::Undefined)
+            Some(Absent::Undefined)
         } else if Operation::get_op::<OmittedOp>(op, ctx).is_some() {
-            Some(AbsentKind::Omitted)
+            Some(Absent::Omitted)
         } else {
             None
         };
@@ -132,10 +107,10 @@ impl FunctionLowering<'_, '_> {
             self.define_value(ctx, op, result);
             return Ok(true);
         }
-        if let Some(unwrap) = Operation::get_op::<UnwrapOp>(op, ctx) {
+        if Operation::is_op::<UnwrapOp>(op, ctx) {
             let mir = op.deref(ctx).get_operand(0);
             let value = self.mapped_value(ctx, mir)?;
-            if !unwrap.proven_present(ctx) {
+            if perry_mir::may_throw(ctx, op) {
                 let absent = self.is_absent(ctx, value, mir.get_type(ctx))?;
                 self.throw_if(ctx, absent, ErrorKind::TypeError);
             }
@@ -165,14 +140,14 @@ impl FunctionLowering<'_, '_> {
         ctx: &mut Context,
         ty: TypeHandle,
     ) -> Result<Carriers<Value>> {
-        self.absent_value(ctx, ty, AbsentKind::Undefined)
+        self.absent_value(ctx, ty, Absent::Undefined)
     }
 
     fn absent_value(
         &mut self,
         ctx: &mut Context,
         ty: TypeHandle,
-        kind: AbsentKind,
+        kind: Absent,
     ) -> Result<Carriers<Value>> {
         if is_numeric_type(ctx, ty) {
             Ok(Carriers::Numeric {
@@ -180,7 +155,7 @@ impl FunctionLowering<'_, '_> {
                 payload: self.i64_const(ctx, 0),
             })
         } else {
-            let value = match kind.sentinel(repr(ctx, ty)?)? {
+            let value = match Sentinel::new(repr(ctx, ty)?, kind)? {
                 Sentinel::FloatBits(bits) => {
                     let bits = self.i64_const(ctx, bits);
                     self.num(ctx, NumOpcode::F64ReinterpretI64, vec![bits])
@@ -201,7 +176,7 @@ impl FunctionLowering<'_, '_> {
         if !absence(ctx, ty).is_some_and(|a| a.admits_undefined()) {
             return Ok(self.i32_const(ctx, 0));
         }
-        self.is_sentinel(ctx, value.into(), ty, AbsentKind::Omitted)
+        self.is_sentinel(ctx, value.into(), ty, Absent::Omitted)
     }
 
     /// Test whether `value` is `undefined` (`null == false`) or `null`, folding to `false` when
@@ -225,10 +200,10 @@ impl FunctionLowering<'_, '_> {
         }
         let value = value.into();
         if null {
-            self.is_sentinel(ctx, value, ty, AbsentKind::Null)
+            self.is_sentinel(ctx, value, ty, Absent::Null)
         } else {
-            let explicit = self.is_sentinel(ctx, value, ty, AbsentKind::Undefined)?;
-            let omitted = self.is_sentinel(ctx, value, ty, AbsentKind::Omitted)?;
+            let explicit = self.is_sentinel(ctx, value, ty, Absent::Undefined)?;
+            let omitted = self.is_sentinel(ctx, value, ty, Absent::Omitted)?;
             Ok(self.num(ctx, NumOpcode::I32Or, vec![explicit, omitted]))
         }
     }
@@ -276,15 +251,15 @@ impl FunctionLowering<'_, '_> {
     }
 
     pub(crate) fn undefined(&mut self, ctx: &mut Context, ty: TypeHandle) -> Result<Value> {
-        self.absent_value(ctx, ty, AbsentKind::Undefined)?.scalar()
+        self.absent_value(ctx, ty, Absent::Undefined)?.scalar()
     }
 
     pub(crate) fn omitted(&mut self, ctx: &mut Context, ty: TypeHandle) -> Result<Value> {
-        self.absent_value(ctx, ty, AbsentKind::Omitted)?.scalar()
+        self.absent_value(ctx, ty, Absent::Omitted)?.scalar()
     }
 
     pub(crate) fn null(&mut self, ctx: &mut Context, ty: TypeHandle) -> Result<Value> {
-        self.absent_value(ctx, ty, AbsentKind::Null)?.scalar()
+        self.absent_value(ctx, ty, Absent::Null)?.scalar()
     }
 
     fn is_sentinel(
@@ -292,11 +267,11 @@ impl FunctionLowering<'_, '_> {
         ctx: &mut Context,
         value: Carriers<Value>,
         ty: TypeHandle,
-        kind: AbsentKind,
+        kind: Absent,
     ) -> Result<Value> {
         let (value, sentinel) = match value {
             Carriers::Numeric { tag, .. } => (tag, Sentinel::Word(kind.tag())),
-            Carriers::Scalar(value) => (value, kind.sentinel(repr(ctx, ty)?)?),
+            Carriers::Scalar(value) => (value, Sentinel::new(repr(ctx, ty)?, kind)?),
         };
         Ok(match sentinel {
             Sentinel::FloatBits(bits) => {

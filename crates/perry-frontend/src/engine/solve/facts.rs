@@ -9,6 +9,11 @@ pub(super) enum DynamicSource {
     CallableProperty,
     DateValue,
     IteratorProtocol,
+    ThenWrite,
+    BoxedCall,
+    DynamicArray,
+    DynamicElementWrite,
+    SparseArrays,
     /// Includes writes through known allocations, for readers without an origin.
     IteratorWrite(ValueKind),
     /// A write whose receiver could be any allocation of this kind.
@@ -21,8 +26,13 @@ impl DynamicSource {
             Self::CallableProperty => 0,
             Self::DateValue => 1,
             Self::IteratorProtocol => 2,
-            Self::IteratorWrite(kind) => 3 + 2 * kind as usize,
-            Self::UnknownIteratorWrite(kind) => 4 + 2 * kind as usize,
+            Self::ThenWrite => 3,
+            Self::BoxedCall => 4,
+            Self::DynamicArray => 5,
+            Self::DynamicElementWrite => 6,
+            Self::SparseArrays => 7,
+            Self::IteratorWrite(kind) => 8 + 2 * kind as usize,
+            Self::UnknownIteratorWrite(kind) => 9 + 2 * kind as usize,
         }
     }
 }
@@ -33,7 +43,6 @@ pub(super) enum Fact {
     Storage(LocId),
     Origin(OriginId),
     Effects(InstanceId),
-    Inventory(InstanceId),
     /// The template's function values are dynamic objects from their creation.
     Dynamic(TemplateId),
     /// The class constructor itself escaped as a dynamic value.
@@ -41,20 +50,12 @@ pub(super) enum Fact {
     /// The closure template's values are compared with each other, so each evaluation allocates
     /// an environment that identifies it, even without captures.
     Identity(TemplateId),
-    /// A function may have an own `.call` or `.apply` property, which replaces the frozen built-in.
-    MutatesCallOrApply,
     DynamicSource(DynamicSource),
-    /// An array element may have been deleted or written sparsely.
-    SparseWrites,
-    /// A boxed callable dispatcher (`BoxedDispatcher`) has been requested.
-    HasBoxedCall,
     Exception(Ty),
-    /// A `"then"` property or prototype may have been added dynamically to a guest object.
-    MutatesThen,
 }
 
 /// The number of [Fact] kinds.
-const KINDS: usize = 14;
+const KINDS: usize = 9;
 
 impl Fact {
     fn key(self) -> (usize, usize) {
@@ -64,15 +65,10 @@ impl Fact {
             Self::Dynamic(id) => (2, id.index()),
             Self::EscapedConstructor(id) => (3, id.0 as usize),
             Self::Identity(id) => (4, id.index()),
-            Self::MutatesCallOrApply => (5, 0),
-            Self::DynamicSource(source) => (6, source.index()),
-            Self::SparseWrites => (7, 0),
-            Self::HasBoxedCall => (8, 0),
-            Self::MutatesThen => (9, 0),
-            Self::Exception(ty) => (10, ty.index()),
-            Self::Origin(id) => (11, id.index()),
-            Self::Effects(id) => (12, id.index()),
-            Self::Inventory(id) => (13, id.index()),
+            Self::DynamicSource(source) => (5, source.index()),
+            Self::Exception(ty) => (6, ty.index()),
+            Self::Origin(id) => (7, id.index()),
+            Self::Effects(id) => (8, id.index()),
         }
     }
 }
@@ -92,37 +88,8 @@ pub(super) struct Facts {
     pub(super) pending_assignments: BitSet,
     pub(super) self_nested: BitSet,
     pub(super) declared_arrays: BitSet,
-    /// The objects holding built-in functions that dynamic values reach.
-    pub(super) homes: Homes,
-    /// Whether a compiled array reaches dynamic code, whose writes can leave holes in it.
-    pub(super) dynamic_arrays: bool,
-    /// Whether any reachable read can observe `Function.prototype.name`.
-    pub(super) reads_function_name: bool,
-    pub(super) throws_symbol: bool,
-    /// Whether any reachable read can observe `Function.prototype.length`.
-    pub(super) reads_function_length: bool,
-    /// Whether any reachable dynamic read can observe `.constructor` on an instance.
+    pub(super) flags: ProgramFlags,
     pub(super) reads_constructor: bool,
-    /// Whether any reachable expression mutates or deletes a property on a dynamic object.
-    pub(super) mutates_dynamic: bool,
-    /// Whether any reachable expression observes `globalThis`.
-    pub(super) uses_global_this: bool,
-    /// Whether any reachable expression observes `Symbol.toStringTag`.
-    pub(super) reads_to_string_tag: bool,
-    /// Whether any reachable expression can hold a built-in prototype: it reads a `prototype`
-    /// or `__proto__` property, or asks for an object's prototype.
-    pub(super) reads_prototype: bool,
-    /// Whether any reachable expression takes a descriptor of a dynamic object.
-    pub(super) shows_descriptors: bool,
-    /// Whether any reachable expression tests the integrity of a dynamic object.
-    pub(super) tests_integrity: bool,
-    /// Whether any reachable expression may mutate a `.call` or `.apply` property on a function.
-    pub(super) mutates_call_or_apply: bool,
-    dynamic_sources: BitSet,
-    /// Whether a boxed callable dispatcher has been requested.
-    pub(super) has_boxed_call: bool,
-    /// Whether a `"then"` property or prototype may have been written dynamically.
-    pub(super) mutates_then: bool,
 }
 
 pub(super) struct ResolvedFacts {
@@ -133,24 +100,35 @@ pub(super) struct ResolvedFacts {
     pub(super) flags: ProgramFlags,
 }
 
-/// What reachable code observes of built-in objects and function metadata, program-wide.
-#[derive(Debug)]
+/// Facts shared by all reachable functions and their module initializer.
+#[derive(Debug, Default)]
 pub(crate) struct ProgramFlags {
+    sources: BitSet,
     pub(crate) homes: Homes,
     pub(crate) reads_function_name: bool,
-    /// An unknown thrown value or rejection can carry a symbol where its source boxes one.
-    pub(crate) throws_symbol: bool,
     pub(crate) reads_function_length: bool,
+    pub(crate) throws_symbol: bool,
     pub(crate) uses_global_this: bool,
-    /// Whether code can hold a built-in prototype ([Facts::reads_prototype]).
     pub(crate) reads_prototype: bool,
-    /// Whether code mutates, describes or tests the integrity of a dynamic object, which tells a
-    /// frozen object from an unfrozen one.
-    pub(crate) observes_integrity: bool,
-    /// Whether an error can become a dynamic value ([perry_mir::mark_error_views]), whose own
-    /// properties dynamic code can change and whose name its prototype holds.
-    pub(crate) error_views: bool,
     pub(crate) reads_to_string_tag: bool,
+    pub(super) mutates_dynamic: bool,
+    pub(super) shows_descriptors: bool,
+    pub(super) tests_integrity: bool,
+}
+
+impl ProgramFlags {
+    pub(super) fn observes(&self, source: DynamicSource) -> bool {
+        self.sources.contains(source.index())
+    }
+    pub(crate) fn sparse_arrays(&self) -> bool {
+        self.observes(DynamicSource::SparseArrays)
+    }
+    pub(crate) fn error_views(&self) -> bool {
+        self.homes.intersects(Homes::of(&[Home::ErrorPrototype]))
+    }
+    pub(in crate::engine) fn observes_integrity(&self) -> bool {
+        self.mutates_dynamic || self.shows_descriptors || self.tests_integrity
+    }
 }
 
 impl Facts {
@@ -164,18 +142,33 @@ impl Facts {
             parents,
             // Every object reaches `Object.prototype`, and the runtime makes arrays and strings
             // from dynamic values, as `JSON.parse` and string concatenation do.
-            homes: Homes::of(&[
-                Home::ObjectPrototype,
-                Home::ArrayPrototype,
-                Home::StringPrototype,
-            ]),
+            flags: ProgramFlags {
+                homes: Homes::of(&[
+                    Home::ObjectPrototype,
+                    Home::ArrayPrototype,
+                    Home::StringPrototype,
+                ]),
+                ..ProgramFlags::default()
+            },
             ..Self::default()
         }
     }
 
     pub(super) fn observe_dynamic_source(&mut self, source: DynamicSource) {
-        if self.dynamic_sources.insert(source.index()) {
-            self.mark(Fact::DynamicSource(source));
+        use DynamicSource::*;
+        if !self.flags.sources.insert(source.index()) {
+            return;
+        }
+        // A dynamic write can leave a hole only if a compiled array also escaped.
+        match source {
+            DynamicArray if self.flags.observes(DynamicElementWrite) => {
+                self.observe_dynamic_source(SparseArrays)
+            }
+            DynamicElementWrite if self.flags.observes(DynamicArray) => {
+                self.observe_dynamic_source(SparseArrays)
+            }
+            DynamicArray | DynamicElementWrite => (),
+            _ => self.mark(Fact::DynamicSource(source)),
         }
     }
 
@@ -186,16 +179,20 @@ impl Facts {
 
     /// Marks `id` and every superclass in its heritage chain as an escaped constructor whose
     /// statics and prototype methods may be observed or mutated dynamically.
+    pub(super) fn mark_dynamic(&mut self, template: Option<TemplateId>) {
+        if let Some(template) = template
+            && self.dynamic.insert(template.index())
+        {
+            self.mark(Fact::Dynamic(template));
+        }
+    }
+
     pub(super) fn escape_constructor(&mut self, index: &ModuleIndex<'_>, id: ClassId) {
         for ancestor in index.ancestry(id) {
             if self.escaped_constructors.insert(ancestor.0 as usize) {
                 self.mark(Fact::EscapedConstructor(ancestor));
             }
-            if let Some(template) = index.class(ancestor).identity_template()
-                && self.dynamic.insert(template.index())
-            {
-                self.mark(Fact::Dynamic(template));
-            }
+            self.mark_dynamic(index.class(ancestor).identity_template());
         }
     }
     pub(super) fn len(&self) -> usize {
@@ -208,10 +205,11 @@ impl Facts {
         id
     }
 
-    pub(super) fn activation(&mut self, values: Vec<Ty>) -> ActivationSpan {
-        let span = self
-            .values
-            .append_activation(values.into_iter().map(Value::pending));
+    pub(super) fn alloc_locations(
+        &mut self,
+        values: impl ExactSizeIterator<Item = Ty>,
+    ) -> LocationSpan {
+        let span = self.values.append_locations(values.map(Value::pending));
         for id in span.locations() {
             self.parents.push(id);
         }
@@ -475,8 +473,8 @@ impl Facts {
         }
         let root = left.min(right);
         let alias = left.max(right);
-        debug_assert_eq!(self.values[alias].refs, Refs::Pending);
-        debug_assert_eq!(self.values[root].refs, Refs::Pending);
+        debug_assert_eq!(self.values[alias].origin, Provenance::Pending);
+        debug_assert_eq!(self.values[root].origin, Provenance::Pending);
         let merged = self.values[alias].ty;
         let self_nested = types.contains_cell(merged, root, |loc| self.resolve(loc))
             || types.contains_cell(self.values[root].ty, alias, |loc| self.resolve(loc));
@@ -511,19 +509,7 @@ impl Facts {
             self_nested_locs: self.self_nested,
             escaping_env_templates: self.escaping,
             boxed_locals: self.boxed_locals,
-            flags: ProgramFlags {
-                homes: self.homes,
-                reads_function_name: self.reads_function_name,
-                throws_symbol: self.throws_symbol,
-                reads_function_length: self.reads_function_length,
-                uses_global_this: self.uses_global_this,
-                reads_prototype: self.reads_prototype,
-                observes_integrity: self.mutates_dynamic
-                    || self.shows_descriptors
-                    || self.tests_integrity,
-                error_views: self.homes.intersects(Homes::of(&[Home::ErrorPrototype])),
-                reads_to_string_tag: self.reads_to_string_tag,
-            },
+            flags: self.flags,
         }
     }
 }
@@ -563,7 +549,7 @@ impl Subscriptions {
         facts: &Facts,
     ) -> bool {
         self.read(reader, Fact::DynamicSource(source));
-        facts.dynamic_sources.contains(source.index())
+        facts.flags.observes(source)
     }
 
     pub(super) fn read(&mut self, reader: InstanceId, fact: Fact) {

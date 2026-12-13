@@ -12,7 +12,7 @@ pub(crate) use constructors::RegExpArguments;
 pub(crate) use names::{FreshNames, MODULE_PREFIX, is_reserved_binding, module_binding_name};
 pub(crate) use parser::parse;
 use perry_parser::swc_ecma_ast as ast;
-use perry_wit_diagnostics::{Result, unsupported};
+use perry_wit_diagnostics::{Diagnostic, Result, codes, unsupported};
 pub(crate) use program::{
     Arguments, Bodies, Callee, CallerKind, InstanceBodies, InstanceClass, InstanceFunction,
     ModuleDeclarations, SourceCall, SourceModule, authored_body,
@@ -27,6 +27,25 @@ use swc_ecma_visit::{Visit, VisitMut, VisitMutWith, VisitWith};
 pub(crate) struct ClassId(pub(crate) perry_hir::ir::ClassId);
 
 pub(crate) use perry_hir::ir::ClassComputedMemberKind as MemberKind;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ClassHome {
+    Prototype,
+    Constructor,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct NamedMember<'s> {
+    pub(crate) name: &'s str,
+    pub(crate) kind: MemberKind,
+    pub(crate) home: ClassHome,
+}
+
+impl NamedMember<'_> {
+    pub(crate) fn private(self) -> bool {
+        self.name.starts_with('#')
+    }
+}
 
 pub(crate) fn has_parent(class: &perry_hir::ir::Class) -> bool {
     class.extends.is_some() || class.extends_name.is_some() || class.extends_expr.is_some()
@@ -184,16 +203,33 @@ impl FunctionName {
     }
 }
 
-/// The start offset of an anonymous function, arrow or class expression, inside parentheses and
-/// type assertions, which IsAnonymousFunctionDefinition sees through.
+pub(crate) struct Operand<'a> {
+    pub(crate) expr: &'a ast::Expr,
+    pub(crate) asserted_non_null: bool,
+}
+
+pub(crate) fn operand(expr: &ast::Expr) -> Operand<'_> {
+    let mut asserted_non_null = false;
+    let expr = expr.unwrap_with(|e| match e {
+        ast::Expr::Paren(p) => Some(&p.expr),
+        ast::Expr::TsAs(t) => Some(&t.expr),
+        ast::Expr::TsNonNull(t) => {
+            asserted_non_null = true;
+            Some(&t.expr)
+        }
+        ast::Expr::TsSatisfies(t) => Some(&t.expr),
+        ast::Expr::TsTypeAssertion(t) => Some(&t.expr),
+        ast::Expr::TsConstAssertion(t) => Some(&t.expr),
+        _ => None,
+    });
+    Operand {
+        expr,
+        asserted_non_null,
+    }
+}
+
 fn anonymous_function(expr: &ast::Expr) -> Option<u32> {
-    match expr {
-        ast::Expr::Paren(inner) => anonymous_function(&inner.expr),
-        ast::Expr::TsAs(inner) => anonymous_function(&inner.expr),
-        ast::Expr::TsTypeAssertion(inner) => anonymous_function(&inner.expr),
-        ast::Expr::TsNonNull(inner) => anonymous_function(&inner.expr),
-        ast::Expr::TsSatisfies(inner) => anonymous_function(&inner.expr),
-        ast::Expr::TsConstAssertion(inner) => anonymous_function(&inner.expr),
+    match operand(expr).expr {
         ast::Expr::Fn(function) if function.ident.is_none() => Some(function.function.span.lo.0),
         ast::Expr::Arrow(arrow) => Some(arrow.span.lo.0),
         ast::Expr::Class(class) if class.ident.is_none() => Some(class.class.span.lo.0),
@@ -205,18 +241,64 @@ pub(crate) fn analyze(
     module: &mut ast::Module,
     locations: &mut Locations<'_>,
     top_level: swc_common::SyntaxContext,
-) -> Analysis {
+    unresolved: swc_common::SyntaxContext,
+) -> Result<Analysis> {
+    #[derive(PartialEq, Eq, Clone, Copy)]
+    enum Declaration {
+        Lexical,
+        Var,
+        Parameter,
+    }
+
+    impl Declaration {
+        fn for_variable(kind: ast::VarDeclKind) -> Self {
+            if kind == ast::VarDeclKind::Var {
+                Self::Var
+            } else {
+                Self::Lexical
+            }
+        }
+    }
+
     struct AstScanner<'a, 's> {
         locations: &'a mut Locations<'s>,
         top_level: swc_common::SyntaxContext,
         analysis: Analysis,
+        unresolved: swc_common::SyntaxContext,
+        declarations: HashMap<ast::Id, Declaration>,
+        function_body: bool,
+        error: Option<Diagnostic>,
     }
 
     impl AstScanner<'_, '_> {
-        fn record_pattern(&mut self, pat: &ast::Pat, parameter: bool) {
+        fn scoped(&mut self, function_body: bool, visit: impl FnOnce(&mut Self)) {
+            let outer = std::mem::replace(&mut self.function_body, function_body);
+            visit(self);
+            self.function_body = outer;
+        }
+
+        fn declare(&mut self, ident: &ast::Ident, kind: Declaration) {
+            if let Some(previous) = self.declarations.insert(ident.to_id(), kind)
+                && (previous == Declaration::Lexical || kind == Declaration::Lexical)
+                && self.error.is_none()
+            {
+                self.error = Some(self.locations.annotate(
+                    Diagnostic::new(
+                        codes::PARSE_ERROR,
+                        format!("Identifier '{}' has already been declared", ident.sym),
+                    ),
+                    ident.span,
+                ));
+            }
+        }
+
+        fn record_pattern(&mut self, pat: &ast::Pat, kind: Declaration) {
             walk_pattern(pat, false, &mut |site, annotated| {
                 let (span, name) = match site {
-                    BindingSite::Name(name) => (name.span, Some(name)),
+                    BindingSite::Name(name) => {
+                        self.declare(name, kind);
+                        (name.span, Some(name))
+                    }
                     BindingSite::Pattern(span) => (span, None),
                 };
                 if let Some(name) = name
@@ -226,7 +308,7 @@ pub(crate) fn analyze(
                 {
                     self.analysis.arrays.insert(name.to_id());
                 }
-                if parameter {
+                if kind == Declaration::Parameter {
                     if annotated {
                         self.analysis
                             .binding(span)
@@ -247,7 +329,45 @@ pub(crate) fn analyze(
     }
 
     impl VisitMut for AstScanner<'_, '_> {
+        fn visit_mut_function_body(&mut self, body: &mut ast::FunctionBody) {
+            self.scoped(true, |this| body.visit_mut_children_with(this));
+        }
+
+        fn visit_mut_block_stmt(&mut self, block: &mut ast::BlockStmt) {
+            self.scoped(false, |this| block.visit_mut_children_with(this));
+        }
+
+        fn visit_mut_switch_stmt(&mut self, stmt: &mut ast::SwitchStmt) {
+            self.scoped(false, |this| stmt.visit_mut_children_with(this));
+        }
+
+        fn visit_mut_fn_decl(&mut self, decl: &mut ast::FnDecl) {
+            if decl.function.body.is_some() && !decl.declare {
+                self.declare(
+                    &decl.ident,
+                    if self.function_body {
+                        Declaration::Var
+                    } else {
+                        Declaration::Lexical
+                    },
+                );
+            }
+            decl.visit_mut_children_with(self);
+        }
+
+        fn visit_mut_import_decl(&mut self, import: &mut ast::ImportDecl) {
+            if !import.type_only {
+                for spec in &import.specifiers {
+                    self.declare(spec.local(), Declaration::Lexical);
+                }
+            }
+            import.visit_mut_children_with(self);
+        }
+
         fn visit_mut_using_decl(&mut self, decl: &mut ast::UsingDecl) {
+            for item in &decl.decls {
+                self.record_pattern(&item.name, Declaration::Lexical);
+            }
             self.analysis.using_sites.insert(decl.span.lo.0);
             self.analysis
                 .using_sites
@@ -256,6 +376,9 @@ pub(crate) fn analyze(
         }
 
         fn visit_mut_class_decl(&mut self, decl: &mut ast::ClassDecl) {
+            if !decl.declare {
+                self.declare(&decl.ident, Declaration::Lexical);
+            }
             self.analysis.classes.insert(decl.ident.to_id());
             decl.visit_mut_children_with(self);
         }
@@ -276,12 +399,12 @@ pub(crate) fn analyze(
             array.visit_mut_children_with(self);
         }
         fn visit_mut_param(&mut self, param: &mut ast::Param) {
-            self.record_pattern(&param.pat, true);
+            self.record_pattern(&param.pat, Declaration::Parameter);
             param.visit_mut_children_with(self);
         }
         fn visit_mut_arrow_expr(&mut self, arrow: &mut ast::ArrowExpr) {
             for pat in &arrow.params {
-                self.record_pattern(pat, true);
+                self.record_pattern(pat, Declaration::Parameter);
             }
             arrow.visit_mut_children_with(self);
         }
@@ -303,7 +426,7 @@ pub(crate) fn analyze(
         fn visit_mut_for_head(&mut self, head: &mut ast::ForHead) {
             if let ast::ForHead::VarDecl(var) = head {
                 for decl in &mut var.decls {
-                    self.record_pattern(&decl.name, false);
+                    self.record_pattern(&decl.name, Declaration::for_variable(var.kind));
                     decl.visit_mut_children_with(self);
                 }
             } else {
@@ -311,42 +434,57 @@ pub(crate) fn analyze(
             }
         }
         fn visit_mut_var_decl(&mut self, declaration: &mut ast::VarDecl) {
-            for decl in &mut declaration.decls {
+            if declaration.declare {
+                return declaration.visit_mut_children_with(self);
+            }
+            let kind = Declaration::for_variable(declaration.kind);
+            declaration.decls.retain_mut(|decl| {
+                // A repeated `var` without an initializer does not reset its binding.
+                if kind == Declaration::Var
+                    && decl.init.is_none()
+                    && let ast::Pat::Ident(name) = &decl.name
+                    && matches!(
+                        self.declarations.get(&name.to_id()),
+                        Some(Declaration::Var | Declaration::Parameter)
+                    )
+                {
+                    return false;
+                }
                 if let ast::Pat::Ident(name) = &decl.name {
                     if let Some(init) = &decl.init {
                         let named = FunctionName::Named(name.sym.to_string());
                         self.analysis.name_function(init, named);
-                    }
-                    match &decl.init {
-                        None => self
-                            .analysis
-                            .binding(name.span)
-                            .flags
-                            .insert(LocalFlags::DEFERRED),
-                        Some(init)
-                            if matches!(
-                                init.unwrap_parens(),
-                                ast::Expr::TsAs(_) | ast::Expr::TsTypeAssertion(_)
-                            ) =>
-                        {
+                        if operand(init).asserted_non_null {
+                            self.analysis
+                                .binding(name.span)
+                                .flags
+                                .insert(LocalFlags::NON_NULL_ASSERTION);
+                        }
+                        if matches!(
+                            init.unwrap_parens(),
+                            ast::Expr::TsAs(_) | ast::Expr::TsTypeAssertion(_)
+                        ) {
                             self.analysis
                                 .binding(name.span)
                                 .flags
                                 .insert(LocalFlags::ASSERTED);
-                        }
-                        Some(init)
-                            if declaration.kind == ast::VarDeclKind::Const
-                                && name.type_ann.is_none()
-                                && self.analysis.array_source(init) =>
+                        } else if declaration.kind == ast::VarDeclKind::Const
+                            && name.type_ann.is_none()
+                            && self.analysis.array_source(init)
                         {
                             self.analysis.arrays.insert(name.to_id());
                         }
-                        _ => {}
+                    } else {
+                        self.analysis
+                            .binding(name.span)
+                            .flags
+                            .insert(LocalFlags::DEFERRED);
                     }
                 }
-                self.record_pattern(&decl.name, false);
+                self.record_pattern(&decl.name, kind);
                 decl.visit_mut_children_with(self);
-            }
+                true
+            });
         }
         fn visit_mut_update_expr(&mut self, update: &mut ast::UpdateExpr) {
             strip_target_assertions(&mut update.arg);
@@ -438,6 +576,9 @@ pub(crate) fn analyze(
                     .or_insert(FunctionName::Unnamed);
             }
             expr.visit_mut_children_with(self);
+            if let Err(error) = constructors::bind(expr, self.unresolved, self.locations) {
+                self.error.get_or_insert(error);
+            }
             self.locations.bind_expression(expr);
         }
     }
@@ -461,9 +602,13 @@ pub(crate) fn analyze(
         locations,
         top_level,
         analysis: Analysis::default(),
+        unresolved,
+        declarations: HashMap::new(),
+        function_body: false,
+        error: None,
     };
     module.visit_mut_with(&mut scanner);
-    scanner.analysis
+    scanner.error.map_or(Ok(scanner.analysis), Err)
 }
 
 enum BindingSite<'a> {

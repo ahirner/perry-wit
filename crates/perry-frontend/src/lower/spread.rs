@@ -220,7 +220,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         hint: TypeHandle,
         mut on_value: impl FnMut(&mut Self, &mut Context, Value) -> Result<()>,
     ) -> Result<()> {
-        for (expression, spread) in args {
+        for (expression, spread) in Arguments::expand(args) {
             if !spread {
                 let value = self.expression(ctx, expression)?;
                 on_value(self, ctx, value)?;

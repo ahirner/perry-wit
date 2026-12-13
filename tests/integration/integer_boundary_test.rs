@@ -6,6 +6,8 @@ use wasmtime::{Engine, component::Val};
 
 const WIT: &str = "package test:integers;
 world integers {
+  type count = u64;
+  export describe: func(values: list<count>) -> string;
   export to-u8: func(x: f64) -> u8;
   export to-s8: func(x: f64) -> s8;
   export to-u32: func(x: f64) -> u32;
@@ -18,6 +20,10 @@ world integers {
 }";
 
 const SOURCE: &str = "
+export function describe(values) {
+  const x = values[0];
+  return typeof x === 'bigint' ? (x + 1n).toString(16) : typeof x;
+}
 export function toU8(x: number) { return x; }
 export function toS8(x: number) { return x; }
 export function toU32(x: number) { return x; }
@@ -68,6 +74,15 @@ fn number_results_wrap_like_javascript() -> Result<()> {
         ("to-s32", f64::INFINITY, Val::S32(0)),
     ] {
         assert_eq!(call(name, &[Val::Float64(x)])?, expected, "{name}({x})");
+    }
+    for (items, expected) in [
+        (vec![Val::U64(9_007_199_254_740_993)], "20000000000002"),
+        (vec![], "undefined"),
+    ] {
+        assert_eq!(
+            call("describe", &[Val::List(items)])?,
+            Val::String(expected.into())
+        );
     }
     // Integer arithmetic wraps the same way.
     assert_eq!(call("scale8", &[Val::U8(200), Val::U8(2)])?, Val::U8(144));

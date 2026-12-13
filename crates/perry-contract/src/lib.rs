@@ -9,13 +9,15 @@ use wit_parser::{Function, InterfaceId, Resolve, World, WorldItem, WorldKey};
 /// A function keeps its world key and optional interface owner when flattened.
 #[derive(Clone, Copy)]
 pub struct WorldFunction<'a> {
+    pub resolve: &'a Resolve,
     pub key: &'a WorldKey,
     pub function: &'a Function,
     pub interface: Option<InterfaceId>,
 }
 
 impl WorldFunction<'_> {
-    pub fn is_command(&self, resolve: &Resolve) -> bool {
+    pub fn is_command(&self) -> bool {
+        let resolve = self.resolve;
         let WorldKey::Interface(id) = self.key else {
             return false;
         };
@@ -28,17 +30,22 @@ impl WorldFunction<'_> {
             })
     }
 
-    pub fn core_name(&self, resolve: &Resolve) -> String {
+    pub fn core_name(&self) -> String {
         if self.interface.is_some() {
-            export_names::core_export_name(resolve, self.key, self.function)
+            export_names::core_export_name(self.resolve, self.key, self.function)
         } else {
             self.function.name.clone()
         }
     }
 
-    pub fn implementation_name(&self, resolve: &Resolve, world: &World) -> String {
+    pub fn implementation_name(&self, world: &World) -> String {
         if self.interface.is_some() {
-            export_names::interface_implementation_name(resolve, world, self.key, self.function)
+            export_names::interface_implementation_name(
+                self.resolve,
+                world,
+                self.key,
+                self.function,
+            )
         } else {
             crate::names::to_camel_case(&self.function.name)
         }
@@ -64,6 +71,7 @@ pub fn world_functions<'a>(
                     .flat_map(move |id| resolve.interfaces[id].functions.values()),
             )
             .map(move |function| WorldFunction {
+                resolve,
                 key,
                 function,
                 interface,
@@ -93,6 +101,16 @@ pub fn interface_resources(
             matches!(resolve.types[id].kind, wit_parser::TypeDefKind::Resource)
                 .then_some((name.as_str(), id))
         })
+}
+
+/// Resource identities are scoped to one resolved WIT world.
+pub type ResourceDefinitions = std::collections::BTreeMap<u32, ResourceDefinition>;
+
+#[derive(Clone, Debug)]
+pub struct ResourceDefinition {
+    pub module: String,
+    pub name: String,
+    pub exported: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -137,6 +155,13 @@ pub fn type_kind(resolve: &Resolve, ty: wit_parser::Type) -> Option<&wit_parser:
         return None;
     };
     Some(&resolve.types[names::canonical_type(resolve, id)].kind)
+}
+
+pub fn is_future(resolve: &Resolve, ty: wit_parser::Type) -> bool {
+    matches!(
+        type_kind(resolve, ty),
+        Some(wit_parser::TypeDefKind::Future(_))
+    )
 }
 
 pub fn result_type(resolve: &Resolve, ty: wit_parser::Type) -> Option<&wit_parser::Result_> {

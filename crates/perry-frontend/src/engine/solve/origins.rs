@@ -1,4 +1,4 @@
-//! Reference facts live on value locations. Layout representatives never enter a set of objects.
+//! A value carries aliases or a scalar dependency. Layout representatives never identify objects.
 use super::*;
 use crate::engine::types::{
     EdgeId, ExprIdx, Interned, NameId, OriginId, OriginSetId, OriginUnion, OriginWord, ProjectionId,
@@ -17,38 +17,42 @@ mod tests;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) struct Value {
     pub(super) ty: Ty,
-    pub(super) refs: Refs,
+    pub(super) origin: Provenance,
 }
 
 impl Value {
     pub(super) fn pending(ty: Ty) -> Self {
         Self {
             ty,
-            refs: Refs::Pending,
+            origin: Provenance::Pending,
         }
     }
 
-    fn dynamic(refs: Refs) -> Self {
+    pub(super) fn dynamic(origin: Provenance) -> Self {
         Self {
             ty: Ty::DYNAMIC,
-            refs,
+            origin,
         }
     }
 
     pub(super) fn scalar(ty: Ty) -> Self {
         Self {
             ty,
-            refs: Refs::EMPTY,
+            origin: Provenance::EMPTY,
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Refs {
+pub(super) enum Provenance {
     #[default]
     Pending,
     Known(Members),
     Open(Members),
+    /// A direct constructor stores this unmodified input.
+    Parameter(u32),
+    /// A scalar depends on a field without aliasing the receiver.
+    Field(Members, NameId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,10 +73,18 @@ impl Members {
     }
 }
 
-impl Refs {
+impl Provenance {
+    fn field(base: Self, name: NameId) -> Self {
+        match base {
+            Self::Pending => Self::Pending,
+            Self::Known(members) if members != Members::Empty => Self::Field(members, name),
+            _ => Self::EMPTY,
+        }
+    }
+
     fn members(self) -> Members {
         match self {
-            Self::Pending => Members::Empty,
+            Self::Pending | Self::Parameter(_) | Self::Field(..) => Members::Empty,
             Self::Known(members) | Self::Open(members) => members,
         }
     }
@@ -92,25 +104,38 @@ impl Refs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Selector {
     Field(NameId),
+    Symbol(Option<NameId>),
+    /// Caller evidence for a read outside the declared fields. Never a write.
+    Lookup(NameId),
+    Methods,
     Item(usize),
     Element,
     Index,
+    Iterated,
+    CollectionKey,
+    CollectionValue,
     Fulfilled,
     Rejected,
     Capture(LocalIdx),
     Environment(TemplateId),
     This,
+    BoundTarget,
+    Prefix,
     Any,
 }
 
 impl Selector {
+    pub(super) const COLLECTION: [Self; 2] = [Self::CollectionKey, Self::CollectionValue];
+
     fn overlaps(self, other: Self) -> bool {
         use Selector::*;
         self == other
             || matches!(
                 (self, other),
-                (Any, Field(_) | Item(_) | Element | Index)
-                    | (Field(_) | Item(_) | Element | Index, Any)
+                (Any, Field(_) | Symbol(_) | Item(_) | Element | Index)
+                    | (Field(_) | Symbol(_) | Item(_) | Element | Index, Any)
+                    | (Symbol(None), Symbol(_))
+                    | (Symbol(_), Symbol(None))
                     | (Item(_), Element)
                     | (Element, Item(_))
                     | (Field(_), Index)
@@ -120,20 +145,37 @@ impl Selector {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum ArgumentPack {
+    All,
+    Rest(u32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Port {
-    Parameter(usize),
-    Rest(usize),
+    Parameter(u32),
+    Pack(ArgumentPack),
     Receiver,
     Environment(TemplateId),
+    Global,
+    Function(Code),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Code {
+    Arm(BoxedId),
+    Bound,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Operation {
     Expression(ExprIdx),
+    Pair(ExprIdx),
+    Bound(ExprIdx),
+    External(LocalIdx),
     Generated(Option<ExprIdx>, Runtime),
     Recursive,
     Frame,
-    Rest,
+    Pack(ArgumentPack),
     Promise,
 }
 
@@ -170,7 +212,7 @@ impl Site {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-enum Origin<B = Refs> {
+enum Origin<B = Provenance> {
     Input(InstanceId, Port),
     Alloc(Site),
     Load(Site, Selector, B),
@@ -193,8 +235,7 @@ struct Projection {
 pub(super) struct Scope {
     outputs: Option<OriginId>,
     residual: Option<ProjectionId>,
-    fresh: Option<OriginId>,
-    unrestricted: bool,
+    escapes_inputs: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -221,11 +262,11 @@ struct Object {
     name: Origin,
     visibility: Visibility,
     slots: Option<ProjectionId>,
-    previous: Option<OriginId>,
 }
 
 #[derive(Default)]
 pub(super) struct Origins {
+    pub(super) module: Option<InstanceId>,
     index: FxHashMap<Origin<()>, OriginId>,
     objects: IdxVec<OriginId, Object>,
     slots: IdxVec<ProjectionId, Projection>,
@@ -234,7 +275,6 @@ pub(super) struct Origins {
     scratch: OriginUnion,
     edges: Interned<EdgeId, Edge, FxBuildHasher>,
     images: FxHashMap<(EdgeId, OriginId), LocId>,
-    pub(super) open_reads: FxHashMap<(InstanceId, Selector), Refs>,
 }
 
 impl Origins {
@@ -281,25 +321,33 @@ impl Origins {
             .filter_map(move |row| key.overlaps(row.key).then_some(row.slot))
     }
 
-    fn ids(&self, refs: Refs) -> impl Iterator<Item = OriginId> {
-        refs.members().words(&self.sets).flat_map(OriginWord::ids)
+    fn ids(&self, origin: Provenance) -> impl Iterator<Item = OriginId> {
+        origin.members().words(&self.sets).flat_map(OriginWord::ids)
     }
 
-    pub(super) fn join(&mut self, a: Refs, b: Refs) -> Refs {
-        if a == b || b == Refs::Pending || (b == Refs::EMPTY && a != Refs::Pending) {
-            return a;
+    pub(super) fn join(&mut self, a: Provenance, b: Provenance) -> Provenance {
+        match (a, b) {
+            (_, Provenance::Pending) => a,
+            (Provenance::Pending, _) => b,
+            _ if a == b => a,
+            (Provenance::Field(left, x), Provenance::Field(right, y)) if x == y => {
+                Provenance::field(
+                    self.union(&[Provenance::Known(left), Provenance::Known(right)]),
+                    x,
+                )
+            }
+            _ => self.union(&[a, b]),
         }
-        if matches!(a, Refs::Pending | Refs::EMPTY) {
-            return b;
-        }
-        self.union(&[a, b])
     }
 
     /// Intern only the final set, even when a projection reads many overlapping slots.
-    fn union(&mut self, sources: &[Refs]) -> Refs {
-        let mut inputs = sources.iter().copied().filter(|&r| r != Refs::Pending);
+    fn union(&mut self, sources: &[Provenance]) -> Provenance {
+        let mut inputs = sources
+            .iter()
+            .copied()
+            .filter(|&r| r != Provenance::Pending);
         let Some(first) = inputs.next() else {
-            return Refs::Pending;
+            return Provenance::Pending;
         };
         let mut open = first.is_open();
         let mut members = first.members();
@@ -324,9 +372,9 @@ impl Origins {
             members = Members::Set(self.sets.intern(self.scratch.finish()));
         }
         if open {
-            Refs::Open(members)
+            Provenance::Open(members)
         } else {
-            Refs::Known(members)
+            Provenance::Known(members)
         }
     }
 }
@@ -350,48 +398,36 @@ impl Facts {
             }
             return id;
         }
-        let owner = self.origins.owner(name);
-        let scope = &mut self.origins.scopes[owner];
         let id = self.origins.objects.push(Object {
             name,
             visibility: Visibility::Private,
             slots: None,
-            previous: scope.fresh,
         });
         self.origins.index.insert(key, id);
-        scope.fresh = Some(id);
-        if scope.unrestricted {
-            self.mark(Fact::Inventory(owner));
-        }
         id
     }
 
-    fn allocation(&mut self, site: Site) -> Refs {
-        Refs::one(self.intern(Origin::Alloc(site)))
+    fn allocation(&mut self, site: Site) -> Provenance {
+        Provenance::one(self.intern(Origin::Alloc(site)))
     }
 
-    fn input(&mut self, owner: InstanceId, port: Port) -> Refs {
-        Refs::one(self.intern(Origin::Input(owner, port)))
+    fn input(&mut self, owner: InstanceId, port: Port) -> Provenance {
+        Provenance::one(self.intern(Origin::Input(owner, port)))
     }
 
     /// Read a completed projection without creating facts. A free input has no
     /// checking evidence here, except for the unique module frame.
-    pub(super) fn written_elements(
-        &self,
-        types: &mut TypeTable,
-        init: InstanceId,
-        refs: Refs,
-    ) -> Option<Ty> {
+    pub(super) fn written_elements(&self, types: &mut TypeTable, origin: Provenance) -> Option<Ty> {
         let origins = &self.origins;
         let mut element = Ty::BOTTOM;
-        if refs.is_open() {
+        if origin.is_open() {
             return None;
         }
-        for origin in origins.ids(refs) {
+        for origin in origins.ids(origin) {
             let objects = match origins.objects[origin].name {
-                Origin::Alloc(_) => Refs::one(origin),
+                Origin::Alloc(_) => Provenance::one(origin),
                 Origin::Load(_, key, bases) => {
-                    let Refs::Known(Members::One(base)) = bases else {
+                    let Provenance::Known(Members::One(base)) = bases else {
                         return None;
                     };
                     if !matches!(
@@ -402,8 +438,8 @@ impl Facts {
                     }
                     let frame = origins
                         .index
-                        .get(&Origin::Alloc(Site::new(init, Operation::Frame)))?;
-                    self.values[origins.lookup(*frame, key)?].refs
+                        .get(&Origin::Alloc(Site::new(origins.module?, Operation::Frame)))?;
+                    self.values[origins.lookup(*frame, key)?].origin
                 }
                 Origin::Input(..) => return None,
             };
@@ -467,12 +503,12 @@ impl Facts {
         }
     }
 
-    pub(super) fn write_refs(&mut self, loc: LocId, refs: Refs) {
+    pub(super) fn write_origin(&mut self, loc: LocId, origin: Provenance) {
         debug_assert_eq!(loc, self.resolve(loc).0);
-        let old = self.values[loc].refs;
-        let next = self.origins.join(old, refs);
+        let old = self.values[loc].origin;
+        let next = self.origins.join(old, origin);
         if old != next {
-            self.values[loc].refs = next;
+            self.values[loc].origin = next;
             self.mark(Fact::Storage(loc));
         }
     }
@@ -480,56 +516,25 @@ impl Facts {
     fn write_slot(&mut self, types: &mut TypeTable, slot: LocId, value: Value) -> bool {
         let old = self.values[slot];
         self.write(types, slot, value.ty);
-        self.write_refs(slot, value.refs);
+        self.write_origin(slot, value.origin);
         old != self.values[slot]
     }
 
-    fn read_slots(
-        &self,
-        subscriptions: &mut Subscriptions,
+    fn projections<'a>(
+        &'a self,
+        subscriptions: &'a mut Subscriptions,
         reader: InstanceId,
         base: OriginId,
         key: Selector,
-        sources: &mut Vec<Refs>,
-    ) {
+    ) -> impl Iterator<Item = (Selector, Value)> + 'a {
         subscriptions.read(reader, Fact::Origin(base));
-        for Projection {
-            key: stored,
-            slot: loc,
-            ..
-        } in self.origins.entries(self.origins.objects[base].slots)
-        {
-            if key.overlaps(stored) {
-                subscriptions.read(reader, Fact::Storage(loc));
-                sources.push(self.values[loc].refs);
-            }
-        }
-    }
-
-    /// The open remainder has the same candidates at every site in a body.
-    /// Its first read subscribes to all of them. Later writes requeue this reader.
-    fn open_projection(
-        &mut self,
-        subscriptions: &mut Subscriptions,
-        reader: InstanceId,
-        key: Selector,
-    ) -> Refs {
-        if let Some(&refs) = self.origins.open_reads.get(&(reader, key)) {
-            return refs;
-        }
-        subscriptions.read(reader, Fact::Effects(reader));
-        let mut sources = vec![Refs::UNKNOWN];
-        let mut outputs = self.origins.scopes[reader].outputs;
-        while let Some(base) = outputs {
-            let visibility = self.origins.objects[base].visibility;
-            outputs = visibility.next();
-            if visibility.exposed() {
-                self.read_slots(subscriptions, reader, base, key, &mut sources);
-            }
-        }
-        let refs = self.origins.union(&sources);
-        self.origins.open_reads.insert((reader, key), refs);
-        refs
+        self.origins
+            .entries(self.origins.objects[base].slots)
+            .filter(move |row| key.overlaps(row.key))
+            .map(move |row| {
+                subscriptions.read(reader, Fact::Storage(row.slot));
+                (row.key, self.values[row.slot])
+            })
     }
 
     fn load(
@@ -537,60 +542,41 @@ impl Facts {
         subscriptions: &mut Subscriptions,
         reader: InstanceId,
         site: Site,
-        bases: Refs,
+        bases: Provenance,
         key: Selector,
-    ) -> Refs {
+    ) -> Provenance {
         let mut sources = Vec::new();
         let mut pending = Vec::new();
         let mut exposed = bases.is_open();
+        // Only a caller can supply a deferred projection. The module has none.
+        let defer = self.origins.module != Some(reader);
         if bases.is_open() {
-            sources.push(self.open_projection(subscriptions, reader, key));
+            sources.push(Provenance::UNKNOWN);
         }
         for base in self.origins.ids(bases) {
             let object = &self.origins.objects[base];
-            if !matches!(object.name, Origin::Alloc(_)) {
-                pending.push(Refs::one(base));
+            debug_assert_eq!(self.origins.owner(object.name), reader);
+            if defer && !matches!(object.name, Origin::Alloc(_)) {
+                pending.push(Provenance::one(base));
             }
             exposed |= object.visibility.exposed();
-            if !bases.is_open() || !object.visibility.exposed() {
-                self.read_slots(subscriptions, reader, base, key, &mut sources);
-            }
+            sources.extend(
+                self.projections(subscriptions, reader, base, key)
+                    .map(|(_, value)| value.origin),
+            );
         }
         if exposed {
             subscriptions.read(reader, Fact::Effects(reader));
             for slot in self.origins.residuals(reader, key) {
                 subscriptions.read(reader, Fact::Storage(slot));
-                sources.push(self.values[slot].refs);
+                sources.push(self.values[slot].origin);
             }
         }
         if !pending.is_empty() {
             let bases = self.origins.union(&pending);
             let load = self.intern(Origin::Load(site, key, bases));
-            sources.push(Refs::one(load));
+            sources.push(Provenance::one(load));
         }
         self.origins.union(&sources)
-    }
-}
-
-impl TypeTable {
-    pub(super) fn may_reference(&self, ty: Ty) -> bool {
-        self.alternatives(&ty).iter().any(|&item| {
-            !matches!(
-                self.kind(item),
-                TyKind::Void
-                    | TyKind::Null
-                    | TyKind::Never
-                    | TyKind::Boolean
-                    | TyKind::BooleanLiteral(_)
-                    | TyKind::Number
-                    | TyKind::NumberLiteral(_)
-                    | TyKind::Int32
-                    | TyKind::Integer(_)
-                    | TyKind::BigInt
-                    | TyKind::String
-                    | TyKind::Literal(_)
-                    | TyKind::Symbol
-            )
-        })
     }
 }

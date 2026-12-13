@@ -7,6 +7,7 @@ mod builder;
 mod builtins;
 mod callable;
 mod calls;
+use calls::Invocation;
 mod classes;
 mod coerce;
 mod collections;
@@ -22,6 +23,7 @@ pub(super) mod program;
 mod promises;
 mod resources;
 mod shapes;
+use crate::engine::boundary::ArgumentsUse;
 use crate::hir_compat;
 use crate::source::Arguments;
 mod spread;
@@ -77,7 +79,7 @@ use std::collections::{HashMap, HashSet};
 use crate::shapes::Imported;
 use builder::{EXIT_STATUS, FunctionBuilder, LocalBinding};
 use coerce::{Kind, is_integer64, kind, void_type};
-use frame::{Control, Handler, Jump};
+use frame::{Control, Handler, Jump, This};
 use program::{Body, Functions, Signature};
 
 /// The function `wasi:cli/run` binds to: the top-level statements of a module without exported

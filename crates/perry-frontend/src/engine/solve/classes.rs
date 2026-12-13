@@ -34,14 +34,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         Ok(ret)
     }
 
-    pub(super) fn hierarchy_annotation(&self, ty: Ty) -> bool {
-        self.types
-            .kind(ty)
-            .nominal()
-            .and_then(|(name, _)| self.decls.symbol(name)?.class_id())
-            .is_some_and(|id| self.index.class(id).hierarchy)
-    }
-
     pub(super) fn resolve_class_inst(
         &mut self,
         inst_id: InstanceId,
@@ -174,24 +166,38 @@ impl<'h, 'a> Solver<'h, 'a> {
         {
             self.bind_constructor(instance, &[], Construction::Dynamic(reader));
         }
-        if self.class_insts[instance].prototype.is_none()
+        if !self.class_insts[instance].mode.reflective()
             && let Some(reader) = caller
             && let Some(tid) = self.index.class(cid).identity_template()
             && self.is_dynamic(tid, reader)
         {
-            self.class_insts[instance].prototype = Some(self.boxed_dispatcher());
-            self.class_arm(instance)?;
-            if let Some(arm) = self.class_insts[instance].boxed {
-                self.boxed[arm].receiver = true;
-            }
+            self.boxed_dispatcher();
+            let arm = self.class_arm(instance)?;
+            self.boxed[arm].receiver = true;
+            self.class_insts[instance].mode = ClassMode::Reflective(arm);
             let class = self.index.class(cid);
-            for &(name, kind, template) in &class.members {
-                if kind != MemberKind::Method || matches!(name, "toJSON" | "toString" | "valueOf") {
+            for &(member, template) in &class.members {
+                if member.private() {
+                    // A parent may return the same object twice. Installation itself can throw.
+                    if member.home == ClassHome::Prototype
+                        && crate::source::has_parent(class.declaration)
+                    {
+                        let read = if member.kind == MemberKind::Method {
+                            MemberRead::Presence
+                        } else {
+                            MemberRead::Exact
+                        };
+                        self.template_uses[template].observe(reader, read);
+                    }
+                } else if member.kind != MemberKind::Method
+                    || member.home == ClassHome::Prototype
+                        && matches!(member.name, "toJSON" | "toString" | "valueOf")
+                {
                     self.boxed_arm(template.uncaptured(), reader)?;
                 }
             }
             // The constructor object holds the static fields, which any dynamic write can set.
-            for &loc in &class.static_fields {
+            for loc in class.static_fields.locations() {
                 self.write_loc(loc, Ty::DYNAMIC);
             }
             if let Some(parent) = class.parent {
@@ -215,7 +221,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) {
         let direct = match call {
             Construction::Direct(reader, expressions)
-                if self.class_insts[class].prototype.is_some() =>
+                if self.class_insts[class].mode.reflective() =>
             {
                 self.coerce_arguments(reader, expressions, args, Ty::DYNAMIC);
                 None
@@ -283,26 +289,27 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    pub(super) fn class_arm(&mut self, class: ClassInstId) -> Result<()> {
-        let ci = &mut self.class_insts[class];
-        if ci.boxed.is_none() {
-            let target = ci
-                .ctor_inst
-                .or(ci.initializer)
-                .ok_or_else(|| perry_wit_diagnostics::internal!("missing class factory"))?;
-            let arm = self.boxed.push(DispatchArm {
-                next: None,
-                target,
-                identity: self.instances[target].identity(),
-                receiver: ci.prototype.is_some(),
-            });
-            ci.boxed = Some(arm);
+    fn class_arm(&mut self, class: ClassInstId) -> Result<BoxedId> {
+        let ci = &self.class_insts[class];
+        if let Some(arm) = ci.mode.arm() {
+            return Ok(arm);
         }
-        Ok(())
+        let target = ci
+            .ctor_inst
+            .or(ci.initializer)
+            .ok_or_else(|| perry_wit_diagnostics::internal!("missing class factory"))?;
+        let arm = self.add_boxed_arm(DispatchArm {
+            next: None,
+            target,
+            identity: self.instances[target].identity(),
+            receiver: false,
+        });
+        self.class_insts[class].mode = ClassMode::Constructor(arm);
+        Ok(arm)
     }
 
     pub(super) fn reflective_instance(&mut self, reader: InstanceId, id: ClassInstId) -> bool {
-        self.class_insts[id].prototype.is_some()
+        self.class_insts[id].mode.reflective()
             || self
                 .index
                 .class(self.class_insts[id].class)
@@ -311,12 +318,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     pub(super) fn instance_type(&mut self, reader: InstanceId, class: ClassInstId) -> Ty {
-        if self
-            .index
-            .class(self.class_insts[class].class)
-            .identity_template()
-            .is_some_and(|id| self.is_dynamic(id, reader))
-        {
+        if self.reflective_instance(reader, class) {
             Ty::DYNAMIC
         } else {
             self.types.class_inst(class)
@@ -346,25 +348,30 @@ impl<'h, 'a> Solver<'h, 'a> {
             declaration: GenericOwner::Class(class),
             arguments: inputs,
         };
-        let mut field_loc_buf = Vec::with_capacity(hir_class.fields.len());
-        for &(field, annotation) in &cinfo.fields {
-            let ty = match field.ty {
-                HirType::Any | HirType::Unknown | HirType::Function(_) => Ty::OPEN,
-                _ => self.index.substitute(self.types, annotation, &[scope]),
-            };
-            let ty = if self.hierarchy_annotation(ty) {
-                Ty::DYNAMIC
-            } else {
-                ty
-            };
-            let declared = self.types.fixes_layout(ty);
-            let loc = self.facts.alloc(if declared { ty } else { Ty::BOTTOM });
-            if declared {
+        let field_locs =
+            self.facts
+                .alloc_locations(cinfo.fields.iter().map(|(field, annotation)| {
+                    let ty = match field.ty {
+                        HirType::Any | HirType::Unknown | HirType::Function(_) => Ty::OPEN,
+                        _ => self.index.substitute(self.types, *annotation, &[scope]),
+                    };
+                    if self
+                        .index
+                        .hierarchy_annotation(self.decls, self.types.kind(ty))
+                    {
+                        Ty::DYNAMIC
+                    } else if self.types.fixes_layout(ty) {
+                        ty
+                    } else {
+                        Ty::BOTTOM
+                    }
+                }));
+        for loc in field_locs.locations() {
+            let ty = self.facts[loc];
+            if ty != Ty::BOTTOM && self.types.may_reference(ty) {
                 self.facts.declare(loc, ty);
             }
-            field_loc_buf.push(loc);
         }
-        let field_locs = self.field_locs.extend(field_loc_buf);
         let next_idx = self.class_insts.len();
         let emitted_name = if !self.class_insts.iter().any(|c| c.class == class) {
             hir_class.name.clone()
@@ -379,8 +386,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             field_locs,
             initializer: None,
             parent: None,
-            boxed: None,
-            prototype: None,
+            mode: ClassMode::Native,
             ctor_inst: None,
             emitted_name,
         });
@@ -390,7 +396,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.request_instance(
                 InstanceReq::new(template, &[], caller)
                     .receiver(Some(Receiver::Class(cinst_id)))
-                    .variable_arity(self.index.view(template).argc.is_some())
+                    .variable_arity(self.index.view(template).arguments.is_some())
                     .at(byte_offset),
             )
         };
@@ -400,6 +406,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         instance.initializer = initializer;
         instance.ctor_inst = constructor;
         Ok(cinst_id)
+    }
+
+    pub(super) fn materialize_class(
+        &mut self,
+        reader: InstanceId,
+        id: ClassId,
+    ) -> Result<ClassInstId> {
+        let ctor = self.index.class(id).ctor;
+        let args = vec![Ty::DYNAMIC; ctor.map_or(0, |tid| self.index.view(tid).params.len())];
+        let class = self.construct_class(id, &args, Vec::new(), 0, Some(reader))?;
+        self.class_arm(class)?;
+        Ok(class)
     }
 
     /// The class operation `op` of the class `id` at `expr`: its parent, a computed member, a
@@ -418,6 +436,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             Parent(parent) => {
                 self.eval_coerced(s, parent, Ty::DYNAMIC)?;
                 self.demand_heritage(s, parent)?;
+                Ty::VOID
+            }
+            StaticField(_, value) => {
+                self.eval_coerced(s, value, Ty::DYNAMIC)?;
                 Ty::VOID
             }
             Member(key, function, _, _) => {
@@ -440,7 +462,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.eval_children_boxing(s, expr, None, &values)?;
                 for init in statics.initializers() {
                     if let Some(hir_compat::StaticInit::Block(name)) = init
-                        && let Some(template) = self.index.static_method(id, &name)
+                        && let Some((_, template)) = self.index.static_member(id, &name)
                     {
                         self.boxed_arm(template.uncaptured(), s.inst)?;
                     }
@@ -459,18 +481,12 @@ impl<'h, 'a> Solver<'h, 'a> {
         match op {
             Reference => {}
             Parent(_) | Home(false) => {
-                if let Some(template) = self.index.class(id).identity_template()
-                    && self.facts.dynamic.insert(template.index())
-                {
-                    self.facts.mark(Fact::Dynamic(template));
-                }
+                self.facts
+                    .mark_dynamic(self.index.class(id).identity_template());
             }
             _ => self.make_dynamic(constructor),
         }
-        let ctor = self.index.class(id).ctor;
-        let args = vec![Ty::DYNAMIC; ctor.map_or(0, |tid| self.index.view(tid).params.len())];
-        let class = self.construct_class(id, &args, Vec::new(), 0, Some(s.inst))?;
-        self.class_arm(class)?;
+        let class = self.materialize_class(s.inst, id)?;
         self.record_site(s.inst, expr, SiteResolution::ClassValue(class, member));
         Ok(result)
     }

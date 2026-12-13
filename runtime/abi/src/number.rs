@@ -183,20 +183,14 @@ impl Number {
             Number::Signed(value) => value as i32,
             Number::Unsigned(value) => value as i32,
             Number::Float(value) => {
-                if !value.is_finite() || value == 0.0 {
-                    return 0;
+                if value.abs() < (1u64 << 63) as f64 {
+                    return value as i64 as i32;
                 }
+                // Above i64 range only low significand bits survive modulo 2^32.
+                // The exponent of a non-finite value also shifts them all out.
                 let bits = value.to_bits();
-                let exp = ((bits >> 52) & 0x7ff) as i32 - 1023;
-                if !(0..84).contains(&exp) {
-                    return 0;
-                }
-                let mantissa = (bits & ((1u64 << 52) - 1)) | (1u64 << 52);
-                let low = if exp <= 52 {
-                    (mantissa >> (52 - exp)) as i32
-                } else {
-                    (mantissa as u32).wrapping_shl((exp - 52) as u32) as i32
-                };
+                let shift = ((bits >> 52) & 0x7ff) as u32 - (1023 + 52);
+                let low = (bits as i32).checked_shl(shift).unwrap_or(0);
                 if (bits >> 63) != 0 {
                     low.wrapping_neg()
                 } else {

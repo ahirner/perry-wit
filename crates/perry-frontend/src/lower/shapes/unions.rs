@@ -43,9 +43,13 @@ impl Shapes<'_, Preparing<'_>> {
             }
             (members, _) => self.union_layout(ctx, members, visiting)?,
         };
-        Ok(absence.map_or(inner, |states| {
-            OptionalType::get_with(ctx, inner, states).into()
-        }))
+        Ok(if inner.deref(ctx).is::<perry_mir::JsonType>() {
+            inner
+        } else {
+            absence.map_or(inner, |states| {
+                super::super::coerce::admitting(ctx, inner, states)
+            })
+        })
     }
 
     fn union_layout(
@@ -54,15 +58,9 @@ impl Shapes<'_, Preparing<'_>> {
         members: &[Ty],
         visiting: &mut Vec<LocId>,
     ) -> Result<TypeHandle> {
-        let types = &self.types.source;
-        if members.iter().any(|&ty| match types.kind(ty) {
-            TyKind::ClassInst(id) => self.specialization.bodies.classes[id].reflective,
-            TyKind::Named(id) => self.decls.symbol(id).is_some_and(|s| s.reflective),
-            _ => ty == Ty::SYMBOL,
-        }) {
-            return Ok(perry_mir::JsonType::get(ctx).into());
-        }
-        let family = Resolver::new(ctx, self.decls, self.types.source).union_family(members);
+        let classes = &self.specialization.bodies.classes;
+        let family = Resolver::new(ctx, self.decls, self.types.source)
+            .union_family(members, |id| classes[id].mode.reflective());
         if family == UnionFamily::Boxed {
             return Ok(perry_mir::JsonType::get(ctx).into());
         }

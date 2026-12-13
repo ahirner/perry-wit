@@ -172,6 +172,22 @@ fn parse_integer_handles_exact_64_bit_bounds_and_overflow() {
 }
 
 #[test]
+fn float_to_int32_keeps_low_bits_across_the_i64_limit() {
+    for exponent in [0, 31, 32, 52, 62, 63, 64, 82, 83, 84, 100] {
+        let start = f64::from_bits((1023 + exponent) << 52);
+        for offset in [-1, 0, 1, 5] {
+            let value = f64::from_bits(start.to_bits().wrapping_add_signed(offset));
+            for x in [value, -value] {
+                assert_eq!(Number::Float(x).to_int32(), x as i128 as i32, "{x}");
+            }
+        }
+    }
+    for value in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
+        assert_eq!(Number::Float(value).to_int32(), 0);
+    }
+}
+
+#[test]
 fn parse_integer_wraps_radix_by_to_int32() {
     assert_eq!(
         parse_integer("10", Number::Float(4_294_967_298.0)),

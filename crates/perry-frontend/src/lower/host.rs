@@ -18,13 +18,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let delay = match args.first() {
             Some(delay) => {
                 let value = self.expression(ctx, delay)?;
-                let value = self.arithmetic(ctx, value)?;
-                ensure_diag!(
-                    kind(ctx, value)? == Kind::Number,
-                    codes::TYPE_MISMATCH,
-                    "setTimeout delay must be a number"
-                );
-                value
+                self.checked_number(ctx, value, "setTimeout delay must be a number")?
             }
             None => self.number(ctx, 1.0),
         };

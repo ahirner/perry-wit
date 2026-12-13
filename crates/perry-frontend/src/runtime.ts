@@ -8,9 +8,24 @@ import { isUint8Array } from "node:util/types";
 
 declare function json_assign(target: unknown, source: unknown): void;
 
-export function globalBinding(name: string, required: boolean): any {
-  if (required && !(name in globalThis)) throw new ReferenceError(name + " is not defined");
+function requireGlobal(name: string): void {
+  if (!(name in globalThis)) throw new ReferenceError(name + " is not defined");
+}
+
+export function globalBinding(name: string, required: unknown = true): any {
+  if (required) requireGlobal(name);
   return globalThis[name];
+}
+
+export function assignGlobal(name: string, value: unknown): any {
+  requireGlobal(name);
+  return globalThis[name] = value;
+}
+
+export function updateGlobal(name: string, increment: boolean, prefix: boolean): any {
+  requireGlobal(name);
+  if (increment) return prefix ? ++globalThis[name] : globalThis[name]++;
+  return prefix ? --globalThis[name] : globalThis[name]--;
 }
 
 /** Whether `value` is an object, as ECMAScript's Type(value) is Object. */
@@ -418,15 +433,43 @@ export function toStringTag(value: unknown): any {
   return typeof tag === "string" ? "[object " + tag + "]" : undefined;
 }
 
-/**
- * The arguments that `Reflect.apply` and `Function.prototype.apply` pass to `target`: a
- * `target` that is not callable throws before `list` is read, as the dispatcher would throw;
- * then CreateListFromArrayLike of `list`, read through the length and element getters.
- */
+declare function json_function_target(value: unknown): any;
+
+export function ordinaryInstanceOf(value: unknown, constructor: unknown): boolean {
+  if (!isObject(constructor)) throw new TypeError("Right-hand side of 'instanceof' is not an object");
+  if (typeof constructor !== "function") throw new TypeError("Right-hand side of 'instanceof' is not callable");
+  if (!isObject(value)) return false;
+  const prototype = json_function_target(constructor).prototype;
+  if (!isObject(prototype)) throw new TypeError("Function has non-object prototype in instanceof check");
+  return json_has_prototype(value, prototype);
+}
+
+function restrictedCallee(): never {
+  throw new TypeError("Cannot access 'callee' in strict mode");
+}
+
+export function argumentObject(items: unknown[]): unknown {
+  const result = json_arguments(items);
+  json_define_property(result, Symbol.iterator, { value: Array.prototype.values, writable: true, configurable: true });
+  json_define_property(result, "callee", { get: restrictedCallee, set: restrictedCallee });
+  return result;
+}
+
 export function argumentList(target: unknown, list: unknown): unknown[] {
   if (typeof target !== "function") {
     throw new TypeError("callee is not a function");
   }
+  return createListFromArrayLike(list);
+}
+
+export function constructArguments(target: unknown, list: unknown, newTarget: unknown): unknown[] {
+  if (!json_is_constructor(target) || !json_is_constructor(newTarget)) {
+    throw new TypeError("value is not a constructor");
+  }
+  return createListFromArrayLike(list);
+}
+
+function createListFromArrayLike(list: unknown): unknown[] {
   if (!isObject(list)) {
     throw new TypeError("CreateListFromArrayLike called on non-object");
   }
@@ -439,10 +482,85 @@ export function argumentList(target: unknown, list: unknown): unknown[] {
   return result;
 }
 
+export function hasProperty(target: unknown, key: unknown, inherited: boolean): boolean {
+  const valid = inherited ? isObject(target) : target !== null && target !== undefined;
+  return json_has_property(target, valid ? propertyKey(key) : key, inherited);
+}
+
 /** ToPropertyKey of `key`. */
 export function propertyKey(key: unknown): any {
   const value: any = primitive(key, "string", []);
   return typeof value === "symbol" ? value : "" + value;
+}
+
+/**
+ * Whether `key` names an element of the byte view `holder` or none: a canonical numeric
+ * string, whose [[Get]] and [[Set]] never reach the prototype. A DataView has no elements.
+ */
+function numericKey(holder: unknown, key: unknown): boolean {
+  return isUint8Array(holder) && typeof key === "string" && (key === "-0" || "" + +key === key);
+}
+
+declare function json_property_read(target: unknown, key: unknown, resolve: boolean): any;
+declare function json_property_write(target: unknown, key: unknown, value: unknown, resolve: boolean): any;
+declare function json_accessor(slot: unknown, setter: boolean): any;
+
+/** The native lookup returns either a value or the getter and setter for guest dispatch. */
+export function ordinaryGet(target: unknown, name: unknown, receiver: unknown): any {
+  const slot = json_property_read(target, name, true);
+  const getter = json_accessor(slot, false);
+  return getter === undefined ? slot : Reflect.apply(getter, receiver, []);
+}
+
+export function assignProperty(target: unknown, name: unknown, value: unknown): any {
+  const slot = json_property_write(target, name, value, true);
+  const setter = json_accessor(slot, true);
+  if (setter !== undefined) Reflect.apply(setter, target, [value]);
+  return value;
+}
+
+export function ordinarySet(target: unknown, key: unknown, value: unknown, self: any): boolean {
+  if (target === null) throw new TypeError("Cannot set properties of null");
+  const name: any = propertyKey(key);
+  let holder: any = target;
+  let own: any = undefined;
+  while (holder !== null) {
+    // A byte view's [[Set]] writes its own element, converting the value, and ignores an index
+    // it lacks; for another receiver only an element it has continues as an own data property.
+    const indexed = numericKey(holder, name);
+    if (indexed && holder === self) {
+      holder[name] = value;
+      return true;
+    }
+    own = Object.getOwnPropertyDescriptor(holder, name);
+    if (own !== undefined) break;
+    if (indexed) return true;
+    holder = Object.getPrototypeOf(holder);
+  }
+  if (own !== undefined && !("value" in own)) {
+    const setter: any = own.set;
+    if (setter === undefined) {
+      return false;
+    }
+    Reflect.apply(setter, self, [value]);
+    return true;
+  }
+  if ((own !== undefined && !own.writable) || !isObject(self)) {
+    return false;
+  }
+  const existing: any = Object.getOwnPropertyDescriptor(self, name);
+  if (existing === undefined) {
+    return Reflect.defineProperty(self, name, { value: value, writable: true, enumerable: true, configurable: true });
+  }
+  if (!("value" in existing) || !existing.writable) {
+    return false;
+  }
+  return Reflect.defineProperty(self, name, { value: value });
+}
+
+export function setSuper(target: unknown, key: unknown, value: unknown, receiver: unknown): any {
+  if (!ordinarySet(target, key, value, receiver)) throw new TypeError("Cannot set property");
+  return value;
 }
 
 /**
@@ -617,9 +735,7 @@ export function assign(target: unknown, sources: unknown, hooks): any {
       return target;
     }
   }
-  if (target === undefined || target === null) {
-    throw new TypeError("Cannot convert undefined or null to object");
-  }
+  const {} = target;
   for (let i = 0; i < sources.length; i++) {
     const source: any = sources[i];
     if (typeof source === "string") {
@@ -935,14 +1051,12 @@ export function heritage(parent: unknown, constructor: boolean): unknown {
   return prototype;
 }
 
-declare function json_object(): any;
-
 /** Object.fromEntries: each entry of the iterable `entries` defines an own data property. */
 export function fromEntries(entries: unknown): any {
   if (entries === undefined || entries === null) {
     throw new TypeError("undefined is not iterable");
   }
-  const result = json_object();
+  const result: unknown = {};
   const state: any = openIterator(entries, false);
   for (let k = 0; stepIterator(state, k) !== Infinity; k++) {
     const entry: any = iteratorValue(state);

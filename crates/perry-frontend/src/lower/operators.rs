@@ -1,8 +1,8 @@
 //! Operators: arithmetic, comparison, logical, unary and truthiness.
 use super::*;
-use crate::engine::types::InstanceId;
+use crate::engine::builtins::Binary;
+use crate::engine::types::{InstanceId, Ty};
 use crate::lower::coerce::result_carrier;
-use crate::lower::expressions::Member;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Equality {
@@ -41,21 +41,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         self.comparison_values(ctx, &CompareOp::Eq, lhs, rhs)
     }
 
-    /// `left op right` for arithmetic operators and string concatenation.
-    /// `left op right`, converting a built-in object operand with the instance of its
-    /// `conversions` (see [crate::engine::solve::SiteResolution::Primitive]).
-    pub(super) fn binary_expression(
-        &mut self,
-        ctx: &mut Context,
-        op: &BinaryOp,
-        [left, right]: [&'s Expr; 2],
-        conversions: [Option<InstanceId>; 2],
-    ) -> Result<Value> {
-        let operands = [self.expression(ctx, left)?, self.expression(ctx, right)?];
-        let [lhs, rhs] = self.primitives(ctx, operands, conversions)?;
-        self.binary_values(ctx, op, lhs, rhs)
-    }
-
     /// `operands`, each converted by the `valueOf` or `toString` instance of `conversions`.
     fn primitives<const N: usize>(
         &mut self,
@@ -65,56 +50,49 @@ impl<'s> FunctionBuilder<'s, '_> {
     ) -> Result<[Value; N]> {
         for (operand, conversion) in operands.iter_mut().zip(conversions) {
             if let Some(target) = conversion {
-                *operand = Member::Accessor(*operand, target).read(self, ctx)?;
+                *operand = self.read_accessor(ctx, *operand, target)?;
             }
         }
         Ok(operands)
     }
 
-    fn binary_values(
+    /// Both operands evaluate before either ToPrimitive can call guest code.
+    pub(super) fn binary_expression(
         &mut self,
         ctx: &mut Context,
         op: &BinaryOp,
-        lhs: Value,
-        rhs: Value,
+        [left, right]: [&'s Expr; 2],
+        conversions: [Option<InstanceId>; 2],
+        result: Ty,
     ) -> Result<Value> {
+        let operands = [self.expression(ctx, left)?, self.expression(ctx, right)?];
+        let [lhs, rhs] = self.primitives(ctx, operands, conversions)?;
         let kinds = [lhs, rhs].map(|v| Kind::of(ctx, present_type(ctx, v.get_type(ctx))));
-        let arithmetic = match op {
-            BinaryOp::Add => Some((BinaryKind::Add, Intrinsic::JsonAdd)),
-            BinaryOp::Sub => Some((BinaryKind::Sub, Intrinsic::JsonSub)),
-            BinaryOp::Mul => Some((BinaryKind::Mul, Intrinsic::JsonMul)),
-            BinaryOp::Div => Some((BinaryKind::Div, Intrinsic::JsonDiv)),
-            BinaryOp::Mod => Some((BinaryKind::Rem, Intrinsic::JsonRem)),
-            _ => None,
+        let operation = Binary::from(*op);
+        let json = match operation {
+            Binary::Arithmetic(_, boxed) => Some(boxed),
+            Binary::Power => Some(Intrinsic::JsonPow),
+            Binary::Bitwise(_) => None,
         };
-        let json = arithmetic
-            .map(|(_, op)| op)
-            .or_else(|| (*op == BinaryOp::Pow).then_some(Intrinsic::JsonPow));
-        if kinds
-            .iter()
-            .any(|k| matches!(k, Some(Kind::ValueUnion | Kind::Json)))
-            && let Some(intrinsic) = json
+        if let Some(intrinsic) = json
+            && (result == Ty::DYNAMIC
+                || !matches!(result, Ty::STRING | Ty::BIGINT | Ty::NUMBER)
+                || kinds
+                    .iter()
+                    .any(|k| matches!(k, Some(Kind::ValueUnion | Kind::Json))))
         {
-            if kinds.contains(&Some(Kind::Json)) {
-                let hint = if *op == BinaryOp::Add {
-                    "default"
-                } else {
-                    "number"
-                };
+            if result == Ty::DYNAMIC || kinds.contains(&Some(Kind::Json)) {
+                let hint = operation.hint();
                 let lhs = self.primitive_operand(ctx, lhs, hint)?;
                 let rhs = self.primitive_operand(ctx, rhs, hint)?;
                 return Ok(self.intrinsic(ctx, intrinsic, vec![lhs, rhs]));
             }
-            let result = if *op == BinaryOp::Add {
-                perry_mir::ValueUnionType::number_string(ctx).into()
-            } else {
-                FP64Type::get(ctx).into()
-            };
+            let result = self.shapes.resolved_binding(result)?.carrier;
             let dynamic = |b: &mut Self, ctx: &mut Context| {
                 let value = b.intrinsic(ctx, intrinsic, vec![lhs, rhs]);
                 b.fit(ctx, value, result)
             };
-            let Some((operation, _)) = arithmetic else {
+            let Binary::Arithmetic(operation, _) = operation else {
                 return dynamic(self, ctx);
             };
             let scalar = FP64Type::get(ctx).into();
@@ -126,13 +104,13 @@ impl<'s> FunctionBuilder<'s, '_> {
             let ty = present_type(ctx, union.get_type(ctx));
             if perry_mir::VariantType::of(ctx, ty)
                 .to_diag(ctx)?
-                .case("number")
+                .case(Kind::Number.label())
                 != Some(Some(scalar))
             {
                 return dynamic(self, ctx);
             }
             let tag = self.type_of(ctx, union)?;
-            let number = self.string(ctx, "number");
+            let number = self.string(ctx, Kind::Number.label());
             let numeric = self.compare(ctx, CompareKind::Eq, tag, number);
             return self.choose(
                 ctx,
@@ -149,39 +127,33 @@ impl<'s> FunctionBuilder<'s, '_> {
                 dynamic,
             );
         }
-        if *op == BinaryOp::Add && kinds.contains(&Some(Kind::String)) {
+        if result == Ty::STRING {
             let lhs = self.display(ctx, lhs)?;
             let rhs = self.display(ctx, rhs)?;
             return Ok(self.emit_value(ConcatOp::new(ctx, lhs, rhs), ctx));
         }
-        let lhs = self.boolean_number(ctx, lhs)?;
-        let rhs = self.boolean_number(ctx, rhs)?;
-        let lhs = self.arithmetic(ctx, lhs)?;
-        let rhs = self.arithmetic(ctx, rhs)?;
+        let operand = |b: &mut Self, ctx: &mut Context, value: Value| {
+            if result == Ty::BIGINT
+                || json.is_none()
+                    && Kind::of(ctx, present_type(ctx, value.get_type(ctx))) == Some(Kind::BigInt)
+            {
+                b.defined(ctx, value)
+            } else {
+                b.convert_number(ctx, value, Intrinsic::JsonToNumber)
+            }
+        };
+        let lhs = operand(self, ctx, lhs)?;
+        let rhs = operand(self, ctx, rhs)?;
         let kinds = (kind(ctx, lhs)?, kind(ctx, rhs)?);
-        if matches!(
-            kinds,
-            (Kind::Number, Kind::Number) | (Kind::BigInt, Kind::BigInt)
-        ) && let Some((operation, _)) = arithmetic
-        {
-            return Ok(self.binary(ctx, operation, lhs, rhs));
-        }
-        let intrinsic = match (kinds, op) {
-            ((Kind::Number, Kind::Number), op) => match op {
-                BinaryOp::Pow => Intrinsic::MathPow,
-                BinaryOp::BitAnd => Intrinsic::BitAnd,
-                BinaryOp::BitOr => Intrinsic::BitOr,
-                BinaryOp::BitXor => Intrinsic::BitXor,
-                BinaryOp::Shl => Intrinsic::ShiftLeft,
-                BinaryOp::Shr => Intrinsic::ShiftRight,
-                BinaryOp::UShr => Intrinsic::ShiftRightUnsigned,
-                other => bail_diag!(
-                    codes::UNSUPPORTED_OPERATOR,
-                    "operator {other:?} is not supported yet"
-                ),
-            },
-            ((Kind::BigInt, Kind::BigInt), BinaryOp::Pow) => Intrinsic::BigIntPow,
-            ((left, right), op) => bail_diag!(
+        let intrinsic = match (kinds, operation) {
+            (
+                (Kind::Number, Kind::Number) | (Kind::BigInt, Kind::BigInt),
+                Binary::Arithmetic(kind, _),
+            ) => return Ok(self.binary(ctx, kind, lhs, rhs)),
+            ((Kind::Number, Kind::Number), Binary::Power) => Intrinsic::MathPow,
+            ((Kind::BigInt, Kind::BigInt), Binary::Power) => Intrinsic::BigIntPow,
+            ((Kind::Number, Kind::Number), Binary::Bitwise(intrinsic)) => intrinsic,
+            ((left, right), _) => bail_diag!(
                 codes::UNSUPPORTED_OPERATOR,
                 "operator {op:?} on {} and {} is not supported yet",
                 left.label(),
@@ -226,7 +198,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         ctx: &mut Context,
         op: &CompareOp,
         [left, right]: [&'s Expr; 2],
-        [ty, shared]: [crate::engine::types::Ty; 2],
+        [ty, shared]: [Ty; 2],
     ) -> Result<Value> {
         let kind = match op {
             CompareOp::Eq => CompareKind::Eq,
@@ -360,7 +332,10 @@ impl<'s> FunctionBuilder<'s, '_> {
         let boxed = [left, right]
             .iter()
             .any(|kind| matches!(kind, Some(Kind::Json | Kind::Exception | Kind::ValueUnion)));
-        if boxed || types[0] != types[1] {
+        let optional_order = !equality
+            && left != Some(Kind::Number)
+            && (self.is_optional(ctx, lhs) || self.is_optional(ctx, rhs));
+        if boxed || types[0] != types[1] || optional_order {
             let primitive = |kind| {
                 matches!(
                     kind,
@@ -426,14 +401,18 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return Ok(self.compare(ctx, kind, lhs, rhs));
             }
         }
-        let lhs = self.arithmetic(ctx, lhs)?;
-        let rhs = self.arithmetic(ctx, rhs)?;
-        let left_kind = self::kind(ctx, lhs)?;
-        ensure_unsupported!(
-            matches!(left_kind, Kind::Number | Kind::String | Kind::BigInt)
-                || matches!(kind, CompareKind::Eq | CompareKind::Ne),
-            "ordered comparison is only supported on numbers and strings"
-        );
+        let [lhs, rhs] = if !equality && matches!(left, Some(Kind::Number | Kind::Boolean)) {
+            [
+                self.convert_number(ctx, lhs, Intrinsic::JsonToNumber)?,
+                self.convert_number(ctx, rhs, Intrinsic::JsonToNumber)?,
+            ]
+        } else {
+            ensure_unsupported!(
+                equality || matches!(left, Some(Kind::String | Kind::BigInt)),
+                "ordered comparison is only supported on numbers and strings"
+            );
+            [lhs, rhs]
+        };
         Ok(self.compare(ctx, kind, lhs, rhs))
     }
 
@@ -582,16 +561,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 b.defined(ctx, lhs)
             }
         };
-        let rhs = |b: &mut Self, ctx: &mut Context| {
-            let depth = b.variant_guards.depth();
-            if !matches!(op, LogicalOp::Coalesce) {
-                b.variant_guards
-                    .condition(left, matches!(op, LogicalOp::And));
-            }
-            let value = b.branch_operand(ctx, right, solved);
-            b.variant_guards.truncate(depth);
-            value
-        };
+        let rhs = |b: &mut Self, ctx: &mut Context| b.branch_operand(ctx, right, solved);
         match op {
             LogicalOp::Or => self.choose_with(ctx, test, short, rhs, |ctx, [_, r]| {
                 result_carrier(ctx, solved, &[r])
@@ -619,26 +589,80 @@ impl<'s> FunctionBuilder<'s, '_> {
         }
         let value = self.expression(ctx, operand)?;
         let [value] = self.primitives(ctx, [value], conversions)?;
-        let value = self.arithmetic(ctx, value)?;
-        Ok(match (op, kind(ctx, value)?) {
-            (UnaryOp::Neg, Kind::BigInt) => {
-                self.intrinsic(ctx, Intrinsic::BigIntNegate, vec![value])
+        if *op == UnaryOp::Pos {
+            return self.convert_number(ctx, value, Intrinsic::JsonToNumber);
+        }
+        let [result] = self.map_numeric(ctx, value, |b, ctx, value, bigint| {
+            let value = if bigint {
+                let negative = b.intrinsic(ctx, Intrinsic::BigIntNegate, vec![value]);
+                if *op == UnaryOp::BitNot {
+                    let one = b.bigint_literal(ctx, "1")?;
+                    b.binary(ctx, BinaryKind::Sub, negative, one)
+                } else {
+                    negative
+                }
+            } else if *op == UnaryOp::BitNot {
+                b.intrinsic(ctx, Intrinsic::BitNot, vec![value])
+            } else {
+                // Multiplication preserves the sign of a negated zero.
+                let minus_one = b.number(ctx, -1.0);
+                b.binary(ctx, BinaryKind::Mul, minus_one, value)
+            };
+            Ok([value])
+        })?;
+        Ok(result)
+    }
+
+    /// Apply ToNumeric once, preserving both the old and new values of an update.
+    pub(super) fn map_numeric<const N: usize>(
+        &mut self,
+        ctx: &mut Context,
+        value: Value,
+        calculate: impl Fn(&mut Self, &mut Context, Value, bool) -> Result<[Value; N]>,
+    ) -> Result<[Value; N]> {
+        let ty = present_type(ctx, value.get_type(ctx));
+        let target = match Kind::of(ctx, ty) {
+            Some(Kind::BigInt) if !self.is_optional(ctx, value) => {
+                let value = self.bigint_view(ctx, value);
+                return calculate(self, ctx, value, true);
             }
-            (UnaryOp::Neg, Kind::Number) => {
-                // `0 - x` loses the sign of zero; `-1 * x` keeps IEEE negation.
-                let minus_one = self.number(ctx, -1.0);
-                self.binary(ctx, BinaryKind::Mul, minus_one, value)
+            Some(Kind::ValueUnion)
+                if perry_mir::VariantType::of(ctx, ty)
+                    .to_diag(ctx)?
+                    .case(Kind::BigInt.label())
+                    .is_some() =>
+            {
+                ty
             }
-            (UnaryOp::Pos, Kind::Number) => value,
-            (UnaryOp::BitNot, Kind::Number) => self.intrinsic(ctx, Intrinsic::BitNot, vec![value]),
-            (UnaryOp::Pos, Kind::String) => {
-                self.intrinsic(ctx, Intrinsic::StringToNumber, vec![value])
+            Some(Kind::Json | Kind::BigInt) => JsonType::get(ctx).into(),
+            _ => {
+                let value = self.convert_number(ctx, value, Intrinsic::JsonToNumber)?;
+                return calculate(self, ctx, value, false);
             }
-            (op, _) => bail_diag!(
-                codes::UNSUPPORTED_OPERATOR,
-                "unary {op:?} on this type is not supported yet"
-            ),
-        })
+        };
+        let value = self.primitive_operand(ctx, value, "number")?;
+        let tag = self.type_of(ctx, value)?;
+        let bigint = self.string(ctx, Kind::BigInt.label());
+        let test = self.compare(ctx, CompareKind::Eq, tag, bigint);
+        let yes = self.new_block(ctx, "bigint");
+        let no = self.new_block(ctx, "number");
+        let (join, values) = self.block_with_args(ctx, [target; N]);
+        self.branch(ctx, test, yes, no);
+        for (block, bigint) in [(yes, true), (no, false)] {
+            self.switch_to(block);
+            let input = if bigint {
+                self.fit(ctx, value, BigIntType::get(ctx).into())?
+            } else {
+                self.convert_number(ctx, value, Intrinsic::JsonToNumber)?
+            };
+            let mut args = calculate(self, ctx, input, bigint)?;
+            for item in &mut args {
+                *item = self.fit(ctx, *item, target)?;
+            }
+            self.emit(BrOp::new(ctx, join, args.into()), ctx);
+        }
+        self.switch_to(join);
+        Ok(values)
     }
 
     /// The truthiness of `expr`, as a branch condition.
@@ -684,13 +708,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 ctx,
                 lhs.get_type(ctx),
                 eval_rhs,
-                |b, ctx| {
-                    let mark = b.variant_guards.depth();
-                    b.variant_guards.condition(left, is_and);
-                    let value = b.condition(ctx, right);
-                    b.variant_guards.truncate(mark);
-                    value
-                },
+                |b, ctx| b.condition(ctx, right),
                 |_, _| Ok(lhs),
             );
         }

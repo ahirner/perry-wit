@@ -75,11 +75,86 @@ const alias: (number | undefined)[] = box.list
 alias[0] = undefined
 console.log(original === alias, original[0], alias[0])
 
+class Reuse { constructor(target: any) { return target } }
+class Edit extends Reuse {
+    constructor(target: any, i: number) { super(target); this[i] = undefined }
+}
+const values = [5, 6]
+const returned: any = new Edit(values, 0)
+returned[1] = "changed"
+console.log(values === returned, values[0], values[1])
+
+function applyTo(record, read) { return read(record) }
+const viaClosure = [4]
+let visits = 0
+applyTo({list: viaClosure}, row => { visits++; return row.list })[0] = undefined
+console.log(visits, viaClosure[0])
+
+function readEntry(pairs) { return new Map(pairs).get(1) }
+const initial = [7], placed = [8], replacement = [9]
+const pairs = [[1, initial]]
+readEntry(pairs)[0] = undefined
+const map = new Map()
+const live = map.values()
+map.set(1, placed)
+live.next().value[0] = undefined
+map.set(1, replacement)
+for (const [, value] of map) value[0] = "changed"
+console.log(initial[0], placed[0], replacement[0], replacement === map.get(1))
+
+function invoke(method, receiver, args) { return Reflect.apply(method, receiver, args) }
+const viaMethod = [1], viaSet = [2]
+invoke(map.set, map, [2, viaMethod])
+invoke(map.get, map, [2])[0] = undefined
+for (const v of new Set().union(new Set([viaSet]))) v[0] = undefined
+console.log(viaMethod[0], viaSet[0])
+
+const head = [3], tail = [4]
+const cursor = new Set([head, tail]).entries()
+const [pair] = cursor
+pair[0][0] = undefined
+console.log(head[0], pair[0] === pair[1], cursor.next().value[1] === tail, cursor[0])
+function readPairs(useSet) {
+    const source = useSet ? new Set([1]).entries() : new Map([["k", 2]]).entries()
+    for (const [k, v] of source) console.log(k, v)
+}
+readPairs(true)
+readPairs(false)
+const empty = new Set([]), full = new Set([1, 2])
+let result = empty.difference(full)
+console.log(result.size)
+result = full.difference(empty)
+console.log([...result].join())
+
 function makeState() { return { output: [], issues: undefined } }
 function finish(state) { state.issues = [1] }
 const state = makeState(), other = makeState()
 finish(state)
 console.log(JSON.stringify(state.issues), other.issues)
+
+interface Item { value: number | string }
+function write(item: Item) { item.value = "changed" }
+const item = {value: 4, extra: true}, items = [item]
+const view: Item = item
+write(items[0])
+console.log(view === item, item.value, view.value, item.extra)
+function choose(left: Item, right: Item, flag: boolean): Item { return flag ? left : right }
+const left = {value: 1}, right = {value: "r"}
+let currentItem: Item = left
+function replace() { currentItem = right }
+console.log(choose(left, right, true) === left, choose(left, right, false) === right)
+replace()
+console.log(currentItem === right, left.value)
+
+function buildItem(n: number) { return {value: n, extra: true} }
+function find(n: number): Item | null { return n ? buildItem(n) : null }
+function lookup(n: number): Item | undefined { if (n) return buildItem(n) }
+function read(n: number) {
+    const x = find(n), y = lookup(n)
+    console.log(x === null ? "missing" : x.value, y === undefined ? "missing" : y.value)
+}
+read(0)
+read(4)
 
 function seed(items) { items[0] = 1 }
 function checked() { const items = []; items[0] = 1; seed(items); return items }
@@ -101,7 +176,7 @@ console.log(numbers[0], current.first === object)
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "undefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\n[1] undefined\n1 true\n"
+        "undefined 1 2 2\n1 undefined undefined\ntrue undefined undefined\ntrue undefined changed\n1 undefined\nundefined undefined changed true\nundefined undefined\nundefined true true undefined\n1 1\nk 2\n0\n1,2\n[1] undefined\ntrue changed changed true\ntrue true\ntrue 1\nmissing missing\n4 4\n1 true\n"
     );
     Ok(())
 }
@@ -173,13 +248,67 @@ function outer(n: number) {
     return inner(undefined);
 }
 console.log(outer(40));
+function guard() {}
+guard.check = check
+const source = [1]
+function install() { guard.items = source }
+install()
+const again = guard
+again.items[0] = undefined
+function create() {
+    const fn = () => 1
+    fn.items = [2]
+    return fn
+}
+const first = create(), second = create()
+first.items[0] = "changed"
+console.log(source[0], guard === again, first === second, second.items[0], delete guard.name)
+class Reader {
+    #read = () => 4
+    read() { return this.#read() }
+}
+const reader = new Reader()
+guard.peek = () => reader.read()
+guard.take = function ({}) { return "present" }
+console.log(guard.peek(), guard.take(0))
+for (const value of [undefined, null]) {
+    try { guard.take(value) } catch (e) { console.log(e instanceof TypeError) }
+}
+function observe(x = arguments[1], ...tail) {
+    const frame = arguments;
+    const saved = frame[1];
+    frame[1] = 0;
+    console.log(Object.prototype.toString.call(frame), Object.keys(frame).join(","), x === tail[0], saved === tail[0]);
+    try { frame.callee } catch (e) { console.log(e instanceof TypeError) }
+    return saved;
+}
+const list = [1];
+observe(undefined, list)[0] = undefined;
+console.log(list[0]);
+let fromDefault;
+const factory = { *make(f = fromDefault = () => 4) { yield f(); } };
+console.log(factory.make().next().value, fromDefault());
+function counted(f, ...xs) { return f(xs[0]) + arguments.length; }
+function plain(f, ...xs) { return f(xs[0]); }
+function choose(count) { return count ? counted : plain; }
+const values = [4];
+console.log(choose(true)(inc, ...values), choose(false)(inc, ...values));
+let visits = 0;
+function project(item) {
+    if (item == null) item = {value: 7};
+    return item.value;
+}
+function forward(value) { return project((++visits, value)); }
+console.log(forward(), forward(null), forward({value: 9}), visits);
+function unobserved() {}
+unobserved.check = check
 "#,
     )
     .await?;
     assert!(run.ok, "{}", run.stderr);
     assert_eq!(
         run.stdout,
-        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\n"
+        "Error: boom none 3\ntrue false 3 2,3\n6 1,2,3 A-B\nnone 2 Error: small 1\nreceiver\ncb\n4\n9\n5\ncb\n3\n2\n6\ncb\n3\n2\n6\ncb\n3\n2\n2\nget\n2\n5\n5 11 false\n0 1 2 9\n1 3\n67 1\n41\nundefined true false 2 true\n4 present\ntrue\ntrue\n[object Arguments] 0,1 true true\ntrue\nundefined\n4 4\n7 5\n7 7 9 3\n"
     );
     Ok(())
 }
@@ -324,6 +453,83 @@ try { Object.keys(fail()); } catch (e) { console.log(e.message); }
             "receiver\noffset\nfailed\nRangeError\nfailed\n",
         ),
         (
+            "a_projected_return_uses_the_actual_receiver",
+            r#"
+class Box {
+    constructor(value) { this.stored = value }
+    get value() { return this.stored }
+    set value(v) { this.stored = v }
+}
+function project(box, n) { if (n === 0) return box.value; return project(box, n - 1) }
+function reader(box) { return () => project(box, 2) }
+function optional(box, flag) { if (flag) return box.value }
+function fallback(box, flag) { let out = 0; if (flag) out = box.value; return out }
+const s = new Box("abc"), n = new Box(21), changed = new Box(10)
+console.log(reader(s)().toUpperCase(), reader(n)() + 1, s.constructor === n.constructor)
+console.log(optional(s, false), optional(n, true), fallback(s, false), fallback(s, true))
+function change(box, cb) { const saved = box.value; cb(); return saved }
+const previous = change(changed, () => { changed.value = "now" })
+console.log(previous, changed.value, n.value)
+function choose(flag) { return (flag ? s : n).value.toUpperCase() }
+try { console.log(choose(true)); choose(false) } catch (e) { console.log(e instanceof TypeError) }
+"#,
+            "ABC 22 true\nundefined 21 0 abc\n10 now 21\nABC\ntrue\n",
+        ),
+        (
+            "class_fields_become_visible_in_initializer_order",
+            r#"
+let calls = 0, saved
+class Base { set y(val) { calls += val } }
+class Define extends Base { early = "y" in this; y = 2 }
+class Assign extends Base { constructor() { super(); this.y = 7 } }
+const own = new Define(), inherited = new Assign()
+console.log(own.early, own.y, calls, Object.hasOwn(own, "y"), Object.hasOwn(inherited, "y"))
+function fail(x) { saved = x; throw new Error("stop") }
+class Interrupted { x = 1; early = "y" in this; y = fail(this); z = 3 }
+try { new Interrupted() } catch (e) { console.log(saved.x, saved.early, "y" in saved, "z" in saved) }
+"#,
+            "true 2 7 true false\n1 false false false\n",
+        ),
+        (
+            "updates_and_guards_follow_the_stored_tag",
+            r#"
+class Slot { constructor(value) { this.value = value } next() { return this.value++ } }
+const big = new Slot(9n), text = new Slot("4")
+console.log(String(big.next()), typeof big.value, String(big.value), text.next(), typeof text.value, text.value)
+function flip(o: { v: number | string }, write) {
+    if (typeof o.v === "number") {
+        const saved = o.v
+        write(o)
+        console.log(typeof o.v, o.v, typeof saved, saved + 1)
+    }
+}
+flip({v: 2}, o => { o.v = "ok" })
+function check(o: { v: number | string }) {
+    if (typeof o.v === "number" && (o.v = "x", true)) console.log(typeof o.v, o.v)
+}
+check({v: 1})
+function read(flag) { let x; if (flag) x = 1; return x }
+console.log(read(false), read(true))
+"#,
+            "9 bigint 10 4 number 5\nstring ok number 3\nstring x\nundefined 1\n",
+        ),
+        (
+            "static_accessor_without_construction",
+            r#"
+class Counter {
+  static before = #n in Counter;
+  static #n = 7;
+  static '#n' = 19;
+  static get count() { return this.#n; }
+  static set count(n) { this.#n = n; }
+}
+console.log(Counter.before, Counter.count++, Counter.count, Counter['#n'], Object.keys(Counter).join());
+class Early { #x = (this.#y = (console.log("rhs"), 1)); #y = 3; }
+try { new Early(); } catch (e) { console.log(e instanceof TypeError); }
+"#,
+            "false 7 8 19 before,#n\nrhs\ntrue\n",
+        ),
+        (
             "static_generic_and_implicit_classes",
             r#"
 class Util {
@@ -342,12 +548,15 @@ class Box {
 console.log("before Pair");
 function mark(): number { console.log("Pair initialized"); return 2; }
 class Pair {
+  static before = Pair.read();
   static first = mark();
+  static read() { return Pair.first; }
   static mark = Pair.first + 1;
   static scale(n: number): number { return Pair.mark * n; }
   constructor(a, b) { this.a = a; this.b = b; }
   swap() { return new Pair(this.b, this.a); }
 }
+console.log(Pair.before, Pair.read());
 const bn = new Box(1);
 const bs = new Box("a");
 const numbers = [], words = [];
@@ -360,7 +569,7 @@ bn.value = 5;
 const swapped = new Pair(1, "x").swap();
 console.log(Util.wrap(2)[0], Util.wrap("a")[0] + "!", bn instanceof Box, bs instanceof Box, bn.value, bs.map(s => s + "!"), swapped.a, swapped.b, bs.$$perryMethod_map(), Util.label("x"), Pair.scale(2));
 "#,
-            "before Pair\nPair initialized\n1 1 1 a\n1 3 box\n2 a! true true 5 a! x 1 a xu 6\n",
+            "before Pair\nPair initialized\nundefined 2\n1 1 1 a\n1 3 box\n2 a! true true 5 a! x 1 a xu 6\n",
         ),
         (
             "class_and_method_type_parameters_have_separate_scopes",
@@ -518,11 +727,22 @@ class LateField {
   first() { return this.items[0]; }
   add(v) { this.items.push(v); }
 }
+function count(start = 3) {
+  var start;
+  return () => ++start;
+}
+const step = count();
+console.log(step(), step());
+for (let i = 0; i < 2; i++) {
+    console.log(previous);
+    var previous = i;
+}
 const lf = new LateField();
 const beforeSize = lf.size();
 lf.add("a");
 let captured;
 const readCap = () => captured;
+console.log(readCap() === undefined);
 captured = 2;
 let a = null;
 function setA1() { a = "x"; }
@@ -544,7 +764,7 @@ mixed = [1];
 const ordered = { b: 1, a: "x" };
 console.log(beforeSize, lf.size(), lf.first().toUpperCase(), readCap(), typeof a, a, typeof b, b, typeof c, typeof mixed, JSON.stringify(mixed), JSON.stringify(ordered));
 "#,
-            "0 1 A 2 number 2 number 2 number object [1] {\"b\":1,\"a\":\"x\"}\n",
+            "4 5\nundefined\n0\ntrue\n0 1 A 2 number 2 number 2 number object [1] {\"b\":1,\"a\":\"x\"}\n",
         ),
         (
             "annotated_fields_keep_declared_types",
@@ -567,6 +787,87 @@ console.log(show({ a: 1 }), show([1, 2]), show("s"), show(3), show({ f: () => 1 
 console.log(count([]), count(empty), count(empty), empty.length);
 "#,
             "object:{\"a\":1} object:[1,2] string:\"s\" number:3 object:{}\n1 1 2 2\n",
+        ),
+        (
+            "closed_record_reads_follow_the_actual_receiver",
+            r#"
+let defaults = 0;
+function read(box) {
+    const {value = ++defaults} = box.item;
+    return value;
+}
+const item = {n: 7};
+const other = {n: 9};
+console.log(read({item}));
+Object.setPrototypeOf(item, {get value() { return this.n; }});
+console.log(read({item}), read({item: other}), defaults);
+const record = {a: 1, b: 2};
+for (const name in record) if (record.hasOwnProperty(name)) console.log(name);
+function method(name: string) { return record[name]; }
+console.log(method("propertyIsEnumerable").call(record, "a"), typeof record.constructor);
+const empty = {};
+console.log(empty?.missing?.x);
+interface Series extends Array<number> {}
+interface Metrics { [key: string]: number }
+function containsOne(data: Series | Metrics) {
+    return [1].every(value => data.some(item => item === value));
+}
+console.log(containsOne([1]));
+try { containsOne({some: 10}); } catch (e) { console.log(e.name); }
+function keys(unique) { return unique ? new Set([1]) : [1, 2]; }
+for (const unique of [true, false]) {
+    const k = keys(unique);
+    console.log(k instanceof Set ? k.size : k.length);
+}
+"#,
+            "1\n7 2 2\na\nb\ntrue function\nundefined\ntrue\nTypeError\n1\n2\n",
+        ),
+        (
+            "implicit_conversion_calls_a_computed_method",
+            r#"
+const record = {a: 1, b: 2};
+record[Symbol.toPrimitive] = function() { return this.a + this.b; };
+console.log(Number(record));
+"#,
+            "3\n",
+        ),
+        (
+            "bound_calls_preserve_receiver_arguments_and_projected_writes",
+            r#"
+const own = Function.prototype.call.bind(Object.prototype.hasOwnProperty);
+console.log(typeof Function.prototype, Function.prototype(), own({x:1}, "x"), own({}, "x"));
+function pick(index) { return this.rows[index]; }
+const a = [1], b = [1], key = "bind";
+const read = pick[key]({rows:[a]}, 0).bind({rows:[b]}, 1);
+function invoke(holder) { return holder.read(); }
+invoke({read})[0] = undefined;
+console.log(read.name, read.length, a[0], b[0], own(read, "prototype"));
+const apply = Function.prototype.apply.bind(function(row) { row[0] = this.value; });
+apply({value: "ok"}, [b]);
+const holder = JSON.parse('{"nested":{}}').nested;
+const k = Symbol("slot");
+holder[k] = [1];
+const other = [2];
+const get = (function (o) { return o.list; }).bind(null);
+Reflect.apply(get, null, {0:{list:other}, length:1})[0] = undefined;
+const saved = holder[k];
+saved[0] = undefined;
+console.log(b[0], other[0], holder[k][0]);
+function Pair(x, y) { this.x = x; this.y = y; }
+const ignored = {}, Bound = Pair.bind(ignored, 3), pair = new Bound(4);
+console.log(Bound.length, pair.x, pair.y, pair instanceof Bound, pair instanceof Pair, own(ignored, "x"));
+const gen = async function* () {};
+const C = Object.getPrototypeOf(gen).constructor;
+console.log(typeof C.prototype, gen instanceof C, new C() instanceof C);
+class Secret {
+    #x = 5;
+    get() { const self = this; function inner(){return self.#x;} return inner(); }
+}
+const secret = new Secret();
+console.log(secret.get());
+try { secret.get.call({}); } catch (e) { console.log(e.name); }
+"#,
+            "function undefined true false\nbound bound pick 0 undefined 1 false\nok undefined undefined\n1 3 4 true true false\nobject true true\n5\nTypeError\n",
         ),
         (
             "builtin_function_values_without_closures",
@@ -594,7 +895,7 @@ console.log(Reflect.apply(Number, null, { 0: "7", length: 1 }), fn.apply(null, a
             "7 7 TypeError\n",
         ),
         (
-            "apply_rejects_a_target_before_reading_the_list",
+            "reflective_calls_validate_targets_before_reading_the_list",
             r#"
 const target: any = JSON.parse("42");
 let reads = 0;
@@ -605,9 +906,22 @@ console.log(name, reads);
 const visit = function(this: { offset: number }, value: number) { return this.offset + value; };
 Object.defineProperty(visit, "call", { value() { throw new Error("own call"); } });
 const holder = { get visit() { reads++; return visit; } };
-console.log(Reflect.apply(holder.visit, { offset: 10 }, [4]), reads);
+const apply = Reflect.apply, construct = Reflect.construct;
+console.log(apply(holder.visit, { offset: 10 }, [4]), reads);
+function write(row) { row[0] = this.value; }
+const row = [1];
+write.call(...[{value:undefined}, row]);
+console.log(row[0], write.apply({value:2}, [row], console.log("extra")), row[0]);
+function Pair(x, y) { this.x = x; this.y = y; }
+function Other() {}
+for (const invalid of [null, undefined, apply, construct]) {
+  try { construct(Pair, list, invalid); } catch (e) { console.log(e.name, reads); }
+}
+const Bound = Pair.bind({}, 1);
+const result = construct(Bound, {length: 1, 0: 2}, Other);
+console.log(result.x, result.y, result instanceof Other, result instanceof Pair);
 "#,
-            "TypeError 0\n14 1\n",
+            "TypeError 0\n14 1\nextra\nundefined undefined 2\nTypeError 1\nTypeError 1\nTypeError 1\nTypeError 1\n1 2 true false\n",
         ),
         ("deep_call_chain_300", chain.as_str(), "301\n"),
         ("async_dispatch", &dispatch, "600\n"),

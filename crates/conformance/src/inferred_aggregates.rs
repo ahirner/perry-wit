@@ -345,11 +345,14 @@ pub(crate) fn contract() -> Contract {
             "no-writes-serialized",
             "const a:any[]=[];console.log(JSON.stringify(a));",
         ),
+        (
+            "string-key-write",
+            "const a:any[]=[];a.push(1);a['k' as any]=2;const alias=a;console.log(a[0],alias['k' as any],a.length,Object.keys(a).join(),JSON.stringify(alias));",
+        ),
     ] {
         witnesses.push((partition, Case::command(source)));
     }
     for (partition, source) in [
-        ("string-key-write", "const a:any[]=[];a.push(1);a['k']=2;"),
         (
             "unknown-call",
             "function mutate(a:number[]):void{a.push(2);}const a:any[]=[];a.push(1);mutate(a);",

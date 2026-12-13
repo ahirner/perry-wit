@@ -167,6 +167,7 @@ primitive_semantics! { _ctx, _this;
     }
     (Allocation::Conservative, Some(ErrorKind::TypeError), true) {
         ForeignOp => OperationKind::Foreign(_this.phase(_ctx));
+        crate::ResourceOp => OperationKind::Foreign(Phase::Call);
         JsonStringifyOp => OperationKind::Stringify;
     }
     (Allocation::Conservative, None, true) {
@@ -193,8 +194,11 @@ primitive_semantics! { _ctx, _this;
         VariantTagOp => OperationKind::Unknown;
     }
     (Allocation::None, Some(ErrorKind::TypeError), true) {
-        UnwrapOp, OptionalCastOp => OperationKind::Alias;
+        OptionalCastOp => OperationKind::Alias;
         VariantPayloadOp => OperationKind::Unknown;
+    }
+    (Allocation::None, _this.get_attr_perry_proven_present(_ctx).is_none().then_some(ErrorKind::TypeError), false) {
+        UnwrapOp => OperationKind::Alias;
     }
     (Allocation::None, _this.get_attr_perry_initialized(_ctx).is_none().then_some(ErrorKind::ReferenceError), false) {
         GlobalLoadOp => OperationKind::Unknown;

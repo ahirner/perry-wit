@@ -102,8 +102,8 @@ pub use aggregates::{
     block_operations, function_values, functions, operations, reachable_functions,
 };
 pub use attrs::{
-    Absence, BinaryKind, CallableMeta, CompareKind, ErrorKind, ErrorStatuses, FieldOrder,
-    NumericConstant, Tier,
+    Absence, BinaryKind, CallableInfo, CallableMeta, CompareKind, ErrorKind, ErrorStatuses,
+    FieldOrder, NumericConstant, Tier,
 };
 pub use calls::{
     AsyncCallOp, AwaitOp, CallOp, TimerOp, is_async, is_exported, set_async, set_exported,
@@ -128,10 +128,10 @@ pub use exceptions::{
 pub use facts::{
     FactLimits, ProgramFacts, constrain_signature, specialized_implementation, wit_signature,
 };
-pub use foreign::{ForeignOp, Phase};
+pub use foreign::{ForeignOp, Phase, ResourceAction, ResourceOp};
 pub use globals::{GlobalInitializedOp, GlobalLoadOp, GlobalOp, INITIALIZER};
 pub use heap::{AllocOp, FieldGetOp, FieldPresentOp, FieldSetOp};
-pub use integers::{BigIntConstOp, integer_type};
+pub use integers::{BigIntConstOp, integer_domain, integer_type};
 pub use intrinsics::{
     Combinator, Intrinsic, IntrinsicOp, JsonCopyOp, JsonDecodeOp, JsonStringifyOp, MONOTONIC_CLOCK,
     PromiseCombinatorOp, PromisePendingOp, PromiseRejectedOp, PromiseResolvedOp, PromiseSettleOp,
@@ -147,8 +147,9 @@ pub use optional::{
     UndefinedOp, UnwrapOp, WrapOp, absence, admits_undefined, field_order_may_change,
     optional_parts, optional_value, present_type,
 };
-pub use perry_abi::json::function::{BUILTIN_CALL, BUILTIN_CONSTRUCTOR};
-pub use perry_abi::json::member as property_flags;
+pub use perry_abi::collections as iteration;
+pub use perry_abi::json::function;
+pub use perry_abi::json::{PrivateAccess, array_index, member as property_flags, numeric_index};
 /// The node flags of the integrity levels `Object.preventExtensions`, `Object.seal` and
 /// `Object.freeze` raise an object to.
 pub mod integrity {

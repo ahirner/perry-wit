@@ -1,38 +1,56 @@
 //! Instance facts attached to their original expression sites.
 use super::*;
-use crate::engine::solve::{PromisePlan, SiteResolution};
+use crate::engine::solve::{FunctionTarget, PromisePlan, SiteResolution};
 use crate::engine::types::{CaptureConversionSpan, FuncIdentity, Pool};
 use crate::engine::{ClosureValue, EnvironmentField, solve::ValueCoercion};
+use crate::source::CallerKind;
 
 impl<'h> InstancePlanner<'h, '_, '_> {
-    pub(super) fn prepare_bindings(&mut self, instance: InstanceId) -> Result<()> {
-        let template = self.solved.instances[instance].template;
-        for binding in self.index.bindings(template) {
-            self.prepare_local(instance, binding)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn finalize_sites(&mut self) -> Result<()> {
+    pub(super) fn finalize_bodies(&mut self) -> Result<()> {
         let mut rows = Vec::new();
+        let mut locals = Vec::new();
         let mut conversions = Pool::default();
         for instance in self.solved.instances.ids() {
-            let owner = self.solved.body_owner(instance);
-            let mut locals = std::mem::take(&mut self.locals[instance]);
-            locals.reverse();
-            locals.sort_by_key(|row| row.0);
-            locals.dedup_by_key(|row| row.0);
             if !self.solved.live_instances.contains(instance.index()) {
-                if !locals.is_empty() {
-                    self.plans
-                        .decisions
-                        .record_body(owner, [], locals, instance);
-                }
                 continue;
+            }
+            let template = self.solved.instances[instance].template;
+            for &(local, binding) in self.index.bindings(template) {
+                if let Some(storage) = self.binding_storage(instance, local, binding)? {
+                    locals.push((local, storage));
+                }
             }
             for &(index, site) in &self.solved.inst_sites[instance].0 {
                 let mut site = site;
                 match site.resolution {
+                    Some(SiteResolution::Call(target) | SiteResolution::Forward { target, .. }) => {
+                        if let Some(
+                            FunctionTarget::Direct(callee) | FunctionTarget::Closure(callee),
+                        ) = target.callee()
+                            && let Some(&offset) = self.index.call_offsets.get(index)
+                        {
+                            let caller = &self.solved.instances[instance];
+                            let callee = &self.solved.instances[callee];
+                            let (kind, name) = match self.index.view(template).kind {
+                                TemplateKind::ModuleInit => (CallerKind::Initializer, None),
+                                TemplateKind::Function | TemplateKind::Closure(_) => {
+                                    let kind = if caller.is_witness {
+                                        CallerKind::Export
+                                    } else {
+                                        CallerKind::Function
+                                    };
+                                    (kind, Some(caller.emitted_name.as_str()))
+                                }
+                                _ => (CallerKind::Class, None),
+                            };
+                            self.locations.record_cross_file_call(
+                                (&callee.emitted_name, &self.index.view(callee.template).name),
+                                offset,
+                                name,
+                                kind,
+                            );
+                        }
+                    }
                     Some(SiteResolution::Closure(ident)) => {
                         let elided = site.conversion.is_some_and(|c| !c.reads_operand());
                         site.resolution = if self.is_env_template(ident.template) && !elided {
@@ -45,7 +63,8 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                             None
                         };
                     }
-                    Some(SiteResolution::Boxed { arm, identity, .. }) => {
+                    Some(SiteResolution::Boxed { arm, .. }) => {
+                        let identity = self.solved.boxed[arm].identity;
                         if matches!(
                             self.index.view(identity.template).kind,
                             TemplateKind::Builtin(_)
@@ -57,7 +76,7 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                         } else {
                             None
                         };
-                        site.resolution = Some(SiteResolution::Boxed { arm, identity, env });
+                        site.resolution = Some(SiteResolution::Boxed { arm, env });
                     }
                     Some(SiteResolution::Cell(_)) => site.resolution = None,
                     Some(SiteResolution::Promise { plan, .. }) => match plan {
@@ -74,7 +93,8 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     },
                     _ => {}
                 }
-                if site.erased
+                if site.narrowed.is_some()
+                    || site.erased
                     || site.conversion.is_some()
                     || site.resolution.is_some()
                     || site.throw_payload.is_some()
@@ -82,9 +102,12 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                     rows.push((index, site));
                 }
             }
-            self.plans
-                .decisions
-                .record_body(owner, rows.drain(..), locals, instance);
+            self.plans.decisions.record_body(
+                self.solved.body_owner(instance),
+                rows.drain(..),
+                locals.drain(..),
+                instance,
+            );
         }
         self.plans.capture_conversions = conversions;
         Ok(())

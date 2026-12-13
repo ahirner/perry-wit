@@ -3,9 +3,11 @@ use super::abi::Layouts;
 use perry_codegen::boundary::Import;
 use perry_frontend::wit::WorldTypes;
 
-pub(super) fn bindings<'r>(layouts: &mut Layouts<'r>) -> (WorldTypes<'r>, Vec<Import>) {
+pub(super) fn bindings<'r>(
+    layouts: &mut Layouts<'r>,
+) -> perry_wit_diagnostics::Result<(WorldTypes<'r>, Vec<Import>)> {
     let abi = layouts.world;
-    WorldTypes::with_imports(abi.resolve, Some(abi.id), |module, binding, function| {
+    WorldTypes::with_imports(abi.resolve, abi.id, |module, binding, function| {
         let result = function
             .result
             .map(|ty| layouts.value(ty))
@@ -21,7 +23,7 @@ pub(super) fn bindings<'r>(layouts: &mut Layouts<'r>) -> (WorldTypes<'r>, Vec<Im
             indirect_size,
             result,
             asynchronous: function.kind.is_async(),
-            kind: perry_codegen::boundary::ImportKind::Function(core),
+            signature: core,
         })
     })
 }

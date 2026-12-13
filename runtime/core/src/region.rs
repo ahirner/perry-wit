@@ -84,6 +84,8 @@ pub struct Task {
     /// Status of the last runtime service that threw (`crate::exception::raise`), taken by
     /// compiled code with `perry_status`.
     pub(crate) status: u32,
+    #[cfg(not(feature = "collectible"))]
+    properties: *mut u8,
     pub(crate) observers: crate::promise::Observers,
     pub(crate) futures: crate::future::Futures,
 }
@@ -122,6 +124,8 @@ impl Task {
 pub(crate) struct Runtime {
     current: *mut Task,
     free: [*mut Chunk; CLASSES],
+    #[cfg(feature = "collectible")]
+    properties: *mut u8,
 }
 
 impl Runtime {
@@ -129,6 +133,8 @@ impl Runtime {
         Self {
             current: ptr::null_mut(),
             free: [ptr::null_mut(); CLASSES],
+            #[cfg(feature = "collectible")]
+            properties: ptr::null_mut(),
         }
     }
 }
@@ -210,6 +216,8 @@ fn new_task() -> *mut Task {
         outputs: [crate::io::Output::new(), crate::io::Output::new()],
         outcome: None,
         status: 0,
+        #[cfg(not(feature = "collectible"))]
+        properties: ptr::null_mut(),
     };
     #[cfg(target_arch = "wasm32")]
     {
@@ -570,6 +578,28 @@ pub unsafe extern "C" fn perry_cabi_release(data: *mut u8) {
     };
     #[cfg(not(feature = "collectible"))]
     let _ = data;
+}
+
+/// Allocate a weak entry with a collector that traces its value only for a live key.
+#[cfg(any(
+    not(target_arch = "wasm32"),
+    not(feature = "collectible"),
+    feature = "ephemerons"
+))]
+#[unsafe(no_mangle)]
+pub extern "C" fn perry_ephemeron() -> *mut perry_abi::ephemeron::Entry {
+    use perry_abi::ephemeron::{Entry, SHAPE};
+    // SAFETY: the allocating helper initializes all three pointers before the next safe point.
+    unsafe { perry_alloc_shaped(size_of::<Entry>() as u32, SHAPE.as_ptr()).cast() }
+}
+
+/// The weak property table lives as long as the objects it indexes.
+#[unsafe(no_mangle)]
+pub extern "C" fn perry_property_table() -> *mut *mut u8 {
+    #[cfg(feature = "collectible")]
+    return &raw mut runtime().properties;
+    #[cfg(not(feature = "collectible"))]
+    return &raw mut current().properties;
 }
 
 /// Allocate `size` bytes, 8-aligned, in the current task's region. Never returns null.

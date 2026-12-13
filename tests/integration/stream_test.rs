@@ -989,7 +989,8 @@ export async function rollbackPair(): Promise<number> {
     let extra_wit = r#"
 package test:future-extra;
 interface host {
-  value: async func() -> future<u32>;
+  type reading = future<u32>;
+  value: async func() -> reading;
   sleep: async func() -> u32;
 }
 world extra {
@@ -1004,13 +1005,13 @@ world extra {
 }
 "#;
     let extra_src = r#"
-import { value, sleep } from "test:future-extra/host";
+import { value, sleep, type Reading } from "test:future-extra/host";
 export async function forwardBare(input: Promise<number>): Promise<number> {
   return input;
 }
 export async function readAsyncFuture(): Promise<number> {
-  const n = await value();
-  return n + 1;
+  const pending: Reading = value();
+  return pending.then(n => n + 1);
 }
 let thenableLog = "";
 async function consumeDynamic(x: unknown) { return await x; }

@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::engine::types::{ObjectProp, PropertiesId};
+use crate::engine::types::{ClassInstId, ObjectProp, PropertiesId};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum UnionFamily {
@@ -14,8 +14,6 @@ pub(crate) enum Query {
     Union,
     Keys,
     Record,
-    Property,
-    Dictionary,
 }
 
 impl Query {
@@ -243,7 +241,6 @@ impl<'a, 'h> Resolver<'a, 'h> {
         if query.aliases_only()
             && !(matches!(declaration, Declaration::Alias(_))
                 && (args.is_some() || declaration.parameters().is_empty()))
-            || matches!(declaration, Declaration::Class(_)) && query == Query::Dictionary
         {
             return None;
         }
@@ -283,14 +280,40 @@ impl<'a, 'h> Resolver<'a, 'h> {
         self.types.typeof_tag(self.ctx, layout)
     }
 
-    pub(crate) fn union_family(&mut self, members: &[Ty]) -> UnionFamily {
+    pub(crate) fn boxed_member(&self, ty: Ty, reflective: impl Fn(ClassInstId) -> bool) -> bool {
+        match self.types.kind(ty) {
+            TyKind::ClassInst(id) => reflective(id),
+            TyKind::Named(id) => self
+                .decls
+                .symbol(id)
+                .is_some_and(|s| s.reflective.is_some()),
+            TyKind::Generic { .. } => {
+                crate::engine::builtins::generator(self.ctx, self.decls, self.types, ty).is_some()
+            }
+            TyKind::Symbol
+            | TyKind::Dynamic
+            | TyKind::ClassConstructor(_)
+            | TyKind::Signature { .. } => true,
+            _ => false,
+        }
+    }
+
+    pub(crate) fn union_family(
+        &mut self,
+        members: &[Ty],
+        reflective: impl Fn(ClassInstId) -> bool,
+    ) -> UnionFamily {
         let mut scalar = false;
         let mut array = false;
         let mut record = false;
         let mut dictionary = false;
         for &member in members {
             let layout = self.structure(member).unwrap_or(member);
-            if self.native_base.is_some() {
+            if self.native_base.is_some()
+                || members.len() > 1 && self.types.kind(layout).iterator_view(self.ctx).is_some()
+                || self.boxed_member(member, &reflective)
+                || layout != member && self.boxed_member(layout, &reflective)
+            {
                 return UnionFamily::Boxed;
             }
             match self.types.kind(layout) {
@@ -304,12 +327,12 @@ impl<'a, 'h> Resolver<'a, 'h> {
                     record |= index.is_none();
                     dictionary |= index.is_some();
                 }
-                TyKind::Number | TyKind::BigInt | TyKind::String | TyKind::Boolean => scalar = true,
+                kind if kind.scalar().is_some() => scalar = true,
                 _ => {
                     scalar |= self
                         .types
                         .integer_domain(self.ctx, self.decls, member)
-                        .is_some_and(|domain| domain.deref(self.ctx).width() <= 32)
+                        .is_some_and(|domain| domain.bits() <= 32)
                 }
             }
         }
@@ -438,13 +461,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
     ) -> Option<(Ty, usize)> {
         if matches!(base, "Exclude" | "Extract" | "NonNullable") {
             let target = self.utility_type(base, arguments, depth)?;
-            return if query == Query::Dictionary {
-                let resolved = self.resolve(target, Query::Record, depth + 1)?;
-                self.types.closed_record(resolved.0)?;
-                Some(resolved)
-            } else {
-                self.resolve(target, query, depth + 1)
-            };
+            return self.resolve(target, query, depth + 1);
         }
         if query.aliases_only() {
             return None;
@@ -525,7 +542,7 @@ impl<'a, 'h> Resolver<'a, 'h> {
     }
 
     pub(crate) fn property(&mut self, receiver: Ty, property: &str) -> Option<(Ty, bool)> {
-        let (ty, depth) = self.resolve(receiver, Query::Property, 0)?;
+        let (ty, depth) = self.resolve(receiver, Query::Record, 0)?;
         let TyKind::Union(arms) = self.types.kind(ty) else {
             return self.object_property(ty, property);
         };
@@ -536,7 +553,10 @@ impl<'a, 'h> Resolver<'a, 'h> {
             if matches!(arm, Ty::NULL | Ty::VOID) {
                 continue;
             }
-            let (shape, _) = self.resolve(arm, Query::Property, depth)?;
+            let (shape, _) = self.resolve(arm, Query::Record, depth)?;
+            if !matches!(self.types.kind(shape), TyKind::Object { .. }) {
+                return None;
+            }
             if let Some((ty, missing)) = self.object_property(shape, property) {
                 result = self.types.join(result, ty);
                 optional |= missing;
@@ -560,41 +580,12 @@ impl<'a, 'h> Resolver<'a, 'h> {
             .or_else(|| index.map(|ty| (ty, true)))
     }
 
-    pub(crate) fn dictionary(&mut self, ty: Ty) -> Option<(Ty, Ty)> {
-        let (ty, _) = self.resolve(ty, Query::Dictionary, 0)?;
-        let TyKind::Object { props, index } = self.types.kind(ty) else {
+    pub(crate) fn index_signature(&mut self, ty: Ty) -> Option<Ty> {
+        let shape = self.structure(ty)?;
+        let TyKind::Object { index, .. } = self.types.kind(shape) else {
             return None;
         };
-        if let Some(value) = index {
-            return Some((Ty::STRING, value));
-        }
-        let fields = self.types.object_slice(props).to_vec();
-        let first = fields.first()?.ty;
-        let mut optional = false;
-        let defined = self
-            .types
-            .exclude_absences(first, crate::Absence::Undefined);
-        let mut exact = true;
-        for field in fields {
-            let ty = field.ty;
-            optional |= field.optional;
-            if first != ty {
-                if self.types.exclude_absences(ty, crate::Absence::Undefined) != defined {
-                    return None;
-                }
-                exact = false;
-            }
-        }
-        (exact || optional).then(|| {
-            (
-                Ty::STRING,
-                if optional {
-                    self.types.with_absences(first, crate::Absence::Undefined)
-                } else {
-                    first
-                },
-            )
-        })
+        index
     }
 }
 

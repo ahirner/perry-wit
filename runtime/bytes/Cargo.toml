@@ -7,7 +7,6 @@ publish = false
 
 [dependencies]
 perry-rt-sys.workspace = true
-libm.workspace = true
 
 [lints]
 workspace = true

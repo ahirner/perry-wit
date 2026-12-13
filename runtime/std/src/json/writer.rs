@@ -98,7 +98,7 @@ fn value_text(text: &mut Buffer, value: Json) -> bool {
                         continue;
                     }
                     EXCEPTION | ITERATOR => {
-                        current = properties::storage(current);
+                        current = properties::existing_storage(current);
                         continue;
                     }
                     ARRAY | OBJECT if stack.iter().any(|open| open.node == current) => {

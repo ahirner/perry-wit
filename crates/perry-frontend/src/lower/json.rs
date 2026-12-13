@@ -34,10 +34,17 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn runtime_target(&self, function: Runtime) -> Option<GeneratedCall> {
+        let plans = &self.shapes.specialization.instances;
+        if let Some(&target) = plans.shared_calls.get(&function) {
+            return Some(GeneratedCall {
+                target,
+                hooks: None,
+            });
+        }
         if self.runtime {
             return None;
         }
-        self.shapes.specialization.instances.runtime_target(
+        plans.runtime_target(
             self.frame.owner,
             self.runtime_arm,
             self.runtime_site,
@@ -86,6 +93,13 @@ impl<'s> FunctionBuilder<'s, '_> {
                 let primitive = self.primitive_operand(ctx, value, "number")?;
                 return Ok(self.intrinsic(ctx, op, vec![primitive]));
             }
+            (Intrinsic::JsonHasProperty, _)
+                if let Some(target) = self.runtime_target(Runtime::HasProperty) =>
+            {
+                return self
+                    .invoke_runtime(ctx, target, values.into())?
+                    .ok_or_else(|| internal!("missing HasProperty value"));
+            }
             // ToPropertyKey of an object key calls its methods.
             (Intrinsic::JsonDescriptor, &[target, key]) => {
                 let key = self.property_key(ctx, key)?;
@@ -116,12 +130,13 @@ impl<'s> FunctionBuilder<'s, '_> {
         if op == Intrinsic::NewCollectionEntry {
             let collection = self.defined_operand(ctx, &args[0])?;
             if let Some(layout) = self.shapes.collection_box(ctx, collection.get_type(ctx)) {
-                let key = self.expression_with(ctx, &args[1], Some(layout.fields[0]))?;
-                let key = self.fit(ctx, key, layout.fields[0])?;
+                let [key_ty, value_ty] = layout.fields.key_value();
+                let key = self.expression_with(ctx, &args[1], Some(key_ty))?;
+                let key = self.fit(ctx, key, key_ty)?;
                 let mut fields = vec![key];
-                if layout.view.source() == crate::source::CollectionKind::Map {
-                    let value = self.expression_with(ctx, &args[2], Some(layout.fields[1]))?;
-                    fields.push(self.fit(ctx, value, layout.fields[1])?);
+                if matches!(layout.fields, perry_mir::iteration::Yield::Pair(..)) {
+                    let value = self.expression_with(ctx, &args[2], Some(value_ty))?;
+                    fields.push(self.fit(ctx, value, value_ty)?);
                 } else {
                     self.expression(ctx, &args[2])?;
                 }
@@ -216,7 +231,8 @@ impl<'s> FunctionBuilder<'s, '_> {
         if let Some(src) = self.integer64_source(ctx, value) {
             value = src;
         } else if let Expr::LocalGet(id) = expr
-            && let Some(int_ty) = self.locals.get(*id).and_then(|local| local.writes.integer)
+            && let Some(super::bindings::Binding::Local(binding)) = self.shapes.bindings.get(*id)
+            && let Some(int_ty) = binding.writes.integer
             && int_ty.deref(ctx).width() == 64
         {
             let int_handle: TypeHandle = int_ty.into();
@@ -268,7 +284,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                 .filter(|r| r.deref(ctx).kind() == RecordKind::Object)
         };
         if let Some(ty) = expected
-            && self.shapes.collection(ctx, ty).is_some()
+            && collections::iterable_record(ctx, ty).is_some()
         {
             bail_diag!(
                 codes::TYPE_MISMATCH,
@@ -358,7 +374,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             ctx,
             Input::Array(keys, Holes::Dense),
             |b, ctx, key, _, next, _| {
-                let key = key.into_value(b, ctx)?;
+                let key = b.yield_value(ctx, key)?;
                 for &name in excluded {
                     let equal = b.intrinsic(ctx, Intrinsic::JsonStrictEqual, vec![name, key]);
                     let copy = b.new_block(ctx, "copy_property");

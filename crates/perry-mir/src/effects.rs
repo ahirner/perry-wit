@@ -372,10 +372,13 @@ pub(crate) fn prepare(ctx: &Context, functions: &[FuncOp]) -> Result<Vec<LocalEf
                                 .defining_op()
                                 .is_none_or(|def| !Operation::is_op::<StringConstOp>(def, ctx))
                     });
-            if !call && !wait && crate::intrinsics::may_throw(ctx, op) {
-                let escapes = !Operation::get_op::<crate::UnwrapOp>(op, ctx)
-                    .is_some_and(|unwrap| unwrap.proven_present(ctx));
-                effects.failure = local[index].fail(effects.failure, op, escapes);
+            if !call && !wait {
+                let throws = crate::intrinsics::may_throw(ctx, op);
+                // The raw ABI keeps the unwrap status even when a presence
+                // proof removes the check and the need for a WIT error channel.
+                if throws || Operation::is_op::<crate::UnwrapOp>(op, ctx) {
+                    effects.failure = local[index].fail(effects.failure, op, throws);
+                }
             }
             effects.unhandled_await |= wait && !local[index].handled.contains(&op);
             let allocates = allocation != Allocation::None || async_call;

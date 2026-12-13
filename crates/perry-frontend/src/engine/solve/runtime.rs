@@ -23,6 +23,8 @@ macro_rules! runtime_functions {
 
 runtime_functions! {
     GlobalBinding = "globalBinding",
+    AssignGlobal = "assignGlobal",
+    UpdateGlobal = "updateGlobal",
     /// `toPrimitive(value, hint)`, ToPrimitive with hint `"default"`, `"number"` or `"string"`.
     ToPrimitive = "toPrimitive",
     AssimilateThenable = "assimilateThenable",
@@ -39,7 +41,7 @@ runtime_functions! {
     Assign = "assign",
     /// `argumentList(target, list)`, the callable check and CreateListFromArrayLike of
     /// `Function.prototype.apply`.
-    ArgumentList = "argumentList",
+    ArgumentObject = "argumentObject",
     /// `openIterator(source, arrayLike)`, open a dynamic iterable or array-like.
     OpenIterator = "openIterator",
     /// `stepIterator(state, position)`, advance a dynamic iterator opened by `openIterator`.
@@ -59,6 +61,11 @@ runtime_functions! {
     /// `heritage(parent, constructor)`, the prototype that a class whose `extends` clause gives
     /// `parent` inherits, after ClassDefinitionEvaluation's checks.
     Heritage = "heritage",
+    HasProperty = "hasProperty",
+    OrdinaryGet = "ordinaryGet",
+    OrdinaryInstanceOf = "ordinaryInstanceOf",
+    AssignProperty = "assignProperty",
+    SetSuper = "setSuper",
 }
 
 impl Runtime {
@@ -113,7 +120,7 @@ impl<'h> Solver<'h, '_> {
         self.record_runtime_call(caller, function, &[], None)
     }
 
-    fn record_runtime_call(
+    pub(super) fn record_runtime_call(
         &mut self,
         caller: InstanceId,
         function: Runtime,
@@ -145,10 +152,10 @@ impl<'h> Solver<'h, '_> {
         Ok(())
     }
 
-    pub(super) fn request_init_runtime(&mut self, function: Runtime) -> Result<()> {
-        if !self.init_calls.contains_key(&function) {
+    pub(super) fn require_shared(&mut self, function: Runtime) -> Result<()> {
+        if !self.shared_calls.contains_key(&function) {
             let target = self.runtime_instance(function, None, [], None)?;
-            self.init_calls.insert(function, target);
+            self.shared_calls.insert(function, target);
         }
         Ok(())
     }
@@ -207,7 +214,7 @@ impl<'h> Solver<'h, '_> {
             .take(count)
             .map(|&(expr, ty)| Value {
                 ty,
-                refs: self.operand(expr).refs,
+                origin: self.operand(expr).origin,
             })
             .collect::<Vec<_>>();
         self.record_runtime_call(caller, function, &args, Some(hooks))
@@ -248,7 +255,17 @@ impl<'h> Solver<'h, '_> {
         if self.runs_natively(caller) {
             return Ok(element);
         }
-        let overridden = self.iterator_overridden(caller, source);
+        let mut overridden = self.iterator_overridden(caller, source);
+        if let TyKind::Union(arms) = self.types.kind(source) {
+            for id in self.types.items(arms) {
+                if let Some(view) = self.types.kind(self.types[id]).iterator_view(self.ctx) {
+                    let &[home] = Home::iterator(view);
+                    self.read_home(caller, home);
+                    self.read_home(caller, Home::IteratorPrototype);
+                    overridden = true;
+                }
+            }
+        }
         let generator = matches!(
             builtins::generator(self.ctx, self.decls, self.types, source),
             Some((builtins::GeneratorKind::Sync, _))
@@ -268,7 +285,7 @@ impl<'h> Solver<'h, '_> {
                 self.demand_runtime(caller, function)?;
             }
         }
-        Ok(if overridden {
+        if overridden {
             self.record_conversion(
                 caller,
                 operand,
@@ -277,10 +294,41 @@ impl<'h> Solver<'h, '_> {
                     to: Ty::DYNAMIC,
                 },
             );
-            Some(Ty::DYNAMIC)
-        } else {
-            element
-        })
+        }
+        if !overridden && source != Ty::DYNAMIC {
+            return Ok(element);
+        }
+        // Boxing the iterator protocol preserves the declared element contract.
+        Ok(Some(
+            self.declared_element(caller, operand)
+                .unwrap_or(Ty::DYNAMIC),
+        ))
+    }
+
+    fn declared_element(&mut self, caller: InstanceId, source: &Expr) -> Option<Ty> {
+        let input = match source {
+            Expr::Call { callee, .. } => callee.as_ref(),
+            _ => source,
+        };
+        let Expr::LocalGet(id) = input else {
+            return None;
+        };
+        let local = self.index.locals.row(*id)?;
+        if !local.flags.contains(LocalFlags::PARAM_ANNOTATED) {
+            return None;
+        }
+        let declared =
+            self.index
+                .substitute(self.types, local.declared, &self.type_bindings[caller]);
+        let iterable = match source {
+            Expr::Call { .. } => match self.types.kind(declared) {
+                TyKind::Signature { result, .. } => result,
+                _ => return None,
+            },
+            _ => declared,
+        };
+        builtins::iterated_element(self.ctx, self.decls, self.types, iterable)
+            .filter(|&element| !self.types.may_reference(element))
     }
 
     fn reflective_sources(&mut self, caller: InstanceId, date: bool) -> bool {
@@ -292,34 +340,8 @@ impl<'h> Solver<'h, '_> {
         self.subscriptions.read_source(caller, source, &self.facts)
     }
 
-    /// Mark that an array element may have been deleted or written sparsely.
-    pub(super) fn mark_sparse_writes(&mut self) {
-        if !self.sparse_writes {
-            self.sparse_writes = true;
-            self.facts.mark(Fact::SparseWrites);
-        }
-    }
-
     pub(super) fn may_be_object(&self, ty: Ty) -> bool {
-        self.types.alternatives(&ty).iter().any(|&a| {
-            !matches!(
-                self.types.kind(a),
-                TyKind::Number
-                    | TyKind::NumberLiteral(_)
-                    | TyKind::Int32
-                    | TyKind::Integer(_)
-                    | TyKind::String
-                    | TyKind::Literal(_)
-                    | TyKind::Boolean
-                    | TyKind::BooleanLiteral(_)
-                    | TyKind::BigInt
-                    | TyKind::Symbol
-                    | TyKind::Null
-                    | TyKind::Void
-                    | TyKind::Never
-                    | TyKind::Bottom
-            )
-        })
+        ty != Ty::BOTTOM && self.types.may_reference(ty)
     }
 
     /// Guest accessors observe the dynamic view. A union also uses that view to preserve
@@ -402,32 +424,47 @@ impl<'h> Solver<'h, '_> {
         self.reflective_call(reader, Runtime::ToPrimitive, None)
     }
 
-    /// ToPrimitive of `operands`, the operand types of the operator `expr`, with `hint`
-    /// ("default" or "number"): their types after it. The site records the conversion of each
-    /// built-in object for lowering, and another operand converts as
-    /// [Self::convert_to_primitive] records.
     pub(super) fn convert_operands<const N: usize>(
         &mut self,
         reader: InstanceId,
-        expr: &Expr,
         mut operands: [Ty; N],
         hint: &str,
-    ) -> Result<[Ty; N]> {
+    ) -> Result<([Ty; N], [Option<InstanceId>; 2])> {
         let mut conversions = [None; 2];
         for (operand, conversion) in operands.iter_mut().zip(&mut conversions) {
-            if let Some(target) = self.primitive_member(reader, *operand, hint)? {
+            if let Some(domain) = self.types.integer_domain(self.ctx, self.decls, *operand) {
+                *operand = Ty::integer_value(domain);
+            } else if let Some(target) = self.primitive_member(reader, *operand, hint)? {
                 *operand = self.read_loc(self.instances[target].return_loc, reader);
                 *conversion = Some(target);
             } else {
                 self.convert_to_primitive(reader, *operand)?;
             }
         }
-        if conversions.iter().any(Option::is_some) {
-            self.record_site(reader, expr, SiteResolution::Primitive(conversions));
+        Ok((operands, conversions))
+    }
+
+    pub(super) fn record_operator(
+        &mut self,
+        reader: InstanceId,
+        expr: &Expr,
+        conversions: [Option<InstanceId>; 2],
+        result: Ty,
+    ) {
+        if conversions.iter().any(Option::is_some)
+            || matches!(expr, Expr::Binary { .. }) && !matches!(result, Ty::NUMBER | Ty::BOTTOM)
+        {
+            self.record_site(
+                reader,
+                expr,
+                SiteResolution::Primitive {
+                    conversions,
+                    result,
+                },
+            );
         } else {
             self.clear_site(reader, expr);
         }
-        Ok(operands)
     }
 
     /// The instance that converts a built-in object of type `ty` with ToPrimitive and `hint`:

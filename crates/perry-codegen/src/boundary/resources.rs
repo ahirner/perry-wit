@@ -121,13 +121,11 @@ pub(crate) fn emit_drain(ctx: &mut Context, state: &mut ModuleState) {
     let shift = b.i64_const(ctx, 32);
     let kind = b.num(ctx, NumOpcode::I64ShrU, vec![drop, shift]);
     let kind = b.num(ctx, NumOpcode::I32WrapI64, vec![kind]);
-    let mut resources: Vec<_> = b.state.resources.values().copied().collect();
-    resources.sort_by_key(|r| r.key);
-    for resource in resources {
-        let key = b.i32_const(ctx, resource.key as i32 + 1);
+    for &resource in b.state.resources.keys() {
+        let key = b.i32_const(ctx, resource as i32 + 1);
         let matches = b.num(ctx, NumOpcode::I32Eq, vec![kind, key]);
         let other = b.enter_if(ctx, matches);
-        b.resource_drop(ctx, resource.key, handle);
+        b.resource_drop(ctx, resource, handle);
         b.br(ctx, next, vec![]);
         b.block = other;
     }
@@ -344,43 +342,72 @@ impl FunctionLowering<'_, '_> {
         Ok(handle)
     }
 
-    pub(super) fn resource_helper(
+    pub(crate) fn resource_helper(
         &mut self,
         ctx: &mut Context,
         op: Ptr<Operation>,
-        key: u32,
-        operation: ResourceOperation,
+        operation: perry_mir::ResourceAction,
     ) -> Result<()> {
+        use perry_mir::ResourceAction;
         let value = self.operand(ctx, op, 0)?;
-        match operation {
-            ResourceOperation::New => {
-                let handle = self.num(ctx, NumOpcode::I32TruncSatF64U, vec![value]);
-                let handle = self.resource_value(ctx, key, "new", handle);
+        let result = match operation {
+            ResourceAction::New(key) | ResourceAction::Retain(key) => {
+                let rep = if matches!(operation, ResourceAction::Retain(_)) {
+                    let owner = self.resource_owner(ctx, key);
+                    self.runtime(ctx, Runtime::ResourceRetain, vec![owner, value])
+                } else {
+                    self.num(ctx, NumOpcode::I32TruncSatF64U, vec![value])
+                };
+                let handle = self.resource_value(ctx, key, "new", rep);
                 let ty = op.deref(ctx).get_result(0).get_type(ctx);
-                let value = self.lift_resource(ctx, key, true, ty, handle)?;
-                self.define(ctx, op, value);
+                self.lift_resource(ctx, key, true, ty, handle)?
             }
-            ResourceOperation::Drop => {
+            ResourceAction::Drop => {
                 self.runtime_void(ctx, Runtime::ResourceDrop, vec![value]);
                 self.resource_status(ctx);
                 self.drain_resources(ctx);
+                return Ok(());
             }
-            ResourceOperation::Representation => {
-                let handle = self.runtime(ctx, Runtime::ResourceHandle, vec![value]);
+            ResourceAction::Representation(key) => {
+                let rep = self.resource_representation(ctx, key, value);
+                self.num(ctx, NumOpcode::F64ConvertI32U, vec![rep])
+            }
+            ResourceAction::Lookup(key) | ResourceAction::Release(key) => {
+                let release = matches!(operation, ResourceAction::Release(_));
+                let rep = if release {
+                    self.num(ctx, NumOpcode::I32TruncSatF64U, vec![value])
+                } else {
+                    self.resource_representation(ctx, key, value)
+                };
+                let owner = self.resource_owner(ctx, key);
+                let release = self.i32_const(ctx, i32::from(release));
+                let instance =
+                    self.runtime(ctx, Runtime::ResourceInstance, vec![owner, rep, release]);
                 self.resource_status(ctx);
-                let rep = self.runtime(ctx, Runtime::ResourceIsRep, vec![value]);
-                let lookup = self.new_block(ctx, vec![]);
-                let i32 = i32_type(ctx);
-                let done = self.new_block(ctx, vec![i32]);
-                self.cond_br(ctx, rep, (done, vec![handle]), (lookup, vec![]));
-                self.block = lookup;
-                let representation = self.resource_value(ctx, key, "rep", handle);
-                let value = self.join_value(ctx, done, representation);
-                let value = self.num(ctx, NumOpcode::F64ConvertI32U, vec![value]);
-                self.define(ctx, op, value);
+                instance
             }
-        }
+        };
+        self.define(ctx, op, result);
         Ok(())
+    }
+
+    /// One stable, non-null pin owner per canonical kind, distinct from every heap task.
+    fn resource_owner(&mut self, ctx: &mut Context, key: u32) -> Value {
+        let marker = self.state.data.words([key]);
+        self.i32_const(ctx, marker as i32)
+    }
+
+    fn resource_representation(&mut self, ctx: &mut Context, key: u32, value: Value) -> Value {
+        let handle = self.runtime(ctx, Runtime::ResourceHandle, vec![value]);
+        self.resource_status(ctx);
+        let rep = self.runtime(ctx, Runtime::ResourceIsRep, vec![value]);
+        let lookup = self.new_block(ctx, vec![]);
+        let i32 = i32_type(ctx);
+        let done = self.new_block(ctx, vec![i32]);
+        self.cond_br(ctx, rep, (done, vec![handle]), (lookup, vec![]));
+        self.block = lookup;
+        let representation = self.resource_value(ctx, key, "rep", handle);
+        self.join_value(ctx, done, representation)
     }
     pub(super) fn discard_resource(&mut self, ctx: &mut Context, key: u32, raw: Value) {
         self.resource_drop(ctx, key, raw);

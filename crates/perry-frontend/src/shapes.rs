@@ -16,7 +16,7 @@ pub(crate) type TypeName = pliron::uniqued_any::Uniqued<String>;
 pub(crate) struct Symbol<'h> {
     interface: Option<&'h perry_hir::ir::Interface>,
     alias: Option<&'h perry_hir::ir::TypeAlias>,
-    pub(crate) reflective: bool,
+    pub(crate) reflective: Option<&'h crate::source::InstanceClass<'h>>,
     class: Option<ClassShape<'h>>,
     pub(crate) import: Option<Imported<'h>>,
     pub(crate) foreign: Option<&'h crate::wit::Foreign<'h>>,
@@ -25,10 +25,7 @@ pub(crate) struct Symbol<'h> {
 
 impl<'h> Symbol<'h> {
     pub(crate) fn class_id(&self) -> Option<crate::source::ClassId> {
-        crate::source::ClassId::of(match self.class? {
-            ClassShape::Source(c) => c,
-            ClassShape::Instance(c) => c.declaration,
-        })
+        self.class?.class_id()
     }
     pub(crate) fn instance(&self) -> Option<&'h crate::source::InstanceClass<'h>> {
         match self.class? {
@@ -108,10 +105,12 @@ impl<'h> Declarations<'h> {
     ) -> Self {
         for class in classes.filter(|c| !crate::hir_compat::is_object_literal(c.name())) {
             if let ClassShape::Instance(c) = class
-                && c.reflective
+                && c.mode.reflective()
             {
-                self.entry(ctx, &c.declaration.name).reflective = true;
-                self.entry(ctx, class.name()).reflective = true;
+                self.entry(ctx, &c.declaration.name)
+                    .reflective
+                    .get_or_insert(c);
+                self.entry(ctx, class.name()).reflective.get_or_insert(c);
             }
             self.entry(ctx, class.name()).class = Some(class);
         }

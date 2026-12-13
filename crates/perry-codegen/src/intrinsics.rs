@@ -9,7 +9,7 @@ use perry_mir::{ErrorKind, Intrinsic, IntrinsicOp, NumericType, absence};
 use perry_wit_diagnostics::Result;
 use perry_wit_diagnostics::{codes, ensure_diag, internal};
 use pliron::{
-    builtin::types::{FP64Type, IntegerType, Signedness},
+    builtin::types::FP64Type,
     context::{Context, Ptr},
     operation::Operation,
     r#type::{TypeHandle, Typed},
@@ -27,7 +27,8 @@ impl FunctionLowering<'_, '_> {
         let len = self.load(ctx, MemKind::I32, array, perry_abi::layout::array::LEN);
         let data = self.load(ctx, MemKind::I32, array, perry_abi::layout::array::DATA);
         let buffer = self.alloc(ctx, len);
-        let byte_type = IntegerType::get(ctx, 8, Signedness::Unsigned).into();
+        let byte_type =
+            perry_mir::integer_type(ctx, perry_abi::layout::numeric::Integer::U8).into();
         self.counted_loop(ctx, len, |b, ctx, index| {
             let slot = b.slot_address(ctx, data, index, element);
             let value = b.load_slot_value(ctx, slot, 0, element)?;
@@ -95,7 +96,8 @@ impl FunctionLowering<'_, '_> {
         // Integer and tagged arguments keep their exact value; floats take the generic paths.
         let exact_number = |ctx: &Context| {
             let arg_ty = op.deref(ctx).get_operand(0).get_type(ctx);
-            arg_ty.deref(ctx).is::<NumericType>() || crate::numeric::integer(ctx, arg_ty).is_some()
+            arg_ty.deref(ctx).is::<NumericType>()
+                || perry_mir::integer_domain(ctx, arg_ty).is_some()
         };
         if intrinsic == Intrinsic::NumberInspect
             || (intrinsic == Intrinsic::NumberToString && exact_number(ctx))
@@ -220,15 +222,9 @@ impl FunctionLowering<'_, '_> {
                 let address = self.num(ctx, NumOpcode::I32Add, vec![data, args[1]]);
                 let byte = self.load(ctx, MemKind::I32U8, address, 0);
                 let ty = op.deref(ctx).get_result(0).get_type(ctx);
-                if let Some((bits, _)) = crate::numeric::integer(ctx, ty) {
-                    if bits == 64 {
-                        Some(self.num(ctx, NumOpcode::I64ExtendI32U, vec![byte]))
-                    } else {
-                        Some(self.normalize_integer(ctx, byte, ty))
-                    }
-                } else {
-                    Some(self.num(ctx, NumOpcode::F64ConvertI32U, vec![byte]))
-                }
+                let source =
+                    perry_mir::integer_type(ctx, perry_abi::layout::numeric::Integer::U8).into();
+                Some(self.numeric_cast(ctx, byte, source, ty)?)
             }
             Intrinsic::NumberIsNaN => {
                 let x = args[0];

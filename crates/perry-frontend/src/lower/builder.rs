@@ -7,17 +7,11 @@ use pliron::builtin::attributes::FPDoubleAttr;
 pub(super) const EXIT_STATUS: u64 = 5;
 
 #[derive(Clone, Copy)]
-pub(super) enum CellRead {
-    Value,
-    AssertPresent,
-}
-
-#[derive(Clone, Copy)]
 pub(super) struct LocalBinding<S = Value> {
     pub(super) slot: S,
     pub(super) writes: BindingType,
     pub(super) is_never: bool,
-    pub(super) cell: Option<CellRead>,
+    pub(super) cell: bool,
 }
 
 impl<S> LocalBinding<S> {
@@ -26,7 +20,7 @@ impl<S> LocalBinding<S> {
             slot,
             writes,
             is_never,
-            cell: None,
+            cell: false,
         }
     }
     fn at(self, slot: Value) -> LocalBinding {
@@ -37,14 +31,10 @@ impl<S> LocalBinding<S> {
             cell: self.cell,
         }
     }
-    pub(super) fn captured(self, payload: TypeHandle, deferred: bool) -> Self {
+    pub(super) fn captured(self, payload: TypeHandle) -> Self {
         Self {
             writes: BindingType::plain(payload),
-            cell: Some(if deferred {
-                CellRead::AssertPresent
-            } else {
-                CellRead::Value
-            }),
+            cell: true,
             ..self
         }
     }
@@ -58,12 +48,8 @@ pub(super) struct FunctionBuilder<'s, 'm> {
     pub(super) block: Ptr<BasicBlock>,
     pub(super) frame: frame::Frame<'s>,
     pub(super) handler: Option<Handler>,
-    pub(super) locals: bindings::Bindings<'s, LocalBinding>,
-    /// The scope that unbinds every local this function binds, in [Self::finish].
     unbound: bindings::Scope,
-    pub(super) variant_guards: crate::narrowing::Guards<'s>,
     pub(super) never_values: HashSet<Value>,
-    pub(super) global_slots: HashSet<Value>,
     pub(super) inline_functions: Vec<FuncId>,
     pub(super) signatures: &'s Functions<'s>,
     pub(super) shapes: &'m mut Shapes<'s>,
@@ -79,6 +65,12 @@ pub(super) struct FunctionBuilder<'s, 'm> {
     /// Explicit runtime-helper demand override while lowering a boxed dispatcher arm.
     pub(super) runtime_arm: Option<crate::engine::types::InstanceId>,
     pub(super) runtime_site: Option<crate::engine::types::ExprIdx>,
+}
+
+impl Drop for FunctionBuilder<'_, '_> {
+    fn drop(&mut self) {
+        self.shapes.bindings.restore(self.unbound);
+    }
 }
 
 impl<'s, 'm> FunctionBuilder<'s, 'm> {
@@ -102,127 +94,132 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
             signatures,
             shapes,
         );
-        (builder.runtime, builder.dispatched) = match signature.body {
+        builder.lower(ctx, signature)?;
+        remove_unreachable(ctx, builder.region);
+        Ok(func)
+    }
+
+    fn lower(&mut self, ctx: &mut Context, signature: &Signature<'s>) -> Result<()> {
+        (self.runtime, self.dispatched) = match signature.body {
             super::program::Body::Source(function) | super::program::Body::Inline(function) => {
                 (function.in_runtime, function.dispatched)
             }
             _ => (false, false),
         };
-        let globals: Vec<_> = builder
-            .shapes
-            .global_bindings()
-            .filter_map(|(id, binding)| Some((id, binding?)))
-            .collect();
-        for (id, layout) in globals {
-            let slot = builder.global_slot(ctx, id, layout.slot)?;
-            builder.locals.insert(id, layout.at(slot))?;
-        }
         let statements = match signature.body {
             Body::Initializer(statements) => statements,
             Body::Command => &[][..],
             Body::Source(function) | Body::Inline(function) => {
-                builder.frame.owner = BodyOwner::Function(function.id);
-                builder.shapes.specialization.templates[function.template].body
+                self.frame.owner = BodyOwner::Function(function.id);
+                self.shapes.specialization.templates[function.template].body
             }
             Body::Constructor(class, function) => {
-                let inputs = builder.entry.deref(ctx).arguments().collect::<Vec<_>>();
-                builder.frame.owner = BodyOwner::Function(function.id);
+                let inputs = self.entry.deref(ctx).arguments().collect::<Vec<_>>();
+                self.frame.owner = BodyOwner::Function(function.id);
                 let arguments = signature.params.iter().zip(&inputs);
                 for (param, &value) in arguments.clone().filter(|(p, _)| p.binds_before_defaults())
                 {
-                    builder.bind_argument(ctx, param, value)?;
+                    self.bind_argument(ctx, param, value)?;
                 }
-                let instance = builder.construct(
+                let instance = self.construct(
                     ctx,
                     class,
                     class.direct_constructor.then_some(inputs.as_slice()),
                 )?;
+                let mut result = instance;
                 if !class.direct_constructor {
-                    if !class.runtime_parent() || class.declaration.constructor.is_none() {
-                        builder.initialize_class_fields(ctx, instance, class)?;
+                    let explicit = class.declaration.constructor.is_some();
+                    let derived = class.runtime_parent() && explicit;
+                    if derived {
+                        let unbound = self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]);
+                        self.frame.this = This::Derived {
+                            allocation: instance,
+                            slot: self.initialized_local(ctx, unbound).slot,
+                        };
+                    } else {
+                        self.initialize_class_fields(ctx, instance, class)?;
                     }
                     for (param, &value) in arguments.filter(|(p, _)| !p.binds_before_defaults()) {
-                        builder.bind_argument(ctx, param, value)?;
+                        self.bind_argument(ctx, param, value)?;
                     }
-                    builder.inline_body(
+                    use super::inline::InlineResult;
+                    let returned = if explicit && class.mode.reflective() {
+                        InlineResult::Declared(JsonType::get(ctx).into())
+                    } else {
+                        InlineResult::Void
+                    };
+                    if let Some(value) = self.inline_body(
                         ctx,
-                        builder.shapes.specialization.templates[function.template].body,
-                        super::inline::InlineResult::Void,
-                    )?;
+                        self.shapes.specialization.templates[function.template].body,
+                        returned,
+                    )? {
+                        // Ordinary constructors use the receiver fallback in dispatch_packed.
+                        result = if derived {
+                            let implicit = self.is_undefined(ctx, value)?;
+                            self.choose(
+                                ctx,
+                                value.get_type(ctx),
+                                implicit,
+                                |b, ctx| b.class_this(ctx),
+                                |b, ctx| {
+                                    b.intrinsic_void(ctx, Intrinsic::JsonCheckObject, vec![value]);
+                                    Ok(value)
+                                },
+                            )?
+                        } else {
+                            value
+                        };
+                    }
                 }
-                let instance = if class.reflective {
-                    builder.class_this(ctx)?
-                } else {
-                    instance
-                };
-                builder.emit(ReturnOp::new(ctx, vec![instance]), ctx);
-                remove_unreachable(ctx, builder.region);
-                return Ok(func);
+                self.emit(ReturnOp::new(ctx, vec![result]), ctx);
+                return Ok(());
             }
             Body::Native(body) => {
                 use crate::engine::NativeBody;
-                let args = builder.entry.deref(ctx).arguments().collect::<Vec<_>>();
+                let args = self.entry.deref(ctx).arguments().collect::<Vec<_>>();
                 match body {
-                    NativeBody::Property(access) => builder.property_body(ctx, *access, &args)?,
-                    NativeBody::Export(target) => builder.export_adapter(ctx, *target, args)?,
-                    NativeBody::BoxedDispatcher => builder.boxed_dispatch(ctx, &args)?,
+                    NativeBody::Export(target) => self.export_adapter(ctx, *target, args)?,
+                    NativeBody::BoxedDispatcher => self.boxed_dispatch(ctx, &args)?,
                     NativeBody::Dispatcher(dispatch) => {
-                        builder.dispatch_body(ctx, *dispatch, &args)?
+                        self.dispatch_body(ctx, *dispatch, signature.parameters(), &args)?
                     }
-                    NativeBody::Reaction(reaction) => {
-                        builder.reaction_body(ctx, *reaction, &args)?
-                    }
+                    NativeBody::Reaction(reaction) => self.reaction_body(ctx, *reaction, &args)?,
                     NativeBody::Timer(schedule, cb_call) => {
-                        builder.timer_body(ctx, *schedule, *cb_call, &args)?
+                        self.timer_body(ctx, *schedule, *cb_call, &args)?
                     }
                     NativeBody::Settle {
                         kind,
                         reject_payload,
-                    } => builder.settle_body(ctx, *kind, *reject_payload, &args)?,
+                    } => self.settle_body(ctx, *kind, *reject_payload, &args)?,
                 }
-                remove_unreachable(ctx, builder.region);
-                return Ok(func);
+                return Ok(());
             }
         };
         for (index, param) in signature.binding_order() {
-            let value = builder.entry.deref(ctx).get_argument(index);
-            builder.bind_argument(ctx, param, value)?;
+            let value = self.entry.deref(ctx).get_argument(index);
+            self.bind_argument(ctx, param, value)?;
         }
         if signature.await_initialization {
-            let promise = builder.intrinsic(ctx, Intrinsic::ModuleInitialize, vec![]);
+            let promise = self.intrinsic(ctx, Intrinsic::ModuleInitialize, vec![]);
             let await_ = AwaitOp::new(ctx, promise).to_diag(ctx)?;
-            builder.emit_value(await_, ctx);
+            self.emit_value(await_, ctx);
         }
         if matches!(signature.body, Body::Initializer(_)) {
-            builder.initialize_function_meta(ctx);
-            builder.initialize_builtins(ctx)?;
-            builder.initialize_resources(ctx)?;
-            for &(id, storage) in &builder.shapes.specialization.bodies.static_fields {
+            self.initialize_function_meta(ctx);
+            self.initialize_builtins(ctx)?;
+            for id in self.shapes.specialization.instances.static_fields() {
+                let storage = self.local_storage(id);
                 if !matches!(storage, Some(crate::engine::Storage::ErasedFunction(_))) {
-                    builder.binding(ctx, id, None, storage)?;
+                    self.binding(ctx, id, None, storage)?;
                 }
             }
         }
-        builder.statements(ctx, statements)?;
-        if !builder.terminated(ctx) {
-            let values = builder.implicit_results(ctx);
-            builder.emit(ReturnOp::new(ctx, values), ctx);
+        self.statements(ctx, statements)?;
+        if !self.terminated(ctx) {
+            let values = self.implicit_results(ctx);
+            self.emit(ReturnOp::new(ctx, values), ctx);
         }
-        remove_unreachable(ctx, builder.region);
-        builder.finish();
-        Ok(func)
-    }
-
-    /// Leave the binding table unbound for the next function.
-    pub(super) fn finish(self) {
-        let Self {
-            mut locals,
-            unbound,
-            shapes,
-            ..
-        } = self;
-        locals.restore(unbound);
-        shapes.bindings = Some(locals);
+        Ok(())
     }
 
     pub(super) fn new(
@@ -234,23 +231,17 @@ impl<'s, 'm> FunctionBuilder<'s, 'm> {
         shapes: &'m mut Shapes<'s>,
     ) -> Self {
         let entry = func.get_entry_block(ctx);
-        let specialization = shapes.specialization;
         let region = func.get_operation().deref(ctx).get_region(0);
-        let mut locals = (shapes.bindings.take())
-            .unwrap_or_else(|| bindings::Bindings::new(&specialization.instances.locals));
-        let unbound = locals.scope();
+        let unbound = shapes.bindings.scope();
         Self {
             region,
             entry,
             ins: IRInserter::new_at_block_end(entry),
             block: entry,
-            frame: frame::Frame::new(BodyOwner::Initializer, None),
+            frame: frame::Frame::new(BodyOwner::Initializer, This::Unbound),
             handler: None,
-            locals,
             unbound,
-            variant_guards: Default::default(),
             never_values: HashSet::new(),
-            global_slots: HashSet::new(),
             inline_functions: Vec::new(),
             signatures,
             shapes,
@@ -421,7 +412,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn load(&mut self, ctx: &mut Context, slot: Value) -> Result<Value> {
-        if self.global_slots.contains(&slot) {
+        if perry_mir::GlobalOp::of(ctx, slot).is_some() {
             let op = perry_mir::GlobalLoadOp::new(ctx, slot).to_diag(ctx)?;
             return Ok(self.emit_value(op, ctx));
         }
@@ -429,16 +420,23 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.emit_value(op, ctx))
     }
 
-    pub(super) fn local_binding(&self, id: LocalId) -> Result<LocalBinding> {
-        self.locals.get(id).ok_or_else(|| {
-            unsupported!(
+    pub(super) fn local_binding(&mut self, ctx: &mut Context, id: LocalId) -> Result<LocalBinding> {
+        match self.shapes.bindings.get(id) {
+            Some(bindings::Binding::Local(local)) => Ok(local),
+            Some(bindings::Binding::Module(layout)) => {
+                let slot = self.global_slot(ctx, id, layout.slot)?;
+                let local = layout.at(slot);
+                self.shapes.bindings.insert(id, local)?;
+                Ok(local)
+            }
+            None => Err(unsupported!(
                 "unsupported reference to local {id} (globals and captures are not supported yet)"
-            )
-        })
+            )),
+        }
     }
 
-    pub(super) fn local(&self, id: LocalId) -> Result<Value> {
-        Ok(self.local_binding(id)?.slot)
+    pub(super) fn local(&mut self, ctx: &mut Context, id: LocalId) -> Result<Value> {
+        Ok(self.local_binding(ctx, id)?.slot)
     }
 
     pub(super) fn integer64_source(&self, ctx: &Context, value: Value) -> Option<Value> {
@@ -462,7 +460,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
     ) -> Result<Value> {
         let result = self.fit_binding(ctx, value, local.writes)?;
-        if local.cell.is_some() {
+        if local.cell {
             let record = self.load(ctx, local.slot)?;
             self.emit(FieldSetOp::new(ctx, record, "v".into(), result), ctx);
             return Ok(result);
@@ -473,15 +471,10 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(super) fn load_local(&mut self, ctx: &mut Context, id: LocalId) -> Result<Value> {
-        let binding = self.local_binding(id)?;
+        let binding = self.local_binding(ctx, id)?;
         let loaded = self.load(ctx, binding.slot)?;
-        let loaded = if let Some(read) = binding.cell {
-            let value = self.record_field(ctx, loaded, "v")?;
-            if matches!(read, CellRead::AssertPresent) && self.is_optional(ctx, value) {
-                self.emit_value(OptionalCastOp::assert_present(ctx, value), ctx)
-            } else {
-                value
-            }
+        let loaded = if binding.cell {
+            self.record_field(ctx, loaded, "v")?
         } else {
             loaded
         };
@@ -520,20 +513,21 @@ impl<'s> FunctionBuilder<'s, '_> {
         id: LocalId,
         layout: LocalBinding<TypeHandle>,
     ) -> Result<Value> {
-        let slot = if let Some(global) = self.shapes.global_mut(id) {
-            *global = Some(layout);
+        let slot = if self.shapes.bindings.is_global(id) {
+            self.shapes.bindings.declare_global(id, layout)?;
             self.global_slot(ctx, id, layout.slot)?
         } else {
             self.entry_slot(ctx, layout.slot)
         };
-        self.variant_guards.assign(id);
-        self.locals.insert(id, layout.at(slot))?;
+        self.shapes.bindings.insert(id, layout.at(slot))?;
         Ok(slot)
     }
 
     /// The slot of module binding `id`, shared by every function that reads or writes it.
     fn global_slot(&mut self, ctx: &mut Context, id: LocalId, ty: TypeHandle) -> Result<Value> {
-        self.named_global_slot(ctx, format!("global_{id}"), ty)
+        let op = perry_mir::GlobalOp::new(ctx, identifier(&format!("global_{id}"))?, ty);
+        op.get_operation().insert_at_front(self.entry_block(), ctx);
+        Ok(op.get_result(ctx))
     }
 
     pub(super) fn named_global_slot(
@@ -543,9 +537,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         ty: TypeHandle,
     ) -> Result<Value> {
         let name = identifier(&name)?;
-        let slot = self.emit_value(perry_mir::GlobalOp::new(ctx, name, ty), ctx);
-        self.global_slots.insert(slot);
-        Ok(slot)
+        Ok(self.emit_value(perry_mir::GlobalOp::new(ctx, name, ty), ctx))
     }
 
     pub(super) fn slot_type(&self, ctx: &Context, slot: Value) -> Result<TypeHandle> {
@@ -696,7 +688,7 @@ impl FunctionBuilder<'_, '_> {
         mut args: Vec<Value>,
         span: Option<perry_mir::SourceSpan>,
     ) -> IntrinsicOp {
-        let intrinsic = if self.shapes.specialization.flags.error_views {
+        let intrinsic = if self.shapes.specialization.flags.error_views() {
             intrinsic
         } else {
             intrinsic.without_error_views()

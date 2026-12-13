@@ -9,13 +9,13 @@ use core::{
     ptr::{self, NonNull},
 };
 
-/// A pin table entry: an owner pinned for a task, or a free entry. A free entry is a null
-/// owner, so an entry takes two words.
+/// Live owners have disjoint addresses. A task lives on the heap, a resource kind
+/// in static data, and an external buffer uses null. The object niche keeps a pin at two words.
 #[derive(Clone, Copy)]
 enum Pin {
     Held {
         object: NonNull<u8>,
-        task: *mut crate::region::Task,
+        owner: *const (),
     },
     /// Links the free entries: the token of the next one, or 0.
     Free { next: u32 },
@@ -285,6 +285,14 @@ impl Roots {
 
     unsafe fn collect(&mut self) {
         self.snapshot.clear();
+        #[cfg(feature = "ephemerons")]
+        {
+            // SAFETY: this is the current instance's property table slot.
+            let table = unsafe { *crate::region::perry_property_table() };
+            if !table.is_null() {
+                self.snapshot.push(table);
+            }
+        }
         self.stack.copy_since(ptr::null_mut(), &mut self.snapshot);
         // SAFETY: compiled module cells are static, pointer-typed storage.
         self.snapshot
@@ -311,12 +319,12 @@ impl Roots {
         self.snapshot.clear();
     }
 
-    /// Pin `object` for `task`; returns the token that releases it.
-    fn pin(&mut self, object: *mut u8, task: *mut crate::region::Task) -> u32 {
+    /// The returned token keeps `object` live for this owner.
+    fn pin(&mut self, object: *mut u8, owner: *const ()) -> u32 {
         let Some(object) = NonNull::new(object) else {
             panic!("a pin needs an owner");
         };
-        let held = Pin::Held { object, task };
+        let held = Pin::Held { object, owner };
         let token = self.free_pin;
         // Token 0 wraps to an index no pin table reaches.
         if let Some(entry) = self.pins.get_mut(token.wrapping_sub(1) as usize) {
@@ -457,16 +465,41 @@ pub(crate) extern "C" fn perry_gc_task_leave() {
     let roots = roots();
     roots.tasks.retain(|&active| active != task);
     for (token, pin) in (1..).zip(&mut roots.pins) {
-        if matches!(*pin, Pin::Held { task: owner, .. } if owner == task) {
+        if matches!(*pin, Pin::Held { owner, .. } if owner == task.cast()) {
             pin.release(token, &mut roots.free_pin);
         }
     }
 }
 
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn perry_resource_retain(kind: *const (), object: *mut u8) -> u32 {
+    roots().pin(object, kind)
+}
+
+/// Validate the representation before it can expose or release a reference.
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn perry_resource_instance(
+    kind: *const (),
+    token: u32,
+    release: u32,
+) -> *mut u8 {
+    let roots = roots();
+    if let Some(&Pin::Held { object, owner }) = roots.pins.get(token.wrapping_sub(1) as usize)
+        && owner == kind
+    {
+        if release != 0 {
+            roots.unpin(token);
+        }
+        return object.as_ptr();
+    }
+    crate::exception::perry_raise(crate::exception::TYPE_ERROR, ptr::null_mut());
+    ptr::null_mut()
+}
+
 /// Pin an owner independently of the current task's activation stack.
 #[unsafe(no_mangle)]
 pub(crate) extern "C" fn perry_gc_pin(owner: *mut u8) -> u32 {
-    roots().pin(owner, crate::region::perry_task_current())
+    roots().pin(owner, crate::region::perry_task_current().cast())
 }
 
 /// Pin an allocation during canonical lowering outside a guest task until its owner releases the pin on lift.
@@ -481,20 +514,23 @@ pub(crate) extern "C" fn perry_gc_unpin(token: u32) {
     roots().unpin(token);
 }
 
-/// Register a static module cell once so subsequent stores replace its root in place.
+/// Store a module reference. Its first store publishes the cell as a root.
 ///
 /// # Safety
-/// `cell` contains an exact pointer at byte 0 and a zero-initialized registration flag at 12.
+/// `cell` is an aligned, initially zeroed module cell that holds exact pointers
+/// and lives for the instance lifetime.
 #[unsafe(no_mangle)]
-pub(crate) unsafe extern "C" fn perry_gc_global(cell: *mut u8) {
-    // SAFETY: the compiler allocates sixteen static bytes for each module cell.
+pub(crate) unsafe extern "C" fn perry_gc_store_global(cell: *mut u8, value: *mut u8) {
+    // SAFETY: the compiler reserves a pointer and an initialization word in each cell.
     unsafe {
-        let registered = cell
-            .add(crate::layout::cell::REGISTERED as usize)
+        let slot = cell.cast::<*mut u8>();
+        slot.write(value);
+        let initialized = cell
+            .add(crate::layout::cell::INITIALIZED as usize)
             .cast::<u32>();
-        if *registered == 0 {
-            roots().globals.push(cell.cast());
-            *registered = 1;
+        if *initialized == 0 {
+            roots().globals.push(slot);
+            *initialized = 1;
         }
     }
 }

@@ -41,16 +41,28 @@ impl<'r> WitValue<'r> {
         Some(canonical_type(self.resolve, id))
     }
 
-    pub(crate) fn result(self) -> Option<&'r wit_parser::Result_> {
-        perry_contract::result_type(self.resolve, self.ty)
+    pub(crate) fn result(self) -> Option<WitResult<'r>> {
+        let result = perry_contract::result_type(self.resolve, self.ty)?;
+        let payload = |ty| Self { ty, ..self };
+        Some(WitResult {
+            ok: result.ok.map(payload),
+            err: result.err.map(payload),
+        })
+    }
+
+    pub(crate) fn canonical(self) -> Self {
+        let Some(id) = self.canonical_id() else {
+            return self;
+        };
+        let ty = match self.resolve.types[id].kind {
+            TypeDefKind::Type(ty) => ty,
+            _ => Type::Id(id),
+        };
+        Self { ty, ..self }
     }
 
     pub(crate) fn integer(self) -> Option<Integer> {
-        let ty = match perry_contract::type_kind(self.resolve, self.ty) {
-            Some(TypeDefKind::Type(ty)) => *ty,
-            Some(_) => return None,
-            None => self.ty,
-        };
+        let ty = self.canonical().ty;
         perry_contract::types::INTEGERS
             .iter()
             .find(|(_, wit, _)| *wit == ty)
@@ -88,10 +100,37 @@ impl std::borrow::Borrow<u32> for ResourceId {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ImportKind {
+    Function,
+    Static,
+    Method,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct WitResult<'r> {
+    pub(crate) ok: Option<WitValue<'r>>,
+    pub(crate) err: Option<WitValue<'r>>,
+}
+
+pub(crate) enum ImportResult<'r> {
+    Value(Option<WitValue<'r>>),
+    Async(Option<WitValue<'r>>),
+    Throws(WitResult<'r>),
+    Resource(perry_mir::ResourceAction, Option<WitValue<'r>>),
+}
+
 pub(crate) struct ImportSignature<'r> {
     pub(crate) abi_params: Option<Vec<WitValue<'r>>>,
     pub(crate) result: Option<WitValue<'r>>,
-    pub(crate) is_async: bool,
+    target: ImportTarget,
+}
+
+#[derive(Clone, Copy)]
+enum ImportTarget {
+    Function,
+    Async,
+    Resource(perry_mir::ResourceAction),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -106,28 +145,22 @@ pub struct WorldTypes<'r> {
     imports: IndexMap<String, ImportSignature<'r>>,
     constructors: MemberGroup,
     statics: HashMap<String, MemberGroup>,
-    methods: IndexMap<String, MemberGroup>,
-    pub(crate) drops: HashMap<u32, MemberId>,
+    methods: HashMap<String, MemberGroup>,
+    drops: HashMap<u32, MemberId>,
+    pub resources: perry_contract::ResourceDefinitions,
 }
 
 impl<'r> WorldTypes<'r> {
-    pub fn new(resolve: &'r Resolve, world: Option<WorldId>) -> Self {
-        Self::with_imports(resolve, world, |_, _, _| None::<()>).0
-    }
-
     /// Register the functions accepted by the component ABI alongside their source declarations.
     pub fn with_imports<I>(
         resolve: &'r Resolve,
-        world: Option<WorldId>,
+        world: WorldId,
         mut bind: impl FnMut(&str, &str, &wit_parser::Function) -> Option<I>,
-    ) -> (Self, Vec<I>) {
+    ) -> perry_wit_diagnostics::Result<(Self, Vec<I>)> {
         let mut bindings = Vec::new();
         let mut types = Self {
-            foreign: types::foreign(resolve, world),
+            foreign: types::foreign(resolve, Some(world)),
             ..Default::default()
-        };
-        let Some(world) = world else {
-            return (types, bindings);
         };
         let imports = &resolve.worlds[world].imports;
         for entry in perry_contract::world_functions(resolve, imports.iter()) {
@@ -165,7 +198,11 @@ impl<'r> WorldTypes<'r> {
                     resolve,
                     import.as_ref().map(|_| f.params.iter().map(|p| p.ty)),
                     f.result,
-                    f.kind.is_async(),
+                    if f.kind.is_async() {
+                        ImportTarget::Async
+                    } else {
+                        ImportTarget::Function
+                    },
                 );
                 if import.is_some() {
                     types.foreign.remove(&binding);
@@ -183,22 +220,64 @@ impl<'r> WorldTypes<'r> {
             }
             bindings.extend(import);
         }
-        for (key, id) in perry_contract::world_interfaces(imports) {
-            let module = resolve.name_world_key(key);
-            for (name, id) in perry_contract::interface_resources(resolve, id) {
-                let drop = perry_contract::ResourceOperation::Drop.name(name);
-                let binding = format!("{module}#{drop}");
-                let entry = types.imports.entry(binding);
-                let member = MemberId(entry.index());
-                entry.or_insert(ImportSignature {
-                    abi_params: None,
-                    result: None,
-                    is_async: false,
-                });
-                types.drops.entry(id.index() as u32).or_insert(member);
+        for (exported, interfaces) in [(false, imports), (true, &resolve.worlds[world].exports)] {
+            for (key, interface) in perry_contract::world_interfaces(interfaces) {
+                let module = resolve.name_world_key(key);
+                for (name, id) in perry_contract::interface_resources(resolve, interface) {
+                    types.register_resource(resolve, &module, name, id, exported)?;
+                }
             }
         }
-        (types, bindings)
+        Ok((types, bindings))
+    }
+
+    fn register_resource(
+        &mut self,
+        resolve: &'r Resolve,
+        module: &str,
+        name: &str,
+        id: TypeId,
+        exported: bool,
+    ) -> perry_wit_diagnostics::Result<()> {
+        use perry_contract::{ResourceDefinition, ResourceOperation};
+        use perry_mir::ResourceAction;
+        let key = id.index() as u32;
+        perry_wit_diagnostics::ensure_diag!(
+            !self.resources.contains_key(&key),
+            perry_wit_diagnostics::codes::CONTRACT_MISMATCH,
+            "resource {module}#{name} is declared on both sides of this world; import and export resource identities are distinct, so use an exported interface that aliases the imported resource or separate resource interfaces"
+        );
+        self.resources.insert(
+            key,
+            ResourceDefinition {
+                module: module.to_owned(),
+                name: name.to_owned(),
+                exported,
+            },
+        );
+        for &operation in ResourceOperation::for_interface(exported) {
+            let (_, param, result) = operation.signature(id);
+            let binding = format!("{module}#{}", operation.name(name));
+            self.foreign.remove(&binding);
+            let entry = self.imports.entry(binding);
+            let action = match operation {
+                ResourceOperation::New => ResourceAction::New(key),
+                ResourceOperation::Representation => ResourceAction::Representation(key),
+                ResourceOperation::Drop => {
+                    if !exported {
+                        self.drops.insert(key, MemberId(entry.index()));
+                    }
+                    ResourceAction::Drop
+                }
+            };
+            entry.insert_entry(ImportSignature::new(
+                resolve,
+                Some([param]),
+                result,
+                ImportTarget::Resource(action),
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn absent_static(&self, resource: u32, key: &str) -> bool {
@@ -260,35 +339,34 @@ impl<'r> WorldTypes<'r> {
     pub(crate) fn signatures(&self) -> impl Iterator<Item = &ImportSignature<'r>> {
         self.imports.values()
     }
-    pub fn import_function(
-        &mut self,
-        resolve: &'r Resolve,
-        module: &str,
-        name: &str,
-        params: impl IntoIterator<Item = Type>,
-        result: Option<Type>,
-        is_async: bool,
-    ) -> String {
-        let binding = format!("{module}#{name}");
-        let function = ImportSignature::new(resolve, Some(params), result, is_async);
-        self.foreign.remove(&binding);
-        self.imports.insert(binding.clone(), function);
-        binding
-    }
 }
 
 impl<'r> ImportSignature<'r> {
+    pub(crate) fn outcome(&self, kind: ImportKind) -> ImportResult<'r> {
+        match self.target {
+            ImportTarget::Async => ImportResult::Async(self.result),
+            ImportTarget::Resource(action) => ImportResult::Resource(action, self.result),
+            ImportTarget::Function
+                if kind != ImportKind::Function
+                    && let Some(result) = self.result.and_then(WitValue::result) =>
+            {
+                ImportResult::Throws(result)
+            }
+            ImportTarget::Function => ImportResult::Value(self.result),
+        }
+    }
+
     fn new(
         resolve: &'r Resolve,
         params: Option<impl IntoIterator<Item = Type>>,
         result: Option<Type>,
-        is_async: bool,
+        target: ImportTarget,
     ) -> Self {
         let value = |ty| WitValue { resolve, ty };
         Self {
             abi_params: params.map(|params| params.into_iter().map(value).collect()),
             result: result.map(value),
-            is_async,
+            target,
         }
     }
 }
@@ -313,33 +391,22 @@ impl MemberId {
 /// A declared member can lack a callable import binding.
 type MemberGroup = HashMap<u32, Option<MemberId>>;
 
-#[derive(Clone, Copy)]
-pub(crate) enum MemberGroupId {
-    Method(usize),
-    Drop,
-}
+impl WorldTypes<'_> {
+    pub(crate) fn method(&self, owner: u32, name: &str) -> Option<MemberId> {
+        *self.methods.get(name)?.get(&owner)?
+    }
 
-impl MemberGroupId {
-    pub(crate) fn member(self, world: &WorldTypes, owner: u32) -> Option<MemberId> {
-        match self {
-            Self::Method(id) => *world.methods.get_index(id)?.1.get(&owner)?,
-            Self::Drop => world.drops.get(&owner).copied(),
-        }
+    pub(crate) fn destructor(&self, owner: u32) -> Option<MemberId> {
+        self.drops.get(&owner).copied()
     }
 }
 
-pub(crate) enum BoundMember<'h> {
-    Static(MemberId),
-    Receiver(&'h Expr, MemberGroupId),
-}
-
-impl<'h> BoundMember<'h> {
-    pub(crate) fn at(
+impl MemberId {
+    pub(crate) fn direct(
         ctx: &pliron::context::Context,
-        expr: &'h Expr,
+        expr: &Expr,
         decls: &crate::shapes::Declarations,
-        is_dispose_key: impl FnOnce(&Expr) -> bool,
-    ) -> Option<Self> {
+    ) -> Option<(Self, ImportKind)> {
         use crate::hir_compat::{MemberKey, class_receiver, member};
         let world = decls.world;
         if world.imports.is_empty() {
@@ -353,25 +420,18 @@ impl<'h> BoundMember<'h> {
                 ..
             } => (class_name.as_str(), world.statics.get(method_name)?),
             Expr::Call { callee, .. } => {
-                let (object, property) = member(callee)?;
-                match property {
-                    MemberKey::Named(name, _) => {
-                        if let Some(class) = class_receiver(object) {
-                            (class, world.statics.get(name)?)
-                        } else {
-                            return Some(Self::Receiver(
-                                object,
-                                MemberGroupId::Method(world.methods.get_index_of(name)?),
-                            ));
-                        }
-                    }
-                    MemberKey::Computed(key, _)
-                        if !world.drops.is_empty() && is_dispose_key(key) =>
-                    {
-                        return Some(Self::Receiver(object, MemberGroupId::Drop));
-                    }
-                    MemberKey::Computed(..) => return None,
+                if let Expr::ExternFuncRef { name, .. } = callee.as_ref() {
+                    let symbol = crate::shapes::TypeName::new(ctx, name.clone());
+                    let id = match decls.symbol(symbol).and_then(|s| s.import) {
+                        Some(crate::shapes::Imported::Foreign(id)) => id,
+                        _ => world.function(name)?,
+                    };
+                    return Some((id, ImportKind::Function));
                 }
+                let (object, MemberKey::Named(name, _)) = member(callee)? else {
+                    return None;
+                };
+                (class_receiver(object)?, world.statics.get(name)?)
             }
             _ => return None,
         };
@@ -379,7 +439,7 @@ impl<'h> BoundMember<'h> {
             .get(&decls.resource(ctx, crate::shapes::TypeName::new(ctx, class.into()))?)
             .copied()
             .flatten()
-            .map(Self::Static)
+            .map(|id| (id, ImportKind::Static))
     }
 }
 

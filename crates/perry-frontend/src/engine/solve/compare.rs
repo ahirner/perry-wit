@@ -10,25 +10,20 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Result<Ty> {
         // A function operand can become dynamic in a later pass, which retires the resolution.
         self.clear_site(s.inst, expr);
-        let op_ty = if let Expr::PropertyGet {
-            object,
-            property,
-            byte_offset,
-            ..
-        } = operand
-            && matches!(object.as_ref(), Expr::GlobalGet(0))
+        let op_ty = if let Some(reference) = hir_compat::Reference::of(operand)
+            && matches!(reference.access, hir_compat::Access::Read)
+            && matches!(reference.object, Expr::GlobalGet(0))
             && self.index.builtin(operand).is_none()
             && !hir_compat::global_receiver(operand)
         {
-            self.facts.uses_global_this = true;
-            self.clear_site(s.inst, operand);
-            self.eval_property_get(s, operand, object, property, *byte_offset)?
+            self.facts.flags.uses_global_this = true;
+            self.eval_member(s, operand, reference)?
         } else {
             self.eval_expr(s, operand)?
         };
         // A typeof probe can ask for a property absent from the known prototype.
         if op_ty == Ty::OPEN && matches!(operand, Expr::PropertyGet { .. }) {
-            self.record_site(s.inst, operand, SiteResolution::DynamicMember(None));
+            self.record_member(s.inst, operand, MemberPlan::Property);
             return Ok(Ty::STRING);
         }
         if op_ty != Ty::BOTTOM && self.types.has_func(op_ty) {
@@ -49,12 +44,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             let tag = resolver.types.literal(self.ctx, tag);
             result = resolver.types.join(result, tag);
         }
-        Ok(if s.may_read_missing_element(operand) {
-            let undefined = self.types.literal(self.ctx, "undefined");
-            self.types.join(result, undefined)
-        } else {
-            result
-        })
+        Ok(result)
     }
 
     pub(super) fn narrow_typeof(
@@ -64,6 +54,18 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) -> Ty {
         if guards.clone().next().is_none() {
             return ty;
+        }
+        if ty == Ty::DYNAMIC || self.types.caught_reason(ty).is_some() {
+            return guards
+                .filter(|&(_, equal)| equal)
+                .find_map(|(tag, _)| match tag {
+                    "string" => Some(Ty::STRING),
+                    "number" => Some(Ty::NUMBER),
+                    "boolean" => Some(Ty::BOOLEAN),
+                    "bigint" => Some(Ty::BIGINT),
+                    _ => None,
+                })
+                .unwrap_or(ty);
         }
         let mut resolver = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types);
         let mut members = resolver.flatten(&[ty], 0);
@@ -174,6 +176,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         // runs: lowering tests the dynamic value's prototype chain for its `prototype`.
         if let Some(binding) = binding {
             let holder = self.eval_expr(s, binding)?;
+            self.require_shared(Runtime::OrdinaryInstanceOf)?;
             self.make_dynamic(holder);
             self.make_dynamic(value);
             for &alternative in self.types.alternatives(&value) {
@@ -184,33 +187,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             return Ok(Ty::BOOLEAN);
         }
-        // As lowering decides, so that a test selects one branch: no value reaches a test of a
-        // value without type, a primitive, `null` and `undefined` are instances of nothing, an
-        // instance of a static class is an instance of exactly its class, and a plain object of
-        // no class.
-        let primitive = |kind| {
-            matches!(
-                kind,
-                TyKind::Bottom
-                    | TyKind::Never
-                    | TyKind::Void
-                    | TyKind::Null
-                    | TyKind::Number
-                    | TyKind::Int32
-                    | TyKind::Integer(_)
-                    | TyKind::NumberLiteral(_)
-                    | TyKind::String
-                    | TyKind::Literal(_)
-                    | TyKind::Boolean
-                    | TyKind::BooleanLiteral(_)
-                    | TyKind::BigInt
-            )
-        };
-        let alternatives = self.types.alternatives(&value);
-        if alternatives
-            .iter()
-            .all(|&alt| primitive(self.types.kind(alt)))
-        {
+        if self.types.has_func(value) {
+            self.make_dynamic(value);
+        }
+        if !self.may_be_object(value) {
             return Ok(self.types.boolean_literal(false));
         }
         let named = |c: &crate::engine::boundary::ClassInfo<'_>| c.declaration.name == class;
@@ -239,89 +219,57 @@ impl<'h, 'a> Solver<'h, 'a> {
         })
     }
 
-    /// `#name in value` for the private name `name` of the class `class`. An instance of
-    /// `class` or of a subclass holds a private method from the start, and a private field once
-    /// the field's initializer has run, which code can observe unless the constructor only
-    /// assigns its parameters. Only the class itself holds a static private name, and a plain
-    /// object holds none. Where the types leave the test open, lowering tests the field slot of
-    /// an instance, compares the value with the class, or tests the value, made dynamic, for the
-    /// own member. A class that a function defines has new private names on each call, which
-    /// no type tells apart, so there a dynamic value is no receiver.
-    pub(super) fn eval_brand_check(
+    pub(super) fn eval_private(
         &mut self,
         s: &mut EvalState<'h>,
         expr: &'h Expr,
-        value: &'h Expr,
-        (class, name): (perry_hir::ir::ClassId, &str),
+        name: hir_compat::PrivateName<'h>,
+        object: &'h Expr,
     ) -> Result<Ty> {
-        #[derive(Clone, Copy, PartialEq)]
-        enum Brand {
-            Known(bool),
-            Slot,
-            Dynamic,
-        }
         self.clear_site(s.inst, expr);
-        let value = self.eval_expr(s, value)?;
-        let id = ClassId(class);
-        let info = (self.index.classes.get(&id))
-            .ok_or_else(|| perry_wit_diagnostics::internal!("private name of an unknown class"))?;
-        let is_static = info
-            .declaration
-            .static_fields
-            .iter()
-            .any(|f| f.name == name)
-            || info.statics.iter().any(|&(member, _)| member == name);
-        let key = perry_hir::private_names::private_value_key(class, name);
-        let late = !info.direct_constructor && info.fields.iter().any(|(f, _)| f.name == key);
-        let per_evaluation = info.per_evaluation;
-        let mut outcomes = Vec::new();
-        for alternative in self.types.alternatives(&value).to_vec() {
-            outcomes.push(match self.types.kind(alternative) {
-                TyKind::ClassConstructor(other) if is_static => Brand::Known(other == id),
-                TyKind::ClassInst(_) if is_static => Brand::Known(false),
-                TyKind::ClassInst(instance) => {
-                    match (self.index.ancestry(self.class_insts[instance].class))
-                        .any(|ancestor| self.index.class(ancestor).declaration.id == class)
-                    {
-                        true if late => Brand::Slot,
-                        declares => Brand::Known(declares),
-                    }
-                }
-                _ if self.types.closed_record(alternative).is_some() => Brand::Known(false),
-                _ => Brand::Dynamic,
-            });
+        let value = self.eval_expr(s, object)?;
+        if value == Ty::BOTTOM {
+            return Ok(value);
         }
-        let resolution = match outcomes.split_first() {
-            Some((&Brand::Known(known), rest))
-                if rest.iter().all(|&o| o == Brand::Known(known)) =>
-            {
-                self.record_site(s.inst, expr, SiteResolution::FoldBool(known));
-                return Ok(self.types.boolean_literal(known));
+        let id = name.owner;
+        let info =
+            self.index.classes.get(&id).ok_or_else(|| {
+                perry_wit_diagnostics::internal!("private name of an unknown class")
+            })?;
+        let check = matches!(expr, Expr::PrivateBrandCheck { .. });
+        // A derived class can install its private names on any object returned by super().
+        if !name.is_static
+            && !info.per_evaluation
+            && let TyKind::ClassInst(instance) = self.types.kind(value)
+            && self.class_insts[instance].class == id
+            && !self.reflective_instance(s.inst, instance)
+        {
+            if check && (!name.field() || info.direct_constructor) {
+                self.record_site(s.inst, expr, SiteResolution::FoldBool(true));
+                return Ok(self.types.boolean_literal(true));
             }
-            Some((Brand::Slot, [])) => SiteResolution::PrivateSlot,
-            _ if per_evaluation && outcomes.contains(&Brand::Dynamic) => {
-                return Err(Diagnostic::unsupported(format!(
-                    "receiver of private name '{name}' must be an instance of its declaring class known at compile time, since a function defines the class"
-                )));
+            if name.field() {
+                self.record_site(s.inst, expr, SiteResolution::NativeSlot);
+                return Ok(if check { Ty::BOOLEAN } else { value });
             }
-            _ if is_static => {
-                let ctor = self.index.class(id).ctor;
-                let args =
-                    vec![Ty::DYNAMIC; ctor.map_or(0, |tid| self.index.view(tid).params.len())];
-                let class = self.construct_class(id, &args, Vec::new(), 0, Some(s.inst))?;
-                self.class_arm(class)?;
-                let constructor = self.types.class_constructor(id);
-                self.make_dynamic(constructor);
-                self.make_dynamic(value);
-                SiteResolution::IsClass(class)
+        }
+        if !name.field() {
+            let read = if check {
+                MemberRead::Presence
+            } else {
+                MemberRead::Exact
+            };
+            for &(member, template) in &info.members {
+                if member.name == name.text {
+                    self.template_uses[template].observe(s.inst, read);
+                }
             }
-            _ => {
-                self.make_dynamic(value);
-                return Ok(Ty::BOOLEAN);
-            }
-        };
-        self.record_site(s.inst, expr, resolution);
-        Ok(Ty::BOOLEAN)
+        }
+        if name.is_static {
+            self.facts.escape_constructor(self.index, id);
+        }
+        self.read_dynamic(s.inst, object, value);
+        Ok(if check { Ty::BOOLEAN } else { Ty::DYNAMIC })
     }
 
     pub(super) fn eval_compare(
@@ -338,7 +286,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             op,
             CompareOp::Lt | CompareOp::Le | CompareOp::Gt | CompareOp::Ge
         ) {
-            self.convert_operands(s.inst, expr, [l, r], "number")?
+            let (operands, conversions) = self.convert_operands(s.inst, [l, r], "number")?;
+            self.record_operator(s.inst, expr, conversions, Ty::BOOLEAN);
+            operands
         } else {
             self.clear_site(s.inst, expr);
             [l, r]
@@ -364,14 +314,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             self.record_site(s.inst, expr, SiteResolution::FoldBool(unequal));
             return Ok(self.types.boolean_literal(unequal));
         }
-        // An unchecked index read may still produce `undefined`: keep those tests, but not of a
-        // parameter, which holds its argument converted to the instance's parameter type.
-        let undefined_test = matches!(
-            (left, right),
-            (Expr::TypeOf(value), Expr::String(tag)) | (Expr::String(tag), Expr::TypeOf(value))
-                if tag == "undefined" && !self.unassigned_parameter(value)
-        );
-        if !undefined_test && let Some(truth) = self.types.compare_literals(op, l, r) {
+        if let Some(truth) = self.types.compare_literals(op, l, r) {
             return Ok(self.types.boolean_literal(truth));
         }
         if matches!(

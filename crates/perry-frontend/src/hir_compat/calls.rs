@@ -1,5 +1,6 @@
 //! Compiler-generated synthetic calls recognized during HIR lowering.
 use super::*;
+use crate::engine::solve::Runtime;
 
 /// The operand of `util.types.isUint8Array(value)`.
 pub(crate) fn is_uint8_array(expr: &Expr) -> Option<&Expr> {
@@ -102,6 +103,15 @@ pub(crate) enum MemberKey<'h> {
 }
 
 impl<'h> MemberKey<'h> {
+    pub(crate) fn computed(expr: &'h Expr, offset: u32) -> Self {
+        match expr {
+            Expr::String(name) if perry_mir::array_index(name.as_bytes()).is_none() => {
+                Self::Named(name, offset)
+            }
+            _ => Self::Computed(expr, offset),
+        }
+    }
+
     pub(crate) fn offset(self) -> u32 {
         match self {
             Self::Named(_, offset) | Self::Computed(_, offset) => offset,
@@ -131,59 +141,144 @@ pub(crate) fn member(callee: &Expr) -> Option<(&Expr, MemberKey<'_>)> {
             index,
             byte_offset,
             ..
-        } => match index.as_ref() {
-            Expr::String(name) if crate::engine::boundary::prototype_method(name) => {
-                Some((object, MemberKey::Named(name, *byte_offset)))
+        } => Some((object, MemberKey::computed(index, *byte_offset))),
+        Expr::Uint8ArrayGet { array, index } => Some((array, MemberKey::computed(index, 0))),
+        _ => None,
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum Access<'h> {
+    Read,
+    Assign(&'h Expr),
+    Update {
+        op: &'h perry_hir::ir::BinaryOp,
+        prefix: bool,
+        strict: bool,
+    },
+    Delete,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Reference<'h> {
+    pub(crate) object: &'h Expr,
+    pub(crate) key: MemberKey<'h>,
+    pub(crate) access: Access<'h>,
+}
+
+impl<'h> Reference<'h> {
+    pub(crate) fn of(expr: &'h Expr) -> Option<Self> {
+        use Access::*;
+        use MemberKey::*;
+        let (object, key, access): (&Expr, _, _) = match expr {
+            Expr::PropertySet {
+                object,
+                property,
+                value,
+                byte_offset,
+                ..
+            } => (object, Named(property, *byte_offset), Assign(value)),
+            Expr::IndexSet {
+                object,
+                index,
+                value,
+                byte_offset,
+                ..
+            } => (
+                object,
+                MemberKey::computed(index, *byte_offset),
+                Assign(value),
+            ),
+            Expr::PutValueSet {
+                target,
+                key,
+                value,
+                byte_offset,
+                ..
+            } => (
+                target,
+                MemberKey::computed(key, *byte_offset),
+                Assign(value),
+            ),
+            Expr::Uint8ArraySet {
+                array,
+                index,
+                value,
+            } => (array, MemberKey::computed(index, 0), Assign(value)),
+            Expr::PropertyUpdate {
+                object,
+                property,
+                byte_offset,
+                op,
+                prefix,
+                strict,
+                ..
+            } => (
+                object,
+                Named(property, *byte_offset),
+                Update {
+                    op,
+                    prefix: *prefix,
+                    strict: *strict,
+                },
+            ),
+            Expr::IndexUpdate {
+                object,
+                index,
+                byte_offset,
+                op,
+                prefix,
+                strict,
+                ..
+            } => (
+                object,
+                MemberKey::computed(index, *byte_offset),
+                Update {
+                    op,
+                    prefix: *prefix,
+                    strict: *strict,
+                },
+            ),
+            Expr::Delete(target) => {
+                let (object, key) = member(target)?;
+                (object, key, Delete)
             }
-            _ => Some((object, MemberKey::Computed(index, *byte_offset))),
-        },
-        Expr::Uint8ArrayGet { array, index } => Some((array, MemberKey::Computed(index, 0))),
-        _ => None,
-    }
-}
-
-pub(crate) fn member_assignment(expr: &Expr) -> Option<(&Expr, MemberKey<'_>, &Expr)> {
-    use MemberKey::{Computed, Named};
-    match expr {
-        Expr::PropertySet {
+            _ => {
+                let (object, key) = member(expr)?;
+                (object, key, Read)
+            }
+        };
+        Some(Self {
             object,
-            property,
-            value,
-            byte_offset,
-            ..
-        } => Some((object, Named(property, *byte_offset), value)),
-        Expr::IndexSet {
-            object,
-            index,
-            value,
-            byte_offset,
-            ..
-        } => Some((object, Computed(index, *byte_offset), value)),
-        Expr::PutValueSet {
-            target,
             key,
-            value,
-            byte_offset,
-            ..
-        } => {
-            let key = match key.as_ref() {
-                Expr::String(name) => Named(name, *byte_offset),
-                expr => Computed(expr, *byte_offset),
-            };
-            Some((target, key, value))
-        }
-        _ => None,
+            access,
+        })
+    }
+
+    pub(crate) fn writes(self) -> bool {
+        !matches!(self.access, Access::Read)
+    }
+
+    pub(crate) fn operands(self) -> impl Iterator<Item = &'h Expr> {
+        let index = match self.key {
+            MemberKey::Computed(index, _) => Some(index),
+            MemberKey::Named(..) => None,
+        };
+        let rhs = match self.access {
+            Access::Assign(value) => Some(value),
+            _ => None,
+        };
+        std::iter::once(self.object).chain(index).chain(rhs)
     }
 }
 
-pub(crate) fn call_arguments(expr: &Expr) -> Option<(&[Expr], u32)> {
-    let args = match expr {
+pub(crate) fn call_arguments(expr: &Expr) -> Option<&[Expr]> {
+    match expr {
         Expr::New { args, .. } | Expr::Call { args, .. } | Expr::StaticMethodCall { args, .. } => {
-            args
+            Some(args)
         }
-        _ => return None,
-    };
-    Some((args, expr.byte_offset()?))
+        _ => None,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -222,9 +317,10 @@ pub(crate) enum RuntimeCall<'a> {
     Delegate(&'a Expr, Delegate<'a>),
     MapStorage(&'a Expr),
     Literal(LiteralOp, &'a [Expr]),
-    Unresolved(&'a str),
+    Unresolved(&'a str, Runtime),
     Uninitialized(&'a str),
-    Iterator(&'a Expr, crate::collections::IteratorMethod, bool),
+    ThisBeforeSuper,
+    Iterator(&'a Expr, perry_mir::iteration::IteratorView),
     CollectionEpoch,
     CollectionCursor {
         collection: &'a Expr,
@@ -285,12 +381,8 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
     if let Some(member) = crate::modules::runtime_member(name) {
         return Some(match (member, args) {
             ("mapWithStorage", [rows]) => RuntimeCall::MapStorage(rows),
-            ("makeIterator", [source, Expr::String(method), Expr::Bool(array)]) => {
-                RuntimeCall::Iterator(
-                    source,
-                    crate::collections::IteratorMethod::named(method)?,
-                    *array,
-                )
+            ("makeIterator", [source, Expr::String(view)]) => {
+                RuntimeCall::Iterator(source, perry_mir::iteration::IteratorView::from_name(view)?)
             }
             ("appendArraySlot", [array, value]) => RuntimeCall::AppendArraySlot(array, value),
             ("nativeTypedArray", [_]) => RuntimeCall::NativeTypedArray { iterator: false },
@@ -319,12 +411,16 @@ pub(crate) fn runtime_call<'a>(callee: &'a Expr, args: &'a [Expr]) -> Option<Run
         ("js_iterator_delegate_throw", [iter, value]) => {
             RuntimeCall::Delegate(iter, Delegate::Throw(value))
         }
-        (
-            "js_global_get_or_throw_unresolved"
-            | "js_global_assign_existing_or_throw"
-            | "js_global_update",
-            [Expr::String(name), ..],
-        ) => RuntimeCall::Unresolved(name),
+        ("js_global_get_or_throw_unresolved", [Expr::String(name)]) => {
+            RuntimeCall::Unresolved(name, Runtime::GlobalBinding)
+        }
+        ("js_global_assign_existing_or_throw", [Expr::String(name), _]) => {
+            RuntimeCall::Unresolved(name, Runtime::AssignGlobal)
+        }
+        ("js_global_update", [Expr::String(name), _, _]) => {
+            RuntimeCall::Unresolved(name, Runtime::UpdateGlobal)
+        }
+        ("js_throw_reference_error_this_before_super", []) => RuntimeCall::ThisBeforeSuper,
         (TDZ_THROW, [Expr::String(name)]) => RuntimeCall::Uninitialized(name),
         ("js_map_compaction_epoch" | "js_set_compaction_epoch", _) => RuntimeCall::CollectionEpoch,
         ("js_map_cursor_next" | "js_set_cursor_next", [collection, index, _]) => {

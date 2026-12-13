@@ -500,9 +500,6 @@ fn unsupported_forms_have_exact_diagnostics() {
         ("export function run(): number {\n  const d = new Date(0);\n  (d as any).getTime = () => 5;\n  return d.getTime();\n}".into(), "case.ts:3:3: error[unsupported-construct]: own properties of a statically typed Date are not supported".into()),
         ("export function run(): number {\n  const xs = [1];\n  (xs as any).push = () => 8;\n  return xs.push(2);\n}".into(), "case.ts:3:3: error[unsupported-construct]: own properties of a statically typed array are not supported".into()),
         ("enum Color { A }\nexport function run(): number { return 0; }".into(), "case.ts:1:1: error[unsupported-construct]: TypeScript enum declarations are not supported yet; use a union of string or number literals instead".into()),
-        // Each call of `make` defines new private names, which no type tells apart.
-        ("function make() { return class { #x = 7; has(o: any) { return #x in o; } }; }\nexport function run(): boolean { const A = make(); return new A().has(new A()); }".into(), "error[unsupported-construct]: receiver of private name '#x' must be an instance of its declaring class known at compile time, since a function defines the class".into()),
-        ("function make() { return class { #x = 7; read(o: any) { return o.#x; } }; }\nexport function run(): number { const A = make(); return new A().read(new A()); }".into(), "error[unsupported-construct]: receiver of private field '#x' must be an instance of its declaring class known at compile time, since a function defines the class".into()),
     ];
     let timeout_members = [".ref", ".hasRef", ".refresh", "[Symbol.dispose]"].map(|member| {
         (format!("const h = setTimeout(() => {{}}, 1);\nh{member}();"),

@@ -19,6 +19,15 @@ pub mod kind {
     pub const ITERATOR: u32 = 17;
 }
 pub mod function {
+    /// Function.prototype is callable, has no environment and returns undefined.
+    pub const PROTOTYPE: u32 = 0;
+    /// For a bound function ENVIRONMENT holds the argument list, and
+    /// ARCHETYPE the target function. Dispatch uses the target's index.
+    pub const BOUND: u32 = u32::MAX;
+    pub const fn arm(index: usize) -> u64 {
+        PROTOTYPE as u64 + 1 + index as u64
+    }
+
     pub const INDEX: usize = 8;
     pub const CONSTRUCTIBLE: usize = 12;
     /// The `CONSTRUCTIBLE` word of a built-in constructor, which makes its objects itself.
@@ -40,12 +49,22 @@ pub const FROZEN: u32 = 1;
 pub const SEALED: u32 = 8;
 /// Node flag of an object or function that admits no new property.
 pub const NON_EXTENSIBLE: u32 = 16;
+/// An ordinary object with the `[[ParameterMap]]` slot of unmapped arguments.
+pub const ARGUMENTS: u32 = 32;
 /// Node flag of a built-in prototype. `node --frozen-intrinsics` shows each of its configurable
 /// data properties as a getter and a setter, which defines an own property on an inheriting
 /// object.
 pub const INTRINSIC: u32 = 2;
 /// Node flag of `Array.prototype`, which is an array with no elements.
 pub const ARRAY_PROTOTYPE: u32 = 4;
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(u32)]
+pub enum PrivateAccess {
+    BrandCheck,
+    Read,
+    Write,
+}
+
 pub mod member {
     pub const VALUE: usize = 8;
     pub const SETTER: usize = 16;
@@ -106,6 +125,12 @@ pub fn remove_field(mut order: u32, field: u32) -> u32 {
         order >>= 4;
     }
     kept
+}
+
+/// ToPropertyKey turns `-0` into `"0"`. Array indices stop before `u32::MAX`.
+pub fn numeric_index(value: f64) -> Option<u32> {
+    let index = value as u32;
+    (index < u32::MAX && f64::from(index) == value).then_some(index)
 }
 
 /// The array index a key names (a canonical decimal below 2³² − 1), if any.

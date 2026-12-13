@@ -2,6 +2,7 @@
 use super::*;
 use core::ptr::{NonNull, null_mut};
 use core::sync::atomic::{AtomicPtr, Ordering::Relaxed};
+use perry_rt_sys::collections::{IteratorView, STRING_ITERATOR};
 use perry_rt_sys::layout::exception::{DOM_EXCEPTIONS, is};
 
 static REGISTRY: AtomicPtr<u8> = AtomicPtr::new(null_mut());
@@ -13,57 +14,47 @@ static TYPED_ARRAY_TAG_GETTER: AtomicPtr<u8> = AtomicPtr::new(null_mut());
 #[inline(never)]
 fn brand(value: Json) -> &'static [u8] {
     unsafe {
-        match word(value, 0) {
+        let code = match word(value, 0) {
             VIEW => match word(pointer(value, 12), 0) {
-                descriptor::JSON_BYTES => b"Uint8Array",
-                descriptor::JSON_INT32_ARRAY => b"Int32Array",
-                descriptor::JSON_BUFFER => b"ArrayBuffer",
-                descriptor::JSON_DATA_VIEW => b"DataView",
-                descriptor::JSON_DATE => b"Date",
-                descriptor::JSON_OPAQUE => crate::runtime::bytes(pointer(pointer(value, 12), 4)),
-                descriptor::JSON_PROMISE => b"Promise",
+                descriptor::JSON_BYTES => return b"Uint8Array",
+                descriptor::JSON_INT32_ARRAY => return b"Int32Array",
+                descriptor::JSON_BUFFER => return b"ArrayBuffer",
+                descriptor::JSON_DATA_VIEW => return b"DataView",
+                descriptor::JSON_DATE => return b"Date",
+                descriptor::JSON_OPAQUE => {
+                    return crate::runtime::bytes(pointer(pointer(value, 12), 4));
+                }
+                descriptor::JSON_PROMISE => return b"Promise",
                 descriptor::JSON_WEAK_COLLECTION => {
                     let collection = &*pointer(value, 8).cast::<crate::weak::Collection>();
-                    if collection.is_set {
+                    return if collection.is_set {
                         b"WeakSet"
                     } else {
                         b"WeakMap"
-                    }
+                    };
                 }
-                descriptor::JSON_REGEX => b"RegExp",
-                descriptor::JSON_ARRAY_VALUES..=descriptor::JSON_ARRAY_ENTRIES => b"Array Iterator",
-                descriptor::JSON_COLLECTION_VALUES..=descriptor::JSON_COLLECTION_ENTRIES => {
-                    let schema = pointer(value, 12);
-                    let source = pointer(
-                        schema,
-                        (descriptor::FIELDS + descriptor::FIELD_SCHEMA) as usize,
-                    );
-                    if word(source, 0) == descriptor::JSON_SET {
-                        b"Set Iterator"
-                    } else {
-                        b"Map Iterator"
-                    }
-                }
-                descriptor::JSON_MAP => b"Map",
-                descriptor::JSON_SET => b"Set",
-                descriptor::ARRAY | descriptor::JSON_TUPLE => b"Array",
-                _ => b"Object",
+                descriptor::JSON_REGEX => return b"RegExp",
+                descriptor::JSON_MAP => return b"Map",
+                descriptor::JSON_SET => return b"Set",
+                descriptor::ARRAY | descriptor::JSON_TUPLE => return b"Array",
+                kind => kind,
             },
-            ITERATOR => match word(value, 4) {
-                0..=2 => b"Array Iterator",
-                3 => b"String Iterator",
-                4..=6 => b"Map Iterator",
-                _ => b"Set Iterator",
-            },
-            STRING => b"String",
-            SYMBOL => b"Symbol",
-            BOOLEAN => b"Boolean",
-            BIGINT => b"BigInt",
-            NUMBER | INT64 | UINT64 => b"Number",
-            FUNCTION => b"Function",
-            ARRAY => b"Array",
-            EXCEPTION => b"Error",
-            _ => b"Object",
+            ITERATOR => word(value, 4),
+            STRING => return b"String",
+            SYMBOL => return b"Symbol",
+            BOOLEAN => return b"Boolean",
+            BIGINT => return b"BigInt",
+            NUMBER | INT64 | UINT64 => return b"Number",
+            FUNCTION => return b"Function",
+            ARRAY => return b"Array",
+            EXCEPTION => return b"Error",
+            _ => return b"Object",
+        };
+        match code {
+            STRING_ITERATOR => b"String Iterator",
+            _ => IteratorView::from_descriptor(code)
+                .map_or("Object", IteratorView::brand)
+                .as_bytes(),
         }
     }
 }
@@ -96,7 +87,7 @@ pub(in crate::json) fn object_to_string(value: Json, check_proto: bool) -> *mut 
             let name = unsafe { Name::of(sym) };
             let mut found = None;
             for holder in ancestors(value) {
-                let storage = property_storage(holder, false);
+                let storage = existing_storage(holder);
                 if let Some(member) = own(storage, name) {
                     let entry = Entry::member(storage, member);
                     if entry.attributes & ACCESSOR == 0 {
@@ -142,6 +133,9 @@ pub(in crate::json) fn object_to_string(value: Json, check_proto: bool) -> *mut 
                 _ => brand(value),
             },
             ITERATOR if has_tag_registry => b"Object".as_slice(),
+            OBJECT if unsafe { word(value, NODE_FLAGS) } & perry_rt_sys::json::ARGUMENTS != 0 => {
+                b"Arguments".as_slice()
+            }
             OBJECT if view::array_length(value).is_some() => b"Array".as_slice(),
             _ => brand(value),
         }
@@ -176,33 +170,60 @@ pub(crate) extern "C" fn std_json_object_to_string_plain(value: Json) -> *mut u8
 
 /// Whether `value`'s prototype is `null`, as `Object.create(null)` sets it.
 pub(in crate::json) fn has_null_prototype(value: Json) -> bool {
-    let storage = property_storage(value, false);
+    let storage = existing_storage(value);
     !storage.is_null() && tag(unsafe { pointer(storage, PROTOTYPE_OFFSET) }) == NULL
 }
 
 /// The prototype the registry holds for the built-in class `name`. Not inlined: each caller
 /// would copy the registry lookup.
 #[inline(never)]
-pub(super) fn builtin_prototype(mut name: &[u8]) -> Json {
+pub(super) fn builtin_prototype(name: &[u8]) -> Json {
     let registry = REGISTRY.load(Relaxed);
     if registry.is_null() {
         return registry;
     }
-    let (leaf, mut fresh) = prototype_entry(registry, name);
+    let (leaf, fresh) = prototype_chain(registry, name);
+    if fresh {
+        let (function, generator) = match name {
+            b"%GeneratorFunction%" => (leaf, prototype_chain(registry, b"Generator").0),
+            b"%AsyncGeneratorFunction%" => (leaf, prototype_chain(registry, b"AsyncGenerator").0),
+            b"Generator" => (prototype_chain(registry, b"%GeneratorFunction%").0, leaf),
+            b"AsyncGenerator" => (
+                prototype_chain(registry, b"%AsyncGeneratorFunction%").0,
+                leaf,
+            ),
+            _ => return leaf,
+        };
+        put_member(function, keys::PROTOTYPE.node(), generator, READ_ONLY);
+        put_member(generator, keys::CONSTRUCTOR.node(), function, READ_ONLY);
+    }
+    leaf
+}
+
+fn prototype_chain(registry: Json, mut name: &[u8]) -> (Json, bool) {
+    let (leaf, fresh) = prototype_entry(registry, name);
+    let mut created = fresh;
     let mut child = leaf;
-    while fresh {
+    while created {
         name = match name {
+            b"Function" => b"Object",
             b"Uint8Array" | b"Int32Array" => b"%TypedArray%",
+            b"Generator" | b"Array Iterator" | b"String Iterator" | b"Set Iterator"
+            | b"Map Iterator" => b"%Iterator%",
+            b"AsyncGenerator" => b"%AsyncIterator%",
+            b"%GeneratorFunction%" | b"%AsyncFunction%" | b"%AsyncGeneratorFunction%" => {
+                b"Function"
+            }
             name if name != b"Error" && error_class(name).is_some() => b"Error",
             _ => break,
         };
-        let (parent, created) = prototype_entry(registry, name);
+        let (parent, new) = prototype_entry(registry, name);
         // Only a newly registered prototype gets its default parent.
-        unsafe { set_word(child, PROTOTYPE_OFFSET, address(parent)) };
+        unsafe { set_word(storage(child), PROTOTYPE_OFFSET, address(parent)) };
         child = parent;
-        fresh = created;
+        created = new;
     }
-    leaf
+    (leaf, fresh)
 }
 
 /// The registered prototype and whether this lookup created it.
@@ -211,13 +232,17 @@ fn prototype_entry(registry: Json, name: &[u8]) -> (Json, bool) {
     if !stored.is_null() {
         return (stored, false);
     }
-    let result = object::new_object(null_mut());
+    let result = if name == b"Function" {
+        reflection::std_json_closure(function::PROTOTYPE, null_mut(), 0, null_mut())
+    } else {
+        object::new_object(null_mut())
+    };
     // `Array.prototype` is itself an array, with no elements.
     let flags = match name {
         b"Array" => INTRINSIC | ARRAY_PROTOTYPE,
         _ => INTRINSIC,
     };
-    // SAFETY: a new `OBJECT` node has a flags word.
+    // SAFETY: an `OBJECT` or `FUNCTION` has a flags word.
     unsafe { set_word(result, NODE_FLAGS, flags) };
     // The name may live in a temporary buffer, so the key is a copy.
     // SAFETY: a copy of UTF-8 bytes.
@@ -310,15 +335,13 @@ pub(crate) extern "C" fn std_json_override_members() -> Json {
     let mut list = crate::runtime::ReferenceArray::with_capacity(0);
     for (_, registered) in members(REGISTRY.load(Relaxed)) {
         let prototype = registered.data();
-        if tag(prototype) != OBJECT {
-            continue;
-        }
-        for (member, entry) in members(prototype) {
+        let properties = existing_storage(prototype);
+        for (member, entry) in members(properties) {
             // A constructor's place that no constructor took is no property.
             if is_override(prototype, entry.attributes) && tag(entry.data()) != ABSENT {
                 list.push(prototype);
-                // SAFETY: `member` is a member of the `OBJECT` `prototype`.
-                list.push(unsafe { object::key(prototype, member) });
+                // SAFETY: `member` belongs to the prototype’s property storage.
+                list.push(unsafe { object::key(properties, member) });
                 list.push(entry.data());
             }
         }
@@ -376,7 +399,7 @@ pub(crate) unsafe extern "C" fn std_json_install_builtin(
             if !value.is_null() {
                 std_json_define(value, keys::PROTOTYPE.node(), proto, null_mut(), PERMANENT);
             }
-            put_member(proto, keys::CONSTRUCTOR.node(), value, 0);
+            put_member(storage(proto), keys::CONSTRUCTOR.node(), value, 0);
             if constructor.starts_with(b"%") {
                 return;
             }
@@ -395,12 +418,12 @@ pub(super) fn prototype(value: Json) -> Json {
     if matches!(tag(value), NULL | UNDEFINED | ABSENT) {
         return null_mut();
     }
-    prototype_from_storage(value, property_storage(value, false))
+    prototype_from_storage(value, existing_storage(value))
 }
 
 /// Whether a change replaced the prototype [default_prototype] gives `value`.
 pub(super) fn replaced(value: Json) -> bool {
-    NonNull::new(property_storage(value, false))
+    NonNull::new(existing_storage(value))
         .is_some_and(|storage| !unsafe { pointer(storage.as_ptr(), PROTOTYPE_OFFSET) }.is_null())
 }
 
@@ -454,7 +477,7 @@ pub(in crate::json) fn error_kind(name: &[u8]) -> Option<u32> {
 fn seed_error_prototype(object: Json, name: Json, dom: bool) {
     put_member(object, keys::CONSTRUCTOR.node(), object::hole(), 0);
     if !dom {
-        put_member(object, string_node(b"name"), name, 0);
+        put_member(object, keys::NAME.node(), name, 0);
         put_member(object, string_node(b"message"), string_node(b""), 0);
     }
 }
@@ -478,7 +501,7 @@ pub(in crate::json) fn inherited_element(array: Json, index: u32) -> Json {
             }
             continue;
         }
-        let storage = property_storage(holder, false);
+        let storage = existing_storage(holder);
         if let Some(member) = own(storage, name) {
             let entry = Entry::member(storage, member);
             return if entry.attributes & ACCESSOR == 0 {
@@ -574,7 +597,12 @@ fn set_prototype(value: Json, parent: Json, throw: bool) -> bool {
         }
         return false;
     }
-    let target = storage(value);
+    // Compiled array methods dispatch through the intrinsic prototype.
+    let target = if view::native_schema(value, &[descriptor::ARRAY]).is_some() {
+        null_mut()
+    } else {
+        storage(value)
+    };
     if target.is_null() {
         if !is_object(value) {
             return true;

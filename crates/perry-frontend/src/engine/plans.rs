@@ -4,7 +4,7 @@ use super::{
     types::{DeclaredId, IdxVec, InstanceId, LocalIdx, LocalPlanSpan, PlanSpan, Pool},
 };
 use perry_hir::{
-    ir::{Expr, Stmt},
+    ir::{ClassField, Expr, Stmt},
     types::FuncId,
 };
 use std::collections::HashMap;
@@ -70,18 +70,16 @@ impl LoopSite {
 
 #[derive(Default)]
 pub(crate) struct Expressions<'h> {
-    pub(super) assignments: std::collections::BTreeMap<ExprIdx, perry_hir::types::LocalId>,
     pub(super) loops: HashMap<LoopSite, std::ops::Range<ExprIdx>>,
     pub(super) dispose_aliases: &'h [perry_hir::types::LocalId],
     sites: HashMap<*const Expr, ExprIdx>,
     declared: IdxVec<DeclaredId, SiteResolution>,
     source: IdxVec<ExprIdx, SourcePlan>,
     pub(super) symbols: SiteRows<crate::shapes::TypeName>,
-    pub(super) static_fields: SiteRows<LocalIdx>,
-    pub(super) literals: SiteRows<&'h [perry_hir::ir::ClassField]>,
+    pub(super) static_fields: SiteRows<(LocalIdx, &'h ClassField)>,
+    pub(super) literals: SiteRows<&'h [ClassField]>,
     pub(super) controls: SiteRows<ExprIdx>,
     pub(super) annotations: SiteRows<super::types::Ty>,
-    pub(super) receivers: SiteRows<crate::wit::MemberGroupId>,
 }
 
 impl<'h> Expressions<'h> {
@@ -105,10 +103,13 @@ impl<'h> Expressions<'h> {
     ) -> Option<&'a crate::shapes::Symbol<'h>> {
         decls.symbol(*self.symbols.get(self.index(expr)?)?)
     }
-    pub(crate) fn static_field(&self, expr: &Expr) -> Option<LocalIdx> {
-        self.static_fields.get(self.index(expr)?).copied()
+    pub(crate) fn static_field(&self, expr: &Expr) -> Option<(LocalIdx, Option<&'h ClassField>)> {
+        let &(local, field) = self.static_fields.get(self.index(expr)?)?;
+        // A static definition and a later assignment have the same HIR opcode.
+        let definition = matches!(expr, Expr::StaticFieldSet { byte_offset, .. } if *byte_offset == field.byte_offset);
+        Some((local, definition.then_some(field)))
     }
-    pub(crate) fn literal(&self, expr: &Expr) -> Option<&'h [perry_hir::ir::ClassField]> {
+    pub(crate) fn literal(&self, expr: &Expr) -> Option<&'h [ClassField]> {
         self.literals.get(self.index(expr)?).copied()
     }
 
@@ -144,10 +145,6 @@ impl<'h> Expressions<'h> {
     }
     pub(super) fn declared(&self, expr: &Expr) -> Option<SiteResolution> {
         self.source_resolution(self.index(expr)?)
-    }
-
-    pub(crate) fn receiver(&self, expr: &Expr) -> Option<crate::wit::MemberGroupId> {
-        self.receivers.get(self.index(expr)?).copied()
     }
 
     pub(crate) fn index(&self, expr: &Expr) -> Option<ExprIdx> {
@@ -210,21 +207,14 @@ impl Decisions<'_> {
         self.bodies.get(&owner).map(|body| body.instance)
     }
 
-    /// Whether the solver reached the body of `owner`; code generation emits only those.
-    pub(super) fn solved(&self, owner: BodyOwner) -> bool {
-        self.bodies.contains_key(&owner)
-    }
-
     pub(super) fn site(&self, owner: BodyOwner, expr: &Expr) -> Option<SiteEntry> {
-        Some(self.site_at(owner, self.expressions.index(expr)?))
+        self.site_at(owner, self.expressions.index(expr)?)
     }
 
-    pub(super) fn site_at(&self, owner: BodyOwner, index: ExprIdx) -> SiteEntry {
+    pub(super) fn site_at(&self, owner: BodyOwner, index: ExprIdx) -> Option<SiteEntry> {
         let source = self.expressions.source_resolution(index);
-        let Some(body) = self.bodies.get(&owner) else {
-            panic!("a lowered body without solved sites");
-        };
-        match lookup(&self.sites[body.sites], index) {
+        let body = self.bodies.get(&owner)?;
+        Some(match lookup(&self.sites[body.sites], index) {
             Some(entry) => SiteEntry {
                 resolution: entry.resolution.or(source),
                 ..*entry
@@ -233,7 +223,7 @@ impl Decisions<'_> {
                 resolution: source,
                 ..SiteEntry::default()
             },
-        }
+        })
     }
     pub(super) fn storage(&self, owner: BodyOwner, id: LocalIdx) -> Option<super::Storage> {
         lookup(&self.locals[self.bodies.get(&owner)?.locals], id).copied()

@@ -40,22 +40,6 @@ impl<'h> InstancePlanner<'h, '_, '_> {
     }
 
     pub(super) fn prepare_helper(&mut self, id: HelperId) -> Result<()> {
-        if id == HelperId::Boxed {
-            use perry_mir::Intrinsic::{JsonPropertyRead, JsonPropertyWrite};
-            for (arity, access) in [(2, JsonPropertyRead), (3, JsonPropertyWrite)] {
-                let id = crate::engine::fresh_func_id(&mut self.last_func_id)?;
-                self.native.push((
-                    id,
-                    NativeFunction {
-                        name: format!("__perry_{}", access.name()),
-                        params: vec![NativeParam::Value(Ty::DYNAMIC); arity],
-                        result: Ty::DYNAMIC,
-                        is_async: false,
-                        body: NativeBody::Property(access),
-                    },
-                ));
-            }
-        }
         let fid = crate::engine::fresh_func_id(&mut self.last_func_id)?;
         self.plans.targets.helpers.insert(id, fid);
         let helpers = &self.solved.helpers;
@@ -72,9 +56,8 @@ impl<'h> InstancePlanner<'h, '_, '_> {
                 vec![
                     NativeParam::Value(Ty::DYNAMIC),
                     NativeParam::Value(Ty::DYNAMIC),
-                    NativeParam::Value(Ty::NUMBER),
                     NativeParam::Value(Ty::DYNAMIC_ARRAY),
-                    NativeParam::Value(Ty::NUMBER),
+                    NativeParam::Value(Ty::BOOLEAN),
                 ],
                 Ty::DYNAMIC,
                 false,

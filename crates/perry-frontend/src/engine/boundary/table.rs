@@ -4,8 +4,6 @@ use crate::engine::builtins::GeneratorKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum BoxedBuiltin {
-    Call,
-    Apply,
     Resume(GeneratorKind, u8),
     StringIterator,
     /// `Object.preventExtensions`, `Object.seal` or `Object.freeze`, by the node flag of its
@@ -20,6 +18,11 @@ pub(crate) enum BoxedBuiltin {
     /// parameter takes the receiver.
     Script(&'static str),
 }
+
+pub(crate) const FUNCTION_BIND: &str = "functionBind";
+pub(crate) const MAP_SET: &str = "mapSet";
+pub(crate) const MAP_GET: &str = "mapGet";
+pub(crate) const SET_ADD: &str = "setAdd";
 
 /// The value of a built-in data property.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,7 +113,7 @@ impl<'k> BuiltinKey<'k> {
     /// The ECMAScript `Function.prototype.name` of this built-in key.
     pub(crate) fn js_name(self) -> std::borrow::Cow<'k, str> {
         match self {
-            Self::Name(s) | Self::Field(s) => s.into(),
+            Self::Name(s) | Self::Field(s) => s.trim_matches('%').into(),
             Self::Getter(s) => format!("get {s}").into(),
             Self::Symbol(s) => format!("[Symbol.{s}]").into(),
             Self::SymbolGetter(s) => format!("get [Symbol.{s}]").into(),
@@ -154,7 +157,7 @@ pub(crate) enum Home {
     ArrayBufferPrototype,
     DataViewPrototype,
     ErrorPrototype,
-    // The Temporal homes come last: [Homes::GLOBAL] ends before them.
+    // The remaining homes have no direct global binding.
     TemporalNow,
     InstantConstructor,
     PlainDateConstructor,
@@ -181,6 +184,9 @@ pub(crate) enum Home {
     PromisePrototype,
     AsyncGeneratorPrototype,
     AsyncIteratorPrototype,
+    AsyncFunctionPrototype,
+    GeneratorFunctionPrototype,
+    AsyncGeneratorFunctionPrototype,
 }
 
 impl Home {
@@ -189,6 +195,10 @@ impl Home {
     pub(crate) fn prototype(name: &str) -> &'static [Self] {
         match name {
             "Stats" | "fs.Stats" => &[Self::StatsPrototype],
+            "Function" => &[Self::FunctionPrototype],
+            "%AsyncFunction%" => &[Self::AsyncFunctionPrototype],
+            "%GeneratorFunction%" => &[Self::GeneratorFunctionPrototype],
+            "%AsyncGeneratorFunction%" => &[Self::AsyncGeneratorFunctionPrototype],
             "TextEncoder" => &[Self::TextEncoderPrototype],
             "TextDecoder" => &[Self::TextDecoderPrototype],
             "URL" => &[Self::URLPrototype],
@@ -204,16 +214,20 @@ impl Home {
             "ReadableStreamDefaultReader" => &[Self::ReadableStreamDefaultReaderPrototype],
             "ReadableStreamBYOBReader" => &[Self::ReadableStreamBYOBReaderPrototype],
             "ReadableStreamReadResult" => &[Self::ReadableStreamReadResultPrototype],
+            "Array" => &[Self::ArrayPrototype],
             "Number" => &[Self::NumberPrototype],
+            "Object" => &[Self::ObjectPrototype],
+            "String" => &[Self::StringPrototype],
             "BigInt" => &[Self::BigIntPrototype],
             "RegExp" => &[Self::RegExpPrototype],
             "Generator" => &[Self::GeneratorPrototype, Self::IteratorPrototype],
+            "Array Iterator" => &[Self::ArrayIteratorPrototype],
+            "String Iterator" => &[Self::StringIteratorPrototype],
+            "Map Iterator" => &[Self::MapIteratorPrototype],
+            "Set Iterator" => &[Self::SetIteratorPrototype],
             "Promise" => &[Self::PromisePrototype],
             "AsyncGenerator" => &[Self::AsyncGeneratorPrototype, Self::AsyncIteratorPrototype],
             "Date" => &[Self::DatePrototype],
-            name if crate::collections::IteratorMethod::from_array_name(name).is_some() => {
-                &[Self::ArrayIteratorPrototype]
-            }
             "WeakMap" => &[Self::WeakMapPrototype],
             "WeakSet" => &[Self::WeakSetPrototype],
             "Map" | "ReadonlyMap" => &[Self::MapPrototype],
@@ -226,12 +240,20 @@ impl Home {
             "Temporal.PlainDate" => &[Self::PlainDatePrototype],
             "Temporal.PlainDateTime" => &[Self::PlainDateTimePrototype],
             name if NATIVE_ERRORS.contains(&name) => &[Self::ErrorPrototype],
-            _ => match crate::collections::CollectionViewKind::from_type_name(name)
-                .map(|view| view.source())
-            {
-                Some(crate::source::CollectionKind::Map) => &[Self::MapIteratorPrototype],
-                Some(crate::source::CollectionKind::Set) => &[Self::SetIteratorPrototype],
-                None => &[],
+            _ => perry_mir::iteration::IteratorView::from_name(name)
+                .map_or(&[], |view| Self::iterator(view)),
+        }
+    }
+
+    pub(in crate::engine) fn iterator(
+        view: perry_mir::iteration::IteratorView,
+    ) -> &'static [Self; 1] {
+        use perry_mir::iteration::{CollectionKind, IteratorView};
+        match view {
+            IteratorView::Array(_) => &[Self::ArrayIteratorPrototype],
+            IteratorView::Collection(view) => match view.source() {
+                CollectionKind::Map => &[Self::MapIteratorPrototype],
+                CollectionKind::Set => &[Self::SetIteratorPrototype],
             },
         }
     }
@@ -312,6 +334,9 @@ impl Home {
             Self::BigIntPrototype => "BigInt.prototype",
             Self::RegExpPrototype => "RegExp.prototype",
             Self::FunctionPrototype => "Function.prototype",
+            Self::AsyncFunctionPrototype => "%AsyncFunction%.prototype",
+            Self::GeneratorFunctionPrototype => "%GeneratorFunction%.prototype",
+            Self::AsyncGeneratorFunctionPrototype => "%AsyncGeneratorFunction%.prototype",
             Self::PromisePrototype => "Promise.prototype",
             Self::AsyncGeneratorPrototype => "AsyncGenerator.prototype",
             Self::AsyncIteratorPrototype => "%AsyncIterator%.prototype",
@@ -348,8 +373,8 @@ pub(crate) struct Homes(u64);
 
 impl Homes {
     pub(crate) const ALL: Self = Self(u64::MAX);
-    /// The homes that the global object reaches: all but Temporal's, as the namespace is no
-    /// global value. Temporal values reach the homes of their prototypes.
+    /// Homes reachable by a computed global name. Indirect constructors such as
+    /// %AsyncFunction% require an instance of their own kind.
     pub(crate) const GLOBAL: Self = Self((1 << Home::TemporalNow as u64) - 1);
 
     pub(crate) fn of(homes: &[Home]) -> Self {
@@ -366,13 +391,19 @@ impl Homes {
 
     /// The prototype homes reachable through a built-in value and its own fields.
     pub(crate) fn instance(name: &str) -> Self {
-        let mut homes = Self::of(Home::prototype(name));
-        match name {
-            "ReadableStreamReadResult" => homes.insert(Self::instance("Uint8Array")),
-            "Uint8Array" | "Int32Array" | "DataView" => {
-                homes.insert(Self::of(&[Home::ArrayBufferPrototype]));
-            }
-            _ => {}
+        Self::reachable(Home::prototype(name))
+    }
+
+    pub(crate) fn reachable(prototypes: &[Home]) -> Self {
+        let mut homes = Self::of(prototypes);
+        if homes.intersects(Self::of(&[Home::ReadableStreamReadResultPrototype])) {
+            homes.insert(Self::of(Home::prototype("Uint8Array")));
+        }
+        if homes.intersects(Self::of(&[
+            Home::TypedArrayPrototype,
+            Home::DataViewPrototype,
+        ])) {
+            homes.insert(Self::of(&[Home::ArrayBufferPrototype]));
         }
         homes
     }
@@ -415,9 +446,21 @@ pub(crate) struct Builtin {
 }
 
 impl Builtin {
+    pub(super) fn script(&self, home: Home, key: BuiltinKey) -> Option<&'static str> {
+        let Script(function) = self.action else {
+            return None;
+        };
+        ((self.home == home || self.also.contains(&home))
+            && self.matches(&|k| k == key || matches!((k, key), (BuiltinKey::Field(field), BuiltinKey::Getter(name)) if field == name)))
+            .then_some(function)
+    }
+
     /// The objects that hold this function; a constructor's prototype holds it as its
     /// `constructor`.
     pub(crate) fn homes(&self) -> Homes {
+        if self.home == Home::Global && self.key.name().starts_with('%') {
+            return Homes::instance(self.key.name());
+        }
         let mut homes = Homes::of(self.also);
         homes.insert(Homes::of(&[self.home]));
         if self.is_global_constructor() {
@@ -440,7 +483,7 @@ impl Builtin {
     }
 
     fn is_global_constructor(&self) -> bool {
-        self.home == Home::Global && self.constructible
+        self.home == Home::Global && !Home::prototype(self.key.name()).is_empty()
     }
 
     /// The global constructor whose statics this one inherits as its prototype: `Error` for the
@@ -451,6 +494,9 @@ impl Builtin {
         }
         match self.key.name() {
             "Uint8Array" => Some(TYPED_ARRAY),
+            "%AsyncFunction%" | "%GeneratorFunction%" | "%AsyncGeneratorFunction%" => {
+                Some("Function")
+            }
             name if name != NATIVE_ERRORS[0] && NATIVE_ERRORS.contains(&name) => {
                 Some(NATIVE_ERRORS[0])
             }
@@ -503,17 +549,10 @@ pub(crate) fn global_property(name: &str) -> bool {
 }
 
 /// The `builtins.ts` function of the member `key` of the first of `homes` that holds one.
-pub(crate) fn script_member(homes: &[Home], key: BuiltinKey) -> Option<&'static str> {
-    homes.iter().find_map(|&home| {
-        BUILTINS.iter().find_map(|row| match row.action {
-            Script(function)
-                if (row.home == home || row.also.contains(&home)) && row.matches(&|k| k == key || matches!((k, key), (BuiltinKey::Field(field), BuiltinKey::Getter(name)) if field == name)) =>
-            {
-                Some(function)
-            }
-            _ => None,
-        })
-    })
+pub(in crate::engine) fn script_member(homes: &[Home], key: BuiltinKey) -> Option<&'static str> {
+    homes
+        .iter()
+        .find_map(|&home| BUILTINS.iter().find_map(|row| row.script(home, key)))
 }
 
 /// The `builtins.ts` function that a typed call of the static `name` of the global constructor
@@ -628,6 +667,10 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     ReadableStreamDefaultReaderPrototype, Name("releaseLock"), 0, false, Script("readerReleaseLock"), also ReadableStreamBYOBReaderPrototype;
     ReadableStreamReadResultPrototype, Field("done"), 0, false, Script("readDone");
     ReadableStreamReadResultPrototype, Field("value"), 0, false, Script("readValue");
+    Global, Name("Function"), 1, true, Script("functionNew");
+    Global, Name("%AsyncFunction%"), 1, true, Script("asyncFunctionNew");
+    Global, Name("%GeneratorFunction%"), 1, true, Script("generatorFunctionNew");
+    Global, Name("%AsyncGeneratorFunction%"), 1, true, Script("asyncGeneratorFunctionNew");
     Global, Name("Number"), 1, false, Script("numberCall");
     Global, Name("String"), 1, false, Script("stringCall");
     Global, Name(NATIVE_ERRORS[0]), 1, true, Script("errorCall");
@@ -849,7 +892,6 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     ArrayPrototype, Name("entries"), 0, false, Script("arrayEntries");
     RegExpPrototype, Name("test"), 1, false, Script("regexTest");
     RegExpPrototype, Name("exec"), 1, false, Script("regexExec");
-    RegExpPrototype, Field("lastIndex"), 0, false, Script("regexLastIndex");
     RegExpPrototype, Getter("source"), 0, false, Script("regexSource");
     RegExpPrototype, Getter("flags"), 0, false, Script("regexFlags");
     StringPrototype, Name("charAt"), 1, false, Script("charAt");
@@ -893,13 +935,13 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     WeakSetPrototype, Name("has"), 1, false, Script("weakSetHas");
     MapPrototype, Getter("size"), 0, false, Script("mapSize");
     SetPrototype, Getter("size"), 0, false, Script("setSize");
-    MapPrototype, Name("set"), 2, false, Script("mapSet");
-    SetPrototype, Name("add"), 1, false, Script("setAdd");
+    MapPrototype, Name("set"), 2, false, Script(MAP_SET);
+    SetPrototype, Name("add"), 1, false, Script(SET_ADD);
     MapPrototype, Name("delete"), 1, false, Script("mapDelete");
     SetPrototype, Name("delete"), 1, false, Script("setDelete");
     MapPrototype, Name("clear"), 0, false, Script("mapClear");
     SetPrototype, Name("clear"), 0, false, Script("setClear");
-    MapPrototype, Name("get"), 1, false, Script("mapGet");
+    MapPrototype, Name("get"), 1, false, Script(MAP_GET);
     MapPrototype, Name("has"), 1, false, Script("mapHas");
     SetPrototype, Name("difference"), 1, false, Script("setDifference");
     SetPrototype, Name("intersection"), 1, false, Script("setIntersection");
@@ -931,9 +973,11 @@ pub(super) const BUILTINS: &[Builtin] = builtins! {
     GeneratorPrototype, Name("next"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Sync, 0);
     GeneratorPrototype, Name("return"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Sync, 1);
     GeneratorPrototype, Name("throw"), 1, false, BoxedBuiltin::Resume(GeneratorKind::Sync, 2);
-    FunctionPrototype, Name("call"), 1, false, BoxedBuiltin::Call;
-    FunctionPrototype, Name("apply"), 2, false, BoxedBuiltin::Apply;
+    FunctionPrototype, Name("bind"), 1, false, Script(FUNCTION_BIND);
+    FunctionPrototype, Name("call"), 1, false, Script("functionCall");
+    FunctionPrototype, Name("apply"), 2, false, Script("functionApply");
     ObjectPrototype, Name("toString"), 0, false, Script("objectToString");
+    ObjectPrototype, Name("isPrototypeOf"), 1, false, Script("objectIsPrototypeOf");
     ObjectPrototype, Name("hasOwnProperty"), 1, false, Script("objectHasOwnProperty");
     ObjectPrototype, Name("propertyIsEnumerable"), 1, false, Script("objectPropertyIsEnumerable");
 };

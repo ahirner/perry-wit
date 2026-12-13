@@ -14,15 +14,9 @@ impl<'s> FunctionBuilder<'s, '_> {
         kind: u64,
         prototype: Option<Value>,
     ) -> Result<Value> {
-        let arms = &self.shapes.specialization.instances.boxed;
-        // Live arms are sorted by id; a function object holds its arm's position.
-        let pos = arms.partition_point(|(id, _)| id.index() < arm.index());
-        let Some(&(_, dispatch)) = arms.get(pos).filter(|(id, _)| *id == arm) else {
-            bail_internal!("unreachable function object");
-        };
-        let (kind, shared) = if let Some(generator) =
-            self.shapes.specialization.templates[dispatch.identity.template].generator
-        {
+        let (pos, dispatch) = self.shapes.specialization.instances.boxed_arm(arm)?;
+        let view = &self.shapes.specialization.templates[dispatch.identity.template];
+        let (kind, shared) = if let Some(generator) = view.generator {
             (
                 3,
                 Some(self.generator_properties(ctx, dispatch.identity, env, generator)?),
@@ -30,11 +24,18 @@ impl<'s> FunctionBuilder<'s, '_> {
         } else {
             (kind, prototype)
         };
-        let index = self.i32(ctx, pos as u64);
+        let index = self.i32(ctx, perry_mir::function::arm(pos));
         let kind = self.i32(ctx, kind);
         let shared =
             shared.unwrap_or_else(|| self.intrinsic(ctx, Intrinsic::JsonUndefined, vec![]));
-        Ok(self.intrinsic(ctx, Intrinsic::JsonClosure, vec![index, env, kind, shared]))
+        let function = self.intrinsic(ctx, Intrinsic::JsonClosure, vec![index, env, kind, shared]);
+        let prototype = view.function_prototype();
+        if prototype != "Function" && self.shapes.specialization.initializes_builtins() {
+            let name = self.string(ctx, prototype);
+            let parent = self.intrinsic(ctx, Intrinsic::JsonBuiltinPrototype, vec![name]);
+            self.intrinsic_void(ctx, Intrinsic::JsonLinkPrototype, vec![function, parent]);
+        }
+        Ok(function)
     }
 
     /// The own properties of the generator function `identity`, which its function object and
@@ -120,7 +121,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         let index = arms
             .iter()
             .position(|(_, arm)| arm.identity.template == template)
-            .map_or(u64::from(u32::MAX), |position| position as u64);
+            .map_or(u64::from(u32::MAX), perry_mir::function::arm);
         let index = self.i32(ctx, index);
         let name = self.string(ctx, kind.name());
         self.intrinsic(ctx, Intrinsic::JsonGeneratorProperties, vec![index, name])
@@ -171,17 +172,15 @@ impl<'s> FunctionBuilder<'s, '_> {
                     local,
                     cell: Some(_),
                     ..
-                } => self.load(ctx, self.local(local)?)?,
+                } => {
+                    let slot = self.local(ctx, local)?;
+                    self.load(ctx, slot)?
+                }
                 EnvironmentField::Capture { local, .. } => {
                     if let Some((_, conversion)) = conversions.next_if(|&(id, _)| id == local) {
                         conversion.emit(self, ctx, None, |b, ctx, _| b.load_local(ctx, local))?
                     } else {
-                        let value = self.load_local(ctx, local)?;
-                        self.narrow_value(
-                            ctx,
-                            || Some(crate::narrowing::Path::local(local)),
-                            value,
-                        )?
+                        self.load_local(ctx, local)?
                     }
                 }
             };

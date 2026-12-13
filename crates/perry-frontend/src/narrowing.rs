@@ -17,7 +17,7 @@ impl<'s> Path<'s> {
     }
 
     /// The local the path starts at.
-    pub(crate) fn root(&self) -> LocalId {
+    fn root(&self) -> LocalId {
         self.0
     }
 }
@@ -66,38 +66,10 @@ pub(crate) fn present_element<'s>(
     (same_local(object, base) && same_local(property, index)).then_some(value)
 }
 
-/// A strict comparison of an access path with `undefined`: the path is defined in the arm
-/// where the condition evaluates to `defined_when`.
-#[derive(Debug)]
-pub(crate) struct DefinedGuard<'s> {
-    path: Path<'s>,
-    defined_when: bool,
-}
-
-impl<'s> DefinedGuard<'s> {
-    /// The guard `condition` establishes, if it is `p === undefined` or `p !== undefined`
-    /// (either operand order) for an access path `p`.
-    pub(crate) fn of(condition: &'s Expr) -> Option<Self> {
-        let Expr::Compare {
-            op, left, right, ..
-        } = condition
-        else {
-            return None;
-        };
-        let (tested, Absence::Undefined, defined_when) = absence_test(*op, left, right)? else {
-            return None;
-        };
-        Some(Self {
-            path: path(tested)?,
-            defined_when,
-        })
-    }
-
-    /// Whether `expr`, evaluated in the arm where the condition is `truth`, reads the guarded
-    /// path and is therefore not `undefined`.
-    pub(crate) fn proves(&self, truth: bool, expr: &Expr) -> bool {
-        self.defined_when == truth && path(expr).is_some_and(|path| path == self.path)
-    }
+pub(crate) fn tests_undefined(condition: &Expr, id: LocalId) -> bool {
+    matches!(condition, Expr::Compare { op, left, right, .. }
+        if matches!(absence_test(*op, left, right),
+            Some((Expr::LocalGet(tested), Absence::Undefined, false)) if *tested == id))
 }
 
 /// The class or tag a narrowing guard tests.
@@ -108,10 +80,11 @@ pub(crate) enum Discriminant<'s> {
     Property(&'s str),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Fact<'s> {
     Tag(Discriminant<'s>, &'s str, bool),
     Array(bool),
+    Initialized,
     Excludes(Absence),
 }
 
@@ -132,6 +105,7 @@ fn literal_tag<'s>(
     }
 }
 
+#[derive(PartialEq, Eq)]
 struct Guard<'s> {
     path: Path<'s>,
     fact: Fact<'s>,
@@ -160,27 +134,6 @@ fn absence_test<'a>(
 /// The `undefined` a destructuring default's test, [Expr::IsUndefinedOrBareNan], compares with.
 static UNDEFINED: Expr = Expr::Undefined;
 
-fn implied_tests<'s>(condition: &'s Expr, truth: bool, visit: &mut impl FnMut(&'s Expr, bool)) {
-    match condition {
-        Expr::Sequence(parts) => {
-            if let Some(last) = parts.last() {
-                implied_tests(last, truth, visit);
-            }
-        }
-        Expr::Unary {
-            op: UnaryOp::Not,
-            operand,
-        } => implied_tests(operand, !truth, visit),
-        Expr::Logical {
-            op, left, right, ..
-        } if matches!((op, truth), (LogicalOp::And, true) | (LogicalOp::Or, false)) => {
-            implied_tests(left, truth, visit);
-            implied_tests(right, truth, visit);
-        }
-        _ => visit(condition, truth),
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct Branch {
     depth: usize,
@@ -198,6 +151,8 @@ pub(crate) struct Arm<'s> {
 #[derive(Default)]
 pub(crate) struct Guards<'s> {
     stack: Vec<Guard<'s>>,
+    /// Short-circuit tests whose right operand invalidated a fact from the left.
+    invalidated: Vec<&'s Expr>,
     /// Stack indices in kill order, so a branch arm can undo the kills it made.
     kills: Vec<usize>,
 }
@@ -226,20 +181,6 @@ impl<'s> Guards<'s> {
             .iter()
             .filter(move |g| !g.killed && &g.path == path)
             .map(|g| g.fact)
-    }
-
-    /// The primitive `typeof` tag a guard asserts for the local `expr` reads, which narrows a
-    /// dynamic value read there to that primitive. Assignments end the guards on a local. A
-    /// property read stays dynamic, since a getter may return another value on each read.
-    pub(crate) fn primitive(&self, expr: &'s Expr) -> Option<&'s str> {
-        let Expr::LocalGet(local) = expr else {
-            return None;
-        };
-        self.tags(&Path::local(*local), Discriminant::TypeOf)
-            .find(|&(tag, equal)| {
-                equal && matches!(tag, "string" | "number" | "boolean" | "bigint")
-            })
-            .map(|(tag, _)| tag)
     }
 
     pub(crate) fn tags<'a>(
@@ -281,54 +222,89 @@ impl<'s> Guards<'s> {
         })
     }
 
-    /// Record the tag guards and absence exclusions `condition` establishes where it evaluates
-    /// to `truth`.
+    /// A short-circuit expression can be tested again as a whole after its
+    /// right operand has changed a value tested by the left.
+    pub(crate) fn finish_logical(&mut self, left: &'s Expr, depth: usize, right: usize) {
+        if self
+            .kills
+            .iter()
+            .any(|index| (depth..right).contains(index))
+        {
+            self.invalidated.push(left);
+        }
+        self.truncate(depth);
+    }
+
     pub(crate) fn condition(&mut self, condition: &'s Expr, truth: bool) {
-        implied_tests(condition, truth, &mut |test, truth| {
-            let (op, left, right) = match test {
-                Expr::Compare {
-                    op, left, right, ..
-                } => (*op, left.as_ref(), right.as_ref()),
-                Expr::IsUndefinedOrBareNan(value) => (CompareOp::Eq, value.as_ref(), &UNDEFINED),
-                Expr::ArrayIsArray(value) => {
-                    if let Expr::LocalGet(local) = value.as_ref() {
-                        self.push(Path::local(*local), Fact::Array(truth));
-                    }
-                    return;
+        match condition {
+            Expr::Sequence(parts) => {
+                if let Some(last) = parts.last() {
+                    self.condition(last, truth);
                 }
-                Expr::InstanceOf {
-                    expr, ty, ty_expr, ..
-                } => {
-                    let (class, binding) =
-                        crate::hir_compat::instance_class(ty, ty_expr.as_deref());
-                    if let Expr::LocalGet(local) = expr.as_ref()
-                        && binding.is_none()
-                    {
-                        self.push(
-                            Path::local(*local),
-                            Fact::Tag(Discriminant::InstanceOf, class, truth),
-                        );
-                    }
-                    return;
-                }
-                Expr::LocalGet(local) if truth => {
-                    self.push(Path::local(*local), Fact::Excludes(Absence::Both));
-                    return;
-                }
-                _ => return,
-            };
-            match op {
-                CompareOp::Eq => self.equality(left, right, truth),
-                CompareOp::Ne => self.equality(left, right, !truth),
-                _ => {}
             }
-            if let Some((Expr::LocalGet(local), absence, excluded_when)) =
-                absence_test(op, left, right)
-                && truth == excluded_when
-            {
-                self.push(Path::local(*local), Fact::Excludes(absence));
+            Expr::Unary {
+                op: UnaryOp::Not,
+                operand,
+            } => self.condition(operand, !truth),
+            Expr::Logical {
+                op, left, right, ..
+            } if matches!((op, truth), (LogicalOp::And, true) | (LogicalOp::Or, false)) => {
+                if !self
+                    .invalidated
+                    .iter()
+                    .any(|&test| std::ptr::eq(test, left.as_ref()))
+                {
+                    self.condition(left, truth);
+                }
+                self.condition(right, truth);
             }
-        });
+            _ => self.test(condition, truth),
+        }
+    }
+
+    fn test(&mut self, test: &'s Expr, truth: bool) {
+        let (op, left, right) = match test {
+            Expr::Compare {
+                op, left, right, ..
+            } => (*op, left.as_ref(), right.as_ref()),
+            Expr::IsUndefinedOrBareNan(value) => (CompareOp::Eq, value.as_ref(), &UNDEFINED),
+            Expr::ArrayIsArray(value) => {
+                if let Expr::LocalGet(local) = value.as_ref() {
+                    self.push(Path::local(*local), Fact::Array(truth));
+                }
+                return;
+            }
+            Expr::InstanceOf {
+                expr, ty, ty_expr, ..
+            } => {
+                let (class, binding) = crate::hir_compat::instance_class(ty, ty_expr.as_deref());
+                if let Expr::LocalGet(local) = expr.as_ref()
+                    && binding.is_none()
+                {
+                    self.push(
+                        Path::local(*local),
+                        Fact::Tag(Discriminant::InstanceOf, class, truth),
+                    );
+                }
+                return;
+            }
+            Expr::LocalGet(local) if truth => {
+                self.push(Path::local(*local), Fact::Excludes(Absence::Both));
+                return;
+            }
+            _ => return,
+        };
+        match op {
+            CompareOp::Eq => self.equality(left, right, truth),
+            CompareOp::Ne => self.equality(left, right, !truth),
+            _ => {}
+        }
+        if let Some((tested, absence, excluded_when)) = absence_test(op, left, right)
+            && truth == excluded_when
+            && let Some(path) = path(tested)
+        {
+            self.push(path, Fact::Excludes(absence));
+        }
     }
 
     /// Record the guards of entering case `index` from the switch test rather than by falling
@@ -374,19 +350,41 @@ impl<'s> Guards<'s> {
         }
     }
 
+    pub(crate) fn initialize(&mut self, local: LocalId) {
+        if !self.initialized(local) {
+            self.push(Path::local(local), Fact::Initialized);
+        }
+    }
+
+    pub(crate) fn initialized(&self, local: LocalId) -> bool {
+        self.facts(&Path::local(local))
+            .any(|fact| matches!(fact, Fact::Initialized))
+    }
+
     /// End the guards on `local`, which is assigned or bound again.
     pub(crate) fn assign(&mut self, local: LocalId) {
+        self.invalidate(|guard| {
+            guard.path.root() == local && !matches!(guard.fact, Fact::Initialized)
+        });
+    }
+
+    pub(crate) fn invalidate_heap(&mut self, shared: impl Fn(LocalId) -> bool) {
+        self.invalidate(|guard| {
+            !guard.path.1.is_empty()
+                || matches!(guard.fact, Fact::Tag(Discriminant::Property(_), ..))
+                || (!matches!(guard.fact, Fact::Initialized) && shared(guard.path.root()))
+        });
+    }
+
+    fn invalidate(&mut self, affected: impl Fn(&Guard<'_>) -> bool) {
         for (index, guard) in self.stack.iter_mut().enumerate() {
-            if !guard.killed && guard.path.root() == local {
+            if !guard.killed && affected(guard) {
                 guard.killed = true;
                 self.kills.push(index);
             }
         }
     }
 
-    /// After `local = value`, end its guards. The value's `typeof`, when the caller knows it,
-    /// or else the tag of a variant literal guards the local from here on. `fields` names a
-    /// constructor's literal fields.
     pub(crate) fn assigned(
         &mut self,
         local: LocalId,
@@ -394,7 +392,6 @@ impl<'s> Guards<'s> {
         fields: impl FnOnce() -> Option<&'s [ClassField]>,
         type_of: Option<&'s str>,
     ) {
-        self.assign(local);
         let fact = match type_of {
             Some(tag) => Fact::Tag(Discriminant::TypeOf, tag, true),
             None => match literal_tag(value, fields) {
@@ -426,8 +423,7 @@ impl<'s> Guards<'s> {
         }
     }
 
-    /// Merge the two arms of `branch` at their join. The kills of every arm that reaches the
-    /// join persist; when only one arm reaches it, its facts do too.
+    /// Only facts established by every arm that reaches the join survive.
     pub(crate) fn join(
         &mut self,
         branch: Branch,
@@ -436,11 +432,11 @@ impl<'s> Guards<'s> {
         else_reaches: bool,
     ) {
         let otherwise = self.other_arm(branch);
-        for arm in [(&then, then_reaches), (&otherwise, else_reaches)] {
-            if !arm.1 {
+        for (arm, reaches) in [(&then, then_reaches), (&otherwise, else_reaches)] {
+            if !reaches {
                 continue;
             }
-            for &index in &arm.0.kills {
+            for &index in &arm.kills {
                 if let Some(guard) = self.stack.get_mut(index)
                     && !guard.killed
                 {
@@ -452,7 +448,12 @@ impl<'s> Guards<'s> {
         match (then_reaches, else_reaches) {
             (true, false) => self.stack.extend(then.facts),
             (false, true) => self.stack.extend(otherwise.facts),
-            _ => {}
+            (true, true) => self.stack.extend(
+                then.facts
+                    .into_iter()
+                    .filter(|fact| otherwise.facts.contains(fact)),
+            ),
+            (false, false) => {}
         }
     }
 

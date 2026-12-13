@@ -93,7 +93,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn escape_thrown(&mut self, thrown: Ty) {
         for i in 0..self.types.alternatives(&thrown).len() {
             let alternative = self.types.alternatives(&thrown)[i];
-            self.facts.throws_symbol |= matches!(
+            self.facts.flags.throws_symbol |= matches!(
                 self.types.kind(alternative),
                 TyKind::Symbol | TyKind::Dynamic | TyKind::Open | TyKind::TypeVar(_)
             );
@@ -146,28 +146,29 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// The prototype homes that a value of `kind` directly reaches.
+    pub(super) fn prototypes(&self, kind: TyKind) -> &'static [Home] {
+        use perry_mir::ValueKind;
+        match kind {
+            kind if kind.is_promise() => &[Home::PromisePrototype],
+            TyKind::Regex(_) => &[Home::RegExpPrototype],
+            kind if kind.is_array() || matches!(kind, TyKind::Tuple(_)) => &[Home::ArrayPrototype],
+            _ => match kind.scalar() {
+                Some(ValueKind::String) => &[Home::StringPrototype],
+                Some(ValueKind::Number) => &[Home::NumberPrototype],
+                Some(ValueKind::BigInt) => &[Home::BigIntPrototype],
+                _ => kind
+                    .nominal()
+                    .filter(|(name, _)| self.decls.unshadowed(*name))
+                    .map_or(&[], |(name, _)| Home::prototype(name.get(self.ctx))),
+            },
+        }
+    }
+
     pub(super) fn direct_homes(&self, kind: TyKind) -> Homes {
+        // A caught value may be an error or any other thrown value.
         match kind {
             TyKind::Caught(_) => Homes::of(&[Home::ErrorPrototype]),
-            TyKind::Promise(..)
-            | TyKind::Cell {
-                kind: CellKind::Promise,
-                ..
-            } => Homes::of(&[Home::PromisePrototype]),
-            TyKind::Named(name) | TyKind::Generic { base: name, .. }
-                if self.decls.unshadowed(name) =>
-            {
-                Homes::instance(name.get(self.ctx))
-            }
-            TyKind::Array(_) | TyKind::Tuple(_) => Homes::of(&[Home::ArrayPrototype]),
-            TyKind::String | TyKind::Literal(_) => Homes::of(&[Home::StringPrototype]),
-            TyKind::Number | TyKind::NumberLiteral(_) | TyKind::Int32 | TyKind::Integer(_) => {
-                Homes::of(&[Home::NumberPrototype])
-            }
-            TyKind::BigInt => Homes::of(&[Home::BigIntPrototype]),
-            TyKind::Regex(_) => Homes::of(&[Home::RegExpPrototype]),
-            _ => Homes::default(),
+            _ => Homes::reachable(self.prototypes(kind)),
         }
     }
 
@@ -184,7 +185,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                 let kind = self.types.kind(alternative);
                 let homes = self.direct_homes(kind);
                 dated |= homes.intersects(Homes::of(&[Home::DatePrototype]));
-                self.facts.homes.insert(homes);
+                self.facts.flags.homes.insert(homes);
                 let template = match kind {
                     // A dynamic read reaches every field, index value, element, tuple item and
                     // type argument.
@@ -214,7 +215,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                         if matches!(kind, TyKind::Object { .. }) {
                             self.mark_exception_observed(alternative);
                         }
-                        self.facts.dynamic_arrays |= matches!(kind, TyKind::Array(_));
+                        if matches!(kind, TyKind::Array(_)) {
+                            self.facts
+                                .observe_dynamic_source(DynamicSource::DynamicArray);
+                        }
                         pending.extend(self.types.children(kind));
                         continue;
                     }
@@ -230,7 +234,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                                         .read_storage(&self.facts, reader, rejected);
                                 self.observe_exception(reason);
                             }
-                            self.facts.dynamic_arrays |= kind.is_array();
+                            if kind.is_array() {
+                                self.facts
+                                    .observe_dynamic_source(DynamicSource::DynamicArray);
+                            }
                             pending.push(stored);
                         }
                         continue;
@@ -242,7 +249,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                     TyKind::ClassInst(id) => {
                         let instance = &self.class_insts[id];
                         let class = instance.class;
-                        for &field in &self.field_locs[instance.field_locs] {
+                        for field in instance.field_locs.locations() {
                             if !visited.contains(&field) {
                                 visited.push(field);
                                 let (_, stored) =
@@ -253,7 +260,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         if let Some(parent) = instance.parent {
                             pending.push(self.types.class_inst(parent));
                         }
-                        if self.facts.reads_constructor && self.facts.mutates_dynamic {
+                        if self.facts.reads_constructor && self.facts.flags.mutates_dynamic {
                             self.facts.escape_constructor(self.index, class);
                         }
                         self.index.class(class).identity_template()
@@ -264,19 +271,12 @@ impl<'h, 'a> Solver<'h, 'a> {
                     }
                     _ => continue,
                 };
-                if let Some(template) = template
-                    && self.facts.dynamic.insert(template.index())
-                {
-                    self.facts.mark(Fact::Dynamic(template));
-                }
+                self.facts.mark_dynamic(template);
             }
         }
         // A dynamic date converts to a string only through its `builtins.ts` `toString`.
         if dated {
             self.facts.observe_dynamic_source(DynamicSource::DateValue);
-        }
-        if self.facts.dynamic_arrays && self.dynamic_element_writes {
-            self.mark_sparse_writes();
         }
     }
 
@@ -303,7 +303,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     pub(super) fn reach_homes(&mut self, ty: Ty) {
         for alternative in self.types.alternatives(&ty).to_vec() {
             let kind = self.types.kind(alternative);
-            self.facts.homes.insert(self.direct_homes(kind));
+            self.facts.flags.homes.insert(self.direct_homes(kind));
             match kind {
                 TyKind::Func(_) | TyKind::ClassConstructor(_) => self.make_dynamic(alternative),
                 TyKind::ClassInst(id) => {
@@ -316,19 +316,42 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// The object of a member access under `key`. The global object there does not escape: it
-    /// reaches the homes of the global bindings that the key names, as a read of each binding
-    /// does, and every home only under a key that may name any.
+    /// A property reference needs the function object, even for a write with no later read.
     pub(super) fn eval_object(
         &mut self,
         s: &mut EvalState<'h>,
         object: &'h Expr,
         key: hir_compat::MemberKey<'h>,
     ) -> Result<Ty> {
-        if hir_compat::global_name(object) != Some("globalThis") {
-            return self.eval_expr(s, object);
+        let ty = self.eval_receiver(s, object, key)?;
+        if self.types.has_func(ty) {
+            self.make_dynamic(ty);
+            return Ok(Ty::DYNAMIC);
         }
-        self.facts.uses_global_this = true;
+        Ok(ty)
+    }
+
+    /// The object of a member access under `key`. The global object there does not escape: it
+    /// reaches the homes of the global bindings that the key names, as a read of each binding
+    /// does, and every home only under a key that may name any.
+    pub(super) fn eval_receiver(
+        &mut self,
+        s: &mut EvalState<'h>,
+        object: &'h Expr,
+        key: hir_compat::MemberKey<'h>,
+    ) -> Result<Ty> {
+        if hir_compat::global_name(object) != Some("globalThis") {
+            let value = self.eval_expr(s, object)?;
+            if let Some(key) = key.name()
+                && !matches!(object, Expr::PrivateGuard { .. })
+                && self.types.alternatives(&value).iter().any(|&ty| matches!(self.types.kind(ty),TyKind::ClassInst(id) if self.class_declaration(id).fields.iter().any(|field|field.name==key && hir_compat::hidden_field(field))))
+            {
+                self.read_dynamic(s.inst, object, value);
+                return Ok(Ty::DYNAMIC);
+            }
+            return Ok(value);
+        }
+        self.facts.flags.uses_global_this = true;
         let key = match key {
             hir_compat::MemberKey::Named(name, _) => self.types.literal(self.ctx, name),
             hir_compat::MemberKey::Computed(Expr::String(name), _) => {
@@ -345,15 +368,15 @@ impl<'h, 'a> Solver<'h, 'a> {
                 TyKind::Literal(name) => {
                     let name = name.get(self.ctx);
                     if crate::engine::boundary::global_property(name) {
-                        self.facts.homes.insert(Homes::of(&[Home::Global]));
+                        self.facts.flags.homes.insert(Homes::of(&[Home::Global]));
                     }
-                    self.facts.homes.insert(Homes::binding(name));
+                    self.facts.flags.homes.insert(Homes::binding(name));
                 }
                 _ if self.is_index(alternative) => {}
-                _ => self.facts.homes.insert(Homes::GLOBAL),
+                _ => self.facts.flags.homes.insert(Homes::GLOBAL),
             }
         }
-        Ok(Ty::DYNAMIC)
+        Ok(self.complete_value(s.inst, object, Ty::DYNAMIC).ty)
     }
 
     pub(super) fn record_conversion(
@@ -534,22 +557,6 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    /// The type of `expr`, a `Map` or `Set` constructed without type arguments or entries,
-    /// written where a value of type `target` is wanted: TypeScript infers its type arguments
-    /// from there.
-    pub(super) fn contextual_collection(&mut self, expr: &Expr, target: Ty) -> Option<Ty> {
-        let constructor = crate::source::constructors::collection(expr)?;
-        let target = self.types.strip_nullish(target).0;
-        let TyKind::Generic { base, .. } = self.types.kind(target) else {
-            return None;
-        };
-        (constructor.types.is_empty()
-            && constructor.init.is_none()
-            && base.get(self.ctx) == constructor.kind.name()
-            && !self.types.is_open(target))
-        .then_some(target)
-    }
-
     pub(super) fn record_coercion(
         &mut self,
         inst_id: InstanceId,
@@ -559,7 +566,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     ) {
         self.observe_erased_rejections(inst_id, src_ty, dst_ty);
         if src_ty == Ty::DYNAMIC {
-            self.constrain_references(self.operand(expr).refs, dst_ty);
+            self.constrain_references(self.operand(expr).origin, dst_ty);
         }
         // An array written where a dynamic value or an array of them is wanted holds dynamic
         // values, so its functions become function objects.
@@ -591,6 +598,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                     self.record_coercion(inst_id, value, from.ty, to.ty);
                 }
             }
+        } else if src_ty != dst_ty {
+            self.constrain_record(inst_id, self.operand(expr).origin, dst_ty);
         }
         // `Promise.resolve(value)` written where another settled type is wanted settles with the
         // value converted to it.
@@ -599,14 +608,14 @@ impl<'h, 'a> Solver<'h, 'a> {
             && from != to
             && let Some(SiteResolution::Static(crate::source::StaticMethod::Resolve)) =
                 self.index.expressions.declared(expr)
-            && let Some(([value], _)) = hir_compat::call_arguments(expr)
+            && let Some([value]) = hir_compat::call_arguments(expr)
         {
             self.record_coercion(inst_id, value, from, to);
         }
         if src_ty == Ty::BOTTOM || !matches!(self.types.kind(dst_ty), TyKind::Union(_)) {
             return;
         }
-        if let (Ty::VOID, Some(states)) = self.types.strip_nullish(src_ty)
+        if let Some(states) = self.types.only_absences(src_ty)
             && let (present, Some(allowed)) = self.types.strip_nullish(dst_ty)
             && present != Ty::VOID
             && states.join(allowed) == allowed
@@ -635,7 +644,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         self.clear_value_use(inst, expr);
         if ty != Ty::BOTTOM {
             self.track_function_escapes(ty, inst);
-            self.expose(self.operand(expr).refs);
+            self.expose(self.operand(expr).origin);
             self.make_dynamic(ty);
         }
     }

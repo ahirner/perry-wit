@@ -66,6 +66,7 @@ pub mod keys {
     pub static GET: StaticKey = StaticKey::new("get");
     pub static GLOBAL_THIS: StaticKey = StaticKey::new("globalThis");
     pub static LENGTH: StaticKey = StaticKey::new("length");
+    pub static NAME: StaticKey = StaticKey::new("name");
     pub static PROTOTYPE: StaticKey = StaticKey::new("prototype");
     pub static SET: StaticKey = StaticKey::new("set");
     pub static TAG: StaticKey = StaticKey::new("tag");

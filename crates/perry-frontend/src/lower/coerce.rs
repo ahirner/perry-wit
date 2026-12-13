@@ -62,27 +62,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         optional_value(ctx, value.get_type(ctx)).is_some()
     }
 
-    /// ECMAScript coercion of `T | undefined` for arithmetic, ordering and concatenation:
-    /// `undefined` becomes `NaN` or `"undefined"`. Other values pass through.
-    pub(super) fn arithmetic(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        if let Some(json) = self.json_operand(ctx, value) {
-            let primitive = self.primitive_operand(ctx, json, "number")?;
-            return Ok(self.intrinsic(ctx, Intrinsic::JsonToNumber, vec![primitive]));
-        }
-        let Some(inner) = optional_value(ctx, value.get_type(ctx)) else {
-            return Ok(value);
-        };
-        Ok(
-            if inner.deref(ctx).is::<pliron::builtin::types::FP64Type>() {
-                self.emit_value(ToNumberOp::new(ctx, value), ctx)
-            } else if inner.deref(ctx).is::<StringType>() {
-                self.emit_value(ToStringOp::new(ctx, value), ctx)
-            } else {
-                value
-            },
-        )
-    }
-
     /// ToPrimitive of a dynamic `value` with `hint` ("default", "number" or "string"), by the
     /// runtime module, which calls a guest `valueOf` or `toString`. In a program without function
     /// values, the native operation that takes the value converts it.
@@ -125,20 +104,6 @@ impl<'s> FunctionBuilder<'s, '_> {
         Ok(self.intrinsic(ctx, Intrinsic::JsonPropertyKey, vec![key]))
     }
 
-    /// ToNumber of a boolean (1 or 0); other values pass through.
-    pub(super) fn boolean_number(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
-        if Kind::of(ctx, value.get_type(ctx)) != Some(Kind::Boolean) {
-            return Ok(value);
-        }
-        self.choose(
-            ctx,
-            pliron::builtin::types::FP64Type::get(ctx).into(),
-            value,
-            |b, ctx| Ok(b.number(ctx, 1.0)),
-            |b, ctx| Ok(b.number(ctx, 0.0)),
-        )
-    }
-
     /// Extract the defined value of `T | undefined`, throwing `TypeError` on `undefined`.
     pub(super) fn defined(&mut self, ctx: &mut Context, value: Value) -> Result<Value> {
         if !self.is_optional(ctx, value) {
@@ -152,6 +117,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     pub(super) fn receiver(
         &mut self,
         ctx: &mut Context,
+        site: &Expr,
         value: Value,
         byte_offset: u32,
     ) -> Result<Value> {
@@ -159,8 +125,20 @@ impl<'s> FunctionBuilder<'s, '_> {
             return Ok(value);
         }
         let locations = &self.shapes.locations;
-        let op =
-            UnwrapOp::receiver(ctx, value, || locations.member_span(byte_offset)).to_diag(ctx)?;
+        // An assertion waives the diagnostic. The unwrap still throws on an absent value.
+        use crate::engine::types::LocalFlags;
+        let saved_assertion = if let Some((Expr::LocalGet(id), _)) = hir_compat::member(site) {
+            let flags = self.shapes.specialization.instances.local(*id)?.flags;
+            flags.contains(LocalFlags::NON_NULL_ASSERTION) && !flags.intersects(LocalFlags::WRITTEN)
+        } else {
+            false
+        };
+        let op = if saved_assertion || locations.asserted_receiver(byte_offset) {
+            UnwrapOp::new(ctx, value)
+        } else {
+            UnwrapOp::receiver(ctx, value, || locations.member_span(byte_offset))
+        }
+        .to_diag(ctx)?;
         Ok(self.emit_value(op, ctx))
     }
 
@@ -326,8 +304,9 @@ impl<'s> FunctionBuilder<'s, '_> {
                 return Ok(self.intrinsic(ctx, convert, vec![value]));
             }
         }
-        if ty.deref(ctx).is::<JsonType>() && target.deref(ctx).is::<ExceptionType>() {
-            return Ok(self.intrinsic(ctx, Intrinsic::JsonToException, vec![value]));
+        if source != target && target.deref(ctx).is::<ExceptionType>() {
+            let payload = self.box_json(ctx, value)?;
+            return Ok(self.intrinsic(ctx, Intrinsic::JsonToException, vec![payload]));
         }
         if ty.deref(ctx).is::<JsonType>()
             && ty != target
@@ -618,6 +597,11 @@ impl<'s> FunctionBuilder<'s, '_> {
 
     /// An ECMAScript number used as an array index (out-of-bounds reads yield `undefined`).
     pub(super) fn index(&mut self, ctx: &mut Context, index: &'s Expr) -> Result<Value> {
+        if let Expr::String(name) = index
+            && let Some(i) = perry_mir::array_index(name.as_bytes())
+        {
+            return Ok(self.number(ctx, f64::from(i)));
+        }
         let index = self.expression(ctx, index)?;
         self.checked_number(ctx, index, "array indices must be numbers")
     }
@@ -638,13 +622,15 @@ impl<'s> FunctionBuilder<'s, '_> {
         value: Value,
         message: &str,
     ) -> Result<Value> {
-        let value = self.arithmetic(ctx, value)?;
         ensure_diag!(
-            kind(ctx, value)? == Kind::Number,
+            matches!(
+                Kind::of(ctx, present_type(ctx, value.get_type(ctx))),
+                Some(Kind::Number | Kind::Json)
+            ),
             codes::TYPE_MISMATCH,
             "{message}"
         );
-        Ok(value)
+        self.convert_number(ctx, value, Intrinsic::JsonToNumber)
     }
 
     /// An optional numeric argument, or `default`.
@@ -913,18 +899,15 @@ pub(super) fn void_type(ctx: &Context) -> TypeHandle {
 
 impl Shapes<'_> {
     fn describe_type(&self, ctx: &Context, ty: TypeHandle) -> String {
-        if let Some(map) = self.boxed_collection(ctx, ty, crate::source::CollectionKind::Map) {
-            let [k, v] = map.fields;
-            format!(
-                "Map<{}, {}>",
-                self.describe_type(ctx, k),
-                self.describe_type(ctx, v)
-            )
-        } else if self
-            .boxed_collection(ctx, ty, crate::source::CollectionKind::Set)
-            .is_some()
-        {
-            "Set".into()
+        if let Some(layout) = self.collection_box(ctx, ty) {
+            match layout.fields {
+                perry_mir::iteration::Yield::Pair(k, v) => format!(
+                    "Map<{}, {}>",
+                    self.describe_type(ctx, k),
+                    self.describe_type(ctx, v)
+                ),
+                perry_mir::iteration::Yield::Item(_) => "Set".into(),
+            }
         } else if let Some((k, v, _)) = super::collections::dict_entry_types(ctx, ty) {
             format!(
                 "Record<{}, {}>",

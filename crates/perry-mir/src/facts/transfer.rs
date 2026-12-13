@@ -744,14 +744,10 @@ impl Solver {
             } else if dynamic.is::<crate::WrapOp>() {
                 Presence::PRESENT
             } else if let Some(cast) = dynamic.downcast_ref::<crate::OptionalCastOp>() {
-                if cast.asserts_presence(ctx) {
-                    Presence::PRESENT
-                } else {
-                    self.analysis.states[id]
-                        .value(cast.get_operand(ctx))
-                        .presence
-                        .intersect(Presence::declared(ctx, result.get_type(ctx)))
-                }
+                self.analysis.states[id]
+                    .value(cast.get_operand(ctx))
+                    .presence
+                    .intersect(Presence::declared(ctx, result.get_type(ctx)))
             } else if dynamic.is::<crate::FieldGetOp>()
                 && let Some(facts) = heap_facts
             {

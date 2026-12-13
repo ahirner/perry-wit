@@ -2,6 +2,46 @@
 use super::*;
 use crate::{effects::Mutation, intrinsics::Intrinsic, semantics::OperationKind};
 
+impl Shared {
+    pub(super) fn read(ctx: &Context, op: Ptr<Operation>) -> Option<Self> {
+        use crate::ResourceAction::{Lookup, Release};
+        if Operation::is_op::<crate::GlobalLoadOp>(op, ctx) {
+            return global(ctx, op.deref(ctx).get_operand(0)).map(Self::Global);
+        }
+        if let Some(read) = Operation::get_op::<crate::ExceptionReceiverOp>(op, ctx) {
+            let ty = op.deref(ctx).get_result(0).get_type(ctx);
+            return Some(Self::Exception(read.site(ctx).0, payload(ctx, ty)));
+        }
+        match Operation::get_op::<crate::ResourceOp>(op, ctx)?.action(ctx) {
+            Lookup(key) | Release(key) => Some(Self::Resource(key)),
+            _ => None,
+        }
+    }
+
+    fn stored(ctx: &Context, op: Ptr<Operation>, kind: OperationKind) -> Option<(Self, Value)> {
+        let operation = op.deref(ctx);
+        if kind == OperationKind::Mutate(Mutation::Local) {
+            return Some((
+                Self::Global(global(ctx, operation.get_operand(0))?),
+                operation.get_operand(1),
+            ));
+        }
+        if let Some(hold) = Operation::get_op::<crate::TypedExceptionOp>(op, ctx) {
+            let value = operation.get_operand(0);
+            return Some((
+                Self::Exception(hold.site(ctx).0, value.get_type(ctx)),
+                value,
+            ));
+        }
+        match Operation::get_op::<crate::ResourceOp>(op, ctx)?.action(ctx) {
+            crate::ResourceAction::Retain(key) => {
+                Some((Self::Resource(key), operation.get_operand(0)))
+            }
+            _ => None,
+        }
+    }
+}
+
 impl Solver {
     fn array_elements(
         &mut self,
@@ -110,37 +150,16 @@ impl Solver {
         {
             return Ok(None);
         }
-        if let Some(hold) = Operation::get_op::<crate::TypedExceptionOp>(op, ctx) {
-            let value = operation.get_operand(0);
-            let from = self
-                .heap_value(ctx, id, value)
-                .expect("verified native aggregate");
-            let to = self.exception_receiver(hold.site(ctx).0, value.get_type(ctx));
-            self.copy_aliases(ctx, from, to, reader)?;
+        if let Some((name, value)) = Shared::stored(ctx, op, kind) {
+            if let Some(from) = self.heap_value(ctx, id, value) {
+                self.escape(id, value);
+                let to = self.shared_cell(name, value.get_type(ctx));
+                self.copy_aliases(ctx, from, to, reader)?;
+            }
             return Ok(None);
         }
-        if let Some(read) = Operation::get_op::<crate::ExceptionReceiverOp>(op, ctx) {
-            let value = operation.get_result(0);
-            let from = self.exception_receiver(read.site(ctx).0, payload(ctx, value.get_type(ctx)));
-            let to = self
-                .heap_value(ctx, id, value)
-                .expect("verified optional native aggregate");
-            self.copy_aliases(ctx, from, to, reader)?;
-            return Ok(None);
-        }
-        if Operation::is_op::<crate::GlobalLoadOp>(op, ctx)
-            && global(ctx, operation.get_operand(0)).is_some()
-        {
+        if Shared::read(ctx, op).is_some() {
             self.heap_value(ctx, id, operation.get_result(0));
-            return Ok(None);
-        }
-        if kind == OperationKind::Mutate(Mutation::Local)
-            && let Some(name) = global(ctx, operation.get_operand(0))
-            && let stored = operation.get_operand(1)
-            && let Some(value) = self.heap_value(ctx, id, stored)
-        {
-            let cell = self.global_cell(name, stored.get_type(ctx));
-            self.copy_aliases(ctx, value, cell, reader)?;
             return Ok(None);
         }
         if Operation::is_op::<crate::JsonCopyOp>(op, ctx) {

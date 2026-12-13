@@ -1,11 +1,10 @@
 //! Scalar and tagged Math share operation selection and integer interpretation.
-use super::integer;
 use crate::runtime::Runtime;
 use crate::{function::FunctionLowering, repr::Carriers};
+use perry_abi::layout::numeric::Integer;
 use perry_mir::{CompareKind, Intrinsic};
 use perry_wit_diagnostics::Result;
 use pliron::{
-    builtin::types::{FP64Type, IntegerType, Signedness},
     context::{Context, Ptr},
     operation::Operation,
     r#type::{TypeHandle, Typed},
@@ -30,25 +29,17 @@ impl FunctionLowering<'_, '_> {
             Intrinsic::ShiftRightUnsigned => NumOpcode::I32ShrU,
             _ => return Ok(None),
         };
-        let signedness = if intrinsic == Intrinsic::ShiftRightUnsigned {
-            Signedness::Unsigned
+        let domain = if intrinsic == Intrinsic::ShiftRightUnsigned {
+            Integer::U32
         } else {
-            Signedness::Signed
+            Integer::I32
         };
-        let integer_ty: TypeHandle = IntegerType::get(ctx, 32, signedness).into();
+        let integer_ty: TypeHandle = perry_mir::integer_type(ctx, domain).into();
         let mut args = Vec::with_capacity(2);
         let count = op.deref(ctx).get_num_operands();
         for index in 0..count {
             let operand = op.deref(ctx).get_operand(index);
-            let source = operand.get_type(ctx);
-            let value = self.operand(ctx, op, index)?;
-            let bits = if source.deref(ctx).is::<FP64Type>() {
-                let bounds = self.state.program_facts.integral_interval(ctx, operand);
-                self.int32_bits(ctx, value, signedness == Signedness::Signed, bounds)
-            } else {
-                self.numeric_cast(ctx, value, source, integer_ty)?
-            };
-            args.push(bits);
+            args.push(self.cast_operand(ctx, operand, integer_ty)?.scalar()?);
         }
         if intrinsic == Intrinsic::BitNot {
             args.push(self.i32_const(ctx, -1));
@@ -86,13 +77,13 @@ impl FunctionLowering<'_, '_> {
         let extremum = matches!(intrinsic, Intrinsic::MathMin | Intrinsic::MathMax);
         let (float, tagged) = match value {
             Carriers::Scalar(value) => {
-                if let Some((_, signed)) = integer(ctx, ty) {
-                    let result = if intrinsic == Intrinsic::MathAbs && signed {
+                if let Some(domain) = perry_mir::integer_domain(ctx, ty) {
+                    let result = if intrinsic == Intrinsic::MathAbs && domain.signed() {
                         let zero = self.zero(ctx, value.get_type(ctx));
                         let negative =
                             self.scalar_comparison(ctx, CompareKind::Lt, ty, value, zero)?;
                         let magnitude = self.apply_integer_sign(ctx, value, negative);
-                        self.normalize_integer(ctx, magnitude, ty)
+                        self.normalize_integer(ctx, magnitude, domain)
                     } else if extremum {
                         let rhs = self.operand(ctx, op, 1)?;
                         let less = self.scalar_comparison(ctx, CompareKind::Lt, ty, value, rhs)?;

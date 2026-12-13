@@ -3,7 +3,7 @@ use super::*;
 impl<'s> FunctionBuilder<'s, '_> {
     /// Materialize holes as `undefined` when spreading a sparse array.
     pub(crate) fn dense_spread(&mut self, ctx: &mut Context, array: Value) -> Result<Value> {
-        if !self.shapes.specialization.sparse_arrays {
+        if !self.shapes.specialization.flags.sparse_arrays() {
             return Ok(array);
         }
         let element = self.array_element(ctx, array)?;
@@ -31,7 +31,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         array: Value,
         expected: Option<TypeHandle>,
     ) -> Result<Value> {
-        if !self.shapes.specialization.sparse_arrays
+        if !self.shapes.specialization.flags.sparse_arrays()
             || !expected.is_some_and(|element| perry_mir::admits_undefined(ctx, element))
         {
             return Ok(array);
@@ -48,7 +48,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         array: Value,
         index: Value,
     ) -> Result<Value> {
-        if !self.shapes.specialization.sparse_arrays
+        if !self.shapes.specialization.flags.sparse_arrays()
             || crate::lower::collections::dict_entry_types(ctx, array.get_type(ctx)).is_some()
         {
             return self.element_at(ctx, array, index);

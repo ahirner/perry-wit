@@ -1,270 +1,8 @@
-//! Seed reachable functions and specialize function and class instances.
+//! Specialize function and class instances.
 use super::*;
 use crate::engine::types::ChildPairs;
-use hir_compat::Target;
 
 impl<'h, 'a> Solver<'h, 'a> {
-    pub(super) fn seed_roots<'r: 'h>(
-        &mut self,
-        witnesses: Vec<hir_compat::SourceWitness<'r>>,
-        mut pending: hir_compat::ResourceClasses<ClassId>,
-    ) -> Result<(InstanceId, hir_compat::Witnesses<'r, ExportRoot>)> {
-        let init_inst = self.request_instance(InstanceReq::new(TemplateId::INIT, &[], None))?;
-        self.enqueue(init_inst);
-        let mut constructors = HashMap::new();
-        for w in &witnesses {
-            if let Some(sig) = &w.signature {
-                match w.target {
-                    Some(Target::Constructor(owner)) => {
-                        constructors.entry(owner).or_insert(sig.params.as_slice());
-                    }
-                    Some(Target::Function(id)) => {
-                        let tid = self
-                            .index
-                            .template_of_func(id)
-                            .ok_or_else(|| Diagnostic::internal("missing export template"))?;
-                        let previous = self.list_exports[tid].get_or_insert(sig.result);
-                        if previous.map(|v| v.ty) != sig.result.map(|v| v.ty) {
-                            *previous = None;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        }
-        while let Some((owner, resource)) = pending.pop_first() {
-            self.exported_class(
-                owner,
-                resource,
-                &mut pending,
-                &constructors,
-                &mut Vec::new(),
-            )?;
-        }
-        let mut exports = Vec::with_capacity(witnesses.len());
-        for witness in witnesses {
-            let Some(target) = witness.target else {
-                exports.push(witness.with_target(None));
-                continue;
-            };
-            let signature = witness.signature.as_ref();
-            let adapter = !matches!(target, Target::Function(_))
-                || signature.is_some_and(|sig| {
-                    sig.params
-                        .iter()
-                        .chain(&sig.result)
-                        .any(|&value| self.exported_instance(value).is_some())
-                });
-            let receiver = match target {
-                Target::Method(owner, _) | Target::Destructor(owner, _) => Some(Receiver::Class(
-                    self.resources
-                        .get(&owner)
-                        .map(|r| r.class)
-                        .ok_or_else(|| Diagnostic::internal("missing resource receiver"))?,
-                )),
-                _ => None,
-            };
-            let target = target.try_map(|fid| {
-                let tid = self
-                    .index
-                    .template_of_func(fid)
-                    .ok_or_else(|| Diagnostic::internal("missing export template"))?;
-                let view = self.index.view(tid);
-                let args = if let Some(sig) = signature {
-                    let mut args = Vec::with_capacity(sig.params.len());
-                    for (i, &value) in sig
-                        .params
-                        .iter()
-                        .skip(usize::from(receiver.is_some()))
-                        .enumerate()
-                    {
-                        let ty = if let Some(class) = self.exported_instance(value) {
-                            self.types.class_inst(class)
-                        } else if let Some(p) = view.params.get(i).filter(|p| {
-                            self.index.local_idx(p.id).is_some_and(|id| {
-                                self.index.locals.rows[id]
-                                    .flags
-                                    .contains(LocalFlags::PARAM_ANNOTATED)
-                            })
-                        }) {
-                            self.index.locals.rows[self.index.param_local(p)?].declared
-                        } else {
-                            self.types.export_type(self.ctx, value)
-                        };
-                        args.push(self.instantiate_annotated_class(ty, 0, None)?);
-                    }
-                    args
-                } else {
-                    self.declared_arguments(tid)?
-                };
-                let mut request = InstanceReq::new(tid, &args, None).receiver(receiver);
-                request.witness = (!adapter).then_some(&witness);
-                self.request_instance(request)
-            })?;
-            let root = match target {
-                Target::Function(id) if !adapter => ExportRoot::Function(id),
-                _ => {
-                    let signature = signature.ok_or_else(|| {
-                        Diagnostic::internal("resource export requires a WIT signature")
-                    })?;
-                    let params: Vec<_> = signature
-                        .params
-                        .iter()
-                        .map(|&value| self.types.export_type(self.ctx, value))
-                        .collect();
-                    let params = self.types.tuple(&params);
-                    let result = match (signature.result, target) {
-                        (Some(value), _) if self.exported_instance(value).is_some() => {
-                            AdapterResult::Declared(self.types.export_type(self.ctx, value))
-                        }
-                        (
-                            Some(_),
-                            Target::Function(id) | Target::Method(_, id) | Target::Static(_, id),
-                        ) => AdapterResult::Inferred(self.instances[id].return_loc),
-                        _ => AdapterResult::Declared(Ty::VOID),
-                    };
-                    ExportRoot::Adapter {
-                        target,
-                        params,
-                        result,
-                    }
-                }
-            };
-            exports.push(witness.with_target(Some(root)));
-        }
-        Ok((init_inst, exports))
-    }
-
-    /// Route each unannotated export whose result has dynamic or undefined parts through an
-    /// adapter that converts those parts to their WIT types after the call, and after its
-    /// promise settles for an async function. The function's instance keeps its guest result,
-    /// so internal calls observe no conversion and each WIT export of the function converts to
-    /// its own result type.
-    pub(super) fn boundary_adapters<'r>(
-        &mut self,
-        exports: hir_compat::Witnesses<'r, ExportRoot>,
-    ) -> hir_compat::Witnesses<'r, ExportRoot> {
-        let mut adapted = Vec::new();
-        let exports: Vec<_> = exports
-            .into_iter()
-            .map(|witness| {
-                let (Some(&ExportRoot::Function(id)), Some(signature)) =
-                    (witness.target.as_ref(), witness.signature.as_ref())
-                else {
-                    return witness;
-                };
-                let instance = &self.instances[id];
-                let Some(declared) = signature
-                    .result
-                    .filter(|_| instance.declared_result.is_none())
-                else {
-                    return witness;
-                };
-                let inferred = self.facts[instance.return_loc];
-                let inferred = self.awaited_type(id, inferred);
-                let normalized = self.resolve_tracked_arrays(inferred);
-                let declared = self.types.export_type(self.ctx, declared);
-                let result = self.boundary_type(normalized, declared);
-                if result == normalized || self.types.is_open(normalized) {
-                    return witness;
-                }
-                let params: Vec<_> = signature
-                    .params
-                    .iter()
-                    .map(|&value| self.types.export_type(self.ctx, value))
-                    .collect();
-                let params = self.types.tuple(&params);
-                adapted.push(id);
-                witness.with_target(Some(ExportRoot::Adapter {
-                    target: Target::Function(id),
-                    params,
-                    result: AdapterResult::Declared(result),
-                }))
-            })
-            .collect();
-        for id in adapted {
-            self.instances[id].is_witness = exports
-                .iter()
-                .any(|witness| matches!(witness.target, Some(ExportRoot::Function(direct)) if direct == id));
-        }
-        exports
-    }
-
-    fn resolve_tracked_arrays(&mut self, ty: Ty) -> Ty {
-        self.resolve_tracked_arrays_inner(ty, &mut Vec::new())
-    }
-
-    fn resolve_tracked_arrays_inner(&mut self, ty: Ty, visiting: &mut Vec<LocId>) -> Ty {
-        if let Some(loc) = self.types.tracked_array(ty) {
-            let (root, elem) = self.facts.resolve(loc);
-            if visiting.contains(&root) {
-                return Ty::OPEN;
-            }
-            visiting.push(root);
-            let elem = self.resolve_tracked_arrays_inner(elem, visiting);
-            visiting.pop();
-            return self.types.array(elem);
-        }
-        self.map_children(ty, |solver, child| {
-            solver.resolve_tracked_arrays_inner(child, visiting)
-        })
-    }
-
-    /// An export's inferred result with each dynamic part replaced by that part of its WIT
-    /// type. A dynamic `list<u8>` part is a `Uint8Array`, which the adapter converts as
-    /// `new Uint8Array(value)` does, from a byte view or an array of numbers alike. An
-    /// undefined part where the WIT type is a string, a list or a record converts by throwing a
-    /// `TypeError`, as a JavaScript component's binding does.
-    fn boundary_type(&mut self, inferred: Ty, declared: Ty) -> Ty {
-        if inferred == Ty::NEVER {
-            return declared;
-        }
-        let (present, absence) = self.types.strip_nullish(inferred);
-        let dynamic = present == Ty::DYNAMIC;
-        let wit = crate::shapes::generics::Resolver::new(self.ctx, self.decls, self.types)
-            .structure(declared)
-            .unwrap_or(declared);
-        if !dynamic
-            && absence == Some(Absence::Undefined)
-            && present != Ty::VOID
-            && (declared == Ty::STRING
-                || matches!(
-                    self.types.kind(wit),
-                    TyKind::Array(_) | TyKind::Object { .. }
-                ))
-        {
-            return self.boundary_type(present, declared);
-        }
-        match (self.types.kind(inferred), self.types.kind(wit)) {
-            // A mutable slot can carry several scalar kinds. Check its active value at the
-            // boundary without narrowing internal callers or relaxing explicit annotations.
-            (_, TyKind::Number | TyKind::Boolean | TyKind::String)
-                if let TyKind::Union(members) = self.types.kind(present)
-                    && self.types.ty_slice(members).contains(&wit) =>
-            {
-                declared
-            }
-            (TyKind::Array(item), TyKind::Named(name)) if name.get(self.ctx) == "Uint8Array" => {
-                let item = self.boundary_type(item, Ty::NUMBER);
-                self.types.array(item)
-            }
-            (_, TyKind::Array(_) | TyKind::Object { index: None, .. } | TyKind::Union(_))
-                if dynamic =>
-            {
-                self.map_children(wit, |solver, part| solver.boundary_type(Ty::DYNAMIC, part))
-            }
-            _ if dynamic => declared,
-            (left @ (TyKind::Array(_) | TyKind::Object { index: None, .. }), right)
-                if let Some(pairs) = ChildPairs::new(left, right) =>
-            {
-                pairs.map_left(self, inferred, None, |solver, value, target, _| {
-                    solver.boundary_type(value, target)
-                })
-            }
-            _ => inferred,
-        }
-    }
-
     pub(super) fn defaulted_argument(&mut self, incoming: Ty) -> Ty {
         let value = self.types.exclude_absences(incoming, Absence::Undefined);
         if value == Ty::NEVER {
@@ -286,49 +24,6 @@ impl<'h, 'a> Solver<'h, 'a> {
                 self.instantiate_annotated_class(ty, 0, None)
             })
             .collect()
-    }
-
-    fn exported_instance(&self, value: crate::wit::WitValue<'_>) -> Option<ClassInstId> {
-        Some(self.resources.get(&value.resource()?)?.class)
-    }
-
-    fn exported_class(
-        &mut self,
-        owner: crate::wit::ResourceId,
-        resource: hir_compat::ResourceClass<ClassId>,
-        pending: &mut hir_compat::ResourceClasses<ClassId>,
-        constructors: &HashMap<crate::wit::ResourceId, &[crate::wit::WitValue<'_>]>,
-        active: &mut Vec<(crate::wit::ResourceId, ClassId)>,
-    ) -> Result<ClassInstId> {
-        if self.index.class(resource.class).hierarchy {
-            return Err(Diagnostic::unsupported(
-                "WIT resource classes cannot participate in inheritance",
-            ));
-        }
-        active.push((owner, resource.class));
-        let mut args = Vec::new();
-        for &param in constructors.get(&owner).copied().unwrap_or_default() {
-            let ty = match param.resource() {
-                Some(id) if let Some(&(_, class)) = active.iter().find(|(key, _)| *key == id) => {
-                    self.index.class(class).ty
-                }
-                Some(id) if let Some(declaration) = pending.remove(&id) => {
-                    let instance =
-                        self.exported_class(id, declaration, pending, constructors, active)?;
-                    self.types.class_inst(instance)
-                }
-                Some(id) if let Some(done) = self.resources.get(&id) => {
-                    self.types.class_inst(done.class)
-                }
-                _ => self.types.export_type(self.ctx, param),
-            };
-            args.push(ty);
-        }
-        active.pop();
-        let instance = self.construct_class(resource.class, &args, Vec::new(), 0, None)?;
-        self.bind_constructor(instance, &args, classes::Construction::Resource);
-        self.resources.insert(owner, resource.with_class(instance));
-        Ok(instance)
     }
 
     fn default_type_param_bindings(&mut self, tid: TemplateId) -> Vec<(shapes::TypeName, Ty)> {
@@ -430,6 +125,14 @@ impl<'h, 'a> Solver<'h, 'a> {
     fn specialized_argument(&mut self, ty: Ty, declared: Option<Ty>) -> bool {
         match self.types.kind(ty) {
             _ if self.types.view_properties(ty).is_some() => true,
+            TyKind::Object { index: None, .. }
+            | TyKind::ClassInst(_)
+            | TyKind::Generic { .. }
+            | TyKind::Union(_)
+                if declared.is_some_and(|d| self.identity_view(d, ty)) =>
+            {
+                true
+            }
             TyKind::ClassConstructor(_) | TyKind::Func(_) => true,
             TyKind::Promise(_, reason) if reason != Ty::BOXED_REASON => true,
             TyKind::Array(seed) => {
@@ -453,11 +156,10 @@ impl<'h, 'a> Solver<'h, 'a> {
                     TyKind::Array(element) => element,
                     _ => structure,
                 };
-                self.types.kind(element).nominal().is_some_and(|(name, _)| {
-                    self.decls.unshadowed(name)
-                        && crate::source::CollectionKind::from_type_name(name.get(self.ctx))
-                            .is_some()
-                }) || self.hierarchy_annotation(ty)
+                self.collection_kind(element).is_some()
+                    || self
+                        .index
+                        .hierarchy_annotation(self.decls, self.types.kind(ty))
             }),
             TyKind::Regex(_) => {
                 declared.is_none_or(|d| self.types.is_open(d) || self.regex_annotation(d))
@@ -546,10 +248,21 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
             _ => receiver,
         };
-        let argc = match view.argc {
+        let argc = match view.arguments {
+            Some(ArgumentsUse::Count(_))
+                if invocation == Invocation::VariableArity || invocation.boxed() =>
+            {
+                Ty::NUMBER
+            }
+            Some(ArgumentsUse::Count(_)) => self.types.number_literal(given as f64),
+            Some(ArgumentsUse::Object(_)) => {
+                self.require_shared(Runtime::ArgumentObject)?;
+                for &ty in args {
+                    self.make_dynamic(ty);
+                }
+                Ty::DYNAMIC
+            }
             None => Ty::VOID,
-            Some(_) if invocation == Invocation::VariableArity || invocation.boxed() => Ty::NUMBER,
-            Some(_) => self.types.number_literal(given as f64),
         };
         let index = self.index;
         // Switch parameters keep their literal arguments; dynamic parameters take their declared
@@ -645,23 +358,22 @@ impl<'h, 'a> Solver<'h, 'a> {
         };
         let inputs = self.types.tuple(args);
         let args_key = self.argument_key(inputs, caller);
-        let list_result =
-            if self.index.returns_empty_list.contains(template.index()) && !view.explicit_return {
-                let result = match witness {
-                    Some(w) => w.signature.as_ref().and_then(|s| s.result),
-                    None => self.list_exports[template].flatten(),
-                };
-                caller
-                    .and_then(|id| self.instances.get(id))
-                    .filter(|i| i.template == template)
-                    .and_then(|i| i.list_result)
-                    .or_else(|| {
-                        let ty = self.types.export_type(self.ctx, result?);
-                        matches!(self.types.kind(ty), TyKind::Array(_)).then_some(ty)
-                    })
-            } else {
-                None
+        let list_result = if self.index.returns_empty_list.contains(template.index())
+            && !view.explicit_return
+        {
+            let result = match witness {
+                Some(Export::Wit(result)) => result,
+                Some(Export::Source(_)) => None,
+                None => self.list_exports.get(&template).copied().flatten(),
             };
+            caller
+                .and_then(|id| self.instances.get(id))
+                .filter(|i| i.template == template)
+                .and_then(|i| i.list_result)
+                .or_else(|| result.filter(|&ty| matches!(self.types.kind(ty), TyKind::Array(_))))
+        } else {
+            None
+        };
         let receiver_key = receiver.map(|receiver| match receiver {
             Receiver::Object(ty) => Receiver::Object(self.argument_key(ty, caller)),
             Receiver::Class(class) => Receiver::Class(class),
@@ -787,11 +499,9 @@ impl<'h, 'a> Solver<'h, 'a> {
             let declared = self.index.locals.rows[local].declared;
             let declared = self.index.substitute(self.types, declared, &type_bindings);
             let supplied = self.types.tuple_slice(param_inputs).get(p_idx).copied();
-            let bound_ty = if Some(param.id) == view.argc {
+            let bound_ty = if param.arguments_object.is_some() {
                 argc
-            } else if matches!(view.kind, TemplateKind::ClassConstructor(_))
-                && param.arguments_object.is_none()
-            {
+            } else if matches!(view.kind, TemplateKind::ClassConstructor(_)) {
                 // The receiver supplies type arguments. Each construction writes its values
                 // into the same parameter slots and the same rest element cell.
                 if self.types.fixes_layout(declared)
@@ -921,8 +631,8 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             crate::engine::fresh_func_id(&mut self.last_func_id)?
         };
-        let emitted_name = if let Some(w) = witness.filter(|w| w.signature.is_none()) {
-            w.name.clone()
+        let emitted_name = if let Some(Export::Source(name)) = witness {
+            name.to_owned()
         } else if !pliron::identifier::Identifier::is_valid(&view.name)
             || view.kind.is_class_member()
             || matches!(
@@ -936,7 +646,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         } else {
             format!("{}_instance_{emitted_func_id}", view.raw_name())
         };
-        let activation = self.facts.activation(local_slots);
+        let activation = self.facts.alloc_locations(local_slots.into_iter());
         if invocation.boxed() {
             for loc in activation.locations().take(view.params.len()) {
                 if self.facts[loc] == Ty::DYNAMIC {

@@ -366,22 +366,21 @@ fn member_value(value: *mut u8) -> *mut u8 {
 /// `value[index]` of an array, or `undefined`.
 #[inline(always)]
 pub(super) fn json_index(value: *mut u8, index: f64, inherited: bool) -> *mut u8 {
-    if tag(value) != ARRAY {
-        let mut text = [0; 40];
-        let name = Name::from_bytes(crate::runtime::number_format(index, &mut text));
+    if tag(value) == ARRAY
+        && let Some(index) = perry_rt_sys::json::numeric_index(index)
+    {
         return if inherited {
-            properties::read(value, name, false)
+            array_element(value, index)
         } else {
-            properties::read_own(value, name)
+            own_array_element(value, index).unwrap_or(core::ptr::null_mut())
         };
     }
-    if !(index >= 0.0 && libm::trunc(index) == index && index < f64::from(u32::MAX)) {
-        return core::ptr::null_mut();
-    }
+    let mut text = [0; 40];
+    let name = Name::from_bytes(crate::runtime::number_format(index, &mut text));
     if inherited {
-        array_element(value, index as u32)
+        properties::read(value, name, false)
     } else {
-        own_array_element(value, index as u32).unwrap_or(core::ptr::null_mut())
+        properties::read_own(value, name)
     }
 }
 
@@ -500,14 +499,10 @@ fn own_keys(value: *mut u8, keys: Keys) -> crate::runtime::ReferenceArray {
     unsafe {
         let kind = word(value, 0);
         let indexed = view::indexed_length(value);
-        let graph = if kind == VIEW {
-            view::key_graph(value)
-        } else if kind == ARRAY {
-            properties::existing_storage(value)
-        } else if kind == STRING {
-            core::ptr::null_mut()
-        } else {
-            properties::storage(value)
+        let graph = match kind {
+            VIEW => view::key_graph(value),
+            FUNCTION => reflection::function_properties(value, core::ptr::null_mut()),
+            _ => properties::existing_storage(value),
         };
         let count = if graph.is_null() {
             0
@@ -558,6 +553,42 @@ pub(crate) extern "C" fn std_array_constructor_length(value: *mut u8) -> f64 {
     view::valid_length(length).map_or(0.0, f64::from)
 }
 
+/// Packed calls store initialized JSON references, including explicit `undefined`.
+fn arguments(
+    items: &perry_rt_sys::layout::array::Header,
+) -> impl ExactSizeIterator<Item = Json> + Clone + '_ {
+    let words = if items.len == 0 {
+        &[][..]
+    } else {
+        // SAFETY: the caller passes a nonempty array of `items.len` live references.
+        unsafe { core::slice::from_raw_parts(items.data, items.len as usize) }
+    };
+    words.iter().map(|&item| node(item as u32))
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_arguments(items: &perry_rt_sys::layout::array::Header) -> Json {
+    let result = new_node(OBJECT);
+    // SAFETY: a fresh ordinary object.
+    unsafe {
+        set_word(
+            result,
+            perry_rt_sys::json::NODE_FLAGS,
+            perry_rt_sys::json::ARGUMENTS,
+        )
+    };
+    properties::put_member(
+        result,
+        keys::LENGTH.node(),
+        std_json_from_number(f64::from(items.len)),
+        0,
+    );
+    for (index, item) in (0u32..).zip(arguments(items)) {
+        append(result, item, index_text(index));
+    }
+    result
+}
+
 /// `Array(...items)` through a dynamic call or construction: a dynamic array, which can hold own
 /// properties and the prototype of a subclass. A single number is the length of an array of
 /// holes.
@@ -566,10 +597,9 @@ pub(crate) extern "C" fn std_json_array_construct(
     items: &perry_rt_sys::layout::array::Header,
 ) -> Json {
     let array = object::with_capacity(items.len);
-    // SAFETY: packed arguments hold `len` initialized references.
-    let items = unsafe { core::slice::from_raw_parts(items.data, items.len as usize) };
-    if let [single] = items
-        && let Some(length) = json_number(perry_rt_sys::json::node(*single as u32))
+    let items = arguments(items);
+    if items.len() == 1
+        && let Some(length) = items.clone().next().and_then(json_number)
     {
         if let Some(length) = view::valid_length(length.as_f64()) {
             // SAFETY: a fresh `ARRAY` node.
@@ -577,9 +607,9 @@ pub(crate) extern "C" fn std_json_array_construct(
         }
         return array;
     }
-    for &item in items {
+    for item in items {
         // SAFETY: a fresh `ARRAY` node and a live reference.
-        unsafe { object::push(array, perry_rt_sys::json::node(item as u32)) };
+        unsafe { object::push(array, item) };
     }
     array
 }
@@ -874,6 +904,11 @@ pub(crate) extern "C" fn scalar_node(kind: u32, payload: u32) -> Json {
     let node = new_node(kind);
     unsafe { set_word(node, 8, payload) };
     node
+}
+
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn std_json_require_coercible(value: Json) {
+    checked(value, Access::Object);
 }
 
 #[unsafe(no_mangle)]

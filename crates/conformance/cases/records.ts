@@ -19,6 +19,15 @@ const nullBefore = boundary.rows[0].row === null;
 const undefinedBefore = boundary.rows[0].row === undefined;
 const assertedRow = boundary.rows[0].row!;
 console.log("non-null-assertion", assertedRow === null);
+{
+  const pair = { x: 1, y: 2 };
+  let key = "x";
+  pair[key as keyof typeof pair] = JSON.parse("true");
+  console.log("computed field", pair.x, pair.y);
+  console.log("deleted", Reflect.deleteProperty(pair, key), pair.x, key in pair, Object.keys(pair).join());
+  Reflect.defineProperty(pair, key, { value: undefined, writable: true, enumerable: true, configurable: true });
+  console.log("present", pair.x, key in pair, Object.keys(pair).join());
+}
 const counts: Record<string, number> = {a: 1};
 const key = "a";
 (counts[key] as number) += 2;
@@ -244,6 +253,14 @@ class Counter {
     return `${this.label}:${this.count}`;
   }
 }
+class BigCounter {
+  count = 1n;
+  get value() { return this.count; }
+  set value(v: bigint) { this.count = v; }
+}
+const bigCounter = new BigCounter();
+console.log("accessor update", String(++bigCounter["value"]), typeof bigCounter.count, String(bigCounter.value++));
+
 class Holder<T> {
   item: T;
   constructor(item: T) {

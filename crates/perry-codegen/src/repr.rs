@@ -84,11 +84,17 @@ pub(crate) fn wasm_type(ctx: &Context, ty: TypeHandle) -> Result<TypeHandle> {
 }
 
 pub(crate) fn slot_kind(ctx: &Context, ty: TypeHandle) -> Result<MemKind> {
-    Ok(match repr(ctx, ty)? {
-        Repr::F64 => MemKind::F64,
-        Repr::I64 => MemKind::I64,
-        _ => MemKind::I32,
-    })
+    Ok(repr(ctx, ty)?.slot_kind())
+}
+
+impl Repr {
+    pub(crate) fn slot_kind(self) -> MemKind {
+        match self {
+            Self::F64 => MemKind::F64,
+            Self::I64 => MemKind::I64,
+            Self::Bool | Self::Ref | Self::I32 => MemKind::I32,
+        }
+    }
 }
 
 pub(crate) fn optional_inner(ctx: &Context, ty: TypeHandle) -> Option<TypeHandle> {

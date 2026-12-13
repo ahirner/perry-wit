@@ -2,9 +2,9 @@
 use super::super::BitSet;
 use super::super::plans::ExprIdx;
 use super::super::types::{
-    ActivationSpan, ArmsId, CaptureOwner, ClassId, ClassInstId, DispatcherId, FieldLocSpan,
-    FuncIdentity, Idx, IdxVec, InstanceId, Interned, LocId, Pool, ReactionId, TemplateId, TimerId,
-    Ty, TyKind, TypeTable,
+    ArmsId, CaptureOwner, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
+    InstanceId, Interned, LocId, LocationSpan, ReactionId, TemplateId, TimerId, Ty, TyKind,
+    TypeTable,
 };
 use super::super::types::{LocalInfo, LocalStorage};
 use crate::hir_compat;
@@ -83,7 +83,7 @@ impl Invocation {
 }
 
 pub(crate) struct Instance {
-    pub(in crate::engine) activation: ActivationSpan,
+    pub(in crate::engine) activation: LocationSpan,
     pub(crate) is_witness: bool,
     pub(crate) list_result: Option<Ty>,
     pub(crate) template: TemplateId,
@@ -113,15 +113,35 @@ impl Instance {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) enum ClassMode {
+    #[default]
+    Native,
+    Constructor(super::BoxedId),
+    Reflective(super::BoxedId),
+}
+
+impl ClassMode {
+    pub(crate) fn arm(self) -> Option<super::BoxedId> {
+        match self {
+            Self::Native => None,
+            Self::Constructor(id) | Self::Reflective(id) => Some(id),
+        }
+    }
+
+    pub(crate) fn reflective(self) -> bool {
+        matches!(self, Self::Reflective(_))
+    }
+}
+
 pub(crate) struct ClassInst {
     pub(crate) ty: Ty,
     pub(crate) class: ClassId,
     pub(crate) args: Ty,
-    pub(crate) field_locs: FieldLocSpan,
+    pub(crate) field_locs: LocationSpan,
     pub(crate) initializer: Option<InstanceId>,
     pub(crate) parent: Option<ClassInstId>,
-    pub(crate) boxed: Option<super::BoxedId>,
-    pub(crate) prototype: Option<FunctionTarget>,
+    pub(crate) mode: ClassMode,
     pub(crate) ctor_inst: Option<InstanceId>,
     pub(crate) emitted_name: String,
 }
@@ -129,7 +149,7 @@ pub(crate) struct ClassInst {
 impl ClassInst {
     pub(super) fn constructor_calls(&self) -> impl Iterator<Item = FunctionTarget> + use<> {
         [
-            self.prototype,
+            self.mode.reflective().then_some(FunctionTarget::Boxed),
             self.initializer.map(FunctionTarget::Direct),
             self.ctor_inst.map(FunctionTarget::Direct),
         ]
@@ -167,6 +187,7 @@ impl FunctionTarget {
 pub(crate) enum CallTarget {
     Function(FunctionTarget),
     Method(FunctionTarget),
+    Construct,
     ThrowTypeError,
 }
 
@@ -174,6 +195,7 @@ impl CallTarget {
     pub(crate) fn callee(self) -> Option<FunctionTarget> {
         match self {
             Self::Function(f) | Self::Method(f) => Some(f),
+            Self::Construct => Some(FunctionTarget::Boxed),
             Self::ThrowTypeError => None,
         }
     }
@@ -241,10 +263,10 @@ pub(crate) struct Dispatcher {
     pub(in crate::engine) result: Ty,
     pub(in crate::engine) callee_ty: Ty,
     pub(crate) arms: ArmsId,
-    pub(in crate::engine) arg_tys: Ty,
+    pub(crate) arg_tys: Ty,
     pub(crate) recv_ty: Option<Ty>,
     /// The last argument after a spread packs the remaining elements.
-    pub(crate) spread: Option<usize>,
+    pub(in crate::engine) spread: Option<usize>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -331,6 +353,43 @@ pub(crate) enum PromisePlan {
 }
 
 #[derive(Clone, Copy, Debug)]
+pub(crate) enum CollectionInit {
+    Contextual,
+    Empty,
+    Populate(InstanceId),
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum MemberPlan {
+    Property,
+    Builtin(super::BoxedId),
+    Dispatch,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum MemberCall {
+    Get(InstanceId),
+    Set(InstanceId),
+    Update { get: InstanceId, set: InstanceId },
+}
+
+impl MemberCall {
+    pub(crate) fn getter(self) -> Option<InstanceId> {
+        match self {
+            Self::Get(get) | Self::Update { get, .. } => Some(get),
+            Self::Set(_) => None,
+        }
+    }
+
+    pub(crate) fn setter(self) -> Option<InstanceId> {
+        match self {
+            Self::Set(set) | Self::Update { set, .. } => Some(set),
+            Self::Get(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 pub(crate) enum SiteResolution {
     Unsupported(&'static str),
     Selected(usize),
@@ -355,21 +414,18 @@ pub(crate) enum SiteResolution {
         ty: Ty,
         shared: Ty,
     },
-    ResourceCall(crate::wit::MemberId),
+    Import(crate::wit::MemberId, crate::wit::ImportKind),
     Static(crate::source::StaticMethod),
     Regex(Option<perry_mir::RegexLiteral>),
-    ReadMember(InstanceId),
+    Accessor(MemberCall),
     DisplayException {
         cases: super::super::types::ExceptionSpan,
         symbol: bool,
     },
-    /// The `valueOf` or `toString` that converts each built-in object operand of an operator
-    /// with ToPrimitive.
-    Primitive([Option<InstanceId>; 2]),
-    WriteMember(InstanceId),
-    UpdateMember {
-        get: Option<InstanceId>,
-        set: Option<InstanceId>,
+    /// ToPrimitive calls in operand order and the operator's JavaScript result.
+    Primitive {
+        conversions: [Option<InstanceId>; 2],
+        result: Ty,
     },
     ClassValue(ClassInstId, Option<super::BoxedId>),
     ClassNew(ClassInstId),
@@ -378,29 +434,27 @@ pub(crate) enum SiteResolution {
     /// A dynamic `FUNCTION` value created at this site; planning fills its environment.
     Boxed {
         arm: crate::engine::types::BoxedId,
-        identity: FuncIdentity,
         env: Option<super::super::ClosureValue>,
     },
     BranchResult(Ty),
     ObjectSpread(Ty),
-    DynamicMember(Option<FunctionTarget>),
+    DynamicMember(MemberPlan),
     TypedArray(Ty),
+    NullishReceiver,
+    MissingProperty,
     ZeroSizedFieldSet,
     Literal(&'static perry_hir::ir::Expr),
     Local(perry_hir::types::LocalId),
     UsingCheck,
-    CollectionNew(Ty),
+    CollectionNew(Ty, CollectionInit),
     ReadFile {
         text: bool,
     },
     Cell(LocId),
     FoldBool(bool),
     ResolvedIntrinsic(perry_mir::Intrinsic),
-    /// A private name test that the receiver's field slot answers: whether the field's
-    /// initializer has run.
-    PrivateSlot,
-    /// A static private name test: whether the receiver is the class.
-    IsClass(ClassInstId),
+    /// The receiver's native element or private field slot answers the presence check.
+    NativeSlot,
     Promise {
         value_loc: LocId,
         settlers: [TemplateId; 2],
@@ -419,18 +473,32 @@ pub(crate) enum SiteResolution {
 }
 
 impl SiteResolution {
+    pub(crate) fn source_call(
+        self,
+        expr: &perry_hir::ir::Expr,
+    ) -> Option<crate::source::SourceCall<'_>> {
+        let call = crate::source::SourceCall::of(expr)?;
+        match self {
+            Self::Forward { apply, .. } => call.forwarded(apply),
+            _ => Some(call),
+        }
+    }
+
     /// Calls made while evaluating this expression, excluding class construction and async callbacks.
     pub(super) fn immediate_calls(self) -> impl Iterator<Item = CallTarget> {
         let direct = |id| CallTarget::Function(FunctionTarget::Direct(id));
         let calls = match self {
             Self::Call(call) | Self::Forward { target: call, .. } => [Some(call), None],
-            Self::RuntimeCall { target, .. }
-            | Self::ReadMember(target)
-            | Self::WriteMember(target) => [Some(direct(target)), None],
-            Self::UpdateMember { get, set } | Self::Primitive([get, set]) => {
-                [get, set].map(|id| id.map(direct))
+            Self::RuntimeCall { target, .. } => [Some(direct(target)), None],
+            Self::CollectionNew(_, CollectionInit::Populate(target)) => [
+                Some(CallTarget::Method(FunctionTarget::Direct(target))),
+                None,
+            ],
+            Self::Accessor(call) => [call.getter().map(direct), call.setter().map(direct)],
+            Self::Primitive { conversions, .. } => conversions.map(|id| id.map(direct)),
+            Self::DynamicMember(MemberPlan::Dispatch) => {
+                [Some(CallTarget::Method(FunctionTarget::Boxed)), None]
             }
-            Self::DynamicMember(target) => [target.map(CallTarget::Method), None],
             _ => [None, None],
         };
         calls.into_iter().flatten()
@@ -439,6 +507,7 @@ impl SiteResolution {
 
 #[derive(Clone, Copy, Default, Debug)]
 pub(crate) struct SiteEntry {
+    pub(crate) narrowed: Option<Ty>,
     pub(crate) throw_payload: Option<Ty>,
     pub(crate) erased: bool,
     pub(crate) resolution: Option<SiteResolution>,
@@ -470,17 +539,12 @@ impl SiteEntry {
     }
 }
 
-pub(crate) enum AdapterResult {
-    Declared(Ty),
-    Inferred(LocId),
-}
-
 pub(crate) enum ExportRoot {
     Function(InstanceId),
     Adapter {
         target: hir_compat::Target<InstanceId>,
-        params: Ty,
-        result: AdapterResult,
+        params: super::super::types::TypeListId,
+        result: Ty,
     },
 }
 
@@ -493,16 +557,14 @@ pub(crate) struct ExceptionDisplay {
 pub(crate) struct Solved {
     pub(in crate::engine) last_func_id: perry_hir::types::FuncId,
     pub(crate) exception_displays: super::ExceptionDisplays,
-    pub(crate) writes: super::WriteEffects,
     pub(crate) resources: crate::hir_compat::ResourceClasses<ClassInstId>,
     pub(crate) init_inst: InstanceId,
     pub(crate) instances: IdxVec<InstanceId, Instance>,
     pub(crate) class_insts: IdxVec<ClassInstId, ClassInst>,
     pub(crate) locations: IdxVec<LocId, Ty>,
-    pub(crate) field_locs: Pool<FieldLocSpan, LocId>,
     pub(in crate::engine) dispatch_arms: DispatchArms,
     pub(crate) boxed: IdxVec<super::BoxedId, DispatchArm>,
-    pub(crate) boxed_templates: IdxVec<TemplateId, Option<super::BoxedId>>,
+    pub(in crate::engine) template_uses: IdxVec<TemplateId, super::TemplateUse>,
     pub(in crate::engine) helpers: Helpers,
     pub(in crate::engine) collapsed_locals: IdxVec<super::LocalIdx, Option<LocId>>,
     pub(in crate::engine) inst_sites: IdxVec<InstanceId, InstanceSites>,
@@ -514,13 +576,9 @@ pub(crate) struct Solved {
 
     pub(crate) dict_reads: BitSet,
     pub(crate) self_nested_locs: BitSet,
-    pub(crate) sparse_writes: bool,
     pub(crate) flags: super::ProgramFlags,
-    /// The built-in members installed without their values ([super::BuiltinRead::Presence]).
-    pub(crate) present_builtins: Vec<&'static super::Builtin>,
-    /// The class methods installed without their values, as [Self::present_builtins] are.
-    pub(crate) present_methods: BitSet,
+    pub(in crate::engine) builtins: Vec<super::super::InstalledBuiltin>,
     /// Per instance, the [super::Runtime] functions its code calls, a bit each.
     pub(crate) generated_calls: IdxVec<InstanceId, super::GeneratedCalls>,
-    pub(crate) init_calls: std::collections::BTreeMap<super::Runtime, InstanceId>,
+    pub(crate) shared_calls: std::collections::BTreeMap<super::Runtime, InstanceId>,
 }

@@ -1,5 +1,5 @@
 //! Worklist monomorphization and storage-join solver over dense indices.
-use crate::source::{Arguments, MemberKind, SourceCall, SourceModule};
+use crate::source::{Arguments, ClassHome, MemberKind, SourceCall, SourceModule};
 mod activation;
 mod arrays;
 mod callbacks;
@@ -12,6 +12,7 @@ mod exception;
 mod layouts;
 pub(crate) use exception::ExceptionDisplays;
 use exception::PayloadUse;
+mod exports;
 mod expr;
 mod facts;
 mod instances;
@@ -26,18 +27,18 @@ mod unify;
 mod writes;
 use super::BitSet;
 use super::boundary::{
-    Builtin, BuiltinKey, GenericOwner, Home, Homes, LocalFlags, ModuleIndex, TemplateKind,
+    ArgumentsUse, BuiltinKey, GenericOwner, Home, Homes, LocalFlags, ModuleIndex, TemplateKind,
     global_parent,
 };
 use super::builtins;
 use super::types::{
-    ActivationSpan, BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatcherId,
-    FieldLocSpan, FuncIdentity, Idx, IdxVec, InstanceId, LocId, LocalIdx, ObjectProp, Pool,
-    TemplateId, Ty, TyKind, TypeContext, TypeTable,
+    BoxedId, CaptureOwner, CellKind, ClassId, ClassInstId, DispatcherId, FuncIdentity, Idx, IdxVec,
+    InstanceId, LocId, LocalIdx, LocationSpan, ObjectProp, Pool, TemplateId, Ty, TyKind,
+    TypeContext, TypeTable,
 };
 use crate::{
     Absence, hir_compat,
-    narrowing::{DefinedGuard, Guards},
+    narrowing::Guards,
     shapes::{self, Declarations},
 };
 use eval::first_type_var_name;
@@ -45,7 +46,7 @@ pub(crate) use facts::ProgramFlags;
 use facts::{DynamicSource, Fact, Facts, Subscriptions};
 pub(crate) use ir::*;
 use layouts::ArgumentKey;
-use origins::{Origins, Refs, Selector, Value};
+use origins::{Origins, Provenance, Selector, Value};
 use perry_hir::{
     ir::{CompareOp, Expr, LogicalOp, Stmt},
     types::{LocalId, Type as HirType},
@@ -54,7 +55,7 @@ use perry_wit_diagnostics::{Diagnostic, Result, codes, diag};
 use pliron::context::Context;
 pub(crate) use runtime::{GeneratedCall, GeneratedCalls, Runtime};
 use std::collections::HashMap;
-pub(crate) use writes::WriteEffects;
+use writes::WriteEffects;
 
 const INSTANCE_BUDGET: u16 = 256;
 
@@ -79,17 +80,39 @@ struct ResultContract<'h> {
     param_name: &'h str,
 }
 
-/// What a reader observes of the built-in members it reads, from least to most.
+/// What a reader observes of a property, from least to most.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum BuiltinRead {
-    /// Whether a member is installed, and its attributes: a write looks a key up along the
-    /// prototype chain, where a frozen member makes it throw, and a key test or a deletion shows
-    /// whether one is installed. Such a member is installed without its value.
+enum MemberRead {
+    /// Assignment and deletion can encounter a frozen built-in member.
+    Integrity,
+    /// A key test observes presence without reading the value.
     Presence,
     /// The value of a member under a key the reader does not name.
     Wildcard,
     /// The value of a member under a key the reader names, so calls through the reader reach it.
     Exact,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(in crate::engine) struct TemplateUse {
+    /// Head of the list of boxed closure identities.
+    pub(in crate::engine) arm: Option<BoxedId>,
+    reader: Option<(InstanceId, MemberRead)>,
+}
+
+impl TemplateUse {
+    fn observe(&mut self, reader: InstanceId, observed: MemberRead) {
+        if self.reader.is_none_or(|(_, prior)| observed > prior) {
+            self.reader = Some((reader, observed));
+        }
+    }
+
+    pub(in crate::engine) fn installed(self) -> bool {
+        self.arm.is_some()
+            || self
+                .reader
+                .is_some_and(|(_, read)| read <= MemberRead::Presence)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -118,8 +141,14 @@ impl ModuleIndex<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Export<'a> {
+    Source(&'a str),
+    Wit(Option<Ty>),
+}
+
 struct InstanceReq<'a> {
-    witness: Option<&'a hir_compat::SourceWitness<'a>>,
+    witness: Option<Export<'a>>,
     template: TemplateId,
     receiver: Option<Receiver>,
     capture_owner: CaptureOwner,
@@ -186,17 +215,10 @@ struct EvalState<'h> {
     local_changed: bool,
     deferred: bool,
     current_span: Option<swc_common::Span>,
-    /// The latest indexed read whose element type omits the `undefined` from a missing index.
-    absent_element: Option<&'h Expr>,
     present_element: Option<&'h Expr>,
 }
 
 impl EvalState<'_> {
-    fn may_read_missing_element(&self, expr: &Expr) -> bool {
-        self.absent_element
-            .is_some_and(|read| std::ptr::eq(read, expr))
-    }
-
     fn new(inst: InstanceId, receiver: Option<Receiver>) -> Self {
         Self {
             inst,
@@ -208,7 +230,6 @@ impl EvalState<'_> {
             local_changed: false,
             deferred: false,
             current_span: None,
-            absent_element: None,
             present_element: None,
         }
     }
@@ -259,7 +280,7 @@ pub(crate) fn solve<'h, 'r: 'h>(
         solver.run_worklist()?;
     }
     solver.verify_fixed_point()?;
-    solver.verify_contracts(init_inst)?;
+    solver.verify_contracts()?;
     let exports = solver.boundary_adapters(exports);
     Ok((solver.finish(init_inst), exports))
 }
@@ -280,14 +301,12 @@ struct Solver<'h, 'a> {
     worklist: Vec<InstanceId>,
     queued: BitSet,
     instances: IdxVec<InstanceId, Instance>,
-    list_exports: IdxVec<TemplateId, Option<Option<crate::wit::WitValue<'h>>>>,
+    list_exports: HashMap<TemplateId, Option<Ty>>,
     instance_index: HashMap<InstanceKey, InstanceId>,
     template_counts: IdxVec<TemplateId, u16>,
-    field_locs: Pool<FieldLocSpan, LocId>,
     dispatch_arms: DispatchArms,
     boxed: IdxVec<BoxedId, DispatchArm>,
-    /// Head of the boxed closure identities for each template.
-    boxed_templates: IdxVec<TemplateId, Option<BoxedId>>,
+    template_uses: IdxVec<TemplateId, TemplateUse>,
     helpers: Helpers,
     collapsed_locals: IdxVec<LocalIdx, Option<LocId>>,
     writes: WriteEffects,
@@ -296,10 +315,6 @@ struct Solver<'h, 'a> {
     collapsed_closures: BitSet,
 
     dict_reads: BitSet,
-    /// For each built-in function, and for each static method template, the first instance that
-    /// reads its name from a dynamic value, with the most it observes.
-    builtin_readers: Vec<Option<(InstanceId, BuiltinRead)>>,
-    static_readers: IdxVec<TemplateId, Option<(InstanceId, BuiltinRead)>>,
     class_insts: IdxVec<ClassInstId, ClassInst>,
     class_index: HashMap<(ClassId, ArgumentKey), ClassInstId>,
     type_bindings: IdxVec<InstanceId, Box<[TypeScope]>>,
@@ -309,12 +324,8 @@ struct Solver<'h, 'a> {
     /// Types of fresh callback results before writable fields widen their literals.
     callback_results: HashMap<InstanceId, Ty>,
     last_func_id: perry_hir::types::FuncId,
-    sparse_writes: bool,
-    /// Whether a write through a dynamic value can add an element or set a length, which leaves
-    /// holes in a compiled array that dynamic code reaches ([Facts::dynamic_arrays]).
-    dynamic_element_writes: bool,
     generated_calls: IdxVec<InstanceId, GeneratedCalls>,
-    init_calls: std::collections::BTreeMap<Runtime, InstanceId>,
+    shared_calls: std::collections::BTreeMap<Runtime, InstanceId>,
     active_site: Option<(InstanceId, super::types::ExprIdx)>,
     operands: rustc_hash::FxHashMap<super::types::ExprIdx, Value>,
     /// Whether the program stores a dynamic value in a property, a descriptor or a prototype.
@@ -376,14 +387,23 @@ impl<'h, 'a> Solver<'h, 'a> {
             values.push(Ty::VOID);
         }
         let mut facts = Facts::new(values);
-        for class in index.classes.values().filter(|c| c.hierarchy) {
+        if hir.sparse_arrays {
+            facts.observe_dynamic_source(DynamicSource::SparseArrays);
+        }
+        for class in index.classes.values().filter(|c| {
+            c.hierarchy
+                || c.declaration
+                    .fields
+                    .iter()
+                    .any(|field| field.key_expr.is_some())
+        }) {
             if let Some(template) = class.identity_template() {
                 facts.dynamic.insert(template.index());
             }
             // The class reaches the homes of the built-in class it names. A parent that an
             // expression gives is a value the solver evaluates, which reaches its homes there.
             if let Some(name) = class.declaration.extends_name.as_deref() {
-                facts.homes.insert(Homes::binding(name));
+                facts.flags.homes.insert(Homes::binding(name));
             }
         }
         Self {
@@ -401,13 +421,12 @@ impl<'h, 'a> Solver<'h, 'a> {
             worklist: Vec::new(),
             queued: BitSet::default(),
             instances: IdxVec::default(),
-            list_exports: index.views.filled(None),
+            list_exports: HashMap::new(),
             instance_index: HashMap::with_capacity(64),
             template_counts: index.views.filled(0),
-            field_locs: Pool::default(),
             dispatch_arms: DispatchArms::default(),
             boxed: Default::default(),
-            boxed_templates: index.views.filled(None),
+            template_uses: index.views.filled(TemplateUse::default()),
             helpers: Helpers::default(),
             collapsed_locals: index.locals.rows.filled(None),
             writes: WriteEffects::default(),
@@ -416,8 +435,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             collapsed_closures: BitSet::default(),
 
             dict_reads: BitSet::default(),
-            builtin_readers: vec![None; index.builtins().count()],
-            static_readers: index.views.filled(None),
             class_insts: IdxVec::default(),
             class_index: HashMap::with_capacity(16),
             type_bindings: IdxVec::default(),
@@ -425,10 +442,8 @@ impl<'h, 'a> Solver<'h, 'a> {
             promise_rejections: Default::default(),
             callback_results: HashMap::new(),
             last_func_id: index.max_func_id,
-            sparse_writes: false,
-            dynamic_element_writes: false,
             generated_calls: IdxVec::default(),
-            init_calls: Default::default(),
+            shared_calls: Default::default(),
             active_site: None,
             operands: Default::default(),
             places_dynamic: false,
@@ -550,18 +565,13 @@ impl<'h, 'a> Solver<'h, 'a> {
                 }
             }
             SiteResolution::Boxed { arm, .. } => instance(self.boxed[arm].target),
-            SiteResolution::ClassValue(class, member) => {
-                if let Some(arm) = self.class_insts[class].boxed {
-                    instance(self.boxed[arm].target);
-                }
-                if let Some(arm) = member {
-                    instance(self.boxed[arm].target);
-                }
-            }
-            SiteResolution::ClassNew(class_inst) => {
-                self.class_insts[class_inst]
+            SiteResolution::ClassValue(class, _) | SiteResolution::ClassNew(class) => {
+                self.class_insts[class]
                     .constructor_calls()
                     .for_each(function);
+                if let SiteResolution::ClassValue(_, Some(arm)) = resolution {
+                    instance(self.boxed[arm].target);
+                }
             }
             SiteResolution::Promise {
                 plan: PromisePlan::Invoke(executor),
@@ -622,9 +632,10 @@ impl<'h, 'a> Solver<'h, 'a> {
             }
         }
         let mut builtin_by_reader = self.instances.filled(Vec::new());
-        for (template, reader) in self.index.builtins().zip(&self.builtin_readers) {
-            if let Some((reader, BuiltinRead::Exact)) = *reader
-                && let Some(arm) = self.boxed_templates[template]
+        for template in self.index.builtins() {
+            let usage = self.template_uses[template];
+            if let Some((reader, MemberRead::Exact)) = usage.reader
+                && let Some(arm) = usage.arm
             {
                 builtin_by_reader[reader].push(self.boxed[arm].target);
             }
@@ -634,7 +645,7 @@ impl<'h, 'a> Solver<'h, 'a> {
             if let TemplateKind::Builtin(builtin) = self.index.view(arm.identity.template).kind
                 && let Some(name) = builtin.parent()
                 && let Some(parent) = self.index.global_builtin(name)
-                && let Some(parent) = self.boxed_templates[parent]
+                && let Some(parent) = self.template_uses[parent].arm
             {
                 builtin_by_reader[arm.target].push(self.boxed[parent].target);
             }
@@ -742,7 +753,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         let mut changed = !empty.is_empty();
         for instance in self.class_insts.iter() {
             let fields = &self.index.class(instance.class).fields;
-            for (&(field, _), &loc) in fields.iter().zip(&self.field_locs[instance.field_locs]) {
+            for (&(field, _), loc) in fields.iter().zip(instance.field_locs.locations()) {
                 if field.init.is_none()
                     && !matches!(field.ty, HirType::Any | HirType::Unknown)
                     && self.facts.resolve(loc).1 == Ty::BOTTOM
@@ -835,7 +846,7 @@ impl<'h, 'a> Solver<'h, 'a> {
         }
     }
 
-    fn verify_contracts(&mut self, init: InstanceId) -> Result<()> {
+    fn verify_contracts(&mut self) -> Result<()> {
         for contract in &self.result_contracts {
             let inst = &self.instances[contract.inst];
             let actual = self
@@ -851,11 +862,8 @@ impl<'h, 'a> Solver<'h, 'a> {
                         ..
                     }
                 ) {
-                self.facts.written_elements(
-                    self.types,
-                    init,
-                    self.facts.values[inst.return_loc].refs,
-                )
+                self.facts
+                    .written_elements(self.types, self.facts.values[inst.return_loc].origin)
             } else {
                 None
             };

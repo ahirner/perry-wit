@@ -16,21 +16,20 @@ use swc_ecma_visit::{VisitMut, VisitMutWith};
 
 mod calls;
 mod classes;
-mod declarations;
 mod dispose;
 pub(crate) use calls::{
-    Delegate, GlobalLookup, LiteralOp, MemberKey, RuntimeCall, call_arguments, checked_local,
-    class_receiver, collection_slot, global_name, global_receiver, instance_class, member,
-    member_assignment, runtime_call,
+    Access, Delegate, GlobalLookup, LiteralOp, MemberKey, Reference, RuntimeCall, call_arguments,
+    checked_local, class_receiver, collection_slot, global_name, global_receiver, instance_class,
+    member, runtime_call,
 };
 pub(crate) use classes::{
-    ClassOp, FreshStatics, StaticInit, class_op, direct_constructor, hidden_field, is_static_block,
-    private_field, super_arguments, super_method,
+    ClassOp, FieldKey, FreshStatics, PrivateName, StaticInit, SuperAccess, class_op,
+    direct_constructor, hidden_field, is_static_block, super_arguments, super_member,
 };
 pub(crate) use dispose::{dispose_method, is_dispose_symbol, take_dispose_aliases};
 mod locations;
 pub(crate) use calls::{is_array_insertion, is_response_json, is_source_extern, is_uint8_array};
-pub(crate) use locations::{Locations, const_tuple, non_null_assertion};
+pub(crate) use locations::{Locations, const_tuple};
 pub(crate) use locations::{display_name, function_label, has_source_offset, strip_module_prefix};
 mod iteration;
 pub(crate) use iteration::selected_operand;
@@ -42,8 +41,7 @@ mod witnesses;
 pub(crate) use streams::is_writable_to_web;
 pub(crate) use timers::is_timer_module;
 pub(crate) use witnesses::{
-    ExportDeclaration, ResourceClass, ResourceClasses, SourceWitness, Target, Witnesses,
-    adapter_name,
+    ExportDeclaration, ResourceClasses, SourceWitness, Target, Witness, Witnesses, adapter_name,
 };
 
 struct Prepare<'a> {
@@ -167,6 +165,7 @@ impl VisitMut for Prepare<'_> {
     }
 
     fn visit_mut_class(&mut self, class: &mut ast::Class) {
+        classes::preserve_public_keys(class);
         let scope = self.enter_types(class.type_params.as_deref());
         class.visit_mut_children_with(self);
         self.type_scope.truncate(scope);
@@ -201,7 +200,32 @@ impl VisitMut for Prepare<'_> {
     }
 
     fn visit_mut_expr(&mut self, expr: &mut ast::Expr) {
+        let async_generator =
+            matches!(expr, ast::Expr::Fn(f) if f.function.is_async && f.function.is_generator);
         expr.visit_mut_children_with(self);
+        // HIR folds typeof Function.prototype to "object" and classifies
+        // a rewritten async generator as a synchronous constructor source.
+        let preserve = match expr {
+            ast::Expr::Unary(op)
+                if op.op == ast::UnaryOp::TypeOf
+                    && matches!(&*op.arg, ast::Expr::Member(access)
+                    if matches!(&*access.obj, ast::Expr::Ident(id) if id.sym == "Function")
+                        && matches!(&access.prop, ast::MemberProp::Ident(id) if id.sym == "prototype")) =>
+            {
+                Some((&mut *op.arg, op.span))
+            }
+            ast::Expr::Fn(f) if async_generator => {
+                let span = f.function.span;
+                Some((&mut *expr, span))
+            }
+            _ => None,
+        };
+        if let Some((value, span)) = preserve {
+            *value = ast::Expr::Seq(ast::SeqExpr {
+                span,
+                exprs: vec![Box::new(value.take())],
+            });
+        }
         if self.generator == Some(GeneratorKind::Async) {
             streams::suspension(expr);
         }
@@ -313,7 +337,7 @@ impl VisitMut for Prepare<'_> {
 
     fn visit_mut_class_prop(&mut self, prop: &mut ast::ClassProp) {
         prop.visit_mut_children_with(self);
-        classes::preserve_field_type(prop);
+        classes::preserve_field(prop);
     }
 }
 
@@ -324,23 +348,21 @@ pub(crate) fn lower<'s, 'r>(
 ) -> Result<(crate::source::SourceModule<'s>, Vec<SourceWitness<'r>>)> {
     let mut ast = loaded.module;
     let mut locations = loaded.locations;
-    let (witnesses, top_level, unresolved) = GLOBALS.set(&Globals::new(), || {
+    let (witnesses, mut analysis, unresolved) = GLOBALS.set(&Globals::new(), || {
         let unresolved = Mark::new();
         let top_level = Mark::new();
         ast.visit_mut_with(&mut resolver(unresolved, top_level, true));
         let unresolved = SyntaxContext::empty().apply_mark(unresolved);
         locations.collect(&ast);
         timers::check_imports(&ast, &locations)?;
-        declarations::check(&ast, &locations)?;
-        crate::source::constructors::bind(&mut ast, unresolved, &locations)?;
-        streams::preserve_options(&mut ast, unresolved, &locations)?;
+        let top_level = SyntaxContext::empty().apply_mark(top_level);
+        let analysis = crate::source::analyze(&mut ast, &mut locations, top_level, unresolved)?;
         Ok::<_, Diagnostic>((
             witnesses::resolve(&ast, &loaded.exports, world, &mut locations, unresolved)?,
-            SyntaxContext::empty().apply_mark(top_level),
+            analysis,
             unresolved,
         ))
     })?;
-    let mut analysis = crate::source::analyze(&mut ast, &mut locations, top_level);
     let mut prepare = Prepare {
         analysis: &mut analysis,
         local_types: Vec::new(),
@@ -396,8 +418,8 @@ pub(crate) fn lower<'s, 'r>(
     }
     for class in &mut module.classes {
         for field in &mut class.fields {
-            if private_field(field) {
-                field.name = perry_hir::private_names::private_value_key(class.id, &field.name);
+            if let FieldKey::Private(name) = FieldKey::of(field) {
+                field.name = perry_hir::private_names::private_value_key(class.id, name);
             }
         }
     }
@@ -683,8 +705,7 @@ function builtin() { return new Set<string>(); }
                     Some(crate::source::Constructor {
                         kind: crate::source::CollectionKind::Set,
                         types: [HirType::String],
-                        init: None,
-                        ..
+                        args: [],
                     })
                 ));
             } else {
@@ -768,3 +789,14 @@ pub(crate) fn error_class(code: u32) -> Result<perry_mir::ErrorKind> {
 
 mod objects;
 pub(crate) use objects::{literal_option, object_literal_pairs, read_file_text};
+
+/// Perry's generator pass also instruments ordinary closures. Their lexical
+/// class environment already supplies the private key for each access.
+pub(crate) fn redundant_brand(expr: &Expr) -> bool {
+    matches!(
+        expr,
+        Expr::PrivateLexicalBrand(_)
+            | Expr::PrivateLexicalBrandPush(_)
+            | Expr::PrivateLexicalBrandPop
+    )
+}

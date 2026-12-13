@@ -143,7 +143,7 @@ pub(super) fn exports(
             }
         };
         let function = entry.function;
-        let core_name = entry.core_name(resolve);
+        let core_name = entry.core_name();
         let signature = layouts.world.export_signature(function);
         let implementation = mir_function.get_symbol_name(ctx).to_string();
         let expected_async = function.kind.is_async();
@@ -280,7 +280,8 @@ mod tests {
             "export function left(x: {n:number,label:string}, y: {n:number,label:string}) { return x; } export function right() { return 'r'; }",
             "order.ts",
             &Default::default(),
-            &perry_frontend::wit::WorldTypes::new(&resolve, Some(world)),
+            &perry_frontend::wit::WorldTypes::with_imports(&resolve, world, |_, _, _| None::<()>)?
+                .0,
             Some((&resolve, world)),
         )?;
         let mut targets = program.exports;

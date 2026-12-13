@@ -14,7 +14,7 @@ impl ProgramFacts {
         let ty = value.get_type(ctx);
         if ty.deref(ctx).is::<crate::SlotType>()
             && let Some(name) = global(ctx, value)
-            && let Some(&cell) = self.heap.globals.get(&name)
+            && let Some(&cell) = self.heap.shared.get(&Shared::Global(name))
         {
             let inner = self.heap.cells[cell].ty;
             return Ok(self

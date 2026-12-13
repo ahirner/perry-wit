@@ -1,11 +1,12 @@
 //! Module-level lowering: imported built-ins, function signatures and the main function.
 use super::*;
+use crate::engine::{NativeParam, types::Ty};
 use pliron::builtin::op_interfaces::SymbolOpInterface;
 
 #[derive(Clone, Copy)]
 pub(super) enum Parameter<'s> {
-    Source(FuncId, &'s perry_hir::ir::Param),
-    Count(&'s perry_hir::ir::Param),
+    Source(&'s perry_hir::ir::Param),
+    Arguments(&'s perry_hir::ir::Param, ArgumentsUse),
     Capture(&'s perry_hir::ir::Param, u32),
     ClassEnvironment(crate::source::ClassId),
     Receiver,
@@ -14,20 +15,25 @@ pub(super) enum Parameter<'s> {
     NativeRest,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Input {
+    Value,
+    Never,
+    Absent(perry_mir::Absence),
+}
+
 pub(super) struct ParamSig<'s> {
     /// Position before erasing function-valued arguments, including the implicit prefix.
     pub(super) position: usize,
     pub(super) origin: Parameter<'s>,
-    pub(super) is_never: bool,
-    /// Every call passes `undefined`, so the parameter holds it as a constant.
-    pub(super) is_undefined: bool,
+    pub(super) input: Input,
     pub(super) binding: BindingType,
-    pub(super) base: BindingType,
+    pub(super) local: TypeHandle,
 }
 
 impl<'s> ParamSig<'s> {
     pub(super) fn is_rest(&self) -> bool {
-        matches!(self.origin, Parameter::Source(_, p) | Parameter::Capture(p, _) if p.is_rest)
+        matches!(self.origin, Parameter::Source(p) | Parameter::Capture(p, _) if p.is_rest)
             || matches!(self.origin, Parameter::NativeRest)
     }
 
@@ -42,33 +48,41 @@ impl<'s> ParamSig<'s> {
         !matches!(self.origin, Parameter::Source(..))
     }
 
-    pub(super) fn default(&self) -> Option<(FuncId, &'s Expr)> {
-        match self.origin {
-            Parameter::Source(owner, param) => param.default.as_ref().map(|expr| (owner, expr)),
-            _ => None,
-        }
-    }
-
     fn native(
         shapes: &Shapes<'_>,
-        ty: crate::engine::NativeParam,
+        param: NativeParam,
         origin: Parameter<'s>,
         position: usize,
     ) -> Result<Self> {
-        let (binding, is_never) = shapes.native_param(ty)?;
-        let position = match ty {
-            crate::engine::NativeParam::Argument { position, .. }
-            | crate::engine::NativeParam::Rest { position, .. } => position,
-            _ => position,
+        let value = |ty, origin, position| {
+            let binding = shapes.resolved_binding(ty)?;
+            Ok(Self {
+                position,
+                origin,
+                binding,
+                local: binding.carrier,
+                input: if ty == Ty::NEVER {
+                    Input::Never
+                } else {
+                    Input::Value
+                },
+            })
         };
-        Ok(Self {
-            position,
-            origin,
-            binding,
-            base: binding,
-            is_never,
-            is_undefined: false,
-        })
+        match param {
+            NativeParam::Value(ty) => value(ty, origin, position),
+            NativeParam::Argument { position, ty } => value(ty, origin, position),
+            NativeParam::Rest { position, ty } => value(ty, Parameter::NativeRest, position),
+            NativeParam::Environment(id) => {
+                let local = shapes.environment(id)?.record.into();
+                Ok(Self {
+                    position,
+                    origin,
+                    binding: BindingType::plain(local),
+                    local,
+                    input: Input::Value,
+                })
+            }
+        }
     }
 }
 
@@ -101,7 +115,7 @@ pub(super) struct Signature<'s> {
 pub(super) struct CallParameters<'a, 's> {
     pub(super) fixed: &'a [ParamSig<'s>],
     pub(super) rest: Option<&'a ParamSig<'s>>,
-    pub(super) argc: bool,
+    pub(super) arguments: Option<ArgumentsUse>,
     pub(super) class_environment: Option<crate::source::ClassId>,
 }
 
@@ -125,13 +139,7 @@ impl<'s> Signature<'s> {
                 .params
                 .iter()
                 .enumerate()
-                .map(|(index, &p)| {
-                    let origin = match p {
-                        crate::engine::NativeParam::Rest { .. } => Parameter::NativeRest,
-                        _ => Parameter::Native,
-                    };
-                    ParamSig::native(shapes, p, origin, index)
-                })
+                .map(|(index, &p)| ParamSig::native(shapes, p, Parameter::Native, index))
                 .collect::<Result<_>>()?,
             result: shapes.solved_result(function.result, function.is_async)?,
         })
@@ -156,9 +164,11 @@ impl<'s> Signature<'s> {
         {
             params = rest;
         }
-        let (params, argc) = match params.split_last() {
-            Some((param, rest)) if matches!(param.origin, Parameter::Count(_)) => (rest, true),
-            _ => (params, false),
+        let (params, arguments) = match params.split_last() {
+            Some((param, rest)) if let Parameter::Arguments(_, usage) = param.origin => {
+                (rest, Some(usage))
+            }
+            _ => (params, None),
         };
         let (fixed, rest) = match params.split_last() {
             Some((last, fixed)) if last.is_rest() => (fixed, Some(last)),
@@ -167,25 +177,9 @@ impl<'s> Signature<'s> {
         CallParameters {
             fixed,
             rest,
-            argc,
+            arguments,
             class_environment,
         }
-    }
-
-    pub(super) fn supplied_values(
-        &self,
-        prefix: usize,
-        values: &[Value],
-    ) -> impl Iterator<Item = Value> {
-        let CallParameters { fixed, rest, .. } = self.parameters();
-        let trailing = rest
-            .and_then(|p| values.get(p.position - prefix..))
-            .unwrap_or_default();
-        fixed
-            .iter()
-            .skip(prefix)
-            .filter_map(move |param| values.get(param.position - prefix).copied())
-            .chain(trailing.iter().copied())
     }
 
     pub(super) fn carrier_results(&self) -> Vec<TypeHandle> {
@@ -217,7 +211,7 @@ pub(crate) fn build_module<'r>(
     let mut functions = HashMap::new();
     let mut command = None;
     let module = ModuleOp::new(ctx, identifier(&module_name(&declarations.name))?);
-    if specialization.flags.error_views {
+    if specialization.flags.error_views() {
         perry_mir::mark_error_views(ctx, module.get_operation());
     }
     let decls = decls.with_classes(
@@ -260,7 +254,7 @@ pub(crate) fn build_module<'r>(
         if let Some(env) = function.environment {
             params.push(ParamSig::native(
                 &shapes,
-                crate::engine::NativeParam::Environment(env),
+                NativeParam::Environment(env),
                 Parameter::Environment(env),
                 params.len(),
             )?);
@@ -268,7 +262,7 @@ pub(crate) fn build_module<'r>(
         if let Some(receiver) = function.receiver {
             params.push(ParamSig::native(
                 &shapes,
-                crate::engine::NativeParam::Value(receiver),
+                NativeParam::Value(receiver),
                 Parameter::Receiver,
                 params.len(),
             )?);
@@ -302,22 +296,20 @@ pub(crate) fn build_module<'r>(
                     &function.name,
                 ));
             }
-            let (base, is_never) = shapes
-                .native_param(crate::engine::NativeParam::Value(ty))
-                .map_err(|error| {
-                    let source = declarations
-                        .local(param.id)
-                        .and_then(|span| locations.source_at(span.span.lo.0));
-                    let label = if source.is_some_and(|source| source.starts_with(['{', '['])) {
-                        format!("{}", idx + 1)
-                    } else {
-                        format!("'{}'", param.name)
-                    };
-                    let error = shapes
-                        .annotate_local(error, param.id)
-                        .with_note(format!("in parameter {label} of '{display_name}'"));
-                    locations.annotate_caller(error, &function.name)
-                })?;
+            let base = shapes.resolved_binding(ty).map_err(|error| {
+                let source = declarations
+                    .local(param.id)
+                    .and_then(|span| locations.source_at(span.span.lo.0));
+                let label = if source.is_some_and(|source| source.starts_with(['{', '['])) {
+                    format!("{}", idx + 1)
+                } else {
+                    format!("'{}'", param.name)
+                };
+                let error = shapes
+                    .annotate_local(error, param.id)
+                    .with_note(format!("in parameter {label} of '{display_name}'"));
+                locations.annotate_caller(error, &function.name)
+            })?;
 
             let incoming = shapes
                 .types
@@ -326,6 +318,7 @@ pub(crate) fn build_module<'r>(
                 .get(idx)
                 .copied();
             let carrier = if param.default.is_some()
+                && !base.carrier.deref(ctx).is::<JsonType>()
                 && !function.is_exported
                 && incoming.is_none_or(|ty| shapes.types.source.may_be_undefined(ty))
             {
@@ -335,29 +328,34 @@ pub(crate) fn build_module<'r>(
             };
             params.push(ParamSig {
                 position: prefix + idx,
-                origin: if declaration.argc == Some(param.id) {
-                    Parameter::Count(param)
+                origin: if let Some(usage) = declaration.arguments
+                    && param.arguments_object.is_some()
+                {
+                    Parameter::Arguments(param, usage)
                 } else if let Some(index) = declaration.class_capture(idx) {
                     Parameter::Capture(param, index)
                 } else {
-                    Parameter::Source(function.id, param)
+                    Parameter::Source(param)
                 },
-                is_never,
-                is_undefined: incoming == Some(crate::engine::types::Ty::VOID),
+                input: if ty == Ty::NEVER {
+                    Input::Never
+                } else if !param.is_rest
+                    && param.arguments_object.is_none()
+                    && let Some(states) =
+                        incoming.and_then(|ty| shapes.types.source.only_absences(ty))
+                {
+                    Input::Absent(states)
+                } else {
+                    Input::Value
+                },
                 binding: BindingType { carrier, ..base },
-                base,
+                local: base.carrier,
             });
         }
-        let class_environment = declaration.class_environment().or_else(|| {
-            let class = class.filter(|c| {
-                c.runtime_parent() || c.declaration.fields.iter().any(|f| f.key_expr.is_some())
-            })?;
-            crate::source::ClassId::of(class.declaration)
-        });
-        if let Some(id) = class_environment {
+        if let Some(id) = declaration.class_environment() {
             params.push(ParamSig::native(
                 &shapes,
-                crate::engine::NativeParam::Value(crate::engine::types::Ty::DYNAMIC),
+                NativeParam::Value(Ty::DYNAMIC),
                 Parameter::ClassEnvironment(id),
                 params.len(),
             )?);
@@ -383,7 +381,7 @@ pub(crate) fn build_module<'r>(
                 && declaration
                     .captures
                     .iter()
-                    .any(|&id| shapes.global(id).is_none()))
+                    .any(|&id| !shapes.bindings.is_global(id)))
         {
             Body::Inline(function)
         } else {
@@ -427,34 +425,32 @@ pub(crate) fn build_module<'r>(
         !matches!(statement, Stmt::Expr(Expr::Call { callee, .. })
             if hir_compat::is_import_initializer(callee))
     });
-    let entries = statements || exports.iter().any(|witness| witness.target.is_some());
-    let installs = specialization.initializes_builtins() || specialization.installs_function_meta();
-    let has_init = (entries && installs)
-        || !specialization.resources.is_empty()
-        || !bodies.static_fields.is_empty()
+    let exported = exports
+        .iter()
+        .any(|witness| matches!(witness, hir_compat::Witness::Export(..)));
+    let has_init = (exported && specialization.initializes_builtins())
+        || specialization.instances.static_fields().next().is_some()
         || statements;
     if has_init {
         // Without exported functions, the top-level statements (with top-level `await`) form
         // the body of a command's `wasi:cli/run`. With exported functions they initialize the
         // module once before the first entry point, and `run` only awaits that initialization.
-        let persistent = !specialization.resources.is_empty()
-            || exports.iter().any(|witness| witness.target.is_some());
         let async_init = declarations.has_top_level_await;
         let settled = BindingType::plain(void_type(ctx));
         let mut entries = vec![Signature {
             body: Body::Initializer(bodies.init),
-            name: identifier(if persistent {
+            name: identifier(if exported {
                 perry_mir::INITIALIZER
             } else {
                 MAIN
             })?,
-            is_async: !persistent || async_init,
+            is_async: !exported || async_init,
             await_initialization: false,
             params: vec![],
             returns_never: false,
-            result: (!persistent || async_init).then_some(settled),
+            result: (!exported || async_init).then_some(settled),
         }];
-        if persistent {
+        if exported {
             entries.push(Signature {
                 body: Body::Command,
                 name: identifier(MAIN)?,
@@ -471,7 +467,7 @@ pub(crate) fn build_module<'r>(
             if signature.is_async {
                 set_async(ctx, &func);
             }
-            if !persistent || matches!(signature.body, Body::Command) {
+            if !exported || matches!(signature.body, Body::Command) {
                 command = Some(func);
             }
             module.append_operation(ctx, func.get_operation(), 0);
@@ -483,10 +479,12 @@ pub(crate) fn build_module<'r>(
             Body::Source(f) | Body::Constructor(_, f) => {
                 ensure_unsupported!(
                     f.environment.is_some()
-                        || specialization.templates[f.template]
-                            .captures
-                            .iter()
-                            .all(|&id| shapes.global(id).flatten().is_some()),
+                        || specialization.templates[f.template].captures.iter().all(
+                            |&id| matches!(
+                                shapes.bindings.get(id),
+                                Some(super::bindings::Binding::Module(_))
+                            )
+                        ),
                     "closures capturing activation-local values are unsupported: {name}"
                 );
                 f.is_exported
@@ -518,30 +516,29 @@ pub(crate) fn build_module<'r>(
     let exports = exports
         .into_iter()
         .map(|witness| {
-            use hir_compat::ExportDeclaration;
-            let declaration = witness.signature.map(|sig| sig.declaration);
-            let Some(id) = witness.target else {
-                let Some(ExportDeclaration::Function(entry, _)) = declaration else {
-                    bail_internal!("command witness missing its WIT declaration");
-                };
-                return command
-                    .map(|f| ExportTarget::Command(f, entry))
-                    .ok_or_else(|| {
-                        diag!(
-                            codes::MISSING_EXPORT,
-                            "wasi:cli/run requires an implementation or top-level statements"
-                        )
-                    });
+            use hir_compat::{ExportDeclaration, Witness};
+            let (declaration, id) = match witness {
+                Witness::Export(declaration, id) => (declaration, id),
+                Witness::Command(entry) => {
+                    return command
+                        .map(|f| ExportTarget::Command(f, entry))
+                        .ok_or_else(|| {
+                            diag!(
+                                codes::MISSING_EXPORT,
+                                "wasi:cli/run requires an implementation or top-level statements"
+                            )
+                        });
+                }
             };
             let &f = functions
                 .get(&id)
                 .ok_or_else(|| internal!("witness function was not emitted"))?;
             let (entry, annotations) = match declaration {
-                Some(ExportDeclaration::Destructor) => {
-                    return Ok(ExportTarget::Destructor(f, witness.name));
+                ExportDeclaration::Destructor(name) => {
+                    return Ok(ExportTarget::Destructor(f, name));
                 }
-                Some(ExportDeclaration::Function(entry, annotations)) => (Some(entry), annotations),
-                None => (None, Vec::new()),
+                ExportDeclaration::Function(entry, annotations) => (Some(entry), annotations),
+                ExportDeclaration::Source(_) => (None, Vec::new()),
             };
             let symbol = f.get_symbol_name(ctx);
             let name = locations.display_function_name(symbol.as_ref());

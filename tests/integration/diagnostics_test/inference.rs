@@ -135,11 +135,6 @@ fn function_arguments_check_declared_results_and_locate_escaping_values() -> any
             "resolving a Promise with another Promise is not supported yet",
         ),
         (
-            "const m = new Map(); const alias = m; alias.set('k', () => 2);",
-            "alias.set('k', () => 2)",
-            "storing a function value with Map.set",
-        ),
-        (
             "export function run(): number { queueMicrotask(() => {}); return 1; }",
             "queueMicrotask(() => {})",
             "queueMicrotask is not supported",

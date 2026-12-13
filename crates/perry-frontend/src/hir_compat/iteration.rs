@@ -88,16 +88,25 @@ fn runtime(expr: &Expr) -> Option<(&str, &[Expr])> {
     }
 }
 
+impl MemberKey<'_> {
+    /// Perry emits indexed reads for both [x] = iterator and iterator[0].
+    pub(crate) fn iterated(self) -> bool {
+        matches!(self, Self::Computed(expr, _) if matches!(runtime(expr), Some(("arrayRecordIndex", _))))
+    }
+}
+
 pub(crate) fn tuple_position(index: &Expr) -> Option<usize> {
     let position = match runtime(index) {
         Some(("arrayRecordIndex", [_, position])) => position,
         _ => index,
     };
     match position {
-        Expr::Number(n) if *n >= 0.0 && n.fract() == 0.0 => Some(*n as usize),
-        Expr::Integer(n) => usize::try_from(*n).ok(),
+        Expr::String(name) => perry_mir::array_index(name.as_bytes()),
+        Expr::Number(n) => perry_mir::numeric_index(*n),
+        Expr::Integer(n) => perry_mir::numeric_index(*n as f64),
         _ => None,
     }
+    .map(|i| i as usize)
 }
 
 fn compared_bool(expr: &Expr) -> Option<(&Expr, bool)> {
@@ -258,7 +267,7 @@ impl<'h> Locals<'h> {
         };
         let available = self.bound_element(*id)?.available;
         (matches!(available, Availability::Known(false))
-            && crate::narrowing::DefinedGuard::of(condition)?.proves(false, else_expr))
+            && crate::narrowing::tests_undefined(condition, *id))
         .then_some(then_expr)
     }
 

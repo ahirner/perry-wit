@@ -54,14 +54,20 @@ impl Contents {
     }
 }
 
+#[derive(PartialEq, Eq, Hash)]
+enum Shared {
+    Global(Identifier),
+    Exception(u32, TypeHandle),
+    Resource(u32),
+}
+
 #[derive(Default)]
 pub(super) struct HeapFacts {
     cells: Vec<Cell>,
     objects: Vec<Object>,
     summaries: HashMap<TypeHandle, usize>,
     recursive_layouts: HashMap<TypeHandle, usize>,
-    globals: HashMap<Identifier, usize>,
-    exception_receivers: HashMap<(u32, TypeHandle), usize>,
+    shared: HashMap<Shared, usize>,
 }
 
 /// Whether the aggregate layout of `ty` reaches a recursive layout through its children: one
@@ -163,7 +169,7 @@ pub(super) fn aggregate(ctx: &Context, ty: TypeHandle) -> bool {
 }
 
 fn global(ctx: &Context, slot: Value) -> Option<Identifier> {
-    Some(Operation::get_op::<crate::GlobalOp>(slot.defining_op()?, ctx)?.name(ctx))
+    Some(crate::GlobalOp::of(ctx, slot)?.name(ctx))
 }
 
 impl Solver {
@@ -192,10 +198,9 @@ impl Solver {
             return Some(cell);
         }
         let cell = if let Some(op) = value.defining_op()
-            && Operation::is_op::<crate::GlobalLoadOp>(op, ctx)
-            && let Some(name) = global(ctx, op.deref(ctx).get_operand(0))
+            && let Some(key) = Shared::read(ctx, op)
         {
-            self.global_cell(name, ty)
+            self.shared_cell(key, ty)
         } else {
             self.heap_cell(ty, None)
         };
@@ -203,24 +208,12 @@ impl Solver {
         Some(cell)
     }
 
-    fn global_cell(&mut self, name: Identifier, ty: TypeHandle) -> usize {
-        if let Some(&cell) = self.analysis.heap.globals.get(&name) {
+    fn shared_cell(&mut self, key: Shared, ty: TypeHandle) -> usize {
+        if let Some(&cell) = self.analysis.heap.shared.get(&key) {
             return cell;
         }
         let cell = self.heap_cell(ty, None);
-        self.analysis.heap.globals.insert(name, cell);
-        cell
-    }
-
-    fn exception_receiver(&mut self, site: u32, ty: TypeHandle) -> usize {
-        if let Some(&cell) = self.analysis.heap.exception_receivers.get(&(site, ty)) {
-            return cell;
-        }
-        let cell = self.heap_cell(ty, None);
-        self.analysis
-            .heap
-            .exception_receivers
-            .insert((site, ty), cell);
+        self.analysis.heap.shared.insert(key, cell);
         cell
     }
 

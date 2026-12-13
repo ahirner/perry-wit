@@ -61,11 +61,13 @@ declare function json_descriptor(object: unknown, key: unknown): unknown;
 declare function json_descriptors(object: unknown): unknown;
 declare function json_names(object: unknown): string[];
 declare function json_symbols(object: unknown): unknown;
+declare function json_has_prototype(value: unknown, prototype: unknown): boolean;
 declare function json_has_property(object: unknown, key: unknown, inherited: boolean): boolean;
 declare function json_enumerable_property(object: unknown, key: unknown): boolean;
 declare function json_create_with(prototype: unknown, properties: unknown): unknown;
 declare function json_define_property(object: unknown, key: unknown, descriptor: unknown): unknown;
 declare function json_define_properties(object: unknown, properties: unknown): unknown;
+declare function json_bind(target: unknown, args: unknown[], prototype: unknown, length: number, name: string): unknown;
 declare function json_get_prototype(object: unknown): unknown;
 declare function json_set_prototype(object: unknown, prototype: unknown): unknown;
 declare function json_is_extensible(object: unknown): boolean;
@@ -83,6 +85,7 @@ declare function date_set(date: Date, part: number, count: number, a: number, b:
 declare function date_iso(date: Date): string;
 declare function date_json(date: Date): string | null;
 declare function date_text(date: Date, form: number, names: string, zone: string): string;
+declare function json_arguments(items: unknown[]): unknown;
 declare function json_array_construct(items: unknown[]): unknown;
 declare function json_iter_begin(iterator: unknown): unknown;
 declare function json_iter_advance(iterator: unknown, length: number): number;
@@ -183,6 +186,45 @@ export function objectGetOwnPropertyNames(object: unknown): unknown { return jso
 export function objectGetOwnPropertySymbols(object: unknown): unknown { return json_symbols(object); }
 export function objectHasOwn(object: unknown, key: unknown): boolean { return json_has_property(object, key, false); }
 export function is(a: unknown, b: unknown): boolean { return Object.is(a, b); }
+function checkFunctionSource(source: unknown[]) {
+  if (source.length) throw new TypeError("Dynamic function compilation is not supported");
+}
+export function functionNew(...source: unknown[]) {
+  checkFunctionSource(source);
+  return function anonymous() {};
+}
+export function asyncFunctionNew(...source: unknown[]) {
+  checkFunctionSource(source);
+  return async function anonymous() {};
+}
+export function generatorFunctionNew(...source: unknown[]) {
+  checkFunctionSource(source);
+  return function* anonymous() {};
+}
+export function asyncGeneratorFunctionNew(...source: unknown[]) {
+  checkFunctionSource(source);
+  return async function* anonymous() {};
+}
+export function functionCall(this: unknown, receiver: unknown, ...args: unknown[]) {
+  return Reflect.apply(this, receiver, args);
+}
+export function functionApply(this: unknown, receiver: unknown, list: unknown) {
+  return Reflect.apply(this, receiver, argumentList(this, list == null ? [] : list));
+}
+export function functionBind(this: unknown, ...args: unknown[]) {
+  if (typeof this !== "function") throw new TypeError("Bind must be called on a function");
+  const prototype = json_get_prototype(this);
+  let length = 0;
+  if (json_has_property(this, "length", false)) {
+    const n = this.length;
+    if (typeof n === "number" && n > 0) {
+      length = Math.max(0, Math.trunc(n) - Math.max(0, args.length - 1));
+    }
+  }
+  const name = this.name;
+  return json_bind(this, args, prototype, length, "bound " + (typeof name === "string" ? name : ""));
+}
+
 export function objectCreate(prototype: unknown, properties: unknown): unknown { return json_create_with(prototype, properties); }
 export function objectDefineProperties(object: unknown, properties: unknown): unknown { return json_define_properties(object, properties); }
 export function objectDefineProperty(object: unknown, key: unknown, descriptor: unknown): unknown { return json_define_property(object, key, descriptor); }
@@ -243,6 +285,11 @@ export function fromCodePoint<T>(...points: T[]): string {
 /** `get [Symbol.species]` and an iterator's `[Symbol.iterator]`. */
 export function receiverOf(this: unknown): unknown { return this; }
 export function objectToString(this: unknown): string { const tag = toStringTag(this); return tag === undefined ? json_object_to_string(this) : tag; }
+export function objectIsPrototypeOf(this: unknown, value: unknown): boolean {
+  if (!isObject(value)) return false;
+  const {} = this;
+  return json_has_prototype(value, this);
+}
 export function objectHasOwnProperty(this: unknown, key: unknown): boolean { return json_has_property(this, key, false); }
 export function objectPropertyIsEnumerable(this: unknown, key: unknown): boolean { return json_enumerable_property(this, key); }
 export function errorPrototypeToString(this: unknown): string { return json_error_to_string(this); }
@@ -296,7 +343,7 @@ export function bytesSet<S, O>(this: unknown, source: S, offset: O): void {
   const capacity = json_typed_array_checked_length(this);
   const at = integerOf(offset);
   if (at < 0) { throw new RangeError("offset is out of bounds"); }
-  if (source === null || source === undefined) { throw new TypeError("Cannot convert undefined or null to object"); }
+  const {} = source;
   const length = lengthOf(source);
   if (at + length > capacity) { throw new RangeError("offset is out of bounds"); }
   written(this, source, length, undefined, undefined, at);

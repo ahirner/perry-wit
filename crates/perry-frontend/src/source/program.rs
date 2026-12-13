@@ -1,5 +1,5 @@
 //! Source declarations and executable bodies have separate lifetimes during specialization.
-use crate::engine::{BodyOwner, Storage, solve::SiteResolution, types::LocalFlags};
+use crate::engine::{BodyOwner, Storage, types::LocalFlags};
 use perry_hir::{
     ir::{Class, Expr, Function, Import, Interface, Module, Param, Stmt, TypeAlias},
     types::{FuncId, LocalId},
@@ -13,45 +13,42 @@ pub(crate) enum Arguments<'s> {
     Triple(&'s Expr, &'s Expr, &'s Expr),
     Spread(&'s [perry_hir::CallArg]),
     OneSpread(&'s Expr),
+    /// The intrinsic namespace has already performed CreateListFromArrayLike.
+    Packed(&'s Expr),
 }
 
 impl<'s> Arguments<'s> {
+    /// A literal spread contributes individual arguments, including on an abrupt path.
+    pub(crate) fn expand(
+        args: impl IntoIterator<Item = (&'s Expr, bool)>,
+    ) -> impl Iterator<Item = (&'s Expr, bool)> {
+        args.into_iter()
+            .flat_map(|(expr, spread)| match (expr, spread) {
+                (Expr::Array(items, _), true) => Self::Plain(items),
+                (_, true) => Self::OneSpread(expr),
+                (_, false) => Self::Plain(std::slice::from_ref(expr)),
+            })
+    }
+
     pub(crate) fn plain(self) -> Option<&'s [Expr]> {
         match self {
             Self::Plain(args) => Some(args),
             _ => None,
         }
     }
-
-    /// The receiver and arguments that `f.call(receiver, ...args)`, or with `apply`
-    /// `f.apply(receiver, args)`, passes to `f`: `None` for a spread receiver, or an `apply`
-    /// list that is neither absent nor one expression.
-    pub(crate) fn forwarded(self, apply: bool) -> Option<(Option<&'s Expr>, Self)> {
-        let (receiver, rest) = match self {
-            Self::Plain([receiver, rest @ ..]) => (Some(receiver), Self::Plain(rest)),
-            Self::Spread([perry_hir::CallArg::Expr(receiver), rest @ ..]) => {
-                (Some(receiver), Self::Spread(rest))
-            }
-            Self::Plain([]) | Self::Spread([]) => (None, Self::Plain(&[])),
-            Self::Pair(..) | Self::Triple(..) | Self::Spread(_) | Self::OneSpread(_) => {
-                return None;
-            }
-        };
-        Some((
-            receiver,
-            match rest {
-                _ if !apply => rest,
-                Self::Plain([] | [Expr::Undefined | Expr::Null]) => Self::Plain(&[]),
-                Self::Plain([list]) => Self::OneSpread(list),
-                _ => return None,
-            },
-        ))
-    }
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Callee<'s> {
     Value(&'s Expr),
+    Apply {
+        function: &'s Expr,
+        receiver: Option<&'s Expr>,
+    },
+    New {
+        constructor: &'s Expr,
+        new_target: Option<&'s Expr>,
+    },
     Static {
         class: &'s str,
         method: &'s str,
@@ -99,6 +96,31 @@ pub(crate) struct SourceCall<'s> {
 }
 
 impl<'s> SourceCall<'s> {
+    pub(crate) fn forwarded(self, apply: bool) -> Option<Self> {
+        let Callee::Value(member) = self.callee else {
+            return None;
+        };
+        let (function, _) = crate::hir_compat::member(member)?;
+        let mut args = self.args;
+        let receiver = match args.next() {
+            Some((value, false)) => Some(value),
+            Some((_, true)) => return None,
+            None => None,
+        };
+        if apply {
+            args = match (args.next(), args.next()) {
+                (None | Some((Expr::Undefined | Expr::Null, false)), None) => Arguments::Plain(&[]),
+                (Some((list, false)), None) => Arguments::OneSpread(list),
+                _ => return None,
+            };
+        }
+        Some(Self {
+            callee: Callee::Apply { function, receiver },
+            args,
+            ..self
+        })
+    }
+
     pub(crate) fn of(site: &'s Expr) -> Option<Self> {
         let (callee, args, type_args, offset) = match site {
             Expr::Call {
@@ -134,6 +156,49 @@ impl<'s> SourceCall<'s> {
                 Callee::Static {
                     class: class_name,
                     method: method_name,
+                },
+                Arguments::Plain(args),
+                &[][..],
+                *byte_offset,
+            ),
+            Expr::ReflectApply {
+                func,
+                this_arg,
+                args,
+            } => (
+                Callee::Apply {
+                    function: func,
+                    receiver: Some(this_arg),
+                },
+                match args.as_ref() {
+                    Expr::Array(items, _) => Arguments::Plain(items),
+                    _ => Arguments::Packed(args),
+                },
+                &[][..],
+                0,
+            ),
+            Expr::ReflectConstruct {
+                target,
+                args,
+                new_target,
+            } => (
+                Callee::New {
+                    constructor: target,
+                    new_target: Some(new_target),
+                },
+                Arguments::Packed(args),
+                &[][..],
+                0,
+            ),
+            Expr::NewDynamic {
+                callee,
+                args,
+                byte_offset,
+                ..
+            } => (
+                Callee::New {
+                    constructor: callee,
+                    new_target: None,
                 },
                 Arguments::Plain(args),
                 &[][..],
@@ -252,7 +317,7 @@ impl<'s> Iterator for Arguments<'s> {
                 *self = Self::Plain(std::slice::from_ref(*second));
                 Some((item, false))
             }
-            Self::OneSpread(expr) => {
+            Self::OneSpread(expr) | Self::Packed(expr) => {
                 let arg = (*expr, true);
                 *self = Self::Plain(&[]);
                 Some(arg)
@@ -472,15 +537,13 @@ pub(crate) struct InstanceClass<'s> {
         &'s perry_hir::ir::ClassField,
         Option<crate::engine::types::Ty>,
     )>,
-    pub(crate) reflective: bool,
+    pub(crate) mode: crate::engine::solve::ClassMode,
     pub(crate) per_evaluation: bool,
-    pub(crate) boxed: Option<crate::engine::types::BoxedId>,
-    pub(crate) members: Vec<(&'s str, super::MemberKind, crate::engine::types::BoxedId)>,
-    pub(crate) statics: Vec<(&'s str, crate::engine::types::BoxedId)>,
-    /// The prototype methods and static methods that code observes only as installed, which
-    /// the class installs without their values.
-    pub(crate) present_methods: Vec<&'s str>,
-    pub(crate) present_statics: Vec<&'s str>,
+    /// A presence-only read installs the member without constructing its function.
+    pub(crate) members: Vec<(
+        super::NamedMember<'s>,
+        Option<crate::engine::types::BoxedId>,
+    )>,
     pub(crate) initializer: Option<FuncId>,
     pub(crate) parent: Option<crate::engine::types::ClassInstId>,
     pub(crate) constructor: Option<InstanceFunction<'s>>,
@@ -499,7 +562,6 @@ impl InstanceClass<'_> {
 }
 
 pub(crate) struct InstanceBodies<'s> {
-    pub(crate) static_fields: Vec<(LocalId, Option<crate::engine::Storage>)>,
     pub(crate) native: Vec<(FuncId, crate::engine::NativeFunction)>,
     pub(crate) init: &'s [Stmt],
     pub(crate) functions: indexmap::IndexMap<FuncId, InstanceFunction<'s>>,
@@ -516,20 +578,6 @@ impl crate::engine::InstancePlans<'_> {
             },
             Expr::FuncRef(id) => Some(id),
             _ => None,
-        }
-    }
-
-    pub(crate) fn call_target(
-        &self,
-        owner: BodyOwner,
-        call: SourceCall<'_>,
-    ) -> Result<Option<FuncId>> {
-        match (self.site(owner, call.site)?.resolution, call.callee) {
-            (Some(SiteResolution::Call(target) | SiteResolution::Forward { target, .. }), _) => {
-                target.callee().map(|f| self.targets.callee(f)).transpose()
-            }
-            (_, Callee::Value(expr)) => Ok(self.reference(owner, expr)),
-            _ => Ok(None),
         }
     }
 }

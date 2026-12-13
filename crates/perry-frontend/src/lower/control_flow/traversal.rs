@@ -1,6 +1,6 @@
 use super::*;
-use crate::collections::Yield;
 use crate::lower::builder::insert_before_terminator;
+use perry_mir::iteration::Yield;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Holes {
@@ -19,7 +19,7 @@ pub(crate) enum Input {
     TypedArray(Value, &'static perry_mir::TypedArrayOps),
     String(Value),
     Slice(Value, Span, Holes),
-    Collection(Value),
+    Cursor(LiveCursor),
     UndefinedCount(Value),
 }
 pub(crate) enum ArrayOutput {
@@ -75,15 +75,11 @@ impl<'s> FunctionBuilder<'s, '_> {
                 self.number(ctx, 0.0),
                 LoopBound::Fixed(self.string_length(ctx, *value)),
             ),
-            Input::Collection(value) => (self.number(ctx, 0.0), LoopBound::Collection(*value)),
+            Input::Cursor(cursor) => (self.number(ctx, 0.0), LoopBound::Cursor(*cursor)),
             Input::UndefinedCount(limit) => (self.number(ctx, 0.0), LoopBound::Fixed(*limit)),
         };
         let index = self.entry_slot(ctx, start.get_type(ctx));
         self.store(ctx, index, start);
-        let cursor = match input {
-            Input::Collection(value) => LiveCursor::open(self, ctx, value, index)?,
-            _ => None,
-        };
         let close = match input {
             Input::Dynamic(super::DynamicInput::Runtime(iterator)) => Some((
                 iterator,
@@ -98,7 +94,6 @@ impl<'s> FunctionBuilder<'s, '_> {
             "iterate",
             LoopCondition::Indices(index, bound),
             LoopUpdate::default(),
-            cursor.map(|cursor| (index, cursor)),
             |b, ctx, next, done| {
                 loop_done = Some(done);
                 let current = b.load(ctx, index)?;
@@ -106,7 +101,7 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Input::Array(value, holes) | Input::Slice(value, _, holes) => match holes {
                         Holes::Dense => b.array_value(ctx, value, current)?,
                         Holes::Skip | Holes::Preserve(_) => {
-                            let present = if b.shapes.specialization.sparse_arrays {
+                            let present = if b.shapes.specialization.flags.sparse_arrays() {
                                 b.emit_value(
                                     perry_mir::ArrayPresentOp::new(ctx, value, current),
                                     ctx,
@@ -133,8 +128,8 @@ impl<'s> FunctionBuilder<'s, '_> {
                     Input::String(value) => {
                         b.intrinsic(ctx, Intrinsic::StringIndex, vec![value, current])
                     }
-                    Input::Collection(value) => {
-                        let entry = b.visit_collection_entry(ctx, value, current, cursor, next)?;
+                    Input::Cursor(cursor) => {
+                        let entry = cursor.advance(b, ctx, current, next)?;
                         return body(b, ctx, entry, current, next, done);
                     }
                     Input::UndefinedCount(_) => {
@@ -181,7 +176,7 @@ impl<'s> FunctionBuilder<'s, '_> {
         found: impl FnOnce(&mut Self, &mut Context, Value, Value) -> Result<Value>,
     ) -> Result<Value> {
         let result = self.iterate(ctx, input, |b, ctx, item, index, next, _| {
-            let item = item.into_value(b, ctx)?;
+            let item = b.yield_value(ctx, item)?;
             let matched = matches(b, ctx, item, index)?;
             let hit = b.new_block(ctx, "search_hit");
             b.branch(ctx, matched, hit, next);
@@ -196,7 +191,7 @@ impl<'s> FunctionBuilder<'s, '_> {
     }
 
     pub(in crate::lower) fn preserve_holes(&mut self, ctx: &mut Context) -> Holes {
-        if self.shapes.specialization.sparse_arrays {
+        if self.shapes.specialization.flags.sparse_arrays() {
             Holes::Preserve(self.new_block(ctx, "missing_element"))
         } else {
             Holes::Skip
@@ -217,7 +212,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             _ => None,
         };
         self.iterate(ctx, input, |b, ctx, value, index, next, _| {
-            let value = value.into_value(b, ctx)?;
+            let value = b.yield_value(ctx, value)?;
             let output = item(b, ctx, value, index, next)?;
             let element = match output {
                 ArrayOutput::Item(value) => value.get_type(ctx),

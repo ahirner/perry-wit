@@ -83,7 +83,7 @@ impl<I: Idx, T> IdxVec<I, T> {
         self.data.get(id.index())
     }
     /// Materialize a slot for an ID minted by the primary table.
-    pub(super) fn slot(&mut self, id: I) -> &mut T
+    pub(in crate::engine) fn slot(&mut self, id: I) -> &mut T
     where
         T: Default,
     {
@@ -329,7 +329,7 @@ macro_rules! span_type {
 }
 
 span_type!(
-    FieldLocSpan,
+    ExportParams,
     BindingSpan,
     PromiseSpan,
     PlanSpan,
@@ -338,21 +338,21 @@ span_type!(
     EnvFieldSpan,
     CaptureConversionSpan,
     CaptureSpan,
-    ActivationSpan,
+    LocationSpan,
 );
 
 impl<T> IdxVec<LocId, T> {
-    pub(in crate::engine) fn append_activation(
+    pub(in crate::engine) fn append_locations(
         &mut self,
         values: impl ExactSizeIterator<Item = T>,
-    ) -> ActivationSpan {
+    ) -> LocationSpan {
         let span = sealed::MintSpan::from_range(self.data.len(), values.len());
         self.data.extend(values);
         span
     }
 }
 
-impl ActivationSpan {
+impl LocationSpan {
     pub(in crate::engine) fn locations(self) -> impl ExactSizeIterator<Item = LocId> {
         sealed::MintSpan::range(self).map(sealed::MintIdx::from_usize)
     }
@@ -417,13 +417,6 @@ pub(crate) enum CellKind {
     Promise,
 }
 impl CellKind {
-    pub(in crate::engine) fn accepts_index(self, key: Ty) -> bool {
-        match self {
-            Self::Array | Self::LocalArray => matches!(key, Ty::NUMBER | Ty::INT32 | Ty::DYNAMIC),
-            Self::Dict => key == Ty::STRING,
-            Self::Promise => false,
-        }
-    }
     pub(crate) fn is_array(self) -> bool {
         matches!(self, Self::Array | Self::LocalArray)
     }
@@ -448,7 +441,6 @@ pub(crate) enum TyKind {
     NumberLiteral(u64),
     BooleanLiteral(bool),
     Int32,
-    Integer(pliron::r#type::TypedHandle<pliron::builtin::types::IntegerType>),
     BigInt,
     String,
     Symbol,
@@ -492,6 +484,47 @@ pub(crate) enum TyKind {
 }
 
 impl TyKind {
+    pub(in crate::engine) fn is_array(self) -> bool {
+        matches!(
+            self,
+            Self::Array(_)
+                | Self::Cell {
+                    kind: CellKind::Array | CellKind::LocalArray,
+                    ..
+                }
+        )
+    }
+
+    pub(in crate::engine) fn is_promise(self) -> bool {
+        matches!(
+            self,
+            Self::Promise(..)
+                | Self::Cell {
+                    kind: CellKind::Promise,
+                    ..
+                }
+        )
+    }
+
+    pub(crate) fn scalar(self) -> Option<perry_mir::ValueKind> {
+        use perry_mir::ValueKind as K;
+        Some(match self {
+            Self::Number | Self::NumberLiteral(_) | Self::Int32 => K::Number,
+            Self::String | Self::Literal(_) => K::String,
+            Self::Boolean | Self::BooleanLiteral(_) => K::Boolean,
+            Self::BigInt => K::BigInt,
+            _ => return None,
+        })
+    }
+
+    pub(crate) fn iterator_view(
+        self,
+        ctx: &pliron::context::Context,
+    ) -> Option<perry_mir::iteration::IteratorView> {
+        let (name, _) = self.nominal()?;
+        perry_mir::iteration::IteratorView::from_name(name.get(ctx))
+    }
+
     pub(crate) fn nominal(self) -> Option<(shapes::TypeName, Option<TypeListId>)> {
         match self {
             Self::Named(id) => Some((id, None)),
@@ -502,6 +535,14 @@ impl TyKind {
 }
 
 impl Ty {
+    pub(crate) fn integer_value(domain: perry_contract::types::Integer) -> Self {
+        if domain.bits() == 64 {
+            Self::BIGINT
+        } else {
+            Self::NUMBER
+        }
+    }
+
     pub(crate) const BOTTOM: Self = Self(0);
     pub(crate) const OPEN: Self = Self(1);
     pub(crate) const DYNAMIC: Self = Self(2);
@@ -543,8 +584,16 @@ impl LocalFlags {
     pub(crate) const FORWARD_CAPTURED: Self = Self(1 << 10);
     pub(crate) const FOR_OF: Self = Self(1 << 11);
     pub(crate) const GLOBAL_SLOT: Self = Self(1 << 13);
-    pub(crate) const STATIC_FIELD: Self = Self((1 << 14) | Self::GLOBAL_SLOT.0 | Self::GENERATED.0);
+    pub(in crate::engine) const STATIC_FIELD: Self = Self(
+        (1 << 14)
+            | Self::INFERRED_DEFERRED.0
+            | Self::GLOBAL_SLOT.0
+            | Self::GENERATED.0
+            | Self::MODULE.0
+            | Self::CAPTURED.0,
+    );
     pub(crate) const CHECKED_GLOBAL: Self = Self((1 << 16) | Self::GLOBAL_SLOT.0);
+    pub(crate) const NON_NULL_ASSERTION: Self = Self(1 << 3);
     pub(crate) const ASSERTED: Self = Self(1 << 15);
     pub(crate) const GENERATED: Self = Self(1 << 12);
     pub(crate) fn implicit_parameter(self, param: &perry_hir::ir::Param) -> bool {

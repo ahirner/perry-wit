@@ -12,11 +12,9 @@ declare function regex_flags(regex: RegExp): string;
 declare function regex_source(regex: RegExp): string;
 
 declare function regex_input(match: (string | undefined)[]): string;
-declare function regex_last_index(regex: RegExp): number;
 declare function captureFree<T>(pattern: T): boolean;
 declare function regex_split_strings(text: string, regex: RegExp): string[];
 
-export function regexLastIndex(this: unknown): number { return regex_last_index(this); }
 export function matchIndex(this: unknown): number { return regex_index(this); }
 export function matchInput(this: unknown): string { return regex_input(this); }
 export function matchGroups(this: unknown) { return regex_groups(this); }

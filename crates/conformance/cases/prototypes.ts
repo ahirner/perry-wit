@@ -638,10 +638,16 @@ class Scale {
   class BaseThis {
     static n = 7;
     static get(): number { return this.n; }
+    static get value(): number { return this.n; }
+    static set value(n: number) { this.n = n; }
+    get value(): number { return 1; }
   }
   class ChildThis extends BaseThis {
     static n = 9;
+    static get value(): number { return super.value; }
+    static set value(n: number) { super.value = n; }
   }
+  console.log("member-home", ChildThis.value++, BaseThis.value, ChildThis.value, new ChildThis().value);
   const dvEnum = new DataView(new ArrayBuffer(4));
   Object.defineProperty(dvEnum, "foo", { value: 7, enumerable: true });
   const bytesNoProto: any = new Uint8Array([5, 6]);
@@ -657,7 +663,8 @@ class Scale {
   const spreadRes = [...iterNums].join(",");
   const fromRes = Array.from(iterNums).join(",");
   console.log("function-name",
-    declared.name, declared.length, expr.name, anon.name,
+    declared.name, declared.length, ["name", "length"].map(key => (declared as any)[key]).join(":"),
+    expr.name, anon.name,
     NamedClass.name, NamedClass.make.name, NamedClass.prototype.run.name,
     getDesc.get!.name, getDesc.set!.name, NamedClass.prototype[k].name, NamedClass.prototype[sym].name,
     compGetDesc.get!.name, anonClass.name,
@@ -731,6 +738,17 @@ class Scale {
   console.log("integrity", Object.isSealed(sealed), Object.isFrozen(frozen), Object.isFrozen(sealed), Object.isExtensible(closed),
     sealed.a, t(() => delete sealed.a), t(() => { frozen.b = 3; }), t(() => { closed.d = 4; }), visited, (() => { try { return Object.keys(none!).length; } catch (e) { return (e as Error).message; } })(),
     t(() => parsed[key as any]), t(() => delete parsed[key as any]), JSON.stringify(parsed));
+  const indexed = [1];
+  const fraction = 1.5;
+  indexed[fraction] = 4;
+  const names: string[] = [];
+  for (const name in indexed) names.push(name);
+  const log: string[] = [];
+  const probe = { toString() { log.push("key"); return "1.5"; } };
+  const lookup = (target: any) => { log.push("target"); return target; };
+  console.log("numeric-property", names.join(), (probe as any) in lookup(indexed),
+    t(() => (probe as any) in lookup(0)), log.join(), indexed.hasOwnProperty(fraction),
+    indexed.length, indexed[fraction], delete indexed[fraction], fraction in indexed);
   // splice runs its steps in order, so a step that the integrity level refuses leaves the earlier
   // ones done; a byte view that cannot be frozen is still made non-extensible.
   const spliced = (level: number, f: (xs: number[]) => unknown) => {
@@ -880,6 +898,12 @@ class Scale {
   const kept = Object.freeze({ tag: 1 });
   const ReturnsKept: any = function () { return kept; };
   class FromKept extends ReturnsKept {}
+  class Later extends Date { #delta = 4; adjusted() { return this.getTime() + this.#delta; } }
+  const date = new Later(0);
+  const map = new Map<string, number>();
+  Object.defineProperty(map, "k", { value: 1 });
+  console.log("native-receivers", date instanceof Date, date instanceof Later, date.adjusted(),
+    (map as any).k, Reflect.ownKeys(map).join(), map.size);
   class Bytes extends Uint8Array {}
   class List extends Array<number> {}
   const made: any = new FromKept();
@@ -1016,6 +1040,55 @@ class Inherits extends Ordered {}
     Sealed.has(Object.create(sealed)), Object.getOwnPropertyNames(sealed).length, Reflect.ownKeys(new Sealed()).length,
     JSON.stringify(sealed), ordered.before, ordered.after, Ordered.owns(Ordered), Ordered.owns(Inherits),
     Ordered.owns(ordered), failures.join("|"));
+}
+class Reuse {
+  constructor(target: any) { return target; }
+}
+{
+  let calls = 0;
+  class Stamp extends Reuse {
+    #value = ++calls;
+    static has(o: any) { return #value in o; }
+    static bump(o: any) { return ++o.#value; }
+  }
+  class Capture extends Reuse {
+    constructor(target: any) {
+      const read = () => this;
+      try { read(); } catch (e) { console.log("before-super", e instanceof ReferenceError); }
+      super(target);
+      console.log("after-super", read() === target);
+    }
+  }
+  const target = Object.freeze({});
+  new Capture(target);
+  const stamped = new Stamp(target);
+  let duplicate = false;
+  try { new Stamp(target); } catch (e) { duplicate = e instanceof TypeError; }
+  console.log("private-install", stamped === target, Stamp.has(target), Stamp.has(Object.create(target)),
+    Reflect.ownKeys(target).length, duplicate, calls, Stamp.bump(target));
+  const types = [Stamp, Capture, 3];
+  console.log("mixed-class-values", types[0] === Stamp, types[1] === Capture, types[2]);
+}
+function makeVault() {
+  return class {
+    #x = 7;
+    #read() { return this.#x; }
+    has(o: any) { return #x in o; }
+    read(o: any) { return o.#x; }
+    get method() { return this.#read; }
+    get #value() { return this.#read(); }
+    set #value(n: number) { this.#x = n; }
+    increment() { return this.#value++; }
+  };
+}
+{
+  const A = makeVault(), B = makeVault();
+  const a = new A(), other = new A(), b = new B();
+  Object.freeze(a);
+  let denied = false;
+  try { a.read(b); } catch (e) { denied = e instanceof TypeError; }
+  console.log("private-evaluation", a.has(other), a.has(b), a.read(other), denied, a.method === other.method,
+    a.method === b.method, a.increment(), a.read(a), Reflect.ownKeys(a).length, Object.hasOwn(A.prototype, "#read"));
 }
 // A module, so the oracle runs it in strict mode, as every compiled program runs.
 export {};

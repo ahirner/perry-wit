@@ -64,7 +64,7 @@ impl<'s> FunctionBuilder<'s, '_> {
             .flatten()
         {
             Some(value) => value,
-            None => self.emit_value(UndefinedOp::with_type(ctx, ty), ctx),
+            None => self.absent_literal(ctx, false, Some(ty))?,
         };
         self.fit(ctx, value, ty).map(Some)
     }

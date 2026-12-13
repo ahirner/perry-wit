@@ -391,18 +391,18 @@ impl<'h, 'a> Solver<'h, 'a> {
         if self.types.is_promise_ty(ty) || !self.may_be_object(ty) {
             return Ok(ThenLookup::None);
         }
-        self.subscriptions.read(s.inst, Fact::MutatesThen);
+        let written = self.dynamic_source(s.inst, DynamicSource::ThenWrite);
         if ty == Ty::DYNAMIC || self.types.is_open(ty) {
             return Ok(ThenLookup::Dynamic);
         }
-        let missing = if self.facts.mutates_then {
+        let missing = if written {
             ThenLookup::Dynamic
         } else {
             ThenLookup::None
         };
         if let Some(class) = self.resolve_class_inst(s.inst, ty, byte_offset)? {
             let cid = self.class_insts[class].class;
-            if self.facts.mutates_then
+            if written
                 || self
                     .index
                     .prototype_member(cid, "then", MemberKind::Getter)
@@ -420,13 +420,16 @@ impl<'h, 'a> Solver<'h, 'a> {
             return Ok(ThenLookup::None);
         }
         if let Some(props) = self.object_props_of(ty) {
+            if written {
+                return Ok(ThenLookup::Dynamic);
+            }
             if let Some(prop) = props
                 .into_iter()
                 .find(|prop| self.types.name_str(prop.name) == "then")
             {
                 return Ok(self.classify_then_field(prop.ty, prop.optional));
             }
-            return Ok(missing);
+            return Ok(ThenLookup::None);
         }
         match self.types.kind(ty) {
             TyKind::Cell {
@@ -434,7 +437,11 @@ impl<'h, 'a> Solver<'h, 'a> {
                 loc,
             } => {
                 let value_ty = self.read_loc(loc, s.inst);
-                Ok(self.classify_then_field(value_ty, true))
+                Ok(if written {
+                    ThenLookup::Dynamic
+                } else {
+                    self.classify_then_field(value_ty, true)
+                })
             }
             TyKind::Func(_)
             | TyKind::Array(_)
@@ -449,7 +456,7 @@ impl<'h, 'a> Solver<'h, 'a> {
     }
 
     fn classify_then_field(&self, field_ty: Ty, optional: bool) -> ThenLookup {
-        if self.facts.mutates_then || self.types.is_open(field_ty) || field_ty == Ty::DYNAMIC {
+        if self.types.is_open(field_ty) || field_ty == Ty::DYNAMIC {
             ThenLookup::Dynamic
         } else if !self.types.has_func(field_ty) {
             ThenLookup::None

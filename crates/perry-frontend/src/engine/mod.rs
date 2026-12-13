@@ -74,7 +74,6 @@ pub(crate) struct TimerSchedule {
 }
 
 pub(crate) enum NativeBody {
-    Property(perry_mir::Intrinsic),
     /// An export adapter: converts resource handles and the WIT result around a call.
     Export(crate::hir_compat::Target<types::InstanceId>),
     Settle {
@@ -186,8 +185,8 @@ impl<T: Copy> CallTargets<T> {
 #[derive(Default)]
 pub(crate) struct InstancePlans<'s> {
     pub(crate) generated_calls: types::IdxVec<types::InstanceId, solve::GeneratedCalls>,
-    pub(crate) init_calls: std::collections::BTreeMap<solve::Runtime, types::InstanceId>,
-    pub(crate) boxed: Vec<(types::BoxedId, solve::DispatchArm)>,
+    pub(crate) shared_calls: std::collections::BTreeMap<solve::Runtime, types::InstanceId>,
+    pub(crate) boxed: indexmap::IndexMap<types::BoxedId, solve::DispatchArm>,
     pub(crate) builtin_value_reads: BitSet,
     pub(crate) dispatch_arms: solve::DispatchArms,
     decisions: plans::Decisions<'s>,
@@ -201,18 +200,19 @@ pub(crate) struct InstancePlans<'s> {
     pub(crate) environments: indexmap::IndexMap<types::FuncIdentity, Environment>,
 }
 
+pub(crate) struct InstalledBuiltin {
+    pub(crate) builtin: &'static boundary::Builtin,
+    pub(crate) arm: Option<types::BoxedId>,
+}
+
 pub(crate) struct Specialization<'s> {
     pub(crate) exception_displays: solve::ExceptionDisplays,
     pub(crate) templates: types::IdxVec<types::TemplateId, boundary::TemplateView<'s>>,
     function_templates: Vec<Option<types::TemplateId>>,
-    writes: solve::WriteEffects,
     pub(crate) bodies: crate::source::InstanceBodies<'s>,
-    pub(crate) sparse_arrays: bool,
     pub(crate) freezes_objects: bool,
     pub(crate) flags: solve::ProgramFlags,
-    /// The built-in members that code observes only as installed, which the initializer
-    /// installs without their values.
-    pub(crate) present_builtins: Vec<&'static boundary::Builtin>,
+    pub(crate) builtins: Vec<InstalledBuiltin>,
     pub(crate) locations: types::IdxVec<types::LocId, types::Ty>,
     pub(crate) dict_reads: BitSet,
     pub(crate) capture_free: BitSet,
@@ -227,7 +227,7 @@ impl<'s> Specialization<'s> {
         owner: BodyOwner,
         site: Option<types::ExprIdx>,
     ) -> (&[solve::ExceptionDisplay], bool) {
-        match site.and_then(|site| self.instances.decisions.site_at(owner, site).resolution) {
+        match site.and_then(|site| self.instances.decisions.site_at(owner, site)?.resolution) {
             Some(solve::SiteResolution::DisplayException { cases, symbol }) => {
                 (&self.exception_displays[cases], symbol)
             }
@@ -238,7 +238,7 @@ impl<'s> Specialization<'s> {
     /// Whether the initializer installs the `length` and `name` of the function objects, for
     /// code that reads them.
     pub(crate) fn installs_function_meta(&self) -> bool {
-        !self.instances.boxed.is_empty()
+        (!self.instances.boxed.is_empty() || self.flags.reads_prototype)
             && (self.flags.reads_function_name || self.flags.reads_function_length)
     }
 
@@ -248,66 +248,30 @@ impl<'s> Specialization<'s> {
     /// built-in object once it reads a prototype, `globalThis` or a built-in member's value.
     pub(crate) fn freezes_intrinsics(&self) -> bool {
         let mut members = self
-            .builtin_arms()
-            .map(|(_, _, builtin)| builtin)
+            .builtins
+            .iter()
+            .filter(|member| member.arm.is_some())
             .peekable();
         let flags = &self.flags;
         let holds = flags.reads_prototype || flags.uses_global_this || members.peek().is_some();
-        holds && (flags.observes_integrity || members.any(|builtin| builtin.writes_receiver()))
+        holds
+            && (flags.observes_integrity()
+                || members.any(|member| member.builtin.writes_receiver()))
     }
 
     /// Whether the initializer installs built-in objects: built-in members, the prototypes,
     /// `Symbol.toStringTag` values, or the getter and setter of an error's `stack`.
     pub(crate) fn initializes_builtins(&self) -> bool {
-        self.builtin_arms().next().is_some()
-            || !self.present_builtins.is_empty()
+        !self.builtins.is_empty()
+            || self.installs_function_meta()
             || self.flags.uses_global_this
-            || self.flags.error_views
+            || self.flags.error_views()
             || self.flags.reads_prototype
             || self.flags.reads_to_string_tag
             || self
                 .instances
-                .init_calls
+                .shared_calls
                 .contains_key(&solve::Runtime::StackAccessors)
-    }
-
-    /// The live boxed arms that call builtins.
-    pub(crate) fn builtin_arms(
-        &self,
-    ) -> impl Iterator<Item = (types::BoxedId, solve::DispatchArm, &'s boundary::Builtin)> + '_
-    {
-        self.instances.boxed.iter().filter_map(|&(id, arm)| {
-            match self.templates[arm.identity.template].kind {
-                boundary::TemplateKind::Builtin(builtin) => Some((id, arm, builtin)),
-                _ => None,
-            }
-        })
-    }
-
-    pub(crate) fn loop_written(
-        &self,
-        owner: BodyOwner,
-        body: &[perry_hir::ir::Stmt],
-        test: Option<&perry_hir::ir::Expr>,
-        write: impl FnMut(perry_hir::types::LocalId),
-    ) {
-        if let Some(inst) = self.instances.decisions.instance(owner) {
-            self.writes
-                .loop_locals(self.instances.expressions(), inst, body, test)
-                .for_each(write);
-        }
-    }
-
-    /// Calls `write` with each local that the calls `owner` makes at `site` may assign.
-    pub(crate) fn call_written(
-        &self,
-        owner: BodyOwner,
-        site: types::ExprIdx,
-        write: impl FnMut(perry_hir::types::LocalId),
-    ) {
-        if let Some(inst) = self.instances.decisions.instance(owner) {
-            self.writes.call_locals(inst, site).for_each(write);
-        }
     }
 
     pub(crate) fn closure_value(&self, owner: BodyOwner, id: FuncId) -> Option<ClosureValue> {
@@ -319,7 +283,10 @@ impl<'s> Specialization<'s> {
         let boundary::TemplateKind::Closure(index) = self.templates[template].kind else {
             return None;
         };
-        self.instances.decisions.site_at(owner, index).environment()
+        self.instances
+            .decisions
+            .site_at(owner, index)?
+            .environment()
     }
 }
 
@@ -339,7 +306,7 @@ pub(crate) fn lower_module<'r>(
         world,
         &source.locations,
     )?;
-    types.bind_imports(&decls);
+    types.bind_imports(ctx, &decls);
     let mut index = ModuleIndex::build(
         ctx,
         &source.bodies,
@@ -369,7 +336,7 @@ pub(crate) fn lower_module<'r>(
     )?;
     drop(solved.inst_sites);
     instances.generated_calls = solved.generated_calls;
-    instances.init_calls = solved.init_calls;
+    instances.shared_calls = solved.shared_calls;
     instances.boxed = solved
         .boxed
         .iter_enumerated()
@@ -386,11 +353,9 @@ pub(crate) fn lower_module<'r>(
         }),
         templates: index.views,
         function_templates: index.functions,
-        writes: solved.writes,
         bodies,
-        sparse_arrays: source.sparse_arrays || solved.sparse_writes,
         flags: solved.flags,
-        present_builtins: solved.present_builtins,
+        builtins: solved.builtins,
         locations: solved.locations,
         dict_reads: solved.dict_reads,
         capture_free,
@@ -409,6 +374,13 @@ pub(crate) fn lower_module<'r>(
 }
 
 impl<'s> InstancePlans<'s> {
+    pub(crate) fn boxed_arm(&self, id: types::BoxedId) -> Result<(usize, &solve::DispatchArm)> {
+        self.boxed
+            .get_full(&id)
+            .map(|(index, _, arm)| (index, arm))
+            .ok_or_else(|| perry_wit_diagnostics::internal!("unreachable function object"))
+    }
+
     pub(crate) fn expressions(&self) -> &plans::Expressions<'s> {
         &self.decisions.expressions
     }
@@ -418,22 +390,32 @@ impl<'s> InstancePlans<'s> {
         owner: BodyOwner,
         id: perry_hir::types::LocalId,
     ) -> Option<Storage> {
-        self.decisions.storage(owner, self.locals.index(id)?)
+        let local = self.locals.index(id)?;
+        let owner = match self.locals.rows[local].storage {
+            types::LocalStorage::Module(_) => BodyOwner::Initializer,
+            types::LocalStorage::Activation(_) => owner,
+        };
+        self.decisions.storage(owner, local)
+    }
+
+    pub(crate) fn static_fields(&self) -> impl Iterator<Item = perry_hir::types::LocalId> {
+        self.locals
+            .rows
+            .iter()
+            .filter(|local| local.flags.contains(types::LocalFlags::STATIC_FIELD))
+            .map(|local| local.id)
     }
 
     pub(crate) fn local(&self, id: perry_hir::types::LocalId) -> Result<&types::LocalInfo<'s>> {
-        Ok(&self.locals.rows[self.local_id(id)?])
-    }
-    fn local_id(&self, id: perry_hir::types::LocalId) -> Result<types::LocalIdx> {
         self.locals
-            .index(id)
+            .row(id)
             .ok_or_else(|| perry_wit_diagnostics::internal!("unindexed local {id}"))
     }
 
     pub(crate) fn selected(&self, owner: BodyOwner, expr: &perry_hir::ir::Expr) -> Option<usize> {
         let expressions = &self.decisions.expressions;
         let control = expressions.controls.get(expressions.index(expr)?)?;
-        match self.decisions.site_at(owner, *control).resolution {
+        match self.decisions.site_at(owner, *control)?.resolution {
             Some(solve::SiteResolution::Selected(arm)) => Some(arm),
             _ => None,
         }
