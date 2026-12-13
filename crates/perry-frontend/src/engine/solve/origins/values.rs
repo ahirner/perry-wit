@@ -359,6 +359,27 @@ impl<'h> Solver<'h, '_> {
         }
     }
 
+    /// The effect carries the element after conversion to a fixed array view.
+    /// The assignment expression itself still returns its original operand.
+    pub(in crate::engine::solve) fn store_member(
+        &mut self,
+        owner: InstanceId,
+        base: Value,
+        key: Selector,
+        mut value: Value,
+    ) {
+        if key == Selector::Element && value.ty == Ty::DYNAMIC {
+            let array = self.types.strip_nullish(base.ty).0;
+            if let TyKind::Array(element) = self.types.kind(array)
+                && self.types.tracked_array(array).is_none()
+                && self.types.fixes_layout(element)
+            {
+                value.ty = element;
+            }
+        }
+        self.store(owner, base.refs, key, value);
+    }
+
     fn expression_refs(&mut self, site: Site, expr: &'h Expr, ty: Ty) -> Refs {
         let reader = site.owner;
         if let Some(local) = self.index.expressions.static_field(expr) {
@@ -375,7 +396,7 @@ impl<'h> Solver<'h, '_> {
             let base = self.operand(object);
             let key = self.selector(base.ty, key);
             let stored = self.operand(value);
-            self.store(reader, base.refs, key, stored);
+            self.store_member(reader, base, key, stored);
             return stored.refs;
         }
         if let Expr::LocalSet(id, rhs) = expr

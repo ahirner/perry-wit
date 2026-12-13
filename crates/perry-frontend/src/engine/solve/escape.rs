@@ -519,15 +519,6 @@ impl<'h, 'a> Solver<'h, 'a> {
             _ => return None,
         };
         self.write_cell(loc, element);
-        // A fixed view (for example a dictionary entry) decodes the array
-        // using this element layout. Widening it on writeback copies the array.
-        let root = self.facts.root(loc);
-        if matches!(self.types.kind(destination), TyKind::Array(_))
-            && self.types.tracked_array(destination).is_none()
-            && self.facts[root] == element
-        {
-            self.facts.declared_arrays.insert(root.index());
-        }
         Some(element)
     }
 

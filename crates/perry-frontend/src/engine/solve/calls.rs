@@ -350,7 +350,7 @@ impl<'h, 'a> Solver<'h, 'a> {
                         let base = self.operand(array);
                         let item = self.operand(value);
                         self.push_argument(s.inst, base.ty, value, item.ty, false)?;
-                        self.store(s.inst, base.refs, Selector::Element, item);
+                        self.store_member(s.inst, base, Selector::Element, item);
                         return Ok(Ty::VOID);
                     }
                     NativeTypedArray { .. }
